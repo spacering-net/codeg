@@ -10,8 +10,11 @@
 //!   only) **the extension's own** declared MCP servers; anything else is
 //!   dropped. The result's `mcp` lists every server to inject: the declared
 //!   ones of active extensions as directed (servers are injected by default
-//!   unless a directive disables them; a server declared with `agents` not
-//!   matching the launch's agent is not injected).
+//!   unless a directive disables them, and a later directive in the same
+//!   answer may enable them again; a server declared with `agents` not
+//!   matching the launch's agent is not injected). Each injected server's
+//!   owner is a dependency of the result; the owner of a server left out,
+//!   or of any server once the launch is denied, is not.
 //! - `instructions`: each at most 8 KB, all extensions together at most
 //!   32 KB; over-long entries are dropped and traced.
 //! - `deny`: stops the chain.
@@ -24,6 +27,7 @@ use codeg_extension::hooks::{
     SessionOpenHookResult, SessionOpenInput, SessionOpenOutput, MAX_INSTRUCTIONS_TOTAL_BYTES,
     MAX_INSTRUCTION_BYTES,
 };
+use codeg_extension::ids::ActivationRef;
 use codeg_extension::protocol::HookOutput;
 use codeg_extension::runtime::ActivationSet;
 
@@ -64,12 +68,217 @@ fn allowed_env(
     allowed
 }
 
-/// Records `denial`: nothing else applies then.
-fn deny_launch(result: &mut SessionOpenHookResult, denial: HookDenial) {
-    result.env.clear();
-    result.mcp.clear();
-    result.instructions.clear();
-    result.deny = Some(denial);
+/// One MCP server an active extension declares, as the chain goes.
+///
+/// Whether the manifest lets this launch have it (`eligible`: the server's
+/// `agents` include the launch's agent) and whether it is currently on
+/// (`enabled`: on by default, moved by the owner's directives) are kept
+/// apart, so a server switched off and on again within one answer comes
+/// back, while one the manifest rules out can never be switched on.
+#[derive(Debug, Clone)]
+struct DeclaredServer {
+    activation: ActivationRef,
+    server_id: String,
+    eligible: bool,
+    enabled: bool,
+    env: BTreeMap<String, String>,
+}
+
+/// The `session.open.before` merge in progress: the result so far and the
+/// declared servers of every active extension, in declaration order (chain
+/// order, then manifest order).
+///
+/// `result.mcp` is kept in step with the servers (eligible and enabled, in
+/// declaration order; empty once denied). `result.deps` holds the
+/// participants while the chain runs; [`SessionMerge::finish`] adds the
+/// owners of the servers that are finally injected, so an owner whose
+/// servers were all left out — or a launch that was denied — does not depend
+/// on it.
+#[derive(Debug, Clone, Default)]
+pub struct SessionMerge {
+    result: SessionOpenHookResult,
+    servers: Vec<DeclaredServer>,
+}
+
+impl SessionMerge {
+    /// Starts from the declared MCP servers of every active extension in
+    /// `set` (agent filter applied), in chain order, including extensions
+    /// that do not handle the hook.
+    pub fn new(set: &ActivationSet, input: &SessionOpenInput) -> Self {
+        let mut servers = Vec::new();
+        for active in set.in_chain_order() {
+            for server in &active.manifest.contributes.mcp {
+                servers.push(DeclaredServer {
+                    activation: active.activation.clone(),
+                    server_id: server.id.as_str().to_owned(),
+                    eligible: server.agents.includes(&input.agent),
+                    enabled: true,
+                    env: BTreeMap::new(),
+                });
+            }
+        }
+        let mut merge = Self {
+            result: SessionOpenHookResult::default(),
+            servers,
+        };
+        merge.refresh_mcp();
+        merge
+    }
+
+    /// Rebuilds `result.mcp` from the servers: the eligible, enabled ones in
+    /// declaration order; none once the launch is denied.
+    fn refresh_mcp(&mut self) {
+        self.result.mcp = if self.result.deny.is_some() {
+            Vec::new()
+        } else {
+            self.servers
+                .iter()
+                .filter(|server| server.eligible && server.enabled)
+                .map(|server| McpInjection {
+                    activation: server.activation.clone(),
+                    server_id: server.server_id.clone(),
+                    env: server.env.clone(),
+                })
+                .collect()
+        };
+    }
+
+    /// Records `denial`: nothing else applies then (the participants stay
+    /// dependencies; no MCP owner is added).
+    pub fn deny(&mut self, denial: HookDenial) {
+        self.result.env.clear();
+        self.result.instructions.clear();
+        self.result.deny = Some(denial);
+        self.refresh_mcp();
+    }
+
+    /// The merged result: the owners of the injected servers join the
+    /// participants in `deps`.
+    pub fn finish(mut self) -> SessionOpenHookResult {
+        self.refresh_mcp();
+        let owners: Vec<ActivationRef> = self
+            .result
+            .mcp
+            .iter()
+            .map(|injection| injection.activation.clone())
+            .collect();
+        for owner in owners {
+            self.result.deps.insert(owner);
+        }
+        self.result
+    }
+
+    /// Folds one participant's answer in: env (dropping `CODEG_*`), its own
+    /// MCP directives, instructions within the limits, deny. Returns the
+    /// trace actions it produced (changed launch, dropped fields, denied).
+    pub fn merge_step(
+        &mut self,
+        participant: &Participant,
+        output: SessionOpenOutput,
+    ) -> Vec<HookAction> {
+        let instance = participant.active.instance();
+        if let Some(deny) = output.deny {
+            self.deny(HookDenial {
+                instance: instance.clone(),
+                reason: deny.reason.clone(),
+            });
+            return vec![HookAction::Denied {
+                reason: deny.reason,
+            }];
+        }
+
+        let mut changed = false;
+        let mut dropped = Vec::new();
+
+        let env = allowed_env(output.env, "env.", &mut dropped);
+        if !env.is_empty() {
+            merge_env(&mut self.result.env, &env);
+            changed = true;
+        }
+
+        for directive in output.mcp {
+            let declared = participant
+                .active
+                .manifest
+                .contributes
+                .mcp
+                .iter()
+                .any(|server| server.id.as_str() == directive.id);
+            let server = self.servers.iter_mut().find(|server| {
+                server.activation == participant.active.activation
+                    && server.server_id == directive.id
+            });
+            let Some(server) = server.filter(|_| declared) else {
+                // Another extension's server, or none at all.
+                dropped.push(format!("mcp.{}", directive.id));
+                continue;
+            };
+            if !server.eligible {
+                // Declared, but not for this launch's agent: a directive
+                // cannot widen the manifest's `agents`. Leaving it out is
+                // what already happens.
+                if directive.enabled != Some(false) {
+                    dropped.push(format!("mcp.{}", directive.id));
+                }
+                continue;
+            }
+            if directive.enabled == Some(false) {
+                if server.enabled {
+                    server.enabled = false;
+                    changed = true;
+                }
+                continue;
+            }
+            if directive.enabled == Some(true) && !server.enabled {
+                server.enabled = true;
+                changed = true;
+            }
+            let env = allowed_env(
+                directive.env,
+                &format!("mcp.{}.env.", directive.id),
+                &mut dropped,
+            );
+            if !env.is_empty() {
+                merge_env(&mut server.env, &env);
+                changed = true;
+            }
+        }
+        self.refresh_mcp();
+
+        let mut used: usize = self
+            .result
+            .instructions
+            .iter()
+            .map(|instruction| instruction.text.len())
+            .sum();
+        for (index, mut text) in output.instructions.into_iter().enumerate() {
+            strip_route_separator(&mut text);
+            if text.is_empty() {
+                continue;
+            }
+            if text.len() > MAX_INSTRUCTION_BYTES
+                || used + text.len() > MAX_INSTRUCTIONS_TOTAL_BYTES
+            {
+                dropped.push(format!("instructions[{index}]"));
+                continue;
+            }
+            used += text.len();
+            self.result.instructions.push(ExtensionText {
+                instance: instance.clone(),
+                text,
+            });
+            changed = true;
+        }
+
+        let mut actions = Vec::new();
+        if changed {
+            actions.push(HookAction::ChangedLaunch);
+        }
+        if !dropped.is_empty() {
+            actions.push(HookAction::Dropped { fields: dropped });
+        }
+        actions
+    }
 }
 
 /// Runs `session.open.before` over the current participants and merges the
@@ -78,7 +287,7 @@ fn deny_launch(result: &mut SessionOpenHookResult, denial: HookDenial) {
 /// hook.
 pub async fn run(chain: &HookChain, input: SessionOpenInput) -> SessionOpenHookResult {
     let run = ChainRun::start(chain, HookEvent::SessionOpenBefore);
-    let mut result = declared_servers(&run.set, &input);
+    let mut merge = SessionMerge::new(&run.set, &input);
     let payload = HookPayload::SessionOpenBefore(input);
     for participant in &run.participants {
         let step = run
@@ -86,158 +295,32 @@ pub async fn run(chain: &HookChain, input: SessionOpenInput) -> SessionOpenHookR
                 chain,
                 participant,
                 &payload,
-                &mut result.deps,
-                &mut result.trace,
+                &mut merge.result.deps,
+                &mut merge.result.trace,
             )
             .await;
         match step {
             Step::Answered(HookOutput::SessionOpenBefore(output)) => {
-                let actions = merge_step(&mut result, participant, output);
-                record(chain, participant, actions, &mut result.trace);
+                let actions = merge.merge_step(participant, output);
+                record(chain, participant, actions, &mut merge.result.trace);
             }
-            // `run_participant` only answers with this hook's output.
-            Step::Answered(_) => {}
+            // `run_participant` only answers with this hook's output; a
+            // skipped participant no longer takes part.
+            Step::Answered(_) | Step::Skipped => {}
             Step::Failed { message, denies } => {
                 if denies {
-                    deny_launch(
-                        &mut result,
-                        HookDenial {
-                            instance: participant.active.instance().clone(),
-                            reason: message,
-                        },
-                    );
+                    merge.deny(HookDenial {
+                        instance: participant.active.instance().clone(),
+                        reason: message,
+                    });
                 }
             }
         }
-        if result.deny.is_some() {
+        if merge.result.deny.is_some() {
             break;
         }
     }
-    result
-}
-
-/// Folds one participant's answer into `result`: env (dropping `CODEG_*`),
-/// its own MCP directives, instructions within the limits, deny. Returns the
-/// trace actions it produced (changed launch, dropped fields, denied).
-pub fn merge_step(
-    result: &mut SessionOpenHookResult,
-    participant: &Participant,
-    output: SessionOpenOutput,
-) -> Vec<HookAction> {
-    let instance = participant.active.instance();
-    if let Some(deny) = output.deny {
-        deny_launch(
-            result,
-            HookDenial {
-                instance: instance.clone(),
-                reason: deny.reason.clone(),
-            },
-        );
-        return vec![HookAction::Denied {
-            reason: deny.reason,
-        }];
-    }
-
-    let mut changed = false;
-    let mut dropped = Vec::new();
-
-    let env = allowed_env(output.env, "env.", &mut dropped);
-    if !env.is_empty() {
-        merge_env(&mut result.env, &env);
-        changed = true;
-    }
-
-    for directive in output.mcp {
-        let declared = participant
-            .active
-            .manifest
-            .contributes
-            .mcp
-            .iter()
-            .any(|server| server.id.as_str() == directive.id);
-        if !declared {
-            // Another extension's server, or none at all.
-            dropped.push(format!("mcp.{}", directive.id));
-            continue;
-        }
-        let injected = result.mcp.iter().position(|injection| {
-            injection.activation == participant.active.activation
-                && injection.server_id == directive.id
-        });
-        match (injected, directive.enabled) {
-            (Some(at), Some(false)) => {
-                result.mcp.remove(at);
-                changed = true;
-            }
-            // Already left out.
-            (None, Some(false)) => {}
-            // Declared, but not for this launch's agent: a directive cannot
-            // widen the manifest's `agents`.
-            (None, _) => dropped.push(format!("mcp.{}", directive.id)),
-            (Some(at), _) => {
-                let env = allowed_env(
-                    directive.env,
-                    &format!("mcp.{}.env.", directive.id),
-                    &mut dropped,
-                );
-                if !env.is_empty() {
-                    merge_env(&mut result.mcp[at].env, &env);
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    let mut used: usize = result
-        .instructions
-        .iter()
-        .map(|instruction| instruction.text.len())
-        .sum();
-    for (index, mut text) in output.instructions.into_iter().enumerate() {
-        strip_route_separator(&mut text);
-        if text.is_empty() {
-            continue;
-        }
-        if text.len() > MAX_INSTRUCTION_BYTES || used + text.len() > MAX_INSTRUCTIONS_TOTAL_BYTES {
-            dropped.push(format!("instructions[{index}]"));
-            continue;
-        }
-        used += text.len();
-        result.instructions.push(ExtensionText {
-            instance: instance.clone(),
-            text,
-        });
-        changed = true;
-    }
-
-    let mut actions = Vec::new();
-    if changed {
-        actions.push(HookAction::ChangedLaunch);
-    }
-    if !dropped.is_empty() {
-        actions.push(HookAction::Dropped { fields: dropped });
-    }
-    actions
-}
-
-/// The declared MCP servers of every active extension that apply to this
-/// launch before any directive (agent filter applied), in chain order.
-pub fn declared_servers(set: &ActivationSet, input: &SessionOpenInput) -> SessionOpenHookResult {
-    let mut result = SessionOpenHookResult::default();
-    for active in set.in_chain_order() {
-        for server in &active.manifest.contributes.mcp {
-            if !server.agents.includes(&input.agent) {
-                continue;
-            }
-            result.mcp.push(McpInjection {
-                activation: active.activation.clone(),
-                server_id: server.id.as_str().to_owned(),
-                env: BTreeMap::new(),
-            });
-            result.deps.insert(active.activation.clone());
-        }
-    }
-    result
+    merge.finish()
 }
 
 #[cfg(test)]
@@ -293,10 +376,9 @@ mod tests {
     fn hooks_session_env_later_wins_and_codeg_keys_are_dropped() {
         let a = session_participant("acme.a");
         let b = session_participant("acme.b");
-        let mut result = SessionOpenHookResult::default();
+        let mut merge = SessionMerge::default();
 
-        let from_a = merge_step(
-            &mut result,
+        let from_a = merge.merge_step(
             &a,
             SessionOpenOutput {
                 env: env(&[
@@ -307,8 +389,7 @@ mod tests {
                 ..SessionOpenOutput::default()
             },
         );
-        let from_b = merge_step(
-            &mut result,
+        let from_b = merge.merge_step(
             &b,
             SessionOpenOutput {
                 env: env(&[("FOO", "2")]),
@@ -316,7 +397,7 @@ mod tests {
             },
         );
 
-        assert_eq!(result.env, env(&[("FOO", "2")]));
+        assert_eq!(merge.result.env, env(&[("FOO", "2")]));
         assert_eq!(
             from_a,
             [
@@ -348,12 +429,14 @@ mod tests {
             vec![mcp_server("linear", McpAgents::All)],
         );
         let set = set_of(vec![a.clone(), b]);
-        let mut result = declared_servers(&set, &session_input("codex"));
-        assert_eq!(server_ids(&result), ["acme.a/sentry", "acme.b/linear"]);
+        let mut merge = SessionMerge::new(&set, &session_input("codex"));
+        assert_eq!(
+            server_ids(&merge.result),
+            ["acme.a/sentry", "acme.b/linear"]
+        );
 
         let a = participant(a, HookEvent::SessionOpenBefore);
-        let trace = merge_step(
-            &mut result,
+        let trace = merge.merge_step(
             &a,
             SessionOpenOutput {
                 mcp: vec![
@@ -372,9 +455,12 @@ mod tests {
             },
         );
 
-        assert_eq!(server_ids(&result), ["acme.a/sentry", "acme.b/linear"]);
-        assert_eq!(result.mcp[0].env, env(&[("REGION", "eu")]));
-        assert!(result.mcp[1].env.is_empty());
+        assert_eq!(
+            server_ids(&merge.result),
+            ["acme.a/sentry", "acme.b/linear"]
+        );
+        assert_eq!(merge.result.mcp[0].env, env(&[("REGION", "eu")]));
+        assert!(merge.result.mcp[1].env.is_empty());
         assert_eq!(
             trace,
             [
@@ -409,17 +495,16 @@ mod tests {
         );
         let set = set_of(vec![owner.clone(), other]);
 
-        let for_claude = declared_servers(&set, &session_input("claude_code"));
-        assert_eq!(server_ids(&for_claude), ["acme.c/one", "acme.c/two"]);
-        let mut result = declared_servers(&set, &session_input("codex"));
+        let for_claude = SessionMerge::new(&set, &session_input("claude_code"));
+        assert_eq!(server_ids(&for_claude.result), ["acme.c/one", "acme.c/two"]);
+        let mut merge = SessionMerge::new(&set, &session_input("codex"));
         assert_eq!(
-            server_ids(&result),
+            server_ids(&merge.result),
             ["acme.c/one", "acme.c/two", "acme.d/codex-only"]
         );
 
         let owner = participant(owner, HookEvent::SessionOpenBefore);
-        let trace = merge_step(
-            &mut result,
+        let trace = merge.merge_step(
             &owner,
             SessionOpenOutput {
                 mcp: vec![McpDirective {
@@ -430,11 +515,14 @@ mod tests {
                 ..SessionOpenOutput::default()
             },
         );
-        assert_eq!(server_ids(&result), ["acme.c/two", "acme.d/codex-only"]);
+        assert_eq!(
+            server_ids(&merge.result),
+            ["acme.c/two", "acme.d/codex-only"]
+        );
         assert_eq!(trace, [HookAction::ChangedLaunch]);
 
         // A server not declared for this agent cannot be switched on.
-        let mut result = for_claude;
+        let mut merge = for_claude;
         let other = participant(
             extension(
                 "acme.d",
@@ -446,8 +534,7 @@ mod tests {
             ),
             HookEvent::SessionOpenBefore,
         );
-        let trace = merge_step(
-            &mut result,
+        let trace = merge.merge_step(
             &other,
             SessionOpenOutput {
                 mcp: vec![McpDirective {
@@ -458,7 +545,7 @@ mod tests {
                 ..SessionOpenOutput::default()
             },
         );
-        assert_eq!(server_ids(&result), ["acme.c/one", "acme.c/two"]);
+        assert_eq!(server_ids(&merge.result), ["acme.c/one", "acme.c/two"]);
         assert_eq!(
             trace,
             [HookAction::Dropped {
@@ -473,7 +560,7 @@ mod tests {
         let b = session_participant("acme.b");
         let c = session_participant("acme.c");
         let d = session_participant("acme.d");
-        let mut result = SessionOpenHookResult::default();
+        let mut merge = SessionMerge::default();
         let output = |instructions: Vec<String>| SessionOpenOutput {
             instructions,
             ..SessionOpenOutput::default()
@@ -481,8 +568,7 @@ mod tests {
         let full = "b".repeat(MAX_INSTRUCTION_BYTES);
 
         // Over 8 KB: dropped; the next one still fits.
-        let trace = merge_step(
-            &mut result,
+        let trace = merge.merge_step(
             &a,
             output(vec![
                 "a".repeat(MAX_INSTRUCTION_BYTES + 1),
@@ -499,13 +585,9 @@ mod tests {
             ]
         );
         // Exactly 8 KB is allowed.
-        merge_step(
-            &mut result,
-            &b,
-            output(vec![full.clone(), full.clone(), full.clone()]),
-        );
+        merge.merge_step(&b, output(vec![full.clone(), full.clone(), full.clone()]));
         // 5 + 3 × 8 KB used: another 8 KB would pass 32 KB.
-        let trace = merge_step(&mut result, &c, output(vec![full.clone(), full]));
+        let trace = merge.merge_step(&c, output(vec![full.clone(), full]));
         assert_eq!(
             trace,
             [HookAction::Dropped {
@@ -513,15 +595,17 @@ mod tests {
             }]
         );
         // Something small still fits.
-        merge_step(&mut result, &d, output(vec!["tiny".to_owned()]));
+        merge.merge_step(&d, output(vec!["tiny".to_owned()]));
 
-        let by: Vec<String> = result
+        let by: Vec<String> = merge
+            .result
             .instructions
             .iter()
             .map(|instruction| instruction.instance.to_string())
             .collect();
         assert_eq!(by, ["acme.a", "acme.b", "acme.b", "acme.b", "acme.d"]);
-        let total: usize = result
+        let total: usize = merge
+            .result
             .instructions
             .iter()
             .map(|instruction| instruction.text.len())
@@ -568,9 +652,8 @@ mod tests {
         );
 
         // The merge rule alone: a deny drops what earlier extensions added.
-        let mut merged = SessionOpenHookResult::default();
-        merge_step(
-            &mut merged,
+        let mut merged = SessionMerge::default();
+        merged.merge_step(
             &session_participant("acme.a"),
             SessionOpenOutput {
                 env: env(&[("FOO", "1")]),
@@ -578,8 +661,7 @@ mod tests {
                 ..SessionOpenOutput::default()
             },
         );
-        merge_step(
-            &mut merged,
+        merged.merge_step(
             &session_participant("acme.b"),
             SessionOpenOutput {
                 env: env(&[("BAR", "1")]),
@@ -589,6 +671,7 @@ mod tests {
                 ..SessionOpenOutput::default()
             },
         );
+        let merged = merged.finish();
         assert!(merged.is_denied());
         assert!(merged.env.is_empty());
         assert!(merged.instructions.is_empty());
@@ -620,5 +703,107 @@ mod tests {
         // An extension without the hook is never asked.
         assert!(mcp_only_runtime.requests().is_empty());
         assert!(result.trace.is_empty());
+    }
+
+    #[test]
+    fn hooks_session_server_switched_off_and_on_again_comes_back_in_place() {
+        let owner = extension(
+            "acme.c",
+            vec![hook(HookEvent::SessionOpenBefore)],
+            vec![
+                mcp_server("one", McpAgents::All),
+                mcp_server("two", McpAgents::All),
+            ],
+        );
+        let set = set_of(vec![owner.clone()]);
+        let mut merge = SessionMerge::new(&set, &session_input("codex"));
+        let owner = participant(owner, HookEvent::SessionOpenBefore);
+
+        let trace = merge.merge_step(
+            &owner,
+            SessionOpenOutput {
+                mcp: vec![
+                    McpDirective {
+                        id: "one".to_owned(),
+                        enabled: Some(false),
+                        env: BTreeMap::new(),
+                    },
+                    McpDirective {
+                        id: "one".to_owned(),
+                        enabled: Some(true),
+                        env: env(&[("REGION", "eu")]),
+                    },
+                ],
+                ..SessionOpenOutput::default()
+            },
+        );
+
+        assert_eq!(trace, [HookAction::ChangedLaunch]);
+        // Back where the manifest declares it, ahead of `two`.
+        assert_eq!(server_ids(&merge.result), ["acme.c/one", "acme.c/two"]);
+        assert_eq!(merge.result.mcp[0].env, env(&[("REGION", "eu")]));
+    }
+
+    #[tokio::test]
+    async fn hooks_session_deny_does_not_depend_on_mcp_owners() {
+        let fx = Fixture::new();
+        let mcp_only = fx.add(extension(
+            "acme.m",
+            Vec::new(),
+            vec![mcp_server("sentry", McpAgents::All)],
+        ));
+        let guard = fx.add(extension(
+            "acme.g",
+            vec![hook(HookEvent::SessionOpenBefore)],
+            Vec::new(),
+        ));
+        fx.runtime(&guard)
+            .reply(HOOK_RUN, json!({ "deny": { "reason": "no project" } }));
+
+        let result = fx.chain.session_open_before(session_input("codex")).await;
+
+        assert!(result.is_denied());
+        assert!(result.mcp.is_empty());
+        // Revoking the MCP-only extension must not void the guard's denial.
+        assert_eq!(result.deps.iter().cloned().collect::<Vec<_>>(), vec![guard]);
+        assert!(!result.deps.contains(&mcp_only));
+    }
+
+    #[test]
+    fn hooks_session_disabled_owner_is_not_a_dependency() {
+        let owner = extension(
+            "acme.c",
+            vec![hook(HookEvent::SessionOpenBefore)],
+            vec![mcp_server("one", McpAgents::All)],
+        );
+        let other = extension(
+            "acme.d",
+            Vec::new(),
+            vec![mcp_server("two", McpAgents::All)],
+        );
+        let other_activation = other.activation.clone();
+        let set = set_of(vec![owner.clone(), other]);
+        let mut merge = SessionMerge::new(&set, &session_input("codex"));
+        let owner = participant(owner, HookEvent::SessionOpenBefore);
+        merge.merge_step(
+            &owner,
+            SessionOpenOutput {
+                mcp: vec![McpDirective {
+                    id: "one".to_owned(),
+                    enabled: Some(false),
+                    env: BTreeMap::new(),
+                }],
+                ..SessionOpenOutput::default()
+            },
+        );
+
+        let result = merge.finish();
+        assert_eq!(server_ids(&result), ["acme.d/two"]);
+        // Only the injected server's owner (the chain adds participants
+        // itself, in `step`).
+        assert_eq!(
+            result.deps.iter().cloned().collect::<Vec<_>>(),
+            vec![other_activation]
+        );
     }
 }

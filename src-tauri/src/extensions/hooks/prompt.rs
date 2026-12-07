@@ -65,8 +65,9 @@ pub async fn run(chain: &HookChain, input: PromptBeforeInput) -> PromptHookResul
                 let actions = merge_step(&mut result, &mut input, participant, output);
                 record(chain, participant, actions, &mut result.trace);
             }
-            // `run_participant` only answers with this hook's output.
-            Step::Answered(_) => {}
+            // `run_participant` only answers with this hook's output; a
+            // skipped participant no longer takes part.
+            Step::Answered(_) | Step::Skipped => {}
             Step::Failed { message, denies } => {
                 if denies {
                     deny_send(

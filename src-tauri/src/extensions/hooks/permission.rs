@@ -16,9 +16,9 @@
 
 use codeg_extension::capability::HookEvent;
 use codeg_extension::hooks::{
-    select_option, AskReason, CannotAllowReason, HookAction, HookPayload, PermissionDecision,
-    PermissionHookResult, PermissionOption, PermissionOptionKind, PermissionRequestInput,
-    PermissionRequestOutput, PermissionVerdict,
+    select_option, AskReason, CannotAllowReason, HookAction, HookPayload, HookTraceEntry,
+    PermissionDecision, PermissionHookResult, PermissionOption, PermissionOptionKind,
+    PermissionRequestInput, PermissionRequestOutput, PermissionVerdict,
 };
 use codeg_extension::protocol::HookOutput;
 
@@ -100,7 +100,11 @@ fn finish(result: &mut PermissionHookResult) {
 pub async fn run(chain: &HookChain, input: PermissionRequestInput) -> PermissionHookResult {
     let mut run = ChainRun::start(chain, HookEvent::PermissionRequest);
     // An instance whose "answer permissions automatically" switch is off is
-    // not asked and is not a dependency of the result.
+    // not asked and is not a dependency of the result. The switch can move
+    // while the chain runs: `step` asks it again before every dispatch
+    // (also after waiting for the process to start) and skips the instance
+    // once it is off.
+    run.auto_answer_only = true;
     run.participants
         .retain(|participant| chain.auto_answers(participant.active.instance()));
     let mut result = initial(&input);
@@ -121,10 +125,23 @@ pub async fn run(chain: &HookChain, input: PermissionRequestInput) -> Permission
                 record(chain, participant, actions, &mut result.trace);
                 matches!(result.verdict, PermissionVerdict::Reject { .. })
             }
-            // `run_participant` only answers with this hook's output.
-            Step::Answered(_) => false,
+            // `run_participant` only answers with this hook's output; a
+            // skipped participant no longer takes part.
+            Step::Answered(_) | Step::Skipped => false,
             Step::Failed { message, denies } => {
-                apply_failure(&mut result, &input, participant, message, denies)
+                let stop = apply_failure(&mut result, &input, participant, message, denies);
+                // `onError: deny` without a reject option on offer hands the
+                // request to the user: the trace says what really happened.
+                if denies && !matches!(result.verdict, PermissionVerdict::Reject { .. }) {
+                    if let Some(HookTraceEntry {
+                        action: HookAction::Failed { denied, .. },
+                        ..
+                    }) = result.trace.last_mut()
+                    {
+                        *denied = false;
+                    }
+                }
+                stop
             }
         };
         if stop {
@@ -630,6 +647,112 @@ mod tests {
             [HookAction::Failed {
                 failure: codeg_extension::hooks::HookFailure::InvalidResult,
                 denied: true,
+                ..
+            }]
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_permission_auto_answer_is_checked_again_before_each_dispatch() {
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![hook(HookEvent::PermissionRequest)],
+            Vec::new(),
+        ));
+        let b = fx.add(extension(
+            "acme.b",
+            vec![denying(HookEvent::PermissionRequest)],
+            Vec::new(),
+        ));
+        fx.runtime(&a)
+            .reply(HOOK_RUN, json!({ "decision": "allow_once" }));
+        let b_runtime = fx.runtime(&b);
+        b_runtime.reply(HOOK_RUN, json!({ "decision": "reject_once" }));
+        // acme.b's process is still starting while the user switches its
+        // automatic answers off.
+        fx.delay_start(&b, std::time::Duration::from_secs(1));
+
+        let chain = std::sync::Arc::clone(&fx.chain);
+        let running =
+            tokio::spawn(async move { chain.permission_request(allow_and_reject()).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        fx.set_auto_answer(&b.instance, false);
+        let result = running.await.expect("the chain ran");
+
+        assert!(b_runtime.requests().is_empty());
+        assert_eq!(result.verdict.decided_by(), Some(&a.instance));
+        assert_eq!(result.verdict.option_id(), Some("ok"));
+        assert_eq!(result.deps.iter().cloned().collect::<Vec<_>>(), vec![a]);
+        assert_eq!(result.cannot_allow, None);
+    }
+
+    #[tokio::test]
+    async fn hooks_permission_positional_answer_cannot_allow() {
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![hook(HookEvent::PermissionRequest)],
+            Vec::new(),
+        ));
+        let b = fx.add(extension(
+            "acme.b",
+            vec![hook(HookEvent::PermissionRequest)],
+            Vec::new(),
+        ));
+        // An array is not an answer, even though serde would read it.
+        fx.runtime(&a).reply(HOOK_RUN, json!(["ask"]));
+        fx.runtime(&b)
+            .reply(HOOK_RUN, json!({ "decision": "allow_once" }));
+
+        let result = fx.chain.permission_request(allow_and_reject()).await;
+
+        assert_eq!(
+            result.cannot_allow,
+            Some(CannotAllowReason::ExtensionFailed {
+                instance: a.instance.clone(),
+            })
+        );
+        assert!(matches!(
+            result.verdict,
+            PermissionVerdict::Ask {
+                reason: AskReason::CannotAllow { .. }
+            }
+        ));
+        assert!(matches!(
+            &actions(&result.trace)[0],
+            HookAction::Failed {
+                failure: codeg_extension::hooks::HookFailure::InvalidResult,
+                denied: false,
+                ..
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn hooks_permission_on_error_deny_without_reject_option_traces_no_denial() {
+        let fx = Fixture::new();
+        let guard = fx.add(extension(
+            "acme.a",
+            vec![denying(HookEvent::PermissionRequest)],
+            Vec::new(),
+        ));
+        fx.runtime(&guard).reply(HOOK_RUN, json!({ "decision": 7 }));
+
+        let input = permission_input(vec![option("ok", PermissionOptionKind::AllowOnce)]);
+        let result = fx.chain.permission_request(input).await;
+
+        assert!(matches!(
+            result.verdict,
+            PermissionVerdict::Ask {
+                reason: AskReason::CannotAllow { .. }
+            }
+        ));
+        assert!(matches!(
+            &actions(&result.trace)[..],
+            [HookAction::Failed {
+                failure: codeg_extension::hooks::HookFailure::InvalidResult,
+                denied: false,
                 ..
             }]
         ));
