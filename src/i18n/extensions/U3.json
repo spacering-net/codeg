@@ -238,9 +238,9 @@
     "commandFailed": "تعذّر على {name} تنفيذ الأمر",
     "palette": {
       "title": "لوحة الأوامر",
-      "placeholder": "اكتب أمرًا أو اسم إضافة…",
+      "placeholder": "اكتب أمرًا أو اسم امتداد…",
       "empty": "لا توجد أوامر مطابقة",
-      "extensionCommands": "أوامر الإضافات",
+      "extensionCommands": "أوامر الامتدادات",
       "keybindingClash": "يتعارض مع اختصار مدمج، غير مفعّل"
     },
     "badge": {
@@ -248,10 +248,10 @@
       "error": "{count, plural, one {خطأ واحد} two {خطآن} few {# أخطاء} many {# خطأً} other {# خطأ}}"
     },
     "nav": {
-      "group": "الإضافات"
+      "group": "الامتدادات"
     },
     "page": {
-      "untitled": "إضافة",
+      "untitled": "امتداد",
       "unavailable": "هذه الصفحة غير متاحة حاليًا."
     },
     "notify": {
