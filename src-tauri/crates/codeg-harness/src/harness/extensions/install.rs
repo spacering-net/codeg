@@ -34,7 +34,7 @@ use codeg_extension::cli_wire::{
     ExistingChange, ExistingInstall, ExtensionPreview, InstallConfirmResponse,
     InstallPreviewResponse, SourceView, PREVIEW_TTL_MS,
 };
-use codeg_extension::grants::diff_grants;
+use codeg_extension::grants::{consent_sha256, diff_grants};
 use codeg_extension::ids::{ConsentSha256, ContentSha256, InstanceId, RecordGeneration};
 use codeg_extension::install::{
     now_ms, official_consent_agrees, InstallChannel, InstallRecord, ResolvedSource, SourceContext,
@@ -43,6 +43,7 @@ use codeg_extension::install::{
 use codeg_extension::layout::ExtensionsLayout;
 use codeg_extension::manifest::{AgentDistribution, PackageRules};
 use codeg_extension::runtime::RevokeReason;
+use codeg_extension::tree_hash::{digest_tree, ExecutableBits};
 use serde_json::Map;
 use tokio_util::sync::CancellationToken;
 
@@ -128,12 +129,103 @@ pub async fn preview(
     let sources = source_context(ctx, cancel.clone());
     let resolved = ctx.sources.resolve(&spec, &sources).await?;
     let layout = ctx.layout.clone();
-    let staging = store::off_thread(move || store::new_staging(&layout)).await?;
-    match stage(ctx, &spec, &resolved, &staging, &sources, input, cancel).await {
-        Ok(response) => Ok(response),
+    let staging = StagingGuard::new(
+        ctx,
+        store::off_thread(move || store::new_staging(&layout)).await?,
+    );
+    let staged = stage(
+        ctx,
+        &spec,
+        &resolved,
+        staging.path(),
+        &sources,
+        input,
+        cancel,
+    )
+    .await;
+    match staged {
+        Ok(response) => {
+            // The preview entry owns the directory now.
+            staging.release();
+            Ok(response)
+        }
         Err(error) => {
-            discard_staging(ctx, &staging).await;
+            staging.discard().await;
             Err(error)
+        }
+    }
+}
+
+/// Owns a staging directory while an operation works in it. Dropped without
+/// [`StagingGuard::discard`] or [`StagingGuard::release`] (the request's
+/// future was dropped mid-way), it still removes the directory: on the
+/// blocking pool, after taking `extensions.lock`, so a locked step that is
+/// still moving files out of it (a placement already handed to the blocking
+/// pool) finishes first. A lock that cannot be had leaves the directory to
+/// startup recovery.
+pub(super) struct StagingGuard {
+    layout: ExtensionsLayout,
+    wait: Duration,
+    path: Option<PathBuf>,
+}
+
+impl StagingGuard {
+    /// Owns `path`.
+    pub(super) fn new(ctx: &Arc<ExtensionsCtx>, path: PathBuf) -> Self {
+        Self {
+            layout: ctx.layout.clone(),
+            wait: ctx.lock_wait,
+            path: Some(path),
+        }
+    }
+
+    /// The directory.
+    pub(super) fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    /// Hands the directory over (to a preview entry): nothing is removed.
+    pub(super) fn release(mut self) {
+        self.path = None;
+    }
+
+    /// Removes the directory now and waits for it (the operation finished:
+    /// nothing works in it any more).
+    pub(super) async fn discard(mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        let layout = self.layout.clone();
+        if let Err(error) = store::off_thread(move || store::trash(&layout, &path)).await {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::install",
+                "[extensions] a staging directory stays until the next startup: {error}"
+            );
+        }
+    }
+}
+
+impl Drop for StagingGuard {
+    fn drop(&mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        let layout = self.layout.clone();
+        let wait = self.wait;
+        let work = move || {
+            let removed =
+                store::lock_blocking(&layout, wait).and_then(|_guard| store::trash(&layout, &path));
+            if let Err(error) = removed {
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::install",
+                    "[extensions] a staging directory stays until the next startup: {error}"
+                );
+            }
+        };
+        // Without a runtime (dropped during teardown) startup recovery
+        // empties `.staging/`.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(work);
         }
     }
 }
@@ -298,11 +390,12 @@ pub async fn confirm(
             Err(expired())
         }
         Taken::Ready(pending) => {
-            let staging = pending.staging.clone();
-            let result = commit(ctx, pending, consent).await;
             // Step 8: the staging directory goes on every outcome (after a
-            // successful move it holds nothing any more).
-            discard_staging(ctx, &staging).await;
+            // successful move it holds nothing any more), also when this
+            // request is dropped mid-way (the guard's `Drop`).
+            let staging = StagingGuard::new(ctx, pending.staging.clone());
+            let result = commit(ctx, pending, consent).await;
+            staging.discard().await;
             result
         }
     }
@@ -348,15 +441,23 @@ async fn commit(
     transition::set_switch_target(ctx, &lease, pending.staged.manifest.version.to_string());
     transition::announce(ctx, Some(&instance));
     // Reinstalling the same tree may replace a damaged directory: what runs
-    // from it is drained first (step 5).
+    // from it is drained first (step 5). Only once the reinstall is known to
+    // go ahead: a stale preview never stops what runs now.
     let same_tree = matches!(
         &pending.expected,
         ExpectedRecord::Present { content_sha256, .. } if *content_sha256 == pending.staged.content_sha256
     );
-    if same_tree {
+    let drained = same_tree && reinstall_replaces(ctx, &pending).await?;
+    if drained {
         transition::drain_logged(ctx, &instance, RevokeReason::Updated).await;
     }
-    place(ctx, &lease, &pending).await?;
+    if let Err(error) = place(ctx, &lease, &pending).await {
+        if drained {
+            // What was drained runs again under the rollback conditions.
+            transition::roll_back(ctx, &lease, &id, &pending.staged.content_sha256).await;
+        }
+        return Err(error);
+    }
     if !matches!(pending.expected, ExpectedRecord::Absent) {
         // An update, a source replacement or a reinstall: step 7.
         return transition::switch_revision(ctx, &lease, pending).await;
@@ -399,7 +500,8 @@ async fn place(
         let now = now_ms();
         InstallRecord {
             id: id.clone(),
-            generation: store::FIRST_GENERATION,
+            // Set under the lock below (`store::fresh_generation`).
+            generation: RecordGeneration::default(),
             version: staged.manifest.version.clone(),
             content_sha256: staged.content_sha256.clone(),
             consent_sha256: staged.consent_sha256.clone(),
@@ -424,21 +526,14 @@ async fn place(
                 instance: instance.to_string(),
             });
         }
-        let unchanged = match (&expected, records.get(&id)) {
-            (ExpectedRecord::Absent, None) => true,
-            (
-                ExpectedRecord::Present {
-                    generation,
-                    content_sha256,
-                },
-                Some(record),
-            ) => record.generation == *generation && record.content_sha256 == *content_sha256,
-            _ => false,
-        };
-        if !unchanged {
+        if !expected_matches(&expected, records.get(&id)) {
             return Err(InstallError::RecordChanged { id });
         }
         replay_pending(layout, guard, secrets.as_ref(), &instance)?;
+        // The bytes committed are the bytes agreed to: the staged tree is
+        // hashed again, and the consent recomputed from it, right before it
+        // moves (the preview's numbers are not trusted).
+        verify_staged(&staged)?;
         store::place_revision(
             layout,
             guard,
@@ -447,12 +542,78 @@ async fn place(
             &staged.content_sha256,
             &staged.executables,
         )?;
-        if let Some(record) = fresh {
+        if let Some(mut record) = fresh {
+            record.generation = store::fresh_generation(records);
             records.extensions.insert(id, record);
         }
         Ok(())
     })
     .await
+}
+
+/// Whether `record` (the record of the id now) is the one a preview saw.
+fn expected_matches(expected: &ExpectedRecord, record: Option<&InstallRecord>) -> bool {
+    match (expected, record) {
+        (ExpectedRecord::Absent, None) => true,
+        (
+            ExpectedRecord::Present {
+                generation,
+                content_sha256,
+            },
+            Some(record),
+        ) => record.generation == *generation && record.content_sha256 == *content_sha256,
+        _ => false,
+    }
+}
+
+/// The staged tree as it is on disk now: its tree hash (execute bits as
+/// staged) must still be the previewed `contentSha256`, and the consent
+/// fingerprint recomputed from its manifest the previewed one. Blocking.
+fn verify_staged(staged: &StagedPackage) -> Result<(), InstallError> {
+    let refuse = |message: String| InstallError::NotEligible {
+        instance: staged.manifest.id.to_string(),
+        message,
+    };
+    let digest = digest_tree(&staged.root, ExecutableBits::Listed(&staged.executables))
+        .map_err(|error| refuse(format!("the staged files cannot be read: {error}")))?;
+    if digest.content_sha256 != staged.content_sha256 {
+        return Err(refuse(
+            "the staged files changed since the preview; preview again".to_owned(),
+        ));
+    }
+    let manifest = store::read_manifest(&staged.root)?;
+    if consent_sha256(&manifest.grants(), &staged.content_sha256) != staged.consent_sha256 {
+        return Err(refuse(
+            "the staged manifest changed since the preview; preview again".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Before a same-tree reinstall stops anything: the record is still the one
+/// previewed (a read of the atomically replaced `records.json`; `place`
+/// checks again under the lock), a pending cleanup of the id is replayed,
+/// and the installed directory is hashed. `Ok(true)` when it no longer
+/// matches and must be replaced (what runs from it is drained first);
+/// `Ok(false)` when it is intact and will be reused (nothing stops for the
+/// placement).
+async fn reinstall_replaces(
+    ctx: &Arc<ExtensionsCtx>,
+    pending: &PendingPreview,
+) -> Result<bool, InstallError> {
+    let id = pending.staged.manifest.id.clone();
+    replay_cleanup_of(ctx, &InstanceId::installed(id.clone())).await?;
+    let records = store::load_records(ctx).await?;
+    if !expected_matches(&pending.expected, records.get(&id)) {
+        return Err(InstallError::RecordChanged { id });
+    }
+    let layout = ctx.layout.clone();
+    let content = pending.staged.content_sha256.clone();
+    let executables = pending.staged.executables.clone();
+    let intact =
+        store::off_thread(move || store::revision_intact(&layout, &id, &content, &executables))
+            .await?;
+    Ok(!intact)
 }
 
 /// The official channel's three-way check at confirm: a fresh `/resolve`
@@ -850,7 +1011,9 @@ mod tests {
             .expect("confirm");
         assert!(done.enabled && !done.settings_need_repair);
         let record = kit.record("acme.board");
-        assert_eq!(record.generation, RecordGeneration::new(1));
+        // A fresh record's generation is unique across reinstalls (clock
+        // based), never the counter's first value.
+        assert!(record.generation > RecordGeneration::new(1));
         assert!(record.enabled);
         assert!(kit
             .revision_dir("acme.board")

@@ -160,7 +160,7 @@ where
 /// `work` gets the layout and the guard for other writes under the same
 /// lock. The lock is released when this returns; a committed change
 /// refreshes the in-memory view of the records
-/// (`transition::remember_records`).
+/// (`transition::remember_records`) before the lock is released.
 pub(super) async fn update_records<T, F>(
     ctx: &Arc<ExtensionsCtx>,
     work: F,
@@ -174,23 +174,21 @@ where
     let guard = Arc::new(lock(&ctx.layout, ctx.lock_wait).await?);
     let held = Arc::clone(&guard);
     let layout = ctx.layout.clone();
-    let (out, records) = locked(&guard, move || {
+    let owner = Arc::clone(ctx);
+    locked(&guard, move || {
         let guard: &StoreGuard = &held;
         let mut records = load_for_write(&layout, guard)?;
         let before = records.clone();
         let out = work(&layout, guard, &mut records)?;
-        if records == before {
-            return Ok((out, None));
+        if records != before {
+            save_records(&layout, guard, &records)?;
+            // Published while the lock still orders the writers, so two
+            // commits never refresh the memory in the reverse order.
+            super::transition::remember_records(&owner, &records);
         }
-        save_records(&layout, guard, &records)?;
-        Ok((out, Some(records)))
+        Ok(out)
     })
-    .await?;
-    drop(guard);
-    if let Some(records) = records {
-        super::transition::remember_records(ctx, &records);
-    }
-    Ok(out)
+    .await
 }
 
 /// Changes the record of `id` with `change` and commits it (generation
@@ -229,8 +227,29 @@ pub(super) fn commit_change(record: &mut InstallRecord) {
     record.updated_at_ms = now_ms();
 }
 
-/// The first generation of a fresh record.
-pub(super) const FIRST_GENERATION: RecordGeneration = RecordGeneration::new(1);
+/// The generation of a fresh record of `records` (computed under the lock
+/// that writes it): the clock in microseconds, and past every generation in
+/// the file. An uninstalled record is gone from the file, so a counter from
+/// 1 would hand an id reinstalled later the generation it had before, and a
+/// preview or settings form of the removed install would match the new one;
+/// a record's generation grows by one per committed change, each an atomic
+/// file write, far slower than one per microsecond. Microseconds stay below
+/// 2^53 (JSON numbers in the interface) for centuries.
+pub(super) fn fresh_generation(records: &InstallRecords) -> RecordGeneration {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let past = records
+        .extensions
+        .values()
+        .map(|record| record.generation.next())
+        .max()
+        .unwrap_or_default();
+    RecordGeneration::new(now)
+        .max(past)
+        .max(RecordGeneration::new(1))
+}
 
 /// The manifest in the package root `dir`, parsed (not validated against
 /// this Codeg: the eligibility check does that).
@@ -529,23 +548,6 @@ pub fn save_settings_snapshot(
     atomic::create_dir_all_durable(&dir).map_err(io_at(&dir))?;
     let path = layout.settings_snapshot_file(instance, generation);
     atomic::write_json(&path, snapshot).map_err(io_at(&path))
-}
-
-/// Deletes one settings snapshot file (a snapshot written for a switch
-/// that did not commit); a missing file is fine.
-pub(super) fn remove_settings_snapshot(
-    layout: &ExtensionsLayout,
-    guard: &StoreGuard,
-    instance: &InstanceId,
-    generation: SettingsGeneration,
-) -> Result<(), InstallError> {
-    let _ = guard;
-    let path = layout.settings_snapshot_file(instance, generation);
-    match fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(InstallError::Io { path, error }),
-    }
 }
 
 /// Reads one settings snapshot; `None` when the file is missing.

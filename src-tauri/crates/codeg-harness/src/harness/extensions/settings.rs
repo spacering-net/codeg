@@ -151,18 +151,19 @@ pub async fn launch_settings(
     .await
 }
 
-/// What a revision switch does with the settings.
+/// What a revision switch does with the settings. Nothing of it is on disk
+/// yet: [`commit_plan`] writes it in the switch's record write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsPlan {
-    /// The snapshot the new record names (`None` when the new revision
-    /// declares no settings).
-    pub binding: Option<SettingsBinding>,
+    /// Values for a new snapshot, written under the lock of the record
+    /// write that names it (cases 1 and 2); `None` keeps [`Self::keep`].
+    pub write: Option<SettingsSnapshot>,
+    /// The binding the new record keeps when nothing is written: the old
+    /// one (case 3), or none when the new revision declares no settings.
+    pub keep: Option<SettingsBinding>,
     /// Set when the settings do not fit the new revision: it is switched to
     /// but stays inactive until they are repaired.
     pub repair: Option<SettingsRepair>,
-    /// A snapshot written for this switch, not yet referenced by any
-    /// record: deleted again if the switch does not commit.
-    pub written: Option<SettingsGeneration>,
 }
 
 /// Plan §3.2 for an update or a source replacement of `instance`, under the
@@ -178,17 +179,19 @@ pub struct SettingsPlan {
 ///    secret keys only), check the result
 ///    (`validate_migration_result`), write it as a new snapshot;
 /// 3. otherwise (no migration, version not larger, migration failed or
-///    invalid): keep the old snapshot unreferenced-but-intact and return a
-///    `repair` marker.
+///    invalid): keep the old snapshot and return a `repair` marker.
 ///
-/// The old values stay on disk until the record write succeeds. A required
-/// secret not yet set also gives a `repair` marker.
+/// Writes nothing: the new snapshot is written by [`commit_plan`] under the
+/// same `extensions.lock` acquisition as the record write that names it, so
+/// another Codeg's startup recovery never finds it unreferenced, and a
+/// switch that does not commit leaves nothing behind. A required secret not
+/// yet set also gives a `repair` marker.
 ///
-/// In case 3 the plan keeps naming the old snapshot (`binding` is
-/// `current`), so the settings form shows the old values to repair and a
-/// later retry still has them; startup recovery keeps what a record names.
-/// A required secret that is missing does not stop the values from being
-/// carried over or migrated (secrets are set one at a time, in the form).
+/// In case 3 the plan keeps naming the old snapshot (`keep` is `current`),
+/// so the settings form shows the old values to repair and a later retry
+/// still has them; startup recovery keeps what a record names. A required
+/// secret that is missing does not stop the values from being carried over
+/// or migrated (secrets are set one at a time, in the form).
 pub async fn plan_switch(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
@@ -199,9 +202,9 @@ pub async fn plan_switch(
 ) -> Result<SettingsPlan, InstallError> {
     let Some(schema) = manifest.settings_schema().cloned() else {
         return Ok(SettingsPlan {
-            binding: None,
+            write: None,
+            keep: None,
             repair: None,
-            written: None,
         });
     };
     let layout = ctx.layout.clone();
@@ -248,7 +251,6 @@ pub async fn plan_switch(
     };
     match fitted {
         Ok(values) => {
-            let generation = save_plan_snapshot(ctx, instance, current, &schema, values).await?;
             let missing = missing_required_secrets(&schema, &set_keys);
             let repair = (!missing.is_empty()).then(|| SettingsRepair {
                 issues: missing
@@ -258,23 +260,43 @@ pub async fn plan_switch(
                 since_ms: now_ms(),
             });
             Ok(SettingsPlan {
-                binding: Some(SettingsBinding {
-                    generation,
-                    schema_version: schema.version,
-                }),
+                write: Some(SettingsSnapshot::new(schema.version, values)),
+                keep: None,
                 repair,
-                written: Some(generation),
             })
         }
         Err(issues) => Ok(SettingsPlan {
-            binding: current,
+            write: None,
+            keep: current,
             repair: Some(SettingsRepair {
                 issues,
                 since_ms: now_ms(),
             }),
-            written: None,
         }),
     }
+}
+
+/// The settings part of a switch's record write, under its lock: writes
+/// `write` as the next snapshot of `instance` (after the highest on disk and
+/// after `bound`, the generation the record names now) and returns its
+/// binding; without one, returns `keep`. Blocking.
+pub(super) fn commit_plan(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    instance: &InstanceId,
+    bound: Option<SettingsGeneration>,
+    write: Option<SettingsSnapshot>,
+    keep: Option<SettingsBinding>,
+) -> Result<Option<SettingsBinding>, InstallError> {
+    let Some(snapshot) = write else {
+        return Ok(keep);
+    };
+    let generation = store::next_settings_generation(layout, instance, bound)?;
+    store::save_settings_snapshot(layout, guard, instance, generation, &snapshot)?;
+    Ok(Some(SettingsBinding {
+        generation,
+        schema_version: snapshot.schema_version,
+    }))
 }
 
 // ── Internals ──────────────────────────────────────────────────────────
@@ -398,24 +420,20 @@ pub(super) fn stored_values(
     }
 }
 
-/// The secret fields of `schema` with a value for `instance`: the keys the
-/// index lists, each confirmed by the backend. Blocking.
+/// The secret fields of `schema` with a value for `instance`, as the
+/// backend answers for each declared secret field. The key index is not
+/// consulted: it only drives the uninstall cleanup, and a value restored
+/// with a backup (server mode's `settings-secrets.json`) is there even when
+/// the index no longer lists its key. Blocking.
 pub(super) fn secret_keys_set(
     layout: &ExtensionsLayout,
     secrets: &dyn SecretBackend,
     instance: &InstanceId,
     schema: &SettingsSchema,
 ) -> Result<BTreeSet<String>, SettingsError> {
-    let index = secrets_index::read_index(layout).map_err(storage)?;
-    let recorded: BTreeSet<String> =
-        secrets_index::recorded_keys(&index, instance, SecretStore::Settings)
-            .into_iter()
-            .collect();
+    let _ = layout;
     let mut set = BTreeSet::new();
     for field in schema.secret_fields() {
-        if !recorded.contains(field.key.as_str()) {
-            continue;
-        }
         match secrets.get(instance, SecretStore::Settings, &field.key) {
             Ok(Some(_)) => {
                 set.insert(field.key.as_str().to_owned());
@@ -434,13 +452,9 @@ fn secret_values(
     instance: &InstanceId,
     schema: &SettingsSchema,
 ) -> Result<Map<String, Value>, SettingsError> {
-    let index = secrets_index::read_index(layout).map_err(storage)?;
-    let recorded = secrets_index::recorded_keys(&index, instance, SecretStore::Settings);
+    let _ = layout;
     let mut values = Map::new();
     for field in schema.secret_fields() {
-        if !recorded.iter().any(|key| key == field.key.as_str()) {
-            continue;
-        }
         match secrets.get(instance, SecretStore::Settings, &field.key) {
             Ok(Some(value)) => {
                 values.insert(
@@ -721,12 +735,44 @@ async fn write_secret_value(
     let owner = instance.clone();
     let field = key.clone();
     let token = lease.token.clone();
+    let target = *expected;
+    let links = Arc::clone(ctx);
     store::locked(&guard, move || {
         let guard: &StoreGuard = &held;
         if !token.is_valid() {
             return Err(InstallError::NotFound {
                 instance: owner.to_string(),
             });
+        }
+        // Checked again under the lock: another Codeg on this data
+        // directory may have uninstalled or replaced it meanwhile.
+        let now = match &owner {
+            InstanceId::Installed(id) => {
+                store::load_records_blocking(&layout)?
+                    .get(id)
+                    .map(|record| SettingsTarget::Installed {
+                        record: record.generation,
+                    })
+            }
+            InstanceId::Dev(id) => {
+                dev_link::link_record(&links, id).map(|link| SettingsTarget::Dev {
+                    link: link.generation,
+                })
+            }
+        };
+        match now {
+            None => {
+                return Err(InstallError::NotFound {
+                    instance: owner.to_string(),
+                })
+            }
+            Some(now) if now != target => {
+                return Err(InstallError::from(SettingsError::Stale {
+                    expected: target,
+                    current: now,
+                }))
+            }
+            Some(_) => {}
         }
         match value {
             Some(value) => {
@@ -879,39 +925,6 @@ async fn notify_changed(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) {
             "[extensions] settings/changed not sent: {error}"
         ),
     }
-}
-
-/// Writes the snapshot a revision switch carries or migrates (the next
-/// generation; not yet named by the record).
-async fn save_plan_snapshot(
-    ctx: &Arc<ExtensionsCtx>,
-    instance: &InstanceId,
-    current: Option<SettingsBinding>,
-    schema: &SettingsSchema,
-    values: Map<String, Value>,
-) -> Result<SettingsGeneration, InstallError> {
-    let guard = Arc::new(store::lock(&ctx.layout, ctx.lock_wait).await?);
-    let held = Arc::clone(&guard);
-    let layout = ctx.layout.clone();
-    let owner = instance.clone();
-    let schema_version = schema.version;
-    store::locked(&guard, move || {
-        let guard: &StoreGuard = &held;
-        let generation = store::next_settings_generation(
-            &layout,
-            &owner,
-            current.map(|binding| binding.generation),
-        )?;
-        store::save_settings_snapshot(
-            &layout,
-            guard,
-            &owner,
-            generation,
-            &SettingsSnapshot::new(schema_version, values),
-        )?;
-        Ok(generation)
-    })
-    .await
 }
 
 /// Step 2 of [`plan_switch`]: the migration run of the new revision.

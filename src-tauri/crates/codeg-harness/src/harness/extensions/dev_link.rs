@@ -385,22 +385,36 @@ pub async fn unlink(
     }
     let lease = transition::take_over(ctx, &instance, SwitchOp::DevUnlink);
     transition::drain_logged(ctx, &instance, RevokeReason::Unlinked).await;
-    let removed = remove_link(ctx, id);
+    let removed = remove_link(ctx, id).map(|state| state.record.generation);
     drop(lease);
     transition::set_blocked(ctx, &instance, None);
     transition::announce(ctx, Some(&instance));
-    if removed.is_some_and(|state| state.record.paused_installed) {
-        resume_installed(ctx, id).await;
-    }
+    // The installed copy runs again if it should: paused by this link, or
+    // installed or enabled while the link was in place.
+    resume_installed(ctx, id, removed).await;
     Ok(DevUnlinkResponse { unlinked: true })
 }
 
-/// The installed copy a link paused: its intent cleared, activated again
-/// through the eligibility check when it is enabled.
-async fn resume_installed(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) {
+/// The installed copy once the link of generation `unlinked` is gone: the
+/// pause that link (or an earlier link it replaced) wrote is cleared (a
+/// pause of a newer link is left to that link), and the copy is activated again through the
+/// eligibility check when it should run (that check also refuses while any
+/// link of the id is in place).
+async fn resume_installed(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    unlinked: Option<LinkGeneration>,
+) {
     let installed = InstanceId::installed(id.clone());
-    let cleared = store::modify_record(ctx, id, |record| {
-        if matches!(record.stop_intent, Some(StopIntent::PauseForDevLink { .. })) {
+    let cleared = store::modify_record(ctx, id, move |record| {
+        // Generations only grow: a pause of this link, or of an earlier
+        // link of the id it replaced, is cleared; one a newer link wrote
+        // (made while this unlink ran) stays.
+        let ours = matches!(
+            (record.stop_intent.as_ref(), unlinked),
+            (Some(StopIntent::PauseForDevLink { link, .. }), Some(unlinked)) if *link <= unlinked
+        );
+        if ours {
             record.stop_intent = None;
         }
         Ok(())
@@ -419,7 +433,11 @@ async fn resume_installed(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) {
         }
     };
     transition::announce(ctx, Some(&installed));
-    if !record.enabled || record.stop_intent.is_some() {
+    if !record.enabled
+        || record.stop_intent.is_some()
+        || record.suspension.is_some()
+        || transition::current_activation(ctx, &installed).is_some()
+    {
         return;
     }
     let started = match transition::acquire(ctx, &installed, SwitchOp::Enable).await {
@@ -508,6 +526,12 @@ pub async fn handle_reload(
     let host = ctx.host.clone();
     let folder = link.path.clone();
     let inspected = store::off_thread(move || inspect_folder(&host, &folder)).await;
+    // The folder was read off the async threads: an unlink (or an unlink
+    // and a new link) may have happened meanwhile. Nothing of a link that is
+    // no longer this request's is touched.
+    if !lease.token.is_valid() || !is_generation(ctx, &id, request.generation) {
+        return Ok(ReloadOutcome::Stale);
+    }
     let stopped = |message: String| ReloadOutcome::Stopped { message };
     let package = match inspected {
         Ok(package) if package.manifest.id == id => package,

@@ -26,6 +26,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use codeg_extension::ids::{ExtensionId, InstanceId};
 use codeg_extension::install::{
@@ -35,6 +36,7 @@ use codeg_extension::runtime::RevokeReason;
 
 use crate::harness::types::{Installed, ItemStatus, Resolved, VersionStatus};
 
+use super::eligibility::Ineligible;
 use super::transition::{self, hold, SwitchOp};
 use super::{store, ExtensionsCtx, InstallError};
 
@@ -198,10 +200,31 @@ pub async fn enforce(
     Ok(actions)
 }
 
+/// How long a suspension whose record write failed waits before trying the
+/// write again, and how often it tries.
+const PERSIST_RETRY_EVERY: Duration = Duration::from_secs(60);
+const PERSIST_RETRIES: u32 = 10;
+
+/// What the first write of a suspension found.
+enum FirstWrite {
+    /// Written (or the record was already suspended).
+    Written,
+    /// The answer no longer applies, or an uninstall is pending (it ends
+    /// the extension anyway): nothing to do.
+    Stale,
+}
+
 /// One suspension: under the lock, the record must still be the official
 /// install the answer was asked about; the `Suspend` intent is written
 /// first, then switch ownership is taken over and the activation drained,
-/// then the suspension is recorded and the intent cleared.
+/// then (under the lock again, the answer checked again against the record)
+/// the suspension is recorded and the intent cleared.
+///
+/// A failed intent write does not leave the code running: the activation
+/// is revoked and drained all the same (every later activation asks SRN
+/// afresh and is refused), and the suspension is written after the drain;
+/// when that fails too, the instance shows as suspended, the write is
+/// retried in the background and the failure is returned.
 async fn suspend(
     ctx: &Arc<ExtensionsCtx>,
     candidate: Candidate,
@@ -209,30 +232,42 @@ async fn suspend(
     let Candidate { id, reason, answer } = candidate;
     let at_ms = now_ms();
     let target = id.clone();
-    let intent_reason = reason.clone();
+    let intent = StopIntent::Suspend {
+        reason: reason.clone(),
+        requested_at_ms: at_ms,
+    };
+    let written_intent = intent.clone();
     let checked = answer.clone();
-    let applies = store::update_records(ctx, move |_layout, _guard, records| {
+    let written = store::update_records(ctx, move |_layout, _guard, records| {
         let Some(record) = records.extensions.get_mut(&target) else {
-            return Ok(false);
+            return Ok(FirstWrite::Stale);
         };
-        if !answer_applies(record, &checked) {
-            return Ok(false);
+        if !answer_applies(record, &checked)
+            || matches!(record.stop_intent, Some(StopIntent::Uninstall { .. }))
+        {
+            return Ok(FirstWrite::Stale);
         }
         if record.suspension.is_some() {
-            return Ok(true);
+            return Ok(FirstWrite::Written);
         }
-        record.stop_intent = Some(StopIntent::Suspend {
-            reason: intent_reason,
-            requested_at_ms: at_ms,
-        });
+        record.stop_intent = Some(written_intent);
         store::commit_change(record);
-        Ok(true)
+        Ok(FirstWrite::Written)
     })
-    .await?;
-    if !applies {
-        return Ok(GuardAction::Stale { id });
-    }
+    .await;
     let instance = InstanceId::installed(id.clone());
+    let failed = match written {
+        Ok(FirstWrite::Stale) => return Ok(GuardAction::Stale { id }),
+        Ok(FirstWrite::Written) => None,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::guard",
+                %id,
+                "[extensions] the suspension could not be written yet; stopping it anyway: {error}"
+            );
+            Some(error)
+        }
+    };
     transition::announce(ctx, Some(&instance));
     let lease = transition::take_over(ctx, &instance, SwitchOp::Suspend);
     let revoke = match reason {
@@ -245,17 +280,20 @@ async fn suspend(
         revision: answer.asked.revision,
         at_ms,
     };
-    store::modify_record(ctx, &id, move |record| {
-        if record.suspension.is_none() {
-            record.suspension = Some(suspension);
-        }
-        if matches!(record.stop_intent, Some(StopIntent::Suspend { .. })) {
-            record.stop_intent = None;
-        }
-        Ok(())
-    })
-    .await?;
+    let recorded = record_suspension(ctx, &id, &answer, &suspension, &intent).await;
     drop(lease);
+    if let Err(error) = recorded {
+        transition::set_blocked(
+            ctx,
+            &instance,
+            Some(Ineligible::Suspended {
+                reason: reason.clone(),
+            }),
+        );
+        spawn_persist_retry(ctx, id.clone(), answer, suspension, intent);
+        transition::announce(ctx, Some(&instance));
+        return Err(failed.unwrap_or(error));
+    }
     transition::announce(ctx, Some(&instance));
     tracing::warn!(
         target: "codeg_lib::harness::extensions::guard",
@@ -264,6 +302,76 @@ async fn suspend(
         "[extensions] SRN no longer vouches for the installed revision: suspended"
     );
     Ok(GuardAction::Suspended { id, reason })
+}
+
+/// The last write of a suspension, under the lock: only while the record is
+/// still the official install `answer` was asked about (an uninstall and a
+/// reinstall, or an update, during the drain make it another one), the
+/// suspension is set; the intent is cleared only when it is still `intent`.
+async fn record_suspension(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    answer: &SrnAnswer,
+    suspension: &Suspension,
+    intent: &StopIntent,
+) -> Result<(), InstallError> {
+    let target = id.clone();
+    let answer = answer.clone();
+    let suspension = suspension.clone();
+    let intent = intent.clone();
+    store::update_records(ctx, move |_layout, _guard, records| {
+        let Some(record) = records
+            .extensions
+            .get_mut(&target)
+            .filter(|record| answer_applies(record, &answer))
+        else {
+            return Ok(());
+        };
+        let before = record.clone();
+        if record.suspension.is_none() {
+            record.suspension = Some(suspension);
+        }
+        if record.stop_intent.as_ref() == Some(&intent) {
+            record.stop_intent = None;
+        }
+        if *record != before {
+            store::commit_change(record);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Tries [`record_suspension`] again every [`PERSIST_RETRY_EVERY`], at most
+/// [`PERSIST_RETRIES`] times, until it is written or the installer shuts
+/// down (the next update check would find it unsuspended and act again).
+fn spawn_persist_retry(
+    ctx: &Arc<ExtensionsCtx>,
+    id: ExtensionId,
+    answer: SrnAnswer,
+    suspension: Suspension,
+    intent: StopIntent,
+) {
+    let ctx = Arc::clone(ctx);
+    tokio::spawn(async move {
+        for _ in 0..PERSIST_RETRIES {
+            tokio::select! {
+                _ = ctx.shutdown.cancelled() => return,
+                _ = tokio::time::sleep(PERSIST_RETRY_EVERY) => {}
+            }
+            match record_suspension(&ctx, &id, &answer, &suspension, &intent).await {
+                Ok(()) => {
+                    transition::announce(&ctx, Some(&InstanceId::installed(id.clone())));
+                    return;
+                }
+                Err(error) => tracing::warn!(
+                    target: "codeg_lib::harness::extensions::guard",
+                    %id,
+                    "[extensions] the suspension is still not written: {error}"
+                ),
+            }
+        }
+    });
 }
 
 #[cfg(test)]

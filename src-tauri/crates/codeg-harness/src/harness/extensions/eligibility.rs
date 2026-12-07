@@ -132,6 +132,11 @@ pub async fn check_installed(
             reason: suspension.reason.clone(),
         }));
     }
+    // A live development link of the id runs instead, whatever the record
+    // says (installed or enabled while the link was in place).
+    if dev_link::link_record(ctx, &record.id).is_some() {
+        return Ok(Eligibility::Ineligible(Ineligible::PausedForDevLink));
+    }
     let instance = InstanceId::installed(record.id.clone());
     let layout = ctx.layout.clone();
     let host = ctx.host.clone();
@@ -431,8 +436,10 @@ pub(super) fn vouches(record: &InstallRecord, answer: &SrnAnswer) -> Option<Inel
 }
 
 /// Step 4: a fresh `/resolve` of the record's SRN item and revision.
-/// `Ok(None)` when SRN vouches for it; never changes the record (the guard
-/// does that from the update check).
+/// `Ok(None)` when SRN vouches for it, or when the catalog is switched off
+/// on this Codeg (`CODEG_HARNESS=off`, D39: installed extensions keep
+/// running); never changes the record (the guard does that from the update
+/// check).
 pub async fn check_official(
     ctx: &Arc<ExtensionsCtx>,
     record: &InstallRecord,
@@ -444,6 +451,11 @@ pub async fn check_official(
     };
     let asked = Installed { id, revision };
     let harness = (ctx.harness)();
+    if !harness.enabled() {
+        // `CODEG_HARNESS=off` (D39): installed extensions run as they are;
+        // the local checks (record, files, consent, settings) still hold.
+        return Ok(None);
+    }
     let answers = harness.resolve(std::slice::from_ref(&asked)).await;
     Ok(match answers {
         Err(error) => Some(Ineligible::OfficialUnverified {

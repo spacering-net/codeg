@@ -330,8 +330,10 @@ const NO_KEYRING: &str = "the OS keyring is not used by codeg-server";
 pub fn set_secret_in(service: &str, account: &str, value: &str) -> Result<(), String> {
     let entry =
         keyring::Entry::new(service, account).map_err(|e| format!("keyring init error: {e}"))?;
+    // The byte interface: on Windows the text one stores UTF-16, which
+    // halves the room under the credential store's 2,560-byte limit.
     entry
-        .set_password(value)
+        .set_secret(value.as_bytes())
         .map_err(|e| format!("keyring set error: {e}"))
 }
 
@@ -342,8 +344,10 @@ pub fn set_secret_in(service: &str, account: &str, value: &str) -> Result<(), St
 pub fn get_secret_in(service: &str, account: &str) -> Result<Option<String>, String> {
     let entry =
         keyring::Entry::new(service, account).map_err(|e| format!("keyring init error: {e}"))?;
-    match entry.get_password() {
-        Ok(value) => Ok(Some(value)),
+    match entry.get_secret() {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "keyring get error: the stored value is not UTF-8".to_string()),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(format!("keyring get error: {e}")),
     }

@@ -35,9 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use codeg_extension::cli_wire::{InstallConfirmResponse, UninstallResponse};
 use codeg_extension::contrib::{InstallsChanged, INSTALLS_CHANGED_EVENT};
 use codeg_extension::gate::ExpectedActivation;
-use codeg_extension::ids::{
-    ActivationRef, ContentSha256, ExtensionId, InstanceId, RecordGeneration,
-};
+use codeg_extension::ids::{ActivationRef, ContentSha256, ExtensionId, InstanceId};
 // CCR(K0b-rt-1): `ExtensionListItem` is in `codeg_extension::install::view`.
 use codeg_extension::install::{
     now_ms, CleanupReplay, ExtensionListItem, InstallRecord, InstallRecords, PreviousRevision,
@@ -46,7 +44,7 @@ use codeg_extension::install::{
 use codeg_extension::runtime::{
     LifecycleError, RevokeOutcome, RevokeReason, RunMode, StartOutcome, SwitchToken,
 };
-use codeg_extension::settings::SettingsGeneration;
+use codeg_extension::settings::SettingsSnapshot;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::db::entities::extension_storage;
@@ -54,7 +52,7 @@ use crate::web::event_bridge::emit_event;
 
 use super::eligibility::{self, Eligibility, Ineligible};
 use super::install::{self, ExpectedRecord, PendingPreview};
-use super::store::{self, RecoveryReport, StoreGuard};
+use super::store::{self, RecoveryReport};
 use super::{dev_link, guard, secrets_index, settings, view, ExtensionsCtx, InstallError};
 
 /// What a switch is doing (logs, and whether it may be taken over).
@@ -598,18 +596,29 @@ pub(super) async fn drain_logged(
 
 /// Writes `intent` into `id`'s record (atomic, under `extensions.lock`) and
 /// returns the new record. The answer to the user waits for this write.
+///
+/// A pending `Uninstall` intent is never replaced (a disable, a suspension,
+/// a pause or a second uninstall arriving while it drains): the record
+/// keeps it, and the uninstall still finishes. The record returned says
+/// which intent is in effect.
 pub async fn write_stop_intent(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
     intent: StopIntent,
 ) -> Result<InstallRecord, InstallError> {
     let record = store::modify_record(ctx, id, move |record| {
-        record.stop_intent = Some(intent);
+        if !is_uninstall_intent(&record.stop_intent) {
+            record.stop_intent = Some(intent);
+        }
         Ok(())
     })
     .await?;
     announce(ctx, Some(&InstanceId::installed(id.clone())));
     Ok(record)
+}
+
+fn is_uninstall_intent(intent: &Option<StopIntent>) -> bool {
+    matches!(intent, Some(StopIntent::Uninstall { .. }))
 }
 
 fn is_disable_intent(intent: &Option<StopIntent>) -> bool {
@@ -652,24 +661,42 @@ pub async fn set_enabled(
         // The intent first, durably; the drain happens even when the write
         // failed (the activation stays invalid in memory), and the failure
         // is reported.
-        let written = write_stop_intent(
-            ctx,
-            id,
-            StopIntent::Disable {
-                requested_at_ms: now_ms(),
-            },
-        )
-        .await;
+        let intent = StopIntent::Disable {
+            requested_at_ms: now_ms(),
+        };
+        let written = write_stop_intent(ctx, id, intent.clone()).await;
         drain_logged(ctx, &instance, RevokeReason::Disabled).await;
-        written?;
-        store::modify_record(ctx, id, |record| {
+        let written = written?;
+        // Applied to the install the intent was written to (an uninstall
+        // and a reinstall meanwhile make it another one: left alone); the
+        // intent cleared only when it is still this one.
+        let installed_at_ms = written.installed_at_ms;
+        let finished = store::update_records(ctx, move |_layout, _guard, records| {
+            let Some(record) = records
+                .extensions
+                .get_mut(&written.id)
+                .filter(|record| record.installed_at_ms == installed_at_ms)
+            else {
+                return Ok(false);
+            };
+            let before = record.clone();
             record.enabled = false;
-            if is_disable_intent(&record.stop_intent) {
+            if record.stop_intent.as_ref() == Some(&intent) {
                 record.stop_intent = None;
             }
-            Ok(())
+            if *record != before {
+                store::commit_change(record);
+            }
+            Ok(true)
         })
         .await?;
+        if !finished {
+            tracing::info!(
+                target: "codeg_lib::harness::extensions::transition",
+                %instance,
+                "[extensions] the disabled install was replaced meanwhile; left as it is"
+            );
+        }
         announce(ctx, Some(&instance));
         drop(lease);
     }
@@ -695,28 +722,52 @@ pub async fn uninstall(
     )
     .await;
     drain_logged(ctx, &instance, RevokeReason::Uninstalled).await;
-    written?;
-    finish_uninstall(ctx, id).await?;
+    let written = written?;
+    // The intent in effect (an uninstall already pending keeps its own).
+    if let Some(intent) = written.stop_intent {
+        finish_uninstall(ctx, id, intent).await?;
+    }
     drop(lease);
     Ok(UninstallResponse { removed: true })
 }
 
 /// The part of an uninstall after the drain (also the replay of an
-/// `Uninstall` stop intent): under `extensions.lock`, the cleanup log entry,
-/// the secrets, the files and the record; then the instance's storage rows.
-async fn finish_uninstall(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) -> Result<(), InstallError> {
+/// `Uninstall` stop intent): under `extensions.lock`, only while the record
+/// still carries `intent` (an overlapping uninstall that finished first, or
+/// a reinstall after it, leaves nothing for this one to do), the cleanup
+/// log entry, the secrets, the files and the record; then the instance's
+/// storage rows.
+async fn finish_uninstall(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    intent: StopIntent,
+) -> Result<(), InstallError> {
     let instance = InstanceId::installed(id.clone());
     let secrets = Arc::clone(&ctx.secrets);
     let probe = instance.clone();
     let target = id.clone();
     let finished = store::update_records(ctx, move |layout, guard, records| {
+        let ours = records
+            .get(&target)
+            .is_some_and(|record| record.stop_intent.as_ref() == Some(&intent));
+        if !ours || !matches!(intent, StopIntent::Uninstall { .. }) {
+            return Ok(None);
+        }
         secrets_index::begin_cleanup(layout, guard, &probe)?;
         let finished = secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe)?;
         store::remove_extension_files(layout, guard, &target)?;
         records.extensions.remove(&target);
-        Ok(finished)
+        Ok(Some(finished))
     })
     .await?;
+    let Some(finished) = finished else {
+        tracing::info!(
+            target: "codeg_lib::harness::extensions::transition",
+            %instance,
+            "[extensions] the uninstall was finished by another operation"
+        );
+        return Ok(());
+    };
     if !finished {
         tracing::warn!(
             target: "codeg_lib::harness::extensions::transition",
@@ -803,19 +854,21 @@ pub async fn switch_revision(
         .await?
         .get(&id)
         .cloned()
+        .filter(|record| record.generation == generation && record.content_sha256 == old_content)
         .ok_or_else(|| InstallError::RecordChanged { id: id.clone() })?;
 
     // Steps 1–3 of the runtime state switch: the old activation is gone
     // before anything of the new revision runs.
     drain_logged(ctx, &instance, RevokeReason::Updated).await;
 
-    let record = match commit_switch(ctx, lease, &pending, &old, generation).await {
-        Ok(record) => record,
+    let committed = match commit_switch(ctx, lease, &pending, &old).await {
+        Ok(committed) => committed,
         Err(error) => {
             roll_back(ctx, lease, &id, &old_content).await;
             return Err(error);
         }
     };
+    let record = committed.record.clone();
     announce(ctx, Some(&instance));
     if let Some(previous) = &old.previous {
         drop_unreferenced_revision(ctx, &id, &previous.content_sha256).await;
@@ -829,7 +882,7 @@ pub async fn switch_revision(
             }
             Ok(_) => {}
             Err(error) => {
-                revert_switch(ctx, lease, &old, &record).await;
+                revert_switch(ctx, lease, &old, committed).await;
                 return Err(error);
             }
         }
@@ -842,14 +895,30 @@ pub async fn switch_revision(
     })
 }
 
-/// The record write of step 7, after the settings were planned.
+/// What [`commit_switch`] wrote, and what a revert needs.
+struct CommittedSwitch {
+    /// The new record.
+    record: InstallRecord,
+    /// The old record's settings snapshot as it was read under the commit's
+    /// lock (startup recovery of another Codeg on the data directory may
+    /// remove it once nothing names it; a revert writes it back).
+    old_snapshot: Option<SettingsSnapshot>,
+}
+
+/// The record write of step 7: the settings planned (a migration may run),
+/// then under one `extensions.lock` acquisition: ownership and the expected
+/// record (generation and revision) checked, the placed revision directory
+/// hashed again (it must still be the staged tree: another Codeg's startup
+/// recovery removes directories no record names), the planned settings
+/// snapshot written, and the record pointed at the new revision and the
+/// snapshot in one atomic write. Nothing is written for a switch that does
+/// not commit, so nothing needs removing after a failure.
 async fn commit_switch(
     ctx: &Arc<ExtensionsCtx>,
     lease: &SwitchLease,
     pending: &PendingPreview,
     old: &InstallRecord,
-    generation: RecordGeneration,
-) -> Result<InstallRecord, InstallError> {
+) -> Result<CommittedSwitch, InstallError> {
     let id = pending.staged.manifest.id.clone();
     if !lease.token.is_valid() {
         return Err(InstallError::Busy {
@@ -867,12 +936,14 @@ async fn commit_switch(
         &lease.token,
     )
     .await?;
-    let written = plan.written;
     let token = lease.token.clone();
     let staged = pending.staged.clone();
     let provenance = pending.provenance();
+    let instance = lease.instance.clone();
     let target = id.clone();
-    let committed = store::update_records(ctx, move |_layout, _guard, records| {
+    let expected_generation = old.generation;
+    let expected_content = old.content_sha256.clone();
+    store::update_records(ctx, move |layout, guard, records| {
         let record = records
             .extensions
             .get_mut(&target)
@@ -882,9 +953,28 @@ async fn commit_switch(
                 instance: token.instance().to_string(),
             });
         }
-        if record.generation != generation {
+        if record.generation != expected_generation || record.content_sha256 != expected_content {
             return Err(InstallError::RecordChanged { id: target.clone() });
         }
+        if !store::revision_intact(layout, &target, &staged.content_sha256, &staged.executables)? {
+            return Err(InstallError::NotEligible {
+                instance: instance.to_string(),
+                message: "the new revision's files are gone or changed before the switch"
+                    .to_owned(),
+            });
+        }
+        let old_snapshot = match record.settings {
+            Some(binding) => store::load_settings_snapshot(layout, &instance, binding.generation)?,
+            None => None,
+        };
+        let binding = settings::commit_plan(
+            layout,
+            guard,
+            &instance,
+            record.settings.map(|binding| binding.generation),
+            plan.write,
+            plan.keep,
+        )?;
         if record.content_sha256 != staged.content_sha256 {
             record.previous = Some(PreviousRevision {
                 content_sha256: record.content_sha256.clone(),
@@ -897,47 +987,17 @@ async fn commit_switch(
         record.grants = staged.grants.clone();
         record.executables = staged.executables.clone();
         record.source = provenance;
-        record.settings = plan.binding;
+        record.settings = binding;
         record.settings_repair = plan.repair;
         // Only an update the user agreed to lifts a suspension.
         record.suspension = None;
         store::commit_change(record);
-        Ok(record.clone())
-    })
-    .await;
-    if committed.is_err() {
-        if let Some(generation) = written {
-            discard_snapshot(ctx, &lease.instance, generation).await;
-        }
-    }
-    committed
-}
-
-/// Deletes a settings snapshot written for a switch that did not commit
-/// (startup recovery would too; this keeps the directory tidy now).
-async fn discard_snapshot(
-    ctx: &Arc<ExtensionsCtx>,
-    instance: &InstanceId,
-    generation: SettingsGeneration,
-) {
-    let result = async {
-        let guard = Arc::new(store::lock(&ctx.layout, ctx.lock_wait).await?);
-        let held = Arc::clone(&guard);
-        let layout = ctx.layout.clone();
-        let instance = instance.clone();
-        store::locked(&guard, move || {
-            let guard: &StoreGuard = &held;
-            store::remove_settings_snapshot(&layout, guard, &instance, generation)
+        Ok(CommittedSwitch {
+            record: record.clone(),
+            old_snapshot,
         })
-        .await
-    }
-    .await;
-    if let Err(error) = result {
-        tracing::warn!(
-            target: "codeg_lib::harness::extensions::transition",
-            "[extensions] an unused settings snapshot stays until the next startup: {error}"
-        );
-    }
+    })
+    .await
 }
 
 /// Trashes `installs/<id>/<content>/` when no record names it any more (the
@@ -971,10 +1031,12 @@ async fn drop_unreferenced_revision(
     }
 }
 
-/// Before the record write failed: restarts the old revision when this
-/// switch still owns the id, the record still selects `old_content`, is
-/// enabled and has no stop intent. Otherwise it stays stopped.
-async fn roll_back(
+/// After a switch failed before its record write (or a reinstall's
+/// placement failed after the drain): restarts the old revision only when
+/// this switch still owns the id and the record still selects
+/// `old_content`, is enabled and has no stop intent. Otherwise it stays
+/// stopped.
+pub(super) async fn roll_back(
     ctx: &Arc<ExtensionsCtx>,
     lease: &SwitchLease,
     id: &ExtensionId,
@@ -1004,32 +1066,51 @@ async fn roll_back(
 
 /// After the new revision failed to start: the record goes back to `old`
 /// (a new generation) when this switch still owns the id and the record is
-/// still the one it wrote, then the old revision starts again.
+/// still the one it wrote (under the lock; the old revision directory is
+/// the record's `previous`, which recovery keeps, and the old settings
+/// snapshot is written back if it was removed meanwhile), then the old
+/// revision starts again under the rollback conditions (enabled, no stop
+/// intent).
 async fn revert_switch(
     ctx: &Arc<ExtensionsCtx>,
     lease: &SwitchLease,
     old: &InstallRecord,
-    written: &InstallRecord,
+    committed: CommittedSwitch,
 ) {
     if !lease.token.is_valid() {
         return;
     }
     let token = lease.token.clone();
     let old = old.clone();
-    let expected = written.generation;
-    let id = written.id.clone();
-    let reverted = store::update_records(ctx, move |_layout, _guard, records| {
+    let expected = committed.record.generation;
+    let id = committed.record.id.clone();
+    let instance = lease.instance.clone();
+    let old_snapshot = committed.old_snapshot;
+    let reverted = store::update_records(ctx, move |layout, guard, records| {
         let Some(record) = records.extensions.get_mut(&id) else {
             return Ok(false);
         };
         if !token.is_valid() || record.generation != expected {
             return Ok(false);
         }
+        if let (Some(binding), Some(snapshot)) = (old.settings, &old_snapshot) {
+            let gone =
+                store::load_settings_snapshot(layout, &instance, binding.generation)?.is_none();
+            if gone {
+                store::save_settings_snapshot(
+                    layout,
+                    guard,
+                    &instance,
+                    binding.generation,
+                    snapshot,
+                )?;
+            }
+        }
         let generation = record.generation;
         *record = old;
         record.generation = generation;
         store::commit_change(record);
-        Ok(true)
+        Ok(record.enabled && record.stop_intent.is_none())
     })
     .await;
     match reverted {
@@ -1043,7 +1124,7 @@ async fn revert_switch(
                 );
             }
         }
-        Ok(false) => {}
+        Ok(false) => announce(ctx, Some(&lease.instance)),
         Err(error) => tracing::warn!(
             target: "codeg_lib::harness::extensions::transition",
             instance = %lease.instance,
@@ -1076,7 +1157,7 @@ pub async fn replay_stop_intents(
             })
             .await
             .map(|_| ()),
-            StopIntent::Uninstall { .. } => finish_uninstall(ctx, id).await,
+            uninstall @ StopIntent::Uninstall { .. } => finish_uninstall(ctx, id, uninstall).await,
             StopIntent::Suspend {
                 reason,
                 requested_at_ms,
@@ -2023,9 +2104,10 @@ mod tests {
             .expect("write");
         let before = kit.record("acme.board");
 
-        // A crash after the new snapshot was written, before the record
-        // write: the record is old, the snapshot unreferenced and removed by
-        // the recovery.
+        // Planning writes nothing: the new snapshot is written under the
+        // same lock acquisition as the record write that names it, so a
+        // crash (or another Codeg's startup recovery) in between finds no
+        // unreferenced snapshot of this switch.
         let mut v2 = with_settings(
             code_manifest_json("acme.board"),
             json!({ "version": 2, "fields": [field("limit", "integer")] }),
@@ -2041,6 +2123,8 @@ mod tests {
         let lease = acquire(&kit.ctx, &board, SwitchOp::Update)
             .await
             .expect("lease");
+        let snapshots_before =
+            store::latest_settings_generation(kit.layout(), &board).expect("snapshots");
         let plan = settings::plan_switch(
             &kit.ctx,
             &board,
@@ -2052,21 +2136,16 @@ mod tests {
         .await
         .expect("plan");
         drop(lease);
-        let written = plan.written.expect("a new snapshot");
-        assert!(kit
-            .layout()
-            .settings_snapshot_file(&board, written)
-            .is_file());
+        let planned = plan.write.expect("the values carry over");
+        assert_eq!(planned.schema_version, 2);
+        assert_eq!(planned.values.get("limit"), Some(&json!(5)));
+        assert!(plan.repair.is_none());
+        assert_eq!(
+            store::latest_settings_generation(kit.layout(), &board).expect("snapshots"),
+            snapshots_before,
+            "nothing is written before the record write"
+        );
         assert_eq!(kit.record("acme.board"), before);
-        let guard = store::lock(kit.layout(), store::STARTUP_LOCK_WAIT)
-            .await
-            .expect("lock");
-        store::recover(kit.layout(), &guard).expect("recover");
-        drop(guard);
-        assert!(!kit
-            .layout()
-            .settings_snapshot_file(&board, written)
-            .exists());
 
         // The real update: revision and settings together.
         kit.install(spec).await;
