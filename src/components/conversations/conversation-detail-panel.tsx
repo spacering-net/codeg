@@ -565,6 +565,9 @@ const ConversationTabView = memo(function ConversationTabView({
   // one inject slot, taken on its next frame; two hand-backs before then would
   // overwrite each other, so they accumulate and go in together.
   const handBackRef = useRef<PromptInputBlock[]>([])
+  // Message ids of held prompts this tab sent by handle: their echo is what
+  // actually went out, and takes the place of the display copy shown.
+  const heldSendIdsRef = useRef<Set<string>>(new Set())
   const handBackToComposer = useCallback((blocks: PromptInputBlock[]) => {
     const pending = handBackRef.current
     const last = pending[pending.length - 1]
@@ -1145,6 +1148,14 @@ const ConversationTabView = memo(function ConversationTabView({
   // round-trip is enough, and cannot strand the queue: `handleQueueSteer`
   // always clears this in a `finally`, which re-runs the flush effect.
   const [queueSteerInFlight, setQueueSteerInFlight] = useState(false)
+  // Resends of unread notes still trading their note for a prompt handle
+  // (`useSessionFeedback`, plan §7.3 "resend"). The flush holds meanwhile: a
+  // turn it started would clear the notes before the backend kept their
+  // originals, and the later resends would have nothing to send.
+  const [resendsPending, setResendsPending] = useState(0)
+  const handleResendExchange = useCallback((pending: boolean) => {
+    setResendsPending((count) => Math.max(0, count + (pending ? 1 : -1)))
+  }, [])
 
   // Flush queued messages whenever the agent is idle. This is the queue's send
   // engine, covering BOTH:
@@ -1172,6 +1183,7 @@ const ConversationTabView = memo(function ConversationTabView({
     // A row being inserted into the (just-ended) turn is still queued; sending
     // it now would deliver it twice. See `queueSteerInFlight`.
     if (queueSteerInFlight) return
+    if (resendsPending > 0) return
     if (editInFlight) return
     if (msgQueue.length === 0) return
     // setTimeout (not microtask) so a COMPLETE_TURN commit settles first AND so
@@ -1205,6 +1217,7 @@ const ConversationTabView = memo(function ConversationTabView({
     connectionReady,
     runtimeSyncState,
     msgQueue.length,
+    resendsPending,
     queueSteerInFlight,
     editInFlight,
   ])
@@ -1263,9 +1276,13 @@ const ConversationTabView = memo(function ConversationTabView({
             envelope.message_id,
             envelope.blocks
           )
-          if (origin?.kind === "extension") {
+          const sentBy =
+            origin?.kind === "extension" ? origin.instance : undefined
+          const heldSend = heldSendIdsRef.current.delete(envelope.message_id)
+          if (sentBy || heldSend) {
             appendViewerUserTurn(effectiveConversationId, turn, {
-              sentBy: origin.instance,
+              ...(sentBy ? { sentBy } : {}),
+              ...(heldSend ? { replacesCopy: true } : {}),
             })
           } else {
             appendViewerUserTurn(effectiveConversationId, turn)
@@ -1533,14 +1550,20 @@ const ConversationTabView = memo(function ConversationTabView({
       // §7.3): the backend holds it, so the queue takes its handle and the
       // approved display copy rather than the draft — the hooks do not run on
       // it twice. Same queue position and backoff as the busy bounce.
+      // Out of the promoted turns too: the admission runs before the prompt
+      // lock, so another client's turn may have completed meanwhile.
+      const dropUnsentTurn = () =>
+        removeOptimisticTurn(effectiveConversationId, optimisticTurn.id, {
+          alsoPromoted: true,
+        })
       const onRerouted = (held: HeldPrompt) => {
         if (opts?.onTurnInProgress) {
-          removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+          dropUnsentTurn()
           opts.onTurnInProgress()
           return
         }
         lastFlushBounceAtRef.current = Date.now()
-        removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+        dropUnsentTurn()
         const queued = draftFromDisplayCopy(held.display)
         const queueOpts = { promptHandle: held.handle }
         if (fromQueueFlush) {
@@ -1555,7 +1578,7 @@ const ConversationTabView = memo(function ConversationTabView({
       // the composer, and the user is told why. An edited message keeps its
       // text in its own editor instead.
       const onPromptDenied = (error: PromptDeniedError) => {
-        removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
+        dropUnsentTurn()
         if (opts?.fromEdit) {
           notifyPromptDenied(error, false)
           opts.onSendFailed?.()
@@ -1583,6 +1606,9 @@ const ConversationTabView = memo(function ConversationTabView({
       // edit does not wait on it (see `handleEditUserTurn`).
       const onNotSent = () =>
         markOptimisticUnsent(effectiveConversationId, optimisticTurn.id)
+
+      // A held prompt's echo replaces the display copy shown meanwhile.
+      if (opts?.promptHandle) heldSendIdsRef.current.add(optimisticTurn.id)
 
       // Pin the tab if it was a temporary preview (single-click opened)
       if (ownTab && !ownTab.isPinned) {
@@ -2981,6 +3007,7 @@ const ConversationTabView = memo(function ConversationTabView({
     steeredMessageIds: conn.steeredMessageIds,
     onResendAsPrompt: resendFeedbackAsPrompt,
     extensionsEnabled,
+    onResendExchange: handleResendExchange,
   })
   // Composer mid-turn send, over whichever live-feedback channel this session
   // has (native push or the pull tool). Rethrows — MessageInput owns the
@@ -3030,7 +3057,12 @@ const ConversationTabView = memo(function ConversationTabView({
           () => mqMoveToFront(id),
           // Admitted, then rerouted: the row becomes the held prompt.
           (held) =>
-            mqHoldItem(id, draftFromDisplayCopy(held.display), held.handle)
+            mqHoldItem(
+              id,
+              draftFromDisplayCopy(held.display),
+              held.handle,
+              item.draft
+            )
         )
         // Not delivered means the turn ended first, so the row goes out as the
         // next turn instead; say so, as the composer's steer does.

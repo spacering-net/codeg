@@ -332,6 +332,10 @@ export interface ViewerUserTurnMarks {
   /** Rewritten by extensions (`prompt_rewritten`): the echo's blocks are the
    *  approved display copy, which takes the place of the optimistic copy. */
   rewrite?: { sendId: string; extensions: InstanceId[] } | null
+  /** The echo of a held prompt this client sent by its handle: the backend
+   *  may have admitted its original afresh, so the echo's blocks — what was
+   *  actually sent — take the place of the display copy shown meanwhile. */
+  replacesCopy?: boolean
 }
 
 /** The extension traces a user turn shows (`promptExtensionMarkOf`). */
@@ -507,6 +511,10 @@ type Action =
       type: "REMOVE_OPTIMISTIC_TURN"
       conversationId: number
       id: string
+      /** Also out of `localTurns`: a prompt the backend did not take (an
+       *  extension refused or held it) whose copy a turn completing
+       *  meanwhile (another client's) already promoted. */
+      alsoPromoted?: boolean
     }
   | {
       type: "TRUNCATE_AT_TURN"
@@ -3371,10 +3379,27 @@ function reducer(
       const remaining = current.optimisticTurns.filter(
         (t) => t.id !== action.id
       )
+      const promoted = action.alsoPromoted
+        ? current.localTurns.filter(
+            (t) => !(t.id === action.id && t.role === "user")
+          )
+        : current.localTurns
+      const removedOptimistic =
+        remaining.length !== current.optimisticTurns.length
       // Not found → no-op (avoid a needless re-render / identity change).
-      if (remaining.length === current.optimisticTurns.length) return state
+      if (!removedOptimistic && promoted.length === current.localTurns.length)
+        return state
+      if (!removedOptimistic) {
+        return updateSessionInState(state, action.conversationId, (s) => ({
+          ...s,
+          localTurns: promoted,
+        }))
+      }
       return updateSessionInState(state, action.conversationId, (s) => ({
         ...s,
+        ...(promoted.length !== current.localTurns.length
+          ? { localTurns: promoted }
+          : {}),
         optimisticTurns: remaining,
         unsentOptimisticIds: s.unsentOptimisticIds?.filter(
           (id) => id !== action.id
@@ -3458,7 +3483,7 @@ function reducer(
         if (!marks) return captureOnly()
         const marked = withPromptMarks(current, id, marks)
         return captureMarked(
-          marks.rewrite
+          marks.rewrite || marks.replacesCopy
             ? withRewrittenUserTurn(marked, id, action.turn.blocks)
             : marked
         )
@@ -3859,7 +3884,12 @@ export interface RuntimeActions {
     turn: MessageTurn,
     turnToken: string
   ) => void
-  removeOptimisticTurn: (conversationId: number, id: string) => void
+  /** `opts.alsoPromoted`: see `REMOVE_OPTIMISTIC_TURN`. */
+  removeOptimisticTurn: (
+    conversationId: number,
+    id: string,
+    opts?: { alsoPromoted?: boolean }
+  ) => void
   /** Drop the edited message and every turn after it from the view
    *  (`TRUNCATE_AT_TURN`): what its rewind cut from the agent's session.
    *  Returns whether the message was found to cut at. */
@@ -5798,8 +5828,17 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         turn,
         turnToken,
       }),
-    removeOptimisticTurn: (conversationId, id) =>
-      dispatch({ type: "REMOVE_OPTIMISTIC_TURN", conversationId, id }),
+    removeOptimisticTurn: (conversationId, id, opts) =>
+      dispatch(
+        opts?.alsoPromoted
+          ? {
+              type: "REMOVE_OPTIMISTIC_TURN",
+              conversationId,
+              id,
+              alsoPromoted: true,
+            }
+          : { type: "REMOVE_OPTIMISTIC_TURN", conversationId, id }
+      ),
     markOptimisticUnsent: (conversationId, id) =>
       dispatch({ type: "MARK_OPTIMISTIC_UNSENT", conversationId, id }),
     truncateAtTurn: (conversationId, cut) => {

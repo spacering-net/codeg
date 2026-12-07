@@ -79,8 +79,15 @@ export interface UseMessageQueueReturn {
   updateItem: (id: string, draft: PromptDraft) => void
   /** Turn a still-queued row into a held prompt (a queued steer the backend
    *  admitted and rerouted): it shows `draft`, the display copy, and sends
-   *  `promptHandle`. Leaves editing alone. */
-  holdItem: (id: string, draft: PromptDraft, promptHandle: PromptHandle) => void
+   *  `promptHandle`. Only while the row still holds `sentDraft`, the draft
+   *  that was steered: a row edited meanwhile keeps the edit. Leaves editing
+   *  alone. */
+  holdItem: (
+    id: string,
+    draft: PromptDraft,
+    promptHandle: PromptHandle,
+    sentDraft: PromptDraft
+  ) => void
   /**
    * The queue length, read SYNCHRONOUSLY from the authoritative ref — it
    * reflects the same-tick result of an enqueue/requeue/dequeue, before React
@@ -205,9 +212,17 @@ export function useMessageQueue(): UseMessageQueueReturn {
   )
 
   const holdItem = useCallback(
-    (id: string, draft: PromptDraft, promptHandle: PromptHandle) => {
+    (
+      id: string,
+      draft: PromptDraft,
+      promptHandle: PromptHandle,
+      sentDraft: PromptDraft
+    ) => {
+      const current = queueRef.current
+      const target = current.find((item) => item.id === id)
+      if (!target || target.draft !== sentDraft) return
       commit(
-        queueRef.current.map((item) =>
+        current.map((item) =>
           item.id === id ? { ...item, draft, promptHandle } : item
         )
       )

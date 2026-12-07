@@ -294,6 +294,35 @@ describe("MessageInput", () => {
     expect(result.current.queue[0].draft).toEqual(edited)
     expect(result.current.queue[0].promptHandle).toBeUndefined()
 
+    // A steer's late reroute never overwrites an edit saved meanwhile.
+    const steered = result.current.queue[0]
+    const saved = {
+      blocks: [{ type: "text" as const, text: "go up" }],
+      displayText: "go up",
+    }
+    act(() => result.current.updateItem(steered.id, saved))
+    act(() =>
+      result.current.holdItem(
+        steered.id,
+        draftFromDisplayCopy(display),
+        "ph-9",
+        steered.draft
+      )
+    )
+    expect(result.current.queue[0].draft).toEqual(saved)
+    expect(result.current.queue[0].promptHandle).toBeUndefined()
+    // …and takes the row while it still holds what was steered.
+    const current = result.current.queue[0]
+    act(() =>
+      result.current.holdItem(
+        current.id,
+        draftFromDisplayCopy(display),
+        "ph-9",
+        current.draft
+      )
+    )
+    expect(result.current.queue[0].promptHandle).toBe("ph-9")
+
     // A plain row is queued exactly as before.
     act(() =>
       result.current.enqueue({ blocks: [], displayText: "plain" }, null)

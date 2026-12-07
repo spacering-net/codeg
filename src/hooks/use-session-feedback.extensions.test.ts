@@ -140,6 +140,27 @@ describe("useSessionFeedback", () => {
       display: textDisplay("and run the tests"),
     })
     expect(backend.callsTo("exchange_session_feedback_handle")).toHaveLength(1)
+
+    // No handle to be had at all: the display text is not resent in the
+    // original's place; the note comes back and the user is told.
+    backend.failOnce(
+      "exchange_session_feedback_handle",
+      "prompt handle rejected: the note is gone"
+    )
+    const failed = await mountWith([note("n3", "check the logs")])
+    act(() => failed.result.current.resendNote("n3"))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "resendFailed",
+        expect.objectContaining({
+          description: "prompt handle rejected: the note is gone",
+        })
+      )
+    )
+    expect(failed.onResendAsPrompt).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(failed.result.current.notes.map((n) => n.id)).toEqual(["n3"])
+    )
   })
 
   it("shows the reason of a denied note", async () => {

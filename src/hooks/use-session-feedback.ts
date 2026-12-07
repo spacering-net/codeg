@@ -98,6 +98,10 @@ export interface UseSessionFeedbackArgs {
   /** The "Experimental: Extensions" switch. While it is off a resend never
    *  asks the backend for a handle. */
   extensionsEnabled?: boolean
+  /** A resend is trading its note for a handle (`true`) or is done (`false`).
+   *  The host holds its queue's flush meanwhile: a turn starting would clear
+   *  the note before the backend kept its original. */
+  onResendExchange?: (pending: boolean) => void
 }
 
 export interface UseSessionFeedback {
@@ -159,6 +163,7 @@ export function useSessionFeedback({
   steeredMessageIds,
   onResendAsPrompt,
   extensionsEnabled = false,
+  onResendExchange,
 }: UseSessionFeedbackArgs): UseSessionFeedback {
   const t = useTranslations("LiveFeedback")
   const tExt = useTranslations("extensions.X3")
@@ -539,18 +544,40 @@ export function useSessionFeedback({
         resend(plainResend(note.text))
         return
       }
-      void exchangeSessionFeedbackHandle(connectionId, id).then(
-        (reroute) =>
-          resend(reroute.handle ? reroute : plainResend(reroute.display.text)),
-        (error: unknown) => {
-          // No handle to be had (the note is gone, an older backend): resend
-          // the text, as before extensions, rather than drop the note.
-          console.error("[LiveFeedback] exchange feedback handle:", error)
-          resend(plainResend(note.text))
-        }
-      )
+      const startGen = turnGenRef.current
+      onResendExchange?.(true)
+      void exchangeSessionFeedbackHandle(connectionId, id)
+        .then(
+          (reroute) =>
+            resend(
+              reroute.handle ? reroute : plainResend(reroute.display.text)
+            ),
+          (error: unknown) => {
+            // No handle to be had (the note is gone, consumed, or its original
+            // was not kept). Its text is the display copy, extension additions
+            // included, so it is not resent in the original's place: the note
+            // comes back (while its turn lasts) and the user is told.
+            console.error("[LiveFeedback] exchange feedback handle:", error)
+            notify({
+              level: "error",
+              key: `feedback-resend-failed:${connectionId}`,
+              title: tExt("resendFailed"),
+              description: toErrorMessage(error),
+            })
+            if (
+              turnGenRef.current === startGen &&
+              connectionIdRef.current === connectionId
+            ) {
+              dismissedRef.current.delete(id)
+              setNotes((prev) =>
+                prev.some((n) => n.id === id) ? prev : [...prev, note]
+              )
+            }
+          }
+        )
+        .finally(() => onResendExchange?.(false))
     },
-    [onResendAsPrompt, extensionsEnabled, connectionId]
+    [onResendAsPrompt, extensionsEnabled, connectionId, onResendExchange, tExt]
   )
 
   // `connectionId` belongs here, not only in `canSubmit`: a note rides

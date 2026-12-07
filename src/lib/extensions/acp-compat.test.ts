@@ -253,6 +253,22 @@ describe("prompt handles (X3)", () => {
     )
     expect(order).toEqual(["hold ph-2", "prioritize"])
 
+    // A refusal whose reason happens to say "no active turn" is still a
+    // refusal: rethrown, nothing held, the row not reprioritized.
+    const refusal = thrownBy(() =>
+      feedbackItemOrThrow({
+        kind: "denied",
+        reason: "no active turn may touch the release branch",
+      })
+    )
+    const reprioritize = vi.fn()
+    await expect(
+      deliverQueuedSteer(async () => {
+        throw refusal
+      }, reprioritize)
+    ).rejects.toBe(refusal)
+    expect(reprioritize).not.toHaveBeenCalled()
+
     // The queue row shows the approved display copy.
     expect(draftFromDisplayCopy(rewritten)).toEqual({
       blocks: rewritten.blocks,

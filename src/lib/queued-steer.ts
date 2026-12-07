@@ -1,4 +1,8 @@
-import { heldPromptOf, type HeldPrompt } from "@/lib/extensions/acp-compat"
+import {
+  heldPromptOf,
+  PromptDeniedError,
+  type HeldPrompt,
+} from "@/lib/extensions/acp-compat"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
 
 export async function deliverQueuedSteer(
@@ -13,6 +17,9 @@ export async function deliverQueuedSteer(
     await steer()
     return true
   } catch (error) {
+    // An extension's refusal is never the turn-end race, whatever its
+    // reason says.
+    if (error instanceof PromptDeniedError) throw error
     if (!isNoActiveTurnRejection(error)) throw error
     const held = heldPromptOf(error)
     if (held) hold?.(held)

@@ -12,7 +12,8 @@
     "deniedKept": "Your message is back in the message box.",
     "steerDenied": "An extension did not let this message go out",
     "noteDenied": "An extension did not let this note go out",
-    "answerRefused": "The answer was not accepted: {reason}"
+    "answerRefused": "The answer was not accepted: {reason}",
+    "resendFailed": "Could not resend the note"
   },
   "zh-CN": {
     "sentBy": "由扩展 {name} 发送",
@@ -27,7 +28,8 @@
     "deniedKept": "原文保留在输入框里。",
     "steerDenied": "扩展没有让这条消息发出去",
     "noteDenied": "扩展没有让这条反馈发出去",
-    "answerRefused": "这次应答没有生效：{reason}"
+    "answerRefused": "这次应答没有生效：{reason}",
+    "resendFailed": "这条反馈没有重发成功"
   },
   "zh-TW": {
     "sentBy": "由擴充 {name} 傳送",
@@ -42,7 +44,8 @@
     "deniedKept": "原文保留在輸入框裡。",
     "steerDenied": "擴充沒有讓這則訊息送出",
     "noteDenied": "擴充沒有讓這則回饋送出",
-    "answerRefused": "這次應答沒有生效：{reason}"
+    "answerRefused": "這次應答沒有生效：{reason}",
+    "resendFailed": "這則回饋沒有重發成功"
   },
   "ja": {
     "sentBy": "拡張機能 {name} が送信",
@@ -57,7 +60,8 @@
     "deniedKept": "原文は入力欄に戻してあります。",
     "steerDenied": "拡張機能がこのメッセージの送信を止めました",
     "noteDenied": "拡張機能がこのフィードバックの送信を止めました",
-    "answerRefused": "この応答は受け付けられませんでした：{reason}"
+    "answerRefused": "この応答は受け付けられませんでした：{reason}",
+    "resendFailed": "このフィードバックを再送できませんでした"
   },
   "ko": {
     "sentBy": "확장 {name}에서 보냄",
@@ -72,7 +76,8 @@
     "deniedKept": "원문은 입력창에 남아 있습니다.",
     "steerDenied": "확장이 이 메시지를 보내지 않았습니다",
     "noteDenied": "확장이 이 피드백을 보내지 않았습니다",
-    "answerRefused": "이 응답은 적용되지 않았습니다: {reason}"
+    "answerRefused": "이 응답은 적용되지 않았습니다: {reason}",
+    "resendFailed": "이 피드백을 다시 보내지 못했습니다"
   },
   "es": {
     "sentBy": "Enviado por la extensión {name}",
@@ -87,7 +92,8 @@
     "deniedKept": "Tu mensaje vuelve a estar en el cuadro de mensaje.",
     "steerDenied": "Una extensión no dejó salir este mensaje",
     "noteDenied": "Una extensión no dejó salir esta nota",
-    "answerRefused": "La respuesta no se aceptó: {reason}"
+    "answerRefused": "La respuesta no se aceptó: {reason}",
+    "resendFailed": "No se pudo reenviar la nota"
   },
   "de": {
     "sentBy": "Von der Erweiterung {name} gesendet",
@@ -102,7 +108,8 @@
     "deniedKept": "Deine Nachricht steht wieder im Eingabefeld.",
     "steerDenied": "Eine Erweiterung hat diese Nachricht nicht gesendet",
     "noteDenied": "Eine Erweiterung hat diese Notiz nicht gesendet",
-    "answerRefused": "Die Antwort wurde nicht angenommen: {reason}"
+    "answerRefused": "Die Antwort wurde nicht angenommen: {reason}",
+    "resendFailed": "Die Notiz konnte nicht erneut gesendet werden"
   },
   "fr": {
     "sentBy": "Envoyé par l’extension {name}",
@@ -117,7 +124,8 @@
     "deniedKept": "Votre message est de retour dans la zone de saisie.",
     "steerDenied": "Une extension a empêché l’envoi de ce message",
     "noteDenied": "Une extension a empêché l’envoi de cette note",
-    "answerRefused": "La réponse n’a pas été acceptée : {reason}"
+    "answerRefused": "La réponse n’a pas été acceptée : {reason}",
+    "resendFailed": "Impossible de renvoyer la note"
   },
   "pt": {
     "sentBy": "Enviado pela extensão {name}",
@@ -132,7 +140,8 @@
     "deniedKept": "Sua mensagem voltou para a caixa de mensagem.",
     "steerDenied": "Uma extensão não deixou esta mensagem sair",
     "noteDenied": "Uma extensão não deixou esta nota sair",
-    "answerRefused": "A resposta não foi aceita: {reason}"
+    "answerRefused": "A resposta não foi aceita: {reason}",
+    "resendFailed": "Não foi possível reenviar a nota"
   },
   "ar": {
     "sentBy": "أرسلتها الإضافة {name}",
@@ -147,6 +156,7 @@
     "deniedKept": "عادت رسالتك إلى مربع الرسائل.",
     "steerDenied": "منعت إضافة إرسال هذه الرسالة",
     "noteDenied": "منعت إضافة إرسال هذه الملاحظة",
-    "answerRefused": "لم تُقبل الإجابة: {reason}"
+    "answerRefused": "لم تُقبل الإجابة: {reason}",
+    "resendFailed": "تعذّرت إعادة إرسال الملاحظة"
   }
 }

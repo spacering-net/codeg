@@ -121,6 +121,26 @@ describe("APPEND_VIEWER_USER_TURN", () => {
     actions().appendViewerUserTurn(CID, later, { rewrite: REWRITE })
     const local = session()?.localTurns.find((turn) => turn.id === SENT.id)
     expect(local?.blocks).toEqual(later.blocks)
+
+    // A held prompt sent by its handle: its plain echo is what actually went
+    // out (the original admitted afresh), so it replaces the copy shown.
+    const held: MessageTurn = { ...REWRITTEN, id: "optimistic-held" }
+    actions().appendOptimisticTurn(CID, held, held.id)
+    const sent: MessageTurn = {
+      ...held,
+      blocks: [{ type: "text", text: "fix PROJ-142" }],
+    }
+    actions().appendViewerUserTurn(CID, sent, { replacesCopy: true })
+    expect(
+      session()?.optimisticTurns.find((turn) => turn.id === held.id)?.blocks
+    ).toEqual(sent.blocks)
+
+    // A prompt refused after another client's turn promoted its copy leaves
+    // no phantom message behind.
+    actions().removeOptimisticTurn(CID, SENT.id, { alsoPromoted: true })
+    expect(session()?.localTurns.some((turn) => turn.id === SENT.id)).toBe(
+      false
+    )
   })
 
   it("keeps the state unchanged for an echo without a rewrite", () => {
@@ -228,10 +248,12 @@ describe("APPEND_VIEWER_USER_TURN", () => {
       "get_folder_conversation",
       detailWith([rewrittenTurn, plainTurn, lostTurn])
     )
-    backend.answer("acp_get_prompt_original", (args) =>
-      args.sendId === "sr-1"
-        ? { original: "fix PROJ-142", extensions: ["acme.board"] }
-        : null
+    backend.answer(
+      "acp_get_prompt_original",
+      (args: Record<string, unknown>) =>
+        args.sendId === "sr-1"
+          ? { original: "fix PROJ-142", extensions: ["acme.board"] }
+          : null
     )
     await actions().refetchDetail(CID)
     expect(session()?.detail?.turns.map((turn) => turn.send_id)).toEqual([
