@@ -398,9 +398,7 @@ fn collect_links(
         list.links.push(PackedLink {
             path,
             target: portable_link_text(target),
-            // What it names now (a link to a directory is made as one on
-            // Windows); a dangling link counts as a file link.
-            dir: fs::metadata(item.path()).is_ok_and(|meta| meta.is_dir()),
+            dir: link_names_dir(item.path()),
         });
     }
     Ok(())
@@ -487,6 +485,17 @@ pub(crate) fn restore_links(staging_root: &Path) -> Result<(), AppCommandError> 
             .empty_dirs
             .push(inner);
     }
+    // Two spellings of one revision directory (a case-insensitive file
+    // system) would be checked apart but land in one place.
+    let keys: Vec<&String> = revisions.keys().collect();
+    for (index, key) in keys.iter().enumerate() {
+        if keys[index + 1..]
+            .iter()
+            .any(|other| tree_hash::paths_may_alias(key, other))
+        {
+            return Err(corrupted_error());
+        }
+    }
     for (revision, found) in &revisions {
         let revision_dir = tree.join(snapshot_rel_path(revision).ok_or_else(corrupted_error)?);
         let mut entries = revision_files(&revision_dir)?;
@@ -500,27 +509,39 @@ pub(crate) fn restore_links(staging_root: &Path) -> Result<(), AppCommandError> 
                 }),
         );
         tree_hash::check_entries(&entries).map_err(|_| corrupted_error())?;
+        let taken: Vec<&str> = entries.iter().map(entry_path).collect();
         for dir in &found.empty_dirs {
-            let below_link = found.links.iter().any(|(link, _, _)| {
-                dir == link || is_strictly_inside(dir, link) || is_strictly_inside(link, dir)
-            });
-            if below_link || !tree_hash::is_package_path(dir) {
+            if !tree_hash::is_package_path(dir) || conflicts_with(dir, &taken) {
                 return Err(corrupted_error());
             }
         }
     }
+    // Every directory first, while no link exists yet, each level a real
+    // directory; then the links, whose parents are now all in place (a link
+    // cannot be made where a directory already is).
     for (revision, found) in &revisions {
-        let revision_dir = tree.join(snapshot_rel_path(revision).ok_or_else(corrupted_error)?);
+        let revision_rel = snapshot_rel_path(revision).ok_or_else(corrupted_error)?;
         for dir in &found.empty_dirs {
             let rel = snapshot_rel_path(dir).ok_or_else(corrupted_error)?;
-            fs::create_dir_all(revision_dir.join(rel)).map_err(AppCommandError::io)?;
+            create_real_dirs(&tree, &revision_rel.join(rel)).map_err(AppCommandError::io)?;
         }
-        for (path, target, is_dir) in &found.links {
-            let at = revision_dir.join(snapshot_rel_path(path).ok_or_else(corrupted_error)?);
-            if let Some(parent) = at.parent() {
-                fs::create_dir_all(parent).map_err(AppCommandError::io)?;
+        for (path, _, _) in &found.links {
+            let rel = snapshot_rel_path(path).ok_or_else(corrupted_error)?;
+            if let Some(parent) = rel.parent() {
+                create_real_dirs(&tree, &revision_rel.join(parent)).map_err(AppCommandError::io)?;
             }
-            create_link(&at, target, *is_dir).map_err(AppCommandError::io)?;
+        }
+    }
+    for (revision, found) in &revisions {
+        let revision_rel = snapshot_rel_path(revision).ok_or_else(corrupted_error)?;
+        for (path, target, is_dir) in &found.links {
+            let rel = snapshot_rel_path(path).ok_or_else(corrupted_error)?;
+            if let Some(parent) = rel.parent() {
+                // Still real directories all the way (checked, not trusted).
+                create_real_dirs(&tree, &revision_rel.join(parent)).map_err(AppCommandError::io)?;
+            }
+            create_link(&tree.join(&revision_rel).join(&rel), target, *is_dir)
+                .map_err(AppCommandError::io)?;
         }
     }
     fs::remove_file(&list_path).map_err(AppCommandError::io)?;
@@ -538,6 +559,52 @@ fn split_revision(path: &str) -> Option<(String, String)> {
         return None;
     }
     Some((format!("{installs}/{id}/{revision}"), rest.to_owned()))
+}
+
+/// The path of a tree entry.
+fn entry_path(entry: &TreeEntry) -> &str {
+    match entry {
+        TreeEntry::File { path, .. } | TreeEntry::Symlink { path, .. } => path,
+    }
+}
+
+/// Whether the empty directory `dir` (a revision-relative path) may meet a
+/// file or link of `taken` on some file system: names one of them, lies
+/// below one, or has one below it (then it is not empty).
+fn conflicts_with(dir: &str, taken: &[&str]) -> bool {
+    let dir_depth = dir.split('/').count();
+    taken.iter().any(|path| {
+        let depth = path.split('/').count();
+        let (shorter, longer, short_depth) = if depth <= dir_depth {
+            (*path, dir, depth)
+        } else {
+            (dir, *path, dir_depth)
+        };
+        let prefix: Vec<&str> = longer.split('/').take(short_depth).collect();
+        tree_hash::paths_may_alias(shorter, &prefix.join("/"))
+    })
+}
+
+/// Creates `rel` below `base` level by level, each level a real directory:
+/// an existing level that is a link (or a file) is an error, never
+/// followed.
+fn create_real_dirs(base: &Path, rel: &Path) -> io::Result<()> {
+    let mut at = base.to_path_buf();
+    for part in rel.components() {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} is not a directory", at.display()),
+                ))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&at)?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// The regular files extracted into a staged revision, as tree entries for
@@ -597,13 +664,26 @@ pub(crate) fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
             format!("the link {} has a target that is not UTF-8", src.display()),
         ));
     };
-    // The kind from the source, whose target is in place.
-    let is_dir = fs::metadata(src).is_ok_and(|meta| meta.is_dir());
+    let is_dir = link_names_dir(src);
     if fs::symlink_metadata(dst).is_ok() && fs::remove_file(dst).is_err() {
         // A directory link on Windows goes with `remove_dir`.
         fs::remove_dir(dst)?;
     }
     create_link(dst, &portable_link_text(target), is_dir)
+}
+
+/// Whether the link at `path` is a directory link: on Windows the link's own
+/// kind (a dangling one keeps it); elsewhere links have no kind, so what it
+/// names now.
+#[cfg(windows)]
+fn link_names_dir(path: &Path) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink_dir())
+}
+
+#[cfg(not(windows))]
+fn link_names_dir(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_dir())
 }
 
 /// Makes the link `at` → `target` (`/`-separated).
@@ -613,10 +693,14 @@ fn create_link(at: &Path, target: &str, _is_dir: bool) -> io::Result<()> {
 }
 
 /// Makes the link `at` → `target` (`/`-separated), as a directory link when
-/// it names a directory.
+/// it was one (`is_dir`) or names a directory of the restored tree.
 #[cfg(windows)]
 fn create_link(at: &Path, target: &str, is_dir: bool) -> io::Result<()> {
     let native = target.replace('/', "\\");
+    let is_dir = is_dir
+        || at
+            .parent()
+            .is_some_and(|parent| parent.join(&native).is_dir());
     if is_dir {
         std::os::windows::fs::symlink_dir(&native, at)
     } else {
