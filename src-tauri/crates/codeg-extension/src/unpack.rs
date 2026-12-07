@@ -13,7 +13,8 @@
 //!   or a file where a directory is needed, are refused;
 //! - device files, FIFOs and other special entries are refused;
 //! - a symbolic link must stay inside the package (the tree hash's rule:
-//!   relative, never above the root, not through another link); links are
+//!   relative, never above the root, not through another link under any
+//!   spelling the file system may match it by); links are
 //!   created **after** every file is written, so no entry is ever written
 //!   through one;
 //! - a hard link must point at a file of the same archive already unpacked;
@@ -41,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::tree_hash::{check_package_path, resolve_link_target, PackagePathError};
+use crate::tree_hash::{check_package_path, resolve_link_target, PackageLinks, PackagePathError};
 
 /// An archive format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -573,9 +574,10 @@ impl<'a> Extractor<'a> {
                 });
             }
         }
-        let link_paths: BTreeSet<String> =
-            self.links.iter().map(|(path, _)| path.clone()).collect();
-        let is_link = |candidate: &str| link_paths.contains(candidate);
+        // Matched the way the file system may match them: `dir/x` goes
+        // through the link `Dir` on a case-insensitive volume.
+        let link_paths = PackageLinks::new(self.links.iter().map(|(path, _)| path.as_str()));
+        let is_link = |candidate: &str| link_paths.may_be_link(candidate);
         for (path, target) in &self.links {
             if resolve_link_target(path, target, is_link).is_none() {
                 return Err(UnpackError::SymlinkEscapes {
@@ -1129,6 +1131,56 @@ mod tests {
         .expect_err("escape");
         assert_eq!(error.code(), "symlinkEscapes");
         assert!(fs::symlink_metadata(dest.path().join("up")).is_err());
+    }
+
+    #[test]
+    fn unpack_refuses_a_link_reached_under_another_spelling() {
+        // On a case-insensitive volume `dir/x` goes through the link `Dir`.
+        let through = tar_of(&[
+            ("sub/Dir", tar::EntryType::Symlink, b"../outside", 0o777),
+            ("sub/l", tar::EntryType::Symlink, b"dir/x", 0o777),
+        ]);
+        let dest = tempfile::tempdir().expect("tempdir");
+        let error = unpack_tar(
+            Cursor::new(through),
+            false,
+            dest.path(),
+            &UnpackOptions::default(),
+        )
+        .expect_err("through a link in another case");
+        assert_eq!(error.code(), "symlinkEscapes");
+        assert!(fs::symlink_metadata(dest.path().join("sub/Dir")).is_err());
+        assert!(fs::symlink_metadata(dest.path().join("sub/l")).is_err());
+
+        // Lexically `x`; on such a volume `dir/..` is the root's parent.
+        let up = tar_of(&[
+            ("Dir", tar::EntryType::Symlink, b".", 0o777),
+            ("l", tar::EntryType::Symlink, b"dir/../x", 0o777),
+        ]);
+        let dest = tempfile::tempdir().expect("tempdir");
+        let error = unpack_tar(
+            Cursor::new(up),
+            false,
+            dest.path(),
+            &UnpackOptions::default(),
+        )
+        .expect_err("up through a link in another case");
+        assert_eq!(error.code(), "symlinkEscapes");
+
+        // A directory reached in another case is no link: kept.
+        let plain = tar_of(&[
+            ("sub/f", tar::EntryType::Regular, b"x", 0o644),
+            ("l", tar::EntryType::Symlink, b"SUB/f", 0o777),
+        ]);
+        let dest = tempfile::tempdir().expect("tempdir");
+        let report = unpack_tar(
+            Cursor::new(plain),
+            false,
+            dest.path(),
+            &UnpackOptions::default(),
+        )
+        .expect("unpack");
+        assert_eq!(report.symlinks, 1);
     }
 
     #[test]

@@ -78,6 +78,29 @@ def path_error(path):
     return None
 
 
+def segments_may_alias(a, b):
+    """Whether two segments may name the same item on some file system:
+    equal ignoring ASCII case, or either has a non-ASCII character or a `~`
+    (case folding, Unicode normalization, Windows short names)."""
+    return (
+        a.lower() == b.lower()
+        if a.isascii() and b.isascii() and "~" not in a and "~" not in b
+        else True
+    )
+
+
+def may_be_link(path, links):
+    """Whether `path` may name one of the package's links."""
+    segments = path.split("/")
+    for link in links:
+        other = link.split("/")
+        if len(other) == len(segments) and all(
+            segments_may_alias(a, b) for a, b in zip(segments, other)
+        ):
+            return True
+    return False
+
+
 def resolve_link(link_path, target, links):
     """The lexical target of a link (root = ""), or None when it escapes."""
     if (
@@ -98,8 +121,10 @@ def resolve_link(link_path, target, links):
                 return None
             stack.pop()
             continue
+        if path_error(part) is not None:
+            return None
         stack.append(part)
-        if index < len(parts) - 1 and "/".join(stack) in links:
+        if index < len(parts) - 1 and may_be_link("/".join(stack), links):
             return None
     resolved = "/".join(stack)
     if resolved == "" or path_error(resolved) is None:

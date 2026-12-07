@@ -60,10 +60,22 @@
 //! - every symbolic link stays inside the package: its target is relative
 //!   (does not start with `/` and contains no `\`, `:` or NUL) and not empty;
 //!   resolving it lexically from the link's directory (`.` and empty segments
-//!   are skipped, `..` goes up one directory) never goes above the root; no
-//!   segment of the target other than the last is itself a symbolic link of
-//!   the package; and the resolved path, unless it is the root itself, is a
-//!   portable path. The target need not exist.
+//!   are skipped, `..` goes up one directory) never goes above the root; every
+//!   other segment of the target is a portable segment (the rules above for
+//!   one segment); no segment of the target other than the last may be a
+//!   symbolic link of the package (see below); and the resolved path, unless
+//!   it is the root itself, is a portable path. The target need not exist.
+//!
+//! **May be a link**: a file system that ignores letter case or Unicode
+//! normalization follows a link under a spelling other than the one stored
+//! (`dir/x` goes through the link `Dir`), and Windows also answers to a
+//! short name (`LONGNA~1`). So the path a target has reached after a segment
+//! counts as a link when it has as many segments as one of the package's
+//! links and each pair of segments is equal ignoring ASCII letter case, or
+//! either segment contains a character outside ASCII or a `~`
+//! ([`paths_may_alias`]). The rule errs toward refusing: it needs no Unicode
+//! tables, and it is the same on every platform, so the hash never depends on
+//! where it is computed.
 //!
 //! **Digest**: sort the entries by path in UTF-16 code unit order (what
 //! JavaScript's `<` on strings does; it equals byte order for paths without
@@ -680,14 +692,16 @@ pub fn check_entries(entries: &[TreeEntry]) -> Result<(), TreeHashError> {
         note_spelling(&mut spellings, path)?;
     }
 
-    let links: BTreeSet<&str> = kinds
-        .iter()
-        .filter(|(_, kind)| **kind == Kind::Link)
-        .map(|(path, _)| path.as_str())
-        .collect();
+    let links = PackageLinks::new(
+        kinds
+            .iter()
+            .filter(|(_, kind)| **kind == Kind::Link)
+            .map(|(path, _)| path.as_str()),
+    );
     for entry in entries {
         if let TreeEntry::Symlink { path, target } = entry {
-            let resolved = resolve_link_target(path, target, |candidate| links.contains(candidate));
+            let resolved =
+                resolve_link_target(path, target, |candidate| links.may_be_link(candidate));
             if resolved.is_none() {
                 return Err(TreeHashError::SymlinkEscapes {
                     path: path.clone(),
@@ -699,15 +713,67 @@ pub fn check_entries(entries: &[TreeEntry]) -> Result<(), TreeHashError> {
     Ok(())
 }
 
+/// Whether two package paths may name the same item on some file system
+/// (the specification's "may be a link" rule): the same number of segments,
+/// and each pair of segments equal ignoring ASCII letter case, or either one
+/// containing a character outside ASCII or a `~`. A superset of what any
+/// case-insensitive, normalization-insensitive or short-name-aware file
+/// system treats as the same name.
+pub fn paths_may_alias(a: &str, b: &str) -> bool {
+    let mut left = a.split('/');
+    let mut right = b.split('/');
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(x), Some(y)) if segments_may_alias(x, y) => {}
+            _ => return false,
+        }
+    }
+}
+
+fn segments_may_alias(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+        || !a.is_ascii()
+        || !b.is_ascii()
+        || a.contains('~')
+        || b.contains('~')
+}
+
+/// A package's symbolic links, for [`resolve_link_target`]'s `is_link`:
+/// [`PackageLinks::may_be_link`] answers whether a path may be one of them
+/// on the file system the package lands on ([`paths_may_alias`]), not just
+/// whether it is spelled like one. The tree hash and unpacking both check
+/// links through it.
+#[derive(Debug, Clone, Default)]
+pub struct PackageLinks {
+    paths: Vec<String>,
+}
+
+impl PackageLinks {
+    /// The links at `paths` (package paths).
+    pub fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+        Self {
+            paths: paths.into_iter().map(str::to_owned).collect(),
+        }
+    }
+
+    /// Whether `path` may name one of the links ([`paths_may_alias`]).
+    pub fn may_be_link(&self, path: &str) -> bool {
+        self.paths.iter().any(|link| paths_may_alias(link, path))
+    }
+}
+
 /// Resolves a symbolic link's `target` lexically from the directory of the
 /// link at `link_path` (both relative to the package root), following the
 /// specification's rule. `is_link(path)` says whether a package path is itself
 /// a symbolic link; the target may not pass through one before its last
-/// segment.
+/// segment. Pass [`PackageLinks::may_be_link`] when checking a package, so a
+/// differently spelled path to a link counts too.
 ///
 /// Returns the resolved path relative to the root (`""` for the root itself),
-/// or `None` when the link is absolute, leaves the package, passes through
-/// another link or resolves to a path that is not portable.
+/// or `None` when the link is absolute, leaves the package, has a segment
+/// that is not portable, passes through another link or resolves to a path
+/// that is not portable.
 pub fn resolve_link_target(
     link_path: &str,
     target: &str,
@@ -732,6 +798,12 @@ pub fn resolve_link_target(
                 stack.pop()?;
             }
             name => {
+                // A segment `..` later removes must still be portable: a
+                // file system that drops a trailing dot (`a.`, `...`) would
+                // otherwise walk a different number of levels than this.
+                if check_segment(name).is_err() {
+                    return None;
+                }
                 stack.push(name);
                 if index < last && is_link(stack.join("/").as_str()) {
                     return None;
@@ -975,6 +1047,54 @@ mod tests {
         assert_eq!(through_link.code(), "symlinkEscapes");
         let dangling = hash_entries(vec![TreeEntry::symlink("a", "missing")]);
         assert!(dangling.is_ok());
+
+        // A segment `..` removes again must still be portable.
+        assert_eq!(inside("a/b", "c./../d"), None);
+        assert_eq!(inside("a/b", ".../../d"), None);
+    }
+
+    #[test]
+    fn tree_hash_links_match_under_any_spelling_a_file_system_may_use() {
+        assert!(paths_may_alias("sub/Dir", "sub/dir"));
+        assert!(paths_may_alias("SUB/DIR", "sub/dir"));
+        assert!(paths_may_alias("caf\u{e9}", "cafe\u{301}"));
+        assert!(paths_may_alias("\u{212a}", "k"));
+        assert!(paths_may_alias("LONGNA~1", "LongName"));
+        assert!(!paths_may_alias("sub/dir", "sub/dir2"));
+        assert!(!paths_may_alias("sub/dir", "sub"));
+        assert!(!paths_may_alias("a/b", "a/b/c"));
+
+        let links = PackageLinks::new(["sub/Dir"]);
+        assert!(links.may_be_link("sub/dir"));
+        assert!(!links.may_be_link("dir"));
+
+        // `Dir -> ../outside` from `sub/`, then `dir/x`: through the link on a
+        // case-insensitive volume.
+        let other_case = hash_entries(vec![
+            TreeEntry::symlink("sub/Dir", "../outside"),
+            TreeEntry::symlink("sub/l", "dir/x"),
+        ])
+        .expect_err("through a link in another case");
+        assert_eq!(other_case.code(), "symlinkEscapes");
+        // Lexically `x`; there `dir/..` is the root's parent.
+        let up = hash_entries(vec![
+            TreeEntry::symlink("Dir", "."),
+            TreeEntry::symlink("l", "dir/../x"),
+        ])
+        .expect_err("up through a link in another case");
+        assert_eq!(up.code(), "symlinkEscapes");
+        let non_ascii = hash_entries(vec![
+            TreeEntry::symlink("\u{c4}", "."),
+            TreeEntry::symlink("l", "\u{e4}/../x"),
+        ])
+        .expect_err("up through a link in another case, outside ASCII");
+        assert_eq!(non_ascii.code(), "symlinkEscapes");
+        // A directory reached in another case is no link.
+        let plain = hash_entries(vec![
+            TreeEntry::file("sub/f", b"x"),
+            TreeEntry::symlink("l", "SUB/f"),
+        ]);
+        assert!(plain.is_ok());
     }
 
     /// Standard base64 with padding, for the vectors' `contentBase64` (this

@@ -294,6 +294,103 @@
       "error": "symlinkEscapes"
     },
     {
+      "name": "error-symlink-through-a-link-in-another-case",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "sub/Dir",
+          "target": "../outside"
+        },
+        {
+          "type": "symlink",
+          "path": "sub/l",
+          "target": "dir/x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-up-through-a-link-in-another-case",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "Dir",
+          "target": "."
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "dir/../x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-up-through-a-non-ascii-link",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "Ä",
+          "target": "."
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "ä/../x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-through-a-short-name",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "LongName",
+          "target": "."
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "LONGNA~1/../x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-target-segment-not-portable",
+      "entries": [
+        {
+          "type": "file",
+          "path": "a/f",
+          "content": "x"
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "a./../a/f"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "symlink-through-a-directory-in-another-case",
+      "unixOnly": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": "sub/f",
+          "content": "x"
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "SUB/f"
+        }
+      ],
+      "contentSha256": "617353cc6cc37f524e8e1d000e599281fc2f91eba43eea0fe42ca36797c4bece"
+    },
+    {
       "name": "error-reserved-device-name",
       "entries": [
         {
