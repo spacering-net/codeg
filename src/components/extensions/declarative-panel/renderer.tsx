@@ -6,20 +6,24 @@
  *
  * The components are the chat cards' (`jsonRenderComponents`: json-render's
  * shadcn set with Codeg's `Link`, which never navigates the main window, plus
- * the charts). The state lives in the panel's own store (`./panel-store`),
- * which checks every spec, state and write before the renderer sees it.
+ * the charts), each wrapped to drop a second press while the first one's
+ * actions still run (the library does not disable a button meanwhile) and
+ * to end every event's promise here. The state lives in the panel's own
+ * store (`./panel-store`), which checks every spec, state and write before
+ * the renderer sees it.
  *
  * Actions: `codeg.request` goes to the extension's process
  * (`panel/request`) with the window's context; the other `codeg.*` actions
  * are done here (`./host-actions`). json-render's `ActionProvider` takes its
- * handlers once, at mount, so they read the panel through a ref. They catch
- * their own errors (a toast), drop a second press of the same action while
- * the first still runs, and do nothing while the panel is hidden (a hidden
- * tab stays mounted; nothing there is a click).
+ * handlers once, at mount, so they read the panel through a ref, refreshed
+ * before any effect (a `watch`) can run. A failed action says so (a toast)
+ * and rejects, so json-render runs the binding's `onError` and not its
+ * `onSuccess`; nothing runs while the panel is hidden (a hidden tab stays
+ * mounted; nothing there is a click).
  */
 
 import {
-  useEffect,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -37,6 +41,10 @@ import {
   VisibilityProvider,
   defineRegistry,
   useActions,
+  type ComponentRegistry,
+  type ComponentRenderProps,
+  type ComponentRenderer,
+  type EventHandle,
 } from "@json-render/react"
 
 import {
@@ -46,7 +54,6 @@ import {
 import {
   HOST_ACTION,
   HOST_ACTION_NAMES,
-  actionKey,
   idParam,
   isGiven,
   textParam,
@@ -81,6 +88,7 @@ import {
   type ComposerDraftTarget,
 } from "@/lib/extensions/composer-draft"
 import { unwrapCallOutcome } from "@/lib/extensions/errors"
+import type { PanelContext } from "@/lib/extensions/types.gen"
 import { jsonRenderCatalog } from "@/lib/json-render/catalog"
 import { openInSystemBrowser, openWithOsHandler } from "@/lib/link-open"
 import { copyTextToClipboard } from "@/lib/utils"
@@ -88,9 +96,84 @@ import { requestTasksFocus } from "@/lib/workbench-focus"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/stores/tab-store"
 
-const { registry } = defineRegistry(jsonRenderCatalog, {
-  components: jsonRenderComponents,
-})
+/** The events a click fires: a second one while the first one's actions
+ *  run is dropped. Other events (`change` as one types) all go through. */
+const PRESS_EVENTS: ReadonlySet<string> = new Set(["press"])
+
+/** Where an event's actions end: a failure was shown where it happened (a
+ *  toast), a cancelled confirmation needs nothing. */
+function settle(result: unknown): Promise<void> {
+  return Promise.resolve(result).then(
+    () => undefined,
+    (error: unknown) => {
+      console.debug("[Extensions] panel action ended:", error)
+    }
+  )
+}
+
+/** A component with the panel's event handling (see the module comment). */
+function withPanelEvents(Render: ComponentRenderer): ComponentRenderer {
+  function PanelElement(props: ComponentRenderProps) {
+    const running = useRef(new Set<string>())
+    const fire = useCallback((event: string, run: () => unknown) => {
+      const press = PRESS_EVENTS.has(event)
+      if (press) {
+        if (running.current.has(event)) return
+        running.current.add(event)
+      }
+      void settle(run()).finally(() => {
+        if (press) running.current.delete(event)
+      })
+    }, [])
+    const { emit, on } = props
+    const panelEmit = useCallback(
+      (event: string) => fire(event, () => emit(event)),
+      [fire, emit]
+    )
+    const panelOn = useCallback(
+      (event: string): EventHandle => {
+        const handle = on(event)
+        return { ...handle, emit: () => fire(event, () => handle.emit()) }
+      },
+      [fire, on]
+    )
+    return <Render {...props} emit={panelEmit} on={panelOn} />
+  }
+  return PanelElement
+}
+
+/** The chat cards' components with the panel's event handling. Without a
+ *  prototype: an element `type` such as `constructor` finds nothing. */
+const registry: ComponentRegistry = (() => {
+  const { registry: base } = defineRegistry(jsonRenderCatalog, {
+    components: jsonRenderComponents,
+  })
+  const wrapped: ComponentRegistry = Object.create(null)
+  for (const name of Object.keys(base)) {
+    wrapped[name] = withPanelEvents(base[name])
+  }
+  return wrapped
+})()
+
+/** A failure shown as `message` (a toast in the panel's words). */
+class PanelActionError extends Error {
+  readonly tone: "error" | "info"
+
+  constructor(message: string, tone: "error" | "info" = "error") {
+    super(message)
+    this.name = "PanelActionError"
+    this.tone = tone
+  }
+}
+
+/** The action did not run, and there is nothing to tell: the panel was not
+ *  on screen, or the window moved on while it waited. */
+class PanelActionSkipped extends Error {
+  constructor(reason: string) {
+    super(reason)
+    this.name = "PanelActionSkipped"
+  }
+}
 
 export type DeclarativePanelRendererProps = Omit<
   ExtensionPanelRenderProps,
@@ -130,7 +213,9 @@ export default function DeclarativePanelRenderer({
     onScreen,
   })
   const runRef = useRef(run)
-  useEffect(() => {
+  // A layout effect: every layout effect runs before any passive one, so a
+  // child's `watch` never acts on the panel as it was a render ago.
+  useLayoutEffect(() => {
     runRef.current = run
   })
   const handlers = useMemo(
@@ -177,11 +262,23 @@ interface PanelActionsInput {
   store: PanelStore
   panelKey: ExtensionPanelRenderProps["view"]["key"]
   instance: ExtensionPanelRenderProps["extension"]["instance"]
-  context: ExtensionPanelRenderProps["context"]
+  context: PanelContext | null
   onScreen: boolean
 }
 
-/** The one place a panel's host action runs. Never rejects. */
+function sameContext(a: PanelContext | null, b: PanelContext | null): boolean {
+  return (
+    (a?.folderId ?? null) === (b?.folderId ?? null) &&
+    (a?.conversationId ?? null) === (b?.conversationId ?? null)
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** The one place a panel's host action runs. Rejects when the action did
+ *  not do what it was asked (after saying so). */
 function usePanelActions({
   store,
   panelKey,
@@ -192,19 +289,26 @@ function usePanelActions({
   const t = useTranslations("extensions.U5")
   const route = useOptionalWorkbenchRoute()
   const { openTab, openNewConversationTab } = useTabActions()
-  const inFlight = useRef(new Set<string>())
+  // The window's context as it is now, for a request that comes back later.
+  const contextRef = useRef(context)
+  useLayoutEffect(() => {
+    contextRef.current = context
+  })
 
-  const invalid = () => {
-    toast.error(t("action.invalid"))
-  }
-  const failed = (error: unknown) => {
-    console.error("[Extensions] panel action failed:", error)
-    toast.error(t("action.failed"), { description: toErrorMessage(error) })
+  const invalid = () => new PanelActionError(t("action.invalid"))
+  const needRoute = () => {
+    if (!route) throw new PanelActionError(t("action.unavailable"))
+    return route
   }
 
   const request = async (params: Params) => {
     const name = typeof params.name === "string" ? params.name.trim() : ""
-    if (!name) return invalid()
+    if (!name) throw invalid()
+    const { resultPath } = params
+    if (resultPath !== undefined && typeof resultPath !== "string") {
+      throw invalid()
+    }
+    const sentSpec = store.getStatus().spec
     const outcome = await panelRequest({
       key: panelKey,
       name,
@@ -212,18 +316,31 @@ function usePanelActions({
       context,
     })
     const value = unwrapCallOutcome(outcome)
-    if (typeof params.resultPath === "string" && params.resultPath !== "") {
-      // Through the store: the same path guard and budget as any write.
-      store.set(params.resultPath, value === undefined ? null : value)
+    if (resultPath === undefined) return
+    // The answer belongs to the folder, conversation and spec it was asked
+    // for: after any of them changed it is dropped.
+    if (
+      !sameContext(contextRef.current, context) ||
+      store.getStatus().spec !== sentSpec
+    ) {
+      throw new PanelActionSkipped("the panel moved on")
     }
+    // Through the store: the same path guard and budget as any write. The
+    // pointer `""` is the whole state.
+    if (resultPath === "") {
+      if (!isRecord(value)) throw invalid()
+      if (!store.replace(value)) throw new PanelActionSkipped("refused")
+      return
+    }
+    store.set(resultPath, value === undefined ? null : value)
   }
 
   const openConversation = async (params: Params) => {
     const id = idParam(params.conversationId)
-    if (id === null) return invalid()
-    if (!route) return void toast.error(t("action.unavailable"))
+    if (id === null) throw invalid()
+    const workbench = needRoute()
     const target = await personalAgentConversationTarget(id)
-    route.openConversations()
+    workbench.openConversations()
     openTab(
       target.folder_id,
       target.conversation_id,
@@ -235,39 +352,40 @@ function usePanelActions({
 
   const openFolder = async (params: Params) => {
     const id = idParam(params.folderId)
-    if (id === null) return invalid()
-    if (!route) return void toast.error(t("action.unavailable"))
+    if (id === null) throw invalid()
+    const workbench = needRoute()
     // As a new worktree opens (`branch-dropdown.tsx`): into the workspace,
     // then a draft conversation in it.
     const folder = await useAppWorkspaceStore
       .getState()
       .addFolderToWorkspaceById(id)
-    route.openConversations()
+    workbench.openConversations()
     openNewConversationTab(folder.id, folder.path)
   }
 
   const openTask = async (params: Params) => {
     const id = idParam(params.taskId)
-    if (id === null) return invalid()
-    if (!route) return void toast.error(t("action.unavailable"))
-    // The board has no entry point for one task: it opens on the task's
-    // project, the way a task made from a message is shown.
+    if (id === null) throw invalid()
+    const workbench = needRoute()
     const task = await workTaskGet(id)
-    requestTasksFocus({ folderId: task.folder_id })
-    route.setRoute("tasks")
+    // CCR(U5-1): the board opens on the task's project; with the CCR it
+    // also opens the task's detail (`taskId`).
+    const focus = { folderId: task.folder_id, taskId: task.id }
+    requestTasksFocus(focus)
+    workbench.setRoute("tasks")
   }
 
   const draftMessage = (params: Params) => {
     const text = textParam(params.text)
-    if (text === null) return invalid()
+    if (text === null) throw invalid()
     let target: ComposerDraftTarget = { kind: "active" }
     if (isGiven(params.conversationId)) {
       const id = idParam(params.conversationId)
-      if (id === null) return invalid()
+      if (id === null) throw invalid()
       target = { kind: "conversation", conversationId: id }
     }
     if (!requestComposerDraft(target, text, instance)) {
-      toast.info(t("action.noComposer"))
+      throw new PanelActionError(t("action.noComposer"), "info")
     }
   }
 
@@ -276,30 +394,37 @@ function usePanelActions({
   const openUrl = (params: Params) => {
     const target = urlTarget(params.url)
     if (target === null) {
-      toast.error(t("action.unsupportedUrl"))
-      return
+      throw new PanelActionError(t("action.unsupportedUrl"))
     }
-    const opening =
-      target.kind === "browser"
-        ? openInSystemBrowser(target.url)
-        : openWithOsHandler(target.url)
-    return opening.catch(failed)
+    return target.kind === "browser"
+      ? openInSystemBrowser(target.url)
+      : openWithOsHandler(target.url)
   }
 
   const copy = async (params: Params) => {
     const text = textParam(params.text)
-    if (text === null) return invalid()
-    if (await copyTextToClipboard(text)) toast.success(t("action.copied"))
-    else toast.error(t("action.copyFailed"))
+    if (text === null) throw invalid()
+    if (!(await copyTextToClipboard(text))) {
+      throw new PanelActionError(t("action.copyFailed"))
+    }
+    toast.success(t("action.copied"))
+  }
+
+  const report = (error: unknown) => {
+    if (error instanceof PanelActionSkipped) return
+    if (error instanceof PanelActionError) {
+      if (error.tone === "info") toast.info(error.message)
+      else toast.error(error.message)
+      return
+    }
+    console.error("[Extensions] panel action failed:", error)
+    toast.error(t("action.failed"), { description: toErrorMessage(error) })
   }
 
   return async (name, params) => {
-    // A hidden tab stays mounted; no click comes from there.
-    if (!onScreen) return
-    const key = actionKey(name, params)
-    if (inFlight.current.has(key)) return
-    inFlight.current.add(key)
     try {
+      // A hidden tab stays mounted; no click comes from there.
+      if (!onScreen) throw new PanelActionSkipped("the panel is hidden")
       switch (name) {
         case HOST_ACTION.request:
           return await request(params)
@@ -317,9 +442,10 @@ function usePanelActions({
           return await copy(params)
       }
     } catch (error) {
-      failed(error)
-    } finally {
-      inFlight.current.delete(key)
+      report(error)
+      // json-render runs the binding's `onError`, or passes it on to the
+      // event, which ends it quietly (`settle`).
+      throw error
     }
   }
 }
@@ -327,13 +453,11 @@ function usePanelActions({
 function ProblemNote({ problem }: { problem: PanelProblem }) {
   const t = useTranslations("extensions.U5")
   let reason = t("problem.invalid")
-  let detail: string | null = null
   switch (problem.kind) {
     case "invalid":
       if (problem.element !== null) {
         reason = t("problem.invalidElement", { element: problem.element })
       }
-      detail = problem.detail
       break
     case "forbidden":
       reason = t("problem.forbidden", { path: problem.at })
@@ -356,11 +480,6 @@ function ProblemNote({ problem }: { problem: PanelProblem }) {
     >
       <p className="font-medium text-destructive">{t("problem.title")}</p>
       <p className="wrap-anywhere text-muted-foreground">{reason}</p>
-      {detail ? (
-        <p className="font-mono wrap-anywhere text-muted-foreground">
-          {detail}
-        </p>
-      ) : null}
     </div>
   )
 }

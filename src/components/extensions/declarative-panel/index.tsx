@@ -49,8 +49,9 @@ export function ExtensionPanel({
     >
       <PanelBoundary
         resetKey={view}
-        fallback={(retry) => (
+        fallback={(retry, error) => (
           <PanelCrashed
+            loadFailed={isChunkLoadError(error)}
             onRetry={() => {
               setBody(() => lazy(loadRenderer))
               retry()
@@ -80,19 +81,49 @@ function PanelLoading() {
   )
 }
 
-function PanelCrashed({ onRetry }: { onRetry: () => void }) {
+/** The panel's code could not be fetched (a chunk), as webpack, Turbopack
+ *  and the browsers word it. After an update of a served Codeg the old
+ *  chunk is gone for good: only reloading the window gets the new one. */
+function isChunkLoadError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return (
+    error.name === "ChunkLoadError" ||
+    /chunk|dynamically imported module|module script/i.test(error.message)
+  )
+}
+
+function PanelCrashed({
+  loadFailed,
+  onRetry,
+}: {
+  loadFailed: boolean
+  onRetry: () => void
+}) {
   const t = useTranslations("extensions.U5")
   return (
     <div
       role="alert"
-      data-ext-panel-problem="crashed"
+      data-ext-panel-problem={loadFailed ? "loadFailed" : "crashed"}
       className="flex flex-col items-start gap-2 rounded-md bg-destructive/15 px-3 py-2 text-xs"
     >
       <p className="font-medium text-destructive">{t("problem.title")}</p>
-      <p className="text-muted-foreground">{t("problem.crashed")}</p>
-      <Button variant="outline" size="sm" onClick={onRetry}>
-        {t("problem.retry")}
-      </Button>
+      <p className="text-muted-foreground">
+        {loadFailed ? t("problem.loadFailed") : t("problem.crashed")}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" onClick={onRetry}>
+          {t("problem.retry")}
+        </Button>
+        {loadFailed ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => window.location.reload()}
+          >
+            {t("problem.reload")}
+          </Button>
+        ) : null}
+      </div>
     </div>
   )
 }
@@ -100,22 +131,27 @@ function PanelCrashed({ onRetry }: { onRetry: () => void }) {
 interface PanelBoundaryProps {
   /** A new value (the store's next `PanelView`) clears a failure. */
   resetKey: unknown
-  fallback: (retry: () => void) => ReactNode
+  fallback: (retry: () => void, error: unknown) => ReactNode
   children: ReactNode
 }
 
 interface PanelBoundaryState {
   failed: boolean
+  error: unknown
   resetKey: unknown
 }
 
 /** As the chat's `CardBoundary` (`ai-elements/json-render-pre.tsx`): a
  *  render error stays in the panel instead of taking the page down. */
 class PanelBoundary extends Component<PanelBoundaryProps, PanelBoundaryState> {
-  state: PanelBoundaryState = { failed: false, resetKey: this.props.resetKey }
+  state: PanelBoundaryState = {
+    failed: false,
+    error: null,
+    resetKey: this.props.resetKey,
+  }
 
-  static getDerivedStateFromError(): Partial<PanelBoundaryState> {
-    return { failed: true }
+  static getDerivedStateFromError(error: unknown): Partial<PanelBoundaryState> {
+    return { failed: true, error }
   }
 
   static getDerivedStateFromProps(
@@ -124,7 +160,7 @@ class PanelBoundary extends Component<PanelBoundaryProps, PanelBoundaryState> {
   ): Partial<PanelBoundaryState> | null {
     return props.resetKey === state.resetKey
       ? null
-      : { failed: false, resetKey: props.resetKey }
+      : { failed: false, error: null, resetKey: props.resetKey }
   }
 
   componentDidCatch(error: unknown) {
@@ -132,12 +168,12 @@ class PanelBoundary extends Component<PanelBoundaryProps, PanelBoundaryState> {
   }
 
   retry = () => {
-    this.setState({ failed: false })
+    this.setState({ failed: false, error: null })
   }
 
   render() {
     return this.state.failed
-      ? this.props.fallback(this.retry)
+      ? this.props.fallback(this.retry, this.state.error)
       : this.props.children
   }
 }

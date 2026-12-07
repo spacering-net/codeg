@@ -305,26 +305,137 @@ describe("json-render panel", () => {
     )
   })
 
-  it("shows a failed panel action as a toast", async () => {
+  it("shows a failed panel action as a toast and runs its onError", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
     backend.answer("extensions_panel_request", {
       kind: "error",
       error: { code: -32000, message: "Jira is down" },
     })
-    renderPanel(
-      panelView(
-        buttonsSpec([
-          { label: "Sync", action: "codeg.request", params: { name: "sync" } },
-        ])
-      )
-    )
+    const spec: PanelSpec = {
+      root: "main",
+      elements: {
+        main: { type: "Stack", props: {}, children: ["sync", "result"] },
+        sync: {
+          type: "Button",
+          props: { label: "Sync" },
+          on: {
+            press: {
+              action: "codeg.request",
+              params: { name: "sync" },
+              onSuccess: { set: { "/result": "Synced" } },
+              onError: { set: { "/result": "$error.message" } },
+            },
+          },
+        },
+        result: { type: "Text", props: { text: { $state: "/result" } } },
+      },
+    }
+    renderPanel(panelView(spec, {}))
 
     fireEvent.click(await screen.findByRole("button", { name: "Sync" }))
 
-    await waitFor(() =>
-      expect(mocks.toast.error).toHaveBeenCalledWith(m.action.failed, {
-        description: "Jira is down",
-      })
+    expect(await screen.findByText("Jira is down")).toBeInTheDocument()
+    expect(mocks.toast.error).toHaveBeenCalledWith(m.action.failed, {
+      description: "Jira is down",
+    })
+    expect(screen.queryByText("Synced")).toBeNull()
+    vi.mocked(console.error).mockRestore()
+  })
+
+  it("passes repeat item values to the host actions", async () => {
+    const spec: PanelSpec = {
+      root: "list",
+      elements: {
+        list: {
+          type: "Stack",
+          props: {},
+          repeat: { statePath: "/issues" },
+          children: ["copy"],
+        },
+        copy: {
+          type: "Button",
+          props: { label: { $item: "key" } },
+          on: {
+            press: { action: "codeg.copy", params: { text: { $item: "key" } } },
+          },
+        },
+      },
+    }
+    renderPanel(
+      panelView(spec, { issues: [{ key: "PROJ-1" }, { key: "PROJ-2" }] })
     )
+
+    fireEvent.click(await screen.findByRole("button", { name: "PROJ-2" }))
+
+    await waitFor(() =>
+      expect(mocks.copyTextToClipboard).toHaveBeenCalledWith("PROJ-2")
+    )
+  })
+
+  it("writes a request's result at the root pointer as the whole state", async () => {
+    backend.answer("extensions_panel_request", {
+      kind: "ok",
+      value: { status: "Reloaded" },
+    })
+    const spec: PanelSpec = {
+      root: "main",
+      elements: {
+        main: { type: "Stack", props: {}, children: ["reload", "status"] },
+        reload: {
+          type: "Button",
+          props: { label: "Reload" },
+          on: {
+            press: {
+              action: "codeg.request",
+              params: { name: "load", resultPath: "" },
+            },
+          },
+        },
+        status: { type: "Text", props: { text: { $state: "/status" } } },
+      },
+    }
+    renderPanel(panelView(spec, { status: "Open" }))
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reload" }))
+
+    expect(await screen.findByText("Reloaded")).toBeInTheDocument()
+  })
+
+  it("keeps the panel's own state when only the spec is pushed", async () => {
+    const spec: PanelSpec = {
+      root: "main",
+      elements: {
+        main: { type: "Stack", props: {}, children: ["input", "echo"] },
+        input: {
+          type: "Input",
+          props: {
+            label: "Filter",
+            name: "filter",
+            value: { $bindState: "/filter" },
+          },
+        },
+        echo: { type: "Text", props: { text: { $state: "/filter" } } },
+      },
+    }
+    const state = { filter: "" }
+    const { push } = renderPanel(panelView(spec, state))
+    fireEvent.change(await screen.findByLabelText("Filter"), {
+      target: { value: "bug" },
+    })
+    expect(await screen.findByText("bug")).toBeInTheDocument()
+
+    // A new spec, the same state object (the store keeps it on a spec-only
+    // post).
+    const next: PanelSpec = {
+      ...spec,
+      elements: {
+        ...spec.elements,
+        echo: { type: "Text", props: { text: { $state: "/filter" } } },
+      },
+    }
+    push(panelView(next, state))
+
+    await waitFor(() => expect(screen.getByText("bug")).toBeInTheDocument())
   })
 
   it("applies the state the extension pushes", async () => {

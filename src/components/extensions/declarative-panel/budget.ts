@@ -49,10 +49,11 @@ function keyList(value: unknown): string[] {
 /**
  * Whether rendering `spec` with `state` stays within `budget` units of work.
  * The spec must be free of child cycles (`hasChildCycle`): the walk follows
- * children as the renderer does.
+ * children as the renderer does. Without a spec, only the state's arrays
+ * count.
  */
 export function fitsWorkBudget(
-  spec: Spec,
+  spec: Spec | null,
   state: StateModel,
   budget: number = PANEL_WORK_BUDGET
 ): boolean {
@@ -84,11 +85,14 @@ export function fitsWorkBudget(
     }
   }
 
+  if (spec === null) return true
+  const { elements } = spec
+
   /** `basePath`: the repeat item the element is rendered for, as
    *  json-render's repeat scope carries it. */
   const visit = (key: string, basePath: string | undefined): boolean => {
-    if (!hasOwn(spec.elements, key)) return true
-    const element = spec.elements[key]
+    if (!hasOwn(elements, key)) return true
+    const element = elements[key]
     if (typeof element !== "object" || element === null) return true
     const children = keyList(element.children)
 

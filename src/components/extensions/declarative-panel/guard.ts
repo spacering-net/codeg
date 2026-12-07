@@ -96,31 +96,45 @@ export function forbiddenWrite(path: string, value: unknown): string | null {
   return inValue === null ? null : `${path}${inValue}`
 }
 
-/** Keys whose string value is a state path in a spec: reads (`$state`,
- *  `$item`), two-way bindings (`$bindState`, `$bindItem`), repeats and the
- *  built-in state actions' params (`statePath`, `clearStatePath`). */
-const PATH_KEYS: ReadonlySet<string> = new Set([
+/** Expression keys whose string value is a state path, wherever json-render
+ *  resolves expressions in an element (props, `visible`, `repeat`, action
+ *  params): reads (`$state`, `$item`) and two-way bindings (`$bindState`,
+ *  `$bindItem`). */
+const EXPRESSION_PATH_KEYS: readonly string[] = [
   "$state",
   "$bindState",
   "$bindItem",
   "$item",
+]
+
+/** Action params that name a state path: json-render's built-in state
+ *  actions (`statePath`, `clearStatePath`) and `codeg.request`'s
+ *  `resultPath`. */
+const BINDING_PATH_PARAMS: readonly string[] = [
   "statePath",
   "clearStatePath",
-])
+  "resultPath",
+]
 
-/** Keys whose object's own keys are state paths: an element's `watch`, an
- *  action's `onSuccess.set` / `onError.set`. */
-const PATH_MAP_KEYS: ReadonlySet<string> = new Set(["watch", "set"])
+/** The paths a `$template` string (or a confirmation's title and message,
+ *  which json-render interpolates the same way) reads: `${/path}`. */
+function templatePaths(template: string): string[] {
+  const paths: string[] = []
+  for (const match of template.matchAll(/\$\{([^}]+)\}/g)) paths.push(match[1])
+  return paths
+}
 
-/**
- * The first state path written into a spec that passes through a forbidden
- * segment, or `null`. Paths computed while the panel runs (a `$state` read
- * into an action's `statePath`, say) are caught where they are written: the
- * panel's store.
- */
-export function findForbiddenSpecPath(spec: unknown): string | null {
+function firstForbidden(paths: Iterable<string>): string | null {
+  for (const path of paths) {
+    if (forbiddenSegmentOf(path) !== null) return path
+  }
+  return null
+}
+
+/** The first forbidden path an expression anywhere inside `value` names. */
+function forbiddenExpressionPath(value: unknown): string | null {
   const seen = new Set<object>()
-  const stack: unknown[] = [spec]
+  const stack: unknown[] = [value]
   while (stack.length > 0) {
     const current = stack.pop()
     if (typeof current !== "object" || current === null) continue
@@ -130,17 +144,104 @@ export function findForbiddenSpecPath(spec: unknown): string | null {
       for (const item of current) stack.push(item)
       continue
     }
-    for (const key of Object.keys(current)) {
-      const child = (current as Record<string, unknown>)[key]
-      if (PATH_KEYS.has(key) && typeof child === "string") {
-        if (forbiddenSegmentOf(child) !== null) return child
+    const record = current as Record<string, unknown>
+    for (const key of EXPRESSION_PATH_KEYS) {
+      const path = hasOwn(record, key) ? record[key] : undefined
+      if (typeof path === "string" && forbiddenSegmentOf(path) !== null) {
+        return path
       }
-      if (PATH_MAP_KEYS.has(key) && isRecord(child)) {
-        for (const path of Object.keys(child)) {
-          if (forbiddenSegmentOf(path) !== null) return path
+    }
+    const template = hasOwn(record, "$template") ? record.$template : undefined
+    if (typeof template === "string") {
+      const found = firstForbidden(templatePaths(template))
+      if (found !== null) return found
+    }
+    for (const key of Object.keys(record)) stack.push(record[key])
+  }
+  return null
+}
+
+/** The first forbidden path an action binding (or a list of them, with
+ *  their `onSuccess` / `onError` follow-ups) writes or reads. */
+function forbiddenBindingPath(bindings: unknown): string | null {
+  const seen = new Set<object>()
+  const stack: unknown[] = [bindings]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    if (typeof current !== "object" || current === null) continue
+    if (seen.has(current)) continue
+    seen.add(current)
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push(item)
+      continue
+    }
+    const binding = current as Record<string, unknown>
+    const params = binding.params
+    if (isRecord(params)) {
+      for (const key of BINDING_PATH_PARAMS) {
+        const path = hasOwn(params, key) ? params[key] : undefined
+        if (typeof path === "string" && forbiddenSegmentOf(path) !== null) {
+          return path
         }
       }
-      stack.push(child)
+    }
+    if (isRecord(binding.confirm)) {
+      for (const text of [binding.confirm.title, binding.confirm.message]) {
+        if (typeof text !== "string") continue
+        const found = firstForbidden(templatePaths(text))
+        if (found !== null) return found
+      }
+    }
+    for (const key of ["onSuccess", "onError"]) {
+      const next = hasOwn(binding, key) ? binding[key] : undefined
+      if (!isRecord(next)) continue
+      if (isRecord(next.set)) {
+        const found = firstForbidden(Object.keys(next.set))
+        if (found !== null) return found
+      }
+      // `{action, params}`: a follow-up binding.
+      stack.push(next)
+    }
+  }
+  return null
+}
+
+/**
+ * The first state path written into a spec's elements that passes through a
+ * forbidden segment, or `null`. Only the places json-render (and Codeg's
+ * actions) read as paths count; the spec's initial `state` is data, held
+ * only to the `__proto__` key check. Paths computed while the panel runs (a
+ * `$state` read into an action's `statePath`, say) are caught where they
+ * are written: the panel's store.
+ */
+export function findForbiddenSpecPath(
+  elements: Record<string, unknown>
+): string | null {
+  for (const key of Object.keys(elements)) {
+    const element = elements[key]
+    if (!isRecord(element)) continue
+    // Props, `visible`, `repeat`'s `$item` and action params all resolve
+    // expressions.
+    const inExpression = forbiddenExpressionPath(element)
+    if (inExpression !== null) return inExpression
+    if (isRecord(element.repeat)) {
+      const { statePath } = element.repeat
+      if (
+        typeof statePath === "string" &&
+        forbiddenSegmentOf(statePath) !== null
+      ) {
+        return statePath
+      }
+    }
+    if (isRecord(element.on)) {
+      const found = forbiddenBindingPath(Object.values(element.on))
+      if (found !== null) return found
+    }
+    if (isRecord(element.watch)) {
+      const watched = firstForbidden(Object.keys(element.watch))
+      if (watched !== null) return watched
+      const found = forbiddenBindingPath(Object.values(element.watch))
+      if (found !== null) return found
     }
   }
   return null

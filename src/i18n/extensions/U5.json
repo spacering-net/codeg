@@ -11,7 +11,9 @@
       "tooManyElements": "It has more than {max} elements.",
       "overBudget": "It would take too much work to draw (the limit is {max} steps).",
       "crashed": "It stopped with an error.",
-      "retry": "Try again"
+      "loadFailed": "The panel's code could not be loaded. If Codeg was just updated, reload the window.",
+      "retry": "Try again",
+      "reload": "Reload window"
     },
     "notice": {
       "forbidden": "An update was refused: it reaches into a protected property ({path}).",
@@ -44,7 +46,9 @@
       "tooManyElements": "它的元素超过了 {max} 个。",
       "overBudget": "绘制它的工作量太大（上限为 {max} 步）。",
       "crashed": "它运行出错，已停止。",
-      "retry": "重试"
+      "loadFailed": "面板的代码没能加载。如果 Codeg 刚刚更新过，请重新加载窗口。",
+      "retry": "重试",
+      "reload": "重新加载窗口"
     },
     "notice": {
       "forbidden": "一次更新被拒绝：它触及了受保护的属性（{path}）。",
@@ -77,7 +81,9 @@
       "tooManyElements": "它的元素超過了 {max} 個。",
       "overBudget": "繪製它的工作量太大（上限為 {max} 步）。",
       "crashed": "它執行出錯，已停止。",
-      "retry": "重試"
+      "loadFailed": "面板的程式碼沒能載入。如果 Codeg 剛剛更新過，請重新載入視窗。",
+      "retry": "重試",
+      "reload": "重新載入視窗"
     },
     "notice": {
       "forbidden": "一次更新被拒絕：它觸及了受保護的屬性（{path}）。",
@@ -110,7 +116,9 @@
       "tooManyElements": "要素が {max} 個を超えています。",
       "overBudget": "描画に必要な処理が多すぎます（上限は {max} ステップ）。",
       "crashed": "エラーで停止しました。",
-      "retry": "再試行"
+      "loadFailed": "パネルのコードを読み込めませんでした。Codeg を更新した直後なら、ウィンドウを再読み込みしてください。",
+      "retry": "再試行",
+      "reload": "ウィンドウを再読み込み"
     },
     "notice": {
       "forbidden": "更新を拒否しました：保護されたプロパティに触れています（{path}）。",
@@ -143,7 +151,9 @@
       "tooManyElements": "요소가 {max}개를 넘습니다.",
       "overBudget": "그리는 데 작업량이 너무 많습니다(최대 {max}단계).",
       "crashed": "오류로 중지되었습니다.",
-      "retry": "다시 시도"
+      "loadFailed": "패널 코드를 불러오지 못했습니다. Codeg가 방금 업데이트되었다면 창을 새로 고치세요.",
+      "retry": "다시 시도",
+      "reload": "창 새로 고침"
     },
     "notice": {
       "forbidden": "업데이트를 거부했습니다: 보호된 속성에 접근합니다({path}).",
@@ -176,7 +186,9 @@
       "tooManyElements": "Tiene más de {max} elementos.",
       "overBudget": "Dibujarlo requeriría demasiado trabajo (el límite es de {max} pasos).",
       "crashed": "Se detuvo por un error.",
-      "retry": "Reintentar"
+      "loadFailed": "No se pudo cargar el código del panel. Si Codeg se acaba de actualizar, recarga la ventana.",
+      "retry": "Reintentar",
+      "reload": "Recargar la ventana"
     },
     "notice": {
       "forbidden": "Se rechazó una actualización: accede a una propiedad protegida ({path}).",
@@ -209,7 +221,9 @@
       "tooManyElements": "Es hat mehr als {max} Elemente.",
       "overBudget": "Die Darstellung wäre zu aufwendig (höchstens {max} Schritte).",
       "crashed": "Es wurde wegen eines Fehlers beendet.",
-      "retry": "Erneut versuchen"
+      "loadFailed": "Der Code des Panels konnte nicht geladen werden. Wenn Codeg gerade aktualisiert wurde, lade das Fenster neu.",
+      "retry": "Erneut versuchen",
+      "reload": "Fenster neu laden"
     },
     "notice": {
       "forbidden": "Eine Aktualisierung wurde abgelehnt: Sie greift auf eine geschützte Eigenschaft zu ({path}).",
@@ -242,7 +256,9 @@
       "tooManyElements": "Il compte plus de {max} éléments.",
       "overBudget": "Le dessiner demanderait trop de travail (limite : {max} étapes).",
       "crashed": "Il s’est arrêté sur une erreur.",
-      "retry": "Réessayer"
+      "loadFailed": "Le code du panneau n’a pas pu être chargé. Si Codeg vient d’être mis à jour, rechargez la fenêtre.",
+      "retry": "Réessayer",
+      "reload": "Recharger la fenêtre"
     },
     "notice": {
       "forbidden": "Une mise à jour a été refusée : elle accède à une propriété protégée ({path}).",
@@ -275,7 +291,9 @@
       "tooManyElements": "Ele tem mais de {max} elementos.",
       "overBudget": "Desenhá-lo exigiria trabalho demais (o limite é de {max} passos).",
       "crashed": "Ele parou com um erro.",
-      "retry": "Tentar novamente"
+      "loadFailed": "Não foi possível carregar o código do painel. Se o Codeg acabou de ser atualizado, recarregue a janela.",
+      "retry": "Tentar novamente",
+      "reload": "Recarregar a janela"
     },
     "notice": {
       "forbidden": "Uma atualização foi recusada: ela acessa uma propriedade protegida ({path}).",
@@ -308,7 +326,9 @@
       "tooManyElements": "تحتوي على أكثر من {max} عنصر.",
       "overBudget": "رسمها يتطلب عملًا أكثر من اللازم (الحد {max} خطوة).",
       "crashed": "توقفت بسبب خطأ.",
-      "retry": "إعادة المحاولة"
+      "loadFailed": "تعذّر تحميل شيفرة اللوحة. إذا كان ⁦Codeg⁩ قد حُدّث للتو، فأعد تحميل النافذة.",
+      "retry": "إعادة المحاولة",
+      "reload": "إعادة تحميل النافذة"
     },
     "notice": {
       "forbidden": "رُفض تحديث: يصل إلى خاصية محمية ({path}).",
