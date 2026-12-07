@@ -585,6 +585,17 @@ impl ExtensionHost {
         let _transition = self.transition.lock().await;
         self.stop_run(RevokeReason::Shutdown).await;
         let report = self.coordinator.shutdown(SHUTDOWN_BUDGET).await;
+        // Every activation is revoked and its budget is spent: an MCP server
+        // that ignored the terminate signal would otherwise outlive Codeg
+        // until its relay's own grace ends (Unix leaves it running).
+        let mcp_killed = self.mcp_relay.kill_all();
+        if mcp_killed > 0 {
+            tracing::warn!(
+                target: "codeg_lib::extensions",
+                count = mcp_killed,
+                "[extensions] extension MCP servers still running at shutdown were killed"
+            );
+        }
         self.installer.shutdown().await;
         self.dev_watch.stop_all();
         self.transport.close_all("Codeg is shutting down");
