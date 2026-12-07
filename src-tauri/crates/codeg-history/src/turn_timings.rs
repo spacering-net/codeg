@@ -151,10 +151,18 @@ fn safe_component(s: &str) -> bool {
         && !s.starts_with('.')
 }
 
+/// Whether `s` is safe as the agent directory: [`safe_component`], or a whole,
+/// well-formed extension agent id (`ext~<ext_id>~<agent_id>`, plan deltas
+/// D1; see `acp_transcript::safe_agent_component`). The session id keeps the
+/// plain rule.
+fn safe_agent_component(s: &str) -> bool {
+    safe_component(s) || codeg_protocol::models::agent::parse_extension_agent_id(s).is_some()
+}
+
 /// `<root>/<agent>/<session_id>.jsonl`, or `None` when either component is
 /// unsafe as a file name.
 fn journal_path_in(root: &std::path::Path, agent: &str, session_id: &str) -> Option<PathBuf> {
-    if !safe_component(agent) || !safe_component(session_id) {
+    if !safe_agent_component(agent) || !safe_component(session_id) {
         return None;
     }
     Some(root.join(agent).join(format!("{session_id}.jsonl")))
@@ -362,6 +370,27 @@ mod tests {
         assert_eq!(read, vec![t(1, "aa", 100, 200), t(2, "bb", 300, 450)]);
         // Distinct sessions are isolated.
         assert!(read_turn_timings_in(tmp.path(), "cursor", "sess-2").is_empty());
+    }
+
+    /// Plan deltas D1: an extension agent's journal lives under its whole
+    /// `ext~<ext_id>~<agent_id>` id; a malformed `ext~` directory and a `~` in
+    /// a session id stay refused.
+    #[test]
+    fn turn_timings_accepts_an_extension_agent_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = "ext~acme.board~helper";
+        append_turn_timing_in(tmp.path(), agent, "sess-1", &t(1, "aa", 100, 200));
+        assert_eq!(
+            read_turn_timings_in(tmp.path(), agent, "sess-1"),
+            vec![t(1, "aa", 100, 200)]
+        );
+        assert!(tmp.path().join(agent).join("sess-1.jsonl").is_file());
+
+        for bad in ["ext~acme~helper", "ext~acme.board~", "ext~acme.board~a~b", "ext~"] {
+            assert!(journal_path_in(tmp.path(), bad, "sess-1").is_none(), "{bad}");
+        }
+        assert!(journal_path_in(tmp.path(), agent, "a~b").is_none());
+        assert!(journal_path_in(tmp.path(), "cursor", "a~b").is_none());
     }
 
     #[test]

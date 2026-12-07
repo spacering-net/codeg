@@ -367,7 +367,11 @@ impl AcpAgent {
     }
 
     /// Spawn the process and get stdio streams.
-    /// Used internally by the Component trait implementation.
+    ///
+    /// For an extension's agent the revocation gate's registration is kept
+    /// until the activation is revoked (the caller reaps the `Child` out of
+    /// sight); [`ConnectTo::connect_to`] uses the variant that releases it
+    /// when the child is reaped instead.
     pub fn spawn_process(
         &self,
     ) -> Result<
@@ -376,6 +380,29 @@ impl AcpAgent {
             tokio::process::ChildStdout,
             tokio::process::ChildStderr,
             Child,
+        ),
+        agent_client_protocol::Error,
+    > {
+        let (child_stdin, child_stdout, child_stderr, child, extension_hold) =
+            self.spawn_process_held()?;
+        if let Some(hold) = extension_hold {
+            hold.keep_until_revoked();
+        }
+        Ok((child_stdin, child_stdout, child_stderr, child))
+    }
+
+    /// [`Self::spawn_process`], plus an extension agent's registration with
+    /// the revocation gate (`None` for every other agent), which whoever
+    /// reaps the `Child` must hold until then.
+    pub(crate) fn spawn_process_held(
+        &self,
+    ) -> Result<
+        (
+            tokio::process::ChildStdin,
+            tokio::process::ChildStdout,
+            tokio::process::ChildStderr,
+            Child,
+            Option<crate::acp::ext_agent::ExtensionProcessHold>,
         ),
         agent_client_protocol::Error,
     > {
@@ -453,7 +480,7 @@ impl AcpAgent {
 
                 // Extension seam (§3.3): an extension's agent is spawned inside
                 // the revocation gate; any other agent, as it always was.
-                let mut child =
+                let (mut child, extension_hold) =
                     crate::acp::ext_agent::spawn_agent_child(self.extension_spawn.as_ref(), cmd)
                         .map_err(agent_client_protocol::Error::into_internal_error)?;
 
@@ -470,7 +497,7 @@ impl AcpAgent {
                     .take()
                     .ok_or_else(|| agent_client_protocol::util::internal_error("Failed to open stderr"))?;
 
-                Ok((child_stdin, child_stdout, child_stderr, child))
+                Ok((child_stdin, child_stdout, child_stderr, child, extension_hold))
             }
             McpServer::Http(_) => Err(agent_client_protocol::util::internal_error(
                 "HTTP transport not yet supported by AcpAgent",
@@ -493,6 +520,10 @@ struct ChildGuard {
     /// [`AcpAgent::on_exit`] for why that moment, and only that moment, is the
     /// one worth reporting.
     exit_callback: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+    /// An extension agent's registration with the revocation gate; `None` for
+    /// every other agent. Released once the child is reaped (never before:
+    /// a revocation's drain waits for the process to be gone).
+    extension_hold: Option<crate::acp::ext_agent::ExtensionProcessHold>,
 }
 
 impl ChildGuard {
@@ -505,6 +536,7 @@ impl ChildGuard {
             // `wait` succeeded, so the child has been reaped and its pid is
             // free for the OS to reassign.
             self.notify_exit();
+            drop(self.extension_hold.take());
         }
         status
     }
@@ -541,6 +573,8 @@ impl Drop for ChildGuard {
         // zombie on Unix, an open process handle on Windows — until we ourselves
         // observe the exit and say so.
         let exit_callback = self.exit_callback.take();
+        // An extension agent's registration goes with the child to the reaper.
+        let extension_hold = self.extension_hold.take();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
@@ -553,6 +587,7 @@ impl Drop for ChildGuard {
                             callback();
                         }
                     }
+                    drop(extension_hold);
                 });
             }
             Err(_) => {
@@ -560,6 +595,7 @@ impl Drop for ChildGuard {
                 // Fall back to the previous behaviour and deliberately stay
                 // silent about an exit we cannot observe.
                 drop(child);
+                drop(extension_hold);
             }
         }
     }
@@ -687,6 +723,7 @@ fn monitor_child(
     child: Child,
     stderr_rx: tokio::sync::oneshot::Receiver<String>,
     exit_callback: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
+    extension_hold: Option<crate::acp::ext_agent::ExtensionProcessHold>,
 ) -> impl Future<Output = Result<(), agent_client_protocol::Error>> + Send {
     // Construct the guard before returning the future. `connect_to` races this
     // future against the protocol driver; when that driver wins before the
@@ -695,6 +732,7 @@ fn monitor_child(
     let guard = ChildGuard {
         child: Some(child),
         exit_callback,
+        extension_hold,
     };
 
     async move {
@@ -739,7 +777,8 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
         use futures::StreamExt;
         use futures::io::BufReader;
 
-        let (child_stdin, child_stdout, child_stderr, child) = self.spawn_process()?;
+        let (child_stdin, child_stdout, child_stderr, child, extension_hold) =
+            self.spawn_process_held()?;
 
         // Publish the OS pid to the spawn callback so the host can kill the
         // process tree deterministically at shutdown rather than relying solely
@@ -790,7 +829,12 @@ impl<Counterpart: AcpAgentCounterpartRole> ConnectTo<Counterpart> for AcpAgent {
         });
 
         // Create a future that monitors the child process for early exit
-        let child_monitor = monitor_child(child, stderr_rx, self.exit_callback.clone());
+        let child_monitor = monitor_child(
+            child,
+            stderr_rx,
+            self.exit_callback.clone(),
+            extension_hold,
+        );
 
         // Convert stdio to line streams with optional debug inspection
         let incoming_lines = if let Some(callback) = self.debug_callback.clone() {
@@ -1002,6 +1046,7 @@ mod tests {
             let mut guard = ChildGuard {
                 child: Some(child),
                 exit_callback: Some(counting_callback(&calls)),
+                extension_hold: None,
             };
             guard.wait().await.expect("wait");
             assert_eq!(
@@ -1044,7 +1089,7 @@ mod tests {
                 let _ = stderr_tx.send(String::from_utf8_lossy(&bytes).into_owned());
             });
 
-            let monitor = monitor_child(child, stderr_rx, Some(counting_callback(&calls)));
+            let monitor = monitor_child(child, stderr_rx, Some(counting_callback(&calls)), None);
             // Deliberately never poll it.
             drop(monitor);
 
@@ -1086,6 +1131,7 @@ mod tests {
             let guard = ChildGuard {
                 child: Some(child),
                 exit_callback: Some(counting_callback(&calls)),
+                extension_hold: None,
             };
 
             drop(guard);
@@ -1149,6 +1195,7 @@ mod tests {
             let guard = ChildGuard {
                 child: Some(child),
                 exit_callback: Some(counting_callback(&calls)),
+                extension_hold: None,
             };
 
             let mut trapped = false;
@@ -1362,6 +1409,71 @@ mod tests {
         });
         // The child ran `pwd -P` from `dir`, so it must print exactly `dir`.
         assert_eq!(out.trim(), dir.to_string_lossy());
+    }
+
+    /// The extension seam leaves every other agent's spawn as it was: a
+    /// plain `cmd.spawn()` and no registration with the revocation gate.
+    #[test]
+    fn spawn_process_of_other_agents_is_unchanged() {
+        let agent = if cfg!(windows) {
+            AcpAgent::from_args(["cmd", "/C", "exit", "0"]).unwrap()
+        } else {
+            AcpAgent::from_args(["/bin/sh", "-c", "exit 0"]).unwrap()
+        };
+        assert!(format!("{agent:?}").contains("extension_spawn: false"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async {
+            let (_stdin, _stdout, _stderr, mut child, extension_hold) =
+                agent.spawn_process_held().expect("spawn");
+            assert!(extension_hold.is_none());
+            assert!(child.wait().await.expect("wait").success());
+        });
+    }
+
+    /// An extension agent's in-flight item ends when `ChildGuard` reaps the
+    /// child, not before: a revocation's drain waits for the process.
+    #[test]
+    fn extension_hold_is_released_once_the_child_is_reaped() {
+        use codeg_extension::gate::RevocationGate;
+        use codeg_extension::testing::activation;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async {
+            let activation = activation("acme.board", "a1");
+            let gate = Arc::new(RevocationGate::new());
+            gate.publish(activation.clone(), || Ok::<(), ()>(()))
+                .expect("published");
+            let spawn = crate::acp::ext_agent::ExtensionAgentSpawn {
+                activation: activation.clone(),
+                gate: Arc::clone(&gate),
+            };
+            let cmd = if cfg!(windows) {
+                let mut cmd = tokio::process::Command::new("cmd");
+                cmd.args(["/C", "exit", "0"]);
+                cmd
+            } else {
+                let mut cmd = tokio::process::Command::new("/bin/sh");
+                cmd.args(["-c", "exit 0"]);
+                cmd
+            };
+            let (child, hold) =
+                crate::acp::ext_agent::spawn_agent_child(Some(&spawn), cmd).expect("spawned");
+            assert!(hold.is_some());
+            assert_eq!(gate.in_flight(&activation), 1);
+            let mut guard = ChildGuard {
+                child: Some(child),
+                exit_callback: None,
+                extension_hold: hold,
+            };
+            assert!(guard.wait().await.expect("reaped").success());
+            assert_eq!(gate.in_flight(&activation), 0);
+        });
     }
 
     #[test]
