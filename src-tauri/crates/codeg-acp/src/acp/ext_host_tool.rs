@@ -27,7 +27,7 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use agent_client_protocol::schema::v1::{
@@ -73,6 +73,10 @@ struct QueueInner {
     next: AtomicU64,
     /// Tickets taken and not yet finished (dropped). Read without a lock.
     outstanding: AtomicU64,
+    /// A ticket was taken since the last cancel: its cancellation (held
+    /// also by an I/O worker that outlived its ticket, after a timeout) is a
+    /// child of the current turn's. Read without a lock.
+    armed: AtomicBool,
     order: Mutex<Order>,
     /// Woken whenever a ticket finishes.
     advanced: Notify,
@@ -115,7 +119,14 @@ impl HostToolQueue {
     pub fn ticket(&self) -> HostToolTicket {
         self.inner.outstanding.fetch_add(1, Ordering::SeqCst);
         let place = self.inner.next.fetch_add(1, Ordering::SeqCst);
-        let cancel = self.inner.lock().turn.child_token();
+        let cancel = {
+            let order = self.inner.lock();
+            let cancel = order.turn.child_token();
+            // Armed after the token is taken: a cancel that finds it unset
+            // has not yet left a turn whose token this ticket holds.
+            self.inner.armed.store(true, Ordering::SeqCst);
+            cancel
+        };
         HostToolTicket {
             place,
             inner: Arc::clone(&self.inner),
@@ -131,10 +142,12 @@ impl HostToolQueue {
     }
 
     /// The session's turn was cancelled: every call admitted so far that has
-    /// not started its I/O is cancelled; later calls are not. Lock-free and
-    /// a no-op while no call holds a ticket (none can be pending then).
+    /// not started its I/O is cancelled — a write whose worker outlived its
+    /// ticket (a timeout) included; later calls are not. Lock-free and a
+    /// no-op while no ticket was taken since the last cancel (no
+    /// cancellation of this turn is held by anything then).
     pub fn cancel_pending(&self) {
-        if !self.has_outstanding() {
+        if !self.inner.armed.swap(false, Ordering::SeqCst) {
             return;
         }
         let fired = {

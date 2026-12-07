@@ -3838,10 +3838,8 @@ async fn permission_log_scope(state: &Arc<RwLock<SessionState>>) -> String {
 /// Also starts the card's [`watch_permission_withdrawal`] task on `cx`, so an
 /// agent that takes the request back retires the card instead of leaving it up.
 ///
-/// `hook_raw_input` is the request's `rawInput` as the agent sent it, before
-/// the card's display rewrites, for a `permission.request` hook (plan §7.4:
-/// `rawInput` 原样给出); `None` when the card's own is that (a request codeg
-/// synthesized) or no hook is active.
+/// `hook` says whether a `permission.request` hook decides the request and
+/// on what ([`PermissionHookView`]).
 async fn admit_permission(
     cx: &ConnectionTo<Agent>,
     perms: &PendingPermissions,
@@ -3849,16 +3847,18 @@ async fn admit_permission(
     emitter: &EventEmitter,
     reply: PermissionReply,
     card: QueuedPermission,
-    hook_raw_input: Option<Option<serde_json::Value>>,
+    hook: PermissionHookView,
 ) {
     // Extension seam (§7.4): with a `permission.request` hook active and no
     // explicit policy over the session, the request is admitted as "an
     // extension is deciding" — its FIFO place taken, no card — and the chain
     // runs on a connection task. `None` (and nothing read or awaited) while
     // no extension hook is installed.
-    let deciding = match crate::acp::ext_permission::permission_hook_chain() {
-        Some(chain) => extension_decides(state, &card, chain, hook_raw_input).await,
-        None => None,
+    let hook = match hook {
+        PermissionHookView::Card => {
+            crate::acp::ext_permission::permission_hook_chain().map(|chain| (chain, None))
+        }
+        PermissionHookView::AsSent(hook) => hook.map(|(chain, raw_input)| (chain, Some(raw_input))),
     };
     let cancellation = reply.cancellation();
     let (settled_tx, settled_rx) = oneshot::channel();
@@ -3868,13 +3868,31 @@ async fn admit_permission(
         withdrawn: cancellation.clone(),
         _settled: settled_tx,
     };
-    match &deciding {
-        None => admit_card(perms, state, emitter, responder, card).await,
-        Some(decision) => {
-            let cannot_allow = crate::acp::ext_permission::input_cannot_allow(&decision.input);
-            admit_deciding_card(perms, state, emitter, responder, card, cannot_allow).await
+    let deciding = match hook {
+        None => {
+            admit_card(perms, state, emitter, responder, card).await;
+            None
         }
-    }
+        Some((chain, raw_input)) => {
+            // The queue lock first, as on the original path: the session
+            // state is read under it (the sanctioned order), so a drain
+            // cannot run between that read and the admission.
+            let mut queue = perms.lock().await;
+            match extension_decides(state, &card, chain, raw_input).await {
+                None => {
+                    admit_card_locked(&mut queue, state, emitter, responder, card).await;
+                    None
+                }
+                Some(decision) => {
+                    let cannot_allow =
+                        crate::acp::ext_permission::input_cannot_allow(&decision.input);
+                    admit_deciding_card(&mut queue, state, emitter, responder, card, cannot_allow)
+                        .await;
+                    Some(decision)
+                }
+            }
+        }
+    };
     watch_permission_withdrawal(
         cx,
         cancellation,
@@ -3887,6 +3905,23 @@ async fn admit_permission(
     if let Some(decision) = deciding {
         spawn_permission_chain(cx, decision, perms, state, emitter, request_id);
     }
+}
+
+/// Whether, and on what, a `permission.request` hook decides a request
+/// (plan §7.4: the hook sees `rawInput` as sent).
+enum PermissionHookView {
+    /// Asked at admission, on the card itself: a request codeg synthesized,
+    /// whose card is what was sent.
+    Card,
+    /// Asked once, when the agent's request came in, before the card's
+    /// display rewrites: the chain if one was active then, with the
+    /// request's `rawInput` as sent.
+    AsSent(
+        Option<(
+            crate::acp::ext_permission::PermissionHookChain,
+            Option<serde_json::Value>,
+        )>,
+    ),
 }
 
 /// What an extension `permission.request` chain needs to decide one request.
@@ -3956,17 +3991,16 @@ async fn extension_decides(
 }
 
 /// The queue half of [`admit_permission`] for a request an extension decides
-/// first: it takes its FIFO place without a card. Only the queue depth goes
-/// out, when it waits behind a card on screen.
+/// first, with the queue locked: it takes its FIFO place without a card.
+/// Only the queue depth goes out, when it waits behind a card on screen.
 async fn admit_deciding_card(
-    perms: &PendingPermissions,
+    queue: &mut PermissionQueue,
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     responder: PendingPermission,
     card: QueuedPermission,
     cannot_allow: Option<codeg_extension::hooks::CannotAllowReason>,
 ) {
-    let mut queue = perms.lock().await;
     let scope = permission_log_scope(state).await;
     let request_id = card.request_id.clone();
     if queue.admit_deciding(responder, card, cannot_allow) {
@@ -4204,6 +4238,17 @@ async fn admit_card(
     card: QueuedPermission,
 ) {
     let mut queue = perms.lock().await;
+    admit_card_locked(&mut queue, state, emitter, responder, card).await;
+}
+
+/// [`admit_card`] with the queue already locked.
+async fn admit_card_locked(
+    queue: &mut PermissionQueue,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    responder: PendingPermission,
+    card: QueuedPermission,
+) {
     let scope = permission_log_scope(state).await;
     let request_id = card.request_id.clone();
     match queue.admit(responder, card) {
@@ -12849,7 +12894,7 @@ async fn handle_elicitation_request(
                     tool_call,
                     options,
                 },
-                None,
+                PermissionHookView::Card,
             )
             .await;
         }
@@ -13179,11 +13224,13 @@ async fn handle_permission_request(
         .collect();
 
     let mut tool_call_value = serde_json::to_value(&req.tool_call).unwrap_or_default();
-    // Extension seam (§7.4): a `permission.request` hook sees `rawInput` as
-    // sent, not the card's rewrite below. Copied only while one is active.
-    let hook_raw_input = crate::acp::ext_permission::permission_hook_chain()
-        .is_some()
-        .then(|| req.tool_call.fields.raw_input.clone());
+    // Extension seam (§7.4): whether a `permission.request` hook decides
+    // this request is asked once, here, and it sees `rawInput` as sent, not
+    // the card's rewrite below. Copied only while one is active.
+    let hook = PermissionHookView::AsSent(
+        crate::acp::ext_permission::permission_hook_chain()
+            .map(|chain| (chain, req.tool_call.fields.raw_input.clone())),
+    );
 
     // Point a MiniMax Code card at the call it gates, not at the agent's own
     // permission id (see `minimax_gated_tool_call_id`).
@@ -13254,7 +13301,7 @@ async fn handle_permission_request(
             tool_call: tool_call_value,
             options,
         },
-        hook_raw_input,
+        hook,
     )
     .await;
 }
@@ -19056,6 +19103,12 @@ async fn run_conversation_loop(
                 }
             }
             Some(ConnectionCommand::Disconnect) | None => {
+                // Extension seam (§7.5): the connection is being let go, and
+                // the caller releases the session's terminals next — no
+                // host-tool call still waiting for its turn starts meanwhile.
+                if crate::acp::ext_bridge::is_installed() {
+                    host_tool_queue.close();
+                }
                 break;
             }
         }
