@@ -23,6 +23,7 @@ import {
   getExtensionIndexEntries,
   getExtensionSources,
   listExtensions,
+  refreshExtensionIndexes,
   previewInstall,
   previewUpdate,
 } from "@/lib/extensions/api"
@@ -406,6 +407,53 @@ export async function loadIndexEntries(
   }
 }
 
+/** Fetch one index again on the backend; its fetch failure is thrown. */
+async function fetchIndexAgain(url: string): Promise<void> {
+  const statuses = await refreshExtensionIndexes(url)
+  const failed = statuses.find(
+    (status) => status.subscription.url === url && status.error
+  )?.error
+  if (failed) throw new Error(failed)
+}
+
+/**
+ * Discover's Refresh with an index listed: fetch the index again on the
+ * backend, then read its entries. A failed fetch is said on the list, which
+ * keeps what it showed.
+ */
+export async function refreshIndexEntries(
+  slots: HarnessSlotStore,
+  url: string
+): Promise<void> {
+  if (!extensionsOn()) return
+  const request = newRequest()
+  slots.set(
+    DISCOVER_INDEX_ENTRIES,
+    (prev): IndexEntriesState =>
+      prev.url === url
+        ? { ...prev, phase: "loading", request }
+        : { url, phase: "loading", value: null, failure: null, request }
+  )
+  try {
+    await fetchIndexAgain(url)
+  } catch (error) {
+    const state = slots.get(DISCOVER_INDEX_ENTRIES)
+    if (state.request !== request || state.url !== url) return
+    slots.set(
+      DISCOVER_INDEX_ENTRIES,
+      (prev): IndexEntriesState => ({
+        ...prev,
+        phase: "error",
+        failure: extFailureOf(error),
+      })
+    )
+    return
+  }
+  const state = slots.get(DISCOVER_INDEX_ENTRIES)
+  if (state.request !== request || state.url !== url) return
+  await loadIndexEntries(slots, url, true)
+}
+
 /** "Check now": ask the backend about one extension, keep its answer for
  *  the detail, and read the list again (its rows carry the result too). */
 export async function checkExtensionUpdatesNow(
@@ -501,6 +549,9 @@ export async function refreshedOrigin(
 ): Promise<PreviewOrigin> {
   if (origin.kind !== "source" || origin.spec.kind !== "index") return origin
   const spec = origin.spec
+  // Fetched again on the backend first: `extensions_index_entries` answers
+  // from the last fetch.
+  await fetchIndexAgain(spec.indexUrl)
   const listing = await getExtensionIndexEntries(spec.indexUrl)
   const entry = listing.entries.find(
     (candidate) => candidate.entry.id === spec.expect.id

@@ -389,8 +389,14 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
                 <DiscoverSourceSwitch
                   value={extSource.value}
                   onChange={(next) => {
-                    // A catalog search still waiting to go is dropped.
-                    apply.cancel()
+                    if (next === "official") {
+                      // Back on the catalog: what its box holds is what it
+                      // lists, even if that search had not gone out yet.
+                      apply.now()
+                    } else {
+                      // A catalog search still waiting to go is dropped.
+                      apply.cancel()
+                    }
                     extSource.onChange(next)
                   }}
                 />

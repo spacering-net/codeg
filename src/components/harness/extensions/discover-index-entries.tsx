@@ -211,20 +211,29 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
   }
 
   return (
-    <ul
-      aria-label={t("discover.entries", { name: indexName })}
-      className={GRID_CLASS}
-    >
-      {entries.map((entry) => (
-        <EntryCard
-          key={entry.entry.id}
-          entry={entry}
-          indexName={indexName}
-          installing={installing === entry.entry.id}
-          onInstall={(spec) => void install(entry.entry.id, spec)}
-        />
-      ))}
-    </ul>
+    <div className="space-y-3">
+      {shown?.phase === "error" && shown.failure && (
+        // A refresh that failed: what was read before stays listed.
+        <FailureNote>
+          <p className="font-medium">{t("discover.loadFailed")}</p>
+          <p>{shown.failure.message}</p>
+        </FailureNote>
+      )}
+      <ul
+        aria-label={t("discover.entries", { name: indexName })}
+        className={GRID_CLASS}
+      >
+        {entries.map((entry) => (
+          <EntryCard
+            key={entry.entry.id}
+            entry={entry}
+            indexName={indexName}
+            installing={installing === entry.entry.id}
+            onInstall={(spec) => void install(entry.entry.id, spec)}
+          />
+        ))}
+      </ul>
+    </div>
   )
 }
 

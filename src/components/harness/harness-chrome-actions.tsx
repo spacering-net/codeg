@@ -6,11 +6,11 @@ import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import type { WorkbenchChromeActionsProps } from "@/components/workbench/workbench-content"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { useDiscoverExtensionSource } from "./extensions/discover-source-switch"
 import {
-  DISCOVER_EXTENSION_SOURCE,
   DISCOVER_INDEX_ENTRIES,
   EXTENSIONS_LIST,
-  loadIndexEntries,
+  refreshIndexEntries,
   reloadExtensionsView,
 } from "./extensions/extensions-state"
 import {
@@ -30,7 +30,6 @@ import {
   SKILLS_LINKS,
 } from "@/lib/harness/skills-state"
 import { cn } from "@/lib/utils"
-import { useExtensionsStore } from "@/stores/extensions-store"
 
 /** Whether the section on show is reading, and how to make it read again. */
 function useSectionRefresh() {
@@ -44,22 +43,18 @@ function useSectionRefresh() {
   const [installed] = useHarnessSlot(HARNESS_INSTALLED)
   const [extensions] = useHarnessSlot(EXTENSIONS_LIST)
   const [indexEntries] = useHarnessSlot(DISCOVER_INDEX_ENTRIES)
-  const [discoverSource] = useHarnessSlot(DISCOVER_EXTENSION_SOURCE)
-  const extensionsEnabled = useExtensionsStore((state) => state.enabled)
+  // The index Discover lists, as the page itself decides it (still added,
+  // extensions on), or `null` for the catalog.
+  const discoverIndex = useDiscoverExtensionSource().index
   switch (section) {
     case "discover": {
       // An extension index listed in place of the catalog reads that
       // index again instead (it only exists with extensions on).
-      const index =
-        extensionsEnabled &&
-        discoverSource !== "official" &&
-        indexEntries.url === discoverSource.index
-          ? discoverSource.index
-          : null
+      const index = discoverIndex
       if (index !== null && !detail) {
         return {
-          busy: indexEntries.phase === "loading",
-          run: () => void loadIndexEntries(slots, index, true),
+          busy: indexEntries.url === index && indexEntries.phase === "loading",
+          run: () => void refreshIndexEntries(slots, index),
         }
       }
       return {

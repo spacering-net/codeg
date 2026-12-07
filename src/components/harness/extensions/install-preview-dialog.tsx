@@ -22,6 +22,7 @@ import { FailureNote } from "@/components/harness/skills/skill-bits"
 import { confirmInstall, discardPreview } from "@/lib/extensions/api"
 import { extErrorReason } from "@/lib/extensions/errors"
 import { useExtensionText } from "@/lib/extensions/text"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import type {
   ExtensionPreview,
   InstallConfirmResponse,
@@ -143,6 +144,8 @@ export function InstallPreviewDialog({
 
   const cancel = () => {
     if (busy === "installing") return
+    // At once: a "preview again" still on its way must not stage anything.
+    closedRef.current = true
     dropPending(pendingRef)
     onClose()
   }
@@ -186,7 +189,11 @@ export function InstallPreviewDialog({
     setBusy("repreviewing")
     const old = current.previewId
     try {
-      const result = await stagePreview(await refreshedOrigin(origin))
+      const fresh = await refreshedOrigin(origin)
+      // Closed, or extensions switched off, while the index was read: stage
+      // nothing.
+      if (closedRef.current || !useExtensionsStore.getState().enabled) return
+      const result = await stagePreview(fresh)
       if (closedRef.current) {
         if (result.kind === "staged") {
           void discardPreview(result.staged.previewId).catch(() => {})
