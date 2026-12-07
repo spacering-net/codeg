@@ -137,7 +137,7 @@ pub const CONFIG_DOMAINS: &[ConfigDomain] = &[
         id: DOMAIN_CUSTOM_AGENTS,
         collect: collect_custom_agents,
         validate: validate_custom_agents,
-        count: count_rows,
+        count: count_custom_agents,
         apply: apply_custom_agents,
     },
     ConfigDomain {
@@ -200,7 +200,13 @@ fn validate_agent_settings(value: &Value) -> Result<(), AppCommandError> {
 }
 
 fn validate_custom_agents(value: &Value) -> Result<(), AppCommandError> {
-    decode_rows::<CustomAgentDto>(DOMAIN_CUSTOM_AGENTS, value).map(drop)
+    custom_agent_rows(value).map(drop)
+}
+
+/// The rows the applier writes: every decodable row whose `registryId` a user
+/// could have registered.
+fn count_custom_agents(value: &Value) -> usize {
+    custom_agent_rows(value).map_or(0, |rows| rows.len())
 }
 
 fn validate_quick_messages(value: &Value) -> Result<(), AppCommandError> {
@@ -878,12 +884,41 @@ fn collect_custom_agents(
     })
 }
 
+/// Decode the rows, keeping the ones this import writes: those whose
+/// `registryId` passes the rule for an id a USER registers
+/// (`is_valid_custom_agent_id`) — the same rule a save in the settings page
+/// applies. The preview (`validate`, `count`) and the applier all read the rows
+/// through here, so the three cannot disagree.
+///
+/// A snapshot is a file anyone can edit, and the id lands in the table
+/// verbatim. Without this check a row could be imported under the `ext~…`
+/// format reserved for extension agents and sit on that agent's identity. The
+/// row is skipped rather than the file refused: every snapshot enters through
+/// here, the pre-apply rollback ones included, and one stale row must not
+/// make the rest of the configuration unreachable.
+fn custom_agent_rows(value: &Value) -> Result<Vec<CustomAgentDto>, AppCommandError> {
+    let dtos: Vec<CustomAgentDto> = decode_rows(DOMAIN_CUSTOM_AGENTS, value)?;
+    let mut rows = Vec::with_capacity(dtos.len());
+    for (index, dto) in dtos.into_iter().enumerate() {
+        if crate::models::agent::is_valid_custom_agent_id(&dto.registry_id) {
+            rows.push(dto);
+        } else {
+            tracing::warn!(
+                target: "codeg_lib::commands::config_sync::domains",
+                "[CONFIG-SYNC] skipping custom agent row {index}: '{}' is not an id a user can register",
+                dto.registry_id
+            );
+        }
+    }
+    Ok(rows)
+}
+
 fn apply_custom_agents<'a>(
     tx: &'a DatabaseTransaction,
     value: &'a Value,
 ) -> BoxFuture<'a, Result<DomainApplied, AppCommandError>> {
     Box::pin(async move {
-        let rows: Vec<CustomAgentDto> = decode_rows(DOMAIN_CUSTOM_AGENTS, value)?;
+        let rows: Vec<CustomAgentDto> = custom_agent_rows(value)?;
         let now = Utc::now();
         let mut applied = 0usize;
         for dto in rows {
@@ -2026,5 +2061,101 @@ mod tests {
                 .expect_err("a row domain must refuse a bare string");
             assert!(err.message.contains(domain.id), "{}", err.message);
         }
+    }
+
+    // ── customAgents ──
+
+    fn custom_agent_json(registry_id: &str, name: &str) -> Value {
+        serde_json::json!({
+            "registryId": registry_id,
+            "name": name,
+            "version": "1.0.0",
+            "distributionKind": "npx",
+            "specJson": "{}"
+        })
+    }
+
+    async fn custom_agent_rows_in(db: &crate::db::AppDatabase) -> Vec<(String, String)> {
+        custom_agent::Entity::find()
+            .order_by_asc(custom_agent::Column::RegistryId)
+            .all(&db.conn)
+            .await
+            .expect("custom agents")
+            .into_iter()
+            .map(|row| (row.registry_id, row.name))
+            .collect()
+    }
+
+    /// The import boundary of the `ext~…` namespace: a snapshot row under an
+    /// id a user could not have registered is not written, in the preview's
+    /// count and in the apply alike, and the rows around it still travel.
+    #[tokio::test]
+    async fn config_sync_skips_custom_agent_rows_outside_the_user_id_rule() {
+        use sea_orm::TransactionTrait;
+
+        let value = serde_json::json!([
+            custom_agent_json("acme", "Acme"),
+            custom_agent_json("ext~acme.board~claude", "Reserved"),
+            custom_agent_json("ext~garbage", "Reserved, malformed"),
+            custom_agent_json("../escape", "Traversal"),
+            custom_agent_json("qwen-code", "Qwen"),
+        ]);
+        validate_custom_agents(&value).expect("a skipped row does not refuse the file");
+        assert_eq!(count_entries(DOMAIN_CUSTOM_AGENTS, &value), 2);
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let tx = db.conn.begin().await.expect("begin");
+        let applied = apply_custom_agents(&tx, &value).await.expect("apply");
+        tx.commit().await.expect("commit");
+        assert_eq!(applied.written, 2);
+        assert_eq!(
+            custom_agent_rows_in(&db).await,
+            [
+                ("acme".to_string(), "Acme".to_string()),
+                ("qwen-code".to_string(), "Qwen".to_string()),
+            ]
+        );
+    }
+
+    /// A row already stored under the reserved format (an import made before
+    /// the check existed) is an invalid row: a snapshot naming it neither
+    /// updates it nor counts it.
+    #[tokio::test]
+    async fn config_sync_does_not_update_a_stored_reserved_format_row() {
+        use sea_orm::TransactionTrait;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let now = Utc::now();
+        custom_agent::ActiveModel {
+            id: NotSet,
+            registry_id: Set("ext~acme.board~claude".to_string()),
+            name: Set("Seeded".to_string()),
+            description: Set(String::new()),
+            version: Set("1.0.0".to_string()),
+            distribution_kind: Set("npx".to_string()),
+            spec_json: Set("{}".to_string()),
+            icon_url: Set(None),
+            skills_shared_store: Set(false),
+            skills_dir: Set(None),
+            source: Set("manual".to_string()),
+            version_probe: Set(None),
+            supports_mcp: Set(false),
+            created_at: Set(now),
+            updated_at: Set(now),
+        }
+        .insert(&db.conn)
+        .await
+        .expect("seed the reserved-format row");
+
+        let value = serde_json::json!([custom_agent_json("ext~acme.board~claude", "Renamed")]);
+        assert_eq!(count_entries(DOMAIN_CUSTOM_AGENTS, &value), 0);
+        let tx = db.conn.begin().await.expect("begin");
+        let applied = apply_custom_agents(&tx, &value).await.expect("apply");
+        tx.commit().await.expect("commit");
+        assert_eq!(applied.written, 0);
+        assert_eq!(
+            custom_agent_rows_in(&db).await,
+            [("ext~acme.board~claude".to_string(), "Seeded".to_string())]
+        );
     }
 }
