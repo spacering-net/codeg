@@ -12914,6 +12914,7 @@ pub async fn acp_prompt(
 /// `send_id`). Looked up exactly by `(conversation_id, send_id)`; a row that
 /// is not there (never rewritten, the conversation deleted) is `None`, not an
 /// error. Shared by the Tauri command and the web handler.
+#[codeg_macros::boxed_async]
 pub async fn acp_get_prompt_original_core(
     db: &AppDatabase,
     conversation_id: i32,

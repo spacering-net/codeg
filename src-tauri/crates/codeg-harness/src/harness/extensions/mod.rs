@@ -287,12 +287,14 @@ impl ExtensionInstaller {
     /// switch ownership per instance while activating. An extension that
     /// fails a check stays stopped with its status set; only failures of the
     /// whole sequence (the lock, an unreadable records file) are errors.
+    #[codeg_macros::boxed_async]
     pub async fn startup(&self) -> Result<StartupReport, InstallError> {
         transition::startup(&self.ctx).await
     }
 
     /// Stops the background tasks and drops staged previews. Does not stop
     /// extension processes (the coordinator's shutdown does). Idempotent.
+    #[codeg_macros::boxed_async]
     pub async fn shutdown(&self) {
         transition::shutdown(&self.ctx).await
     }
@@ -313,6 +315,7 @@ impl ExtensionInstaller {
     /// The rows of the "Extensions" section (command `extensions_list`):
     /// installed extensions and development links, by id, installed first.
     /// Reads the records and the runtime state; no lock, no network.
+    #[codeg_macros::boxed_async]
     pub async fn list(&self) -> Result<Vec<ExtensionListItem>, InstallError> {
         view::list(&self.ctx).await
     }
@@ -322,6 +325,7 @@ impl ExtensionInstaller {
     /// installed tree: blocking I/O off the async threads). No lock.
     ///
     /// Errors: [`InstallError::NotFound`].
+    #[codeg_macros::boxed_async]
     pub async fn get(&self, instance: &InstanceId) -> Result<ExtensionDetail, InstallError> {
         view::detail(&self.ctx, instance).await
     }
@@ -343,6 +347,7 @@ impl ExtensionInstaller {
     /// Errors: [`InstallError::NetworkDisabled`] (`CODEG_HARNESS=off` and a
     /// network source, D39), [`InstallError::PendingCleanup`],
     /// [`InstallError::Source`].
+    #[codeg_macros::boxed_async]
     pub async fn preview_install(
         &self,
         spec: SourceSpec,
@@ -358,6 +363,7 @@ impl ExtensionInstaller {
     ///
     /// Errors: [`InstallError::NotFound`], and those of
     /// [`Self::preview_install`].
+    #[codeg_macros::boxed_async]
     pub async fn preview_update(
         &self,
         id: &ExtensionId,
@@ -390,6 +396,7 @@ impl ExtensionInstaller {
     /// [`InstallError::RecordChanged`], [`InstallError::Busy`],
     /// [`InstallError::PendingCleanup`], [`InstallError::NotEligible`]
     /// (official channel refused at confirm).
+    #[codeg_macros::boxed_async]
     pub async fn confirm_install(
         &self,
         preview_id: &str,
@@ -400,6 +407,7 @@ impl ExtensionInstaller {
 
     /// Drops a preview and its staging directory (`extensions_discard_preview`,
     /// CLI `preview_discard`); an unknown id is a success. No lock.
+    #[codeg_macros::boxed_async]
     pub async fn discard_preview(&self, preview_id: &str) -> Result<(), InstallError> {
         install::discard(&self.ctx, preview_id).await
     }
@@ -421,6 +429,7 @@ impl ExtensionInstaller {
     ///
     /// Errors: [`InstallError::NotFound`], [`InstallError::Busy`] (enable
     /// while another switch runs), [`InstallError::PendingCleanup`].
+    #[codeg_macros::boxed_async]
     pub async fn set_enabled(
         &self,
         id: &ExtensionId,
@@ -437,6 +446,7 @@ impl ExtensionInstaller {
     /// the record. A cleanup that cannot finish leaves the pending marker,
     /// which blocks installing, activating and linking the id until a replay
     /// succeeds. `removed: false` when it was not installed.
+    #[codeg_macros::boxed_async]
     pub async fn uninstall(&self, id: &ExtensionId) -> Result<UninstallResponse, InstallError> {
         transition::uninstall(&self.ctx, id).await
     }
@@ -446,6 +456,7 @@ impl ExtensionInstaller {
     /// again (a fresh activation id). Also the manual retry of "errored".
     ///
     /// Errors: [`InstallError::NotFound`], [`InstallError::Busy`].
+    #[codeg_macros::boxed_async]
     pub async fn restart(&self, instance: &InstanceId) -> Result<ExtensionListItem, InstallError> {
         transition::restart(&self.ctx, instance).await
     }
@@ -454,6 +465,7 @@ impl ExtensionInstaller {
     /// (`extensions_set_auto_answer_permissions`, plan §7.4): persisted with
     /// the record (installed) or the link (development); takes effect at
     /// once. Under `extensions.lock` for an installed extension.
+    #[codeg_macros::boxed_async]
     pub async fn set_auto_answer_permissions(
         &self,
         instance: &InstanceId,
@@ -475,6 +487,7 @@ impl ExtensionInstaller {
     /// extension, or all. Each source by its own rule (plan §10.1); only
     /// tells, never installs. A failed check is a row with `error`, not an
     /// error. No lock.
+    #[codeg_macros::boxed_async]
     pub async fn check_updates(
         &self,
         id: Option<&ExtensionId>,
@@ -518,6 +531,7 @@ impl ExtensionInstaller {
     /// Resets the non-secret values to the schema defaults
     /// (`extensions_settings_reset`); secrets are untouched. Same rules as
     /// `SettingsAccess::write_values`.
+    #[codeg_macros::boxed_async]
     pub async fn reset_settings(
         &self,
         instance: &InstanceId,
@@ -532,6 +546,7 @@ impl ExtensionInstaller {
     /// instance's own store (`SecretStore::Secrets`). `Ok(None)` when it is
     /// not set; an unreadable store is an error, never `None`. Runs the
     /// backend off the async threads. No lock.
+    #[codeg_macros::boxed_async]
     pub async fn get_own_secret(
         &self,
         instance: &InstanceId,
@@ -550,6 +565,7 @@ impl ExtensionInstaller {
     /// written. A development link needs no record. `still_current` must be
     /// quick and must not take `extensions.lock`. Errors never carry the
     /// value.
+    #[codeg_macros::boxed_async]
     pub async fn set_own_secret(
         &self,
         instance: &InstanceId,
@@ -565,6 +581,7 @@ impl ExtensionInstaller {
     /// `secrets/delete`: `Ok(true)` when a value was there and is gone,
     /// `Ok(false)` when there was none. The key stays in the index. No
     /// `extensions.lock`.
+    #[codeg_macros::boxed_async]
     pub async fn delete_own_secret(
         &self,
         instance: &InstanceId,
@@ -586,6 +603,7 @@ impl ExtensionInstaller {
     /// Errors: [`InstallError::InvalidRequest`] (not an absolute directory),
     /// [`InstallError::Source`] (not a valid package),
     /// [`InstallError::PendingCleanup`].
+    #[codeg_macros::boxed_async]
     pub async fn dev_link(
         &self,
         path: &Path,
@@ -597,6 +615,7 @@ impl ExtensionInstaller {
     /// Removes the development link of `id` (`extensions_dev_unlink`):
     /// drains `dev:<id>`, forgets the link, resumes the installed copy it
     /// paused. `unlinked: false` when there was none.
+    #[codeg_macros::boxed_async]
     pub async fn dev_unlink(&self, id: &ExtensionId) -> Result<DevUnlinkResponse, InstallError> {
         dev_link::unlink(&self.ctx, id).await
     }
@@ -616,33 +635,39 @@ impl ExtensionInstaller {
     // ── Extension sources (indexes, npm registry) ─────────────────────
 
     /// The "extension sources" settings (`extensions_sources_get`).
+    #[codeg_macros::boxed_async]
     pub async fn sources_view(&self) -> Result<ExtensionSourcesView, InstallError> {
         sources::sources_view(&self.ctx).await
     }
 
     /// Adds an index and fetches it once (`extensions_index_add`).
+    #[codeg_macros::boxed_async]
     pub async fn index_add(&self, url: &str) -> Result<IndexStatus, InstallError> {
         sources::index::add(&self.ctx, url).await
     }
 
     /// Removes an index (`extensions_index_remove`); an unknown URL is a
     /// success.
+    #[codeg_macros::boxed_async]
     pub async fn index_remove(&self, url: &str) -> Result<(), InstallError> {
         sources::index::remove(&self.ctx, url).await
     }
 
     /// Fetches one index, or all (`extensions_index_refresh`).
+    #[codeg_macros::boxed_async]
     pub async fn index_refresh(&self, url: Option<&str>) -> Result<Vec<IndexStatus>, InstallError> {
         sources::index::refresh(&self.ctx, url).await
     }
 
     /// One index's entries for the discovery page (`extensions_index_entries`).
+    #[codeg_macros::boxed_async]
     pub async fn index_entries(&self, url: &str) -> Result<IndexListing, InstallError> {
         sources::index::entries(&self.ctx, url).await
     }
 
     /// Sets (or, with `None`, resets to npm's public registry) the npm
     /// registry (`extensions_npm_set_registry`); returns the new view.
+    #[codeg_macros::boxed_async]
     pub async fn npm_set_registry(
         &self,
         url: Option<String>,
@@ -654,6 +679,7 @@ impl ExtensionInstaller {
     /// Stores (or clears) the token of the npm registry in effect, in
     /// Codeg's own secret store (`extensions_npm_set_token`); returns the
     /// new view.
+    #[codeg_macros::boxed_async]
     pub async fn npm_set_token(
         &self,
         token: Option<SecretValue>,
