@@ -39,7 +39,9 @@ use codeg_extension::install::{
     extensions_config, Integrity, ResolvedSource, Source, SourceContext, SourceError, SourceKind,
     SourceProvenance, SourceSpec, SrnExtensionInfo, SrnExtensionState, StagedPackage, UpdateCheck,
 };
-use codeg_extension::manifest::{ExtensionLimits, PackageRules, PackageVersion};
+use codeg_extension::manifest::{
+    ExtensionLimits, HostCompat, PackageRules, PackageVersion, VersionRange, HOST_API_MAJOR,
+};
 use codeg_extension::tree_hash::ExecutableBits;
 use codeg_extension::unpack::{
     unpack_zip, UnpackError, UnpackLimitKind, UnpackLimits, UnpackOptions,
@@ -135,7 +137,7 @@ impl Source for SrnSource {
         harness.ensure_enabled().map_err(from_harness)?;
         until_cancelled(
             &ctx.cancel,
-            check_latest(&harness, item_id, item_ref, *revision),
+            check_latest(&harness, item_id, item_ref, *revision, &ctx.host),
         )
         .await
     }
@@ -239,8 +241,9 @@ async fn resolve_revision(
 }
 
 /// What `/resolve` says of `revision`, checked: the item public or listed
-/// and (when it says) of kind extension, no advisory disabling the
-/// revision, the revision `ok` (anything else, `Unknown` included, refuses).
+/// and of kind extension (SRN always names the kind of a public or listed
+/// item; a missing kind is refused), no advisory disabling the revision, the
+/// revision `ok` (anything else, `Unknown` included, refuses).
 /// `Ok(None)`: the item does not list the revision.
 fn standing<'a>(
     resolved: &'a Resolved,
@@ -255,8 +258,14 @@ fn standing<'a>(
             ),
         });
     }
-    if let Some(kind) = resolved.kind.filter(|kind| *kind != Kind::Extension) {
-        return Err(not_an_extension(item, kind));
+    match resolved.kind {
+        Some(Kind::Extension) => {}
+        Some(kind) => return Err(not_an_extension(item, kind)),
+        None => {
+            return Err(SourceError::InvalidSpec {
+                message: format!("SRN does not say what kind of item {item} is"),
+            })
+        }
     }
     if let Some(advisory) = resolved
         .advisories
@@ -346,9 +355,13 @@ async fn stage(
         limits: Some(limits),
         ..ctx.rules.clone()
     };
+    // Stops the unpacking when this future is dropped as well as when the
+    // caller cancels, so a dropped preview does not keep writing.
+    let unpack_cancel = ctx.cancel.child_token();
+    let _stop_on_drop = unpack_cancel.clone().drop_guard();
     let work = {
         let root = root.to_path_buf();
-        let cancel = ctx.cancel.clone();
+        let cancel = unpack_cancel.clone();
         let host = ctx.host.clone();
         let resolved = resolved.clone();
         move || -> Result<StagedPackage, SourceError> {
@@ -372,6 +385,10 @@ async fn stage(
         }
     };
     let staged = run_blocking(root, work).await?;
+    // Cancelled while the tree was being inspected: the caller cleans up.
+    if ctx.cancel.is_cancelled() {
+        return Err(SourceError::Cancelled);
+    }
 
     // Approval and consent are bound to SRN's tree hash: the bytes must be
     // the ones it hashed, and the package the one the item is bound to.
@@ -511,6 +528,7 @@ async fn check_latest(
     item_id: &str,
     item_ref: &str,
     installed: u64,
+    host: &HostCompat,
 ) -> Result<UpdateCheck, SourceError> {
     let now = resolve_one(harness, item_id, installed)
         .await
@@ -535,6 +553,21 @@ async fn check_latest(
                     item = %current,
                     item_id,
                     "the SRN address of an installed extension now names another item; no update offered"
+                );
+                return Ok(UpdateCheck::UpToDate);
+            }
+            // One this Codeg would refuse to install is not offered either.
+            let suits_host = found.extension.api == HOST_API_MAJOR
+                && VersionRange::parse(&found.extension.codeg)
+                    .is_ok_and(|range| range.matches(&host.version));
+            if !suits_host {
+                tracing::debug!(
+                    target: "codeg_lib::extensions::sources",
+                    item = %current,
+                    latest,
+                    codeg = %found.extension.codeg,
+                    api = found.extension.api,
+                    "the latest SRN revision needs another Codeg; no update offered"
                 );
                 return Ok(UpdateCheck::UpToDate);
             }
@@ -624,7 +657,7 @@ mod tests {
     use axum::http::Method;
     use codeg_extension::grants::consent_sha256;
     use codeg_extension::install::PackageSize;
-    use codeg_extension::manifest::{parse_manifest, HostCompat, MANIFEST_FILE_NAME};
+    use codeg_extension::manifest::{parse_manifest, MANIFEST_FILE_NAME};
     use codeg_extension::testing::install::{code_manifest_json, minimal_manifest_json};
     use codeg_extension::tree_hash::{digest_entries, TreeEntry};
     use serde_json::{json, Value};
@@ -941,10 +974,16 @@ mod tests {
         let extension = extension_info(&files);
         let state = decision(&extension, true);
         let archive = fx.publish(2, "extension", &files, extension, state);
-        fx.site.catalog.lock().unwrap().blobs.insert(
-            archive_path(&archive),
-            zip_of(&declarative(ID, "not revision two\n")),
-        );
+        // Same length, one byte different: only the hash tells.
+        let mut served = zip_of(&files);
+        let last = served.len() - 1;
+        served[last] ^= 1;
+        fx.site
+            .catalog
+            .lock()
+            .unwrap()
+            .blobs
+            .insert(archive_path(&archive), served);
         let resolved = fx
             .source
             .resolve(&spec(Some(2)), &ctx())
@@ -1087,11 +1126,27 @@ mod tests {
         );
 
         // An extension item without its extension part is refused too.
-        fx.publish(2, "extension", &files, extension, state);
+        fx.publish(2, "extension", &files, extension.clone(), state.clone());
         fx.edit_version(2, |info| {
             info.as_object_mut().unwrap().remove("extension");
         });
         let outcome = fx.source.resolve(&spec(Some(2)), &ctx()).await;
+        assert!(
+            matches!(outcome, Err(SourceError::InvalidSpec { .. })),
+            "{outcome:?}"
+        );
+
+        // A fresh `/resolve` that does not name the kind decides nothing.
+        fx.publish(3, "extension", &files, extension, state);
+        fx.edit_resolved(3, |answer| {
+            answer.as_object_mut().unwrap().remove("kind");
+        });
+        let outcome = fx.source.resolve(&spec(Some(3)), &ctx()).await;
+        assert!(
+            matches!(outcome, Err(SourceError::InvalidSpec { .. })),
+            "{outcome:?}"
+        );
+        let outcome = fresh_state(&fx.harness(), DEFAULT_ITEM_ID, 3).await;
         assert!(
             matches!(outcome, Err(SourceError::InvalidSpec { .. })),
             "{outcome:?}"
@@ -1223,6 +1278,21 @@ mod tests {
         fx.edit_resolved(4, |answer| {
             answer["installed"]["status"] = json!("blocked");
         });
+        let check = fx
+            .source
+            .check_update(&provenance, &ctx())
+            .await
+            .expect("check");
+        assert_eq!(check, UpdateCheck::UpToDate);
+
+        // Nor is one that needs a newer Codeg than this one (0.53.0).
+        let mut manifest = minimal_manifest_json(ID);
+        manifest["codeg"] = json!(">=9.0.0");
+        let files = vec![manifest_file(&manifest)];
+        let extension = extension_info(&files);
+        let state = decision(&extension, true);
+        fx.publish(5, "extension", &files, extension, state);
+        fx.set_latest(5);
         let check = fx
             .source
             .check_update(&provenance, &ctx())
