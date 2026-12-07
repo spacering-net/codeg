@@ -35,6 +35,12 @@ import type {
   HarnessItemSummary,
 } from "@/lib/harness/types"
 import { cn } from "@/lib/utils"
+import { DiscoverIndexEntries } from "../extensions/discover-index-entries"
+import {
+  DiscoverSourceSwitch,
+  useDiscoverExtensionSource,
+} from "../extensions/discover-source-switch"
+import { ExtensionDialogs } from "../extensions/extension-dialogs"
 import { HarnessScroller } from "../harness-scroller"
 import { DiscoverCard } from "./discover-card"
 import { DiscoverFailure } from "./discover-failure"
@@ -136,6 +142,9 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
   const searchRef = useRef<HTMLInputElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const announcement = useListAnnouncement(list)
+  // Extensions: an added index can stand in for the catalog (plan §10.4).
+  const extSource = useDiscoverExtensionSource()
+  const indexShown = extSource.index !== null
 
   useEffect(() => {
     ensureDiscoverConfig(slots)
@@ -226,7 +235,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
     // added: a page too short to push the end out of view, or one that added
     // none at all (only kinds that are not shown), would otherwise never be
     // followed by the next one.
-  }, [hasMore, slots, list.next])
+  }, [hasMore, slots, list.next, indexShown])
 
   const open = useCallback(
     (item: HarnessItemSummary) => {
@@ -243,7 +252,9 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
       : null
 
   let body: ReactNode
-  if (list.phase === "error" && list.error) {
+  if (extSource.index !== null) {
+    body = <DiscoverIndexEntries url={extSource.index} />
+  } else if (list.phase === "error" && list.error) {
     body = (
       <DiscoverFailure
         failure={list.error}
@@ -365,14 +376,23 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
           <div role="search" className="min-w-0">
             <div className="mx-auto flex w-full max-w-2xl min-w-0 flex-col items-stretch gap-4">
               <DiscoverSearchBox apply={apply} inputRef={searchRef} />
-              <DiscoverKindSwitch apply={apply} totals={totals.value} />
+              {extSource.enabled && (
+                <DiscoverSourceSwitch
+                  value={extSource.value}
+                  onChange={extSource.onChange}
+                />
+              )}
+              {!indexShown && (
+                <DiscoverKindSwitch apply={apply} totals={totals.value} />
+              )}
             </div>
             <div
               ref={resultsRef}
               className="mt-6 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b pb-3 @2xl/discover:mt-8"
             >
               <p className="min-w-0 text-sm text-muted-foreground">
-                {shownTotal !== null &&
+                {!indexShown &&
+                  shownTotal !== null &&
                   t.rich("list.count", {
                     count: shownTotal,
                     num: (chunks) => (
@@ -382,7 +402,10 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
                     ),
                   })}
               </p>
-              <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+              <div
+                hidden={indexShown}
+                className="flex min-w-0 flex-wrap items-center justify-end gap-2"
+              >
                 <DiscoverFilters
                   apply={apply}
                   config={config.value}
@@ -400,7 +423,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
           <div className="pt-4">{body}</div>
           {/* What the observer watches. Present whenever a further page
               exists, including under an empty first page. */}
-          {hasMore && (
+          {hasMore && !indexShown && (
             <div ref={sentinelRef} aria-hidden="true" className="h-px" />
           )}
         </div>
@@ -408,6 +431,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
       <p role="status" aria-live="polite" className="sr-only">
         {announcement}
       </p>
+      {extSource.enabled && <ExtensionDialogs />}
     </div>
   )
 }

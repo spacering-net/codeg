@@ -445,6 +445,8 @@ export interface ExtensionListItem {
   source: SourceView
   approved?: boolean | null
   status: ExtensionStatus
+  /** While `status` is `switching`: the version it switches to, when known. */
+  switchingTo?: string | null
   runtime: RuntimeState
   runtimeMode?: RuntimeMode | null
   enabled: boolean
@@ -505,6 +507,8 @@ export interface ExtensionSourcesView {
 
 export interface IndexStatus {
   subscription: IndexSubscription
+  /** The index's own `name` from its last successful fetch. */
+  indexName?: string | null
   insecure: boolean
   entries?: number | null
   fetchedAtMs?: number | null

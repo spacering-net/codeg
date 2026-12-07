@@ -7,6 +7,10 @@ import { Button } from "@/components/ui/button"
 import type { WorkbenchChromeActionsProps } from "@/components/workbench/workbench-content"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
 import {
+  EXTENSIONS_LIST,
+  reloadExtensionsView,
+} from "./extensions/extensions-state"
+import {
   DISCOVER_DETAIL,
   DISCOVER_LIST,
   refreshDiscover,
@@ -34,6 +38,7 @@ function useSectionRefresh() {
   const [agentList] = useHarnessSlot(SKILLS_AGENT_LIST)
   const [packs] = useHarnessSlot(PACKS_LINKS.inventory)
   const [installed] = useHarnessSlot(HARNESS_INSTALLED)
+  const [extensions] = useHarnessSlot(EXTENSIONS_LIST)
   switch (section) {
     case "discover":
       return {
@@ -59,6 +64,11 @@ function useSectionRefresh() {
       return {
         busy: packs.phase === "loading",
         run: () => void reloadPacks(slots, slots.get(PACKS_TAB)),
+      }
+    case "extensions":
+      return {
+        busy: extensions.phase === "loading",
+        run: () => reloadExtensionsView(slots),
       }
   }
 }

@@ -1,11 +1,180 @@
-import { describe, it } from "vitest"
+import { act, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-// Skeleton (F0): every case below is a behavior the owning stream must
-// verify. Implement each as it("…", …) under the same name.
+vi.mock("@/lib/transport", async () =>
+  (await import("@/lib/extensions/mock-transport")).mockTransportModule()
+)
+const toasts = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}))
+vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
+
+import { MAX_LOG_WAIT_MS } from "@/lib/extensions/api"
+import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
+import {
+  createMockTransport,
+  type MockTransport,
+} from "@/lib/extensions/mock-transport"
+import type {
+  ExtensionLogLine,
+  LogLevel,
+  LogsResponse,
+} from "@/lib/extensions/types.gen"
+import { ExtensionLogsDialog } from "./logs-dialog"
+import { m, Providers } from "./test-fixtures"
+
+let backend: MockTransport
+
+function line(seq: number, level: LogLevel, message: string): ExtensionLogLine {
+  return {
+    seq,
+    at: Date.UTC(2026, 11, 7, 6, 2, 11),
+    level,
+    source: "log",
+    message,
+  }
+}
+
+function answer(
+  lines: ExtensionLogLine[],
+  overrides: Partial<LogsResponse> = {}
+): LogsResponse {
+  return {
+    lines,
+    next: lines.length > 0 ? lines[lines.length - 1].seq + 1 : 0,
+    gap: false,
+    runtime: { kind: "running", pid: 48211 },
+    ...overrides,
+  }
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  resetExtensionsEnabled()
+  for (const fn of Object.values(toasts)) fn.mockReset()
+  backend = createMockTransport({ mode: "tauri" })
+  backend.answer("get_experimental_settings", { extensions: true })
+})
+
+afterEach(() => {
+  resetExtensionsEnabled()
+})
+
+function renderLogs() {
+  const onClose = vi.fn()
+  const view = render(
+    <Providers>
+      <ExtensionLogsDialog instance="acme.guard" onClose={onClose} />
+    </Providers>
+  )
+  return { onClose, ...view }
+}
 
 describe("harness logs dialog", () => {
-  it.todo("shows the log lines and filters warnings and errors")
-  it.todo("follows new lines with a waiting read and stops when closed")
-  it.todo("says when lines were dropped")
-  it.todo("copies the shown lines")
+  it("shows the log lines and filters warnings and errors", async () => {
+    backend.answerOnce(
+      "extensions_logs",
+      answer([
+        line(1, "info", "activated"),
+        line(2, "warn", "storage/set took 812 ms"),
+        line(3, "error", "hook failed"),
+      ])
+    )
+    // Following: the waiting read stays open for the rest of the test.
+    backend.defer("extensions_logs")
+    renderLogs()
+    const user = userEvent.setup()
+
+    expect(await screen.findByText(/activated/)).toBeInTheDocument()
+    expect(screen.getByText(/storage\/set took 812 ms/)).toBeInTheDocument()
+    expect(screen.getByText(/hook failed/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole("radio", { name: m.logs.warnings }))
+    expect(screen.queryByText(/activated/)).toBeNull()
+    expect(screen.getByText(/storage\/set took 812 ms/)).toBeInTheDocument()
+    expect(screen.getByText(/hook failed/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole("radio", { name: m.logs.errors }))
+    expect(screen.queryByText(/storage\/set/)).toBeNull()
+    expect(screen.getByText(/hook failed/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole("radio", { name: m.logs.all }))
+    expect(screen.getByText(/activated/)).toBeInTheDocument()
+  })
+
+  it("follows new lines with a waiting read and stops when closed", async () => {
+    backend.answerOnce("extensions_logs", answer([line(1, "info", "first")]))
+    const second = backend.defer("extensions_logs")
+    const third = backend.defer("extensions_logs")
+    const { unmount } = renderLogs()
+
+    expect(await screen.findByText(/first/)).toBeInTheDocument()
+    const calls = () => backend.callsTo("extensions_logs")
+    expect(calls()[0].args).toEqual({
+      instance: "acme.guard",
+      after: 0,
+      waitMs: null,
+    })
+    await waitFor(() => expect(second.called).toBe(true))
+    expect(second.call?.args).toEqual({
+      instance: "acme.guard",
+      after: 2,
+      waitMs: MAX_LOG_WAIT_MS,
+    })
+
+    await act(async () => {
+      second.resolve(answer([line(2, "info", "second")]))
+    })
+    expect(await screen.findByText(/second/)).toBeInTheDocument()
+    await waitFor(() => expect(third.called).toBe(true))
+    expect(third.call?.args).toMatchObject({
+      after: 3,
+      waitMs: MAX_LOG_WAIT_MS,
+    })
+
+    // Closed: the read in flight is dropped and nothing more is asked.
+    unmount()
+    await act(async () => {
+      third.resolve(answer([line(3, "info", "third")]))
+      await Promise.resolve()
+    })
+    expect(calls()).toHaveLength(3)
+  })
+
+  it("says when lines were dropped", async () => {
+    backend.answerOnce(
+      "extensions_logs",
+      answer([line(40, "info", "after the gap")], { gap: true })
+    )
+    backend.defer("extensions_logs")
+    renderLogs()
+
+    expect(await screen.findByText(/after the gap/)).toBeInTheDocument()
+    expect(screen.getByText(m.logs.gap)).toBeInTheDocument()
+  })
+
+  it("copies the shown lines", async () => {
+    backend.answerOnce(
+      "extensions_logs",
+      answer([line(1, "info", "activated"), line(2, "error", "hook failed")])
+    )
+    backend.defer("extensions_logs")
+    const user = userEvent.setup()
+    renderLogs()
+
+    await screen.findByText(/activated/)
+    await user.click(screen.getByRole("radio", { name: m.logs.errors }))
+    await user.click(screen.getByRole("button", { name: m.logs.copy }))
+    await waitFor(() =>
+      expect(toasts.success).toHaveBeenCalledWith(m.logs.copied)
+    )
+    const copied = await navigator.clipboard.readText()
+    // Only what is shown: the error, not the info line.
+    expect(copied).toContain("error hook failed")
+    expect(copied).not.toContain("activated")
+  })
 })

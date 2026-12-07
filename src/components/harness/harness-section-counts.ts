@@ -3,6 +3,8 @@
 import { useEffect, useMemo } from "react"
 
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { onInstallsChanged } from "@/lib/extensions/api"
+import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import type { HarnessSectionId } from "@/lib/harness-sections"
 import {
   MCP_INVENTORY,
@@ -21,7 +23,12 @@ import { pluginSectionCount } from "@/lib/harness/plugin-list"
 import { SKILLS_LINKS } from "@/lib/harness/skills-state"
 import { listenSkillsChanged } from "@/lib/skills/changes"
 import { onMcpChanged } from "@/lib/mcp/api"
+import { subscribeSafely } from "@/lib/harness/updates"
 import { PACK_ORIGINS } from "@/lib/skills/types"
+import {
+  EXTENSIONS_LIST,
+  reloadExtensions,
+} from "./extensions/extensions-state"
 
 /** What each section's tab counts, once its read is in. Discover has no count
  *  of its own: the catalog says how big it is on the page. */
@@ -47,6 +54,36 @@ export function useHarnessSectionCounts(
   const [mcp] = useHarnessSlot(MCP_INVENTORY)
   const [skills] = useHarnessSlot(SKILLS_LINKS.inventory)
   const [installed] = useHarnessSlot(HARNESS_INSTALLED)
+  const [extensions] = useHarnessSlot(EXTENSIONS_LIST)
+  const extensionsEnabled = useExtensionsEnabled()
+
+  // The Extensions tab counts installed extensions and development links,
+  // read once here before the section is first opened; the section keeps
+  // the list current while it is on show. Nothing is asked while the
+  // switch is off.
+  useEffect(() => {
+    if (!extensionsEnabled) return
+    if (slots.get(EXTENSIONS_LIST).phase === "idle") {
+      void reloadExtensions(slots)
+    }
+  }, [extensionsEnabled, slots])
+
+  const followExtensions = extensionsEnabled && current !== "extensions"
+  useEffect(() => {
+    if (!followExtensions) return
+    let cancelled = false
+    let stop: (() => void) | null = null
+    void subscribeSafely(() =>
+      onInstallsChanged(() => void reloadExtensions(slots))
+    ).then((unsubscribe) => {
+      if (cancelled) unsubscribe?.()
+      else stop = unsubscribe
+    })
+    return () => {
+      cancelled = true
+      stop?.()
+    }
+  }, [followExtensions, slots])
 
   useEffect(() => {
     if (slots.get(MCP_INVENTORY).phase === "idle") {
@@ -105,6 +142,15 @@ export function useHarnessSectionCounts(
     }
     const plugins = pluginSectionCount(installed.value)
     if (plugins !== undefined) counts.plugins = plugins
+    if (extensionsEnabled && extensions.value) {
+      counts.extensions = extensions.value.length
+    }
     return counts
-  }, [mcp.inventory, skills.inventory, installed.value])
+  }, [
+    mcp.inventory,
+    skills.inventory,
+    installed.value,
+    extensionsEnabled,
+    extensions.value,
+  ])
 }
