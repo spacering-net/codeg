@@ -320,6 +320,19 @@ struct Launched {
     attached: AttachedRuntime,
 }
 
+/// What `ensure_running` does next (see [`Coordinator::start_decision`]).
+enum StartDecision {
+    /// The process runs: use it.
+    Running(Arc<dyn RuntimeHandle>),
+    /// Its connection closed: retire it first.
+    Stale {
+        serial: u64,
+        exit: watch::Receiver<Option<ProcessExit>>,
+    },
+    /// Nothing runs: start a process for this spec.
+    Start(Arc<ActivationSpec>),
+}
+
 /// Why a start stopped waiting for its handshake.
 enum Abort {
     /// The switch token was revoked.
@@ -1037,22 +1050,6 @@ impl Coordinator {
             .map(|running| Arc::clone(&running.handle)))
     }
 
-    fn current_spec(
-        &self,
-        activation: &ActivationRef,
-    ) -> Result<Arc<ActivationSpec>, LifecycleError> {
-        let state = self.state();
-        state
-            .instances
-            .get(&activation.instance)
-            .and_then(|entry| entry.current.as_ref())
-            .filter(|current| current.activation == *activation)
-            .map(|current| Arc::clone(&current.spec))
-            .ok_or_else(|| LifecycleError::NotActive {
-                activation: activation.clone(),
-            })
-    }
-
     /// A process of `activation` exited. When it was the running one and
     /// nobody stopped it, that is a crash.
     fn handle_exit(&self, activation: &ActivationRef, serial: u64, exit: ProcessExit) {
@@ -1577,23 +1574,22 @@ impl Coordinator {
         // the process the previous one started.
         let turn = self.turn(&activation.instance);
         let _turn = turn.lock().await;
-        if let Some(handle) = self.running_handle(activation)? {
-            return Ok(handle);
-        }
-        self.refuse_during_backoff(activation)?;
-        if let Some((serial, exit)) = self.stale_running(activation) {
-            // Its connection closed, yet the process may live on: it must
-            // be gone before another starts (never two for one activation).
-            let exit = self.retire_stale(serial, exit).await?;
-            self.charge_stale_exit(activation, serial, &exit);
-            // `Err` once that was one crash too many.
-            if let Some(handle) = self.running_handle(activation)? {
-                return Ok(handle);
+        // Every decision about this start is taken under one lock (running,
+        // stale, backoff, budget), and taken again after a stale process was
+        // retired: the exit notice may have counted it meanwhile.
+        let spec = loop {
+            match self.start_decision(activation)? {
+                StartDecision::Running(handle) => return Ok(handle),
+                StartDecision::Stale { serial, exit } => {
+                    // Its connection closed, yet the process may live on: it
+                    // must be gone before another starts (never two for one
+                    // activation).
+                    let exit = self.retire_stale(serial, exit).await?;
+                    self.charge_stale_exit(activation, serial, &exit);
+                }
+                StartDecision::Start(spec) => break spec,
             }
-            // A crash schedules a restart: that restart is the next start.
-            self.refuse_during_backoff(activation)?;
-        }
-        let spec = self.current_spec(activation)?;
+        };
         self.set_runtime(&activation.instance, RuntimeState::Starting);
         let launched = self
             .launch(Launch {
@@ -1630,97 +1626,93 @@ impl Coordinator {
         }
     }
 
-    /// `unavailable` while a crash restart of `activation` waits out its
-    /// backoff: that scheduled restart is the next start, not this caller's.
-    fn refuse_during_backoff(&self, activation: &ActivationRef) -> Result<(), LifecycleError> {
-        let pending = self
-            .state()
+    /// What `ensure_running` (holding the turn) does next for `activation`,
+    /// decided under one lock: use the running process; retire a running
+    /// one whose connection closed; refuse (not current, no runtime, gave up
+    /// after three restarts, or `unavailable` while a crash restart waits
+    /// out its backoff: that scheduled restart is the next start, not this
+    /// caller's); or start one with the returned spec.
+    fn start_decision(&self, activation: &ActivationRef) -> Result<StartDecision, LifecycleError> {
+        let mut state = self.state();
+        let current = state
             .instances
-            .get(&activation.instance)
-            .and_then(|entry| entry.current.as_ref())
-            .is_some_and(|current| current.activation == *activation && current.retry_pending);
-        if pending {
+            .get_mut(&activation.instance)
+            .and_then(|entry| entry.current.as_mut())
+            .filter(|current| current.activation == *activation);
+        let Some(current) = current else {
+            return Err(LifecycleError::NotActive {
+                activation: activation.clone(),
+            });
+        };
+        if current.spec.manifest.runtime.is_none() {
+            return Err(LifecycleError::NoRuntime {
+                instance: activation.instance.clone(),
+            });
+        }
+        if let Some(message) = &current.gave_up {
+            return Err(LifecycleError::StartFailed {
+                instance: activation.instance.clone(),
+                message: message.clone(),
+            });
+        }
+        if let Some(running) = &current.running {
+            if running.handle.is_open() {
+                let handle = Arc::clone(&running.handle);
+                current.last_used = Instant::now();
+                return Ok(StartDecision::Running(handle));
+            }
+            return Ok(StartDecision::Stale {
+                serial: running.serial,
+                exit: running.exit.clone(),
+            });
+        }
+        if current.retry_pending {
             return Err(ExtError::unavailable(format!(
                 "{} is restarting after a crash; try again in a moment",
                 activation.instance
             ))
             .into());
         }
-        Ok(())
+        Ok(StartDecision::Start(Arc::clone(&current.spec)))
     }
 
-    /// `activation`'s running process whose connection has closed (its serial
-    /// and exit). It stays in the table until [`Self::charge_stale_exit`]: a
-    /// caller dropped meanwhile leaves it for the next one.
-    fn stale_running(
-        &self,
-        activation: &ActivationRef,
-    ) -> Option<(u64, watch::Receiver<Option<ProcessExit>>)> {
-        let state = self.state();
-        let running = state
-            .instances
-            .get(&activation.instance)
-            .and_then(|entry| entry.current.as_ref())
-            .filter(|current| current.activation == *activation)?
-            .running
-            .as_ref()?;
-        (!running.handle.is_open()).then(|| (running.serial, running.exit.clone()))
-    }
-
-    /// Makes sure the process `serial`, whose connection closed, has exited:
-    /// gives it [`STALE_EXIT_WAIT`] to leave on its own, else kills its group
-    /// and waits for the exit. Returns how it ended: its own exit status when
-    /// it left by itself (a clean exit stays clean), a crash (`code: None`)
-    /// when it had to be killed or its supervisor ended without a status.
-    /// Errors (retryable) when even the killed process has not exited within
-    /// [`STOP_BUDGET`]: no other is started then.
+    /// Makes sure the process `serial`, whose connection closed, has exited
+    /// (and its group was swept: the supervisor publishes the exit after
+    /// that): gives it [`STALE_EXIT_WAIT`] to leave on its own, else kills
+    /// its group and waits for the exit. Returns the exit status the
+    /// supervisor recorded, whichever way it ended (a clean exit stays
+    /// clean; a killed root reports a signal or a nonzero code, i.e. a
+    /// crash), or a crash (`code: None`) when the supervisor ended without
+    /// one. Errors (retryable) when even the killed process has not exited
+    /// within [`STOP_BUDGET`]: no other is started then.
     async fn retire_stale(
         &self,
         serial: u64,
         mut exit: watch::Receiver<Option<ProcessExit>>,
     ) -> Result<ProcessExit, LifecycleError> {
-        let closed = || ProcessExit {
-            code: None,
-            description: "its connection to Codeg closed".to_owned(),
-        };
         // `Ok(true)`: it has exited; `Ok(false)`: its supervisor ended
         // without a status; `Err`: still running. (The `Ref` the wait
         // returns is dropped right away.)
         let left = tokio::time::timeout(STALE_EXIT_WAIT, exit.wait_for(Option::is_some))
             .await
             .map(|waited| waited.is_ok());
-        let killed = match left {
-            Ok(true) => false,
-            Ok(false) => return Ok(closed()),
-            Err(_elapsed) => {
-                self.deps.processes.kill_serial(serial);
-                let ended = tokio::time::timeout(STOP_BUDGET, exit.wait_for(Option::is_some))
-                    .await
-                    .map(|waited| waited.is_ok());
-                match ended {
-                    Ok(true) => true,
-                    Ok(false) => return Ok(closed()),
-                    Err(_elapsed) => {
-                        return Err(ExtError::unavailable(
-                            "the extension's previous process has not exited yet; try again in a moment",
-                        )
-                        .into())
-                    }
-                }
+        if left.is_err() {
+            self.deps.processes.kill_serial(serial);
+            let ended = tokio::time::timeout(STOP_BUDGET, exit.wait_for(Option::is_some))
+                .await
+                .map(|waited| waited.is_ok());
+            if ended.is_err() {
+                return Err(ExtError::unavailable(
+                    "the extension's previous process has not exited yet; try again in a moment",
+                )
+                .into());
             }
-        };
+        }
         let status = (*exit.borrow()).clone();
-        Ok(match status {
-            Some(status) if !killed => status,
-            Some(status) => ProcessExit {
-                code: None,
-                description: format!(
-                    "its connection to Codeg closed and it was ended ({})",
-                    status.description
-                ),
-            },
-            None => closed(),
-        })
+        Ok(status.unwrap_or_else(|| ProcessExit {
+            code: None,
+            description: "its connection to Codeg closed".to_owned(),
+        }))
     }
 
     /// Takes the stale process `serial` out of the table and decides what

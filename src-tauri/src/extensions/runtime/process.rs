@@ -889,8 +889,8 @@ struct Supervision {
 
 /// Waits for the process to exit; meanwhile takes over the guard handed in
 /// late (unpublished spawns) and, once the guard is cancelled, kills the
-/// process if it is still there after the backstop. Then records the exit,
-/// sweeps the group, drops the guard (the revocation's drain waits for that)
+/// process if it is still there after the backstop. Then sweeps the group,
+/// records the exit, drops the guard (the revocation's drain waits for that)
 /// and reports the exit.
 async fn supervise(mut task: Supervision) {
     let mut kill_at: Option<tokio::time::Instant> = None;
@@ -925,9 +925,11 @@ async fn supervise(mut task: Supervision) {
             }
         }
     };
-    let _ = task.exit.send_replace(Some(exit.clone()));
-    lock(&task.shared.processes).remove(&task.serial);
+    // Whatever the root left running in its group goes before anyone hears
+    // of the exit: a waiter may start a replacement as soon as it does.
     task.group.sweep();
+    lock(&task.shared.processes).remove(&task.serial);
+    let _ = task.exit.send_replace(Some(exit.clone()));
     let level = if exit.code == Some(0) {
         LogLevel::Info
     } else {
@@ -1435,7 +1437,7 @@ pub async fn shut_down_server(state: &Arc<AppState>) -> ServerShutdownReport {
     };
     // `ExtensionHost::shutdown` returns nothing; the coordinator keeps what
     // its stops did since shutdown began.
-    let extensions = host.coordinator().shutdown_report();
+    let extensions = state.extensions.coordinator().shutdown_report();
     let report = ServerShutdownReport {
         extensions_revoked: extensions.revoked,
         extensions_forced: extensions.forced,
