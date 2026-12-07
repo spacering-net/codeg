@@ -861,6 +861,7 @@ mod tests {
             instance: activation.instance,
             activation: activation.activation,
             server_id: "sentry".to_owned(),
+            env: Default::default(),
         }
     }
 

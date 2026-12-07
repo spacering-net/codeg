@@ -13,7 +13,7 @@
 //! The endpoint runs on plain threads (no runtime needed) and stops when
 //! dropped.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -36,7 +36,9 @@ const READ_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Default)]
 struct IssuerState {
     next: u64,
-    issued: Vec<(String, McpLaunchDescriptor)>,
+    /// Credential, descriptor, and the reference as issued (with its `env`,
+    /// which the descriptor does not carry).
+    issued: Vec<(String, McpLaunchDescriptor, McpServerRef)>,
     revoked: BTreeSet<ActivationId>,
     unavailable: Option<String>,
 }
@@ -81,7 +83,17 @@ impl FakeMcpLaunchIssuer {
         self.lock()
             .issued
             .iter()
-            .map(|(_, descriptor)| descriptor.clone())
+            .map(|(_, descriptor, _)| descriptor.clone())
+            .collect()
+    }
+
+    /// Every server reference issued so far, in order, as the caller passed
+    /// it (`env` included).
+    pub fn issued_servers(&self) -> Vec<McpServerRef> {
+        self.lock()
+            .issued
+            .iter()
+            .map(|(_, _, server)| server.clone())
             .collect()
     }
 
@@ -100,28 +112,33 @@ impl McpLaunchIssuer for FakeMcpLaunchIssuer {
         let credential = format!("cred-{}", state.next);
         let descriptor =
             McpLaunchDescriptor::new(self.port.load(Ordering::SeqCst), credential.clone(), server);
-        state.issued.push((credential, descriptor.clone()));
+        state
+            .issued
+            .push((credential, descriptor.clone(), server.clone()));
         Ok(descriptor)
     }
 
     fn verify(&self, server_id: &str, credential: &str) -> Result<McpServerRef, McpLaunchError> {
         let state = self.lock();
-        let Some((_, descriptor)) = state.issued.iter().find(|(issued, _)| issued == credential)
+        let Some((_, _, server)) = state
+            .issued
+            .iter()
+            .find(|(issued, _, _)| issued == credential)
         else {
             return Err(McpLaunchError::UnknownCredential);
         };
-        if descriptor.server_id != server_id {
+        if server.server_id != server_id {
             return Err(McpLaunchError::ServerMismatch {
-                expected: descriptor.server_id.clone(),
+                expected: server.server_id.clone(),
                 requested: server_id.to_owned(),
             });
         }
-        if state.revoked.contains(&descriptor.activation) {
+        if state.revoked.contains(&server.activation) {
             return Err(McpLaunchError::Revoked {
-                instance: descriptor.ext.clone(),
+                instance: server.instance.clone(),
             });
         }
-        Ok(descriptor.server())
+        Ok(server.clone())
     }
 }
 
@@ -331,6 +348,7 @@ mod tests {
             instance: "acme.sentry".parse().expect("valid instance"),
             activation: ActivationId::new("a1").expect("valid activation"),
             server_id: id.to_owned(),
+            env: BTreeMap::new(),
         }
     }
 
@@ -363,6 +381,25 @@ mod tests {
             issuer.issue(&server("sentry")),
             Err(McpLaunchError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn mcp_fake_issuer_verify_returns_the_env_as_issued() {
+        let issuer = FakeMcpLaunchIssuer::new(4100);
+        let mut parameterized = server("sentry");
+        parameterized
+            .env
+            .insert("SENTRY_PROJECT".to_owned(), "web".to_owned());
+        let descriptor = issuer.issue(&parameterized).expect("issue");
+        // The descriptor does not carry the env; verify hands it back.
+        assert!(!descriptor.to_env_value().contains("SENTRY_PROJECT"));
+        assert_eq!(
+            issuer
+                .verify("sentry", &descriptor.credential)
+                .expect("verify"),
+            parameterized
+        );
+        assert_eq!(issuer.issued_servers(), vec![parameterized]);
     }
 
     #[test]

@@ -971,7 +971,6 @@ fn issue_launcher(
         instance: injection.activation.instance.clone(),
         activation: injection.activation.activation.clone(),
         server_id: injection.server_id.clone(),
-        // CCR(X1-1)
         env: injection.env.clone(),
     };
     let descriptor = bridge
@@ -1463,6 +1462,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ext_launch_mcp_hook_env_is_bound_to_the_credential_not_the_entry() {
+        let hooks = FakeHooks::new();
+        let issuer = FakeMcpLaunchIssuer::new(4100);
+        let bridge = bridge(&hooks, &issuer);
+        let by = activation("acme.sentry", "a1");
+        publish(&bridge, &by);
+        let mut result = with_mcp(&by, "sentry");
+        result.mcp[0]
+            .env
+            .insert("SENTRY_PROJECT".to_owned(), "web".to_owned());
+        hooks.on_session_open(result);
+        let launch = open_session_with(&bridge, request(None), Some(Path::new(CLI)))
+            .await
+            .expect("launch");
+        assert_eq!(launch.mcp_servers.len(), 1);
+        let servers = issuer.issued_servers();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            servers[0].env.get("SENTRY_PROJECT").map(String::as_str),
+            Some("web")
+        );
+        // The agent's entry carries only the descriptor, never the env.
+        let entry_env = launcher_env(&launch.mcp_servers[0]).expect("descriptor");
+        assert!(!entry_env.contains("SENTRY_PROJECT"));
+    }
+
+    #[tokio::test]
     async fn ext_launch_mcp_left_out_with_a_trace_when_codeg_cli_is_missing() {
         let hooks = FakeHooks::new();
         let issuer = FakeMcpLaunchIssuer::new(4100);
@@ -1555,7 +1581,6 @@ mod tests {
                 instance: active.instance,
                 activation: active.activation,
                 server_id: server_id.to_owned(),
-                // CCR(X1-1)
                 env: BTreeMap::new(),
             },
         );

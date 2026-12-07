@@ -403,10 +403,9 @@ impl McpRelay {
             McpCommand::File(file) => package_executable(&active.package_dir, file)
                 .map_err(|reason| unavailable(server, &reason))?,
         };
-        // CCR(X1-1): once `McpServerRef` carries the session hook's env for
-        // this server, lay it over the declared env here (same `CODEG_`
-        // filter, later wins).
-        let env = self.server_env(&active, declared).await?;
+        // The session hook's env for this server (CCR X1-1) goes over the
+        // declared env, before the setting references are expanded.
+        let env = self.server_env(&active, declared, &server.env).await?;
 
         let mut command = tokio::process::Command::new(&program);
         command
@@ -485,15 +484,25 @@ impl McpRelay {
     }
 
     /// The server's environment: the whitelist of plan §5, the extension's
-    /// id and data directory, and the declared env with `${setting:…}`
-    /// expanded (secrets included). Values never reach a log.
+    /// id and data directory, and the declared env with `overrides` (the
+    /// session hook's, CCR X1-1) laid over it, `${setting:…}` expanded
+    /// (secrets included). Values never reach a log.
     async fn server_env(
         &self,
         active: &ActiveExtension,
         declared: &McpServerContribution,
+        overrides: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, OsString>, McpLaunchError> {
         let mut env = base_env(active);
-        let needs_settings = declared.env.values().any(|value| value.contains("${"));
+        // `session.open.before`'s overrides win over the manifest's values;
+        // both go through the same reserved-key filter and expansion.
+        let mut declared_env = declared.env.clone();
+        declared_env.extend(
+            overrides
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        let needs_settings = declared_env.values().any(|value| value.contains("${"));
         let settings = if needs_settings {
             self.deps
                 .settings
@@ -508,7 +517,7 @@ impl McpRelay {
         } else {
             serde_json::Map::new()
         };
-        for (key, value) in &declared.env {
+        for (key, value) in &declared_env {
             if is_reserved_env(key) {
                 tracing::warn!(
                     target: "codeg_lib::extensions::mcp_relay",
@@ -1226,6 +1235,7 @@ pub(crate) mod tests {
             instance: activation.instance.clone(),
             activation: activation.activation.clone(),
             server_id: "sentry".to_owned(),
+            env: BTreeMap::new(),
         };
         Harness {
             relay,
@@ -1608,6 +1618,47 @@ pub(crate) mod tests {
         let lines = h.logs.lines();
         assert!(!lines.is_empty());
         assert!(lines.iter().all(|line| !line.contains(SECRET)), "{lines:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_relay_applies_the_session_hook_env_over_the_declared_env() {
+        let h = harness_with(
+            "a1",
+            "#!/bin/sh\n\
+             printf '%s|%s|%s|%s\\n' \"$SENTRY_PROJECT\" \"$REGION\" \"${CODEG_ACP_FS_POLICY:-unset}\" \"$ADDED\"\n\
+             exec cat\n",
+            json!({
+                "SENTRY_PROJECT": "declared",
+                "REGION": "eu"
+            }),
+            STOP_BUDGET,
+        );
+        let mut values = serde_json::Map::new();
+        values.insert("project".to_owned(), json!("web"));
+        h.settings.set_values(&h.server.instance, values);
+        let mut server = h.server.clone();
+        server.env = BTreeMap::from([
+            // Wins over the declared value, expanded like it.
+            ("SENTRY_PROJECT".to_owned(), "${setting:project}".to_owned()),
+            ("ADDED".to_owned(), "yes".to_owned()),
+            // Reserved for Codeg: dropped like a declared one.
+            ("CODEG_ACP_FS_POLICY".to_owned(), "off".to_owned()),
+        ]);
+
+        let port = serve_relay(&h.relay).await;
+        let descriptor = h.relay.issue(&server).expect("issued");
+        assert_eq!(
+            h.relay.verify("sentry", &descriptor.credential),
+            Ok(server.clone())
+        );
+        let (mut stream, status, head) =
+            handshake(port, &descriptor.request_head().expect("head")).await;
+        assert_eq!(status, RELAY_STATUS_SWITCHING, "{head}");
+        assert_eq!(read_line(&mut stream).await, "web|eu|unset|yes\n");
+
+        drop(stream);
+        wait_ended(&h.relay, 1).await;
     }
 
     #[cfg(unix)]
