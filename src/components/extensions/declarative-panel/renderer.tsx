@@ -6,11 +6,9 @@
  *
  * The components are the chat cards' (`jsonRenderComponents`: json-render's
  * shadcn set with Codeg's `Link`, which never navigates the main window, plus
- * the charts), each wrapped to drop a second press while the first one's
- * actions still run (the library does not disable a button meanwhile) and
- * to end every event's promise here. The state lives in the panel's own
- * store (`./panel-store`), which checks every spec, state and write before
- * the renderer sees it.
+ * the charts), each wrapped to end every event's promise here. The state
+ * lives in the panel's own store (`./panel-store`), which checks every
+ * spec, state and write before the renderer sees it.
  *
  * Actions: `codeg.request` goes to the extension's process
  * (`panel/request`) with the window's context; the other `codeg.*` actions
@@ -18,8 +16,11 @@
  * handlers once, at mount, so they read the panel through a ref, refreshed
  * before any effect (a `watch`) can run. A failed action says so (a toast)
  * and rejects, so json-render runs the binding's `onError` and not its
- * `onSuccess`; nothing runs while the panel is hidden (a hidden tab stays
- * mounted; nothing there is a click).
+ * `onSuccess`. An action that is not to happen at all — while the panel is
+ * hidden (a hidden tab stays mounted; nothing there is a click), a repeat
+ * of one still running (the library does not disable a button meanwhile),
+ * a request that comes back after the window or the spec moved on — never
+ * settles, so neither follow-up of its binding runs either.
  */
 
 import {
@@ -54,6 +55,7 @@ import {
 import {
   HOST_ACTION,
   HOST_ACTION_NAMES,
+  actionKey,
   idParam,
   isGiven,
   textParam,
@@ -96,46 +98,30 @@ import { requestTasksFocus } from "@/lib/workbench-focus"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/stores/tab-store"
 
-/** The events a click fires: a second one while the first one's actions
- *  run is dropped. Other events (`change` as one types) all go through. */
-const PRESS_EVENTS: ReadonlySet<string> = new Set(["press"])
-
 /** Where an event's actions end: a failure was shown where it happened (a
  *  toast), a cancelled confirmation needs nothing. */
-function settle(result: unknown): Promise<void> {
-  return Promise.resolve(result).then(
-    () => undefined,
-    (error: unknown) => {
-      console.debug("[Extensions] panel action ended:", error)
-    }
-  )
+function settle(result: unknown): void {
+  Promise.resolve(result).catch((error: unknown) => {
+    console.debug("[Extensions] panel action ended:", error)
+  })
 }
 
-/** A component with the panel's event handling (see the module comment). */
+/** A component whose events' promises end here (see the module comment):
+ *  without it, an action that fails with no `onError` would surface as an
+ *  unhandled rejection. */
 function withPanelEvents(Render: ComponentRenderer): ComponentRenderer {
   function PanelElement(props: ComponentRenderProps) {
-    const running = useRef(new Set<string>())
-    const fire = useCallback((event: string, run: () => unknown) => {
-      const press = PRESS_EVENTS.has(event)
-      if (press) {
-        if (running.current.has(event)) return
-        running.current.add(event)
-      }
-      void settle(run()).finally(() => {
-        if (press) running.current.delete(event)
-      })
-    }, [])
     const { emit, on } = props
     const panelEmit = useCallback(
-      (event: string) => fire(event, () => emit(event)),
-      [fire, emit]
+      (event: string) => settle(emit(event)),
+      [emit]
     )
     const panelOn = useCallback(
       (event: string): EventHandle => {
         const handle = on(event)
-        return { ...handle, emit: () => fire(event, () => handle.emit()) }
+        return { ...handle, emit: () => settle(handle.emit()) }
       },
-      [fire, on]
+      [on]
     )
     return <Render {...props} emit={panelEmit} on={panelOn} />
   }
@@ -166,12 +152,19 @@ class PanelActionError extends Error {
   }
 }
 
-/** The action did not run, and there is nothing to tell: the panel was not
- *  on screen, or the window moved on while it waited. */
-class PanelActionSkipped extends Error {
-  constructor(reason: string) {
-    super(reason)
-    this.name = "PanelActionSkipped"
+/** An action that is not to happen: it never settles, so json-render runs
+ *  neither its `onSuccess` nor its `onError`. A fresh promise each time,
+ *  which nothing keeps once the chain awaiting it is gone. */
+function discarded(): Promise<void> {
+  return new Promise<void>(() => {})
+}
+
+/** Thrown inside an action that turns out not to be wanted; the action
+ *  ends {@link discarded}. */
+class PanelActionDiscarded extends Error {
+  constructor() {
+    super("discarded")
+    this.name = "PanelActionDiscarded"
   }
 }
 
@@ -289,6 +282,9 @@ function usePanelActions({
   const t = useTranslations("extensions.U5")
   const route = useOptionalWorkbenchRoute()
   const { openTab, openNewConversationTab } = useTabActions()
+  // The actions running now, by what they were asked: the same one again
+  // (a second click, the same selection) waits for nothing.
+  const inFlight = useRef(new Set<string>())
   // The window's context as it is now, for a request that comes back later.
   const contextRef = useRef(context)
   useLayoutEffect(() => {
@@ -315,21 +311,22 @@ function usePanelActions({
       input: params.input,
       context,
     })
-    const value = unwrapCallOutcome(outcome)
-    if (resultPath === undefined) return
-    // The answer belongs to the folder, conversation and spec it was asked
-    // for: after any of them changed it is dropped.
+    // The answer — and whatever the binding does after it — belongs to the
+    // folder, conversation and spec it was asked for: after any of them
+    // changed, all of it is dropped.
     if (
       !sameContext(contextRef.current, context) ||
       store.getStatus().spec !== sentSpec
     ) {
-      throw new PanelActionSkipped("the panel moved on")
+      throw new PanelActionDiscarded()
     }
-    // Through the store: the same path guard and budget as any write. The
-    // pointer `""` is the whole state.
+    const value = unwrapCallOutcome(outcome)
+    if (resultPath === undefined) return
+    // Through the store: the same path guard and budget as any write (a
+    // refused one shows its notice). The pointer `""` is the whole state.
     if (resultPath === "") {
       if (!isRecord(value)) throw invalid()
-      if (!store.replace(value)) throw new PanelActionSkipped("refused")
+      store.replace(value)
       return
     }
     store.set(resultPath, value === undefined ? null : value)
@@ -411,7 +408,6 @@ function usePanelActions({
   }
 
   const report = (error: unknown) => {
-    if (error instanceof PanelActionSkipped) return
     if (error instanceof PanelActionError) {
       if (error.tone === "info") toast.info(error.message)
       else toast.error(error.message)
@@ -422,9 +418,12 @@ function usePanelActions({
   }
 
   return async (name, params) => {
+    // A hidden tab stays mounted; no click comes from there.
+    if (!onScreen) return discarded()
+    const key = actionKey(name, params, context)
+    if (inFlight.current.has(key)) return discarded()
+    inFlight.current.add(key)
     try {
-      // A hidden tab stays mounted; no click comes from there.
-      if (!onScreen) throw new PanelActionSkipped("the panel is hidden")
       switch (name) {
         case HOST_ACTION.request:
           return await request(params)
@@ -442,10 +441,13 @@ function usePanelActions({
           return await copy(params)
       }
     } catch (error) {
+      if (error instanceof PanelActionDiscarded) return discarded()
       report(error)
       // json-render runs the binding's `onError`, or passes it on to the
       // event, which ends it quietly (`settle`).
       throw error
+    } finally {
+      inFlight.current.delete(key)
     }
   }
 }

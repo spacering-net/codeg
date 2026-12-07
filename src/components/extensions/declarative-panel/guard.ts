@@ -87,13 +87,27 @@ export function findForbiddenKey(value: unknown): string | null {
 }
 
 /**
- * Why a write of `value` at `path` is refused — the path, or where the value
- * holds a `__proto__` key — or `null` when it may go ahead.
+ * What makes a state value unfit to hold, or `null`: where it has its own
+ * `__proto__` key (a pointer from the value), or a forbidden path an
+ * expression-shaped object in it names. json-render resolves an action's
+ * params twice — once in the element's scope, then `resolveAction` reads
+ * any `{$state}` object among the results again — so data read from the
+ * state can turn into a path lookup.
+ */
+export function findForbiddenValue(value: unknown): string | null {
+  return findForbiddenKey(value) ?? findForbiddenExpressionPath(value)
+}
+
+/**
+ * Why a write of `value` at `path` is refused — the path, or what is wrong
+ * with the value ({@link findForbiddenValue}) — or `null` when it may go
+ * ahead.
  */
 export function forbiddenWrite(path: string, value: unknown): string | null {
   if (forbiddenSegmentOf(path) !== null) return path
-  const inValue = findForbiddenKey(value)
-  return inValue === null ? null : `${path}${inValue}`
+  const inKey = findForbiddenKey(value)
+  if (inKey !== null) return `${path}${inKey}`
+  return findForbiddenExpressionPath(value)
 }
 
 /** Expression keys whose string value is a state path, wherever json-render
@@ -132,7 +146,7 @@ function firstForbidden(paths: Iterable<string>): string | null {
 }
 
 /** The first forbidden path an expression anywhere inside `value` names. */
-function forbiddenExpressionPath(value: unknown): string | null {
+export function findForbiddenExpressionPath(value: unknown): string | null {
   const seen = new Set<object>()
   const stack: unknown[] = [value]
   while (stack.length > 0) {
@@ -222,7 +236,7 @@ export function findForbiddenSpecPath(
     if (!isRecord(element)) continue
     // Props, `visible`, `repeat`'s `$item` and action params all resolve
     // expressions.
-    const inExpression = forbiddenExpressionPath(element)
+    const inExpression = findForbiddenExpressionPath(element)
     if (inExpression !== null) return inExpression
     if (isRecord(element.repeat)) {
       const { statePath } = element.repeat

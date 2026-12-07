@@ -45,6 +45,7 @@ import {
 import {
   findForbiddenKey,
   findForbiddenSpecPath,
+  findForbiddenValue,
   forbiddenSegmentOf,
   forbiddenWrite,
 } from "@/components/extensions/declarative-panel/guard"
@@ -191,6 +192,12 @@ export function prepareSpec(raw: PanelSpec | null | undefined): PreparedSpec {
   if (state !== undefined && state !== null && !isRecord(state)) {
     return invalid(null)
   }
+  // The initial state is data, but data an action's params can read as a
+  // `{$state}` lookup (`findForbiddenValue`).
+  const inState = findForbiddenValue(state)
+  if (inState !== null) {
+    return { kind: "problem", problem: { kind: "forbidden", at: inState } }
+  }
   if (Object.keys(elements).length > MAX_PANEL_ELEMENTS) {
     return { kind: "problem", problem: { kind: "tooManyElements" } }
   }
@@ -231,6 +238,9 @@ export function createPanelStore(
   let seeded = false
   let lastSpec: PanelSpec | null | undefined
   let lastState: PanelState
+  /** The process's state the snapshot was last taken from: a push that
+   *  brings the same one again (a spec alone) keeps the panel's state. */
+  let adoptedState: PanelState
   const stateListeners = new Set<() => void>()
   const statusListeners = new Set<() => void>()
 
@@ -295,7 +305,6 @@ export function createPanelStore(
   ): void => {
     if (loaded && rawSpec === lastSpec && rawState === lastState) return
     const specChanged = !loaded || rawSpec !== lastSpec
-    const stateChanged = !loaded || rawState !== lastState
     loaded = true
     lastSpec = rawSpec
     lastState = rawState
@@ -309,14 +318,16 @@ export function createPanelStore(
 
     // A new state from the process replaces the panel's; a push of only a
     // spec keeps it, the panel's own writes included. Before there is any,
-    // the backend's state, else the spec's initial one.
+    // the backend's state, else the spec's initial one. "New" is measured
+    // against the state last taken, not the last one seen: a state that
+    // came with a refused spec is still to be taken.
     let candidate: StateModel
-    if (!stateChanged && seeded) candidate = snapshot
+    if (seeded && rawState === adoptedState) candidate = snapshot
     else if (isRecord(rawState)) candidate = rawState
     else candidate = next?.state ?? {}
     let notice: PanelNotice | null = null
     if (candidate !== snapshot) {
-      const forbidden = findForbiddenKey(candidate)
+      const forbidden = findForbiddenValue(candidate)
       if (forbidden !== null) {
         console.warn("[Extensions] panel state refused at", forbidden)
         notice = { kind: "forbidden", at: forbidden }
@@ -336,6 +347,7 @@ export function createPanelStore(
     }
     commit(candidate)
     seeded = true
+    if (notice === null) adoptedState = rawState
     setStatus({ spec: next, problem: null, notice })
   }
 
@@ -360,7 +372,7 @@ export function createPanelStore(
     },
     load,
     replace: (next) => {
-      const forbidden = findForbiddenKey(next)
+      const forbidden = findForbiddenValue(next)
       if (forbidden !== null) {
         refuse({ kind: "forbidden", at: forbidden })
         return false

@@ -94,6 +94,35 @@ export function urlTarget(value: unknown): UrlTarget | null {
   }
 }
 
+/**
+ * The identity of one action with its params and the window context it
+ * runs in, to drop a repeat while the first is still running (json-render
+ * does not disable a button while its action runs). Keys are sorted so the
+ * same params always match.
+ */
+export function actionKey(
+  name: string,
+  params: Record<string, unknown>,
+  context: unknown
+): string {
+  try {
+    return `${name}\u0000${JSON.stringify(
+      [params, context],
+      (_key, value: unknown) =>
+        typeof value === "object" && value !== null && !Array.isArray(value)
+          ? Object.fromEntries(
+              Object.keys(value)
+                .sort()
+                .map((key) => [key, (value as Record<string, unknown>)[key]])
+            )
+          : value
+    )}`
+  } catch {
+    // Not JSON (a cycle): one such action at a time.
+    return name
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
