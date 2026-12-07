@@ -2546,6 +2546,35 @@ mod route_sanitizer_tests {
         .expect("fixture lists");
         assert_eq!(listed[0].title, None);
     }
+
+    /// Extensions off (their frame parsers still stubs): a title that merely
+    /// names one of the extension frame kinds is ordinary text, so neither the
+    /// detail nor the list loses it.
+    #[test]
+    fn a_title_naming_an_extension_frame_kind_is_kept_while_extensions_are_off() {
+        for title in [
+            "{\"kind\":\"codeg_internal_send_ref\"}",
+            "{\"kind\":\"codeg_internal_extension_context\"}",
+        ] {
+            let detail = sanitized(Fixture {
+                summary: summary(Some(title), 1),
+                turns: vec![turn(TurnRole::User, title)],
+            });
+            assert_eq!(detail.summary.title.as_deref(), Some(title));
+            assert!(matches!(
+                detail.turns[0].blocks.as_slice(),
+                [ContentBlock::Text { text }] if text == title
+            ));
+
+            let listed = RouteSanitized(Box::new(Fixture {
+                summary: summary(Some(title), 1),
+                turns: Vec::new(),
+            }))
+            .list_conversations()
+            .expect("fixture lists");
+            assert_eq!(listed[0].title.as_deref(), Some(title));
+        }
+    }
 }
 
 #[cfg(test)]

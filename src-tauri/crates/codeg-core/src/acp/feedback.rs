@@ -122,6 +122,52 @@ impl FeedbackItem {
     }
 }
 
+/// What became of one live-feedback submission — a pull-channel note or a
+/// native steer (`ConnectionManager::submit_feedback*`, the
+/// `submit_session_feedback` command and its web handler; plan §11.4.1).
+///
+/// The three outcomes are what a caller decides on:
+/// - [`Self::Submitted`]: the note is the host's now. `item.status` tells a
+///   native steer the agent already took (`Delivered`: never send it again)
+///   from a note waiting on the pull channel (`Pending`).
+/// - [`Self::Rerouted`]: not taken, nothing written — send it as a prompt
+///   instead, by its handle when it has one. This is every case that used to
+///   fail with `AcpError::NoActiveTurn`.
+/// - [`Self::Denied`]: an extension refused it; nothing changed.
+///
+/// Errors stay errors. Among them the ones a caller cannot tell delivered
+/// from not (`ProcessExited`, `Protocol`: the steer may have reached the
+/// agent) are the "delivery uncertain" case internal callers settle
+/// separately; `FeedbackDisabled`, `InvalidFeedback` and `ConnectionNotFound`
+/// are definite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FeedbackSubmitOutcome {
+    /// The stored note, whole: the same item the `FeedbackSubmitted` event and
+    /// the live snapshot carry, under the same stable `id`.
+    Submitted { item: FeedbackItem },
+    /// Not taken; goes as a prompt instead (see
+    /// [`crate::acp::types::PromptReroute`]).
+    Rerouted(crate::acp::types::PromptReroute),
+    /// Refused by an extension's `prompt.before` hook.
+    Denied(crate::acp::types::PromptDenial),
+}
+
+impl FeedbackSubmitOutcome {
+    /// The outcome in the shape every caller read before outcomes existed:
+    /// the stored item, `NoActiveTurn` for a rerouted note (its handle, if
+    /// any, is dropped and expires with the host's store), `PromptDenied` for
+    /// a refused one.
+    pub fn into_item(self) -> Result<FeedbackItem, crate::acp::error::AcpError> {
+        use crate::acp::error::AcpError;
+        match self {
+            Self::Submitted { item } => Ok(item),
+            Self::Rerouted(_) => Err(AcpError::NoActiveTurn),
+            Self::Denied(denial) => Err(AcpError::PromptDenied(denial.reason)),
+        }
+    }
+}
+
 /// Per-note sanity bound for a live-feedback note, in characters. A steering
 /// note is one line of guidance; the full text rides in the broadcast event,
 /// the snapshot, and the MCP tool response, so this caps the blast radius of a
@@ -295,6 +341,35 @@ mod tests {
             "a pending note must keep delivered_at off the wire"
         );
         assert!(json.contains("\"status\":\"pending\""));
+    }
+
+    #[test]
+    fn a_submitted_outcome_carries_the_whole_item_unchanged() {
+        let item = FeedbackItem::new_delivered("id-1".into(), "ship it".into(), Utc::now(), None);
+        let outcome = FeedbackSubmitOutcome::Submitted { item: item.clone() };
+        let wire = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(wire["kind"], "submitted");
+        assert_eq!(wire["item"], serde_json::to_value(&item).unwrap());
+        assert_eq!(outcome.into_item().unwrap(), item);
+    }
+
+    #[test]
+    fn a_note_rerouted_without_admission_has_no_handle_and_reads_as_no_active_turn() {
+        use crate::acp::error::AcpError;
+        use crate::acp::types::{PromptDisplayCopy, PromptReroute};
+        let outcome = FeedbackSubmitOutcome::Rerouted(PromptReroute {
+            handle: None,
+            display: PromptDisplayCopy::of_note("hi", None),
+        });
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({
+                "kind": "rerouted",
+                "handle": null,
+                "display": { "text": "hi", "blocks": [{ "type": "text", "text": "hi" }] }
+            })
+        );
+        assert!(matches!(outcome.into_item(), Err(AcpError::NoActiveTurn)));
     }
 
     #[tokio::test]

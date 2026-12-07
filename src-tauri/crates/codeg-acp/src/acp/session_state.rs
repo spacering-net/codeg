@@ -1821,7 +1821,9 @@ impl SessionState {
                 self.pending_plan_approval = None;
                 self.status = ConnectionStatus::Connected;
             }
-            AcpEvent::UserMessage { message_id, blocks } => {
+            AcpEvent::UserMessage {
+                message_id, blocks, ..
+            } => {
                 // Capture the in-flight user prompt so a client attaching
                 // mid-turn renders the user turn from the snapshot (the
                 // one-shot event won't replay for it). Cleared on TurnComplete.
@@ -2145,6 +2147,7 @@ impl SessionState {
             | AcpEvent::TurnRetrying { .. }
             | AcpEvent::NativeSessionTitle { .. }
             | AcpEvent::TranscriptRolledOver { .. }
+            | AcpEvent::PromptRewritten { .. }
             | AcpEvent::UserPromptSent { .. } => {
                 // 这些事件不直接修改 SessionState 的可见字段。
                 // UserPromptSent 是纯通知事件，仅供 chat-channel 推送消费。
@@ -3478,6 +3481,7 @@ mod tests {
         s.apply_event(&AcpEvent::UserMessage {
             message_id: "m1".into(),
             blocks: vec![],
+            origin: None,
         });
         assert!(s.session_failures.values().all(|f| f.resolved));
         s.apply_event(&failure("t1:error", 2, "error", "stale replay"));
@@ -4039,6 +4043,7 @@ mod tests {
         s.apply_event(&AcpEvent::UserMessage {
             message_id: "m1".into(),
             blocks: vec![],
+            origin: None,
         });
         assert!(s.pending_plan_approval.is_none());
     }
@@ -4231,6 +4236,7 @@ mod tests {
             blocks: vec![UserMessageBlock::Text {
                 text: text.to_string(),
             }],
+            origin: None,
         }
     }
 

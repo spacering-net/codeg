@@ -195,8 +195,11 @@ pub async fn run(
         .send_prompt(
             &connection_id,
             vec![PromptInputBlock::Text { text: prompt }],
+            // Codeg's own prompt on a hidden session: no extension sees it.
+            crate::acp::prompt_admission::PromptSource::internal(),
         )
         .await
+        .and_then(crate::acp::types::PromptSendOutcome::into_result)
         .map_err(|e| OneShotError::Failed(e.to_string()))?;
 
     let mut last_error: Option<String> = None;

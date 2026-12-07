@@ -1031,8 +1031,10 @@ impl CliRunService {
                 Some(conversation_id),
                 None,
                 suffix,
+                crate::acp::prompt_admission::PromptSource::cli(),
             )
             .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result)
             .map_err(|e| CliError::execution("prompt_failed", e.to_string()))?;
 
         if req.open {

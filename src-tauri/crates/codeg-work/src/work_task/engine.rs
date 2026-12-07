@@ -2085,8 +2085,10 @@ impl TaskEngine {
                 Some(conversation_id),
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::task(),
             )
             .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result)
         {
             Ok(_) => {
                 // Timeline round marker: lets the transcript viewer label this
@@ -2801,8 +2803,10 @@ impl TaskEngine {
                 Some(conversation_id),
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::task(),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.release_compact_slot(task_id, run_seq).await;
             self.record_compact_event(

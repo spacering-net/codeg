@@ -4,9 +4,9 @@
 //! The settings endpoints share the same core helpers
 //! (`load_feedback_settings`, `set_feedback_settings_core`) so the persist +
 //! runtime-config re-apply behavior stays identical across transports. The
-//! submit endpoint delegates straight to `ConnectionManager::submit_feedback`,
-//! mapping the "no active turn" rejection to a 4xx the frontend recovers from
-//! (it falls back to sending the text as an ordinary prompt).
+//! submit endpoint delegates straight to `ConnectionManager::submit_feedback`
+//! and answers its outcome; a note that found no turn comes back `rerouted`,
+//! which the frontend recovers from by sending the text as an ordinary prompt.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use axum::{extract::Extension, Json};
 use serde::Deserialize;
 
 use crate::acp::error::AcpError;
-use crate::acp::feedback::FeedbackItem;
+use crate::acp::feedback::FeedbackSubmitOutcome;
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::app_state::AppState;
 use crate::commands::feedback::{
@@ -62,10 +62,12 @@ pub struct SubmitSessionFeedbackParams {
 pub async fn submit_session_feedback(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<SubmitSessionFeedbackParams>,
-) -> Result<Json<FeedbackItem>, AppCommandError> {
+) -> Result<Json<FeedbackSubmitOutcome>, AppCommandError> {
     // The gate (per-connection feedback-tool availability + turn-in-flight) lives
-    // in `submit_feedback`; recoverable rejections map to 4xx below.
-    let item = state
+    // in `submit_feedback`; recoverable rejections map to 4xx below. A note that
+    // found no turn comes back `rerouted` (the frontend falls back to an
+    // ordinary prompt), as the Tauri command answers it.
+    let outcome = state
         .connection_manager
         .submit_feedback(&params.connection_id, params.text, params.blocks)
         .await
@@ -83,7 +85,41 @@ pub async fn submit_session_feedback(
                 _ => AppCommandError::task_execution_failed(message),
             }
         })?;
-    // A person steering a dispatched conversation has taken it over.
-    crate::personal_agent::note_owner_prompt(&params.connection_id, None);
-    Ok(Json(item))
+    if matches!(outcome, FeedbackSubmitOutcome::Submitted { .. }) {
+        // A person steering a dispatched conversation has taken it over.
+        crate::personal_agent::note_owner_prompt(&params.connection_id, None);
+    }
+    Ok(Json(outcome))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExchangeSessionFeedbackHandleParams {
+    pub connection_id: String,
+    /// The note's stable id (`FeedbackItem::id`).
+    pub feedback_id: String,
+}
+
+/// Exchange an unread feedback note for a one-shot prompt handle (the Tauri
+/// command of the same name).
+pub async fn exchange_session_feedback_handle(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ExchangeSessionFeedbackHandleParams>,
+) -> Result<Json<crate::acp::types::PromptReroute>, AppCommandError> {
+    let reroute = state
+        .connection_manager
+        .exchange_feedback_handle(&params.connection_id, &params.feedback_id)
+        .await
+        .map_err(|e| {
+            let message = e.to_string();
+            match e {
+                // The note is gone (read, cleared with its turn) or the handle
+                // is otherwise unusable: expected, nothing to resend by handle.
+                AcpError::PromptHandleRejected(_) | AcpError::ConnectionNotFound(_) => {
+                    AppCommandError::new(AppErrorCode::InvalidInput, message)
+                }
+                _ => AppCommandError::task_execution_failed(message),
+            }
+        })?;
+    Ok(Json(reroute))
 }

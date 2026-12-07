@@ -12845,11 +12845,19 @@ pub async fn acp_prompt(
     // An edited message: cut the session back to just before the message it
     // replaces, in the same step (see `crate::acp::rewind`).
     rewind: Option<crate::acp::rewind::RewindTarget>,
+    // A queued prompt sent by the one-shot handle its admission left (plan
+    // §7.3); `blocks` is then ignored.
+    prompt_handle: Option<crate::acp::types::PromptHandle>,
     db: State<'_, crate::db::AppDatabase>,
     manager: State<'_, ConnectionManager>,
-) -> Result<(), AcpError> {
-    match rewind {
-        Some(rewind) => {
+) -> Result<crate::acp::types::PromptSendOutcome, AcpError> {
+    let outcome = match (rewind, prompt_handle) {
+        (Some(_), Some(_)) => {
+            return Err(AcpError::protocol(
+                "a prompt handle cannot carry an edited message's rewind".to_string(),
+            ));
+        }
+        (Some(rewind), None) => {
             manager
                 .send_prompt_linked_rewinding(
                     &db,
@@ -12862,7 +12870,19 @@ pub async fn acp_prompt(
                 )
                 .await?
         }
-        None => {
+        (None, Some(handle)) => {
+            manager
+                .send_prompt_by_handle(
+                    &db,
+                    &connection_id,
+                    handle,
+                    folder_id,
+                    conversation_id,
+                    client_message_id,
+                )
+                .await?
+        }
+        (None, None) => {
             manager
                 .send_prompt_linked_with_message_id(
                     &db,
@@ -12872,14 +12892,20 @@ pub async fn acp_prompt(
                     conversation_id,
                     None,
                     client_message_id,
+                    crate::acp::prompt_admission::PromptSource::user(),
                 )
                 .await?
         }
     };
     // A person typed this in a codeg window: a dispatch they write in is
-    // theirs from now on.
-    crate::acp::pa_bridge::note_owner_prompt(&connection_id, conversation_id);
-    Ok(())
+    // theirs from now on — once it went out.
+    if matches!(
+        outcome,
+        crate::acp::types::PromptSendOutcome::Admitted { .. }
+    ) {
+        crate::acp::pa_bridge::note_owner_prompt(&connection_id, conversation_id);
+    }
+    Ok(outcome)
 }
 
 #[cfg(feature = "tauri-runtime")]

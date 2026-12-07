@@ -1144,6 +1144,16 @@ pub enum ConnectionCommand {
         /// request (see [`crate::acp::prompt_receipt`]). Rides the command for
         /// the same reason as `internal_suffix`. `None` for every other prompt.
         receipt: Option<crate::acp::prompt_receipt::PromptReceipt>,
+        /// The frames the prompt's admission produced (plan §7.3: extension
+        /// context, send reference), placed at the final agent boundary only —
+        /// after the route frames, ahead of `internal_suffix` (deltas D12) — by
+        /// [`crate::acp::prompt_admission::agent_bound_suffix`]; same rules as
+        /// `internal_suffix` otherwise. Empty when no extension added
+        /// anything, which leaves the wire payload byte-identical.
+        extension_frames: Vec<PromptInputBlock>,
+        /// Who sent the prompt, as its `UserMessage` echo names it: set only
+        /// for an extension's prompt (plan §6.2), `None` for every other.
+        origin: Option<crate::acp::prompt_admission::Origin>,
     },
     SetMode {
         mode_id: String,
@@ -1225,6 +1235,12 @@ pub enum ConnectionCommand {
     Steer {
         blocks: Vec<PromptInputBlock>,
         expect_turns_completed: Option<u64>,
+        /// The frames the steer's admission produced (plan §7.3), appended
+        /// after `blocks` on the `_session/steering` wire only, the way a
+        /// prompt's ride after its `internal_suffix` (see
+        /// [`crate::acp::prompt_admission::steer_wire_blocks`]). Empty when no
+        /// extension added anything: the payload is then byte-identical.
+        extension_frames: Vec<PromptInputBlock>,
         reply: tokio::sync::oneshot::Sender<Result<SteerOutcome, AcpError>>,
     },
     /// Stop one AIR async task (`_session/async_task/stop`; claude-agent-acp
@@ -16410,6 +16426,8 @@ async fn run_conversation_loop(
                 internal_suffix,
                 reply_token,
                 receipt,
+                extension_frames,
+                origin,
             }) => {
                 // Fingerprint the outgoing prompt for the background watcher's
                 // foreground/out-of-turn classifier BEFORE the blocks are
@@ -16449,7 +16467,10 @@ async fn run_conversation_loop(
                     agent_type,
                     blocks,
                     delegation_enabled,
-                    internal_suffix,
+                    crate::acp::prompt_admission::agent_bound_suffix(
+                        internal_suffix,
+                        extension_frames,
+                    ),
                 );
                 if prompt_blocks.is_empty() {
                     // Defensive: the manager rejects empty prompts before the
@@ -16574,8 +16595,16 @@ async fn run_conversation_loop(
                 // `pending_user_message` so a client attaching mid-turn still
                 // renders the user turn from the snapshot.
                 if let Some((message_id, blocks)) = user_message {
-                    emit_with_state(state, emitter, AcpEvent::UserMessage { message_id, blocks })
-                        .await;
+                    emit_with_state(
+                        state,
+                        emitter,
+                        AcpEvent::UserMessage {
+                            message_id,
+                            blocks,
+                            origin,
+                        },
+                    )
+                    .await;
                 }
 
                 // Stamp the journal's turn start AFTER the `UserMessage`
@@ -17520,6 +17549,7 @@ async fn run_conversation_loop(
                                 Some(ConnectionCommand::Steer {
                                     blocks,
                                     expect_turns_completed,
+                                    extension_frames,
                                     reply,
                                 }) => {
                                     // Aimed at a turn that is over: the one
@@ -17563,7 +17593,11 @@ async fn run_conversation_loop(
                                     if let Some(inj) = delegation_injection {
                                         inj.questions.cancel_questions_by_parent(conn_id).await;
                                     }
-                                    let outcome = send_steer_request(&cx, &sid, &blocks).await;
+                                    let wire_blocks = crate::acp::prompt_admission::steer_wire_blocks(
+                                        &blocks,
+                                        extension_frames,
+                                    );
+                                    let outcome = send_steer_request(&cx, &sid, &wire_blocks).await;
                                     // A steered message still lands in the
                                     // agent's OWN transcript: as a user record
                                     // when it runs as a turn of its own, and as
@@ -17602,7 +17636,7 @@ async fn run_conversation_loop(
                                         record_steer(
                                             agent_type,
                                             &sid.0,
-                                            &map_prompt_blocks(blocks.clone()),
+                                            &map_prompt_blocks(wire_blocks.to_vec()),
                                         )
                                         .await;
                                     }
@@ -40456,6 +40490,8 @@ mod tests {
                     internal_suffix: Vec::new(),
                     reply_token: None,
                     receipt: None,
+                    extension_frames: Vec::new(),
+                    origin: None,
                 })
                 .await
                 .expect("the connection is running");
@@ -40475,6 +40511,8 @@ mod tests {
                     internal_suffix: Vec::new(),
                     reply_token: None,
                     receipt: Some(receipt),
+                    extension_frames: Vec::new(),
+                    origin: None,
                 })
                 .await
                 .expect("the connection is running");
@@ -52087,6 +52125,8 @@ mod tests {
                     internal_suffix: Vec::new(),
                     reply_token: None,
                     receipt: None,
+                    extension_frames: Vec::new(),
+                    origin: None,
                 })
                 .await
                 .expect("the loop is running");
@@ -53751,6 +53791,8 @@ mod tests {
                     internal_suffix: Vec::new(),
                     reply_token: None,
                     receipt: None,
+                    extension_frames: Vec::new(),
+                    origin: None,
                 })
                 .await
                 .expect("the loop is running");
@@ -53771,6 +53813,7 @@ mod tests {
                 .send(ConnectionCommand::Steer {
                     blocks: vec![PromptInputBlock::Text { text: text.into() }],
                     expect_turns_completed: None,
+                    extension_frames: Vec::new(),
                     reply,
                 })
                 .await
@@ -54007,6 +54050,8 @@ mod tests {
                     internal_suffix: Vec::new(),
                     reply_token: None,
                     receipt: None,
+                    extension_frames: Vec::new(),
+                    origin: None,
                 })
                 .await
                 .expect("the loop is running");
@@ -54395,6 +54440,8 @@ mod tests {
                     internal_suffix: Vec::new(),
                     reply_token: None,
                     receipt: None,
+                    extension_frames: Vec::new(),
+                    origin: None,
                 })
                 .await
                 .expect("the loop is running");
@@ -55180,6 +55227,8 @@ mod tests {
                     internal_suffix: Vec::new(),
                     reply_token: None,
                     receipt: None,
+                    extension_frames: Vec::new(),
+                    origin: None,
                 })
                 .await
                 .expect("the loop is running");
@@ -55219,6 +55268,7 @@ mod tests {
                 .send(ConnectionCommand::Steer {
                     blocks: vec![PromptInputBlock::Text { text: text.into() }],
                     expect_turns_completed: expect,
+                    extension_frames: Vec::new(),
                     reply,
                 })
                 .await
@@ -55504,6 +55554,8 @@ mod tests {
                         internal_suffix: Vec::new(),
                         reply_token: None,
                         receipt: None,
+                        extension_frames: Vec::new(),
+                        origin: None,
                     })
                     .await
                     .expect("the loop is running");
@@ -55628,6 +55680,8 @@ mod tests {
             internal_suffix: Vec::new(),
             reply_token: None,
             receipt: None,
+            extension_frames: Vec::new(),
+            origin: None,
         }
     }
 
