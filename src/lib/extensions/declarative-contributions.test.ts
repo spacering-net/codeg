@@ -50,6 +50,7 @@ import {
   isExtensionThemeValue,
   lookupExtensionTheme,
   mergeTokenOverrides,
+  notifyExtensionThemeApplied,
   offeredQuickMessages,
   offeredTerminalThemes,
   offeredThemes,
@@ -299,7 +300,13 @@ describe("declarative contributions", () => {
     expect(heard).toHaveBeenCalledTimes(2)
     expect(getTerminalTheme(null).background).toBe("#1a1a1a")
     expect(readTerminalColorsChoice()).toBe(THEME_KEY)
+    // An extension interface theme landing or leaving re-pushes too (the
+    // panel background a following terminal samples may have changed).
+    notifyExtensionThemeApplied()
+    expect(heard).toHaveBeenCalledTimes(3)
     stop()
+    notifyExtensionThemeApplied()
+    expect(heard).toHaveBeenCalledTimes(3)
 
     // Only hex reaches xterm; #rrggbbaa is kept for xterm's own parser.
     expect(
@@ -414,11 +421,11 @@ describe("declarative contributions", () => {
 
     const onPick = vi.fn<(template: AutomationTemplate | null) => void>()
     const { container } = render(
-      createElement(
-        NextIntlClientProvider,
-        { locale: "en", messages: MESSAGES },
-        createElement(TemplateGallery, { onPick })
-      )
+      createElement(NextIntlClientProvider, {
+        locale: "en",
+        messages: MESSAGES,
+        children: createElement(TemplateGallery, { onPick }),
+      })
     )
     expect(screen.getAllByRole("button")).toHaveLength(
       AUTOMATION_TEMPLATES.length + 1 + 2
@@ -567,6 +574,27 @@ describe("declarative contributions", () => {
     ).toEqual({ primary: "#222222", background: "#fafafa" })
     const own = { primary: "#222222" }
     expect(mergeTokenOverrides({}, own)).toBe(own)
+  })
+
+  it("drops the cached theme once the switch is read as off after startup", () => {
+    localStorage.setItem(STORAGE_KEY_EXTENSION_THEME, THEME_KEY)
+    localStorage.setItem(
+      STORAGE_KEY_EXTENSION_THEME_CACHE,
+      JSON.stringify({
+        local: { key: THEME_KEY, light: { background: "#fafafa" }, dark: {} },
+      })
+    )
+    // The switch is not read yet: the cache stands (first frame kept).
+    renderAppearance()
+    expect(cssVar("background")).toBe("#fafafa")
+
+    // An in-gate reader learns it is off; the store never changes for that.
+    act(() => {
+      primeExtensionsEnabled(false)
+    })
+    expect(cssVar("background")).toBe("")
+    expect(readExtensionThemeCache("local")).toBeNull()
+    expect(localStorage.getItem(STORAGE_KEY_EXTENSION_THEME)).toBe(THEME_KEY)
   })
 
   it("keeps the first-paint cache while the snapshot is still on its way", () => {

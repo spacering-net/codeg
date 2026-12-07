@@ -39,6 +39,7 @@ import {
 import {
   getExtensionsEnabled,
   isExtensionsSwitchKnown,
+  watchExtensionsEnabled,
 } from "@/lib/extensions/experimental"
 import {
   formatExtensionKey,
@@ -383,13 +384,13 @@ function readCacheRaw(): string | null {
 /**
  * Whether the store's contributions are this window's answer for a choice:
  * a snapshot was applied while the switch is on (or the backend has no
- * extension commands), or the switch is off (turned off while this window
- * watched, or read as off). Before that a choice is neither present nor
- * away, and the first-paint cache stands.
+ * extension commands), or the switch is off (`switchedOff`: read as off,
+ * or turned off while this window watched). Before that a choice is
+ * neither present nor away, and the first-paint cache stands.
  */
 export function contributionsSettled(
   state: Pick<ExtensionsState, "enabled" | "phase" | "generation">,
-  turnedOff: boolean
+  switchedOff: boolean
 ): boolean {
   if (state.enabled) {
     return (
@@ -398,7 +399,12 @@ export function contributionsSettled(
       state.generation !== null
     )
   }
-  return turnedOff || (isExtensionsSwitchKnown() && !getExtensionsEnabled())
+  return switchedOff
+}
+
+/** The switch has been read in this window and is off. */
+function readSwitchOff(): boolean {
+  return isExtensionsSwitchKnown() && !getExtensionsEnabled()
 }
 
 const LOOKUP_PENDING = "pending"
@@ -412,10 +418,10 @@ const LOOKUP_ABSENT = "absent"
 export function lookupExtensionTheme(
   state: ExtensionsView,
   choice: string | null,
-  turnedOff: boolean
+  switchedOff: boolean
 ): string {
   if (choice === null) return LOOKUP_ABSENT
-  if (!contributionsSettled(state, turnedOff)) return LOOKUP_PENDING
+  if (!contributionsSettled(state, switchedOff)) return LOOKUP_PENDING
   if (!state.enabled) return LOOKUP_ABSENT
   const theme = findContribution(state.extensions, choice, (e) => e.themes)
   if (!theme) return LOOKUP_ABSENT
@@ -500,20 +506,31 @@ export function useExtensionTheme(): ExtensionThemeState {
       offCache()
     }
   }, [])
-  // The switch going off in this window settles every choice as away; the
-  // store resets to its pristine (off) state, which alone cannot be told
-  // from "not read yet".
+  // The switch read as off (at startup too, when the store never changes:
+  // it starts off) or going off in this window settles every choice as
+  // away. Watched without starting a read: this provider sits outside the
+  // remote-connection gate, so the in-gate readers (ExtensionsSync, the
+  // settings switch) do the reading.
+  const [switchOff, setSwitchOff] = useState(readSwitchOff)
   const [turnedOff, setTurnedOff] = useState(false)
-  useEffect(
-    () =>
-      useExtensionsStore.subscribe((state, previous) => {
-        if (state.enabled) setTurnedOff(false)
-        else if (previous.enabled) setTurnedOff(true)
-      }),
-    []
-  )
+  useEffect(() => {
+    // CCR(U6-1): `watchExtensionsEnabled` is the switch's subscription
+    // without `ensureWired`/`ensureLoaded`.
+    const offSwitch = watchExtensionsEnabled(() =>
+      setSwitchOff(readSwitchOff())
+    )
+    const offStore = useExtensionsStore.subscribe((state, previous) => {
+      if (state.enabled) setTurnedOff(false)
+      else if (previous.enabled) setTurnedOff(true)
+    })
+    return () => {
+      offSwitch()
+      offStore()
+    }
+  }, [])
+  const switchedOff = switchOff || turnedOff
   const lookup = useExtensionsStore((state) =>
-    lookupExtensionTheme(state, choice, turnedOff)
+    lookupExtensionTheme(state, choice, switchedOff)
   )
   const resolution = useMemo(() => readExtensionThemeLookup(lookup), [lookup])
 
@@ -690,10 +707,26 @@ function terminalColorsSignature(): string {
     : ""
 }
 
+const themeTokenListeners = new Set<() => void>()
+
+/**
+ * AppearanceProvider calls this right after it wrote a set of token
+ * overrides that has (or just had) an extension theme in it: the panels'
+ * background may have changed, which terminals following the interface
+ * theme sample. Inline-style changes are not among the attributes terminals
+ * observe, and the store change that removed a scheme can reach a terminal
+ * before the provider removed the theme's tokens.
+ */
+export function notifyExtensionThemeApplied(): void {
+  notify(themeTokenListeners)
+}
+
 /**
  * Hear the active terminal colors change: the choice (this window or
- * another) or the chosen scheme's contribution. Store changes that leave
- * the scheme as it was (a status-bar delta) are not reported.
+ * another), the chosen scheme's contribution, or an extension theme's
+ * tokens applied or removed ({@link notifyExtensionThemeApplied}). Store
+ * changes that leave the scheme as it was (a status-bar delta) are not
+ * reported.
  */
 export function subscribeTerminalColors(listener: () => void): () => void {
   let last = terminalColorsSignature()
@@ -705,9 +738,11 @@ export function subscribeTerminalColors(listener: () => void): () => void {
   }
   const offStore = useExtensionsStore.subscribe(check)
   const offChoice = subscribeTerminalColorsChoice(check)
+  themeTokenListeners.add(listener)
   return () => {
     offStore()
     offChoice()
+    themeTokenListeners.delete(listener)
   }
 }
 

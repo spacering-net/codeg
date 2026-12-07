@@ -75,6 +75,7 @@ import {
 } from "@/lib/custom-style"
 import {
   mergeTokenOverrides,
+  notifyExtensionThemeApplied,
   useExtensionTheme,
 } from "@/lib/extensions/declarative-contributions"
 import { readableAccent } from "@/lib/readable-accent"
@@ -905,6 +906,9 @@ export function AppearanceProvider({
     setChoice: setExtensionTheme,
     tokens: extensionThemeTokens,
   } = useExtensionTheme()
+  // Whether the last write carried extension tokens: terminals are told
+  // when an extension theme lands or leaves (never without one).
+  const extensionTokensAppliedRef = useRef(false)
 
   // token 覆盖写 <html> 行内样式（优先级天然高于 [data-theme="x"] 规则）。
   // applyTokenOverrides 会把不在本组里的 token 一并移除，所以明暗切换、关闭开关、
@@ -936,6 +940,13 @@ export function AppearanceProvider({
     } else {
       document.documentElement.style.removeProperty("--activity-accent")
     }
+    // Terminals following the interface theme sample the panel background,
+    // which an extension theme may set: re-push them once it is written.
+    const hasExtensionTokens = Object.keys(fromExtension).length > 0
+    if (hasExtensionTokens || extensionTokensAppliedRef.current) {
+      notifyExtensionThemeApplied()
+    }
+    extensionTokensAppliedRef.current = hasExtensionTokens
   }, [
     customStyleSuppressed,
     customThemeEnabled,
