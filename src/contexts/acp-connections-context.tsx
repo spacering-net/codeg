@@ -137,6 +137,7 @@ import {
   type AcpErrorLevel,
 } from "@/lib/acp-error-presentation"
 import { dismissNotification, notify, type NotifyAction } from "@/lib/notify"
+import { PermissionAnswerRefusedError } from "@/lib/extensions/acp-compat"
 import type { SnapshotPatch } from "@/lib/snapshot-denormalize"
 import {
   appendLiveToolRawOutput,
@@ -4182,6 +4183,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   const vocabularyT = useTranslations("AgentVocabulary")
   const tChat = useTranslations("Folder.chat")
   const tFailure = useTranslations("Folder.chat.sessionFailure")
+  // Read through a ref by `respondPermission`, so its identity (and the
+  // actions bundle's) does not follow the translator's.
+  const tExtensions = useTranslations("extensions.F0")
+  const tExtensionsRef = useRef(tExtensions)
+  useEffect(() => {
+    tExtensionsRef.current = tExtensions
+  })
   const { activeFolder: folder } = useActiveFolder()
   const folderNameRef = useRef(folder?.name)
   useEffect(() => {
@@ -9022,10 +9030,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
       try {
         lastActivityRef.current.set(contextKey, Date.now())
+        // Resolves when the card may go: the answer took effect, or the
+        // request is already gone (answered elsewhere, withdrawn, ended).
         await acpRespondPermission(conn.connectionId, requestId, optionId)
         dispatch({ type: "PERMISSION_CLEARED", contextKey, requestId })
       } catch (e) {
         console.error("[AcpConnections] respondPermission failed:", e)
+        if (e instanceof PermissionAnswerRefusedError) {
+          // The request is still open: the card stays, and the user learns
+          // why the answer did not take.
+          notify({
+            level: "warning",
+            key: `permission-refused:${contextKey}:${requestId}`,
+            title: tExtensionsRef.current("permission.answerRefused"),
+            description: e.reason,
+          })
+        }
         throw e
       }
     },
