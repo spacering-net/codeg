@@ -2,7 +2,7 @@
  * Opened from the aux panel's task tab, the board starts on the project the
  * panel was showing — on its first paint, and only for that visit.
  */
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -175,5 +175,22 @@ describe("TasksPage opened from the aux panel", () => {
     unmount()
     mount()
     expect(screen.queryByTestId("task-detail")).not.toBeInTheDocument()
+  })
+
+  it("opens a task asked for while the board is already on screen", () => {
+    requestTasksFocus({ folderId: 1 })
+    mount()
+    expect(screen.queryByTestId("task-detail")).not.toBeInTheDocument()
+
+    // A notification about a task: no project, so the filter stays.
+    act(() => requestTasksFocus({ folderId: null, taskId: 2 }))
+    expect(screen.getByTestId("task-detail")).toHaveTextContent(
+      "Redesign the landing page"
+    )
+    expect(screen.getByTestId("folder-select")).toHaveAttribute(
+      "data-value",
+      "1"
+    )
+    expect(peekTasksFocus()).toBeNull()
   })
 })

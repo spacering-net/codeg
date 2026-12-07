@@ -142,7 +142,7 @@ import {
   releaseRuntimeSession,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
-  type ConversationRuntimeSession,
+  userTurnExtensionFieldsOf,
 } from "@/stores/conversation-runtime-store"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
@@ -303,20 +303,6 @@ function buildVirtualConversationId(seed: string): number {
   return -normalized
 }
 
-/** The user turn `turnId` of a runtime session, wherever it is held. */
-function findUserTurn(
-  session: ConversationRuntimeSession | undefined,
-  turnId: string
-): MessageTurn | undefined {
-  if (!session) return undefined
-  const isIt = (turn: MessageTurn) => turn.id === turnId && turn.role === "user"
-  return (
-    session.optimisticTurns.find(isIt) ??
-    session.localTurns.find(isIt) ??
-    session.detail?.turns.find(isIt)
-  )
-}
-
 /**
  * Under a user message, what extensions did to it (plan §7.3 "display"):
  * "rewritten by … · View original" — the original asked for by send id when
@@ -343,7 +329,7 @@ export function UserTurnExtensionNotes({
         promptSenders: session?.promptSenders,
         promptSendIds: session?.promptSendIds,
         promptRewrites: session?.promptRewrites,
-        turn: findUserTurn(session, turnId),
+        ...userTurnExtensionFieldsOf(session, turnId),
       }
     })
   )
@@ -353,10 +339,10 @@ export function UserTurnExtensionNotes({
   }
   const mark = promptExtensionMarkOf(view, {
     id: turnId,
-    send_id: view.turn?.send_id ?? null,
+    send_id: view.sendId,
   })
   const sendId = mark?.sendId ?? null
-  const appended = view.turn?.extension_appended ?? []
+  const appended = view.appended ?? []
   if (!(mark?.rewrittenBy && sendId) && appended.length === 0) return null
   return (
     <div className="mt-1 flex min-w-0 flex-col items-end gap-1 text-xs text-muted-foreground">

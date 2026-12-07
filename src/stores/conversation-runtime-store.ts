@@ -2441,6 +2441,43 @@ function withRewrittenUserTurn(
   return { ...session, optimisticTurns, localTurns }
 }
 
+/** What the copies of the user turn `turnId` held by a runtime session say
+ *  about extensions. The same turn can be held twice — the persisted copy
+ *  the timeline shows and a same-id optimistic one — and only the persisted
+ *  copy carries what the history kept (its send id, appended text), so each
+ *  field comes from the first copy that has it, persisted first. */
+export function userTurnExtensionFieldsOf(
+  session:
+    | Pick<
+        ConversationRuntimeSession,
+        "detail" | "localTurns" | "optimisticTurns"
+      >
+    | null
+    | undefined,
+  turnId: string
+): {
+  sendId: string | null
+  appended: MessageTurn["extension_appended"]
+} {
+  if (!session) return { sendId: null, appended: undefined }
+  const isIt = (turn: MessageTurn) => turn.id === turnId && turn.role === "user"
+  const copies = [
+    session.detail?.turns.find(isIt),
+    session.localTurns.find(isIt),
+    session.optimisticTurns.find(isIt),
+  ]
+  let sendId: string | null = null
+  let appended: MessageTurn["extension_appended"] = undefined
+  for (const turn of copies) {
+    if (!turn) continue
+    sendId ??= turn.send_id ?? null
+    if (!appended?.length && turn.extension_appended?.length) {
+      appended = turn.extension_appended
+    }
+  }
+  return { sendId, appended }
+}
+
 /**
  * The extension traces of a user turn: the extension that sent it (live
  * only), and the extensions that rewrote it — by the send id the reloaded

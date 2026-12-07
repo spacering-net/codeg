@@ -151,11 +151,10 @@ export function ExtensionUiEvents(): null {
           return
         case "task": {
           if (!current.route) return
-          // The board, with the task's detail open. The page reads a focus
-          // as it mounts; parked for a board already on screen, it would
-          // only act on the next visit, so there it stays the board.
+          // The board, with the task's detail open (a board already on
+          // screen hears the request too).
           const id = Number(target.taskId)
-          if (current.route.routeId !== "tasks" && Number.isSafeInteger(id)) {
+          if (Number.isSafeInteger(id)) {
             requestTasksFocus({ folderId: null, taskId: id })
           }
           current.route.setRoute("tasks")
