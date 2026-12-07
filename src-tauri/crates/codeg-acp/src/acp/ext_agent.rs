@@ -67,7 +67,7 @@ pub const EXTENSION_DISTRIBUTION_TYPE: &str = "extension";
 /// How long an extension agent's process tree gets between the polite stop
 /// and the kill once its activation is revoked (plan §5: the group is ended
 /// 2 s after `shutdown`).
-const AGENT_TERMINATE_GRACE: Duration = Duration::from_secs(2);
+pub(crate) const AGENT_TERMINATE_GRACE: Duration = Duration::from_secs(2);
 
 /// How an extension agent's process is to be spawned: committed through
 /// `gate` against `activation` (`InFlightKind::AgentProcess`), the process
@@ -156,6 +156,15 @@ impl ExtensionProcessHold {
             }
             Err(_) => drop(self),
         }
+    }
+}
+
+impl std::fmt::Debug for ExtensionProcessHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtensionProcessHold")
+            .field("root_pid", &self.group.root_pid())
+            .field("guard", &self.guard)
+            .finish_non_exhaustive()
     }
 }
 

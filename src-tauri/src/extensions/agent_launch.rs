@@ -49,7 +49,7 @@ use codeg_extension::agents::{
     PreparedAgentLaunch,
 };
 use codeg_extension::atomic;
-use codeg_extension::gate::{CommitError, InFlightKind, RevocationGate};
+use codeg_extension::gate::{CommitError, InFlightGuard, InFlightKind, RevocationGate};
 use codeg_extension::layout::{self, ExtensionsLayout};
 use codeg_extension::manifest::{
     AgentDistribution, BinaryArtifact, BundledDistribution, Manifest, NpxDistribution, RuntimeSpec,
@@ -188,6 +188,16 @@ impl PreparedAgentLaunch for AgentLauncher {
         // when the work itself finished (it is never started).
         stop.check()?;
         let prepared = prepared?;
+        if !runs_literally(&prepared.program) {
+            return Err(unsupported_entry(
+                &entry.id,
+                format!(
+                    "its executable {} does not end in `.exe`; Windows would start a \
+                     sibling `.exe` in its place",
+                    prepared.program.display()
+                ),
+            ));
+        }
         if !self.gate.is_valid(&entry.activation) {
             return Err(AgentLaunchError::Revoked {
                 agent: entry.id.clone(),
@@ -455,6 +465,17 @@ impl AgentLauncher {
             ));
         };
         let bare_name = name.split('[').next().unwrap_or(name);
+        // Never an option to uv: the contract allows a leading `-`.
+        if !bare_name
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        {
+            return Err(unsupported_entry(
+                agent,
+                format!("`{}` is not a Python package name", uvx.package),
+            ));
+        }
         let cmd = uvx.cmd.as_deref().unwrap_or(bare_name);
         if !is_plain_name(cmd) {
             return Err(unsupported_entry(
@@ -866,6 +887,11 @@ impl AgentLauncher {
 /// caller's cancellation, ends the whole tree (polite stop, then the kill
 /// [`TOOL_GRACE`] later) and fails with `Revoked` or `Cancelled`; the
 /// in-flight item ends only once the process has.
+///
+/// The child and its in-flight item belong to a task of their own
+/// ([`supervise_tool`]): if this future is dropped (the connection's
+/// handshake gave up), that task still ends the tree and reaps it before the
+/// item ends, so nothing the tool started outlives a revocation's drain.
 async fn run_committed(
     gate: &RevocationGate,
     activation: &ActivationRef,
@@ -888,7 +914,67 @@ async fn run_committed(
                 install_failed(&stop.agent, format!("starting {tool} failed: {error}"))
             }
         })?;
-    let (mut child, guard) = committed.into_parts();
+    let (child, guard) = committed.into_parts();
+    let abandoned = CancellationToken::new();
+    let _abandon_on_drop = abandoned.clone().drop_guard();
+    let supervised = tokio::spawn(supervise_tool(
+        child,
+        guard,
+        stop.cancel.clone(),
+        abandoned,
+        tool,
+        stop.agent.clone(),
+    ));
+    let run = supervised
+        .await
+        .map_err(|error| install_failed(&stop.agent, format!("{tool} was interrupted: {error}")))?;
+    match run {
+        ToolRun::Exited {
+            status,
+            stdout,
+            stderr,
+        } => {
+            let status = status.map_err(|error| {
+                install_failed(&stop.agent, format!("waiting for {tool} failed: {error}"))
+            })?;
+            Ok(ToolOutput {
+                status,
+                stdout,
+                stderr,
+            })
+        }
+        ToolRun::Revoked => Err(AgentLaunchError::Revoked {
+            agent: stop.agent.clone(),
+        }),
+        ToolRun::Stopped => Err(stop.error()),
+    }
+}
+
+/// How a supervised npm or uv run ended.
+enum ToolRun {
+    /// It exited by itself (or waiting for it failed).
+    Exited {
+        status: std::io::Result<std::process::ExitStatus>,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+    /// The activation was revoked; the tree has been ended.
+    Revoked,
+    /// The caller cancelled or gave up; the tree has been ended.
+    Stopped,
+}
+
+/// Owns an npm or uv process and its in-flight item until the process is
+/// gone: waits for it, or ends its tree on revocation (`guard`), cancellation
+/// (`cancel`) or abandonment (`abandoned`). The item is released last.
+async fn supervise_tool(
+    mut child: crate::process_tree::OwnedChild,
+    guard: InFlightGuard,
+    cancel: CancellationToken,
+    abandoned: CancellationToken,
+    tool: &'static str,
+    agent: ExtensionAgentId,
+) -> ToolRun {
     // Nothing is ever typed into an installer.
     drop(child.stdin.take());
     let stdout = child.stdout.take().map(|out| tokio::spawn(read_tail(out)));
@@ -896,44 +982,39 @@ async fn run_committed(
     let waited = tokio::select! {
         biased;
         _ = guard.cancelled() => None,
-        _ = stop.cancel.cancelled() => None,
+        _ = cancel.cancelled() => None,
+        _ = abandoned.cancelled() => None,
         status = child.wait() => Some(status),
     };
     let Some(status) = waited else {
-        let error = if guard.is_cancelled() {
-            AgentLaunchError::Revoked {
-                agent: stop.agent.clone(),
-            }
-        } else {
-            stop.error()
-        };
+        let revoked = guard.is_cancelled();
         if let Err(io) = child.shutdown(TOOL_GRACE).await {
             tracing::warn!(
                 target: "codeg_lib::extensions::agents",
-                "[extensions] stopping {tool} for extension agent {} failed: {io}",
-                stop.agent
+                "[extensions] stopping {tool} for extension agent {agent} failed: {io}"
             );
         }
         for reader in [stdout, stderr].into_iter().flatten() {
             reader.abort();
         }
         drop(guard);
-        return Err(error);
+        return if revoked {
+            ToolRun::Revoked
+        } else {
+            ToolRun::Stopped
+        };
     };
-    let status = status.map_err(|error| {
-        install_failed(&stop.agent, format!("waiting for {tool} failed: {error}"))
-    })?;
     // Whatever the tool left running in its group goes with it, before the
     // pipes are drained (a straggler would hold them open).
     let _ = child.group().kill();
     let stdout = joined(stdout).await;
     let stderr = joined(stderr).await;
     drop(guard);
-    Ok(ToolOutput {
+    ToolRun::Exited {
         status,
         stdout,
         stderr,
-    })
+    }
 }
 
 /// What an npm or uv run left.
@@ -1254,18 +1335,30 @@ fn npm_package_dir(root: &Path, name: &str) -> Option<PathBuf> {
     if !shaped {
         return None;
     }
+    if name.len() > 214 {
+        return None;
+    }
     let mut dir = root.join("node_modules");
     for segment in segments {
-        if segment.is_empty()
-            || segment == "."
-            || segment == ".."
-            || segment.contains(|c: char| c == '\\' || c == ':')
-        {
+        let bare = segment.strip_prefix('@').unwrap_or(segment);
+        if !is_npm_name_part(bare) {
             return None;
         }
         dir.push(segment);
     }
     Some(dir)
+}
+
+/// One part of an npm package name (the scope without its `@`, or the name):
+/// URL-safe characters, never starting with `.`, `_` or `-`. The last rule
+/// is what keeps `<name>@<version>` from ever reading as an npm option.
+fn is_npm_name_part(part: &str) -> bool {
+    part.bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
 }
 
 fn package_json(dir: &Path) -> Option<serde_json::Value> {
@@ -1354,7 +1447,17 @@ struct NodeShebang {
 /// without an executable header, is a script for node.
 fn classify_entry(head: &[u8]) -> Result<EntryKind, String> {
     if head.starts_with(b"#!") {
-        let line = head.split(|b| *b == b'\n').next().unwrap_or(head);
+        let Some(end) = head.iter().position(|b| *b == b'\n') else {
+            // Without its end the line may go on with anything; only a file
+            // shorter than what was read is known to be all there.
+            if head.len() as u64 >= ENTRY_HEAD_BYTES {
+                return Err("its shebang line is too long".to_owned());
+            }
+            let line = std::str::from_utf8(head)
+                .map_err(|_| "its shebang is not UTF-8 text".to_owned())?;
+            return parse_node_shebang(line).map(EntryKind::Node);
+        };
+        let line = &head[..end];
         let line =
             std::str::from_utf8(line).map_err(|_| "its shebang is not UTF-8 text".to_owned())?;
         return parse_node_shebang(line).map(EntryKind::Node);
@@ -1445,10 +1548,63 @@ fn parse_node_shebang(line: &str) -> Result<NodeShebang, String> {
             return Err(format!("its shebang interpreter is `{other}`, not node"));
         }
     };
+    for option in options {
+        check_node_option(option)?;
+    }
     Ok(NodeShebang {
         node_args: options.iter().map(|option| (*option).to_owned()).collect(),
         env,
     })
+}
+
+/// Node options that run something other than the script that follows them,
+/// or turn it into data.
+const ENTRY_REPLACING_NODE_OPTIONS: [&str; 7] = [
+    "--eval",
+    "--print",
+    "--check",
+    "--interactive",
+    "--test",
+    "--run",
+    "--watch",
+];
+
+/// Node options whose value, when not attached with `=`, is the next
+/// argument: written bare, they would take the script path as their value.
+const VALUE_NODE_OPTIONS: [&str; 9] = [
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "--env-file",
+    "--conditions",
+    "--input-type",
+    "--watch-path",
+    "--inspect-port",
+];
+
+/// A shebang option must be a long option (`--name` or `--name=value`) that
+/// leaves the prepared script as the program node runs: no positional word
+/// (node would run it instead), no short options (`-e`, `-r x`, `-pe` …), no
+/// option that evaluates or checks instead of running, and no option that
+/// would take the script path as its value.
+fn check_node_option(option: &str) -> Result<(), String> {
+    let refused = |why: &str| Err(format!("its shebang passes `{option}` to node, {why}"));
+    let Some(body) = option.strip_prefix("--") else {
+        return refused("which is not a long `--option`");
+    };
+    let name = body.split_once('=').map_or(body, |(name, _)| name);
+    if name.is_empty() {
+        return refused("which ends node's options");
+    }
+    let long = format!("--{name}");
+    if ENTRY_REPLACING_NODE_OPTIONS.contains(&long.as_str()) {
+        return refused("which would not run the script as the program");
+    }
+    if !body.contains('=') && VALUE_NODE_OPTIONS.contains(&long.as_str()) {
+        return refused("whose value must be attached with `=`");
+    }
+    Ok(())
 }
 
 fn is_env_name(name: &str) -> bool {
@@ -1527,6 +1683,17 @@ fn node_range(manifest: &Manifest) -> Result<VersionRange, AgentLaunchError> {
             "the default Node.js range does not parse: {error}"
         )))
     })
+}
+
+/// Whether `program` starts exactly as named. Windows starts `<path>.exe`
+/// in place of any `<path>` not ending in `.exe` when such a sibling exists
+/// (Rust's `Command` does that lookup), so there the prepared program must be
+/// an `.exe`.
+fn runs_literally(program: &Path) -> bool {
+    !cfg!(windows)
+        || program
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
 }
 
 fn path_arg(agent: &ExtensionAgentId, path: &Path) -> Result<String, AgentLaunchError> {
@@ -1804,8 +1971,13 @@ mod tests {
         };
         let root = tempfile::tempdir().expect("tempdir");
         let package = root.path().join("package");
-        let relative = format!("bin/{}/helper", platform.as_str());
-        let artifact = package.join("bin").join(platform.as_str()).join("helper");
+        let file_name = if cfg!(windows) {
+            "helper.exe"
+        } else {
+            "helper"
+        };
+        let relative = format!("bin/{}/{file_name}", platform.as_str());
+        let artifact = package.join("bin").join(platform.as_str()).join(file_name);
         std::fs::create_dir_all(artifact.parent().expect("parent")).expect("bin dir");
         std::fs::write(&artifact, b"\x7fELF fake").expect("artifact");
 
@@ -1936,6 +2108,26 @@ mod tests {
             Ok("cli.js")
         );
         assert!(join_relative(Path::new("/p"), "../escape.js").is_none());
+        // Package names never read as npm options or leave node_modules.
+        for bad in [
+            "--ignore-scripts=false",
+            "-x",
+            "@-x/y",
+            "@acme/../y",
+            ".hidden",
+            "a/b/c",
+        ] {
+            assert!(npm_package_dir(Path::new("/p"), bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            npm_package_dir(Path::new("/p"), "@acme/helper"),
+            Some(
+                Path::new("/p")
+                    .join("node_modules")
+                    .join("@acme")
+                    .join("helper")
+            )
+        );
 
         // The real install needs Node.js with its npm.
         let required = VersionRange::parse(DEFAULT_NODE_RANGE).expect("range");
@@ -2097,9 +2289,30 @@ mod tests {
             "#!/usr/bin/env",
             "#!node",
             "#!",
+            // Anything but a long option that keeps the script the program.
+            "#!/usr/bin/env node other.js",
+            "#!/usr/bin/env node -e",
+            "#!/usr/bin/env node -r ./x",
+            "#!/usr/bin/env node --eval",
+            "#!/usr/bin/env node --print=1",
+            "#!/usr/bin/env node --require",
+            "#!/usr/bin/env node --",
+            "#!/usr/local/bin/node --test",
         ] {
             assert!(parse_node_shebang(refused).is_err(), "{refused}");
         }
+        assert_eq!(
+            ok("#!/usr/bin/env node --require=./setup.js --inspect").node_args,
+            ["--require=./setup.js", "--inspect"]
+        );
+        // A shebang cut off by the read is refused, not trusted.
+        let mut long = b"#!/usr/bin/env node --a".to_vec();
+        long.resize(ENTRY_HEAD_BYTES as usize, b'a');
+        assert!(classify_entry(&long).is_err());
+        assert_eq!(
+            classify_entry(b"#!/usr/bin/env node"),
+            Ok(EntryKind::Node(NodeShebang::default()))
+        );
 
         // How a whole entry is told apart.
         assert_eq!(
@@ -2134,10 +2347,9 @@ mod tests {
         };
         let agent_script: &[u8] = b"#!/bin/sh\necho agent\n";
         let data: &[u8] = b"original";
-        let archive = tgz(&[
-            ("agent", agent_script, 0o755),
-            ("lib/data.txt", data, 0o644),
-        ]);
+        let exe = if cfg!(windows) { "agent.exe" } else { "agent" };
+        let cmd = format!("./{exe}");
+        let archive = tgz(&[(exe, agent_script, 0o755), ("lib/data.txt", data, 0o644)]);
         let sha256 = sha256_hex(&archive);
         let server = FakeServer::start(false).await;
         server.serve("/agent.tgz", archive);
@@ -2153,7 +2365,7 @@ mod tests {
                 serde_json::json!({
                     "archive": format!("{}/agent.tgz", server.base),
                     "sha256": sha256,
-                    "cmd": "./agent",
+                    "cmd": cmd,
                     "args": ["acp"]
                 }),
             );
@@ -2167,7 +2379,7 @@ mod tests {
         let dir = launcher
             .layout
             .agent_prefix_dir(entry.id.extension(), "helper", &sha256);
-        let program = dir.join(BINARY_FILES_DIR).join("agent");
+        let program = dir.join(BINARY_FILES_DIR).join(exe);
 
         let command = launcher
             .prepare(&entry, CancellationToken::new())
@@ -2178,7 +2390,7 @@ mod tests {
         assert_eq!(server.hits("/agent.tgz"), 1);
         let record: BinaryRecord = read_record(&dir).expect("record");
         assert_eq!(record.archive_sha256, sha256);
-        assert!(binary_cache_holds(&dir, &sha256, "./agent"));
+        assert!(binary_cache_holds(&dir, &sha256, &cmd));
 
         // A hit is checked, not trusted: an intact cache is reused…
         launcher

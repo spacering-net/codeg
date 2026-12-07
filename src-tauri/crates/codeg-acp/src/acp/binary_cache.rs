@@ -1026,8 +1026,16 @@ fn place_single_binary(
     dir: &Path,
     bin_name: &str,
 ) -> Result<PathBuf, AcpError> {
+    // Unique per attempt (process and in-process counter), so two installs
+    // of the same binary never write into each other's copy; each attempt
+    // removes only its own.
+    static PARTIAL_COUNTER: AtomicU64 = AtomicU64::new(0);
     let final_path = dir.join(bin_name);
-    let partial = dir.join(format!(".{bin_name}.partial-{}", std::process::id()));
+    let partial = dir.join(format!(
+        ".{bin_name}.partial-{}-{}",
+        std::process::id(),
+        PARTIAL_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let placed = (|| -> Result<(), AcpError> {
         std::fs::copy(extracted_bin, &partial)
             .map_err(|e| AcpError::DownloadFailed(format!("failed to copy binary: {e}")))?;
@@ -1872,6 +1880,44 @@ mod tests {
             .filter(|name| name != "agent")
             .collect();
         assert!(leftovers.is_empty(), "temporary copies left: {leftovers:?}");
+    }
+
+    /// CCR M3-4: installs of the same binary overlapping in one process never
+    /// share a temporary copy: the final file is always whole and nothing is
+    /// left behind. Unix only: Windows may refuse one of two simultaneous
+    /// renames onto the same name for a moment (an install error there, never
+    /// a partial file), which would make the test flaky, not wrong.
+    #[cfg(unix)]
+    #[test]
+    fn single_binary_installs_overlapping_never_share_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("extracted-agent");
+        let mut bytes = host_executable_header().to_vec();
+        bytes.resize(8 * 1024 * 1024, 0x5a);
+        std::fs::write(&source, &bytes).unwrap();
+        let dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let (source, dir) = (source.clone(), dir.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..3 {
+                        place_single_binary(&source, &dir, "agent").expect("installed");
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join("agent")).unwrap(), bytes);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["agent"], "temporary copies left: {names:?}");
     }
 
     /// CCR M3-4: a download that fails the format check is never written over

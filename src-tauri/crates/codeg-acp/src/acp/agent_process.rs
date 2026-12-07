@@ -578,11 +578,33 @@ impl Drop for ChildGuard {
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
+                    // An extension agent's tree is owned as a group (Job on
+                    // Windows): one that outlives the polite stop above is
+                    // killed as a whole after the grace period, so a
+                    // disconnect never leaves it running until the extension
+                    // is revoked. Every other agent waits as it always did.
+                    let reaped = match extension_hold.as_ref() {
+                        Some(hold) => {
+                            match tokio::time::timeout(
+                                crate::acp::ext_agent::AGENT_TERMINATE_GRACE,
+                                child.wait(),
+                            )
+                            .await
+                            {
+                                Ok(waited) => waited,
+                                Err(_elapsed) => {
+                                    let _ = hold.group().kill();
+                                    child.wait().await
+                                }
+                            }
+                        }
+                        None => child.wait().await,
+                    };
                     // Same gate as `ChildGuard::wait`: only a successful `wait`
                     // proves the child was reaped. Reporting an exit we failed
                     // to observe would tell the host to stop tracking a pid
                     // whose process may still be running.
-                    if child.wait().await.is_ok() {
+                    if reaped.is_ok() {
                         if let Some(callback) = exit_callback {
                             callback();
                         }
