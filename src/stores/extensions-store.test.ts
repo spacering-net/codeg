@@ -6,12 +6,14 @@ vi.mock("@/lib/transport", async () =>
 )
 
 import {
+  getExtensionsEnabled,
   primeExtensionsEnabled,
   resetExtensionsEnabled,
 } from "@/lib/extensions/experimental"
 import {
   createDeltaSequencer,
   createMockTransport,
+  extensionsDisabledError,
   unsupportedCommandError,
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
@@ -669,25 +671,38 @@ describe("extensions store: deltas", () => {
   it("treats extensions://changed only as a refetch signal", async () => {
     await ready(snapshot(5, [ext("acme.a", "a1")]))
 
-    // The activation delta itself carries no contributions.
+    // The activation delta itself carries no contributions: it asks for
+    // them, as its changed signal does.
+    const pending = backend.defer(SNAPSHOT_COMMAND)
     store().applyDelta(delta(6, "acme.b", activationChange("enabled", "b1")))
     expect(store().activations.get("acme.b")).toBe("b1")
     expect(store().extensions.has("acme.b")).toBe(false)
     const before = store().extensions
+    await waitFor(() => expect(pending.called).toBe(true))
 
-    const pending = backend.defer(SNAPSHOT_COMMAND)
+    // The signal for the same seq, while that read is in flight, changes
+    // nothing and does not start another.
+    store().handleChanged({ generation: GEN, seq: 6 })
     store().handleChanged({ generation: GEN, seq: 6 })
     expect(store().seq).toBe(6)
     expect(store().extensions).toBe(before)
-    await waitFor(() => expect(pending.called).toBe(true))
-
-    // A second signal while the read is in flight does not start another.
-    store().handleChanged({ generation: GEN, seq: 6 })
     expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(2)
 
     pending.resolve(snapshot(6, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
     await waitFor(() => expect(store().extensions.has("acme.b")).toBe(true))
     expect(store().seq).toBe(6)
+    await settle()
+    expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(2)
+
+    // Alone, a newer signal reads again and changes nothing until then.
+    const next = backend.defer(SNAPSHOT_COMMAND)
+    const shown = store().extensions
+    store().handleChanged({ generation: GEN, seq: 7 })
+    await waitFor(() => expect(next.called).toBe(true))
+    expect(store().seq).toBe(6)
+    expect(store().extensions).toBe(shown)
+    next.resolve(snapshot(7, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+    await waitFor(() => expect(store().seq).toBe(7))
   })
 
   it("does not refetch for a changed signal it is already past", async () => {
@@ -699,6 +714,136 @@ describe("extensions store: deltas", () => {
 
     expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(1)
     expect(store().phase).toBe("ready")
+  })
+})
+
+describe("extensions store: recovery", () => {
+  it("does not undo a live delta with a snapshot taken before it", async () => {
+    await ready(snapshot(10, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+
+    const pending = backend.defer(SNAPSHOT_COMMAND)
+    const read = store().fetchSnapshot()
+    // Heard while the read is in flight; the backend took the snapshot
+    // just before it.
+    store().applyDelta(delta(11, "acme.a", activationChange("invalidated")))
+    expect([...store().extensions.keys()]).toEqual(["acme.b"])
+
+    pending.resolve(snapshot(10, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+    await read
+
+    expect(store().seq).toBe(11)
+    expect([...store().extensions.keys()]).toEqual(["acme.b"])
+    expect(store().activations.has("acme.a")).toBe(false)
+    expect(backend.lastCall(DELTAS_COMMAND)?.args).toEqual({
+      generation: GEN,
+      after: 11,
+    })
+  })
+
+  it("reads the snapshot again when replayed deltas replace an instance", async () => {
+    store().setEnabled(true)
+    backend.answerOnce(SNAPSHOT_COMMAND, snapshot(5, [ext("acme.a", "a1")]))
+    // The changed signal for the reload was never heard; the catch-up
+    // brings the reload itself.
+    backend.answerOnce(
+      DELTAS_COMMAND,
+      batch([delta(6, "acme.a", activationChange("reloaded", "a2"))])
+    )
+    const fresh = ext("acme.a", "a2", {
+      commands: [{ id: "export", title: { en: "Export" } }],
+    })
+    backend.answer(SNAPSHOT_COMMAND, snapshot(6, [fresh]))
+    backend.answer(DELTAS_COMMAND, batch([]))
+    await store().fetchSnapshot()
+
+    await waitFor(() => expect(store().extensions.get("acme.a")).toEqual(fresh))
+    expect(store().seq).toBe(6)
+    await settle()
+    expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(2)
+  })
+
+  it("spaces out snapshot reads while the delta buffer keeps rolling over", async () => {
+    vi.useFakeTimers()
+    try {
+      store().setEnabled(true)
+      backend.answer(SNAPSHOT_COMMAND, snapshot(3, [ext("acme.a", "a1")]))
+      backend.answer(DELTAS_COMMAND, batch([], false))
+      await store().fetchSnapshot()
+      await vi.advanceTimersByTimeAsync(0)
+
+      // The first rollover reads again at once; then 1 s, then 2 s.
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(3)
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(3)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(4)
+
+      // A gap meanwhile waits for the spaced-out read too.
+      store().applyDelta(delta(9, "acme.a", statusChange("a1", "nine")))
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(4)
+
+      // A complete catch-up ends the streak.
+      backend.answer(DELTAS_COMMAND, batch([]))
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(5)
+      backend.answerOnce(DELTAS_COMMAND, batch([], false))
+      store().applyDelta(delta(9, "acme.a", statusChange("a1", "nine")))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(7)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("ignores an incomplete catch-up the live stream has overtaken", async () => {
+    store().setEnabled(true)
+    backend.answer(SNAPSHOT_COMMAND, snapshot(3, [ext("acme.a", "a1")]))
+    const pending = backend.defer(DELTAS_COMMAND)
+    const read = store().fetchSnapshot()
+    await waitFor(() => expect(pending.called).toBe(true))
+
+    store().applyDelta(delta(4, "acme.a", statusChange("a1", "four")))
+    pending.resolve(batch([], false))
+    await read
+    await settle()
+
+    expect(store().seq).toBe(4)
+    expect(statusText("acme.a")).toBe("four")
+    expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(1)
+  })
+
+  it("clears everything and turns the switch off when the backend says extensions are off", async () => {
+    backend.answer(SNAPSHOT_COMMAND, snapshot(2, [ext("acme.a", "a1")]))
+    backend.answer(DELTAS_COMMAND, batch([]))
+    act(() => primeExtensionsEnabled(true))
+    renderHook(() => useExtensionsSync())
+    await waitFor(() => expect(store().phase).toBe("ready"))
+    await settle()
+
+    // The broadcast turning it off was missed; the next read hears it.
+    backend.answer("get_experimental_settings", { extensions: false })
+    backend.fail(SNAPSHOT_COMMAND, extensionsDisabledError())
+    act(() => backend.reconnect())
+    await waitFor(() => expect(store().phase).toBe("off"))
+    await settle()
+
+    expect(store().enabled).toBe(false)
+    expect(store().generation).toBeNull()
+    expect(store().extensions.size).toBe(0)
+    expect(store().activations.size).toBe(0)
+    expect(getExtensionsEnabled()).toBe(false)
+    expect(backend.listenerCount(CHANGED)).toBe(0)
+    expect(backend.listenerCount(DELTA)).toBe(0)
+
+    // Nothing more goes out.
+    const sent = extensionCommands().length
+    act(() => backend.reconnect())
+    await settle()
+    expect(extensionCommands()).toHaveLength(sent)
   })
 })
 

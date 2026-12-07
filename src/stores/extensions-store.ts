@@ -35,7 +35,10 @@ import {
   isExtensionsDisabledError,
   isExtensionsUnsupportedError,
 } from "@/lib/extensions/errors"
-import { useExtensionsEnabled } from "@/lib/extensions/experimental"
+import {
+  primeExtensionsEnabled,
+  useExtensionsEnabled,
+} from "@/lib/extensions/experimental"
 import {
   extensionIdOf,
   formatExtensionKey,
@@ -169,12 +172,37 @@ let pendingChanged: ContributionsChanged | null = null
 let catchUpRequest = 0
 /** A gap was seen while the catch-up was in flight: catch up once more. */
 let catchUpAgain = false
+/** The deltas heard while the snapshot read in flight was sent: its answer
+ *  may predate some of them (and the state may already show them), so they
+ *  are folded onto it before it is shown. */
+let heldDeltas: ContributionDelta[] = []
+/** Enough for any read's round trip; past it the answer is checked against
+ *  the state and read again if it falls short. */
+const MAX_HELD_DELTAS = 2048
+/** Delta reads in a row whose buffer no longer reached this window's seq. */
+let rolloverStreak = 0
+/** A spaced-out snapshot read waiting to go (see {@link recover}). */
+let recoveryTimer: ReturnType<typeof setTimeout> | null = null
+const RECOVERY_FIRST_DELAY_MS = 1000
+const RECOVERY_MAX_DELAY_MS = 30_000
+
+function cancelRecovery(): void {
+  if (recoveryTimer !== null) clearTimeout(recoveryTimer)
+  recoveryTimer = null
+}
 
 function forgetRequests(): void {
   shownSnapshot = null
   pendingChanged = null
   catchUpRequest = 0
   catchUpAgain = false
+  heldDeltas = []
+  rolloverStreak = 0
+  cancelRecovery()
+}
+
+function holdDelta(delta: ContributionDelta): void {
+  if (heldDeltas.length < MAX_HELD_DELTAS) heldDeltas.push(delta)
 }
 
 /** Read the snapshot again, unless a read is already in flight (its own
@@ -187,15 +215,64 @@ function refetchSnapshot(): void {
 
 /** A delta is missing: a snapshot read in flight covers it; a catch-up in
  *  flight may not (it may have been sent before the missing delta), so it
- *  goes once more; otherwise read the snapshot. */
+ *  goes once more; a spaced-out read already waiting covers it too;
+ *  otherwise read the snapshot. */
 function resync(): void {
   const state = useExtensionsStore.getState()
-  if (!state.enabled || state.request !== 0) return
+  if (!state.enabled || state.request !== 0 || recoveryTimer !== null) return
   if (catchUpRequest !== 0) {
     catchUpAgain = true
     return
   }
   void state.fetchSnapshot()
+}
+
+/** The backend's delta buffer no longer reaches this window's seq (or a
+ *  snapshot came back older than what is shown): read the snapshot again,
+ *  at once the first time, then spaced out (doubling, up to 30 s) while it
+ *  keeps happening, so a backend writing faster than a snapshot round trip
+ *  is not asked in a tight loop. A complete delta read ends the streak. */
+function recover(): void {
+  rolloverStreak += 1
+  if (rolloverStreak <= 1) {
+    refetchSnapshot()
+    return
+  }
+  if (recoveryTimer !== null) return
+  const delay = Math.min(
+    RECOVERY_MAX_DELAY_MS,
+    RECOVERY_FIRST_DELAY_MS * 2 ** (rolloverStreak - 2)
+  )
+  recoveryTimer = setTimeout(() => {
+    recoveryTimer = null
+    refetchSnapshot()
+  }, delay)
+}
+
+/** The backend says its switch is off (this window missed the broadcast):
+ *  hold nothing, void every read, and turn this window's switch off, which
+ *  stops the sync; the backend's next broadcast (or a reconnect's read)
+ *  turns it on again. */
+function turnOffForBackend(): void {
+  resetExtensionsStore()
+  primeExtensionsEnabled(false)
+}
+
+/** Put a fold in the state; an `enabled` or `reloaded` delta in it means
+ *  contributions the last snapshot does not have (the delta carries none):
+ *  ask for them as a changed signal would, so it works even when that
+ *  signal was missed, and coalesces with it when not. */
+function showFold(generation: string, folded: Folded): void {
+  useExtensionsStore.setState({
+    seq: folded.seq,
+    activations: folded.activations,
+    extensions: folded.extensions,
+  })
+  if (folded.reloadedAt > 0) {
+    useExtensionsStore
+      .getState()
+      .handleChanged({ generation, seq: folded.reloadedAt })
+  }
 }
 
 function failureText(error: unknown): string {
@@ -210,6 +287,8 @@ interface Folded {
   seq: number
   activations: Map<InstanceId, ActivationId | null>
   extensions: Map<InstanceId, ExtensionContributions>
+  /** The seq of the last `enabled`/`reloaded` delta folded in (0: none). */
+  reloadedAt: number
 }
 
 function replaceBy<T>(
@@ -240,6 +319,7 @@ function foldDelta(target: Folded, delta: ContributionDelta): void {
       return
     }
     target.activations.set(instance, activation)
+    target.reloadedAt = delta.seq
     // The new activation's contributions come with the snapshot the
     // following `extensions://changed` asks for; until then the old ones
     // stay on screen, under the new activation so its own deltas apply.
@@ -307,28 +387,44 @@ function fold(
     seq: state.seq,
     activations: new Map(state.activations),
     extensions: new Map(state.extensions),
+    reloadedAt: 0,
   }
   for (const delta of deltas) foldDelta(target, delta)
   return target
 }
 
-function fromSnapshot(
-  snapshot: ContributionSnapshot
-): Pick<ExtensionsState, "generation" | "seq" | "activations" | "extensions"> {
-  return {
-    generation: snapshot.generation,
+/** `snapshot` with the deltas heard during its read that follow it in
+ *  order folded on (it may be older than some of them). */
+function stage(
+  snapshot: ContributionSnapshot,
+  held: readonly ContributionDelta[]
+): Folded {
+  const target: Folded = {
     seq: snapshot.seq,
-    activations: new Map(
+    activations: new Map<InstanceId, ActivationId | null>(
       snapshot.activations.map(
         (entry) => [entry.instance, entry.activation] as const
       )
     ),
-    extensions: new Map(
+    extensions: new Map<InstanceId, ExtensionContributions>(
       snapshot.extensions.map(
         (extension) => [extension.instance, extension] as const
       )
     ),
+    reloadedAt: 0,
   }
+  const after = held
+    .filter(
+      (delta) =>
+        delta.generation === snapshot.generation && delta.seq > snapshot.seq
+    )
+    .sort((a, b) => a.seq - b.seq)
+  for (const delta of after) {
+    if (delta.seq <= target.seq) continue
+    if (delta.seq !== target.seq + 1) break
+    foldDelta(target, delta)
+  }
+  return target
 }
 
 export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
@@ -346,6 +442,9 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
   fetchSnapshot: async () => {
     if (!get().enabled) return
     const request = newRequest()
+    // This read covers whatever a spaced-out one was waiting for.
+    cancelRecovery()
+    heldDeltas = []
     set({ request, phase: "loading" })
     const current = () => get().request === request
     let snapshot: ContributionSnapshot
@@ -359,9 +458,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
         return
       }
       if (isExtensionsDisabledError(error)) {
-        // The backend's switch is off; its broadcast turns this window's
-        // off too.
-        set({ request: 0, phase: "idle", loadError: null })
+        turnOffForBackend()
         return
       }
       console.error("[Extensions] snapshot read failed:", error)
@@ -369,20 +466,50 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
       return
     }
     if (!current()) return
+    const staged = stage(snapshot, heldDeltas)
+    heldDeltas = []
+    const live = get()
+    if (live.generation === snapshot.generation && staged.seq < live.seq) {
+      // Older than what is shown even with the deltas heard meanwhile (some
+      // were missed): showing it would undo them. Keep the state; read
+      // again.
+      set({ request: 0, phase: "ready" })
+      recover()
+      return
+    }
     shownSnapshot = { generation: snapshot.generation, seq: snapshot.seq }
     set({
-      ...fromSnapshot(snapshot),
+      generation: snapshot.generation,
+      seq: staged.seq,
+      activations: staged.activations,
+      extensions: staged.extensions,
       request: 0,
       phase: "ready",
       loadError: null,
     })
-    const wanted = pendingChanged
+    let wanted = pendingChanged
     pendingChanged = null
+    if (staged.reloadedAt > snapshot.seq) {
+      // An instance replaced after the snapshot: its contributions are not
+      // in it, whether or not the changed signal for it was heard.
+      const reload: ContributionsChanged = {
+        generation: snapshot.generation,
+        seq: staged.reloadedAt,
+      }
+      if (
+        wanted === null ||
+        wanted.generation !== reload.generation ||
+        wanted.seq < reload.seq
+      ) {
+        wanted = reload
+      }
+    }
     if (
       wanted &&
       (wanted.generation !== snapshot.generation || wanted.seq > snapshot.seq)
     ) {
-      // A change was announced after this snapshot was taken.
+      // A change was announced (or an instance replaced) after this
+      // snapshot was taken.
       void get().fetchSnapshot()
       return
     }
@@ -414,7 +541,9 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
 
   applyDelta: (delta) => {
     const state = get()
-    if (!state.enabled || state.generation === null) return
+    if (!state.enabled) return
+    if (state.request !== 0) holdDelta(delta)
+    if (state.generation === null) return
     if (delta.generation !== state.generation) {
       refetchSnapshot()
       return
@@ -424,16 +553,23 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
       resync()
       return
     }
-    set(fold(state, [delta]))
+    showFold(state.generation, fold(state, [delta]))
   },
 
   applyDeltas: (batch) => {
     const state = get()
-    if (!state.enabled || state.generation === null) return
-    if (!batch.complete || batch.generation !== state.generation) {
+    if (!state.enabled) return
+    if (state.request !== 0) for (const delta of batch.deltas) holdDelta(delta)
+    if (state.generation === null) return
+    if (batch.generation !== state.generation) {
       refetchSnapshot()
       return
     }
+    if (!batch.complete) {
+      recover()
+      return
+    }
+    rolloverStreak = 0
     const fresh = batch.deltas
       .filter(
         (delta) =>
@@ -447,7 +583,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
         return
       }
     }
-    set(fold(state, fresh))
+    showFold(state.generation, fold(state, fresh))
   },
 
   catchUp: async () => {
@@ -463,6 +599,10 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
       if (catchUpRequest !== token) return
       catchUpRequest = 0
       catchUpAgain = false
+      if (isExtensionsDisabledError(error)) {
+        turnOffForBackend()
+        return
+      }
       console.error("[Extensions] delta read failed:", error)
       return
     }
@@ -478,7 +618,12 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
     ) {
       return
     }
-    state.applyDeltas(batch)
+    // The buffer no longer reaching back to where this read started does
+    // not matter once the live stream has moved this window past that point
+    // in order: nothing is missing, the answer no longer applies.
+    const overtaken =
+      !batch.complete && batch.generation === generation && state.seq > seq
+    if (!overtaken) state.applyDeltas(batch)
     if (again) await get().catchUp()
   },
 
@@ -513,6 +658,9 @@ export function useExtensionsSync(): void {
     useExtensionsStore.getState().setEnabled(enabled)
     if (!enabled) return
     let disposed = false
+    /** Both subscriptions settled: before that the first read is still to
+     *  come and covers any signal or reconnect. */
+    let subscribed = false
     const unsubscribers: (() => void)[] = []
     const keep = (pending: Promise<() => void>, event: string) =>
       pending.then(
@@ -529,7 +677,7 @@ export function useExtensionsSync(): void {
       await Promise.all([
         keep(
           onContributionsChanged((signal) => {
-            useExtensionsStore.getState().handleChanged(signal)
+            if (subscribed) useExtensionsStore.getState().handleChanged(signal)
           }),
           "extensions://changed"
         ),
@@ -540,10 +688,12 @@ export function useExtensionsSync(): void {
           "extensions://delta"
         ),
       ])
-      if (!disposed) void useExtensionsStore.getState().fetchSnapshot()
+      if (disposed) return
+      subscribed = true
+      void useExtensionsStore.getState().fetchSnapshot()
     })()
     const offReconnect = onTransportReconnect(() => {
-      void useExtensionsStore.getState().fetchSnapshot()
+      if (subscribed) void useExtensionsStore.getState().fetchSnapshot()
     })
     return () => {
       disposed = true

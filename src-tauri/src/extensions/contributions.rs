@@ -43,6 +43,7 @@
 //! so that two committers cannot send their events out of order.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::convert::Infallible;
 use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -90,6 +91,13 @@ pub const REQUEST_TIMEOUT: Duration = codeg_extension::protocol::PANEL_REQUEST_T
 /// The largest package image turned into a data URL; a bigger icon is left
 /// out of `media` (and logged for the extension).
 const MAX_MEDIA_BYTES: u64 = 1024 * 1024;
+
+/// How deep a panel's state may nest: objects and arrays, the state object
+/// itself counted as 1. A patch pointer can build a tree far deeper than any
+/// parsed value; measuring, cloning or sending such a tree recurses once per
+/// level and could overflow the stack, so a post that would go deeper is
+/// refused before anything is applied.
+const MAX_PANEL_STATE_DEPTH: usize = 64;
 
 /// What [`ContributionStore`] needs.
 pub struct ContributionDeps {
@@ -494,6 +502,9 @@ impl ContributionStore {
             }
         }
 
+        // An instance only leaves the source after its activation was
+        // revoked, and a revoked activation never comes back: dropping on a
+        // set read now is safe even if the store has moved on since.
         let live = self.deps.activations.current();
         {
             let mut state = self.lock();
@@ -502,13 +513,37 @@ impl ContributionStore {
                     state.invalidate(&self.generation, &activation);
                 }
             }
-            for (active, view) in loaded {
-                if live.is_current(&active.activation) {
-                    state.install(&self.generation, active, view, self.deps.logs.as_ref());
-                }
-            }
+        }
+        // Installing goes through the gate: an activation revoked since the
+        // set was read (and perhaps already replaced in the store by a
+        // newer one) is not installed.
+        for (active, view) in loaded {
+            self.install_current(active, view);
         }
         self.flush();
+    }
+
+    /// Installs `active`'s freshly loaded contributions, only while it is
+    /// still the current activation in the gate (checked in the same
+    /// critical section). An activation that is current now is newer than
+    /// any other the store holds for the instance (that one was revoked
+    /// before it was published), so an install never brings back an older
+    /// one. Returns whether `active` is installed. Queues events; the caller
+    /// flushes. Call outside the store lock.
+    fn install_current(&self, active: Arc<ActiveExtension>, view: ExtensionContributions) -> bool {
+        let deps = [active.activation.clone()];
+        self.deps
+            .gate
+            .commit(&deps, InFlightKind::Contribution, |_ticket| {
+                self.lock().install(
+                    &self.generation,
+                    Arc::clone(&active),
+                    view,
+                    self.deps.logs.as_ref(),
+                );
+                Ok::<(), Infallible>(())
+            })
+            .is_ok()
     }
 
     /// The loaded activation `activation`, loading it now when the source
@@ -524,26 +559,23 @@ impl ContributionStore {
                 }
             }
         }
-        let set = self.deps.activations.current();
-        match set.get(&activation.instance) {
-            Some(active) if active.activation == *activation => {
-                let active = Arc::clone(active);
-                let view = load_contributions(&active, self.deps.logs.as_ref());
-                {
-                    let mut state = self.lock();
-                    state.install(
-                        &self.generation,
-                        Arc::clone(&active),
-                        view,
-                        self.deps.logs.as_ref(),
-                    );
-                }
-                self.flush();
-                Ok(active)
+        let not_active =
+            || ExtError::unavailable(format!("extension activation {activation} is not active"));
+        let active = {
+            let set = self.deps.activations.current();
+            match set.get(&activation.instance) {
+                Some(active) if active.activation == *activation => Arc::clone(active),
+                _ => return Err(not_active()),
             }
-            _ => Err(ExtError::unavailable(format!(
-                "extension activation {activation} is not active"
-            ))),
+        };
+        // Read outside every lock; installed only if still current.
+        let view = load_contributions(&active, self.deps.logs.as_ref());
+        let installed = self.install_current(Arc::clone(&active), view);
+        self.flush();
+        if installed {
+            Ok(active)
+        } else {
+            Err(not_active())
         }
     }
 
@@ -995,12 +1027,77 @@ fn check_post(post: &PanelPost) -> ExtResult<()> {
             )));
         }
     }
+    if let Some(state) = post.spec.as_ref().and_then(|spec| spec.state.as_ref()) {
+        let depth = state_depth(state);
+        if depth > MAX_PANEL_STATE_DEPTH {
+            return Err(ExtError::invalid_params(format!(
+                "the spec's state nests deeper than {MAX_PANEL_STATE_DEPTH} levels"
+            )));
+        }
+    }
     if let Some(patch) = &post.state {
         patch
             .validate()
             .map_err(|error| ExtError::invalid_params(format!("the state patch: {error}")))?;
+        // Each write leaves the tree as deep, under its pointer, as the
+        // pointer's tokens plus the written value; the rest of the state is
+        // untouched (and was within the limit already).
+        for (pointer, value) in &patch.0 {
+            let depth =
+                pointer_depth(pointer).saturating_add(value_depth(value, MAX_PANEL_STATE_DEPTH));
+            if depth > MAX_PANEL_STATE_DEPTH {
+                return Err(ExtError::invalid_params(format!(
+                    "the state patch at {:?} would nest deeper than {MAX_PANEL_STATE_DEPTH} levels",
+                    cut(pointer.clone(), 80)
+                )));
+            }
+        }
     }
     Ok(())
+}
+
+/// How many objects and arrays nest in `value` (0 for a scalar), counted
+/// without recursion; stops counting past `limit` (then answers more than
+/// `limit`).
+fn value_depth(value: &Value, limit: usize) -> usize {
+    let mut deepest = 0;
+    let mut stack: Vec<(&Value, usize)> = vec![(value, 0)];
+    while let Some((value, above)) = stack.pop() {
+        let depth = above + 1;
+        match value {
+            Value::Object(map) => {
+                if depth > limit {
+                    return depth;
+                }
+                deepest = deepest.max(depth);
+                stack.extend(map.values().map(|child| (child, depth)));
+            }
+            Value::Array(items) => {
+                if depth > limit {
+                    return depth;
+                }
+                deepest = deepest.max(depth);
+                stack.extend(items.iter().map(|child| (child, depth)));
+            }
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// The depth of a whole panel state (the state object counts as 1).
+fn state_depth(state: &serde_json::Map<String, Value>) -> usize {
+    let below = MAX_PANEL_STATE_DEPTH.saturating_sub(1);
+    1 + state
+        .values()
+        .map(|value| value_depth(value, below))
+        .max()
+        .unwrap_or(0)
+}
+
+/// How many tokens a JSON Pointer has (`""`: none, `/a/b`: two).
+fn pointer_depth(pointer: &str) -> usize {
+    pointer.bytes().filter(|byte| *byte == b'/').count()
 }
 
 /// The status bar item `update` sets: declared in the manifest, text and
@@ -1211,7 +1308,17 @@ fn read_entry_spec(package_dir: &Path, entry: &PackagePath) -> Result<PanelSpec,
     if let Some(at) = find_forbidden_key(&value) {
         return Err(format!("it has a forbidden key at {at:?}"));
     }
-    serde_json::from_value(value).map_err(|error| error.to_string())
+    let spec: PanelSpec = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    if spec
+        .state
+        .as_ref()
+        .is_some_and(|state| state_depth(state) > MAX_PANEL_STATE_DEPTH)
+    {
+        return Err(format!(
+            "its state nests deeper than {MAX_PANEL_STATE_DEPTH} levels"
+        ));
+    }
+    Ok(spec)
 }
 
 /// The bytes of a package file, at most `limit` of them. Only files inside
@@ -1739,6 +1846,110 @@ mod tests {
         let snapshot = f.store.snapshot();
         let item = &extension_of(&snapshot, "acme.board").status_bar[0];
         assert!(item.hidden);
+    }
+
+    #[tokio::test]
+    async fn contributions_post_does_not_install_an_activation_revoked_before_loading() {
+        let mut f = fixture();
+        let act = activation("acme.board", "a1");
+        // Published, but not loaded by the store yet; then revoked in the
+        // gate while the source still lists it.
+        f.gate
+            .publish(act.clone(), || Ok::<(), ExtError>(()))
+            .expect("publish");
+        f.source
+            .activate(active_extension(act.clone(), board_manifest("acme.board")));
+        drop(
+            f.gate
+                .revoke(&act.instance, &ExpectedActivation::Current)
+                .expect("revoke"),
+        );
+
+        let error = f
+            .store
+            .commit_status_bar(&act, status("count", "3"))
+            .expect_err("revoked");
+        assert!(error.is(ExtErrorCode::Unavailable), "{error:?}");
+        // A background sync working from the stale set installs nothing
+        // either.
+        f.store.sync(f.source.current()).await;
+
+        let snapshot = f.store.snapshot();
+        assert_eq!(snapshot.seq, 0);
+        assert!(snapshot.activations.is_empty());
+        assert!(drain(&mut f.events).is_empty());
+
+        // The replacement is installed as usual.
+        let next = activation("acme.board", "a2");
+        activate(
+            &f,
+            active_extension(next.clone(), board_manifest("acme.board")),
+        )
+        .await;
+        assert_eq!(
+            f.store.snapshot().activations[0].activation,
+            next.activation
+        );
+    }
+
+    #[tokio::test]
+    async fn contributions_panel_post_refuses_state_deeper_than_the_limit() {
+        let mut f = fixture();
+        let act = activation("acme.board", "a1");
+        activate(
+            &f,
+            active_extension(act.clone(), board_manifest("acme.board")),
+        )
+        .await;
+        let before = f.store.snapshot();
+        drain(&mut f.events);
+
+        let mut deep = json!(1);
+        for _ in 0..MAX_PANEL_STATE_DEPTH {
+            deep = json!({ "a": deep });
+        }
+        let posts = [
+            // A long pointer alone.
+            PanelStatePatch::single("/a".repeat(MAX_PANEL_STATE_DEPTH + 1), json!(1)),
+            // A deep value alone.
+            PanelStatePatch::single("/x", deep.clone()),
+            // Pointer and value each within the limit, over it together.
+            PanelStatePatch::single("/a".repeat(MAX_PANEL_STATE_DEPTH / 2), deep),
+        ];
+        for patch in posts {
+            let error = f
+                .store
+                .commit_panel_post(
+                    &act,
+                    PanelPost {
+                        panel: "board".to_owned(),
+                        spec: None,
+                        state: Some(patch),
+                    },
+                )
+                .expect_err("too deep");
+            assert!(error.is(ExtErrorCode::InvalidParams), "{error:?}");
+        }
+        let after = f.store.snapshot();
+        assert_eq!(after.seq, before.seq);
+        assert_eq!(after.etag, before.etag);
+        assert!(drain(&mut f.events).is_empty());
+
+        // At the limit it is applied.
+        f.store
+            .commit_panel_post(
+                &act,
+                PanelPost {
+                    panel: "board".to_owned(),
+                    spec: None,
+                    state: Some(PanelStatePatch::single(
+                        "/a".repeat(MAX_PANEL_STATE_DEPTH),
+                        json!(1),
+                    )),
+                },
+            )
+            .expect("at the limit");
+        assert_eq!(f.store.snapshot().seq, before.seq + 1);
     }
 
     #[tokio::test]
