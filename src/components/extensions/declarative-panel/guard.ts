@@ -68,9 +68,14 @@ export function findForbiddenKey(value: unknown): string | null {
     if (seen.has(current)) continue
     seen.add(current)
     if (Array.isArray(current)) {
-      current.forEach((item, index) => {
-        stack.push({ value: item, at: `${frame.at}/${index}` })
-      })
+      // Every own property, not only the indices: a write through a
+      // segment such as `-1` puts an object on an array beside them.
+      for (const key of Object.keys(current)) {
+        stack.push({
+          value: (current as unknown as Record<string, unknown>)[key],
+          at: `${frame.at}/${escapeToken(key)}`,
+        })
+      }
       continue
     }
     if (hasOwn(current, FORBIDDEN_VALUE_KEY)) {
@@ -155,7 +160,10 @@ export function findForbiddenExpressionPath(value: unknown): string | null {
     if (seen.has(current)) continue
     seen.add(current)
     if (Array.isArray(current)) {
-      for (const item of current) stack.push(item)
+      // Every own property, not only the indices (see `findForbiddenKey`).
+      for (const key of Object.keys(current)) {
+        stack.push((current as unknown as Record<string, unknown>)[key])
+      }
       continue
     }
     const record = current as Record<string, unknown>

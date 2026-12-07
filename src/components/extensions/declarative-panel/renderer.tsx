@@ -25,7 +25,6 @@
 
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -47,6 +46,7 @@ import {
   type ComponentRenderProps,
   type ComponentRenderer,
   type EventHandle,
+  type PendingConfirmation,
   type Spec,
 } from "@json-render/react"
 
@@ -569,7 +569,10 @@ function NoticeBar({
 /** json-render's confirmation (an action bound with `confirm`), drawn as
  *  Codeg draws one: the library's own dialog has no theme. The library asks
  *  before it calls the action, so a second press of one still running would
- *  ask again: that confirmation is cancelled unseen. */
+ *  ask again: that confirmation is never shown and never answered — like
+ *  any duplicate, it is left to wait for nothing, so neither its binding's
+ *  follow-ups nor (when it came from a parent's `onSuccess`) the parent's
+ *  `onError` run. A later confirmation replaces it. */
 function PanelConfirmation({
   isRunning,
 }: {
@@ -577,19 +580,24 @@ function PanelConfirmation({
 }) {
   const t = useTranslations("extensions.U5")
   const { pendingConfirmation, confirm, cancel } = useActions()
-  const asked = pendingConfirmation?.action.confirm
+  const [shelved, setShelved] = useState<PendingConfirmation | null>(null)
   const duplicate =
     pendingConfirmation != null &&
     isRunning(
       pendingConfirmation.action.action,
       pendingConfirmation.action.params
     )
-  useEffect(() => {
-    if (duplicate) cancel()
-  }, [duplicate, cancel])
+  useLayoutEffect(() => {
+    if (duplicate && pendingConfirmation !== shelved) {
+      setShelved(pendingConfirmation)
+    }
+  }, [duplicate, pendingConfirmation, shelved])
+  const shown =
+    pendingConfirmation != null && !duplicate && pendingConfirmation !== shelved
+  const asked = shown ? pendingConfirmation?.action.confirm : undefined
   return (
     <AlertDialog
-      open={asked != null && !duplicate}
+      open={asked != null}
       onOpenChange={(open) => {
         if (!open) cancel()
       }}
