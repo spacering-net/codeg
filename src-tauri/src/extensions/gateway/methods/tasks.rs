@@ -107,7 +107,7 @@ pub async fn get(cx: &MethodContext<'_>, params: GetTaskParams) -> ExtResult<Tas
     Ok(to_task(info))
 }
 
-/// `tasks/create`. Creates a task, origin `extension:<instance>`.
+/// `tasks/create`. Creates a task (its origin is not recorded yet, see below).
 ///
 /// The task lands in the to-do column of a project folder, with a one-block
 /// text prompt. An omitted agent takes the folder's task settings (resolved
