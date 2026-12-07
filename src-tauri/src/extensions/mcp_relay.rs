@@ -497,11 +497,13 @@ impl McpRelay {
         // `session.open.before`'s overrides win over the manifest's values;
         // both go through the same reserved-key filter and expansion.
         let mut declared_env = declared.env.clone();
-        declared_env.extend(
-            overrides
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone())),
-        );
+        for (key, value) in overrides {
+            // Windows compares environment names without case: an override
+            // `PATH` must replace a declared `Path`, not sit beside it.
+            #[cfg(windows)]
+            declared_env.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+            declared_env.insert(key.clone(), value.clone());
+        }
         let needs_settings = declared_env.values().any(|value| value.contains("${"));
         let settings = if needs_settings {
             self.deps

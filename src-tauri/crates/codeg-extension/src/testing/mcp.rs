@@ -13,7 +13,7 @@
 //! The endpoint runs on plain threads (no runtime needed) and stops when
 //! dropped.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -348,7 +348,7 @@ mod tests {
             instance: "acme.sentry".parse().expect("valid instance"),
             activation: ActivationId::new("a1").expect("valid activation"),
             server_id: id.to_owned(),
-            env: BTreeMap::new(),
+            env: std::collections::BTreeMap::new(),
         }
     }
 

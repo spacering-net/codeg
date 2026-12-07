@@ -225,6 +225,18 @@ async fn async_main(
     // fire the trigger instead of ending the process on the spot. Installed
     // before anything starts; the task ends once the trigger fires.
     let _signals = listen_for_exit_signals(exit.clone());
+    // Until the server is about to serve, an exit request ends the process at
+    // once, as it did before this shutdown path: startup may wait on the
+    // network (an IM channel's first contact) far longer than a container's
+    // stop grace. Disarmed right before CLI access and the extensions start.
+    let startup_exit = {
+        let exit = exit.clone();
+        tokio::spawn(async move {
+            let cause = exit.fired().await;
+            tracing::info!("[SERVER] stopping during startup ({cause:?})");
+            std::process::exit(0);
+        })
+    };
 
     // The personal agent's hooks into the ACP layer and the board.
     // Process-wide and stateless until the agent's host is built, so first,
@@ -848,6 +860,10 @@ async fn async_main(
             e
         );
     }
+
+    // From here on an exit request takes the shutdown path below (a request
+    // that came meanwhile is kept by the trigger).
+    startup_exit.abort();
 
     // Command-line access, unless the setting is off. Every return after this
     // point stops it again (the serve error path and the end of `main`).

@@ -348,10 +348,13 @@ pub fn check_extension_answer_with(
 /// Whether the connection's permission requests belong to an explicit policy
 /// (plan deltas D11): a `codeg-cli` run (`cli_run`, its `Wait` policy
 /// included), a one-shot session (`owner_window_label`, see
-/// `one_shot::is_one_shot_owner`), or what the root crate's
+/// `one_shot::is_one_shot_owner`), a session an IM channel started (its
+/// `chat_channel:` owner label, set before the connection dispatches
+/// anything), or what the root crate's
 /// [`crate::acp::ext_bridge::ExplicitPermissionPolicy`] says of
-/// `connection_id` (asked only with a `bridge`, from [`installed_bridge`]).
-/// Synchronous and cheap.
+/// `connection_id` (an IM channel session on a connection it did not start;
+/// asked only with a `bridge`, from [`installed_bridge`]). Synchronous and
+/// cheap.
 pub fn under_explicit_policy(
     bridge: Option<&ExtensionBridge>,
     connection_id: &str,
@@ -360,8 +363,13 @@ pub fn under_explicit_policy(
 ) -> bool {
     cli_run
         || crate::acp::one_shot::is_one_shot_owner(owner_window_label)
+        || owner_window_label.starts_with(CHAT_CHANNEL_OWNER_PREFIX)
         || bridge.is_some_and(|bridge| bridge.explicit_policy_governs(connection_id))
 }
+
+/// What the owner label of a connection an IM channel started begins with
+/// (`chat_channel:<channel>:<sender>…`, the chat channel's `owner_label_for`).
+const CHAT_CHANNEL_OWNER_PREFIX: &str = "chat_channel:";
 
 /// The hook input for one queued request (plan §7.4 "输入"): the session's
 /// conversation, folder and agent, the request id, the tool call taken from
@@ -802,6 +810,14 @@ mod tests {
             false
         ));
         assert!(!under_explicit_policy(None, "im-conn", "main", false));
+        // An IM-started session is recognized by its owner label alone, before
+        // the root crate's probe knows the connection.
+        assert!(under_explicit_policy(
+            None,
+            "im-conn-new",
+            "chat_channel:1:u:thread:9",
+            false
+        ));
 
         // And an extension's answer to such a session is refused.
         let who = instance("acme.guard");
