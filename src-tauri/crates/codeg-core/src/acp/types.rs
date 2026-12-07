@@ -1691,6 +1691,10 @@ pub struct AcpAgentInfo {
     /// `crate::acp::custom_registry::CustomAgentDef::icon_url`). Always `None`
     /// for built-ins, which ship hand-drawn marks in the frontend.
     pub icon_url: Option<String>,
+    /// The extension instance contributing this agent (`acme.board`, or
+    /// `dev:acme.board` for a development link); `None` for every other agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
 }
 
 /// The `~/.codex/config.toml` sandbox / approval keys surfaced as structured
