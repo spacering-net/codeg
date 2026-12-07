@@ -505,6 +505,14 @@ static NOTES: LazyLock<Mutex<HashMap<(String, String), KeptNote>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static NOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// Connections already torn down ([`forget_connection`]), so that a note
+/// whose submission was still in its chain when its connection went away is
+/// not kept after the connection's notes were dropped. Taken only after
+/// `NOTES`, by both sides. Only filled while the extension bridge is
+/// installed; one short id per ended connection (like the spawn locks, for
+/// the life of the process).
+static GONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Plain maps every critical section leaves consistent: a poisoned lock
     // (a panic elsewhere while holding it) is recovered, not propagated.
@@ -687,7 +695,14 @@ pub fn forget_pending_feedback<'a>(conn_id: &str, ids: impl IntoIterator<Item = 
 /// reconnect sends them on its new connection (re-admitted there) — until
 /// they are used, released or expire. Takes no lock when nothing is kept.
 pub fn forget_connection(conn_id: &str) {
-    if NOTE_COUNT.load(Ordering::Relaxed) != 0 {
+    if crate::acp::ext_bridge::is_installed() {
+        // Under `NOTES`, so a note kept concurrently is either dropped below
+        // or refused by `retain_pending_feedback`.
+        let mut notes = lock(&NOTES);
+        lock(&GONE).insert(conn_id.to_string());
+        notes.retain(|(conn, _), _| conn != conn_id);
+        NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
+    } else if NOTE_COUNT.load(Ordering::Relaxed) != 0 {
         let mut notes = lock(&NOTES);
         notes.retain(|(conn, _), _| conn != conn_id);
         NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
@@ -1184,6 +1199,9 @@ pub fn reroute_feedback(
 /// always still has its original.
 pub fn retain_pending_feedback(conn_id: &str, feedback_id: &str, admission: PromptAdmission) {
     let mut notes = lock(&NOTES);
+    if lock(&GONE).contains(conn_id) {
+        return;
+    }
     notes.insert(
         (conn_id.to_string(), feedback_id.to_string()),
         KeptNote {
@@ -1762,7 +1780,12 @@ async fn recheck_once(
             AdmissionDecision::Admit(fresh) => {
                 let wire = note_wire_text(&fresh);
                 if !fits_feedback_response(&wire) {
-                    set_note_denied(conn_id, &note.id);
+                    // Withheld for good only on a result that still stands;
+                    // one whose activation was revoked meanwhile leaves the
+                    // note for the next check to admit again.
+                    if deps_current(gate, &fresh.deps) {
+                        set_note_denied(conn_id, &note.id);
+                    }
                     continue;
                 }
                 note.text = wire;
@@ -1786,6 +1809,26 @@ async fn recheck_once(
         }
     }
     handed
+}
+
+/// `pending` without the notes an admission withheld (refused on
+/// re-admission, grown past one response): they stay pending, unread, for
+/// the person to resend, and must not take a batch's room from the notes
+/// after them. Synchronous; takes no lock when nothing is kept.
+pub fn without_withheld_feedback(
+    conn_id: &str,
+    mut pending: Vec<PendingFeedback>,
+) -> Vec<PendingFeedback> {
+    if NOTE_COUNT.load(Ordering::Relaxed) == 0 {
+        return pending;
+    }
+    let notes = lock(&NOTES);
+    pending.retain(|note| {
+        !notes
+            .get(&(conn_id.to_string(), note.id.clone()))
+            .is_some_and(|kept| kept.denied)
+    });
+    pending
 }
 
 /// Mark the kept note `feedback_id` of `conn_id` as not to be handed over.

@@ -5628,6 +5628,10 @@ impl ConnectionManager {
                 })
                 .collect()
         };
+        // Notes an extension's admission withheld (refused on re-admission,
+        // or grown past one response) stay pending for the person to resend;
+        // they must not take the batch's room from the notes after them.
+        let pending = prompt_admission::without_withheld_feedback(conn_id, pending);
         bounded_feedback_batch(pending, MAX_FEEDBACK_RESPONSE_BYTES)
     }
 
@@ -6744,7 +6748,9 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         // folder the user had closed.
         // Extensions' `prompt.before` (plan §7.3) runs before the folder row
         // below is made or revived: a refused task leaves nothing behind. The
-        // folder it names is the one already there, if any (a read).
+        // folder it names is the row `ensure_folder_for_path` will hand back —
+        // the live one, or the soft-deleted one it revives under the same id
+        // (a read; a failed read fails the send rather than hide the folder).
         let blocks = vec![PromptInputBlock::Text { text: task }];
         let source = PromptSource::delegation();
         let mut prepared = None;
@@ -6755,9 +6761,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                     .filter(crate::db::entities::folder::Column::Path.eq(folder_path.as_str()))
                     .one(&self.db.conn)
                     .await
-                    .ok()
-                    .flatten()
-                    .filter(|row| row.deleted_at.is_none())
+                    .map_err(|e| SpawnerError::Send(format!("folder lookup: {e}")))?
                     .map(|row| row.id)
             };
             match prompt_admission::admit_prompt(
