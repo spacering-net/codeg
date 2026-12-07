@@ -8,6 +8,7 @@ import type {
   PlanApprovalAnswer,
   PromptCapabilitiesInfo,
   PromptDraft,
+  PromptHandle,
   PromptInputBlock,
   QuestionAnswer,
   SessionConfigOptionInfo,
@@ -117,7 +118,13 @@ interface ConversationShellProps {
    *  active tab only). Threaded straight through to the composer. */
   showActiveFlow?: boolean
   queue?: QueuedMessage[]
-  onEnqueue?: (draft: PromptDraft, modeId: string | null) => void
+  /** Pass-through: see `MessageInput.onEnqueue` (the third argument carries
+   *  the handle of a prompt the backend holds). */
+  onEnqueue?: (
+    draft: PromptDraft,
+    modeId: string | null,
+    opts?: { promptHandle?: PromptHandle | null }
+  ) => void
   onQueueReorder?: (items: QueuedMessage[]) => void
   onQueueEdit?: (id: string) => void
   onQueueDelete?: (id: string) => void

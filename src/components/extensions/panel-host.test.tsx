@@ -7,8 +7,20 @@ const flags = vi.hoisted(() => ({ enabled: true }))
 vi.mock("@/lib/extensions/experimental", () => ({
   useExtensionsEnabled: () => flags.enabled,
 }))
+// The frame panel asks the backend for its document on mount.
+vi.mock("@/lib/transport", async () =>
+  (await import("@/lib/extensions/mock-transport")).mockTransportModule()
+)
+// The declarative panel's body is a lazy chunk of its own; which panel the
+// host picked shows on the panel's root.
+vi.mock("@/components/extensions/declarative-panel/renderer", () => ({
+  default: () => null,
+}))
 
 import fragment from "@/i18n/extensions/F0.json"
+import frFragment from "@/i18n/extensions/FR.json"
+import u5Fragment from "@/i18n/extensions/U5.json"
+import { createMockTransport } from "@/lib/extensions/mock-transport"
 import type {
   ExtensionContributions,
   PanelView,
@@ -57,7 +69,9 @@ function renderHost(panelKey: string) {
   return render(
     <NextIntlClientProvider
       locale="en"
-      messages={{ extensions: { F0: fragment.en } }}
+      messages={{
+        extensions: { F0: fragment.en, FR: frFragment.en, U5: u5Fragment.en },
+      }}
     >
       <ExtensionPanelHost panelKey={panelKey} placement="workspace" />
     </NextIntlClientProvider>
@@ -66,6 +80,17 @@ function renderHost(panelKey: string) {
 
 beforeEach(() => {
   flags.enabled = true
+  createMockTransport()
+    .answer("extensions_frame_open", {
+      frameId: "f-1",
+      instance: "acme.jira",
+      panel: "board",
+      activation: "a1",
+      html: "<!doctype html><html><body>board</body></html>",
+      credential: "c0ffee",
+      methods: [],
+    })
+    .answer("extensions_frame_close", null)
   useExtensionsStore.setState({
     extensions: new Map([["acme.jira", jira]]),
   })
@@ -84,13 +109,16 @@ describe("ExtensionPanelHost", () => {
 
   it("hands a declarative panel to the json-render panel", () => {
     const { container } = renderHost("ext:acme.jira:issue")
-    const stub = container.querySelector('[data-ext-stub="U5"]')
-    expect(stub).toHaveAttribute("data-panel-key", "ext:acme.jira:issue")
+    const root = container.querySelector('[data-ext-panel="declarative"]')
+    expect(root).toHaveAttribute("data-panel-key", "ext:acme.jira:issue")
   })
 
   it("hands a frame panel to the iframe panel", () => {
     const { container } = renderHost("ext:acme.jira:board")
-    expect(container.querySelector('[data-ext-stub="FR"]')).not.toBeNull()
+    expect(
+      container.querySelector('[data-panel-key="ext:acme.jira:board"]')
+    ).not.toBeNull()
+    expect(container.querySelector('[data-ext-panel="declarative"]')).toBeNull()
   })
 
   it("says a newer Codeg is needed for a ui it does not know", () => {

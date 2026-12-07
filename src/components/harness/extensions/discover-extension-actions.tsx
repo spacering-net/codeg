@@ -5,10 +5,7 @@
  * `extension`, prototype ⑩): stages `{kind: "srn", itemRef}` and opens the
  * same consent dialog as every other install.
  *
- * Not registered yet: `DISCOVER_KIND_VIEWS` is keyed by `HarnessKnownKind`,
- * which gains `extension` only when the checkpoint regenerates
- * `api-schema.ts` (plan deltas D34). The integrator adds
- * `extension: { Body: …, Actions: ExtensionInstallActions }` then.
+ * Registered as the `extension` kind's actions in `DISCOVER_KIND_VIEWS`.
  */
 
 import { useState } from "react"

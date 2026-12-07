@@ -406,10 +406,8 @@ function usePanelActions({
     if (id === null) throw invalid()
     const workbench = needRoute()
     const task = await workTaskGet(id)
-    // CCR(U5-1): the board opens on the task's project; with the CCR it
-    // also opens the task's detail (`taskId`).
-    const focus = { folderId: task.folder_id, taskId: task.id }
-    requestTasksFocus(focus)
+    // The board opens on the task's project, with the task's detail open.
+    requestTasksFocus({ folderId: task.folder_id, taskId: task.id })
     workbench.setRoute("tasks")
   }
 

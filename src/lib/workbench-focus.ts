@@ -22,6 +22,8 @@ export interface AutomationsFocus {
 export interface TasksFocus {
   /** Project folder to filter the board by. */
   folderId: number | null
+  /** A task to open the detail of once the board has it. */
+  taskId?: number | null
 }
 
 let automationsFocus: AutomationsFocus | null = null

@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "Compétences",
       "plugins": "Plugins",
-      "packs": "Packs de compétences"
+      "packs": "Packs de compétences",
+      "extensions": "Extensions"
     },
     "updatesAvailable": "{count, plural, one {# mise à jour disponible} other {# mises à jour disponibles}}",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "Assistant",
         "connector": "Connecteur",
         "plugin": "Plugin",
+        "extension": "Extension",
         "unknown": "Type inconnu"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "Cela supprime le programme OfficeCLI, désactive les compétences bureautiques pour chaque agent et les supprime du dépôt de Codeg. Les copies modifiées côté agent restent où elles sont.",
         "keep": "Le garder"
       }
+    },
+    "extensions": {
+      "refresh": "Relire les extensions"
     },
     "skillInstall": {
       "actions": {

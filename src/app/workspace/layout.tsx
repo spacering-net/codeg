@@ -100,6 +100,8 @@ import {
   PetFocusBridge,
 } from "@/components/workspace/deep-link-bootstrap"
 import { HarnessLinkBootstrap } from "@/components/workspace/harness-link-bootstrap"
+import { ExtensionUiEvents } from "@/components/extensions/ui-events"
+import { CommandPaletteHost } from "@/components/extensions/command-palette"
 import { WorkspaceOpenFolderListener } from "@/components/workspace/workspace-open-folder-listener"
 import { WorkbenchRouteConversationSync } from "@/components/workspace/workbench-route-conversation-sync"
 import { PersonalAgentOpenBridge } from "@/components/personal-agent/open-bridge"
@@ -1593,6 +1595,14 @@ function WorkspaceLayoutInner({ children }: { children: React.ReactNode }) {
                                               page's own ?harness=, or the address
                                               PetFocusBridge claimed. */}
                                           <HarnessLinkBootstrap />
+                                          {/* Inside WorkbenchRouteProvider and
+                                              the aux panel's provider: an
+                                              extension's "open panel" and a
+                                              notification's "open" act through
+                                              both. Both do nothing while
+                                              "Experimental: Extensions" is off. */}
+                                          <ExtensionUiEvents />
+                                          <CommandPaletteHost />
                                           <FolderLayoutShell>
                                             {children}
                                           </FolderLayoutShell>

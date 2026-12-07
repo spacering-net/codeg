@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "المهارات",
       "plugins": "الإضافات",
-      "packs": "حزم المهارات"
+      "packs": "حزم المهارات",
+      "extensions": "الامتدادات"
     },
     "updatesAvailable": "{count, plural, zero {لا تحديثات متاحة} one {تحديث واحد متاح} two {تحديثان متاحان} few {# تحديثات متاحة} many {# تحديثًا متاحًا} other {# تحديث متاح}}",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "مساعد",
         "connector": "موصِّل",
         "plugin": "إضافة",
+        "extension": "امتداد",
         "unknown": "نوع غير معروف"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "يحذف هذا برنامج OfficeCLI، ويعطّل مهارات المكتب لكل وكيل، ويحذفها من مخزن Codeg. تبقى النسخ التي عدّلها وكيل في مكانها.",
         "keep": "إبقاؤه"
       }
+    },
+    "extensions": {
+      "refresh": "إعادة قراءة الامتدادات"
     },
     "skillInstall": {
       "actions": {

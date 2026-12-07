@@ -216,6 +216,12 @@ interface MessageListViewProps {
    */
   userTurnHeader?: ((group: ResolvedMessageGroup) => string | null) | null
   /**
+   * Optional content under a user turn (extension traces: "rewritten by … ·
+   * View original", text an extension appended). Called at render time per
+   * user-role turn; MUST be pure — the thread is virtualized. `null` = nothing.
+   */
+  userTurnFooter?: ((group: ResolvedMessageGroup) => ReactNode) | null
+  /**
    * Quote a text selection made in this transcript into the conversation
    * composer. Enables the "quote" entry on the selection bubble; omitted on
    * read-only surfaces (sub-agent dialog, task transcripts), which then offer
@@ -1745,6 +1751,7 @@ export function MessageListView({
   onNewSession,
   insightsInSidebar = false,
   userTurnHeader = null,
+  userTurnFooter = null,
   onQuoteSelection,
   renderAskComposer,
   checksOpenInDrawer = false,
@@ -2162,6 +2169,9 @@ export function MessageListView({
                 }
                 editDisabled={forkBusy}
               />
+              {item.group.role === "user" && userTurnFooter
+                ? userTurnFooter(item.group)
+                : null}
             </div>
           )
         }
@@ -2190,6 +2200,7 @@ export function MessageListView({
     },
     [
       userTurnHeader,
+      userTurnFooter,
       fold.armed,
       fold.roundOpen,
       fold.epoch,

@@ -2895,21 +2895,31 @@ const ConversationTabView = memo(function ConversationTabView({
         id: group.id,
         send_id: historySendIds.get(group.id) ?? null,
       })
-      if (!mark) return null
-      const labels: string[] = []
-      if (mark.sentBy) {
-        labels.push(tExt("sentBy", { name: extensionName(mark.sentBy) }))
-      }
-      if (mark.rewrittenBy) {
-        labels.push(
-          tExt("rewrittenBy", {
-            names: mark.rewrittenBy.map(extensionName).join(", "),
-          })
-        )
-      }
-      return labels.join(" · ")
+      // "Rewritten by …" shows under the message, with its original
+      // (`UserTurnExtensionNotes`); above it only who sent it.
+      if (!mark?.sentBy) return null
+      return tExt("sentBy", { name: extensionName(mark.sentBy) })
     }
   }, [promptTraces, historySendIds, tExt, extensionName])
+  // Under a user message: "rewritten by … · View original" and the text an
+  // extension appended (CCR X3-2). Only when the conversation has either, so
+  // an untouched transcript mounts nothing per message.
+  const hasAppendedText = useMemo(
+    () =>
+      detail?.turns.some(
+        (turn) => (turn.extension_appended?.length ?? 0) > 0
+      ) ?? false,
+    [detail]
+  )
+  const renderUserTurnFooter = useMemo(() => {
+    if (!promptTraces.promptRewrites?.size && !hasAppendedText) return null
+    return (group: ResolvedMessageGroup) => (
+      <UserTurnExtensionNotes
+        conversationId={effectiveConversationId}
+        turnId={group.id}
+      />
+    )
+  }, [promptTraces.promptRewrites, hasAppendedText, effectiveConversationId])
 
   const messageListNode = (
     <GoalControlProvider value={goalControlValue}>
@@ -2917,6 +2927,7 @@ const ConversationTabView = memo(function ConversationTabView({
         <MessageListView
           conversationId={effectiveConversationId}
           userTurnHeader={promptExtensionHeader}
+          userTurnFooter={renderUserTurnFooter}
           imageRoot={workingDirForConnection ?? null}
           agentType={selectedAgent}
           availableCommands={connectionCommands}

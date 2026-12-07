@@ -228,6 +228,16 @@ export function TasksPage() {
     }
   )
 
+  // Opened on one task (an extension's "open task", a notification about
+  // it): its detail, once, as soon as the board has the task.
+  const pendingDetailRef = useRef(focus?.taskId ?? null)
+  useEffect(() => {
+    const taskId = pendingDetailRef.current
+    if (taskId == null || !tasks.some((task) => task.id === taskId)) return
+    pendingDetailRef.current = null
+    openDetail(taskId)
+  }, [tasks, openDetail])
+
   const [settingsOpen, setSettingsOpen] = useState(false)
   // The settings entry lives in the chrome strip (TasksPageTitle), a separate
   // tree branch — it asks this page (which owns the dialog + folder scope) to

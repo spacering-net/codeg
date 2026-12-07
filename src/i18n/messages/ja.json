@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "スキル",
       "plugins": "プラグイン",
-      "packs": "スキルパック"
+      "packs": "スキルパック",
+      "extensions": "拡張機能"
     },
     "updatesAvailable": "{count, number} 件のアップデートがあります",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "アシスタント",
         "connector": "コネクター",
         "plugin": "プラグイン",
+        "extension": "拡張機能",
         "unknown": "不明な種類"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "OfficeCLI プログラムを削除し、すべてのエージェントで Office スキルをオフにして、Codeg のストアから削除します。エージェント側で変更されたコピーはそのまま残ります。",
         "keep": "残す"
       }
+    },
+    "extensions": {
+      "refresh": "拡張機能を再読み込み"
     },
     "skillInstall": {
       "actions": {

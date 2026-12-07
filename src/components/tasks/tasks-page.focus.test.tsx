@@ -44,7 +44,16 @@ vi.mock("@/lib/api", () => ({
   workTaskStart: vi.fn(),
   workTaskUpdate: vi.fn(),
 }))
-vi.mock("./task-detail-sheet", () => ({ TaskDetailSheet: () => null }))
+// The detail sheet says which task it is open on.
+vi.mock("./task-detail-sheet", () => ({
+  TaskDetailSheet: ({
+    open,
+    task,
+  }: {
+    open: boolean
+    task: { title: string } | null
+  }) => (open ? <div data-testid="task-detail">{task?.title}</div> : null),
+}))
 vi.mock("./task-editor-dialog", () => ({ TaskEditorDialog: () => null }))
 vi.mock("./task-merge-dialog", () => ({ TaskMergeDialog: () => null }))
 vi.mock("./task-complete-dialog", () => ({ TaskCompleteDialog: () => null }))
@@ -103,12 +112,16 @@ function task(overrides: Partial<WorkTask>): WorkTask {
   }
 }
 
-function mount() {
-  return render(
+function page() {
+  return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TasksPage />
     </NextIntlClientProvider>
   )
+}
+
+function mount() {
+  return render(page())
 }
 
 beforeEach(() => {
@@ -140,5 +153,27 @@ describe("TasksPage opened from the aux panel", () => {
       "null"
     )
     expect(screen.getByText("Fix the login timeout")).toBeInTheDocument()
+  })
+
+  it("opens the detail of the task it was asked for, once the board has it", () => {
+    requestTasksFocus({ folderId: 2, taskId: 3 })
+    const { rerender, unmount } = mount()
+    // Not on the board yet (created a moment ago): nothing opens.
+    expect(screen.queryByTestId("task-detail")).not.toBeInTheDocument()
+
+    view.tasks = [
+      ...view.tasks,
+      task({ id: 3, folder_id: 2, title: "Write the release notes" }),
+    ]
+    rerender(page())
+    expect(screen.getByTestId("task-detail")).toHaveTextContent(
+      "Write the release notes"
+    )
+    expect(peekTasksFocus()).toBeNull()
+
+    // The next visit opens no detail.
+    unmount()
+    mount()
+    expect(screen.queryByTestId("task-detail")).not.toBeInTheDocument()
   })
 })

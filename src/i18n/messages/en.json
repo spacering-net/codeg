@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "Skills",
       "plugins": "Plugins",
-      "packs": "Skill Packs"
+      "packs": "Skill Packs",
+      "extensions": "Extensions"
     },
     "updatesAvailable": "{count, plural, one {# update available} other {# updates available}}",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "Assistant",
         "connector": "Connector",
         "plugin": "Plugin",
+        "extension": "Extension",
         "unknown": "Unknown kind"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "This removes the OfficeCLI program, turns the Office skills off for every agent, and deletes them from Codeg's store. Copies changed on an agent's side are left where they are.",
         "keep": "Keep it"
       }
+    },
+    "extensions": {
+      "refresh": "Read the extensions again"
     },
     "skillInstall": {
       "actions": {

@@ -7832,7 +7832,8 @@
       "mcp": "MCP",
       "skills": "技能",
       "plugins": "插件",
-      "packs": "技能包"
+      "packs": "技能包",
+      "extensions": "扩展"
     },
     "updatesAvailable": "{count, number} 项可更新",
     "updateCheck": {
@@ -7877,6 +7878,7 @@
         "assistant": "助手",
         "connector": "连接器",
         "plugin": "插件",
+        "extension": "扩展",
         "unknown": "未知类别"
       },
       "filters": {
@@ -9521,6 +9523,9 @@
         "uninstallBody": "这会删除 OfficeCLI 程序，为所有智能体停用办公技能，并从 Codeg 的仓库中删除它们。在智能体那边改过的副本会保持原样。",
         "keep": "保留"
       }
+    },
+    "extensions": {
+      "refresh": "重新读取扩展"
     },
     "skillInstall": {
       "actions": {
