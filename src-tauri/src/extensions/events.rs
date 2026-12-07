@@ -512,10 +512,10 @@ impl EventProjection {
             if !is_running(&self.deps.lifecycle.runtime_state(active.instance())) {
                 continue;
             }
-            // Only the queue the activation follower made for exactly this
-            // activation: a stale snapshot never recreates a revoked queue
-            // or displaces a newer activation's. Missing (the follower has
-            // not caught up yet): the event is dropped.
+            // The queue of exactly this activation, made here when the
+            // follower has not caught up yet, and only while the gate says
+            // the activation is current: a stale snapshot never recreates a
+            // revoked queue or displaces a newer activation's.
             let Some(queue) = self.queue_of(&active.activation) else {
                 continue;
             };
@@ -585,12 +585,28 @@ impl EventProjection {
 
     // -- delivery queues -------------------------------------------------------
 
-    /// The open queue of exactly `activation`, if the follower made one.
+    /// The open queue of exactly `activation`. Made (or made to replace an
+    /// older activation's) only while the revocation gate holds
+    /// `activation` as current, checked under the queue map's lock: the
+    /// gate revokes before the activation set changes, so a revoked or
+    /// replaced activation can never put its queue back. A queue made here
+    /// gets its delivery task at the follower's next pass, which the
+    /// activation change behind it has already scheduled.
     fn queue_of(&self, activation: &ActivationRef) -> Option<Arc<InstanceQueue>> {
-        lock(&self.queues)
-            .get(&activation.instance)
-            .filter(|queue| queue.activation == *activation && !queue.closed.is_cancelled())
-            .cloned()
+        let mut queues = lock(&self.queues);
+        if let Some(queue) = queues.get(&activation.instance) {
+            if queue.activation == *activation && !queue.closed.is_cancelled() {
+                return Some(Arc::clone(queue));
+            }
+        }
+        if !self.deps.gate.is_valid(activation) {
+            return None;
+        }
+        let queue = InstanceQueue::new(activation.clone());
+        if let Some(older) = queues.insert(activation.instance.clone(), Arc::clone(&queue)) {
+            older.closed.cancel();
+        }
+        Some(queue)
     }
 
     /// Brings the queues in line with `set`: closes and drops those of
@@ -862,6 +878,8 @@ impl EventProjection {
             return Vec::new();
         };
         let closes = matches!(event, ExtensionEvent::SessionClosed(_));
+        let items_for_start =
+            matches!(event, ExtensionEvent::SessionStarted(_)) && self.tracks_sessions();
         // A request's options name the kind of the option that resolves it
         // later: keep them while `permission.resolved` is wanted.
         let tracks_options = matches!(event, ExtensionEvent::PermissionRequested(_))
@@ -872,9 +890,10 @@ impl EventProjection {
                 connection_id: connection_id.clone(),
                 event,
             });
-        } else if self.wanted(EventName::SessionClosed) || self.wanted(EventName::SessionError) {
-            // The connection is gone by the time it closes: learn its
-            // session fields while it is live.
+        } else if items_for_start {
+            // The connection is gone by the time it closes: learn a new
+            // session's fields while it is live (sessions that were already
+            // live are primed from the manager, see `complete_bus_events`).
             items.push(BusItem::Track {
                 connection_id: connection_id.clone(),
             });
@@ -896,9 +915,47 @@ impl EventProjection {
     ) {
         let mut sessions: HashMap<String, SessionMeta> = HashMap::new();
         let mut offered: HashMap<(String, String), Vec<PermissionOption>> = HashMap::new();
+        let mut changes = self.deps.activations.subscribe();
+        let mut watching = true;
+        let mut primed = false;
         loop {
+            // Someone started subscribing to session ends: learn the session
+            // fields of every connection already live (their own start went
+            // by unseen), so their close carries them.
+            if self.tracks_sessions() {
+                if !primed {
+                    primed = true;
+                    let glances = tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        glances = self.deps.services.connections.session_glances() => glances,
+                    };
+                    if sessions.len() + glances.len() > MAX_SESSION_CACHE {
+                        sessions.clear();
+                    }
+                    for glance in glances {
+                        let meta = sessions.entry(glance.connection_id).or_default();
+                        if meta.conversation_id.is_none() {
+                            meta.conversation_id = glance.conversation_id;
+                        }
+                        if meta.folder_id.is_none() {
+                            meta.folder_id = glance.folder_id;
+                        }
+                        if meta.agent.is_none() {
+                            meta.agent = Some(glance.agent_type.as_wire().into_owned());
+                        }
+                    }
+                }
+            } else {
+                primed = false;
+            }
             let item = tokio::select! {
                 _ = shutdown.cancelled() => break,
+                changed = changes.changed(), if watching => {
+                    if changed.is_err() {
+                        watching = false;
+                    }
+                    continue;
+                }
                 item = rx.recv() => match item {
                     Some(item) => item,
                     None => break,
@@ -1015,6 +1072,12 @@ impl EventProjection {
             agent: Some(state.agent_type.as_wire().into_owned()),
             origin: state.cli_run.as_ref().map(|_| Origin::Cli),
         })
+    }
+
+    /// Whether some extension wants session ends (`session.closed`,
+    /// `session.error`), whose connection may be gone when they arrive.
+    fn tracks_sessions(&self) -> bool {
+        self.wanted(EventName::SessionClosed) || self.wanted(EventName::SessionError)
     }
 
     /// Whether some active instance subscribes to `name` and holds its
@@ -1301,8 +1364,8 @@ enum BusItem {
         connection_id: String,
         event: ExtensionEvent,
     },
-    /// Some extension wants the connection's end: learn its session fields
-    /// now, while it is live.
+    /// A session started and some extension wants session ends: learn its
+    /// fields now, while the connection is live.
     Track { connection_id: String },
     /// The connection ended: forget it.
     Closed { connection_id: String },
@@ -1555,11 +1618,23 @@ fn is_backend_event(name: EventName) -> bool {
 /// out (`https://user:token@host/x` → `https://host/x`). Remote names and
 /// scp-like addresses (`git@host:x`, no secret) are kept as they are.
 fn redact_remote(remote: &str) -> String {
-    if let Some((scheme, rest)) = remote.split_once("://") {
-        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-        if let Some((_, host)) = authority.rsplit_once('@') {
-            return format!("{scheme}://{host}{path}");
-        }
+    let Some((scheme, rest)) = remote.split_once("://") else {
+        return remote.to_owned();
+    };
+    // git and libcurl accept extra slashes before the authority.
+    let after_slashes = rest.trim_start_matches('/');
+    let lead = &rest[..rest.len() - after_slashes.len()];
+    let end = after_slashes
+        .find(['/', '?', '#'])
+        .unwrap_or(after_slashes.len());
+    let (authority, tail) = after_slashes.split_at(end);
+    if let Some((_, host)) = authority.rsplit_once('@') {
+        return format!("{scheme}://{lead}{host}{tail}");
+    }
+    if after_slashes.contains('@') {
+        // An `@` past what parsed as the authority (a password holding a
+        // raw `/`, or an unusual path): too unsure to show any of it.
+        return format!("{scheme}://[redacted]");
     }
     remote.to_owned()
 }
@@ -1666,6 +1741,7 @@ mod tests {
         logs: Arc<RecordingLogs>,
         services: Arc<HostServices>,
         db: AppDatabase,
+        gate: Arc<RevocationGate>,
     }
 
     async fn harness(on: bool) -> Harness {
@@ -1685,9 +1761,12 @@ mod tests {
         let source = FakeActivationSource::new();
         let lifecycle = FakeLifecycle::new();
         let logs = Arc::new(RecordingLogs::default());
+        // Nothing is published in it unless a test does: queues then come
+        // from the activation follower only.
+        let gate = Arc::new(RevocationGate::new());
         let projection = EventProjection::new(EventDeps {
             switch: switch.clone(),
-            gate: Arc::new(RevocationGate::new()),
+            gate: Arc::clone(&gate),
             activations: source.clone(),
             lifecycle: lifecycle.clone(),
             services: Arc::clone(&services),
@@ -1701,6 +1780,7 @@ mod tests {
             logs,
             services,
             db,
+            gate,
         }
     }
 
@@ -2416,8 +2496,12 @@ mod tests {
             "git@github.com:acme/repo.git"
         );
         assert_eq!(
-            redact_remote("https://github.com/a@b/repo.git"),
-            "https://github.com/a@b/repo.git"
+            redact_remote("https:///user:token@git.example/repo.git"),
+            "https:///git.example/repo.git"
+        );
+        assert_eq!(
+            redact_remote("https://user:pa/ss@git.example/repo.git"),
+            "https://[redacted]"
         );
     }
 
@@ -2450,5 +2534,24 @@ mod tests {
             .collect();
         assert_eq!(order, vec![json!("1"), json!("2")]);
         stop(token, handles).await;
+    }
+
+    #[tokio::test]
+    async fn events_publish_makes_the_queue_of_a_current_activation() {
+        let h = harness(true).await;
+        let events = [EventName::ConversationChanged];
+        let granted = [Capability::EventsConversation];
+        let a = h.activate("acme.a", &events, &granted, true);
+        h.activate("acme.b", &events, &granted, true);
+        // acme.a is current in the gate; acme.b's activation is not (it was
+        // revoked, or replaced, and the activation set has not caught up).
+        h.gate
+            .publish(a, || Ok::<(), ExtError>(()))
+            .expect("publish");
+
+        // No follower runs: publish makes acme.a's queue itself.
+        h.projection.publish(conversation_changed(1));
+        assert_eq!(h.queued("acme.a"), Some(vec![conversation_changed(1)]));
+        assert_eq!(h.queued("acme.b"), None);
     }
 }

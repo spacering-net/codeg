@@ -1755,7 +1755,7 @@ pub async fn create_forge_task(
                 codeg_extension::events::BackendEvent::TaskChanged {
                     task_id: task.id,
                     folder_id: Some(task.folder_id),
-                    status: Some(sea_orm::ActiveEnum::to_value(&task.status)),
+                    status: None,
                     previous_status: None,
                     deleted: false,
                 },
@@ -2058,7 +2058,7 @@ pub async fn create_forge_issues_task(
                 codeg_extension::events::BackendEvent::TaskChanged {
                     task_id: task.id,
                     folder_id: Some(task.folder_id),
-                    status: Some(sea_orm::ActiveEnum::to_value(&task.status)),
+                    status: None,
                     previous_status: None,
                     deleted: false,
                 },
