@@ -20,9 +20,12 @@
  *   rest go into one "more" menu button. Below {@link NARROW_DESKTOP} two or
  *   more actions fold into one menu button. While the aux panel is open the
  *   cluster sits over it, so only the slots that fit inside the panel's
- *   minimum width are used (none when not even one does). The width hook counts exactly the
- *   slots drawn, so the cluster and the columns' reserve grow together and
- *   the cluster's drag head keeps its width.
+ *   minimum width are used; when not even one does (Windows/Linux, whose
+ *   minimum just clears the built-in cluster and caption strip), every
+ *   action still folds into one menu button rather than going away (the
+ *   panel is not widened for it). The width hook counts exactly the slots
+ *   drawn, so the cluster and the columns' reserve grow together and the
+ *   cluster's drag head keeps its width.
  * - A chat-mode folder counts as no folder (its folder chrome is hidden).
  * - `compact` (mobile title bar): one menu button with every action.
  */
@@ -110,9 +113,11 @@ function countWorkspaceActions(
 
 /**
  * How the desktop cluster draws `count` actions in at most `slots` slots
- * (capped at {@link DESKTOP_SLOTS}): nothing without a slot; one action, its
- * button; a narrow window or a single slot, one menu; else a button each
- * while they fit, then `slots - 1` buttons and a "more" menu.
+ * (capped at {@link DESKTOP_SLOTS}): nothing without an action; no slot
+ * (an open aux panel too narrow for one), still one menu with every action
+ * so they stay reachable; one action, its button; a narrow window or a
+ * single slot, one menu; else a button each while they fit, then
+ * `slots - 1` buttons and a "more" menu.
  */
 export function desktopActionLayout(
   count: number,
@@ -120,7 +125,8 @@ export function desktopActionLayout(
   slots: number = DESKTOP_SLOTS
 ): { buttons: number; menu: boolean } {
   const budget = Math.max(0, Math.min(slots, DESKTOP_SLOTS))
-  if (count <= 0 || budget === 0) return { buttons: 0, menu: false }
+  if (count <= 0) return { buttons: 0, menu: false }
+  if (budget === 0) return { buttons: 0, menu: true }
   if (count === 1) return { buttons: 1, menu: false }
   if (narrow || budget === 1) return { buttons: 0, menu: true }
   if (count <= budget) return { buttons: count, menu: false }
@@ -133,8 +139,9 @@ export function desktopActionLayout(
  * the panel. The panel is drawn narrower than its stored width when the
  * window is short of room, but never below its minimum: only the slots that
  * fit inside that minimum, so the overlay never spills over the middle
- * column (on Windows/Linux, whose minimum just clears the built-in cluster
- * and caption strip, none).
+ * column. On Windows/Linux, whose minimum just clears the built-in cluster
+ * and caption strip, that is none; `desktopActionLayout` then still keeps
+ * one menu button, which may reach past a panel drawn at its minimum.
  */
 function useDesktopSlotBudget(): number {
   const aux = useOptionalAuxPanelContext()
