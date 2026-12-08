@@ -2087,7 +2087,7 @@ impl SessionState {
                     // the same way for the clients already watching).
                     if record.echoed_in_reply && record.severity == "error" {
                         if let Some(live) = self.live_message.as_mut() {
-                            drop_echoed_failure_text(&mut live.content, &record.title);
+                            drop_echoed_failure_text(&mut live.content, &record.title, false);
                         }
                     }
                     // A terminal record told during the turn closes it: the
@@ -2146,6 +2146,19 @@ impl SessionState {
                 // on this connection, which is the only thing the keep-alive
                 // window asks.
                 self.async_task_activity_at = Some(Utc::now());
+            }
+            AcpEvent::TurnRetrying {
+                message,
+                echoed_in_reply: true,
+                ..
+            } => {
+                // The banner itself stays out of the snapshot (below), but the
+                // reply chunk that told the failure is no reply: cut the same
+                // way as a terminal record's echo, and as the frontend reducer
+                // does for the clients already watching.
+                if let Some(live) = self.live_message.as_mut() {
+                    drop_echoed_failure_text(&mut live.content, message, true);
+                }
             }
             AcpEvent::ClaudeSdkMessage { .. }
             | AcpEvent::ConfigOptionRejected { .. }
@@ -2958,8 +2971,17 @@ pub fn owner_composes_prompts(owner_window_label: &str) -> bool {
 /// (Antigravity's citation notice) stays — and the block goes once nothing is
 /// left. `false` when no such occurrence exists.
 ///
+/// With `continued` (a retry: the agent is about to be asked to continue,
+/// and its reply streams on into this block) what is left ends a paragraph,
+/// so the continued reply neither runs into the text before it nor lands on
+/// a line it would break (a closing code fence).
+///
 /// The frontend's `dropEchoedFailureText` is the same rule; keep them in step.
-fn drop_echoed_failure_text(content: &mut Vec<LiveContentBlock>, title: &str) -> bool {
+fn drop_echoed_failure_text(
+    content: &mut Vec<LiveContentBlock>,
+    title: &str,
+    continued: bool,
+) -> bool {
     let title = title.trim();
     if title.is_empty() {
         return false;
@@ -2990,6 +3012,8 @@ fn drop_echoed_failure_text(content: &mut Vec<LiveContentBlock>, title: &str) ->
     };
     if rest.is_empty() {
         content.remove(index);
+    } else if continued {
+        *text = format!("{}\n\n", rest.trim_end());
     } else {
         *text = rest;
     }
@@ -3941,6 +3965,65 @@ mod tests {
         s.apply_event(&text("Let me look.Not eligible.\n\nSources: x"));
         s.apply_event(&failure("a:3", true));
         assert_eq!(texts(&s), vec!["Let me look.\n\nSources: x".to_string()]);
+    }
+
+    /// A transient failure Antigravity is about to be asked to continue past
+    /// (`TurnRetrying::echoed_in_reply`): its words leave the reply, which
+    /// ends a paragraph for the continued run to stream on into, past a
+    /// closing code fence too. The banner itself is no snapshot state.
+    #[test]
+    fn a_retried_echoed_failure_leaves_the_reply_for_the_continued_run() {
+        let text = |text: &str| AcpEvent::ContentDelta {
+            text: text.into(),
+            parent_tool_use_id: None,
+        };
+        let retrying = |echoed: bool| AcpEvent::TurnRetrying {
+            message: "Agent execution error: NOT_FOUND.".into(),
+            error_status: Some(404),
+            attempt: Some(1),
+            max_retries: Some(3),
+            retry_delay_ms: Some(2_000),
+            echoed_in_reply: echoed,
+        };
+        let texts = |s: &SessionState| -> Vec<String> {
+            s.live_message
+                .as_ref()
+                .map(|live| {
+                    live.content
+                        .iter()
+                        .filter_map(|block| match block {
+                            LiveContentBlock::Text { text, .. } => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.turn_in_flight = true;
+        s.apply_event(&text("```\nok\n```\nAgent execution error: NOT_FOUND."));
+        // Not marked: prose that says the same words is the model's.
+        s.apply_event(&retrying(false));
+        assert_eq!(
+            texts(&s),
+            vec!["```\nok\n```\nAgent execution error: NOT_FOUND.".to_string()]
+        );
+        s.apply_event(&retrying(true));
+        s.apply_event(&text("## Done"));
+        assert_eq!(texts(&s), vec!["```\nok\n```\n\n## Done".to_string()]);
+
+        // All the reply said: nothing is left of it.
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.turn_in_flight = true;
+        s.apply_event(&text("Agent execution error: NOT_FOUND."));
+        s.apply_event(&retrying(true));
+        assert!(texts(&s).is_empty(), "{:?}", texts(&s));
     }
 
     #[test]
