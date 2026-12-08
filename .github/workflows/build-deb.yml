@@ -1,0 +1,145 @@
+name: Build Debian package
+
+# Produces an installable .deb for apt-based Linux (Debian 13 / Ubuntu 24.04)
+# from any branch or tag, without touching the release pipeline: this workflow
+# never builds the other platforms and never signs updater artifacts. Push a
+# `deb-*` tag (or dispatch it from the Actions tab once it is on main), then the
+# .deb shows up both as a run artifact and as an asset on a `deb-*` release so
+# it can be downloaded without a GitHub login.
+
+on:
+  # A tag push is the trigger that needs no change on the default branch:
+  # `git push origin deb-v0.52.0-1` builds that tag and publishes the .deb.
+  push:
+    tags:
+      - "deb-*"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to build"
+        required: false
+        default: "integration/v2"
+      runner:
+        description: "Runner image — decides the distro dependency names written into the .deb"
+        required: false
+        type: choice
+        default: "ubuntu-24.04"
+        options:
+          - ubuntu-24.04
+          - ubuntu-22.04
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-deb-${{ github.ref }}-${{ inputs.runner }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+  CI: "true"
+
+jobs:
+  deb:
+    name: deb (${{ inputs.runner || 'ubuntu-24.04' }})
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Enlarge swap on the runner
+        # The release build of the codeg crate needs more memory than the 16 GB
+        # Linux runner's stock 4 GB swap leaves: the VM starves and the runner
+        # loses contact mid-compile. Same step as release.yml.
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 16G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: deb-x64
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the .deb
+        # createUpdaterArtifacts is turned off: a deb carries no updater
+        # archive, and signing one would demand the release signing key.
+        run: pnpm tauri build --bundles deb --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Report what the package declares
+        run: |
+          deb=$(ls src-tauri/target/release/bundle/deb/*.deb | head -1)
+          echo "package: $deb"
+          ls -l "$deb"
+          dpkg-deb -f "$deb" Package Version Architecture Depends
+          dpkg-deb -c "$deb" | grep -E "bin/|\.desktop$" | head -10
+
+      - name: Upload run artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeg-deb-${{ inputs.runner || 'ubuntu-24.04' }}
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach to a release so it is downloadable
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          deb=$(ls src-tauri/target/release/bundle/deb/*.deb | head -1)
+          name=$(basename "$deb")
+          version=$(dpkg-deb -f "$deb" Version)
+          tag="deb-$version-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          cp "$deb" "/tmp/$name"
+          gh release create "$tag" "/tmp/$name" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "codeg $version .deb (${{ inputs.runner || 'ubuntu-24.04' }})" \
+            --notes "Built from \`${{ inputs.ref || github.ref }}\` @ ${{ github.sha }} on ${{ inputs.runner || 'ubuntu-24.04' }}.
+
+          Install with \`sudo apt install ./$name\`. The .deb depends on the
+          webkit2gtk-4.1 runtime that both Debian 13 (trixie) and Ubuntu 24.04
+          ship, so it installs on either; it will not install on Ubuntu 22.04,
+          which still ships webkit2gtk-4.0 (run this workflow with the
+          \`ubuntu-22.04\` runner for that target)." \
+            --latest=false
