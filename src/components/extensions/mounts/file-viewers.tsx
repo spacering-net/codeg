@@ -913,14 +913,17 @@ export function ExtensionFileViewer({
 /**
  * Brings the Monaco model Codeg's editor kept for `tabId` (if Monaco is
  * loaded and the model is still there) up to the buffer's text, as one
- * undoable edit.
+ * undoable edit. Called once the viewer's unmounting commit is in
+ * `fileTabsRef`, so the text is the committed one.
  */
 function syncRetainedEditorModel(
   tabId: string,
   buffer: FileTabBuffer | null
 ): void {
-  // A load error in the buffer is not the file's text.
-  if (!buffer || !buffer.loaded) return
+  // Whatever the committed buffer holds (a fresh model would be made from
+  // it too), the error state included: after a failed save it holds the
+  // edits that were not saved.
+  if (!buffer) return
   const monaco = loader.__getMonacoInstance()
   if (!monaco) return
   const model = monaco.editor.getModel(
