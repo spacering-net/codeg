@@ -42,6 +42,7 @@ import {
   ExtensionFramePanel,
   FRAME_HELLO_TIMEOUT_MS,
 } from "@/components/extensions/frame"
+import { FRAME_THEME_SETTLE_MS } from "@/components/extensions/frame/frame-context"
 import { MountFrameCallsProvider } from "@/components/extensions/mounts/frame-calls"
 
 // ---------------------------------------------------------------------------
@@ -713,6 +714,45 @@ describe("iframe panel that does not start", () => {
     connect()
     await advance(FRAME_HELLO_TIMEOUT_MS * 2)
     expect(screen.queryByText(stalled.title)).toBeNull()
+  })
+})
+
+describe("iframe panel theme pushes", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("pushes one frame/context per light and dark switch, once the theme settled", async () => {
+    vi.useFakeTimers()
+    render(<Panel />)
+    for (let i = 0; i < 5 && screen.queryByTitle("Board") === null; i += 1) {
+      await flush()
+    }
+    const port = connect()
+
+    // A switch to dark comes in two steps a few ms apart: the class, then
+    // the theme's inline tokens for the new mode.
+    await act(async () => {
+      document.documentElement.classList.add("dark")
+      await Promise.resolve()
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(3)
+    })
+    await act(async () => {
+      document.documentElement.style.setProperty("--background", "oklch(0 0 0)")
+      await Promise.resolve()
+    })
+    expect(port.notifications("frame/context")).toHaveLength(0)
+
+    await act(async () => {
+      vi.advanceTimersByTime(FRAME_THEME_SETTLE_MS)
+    })
+    const pushes = port.notifications("frame/context")
+    expect(pushes).toHaveLength(1)
+    expect(pushes[0].params).toMatchObject({
+      theme: { mode: "dark", variables: { "--background": "oklch(0 0 0)" } },
+    })
   })
 })
 

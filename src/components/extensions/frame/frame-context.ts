@@ -52,10 +52,19 @@ export function sameFrameTheme(a: FrameTheme, b: FrameTheme): boolean {
 }
 
 /**
+ * How long `<html>` must stay unchanged before a theme change is taken.
+ * Switching light and dark changes it in steps a few milliseconds apart
+ * (the `dark` class, then the theme's inline tokens for the new mode), and
+ * each step alone is a half-switched theme; taking only the settled one
+ * pushes one `frame/context` per switch.
+ */
+export const FRAME_THEME_SETTLE_MS = 50
+
+/**
  * Codeg's current theme, kept current: follows `<html>`'s `class`, `style`
  * and `data-theme` (dark mode, token overrides, the theme color), the way
- * `AppearanceProvider` follows dark mode. The value only changes when the
- * theme does.
+ * `AppearanceProvider` follows dark mode, once they have settled
+ * (`FRAME_THEME_SETTLE_MS`). The value only changes when the theme does.
  */
 export function useFrameTheme(): FrameTheme {
   const [theme, setTheme] = useState<FrameTheme>(() =>
@@ -65,17 +74,26 @@ export function useFrameTheme(): FrameTheme {
   )
   useEffect(() => {
     const root = document.documentElement
+    let timer: ReturnType<typeof setTimeout> | undefined
     const sync = () => {
+      timer = undefined
       const next = readFrameTheme(root)
       setTheme((previous) => (sameFrameTheme(previous, next) ? previous : next))
     }
+    const settle = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(sync, FRAME_THEME_SETTLE_MS)
+    }
     sync()
-    const observer = new MutationObserver(sync)
+    const observer = new MutationObserver(settle)
     observer.observe(root, {
       attributes: true,
       attributeFilter: ["class", "style", "data-theme"],
     })
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }, [])
   return theme
 }
