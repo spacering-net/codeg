@@ -1,0 +1,82 @@
+{
+  "en": {
+    "authoringSkill": {
+      "name": "Extension Authoring",
+      "description": "Teaches the agent to write Codeg extensions with the SDK, then check and load them with codeg-cli.",
+      "usage": "Type /codeg-extension-authoring followed by what the extension should do, for example /codeg-extension-authoring a status bar item that counts today's blocked commands. In Codex, use $codeg-extension-authoring. The agent checks its work with codeg-cli extension validate and loads it with codeg-cli extension dev, which needs Command-line access on. An agent gets the skill in conversations started after you enable it.",
+      "nameTaken": "A skill of yours named codeg-extension-authoring is in the way. Rename it in Skills › Codeg-managed to use the built-in one."
+    }
+  },
+  "zh-CN": {
+    "authoringSkill": {
+      "name": "编写扩展",
+      "description": "教智能体用 SDK 编写 Codeg 扩展，再用 codeg-cli 检查和加载。",
+      "usage": "输入 /codeg-extension-authoring 加上扩展要做的事，例如 /codeg-extension-authoring 在状态栏显示今天拦截了几条命令；Codex 用 $codeg-extension-authoring。智能体会用 codeg-cli extension validate 检查，用 codeg-cli extension dev 加载，后者需要打开「命令行访问」。启用后新建的会话里才有这个技能。",
+      "nameTaken": "你有一项名为 codeg-extension-authoring 的技能挡着。在 技能 › Codeg 管理的 中把它改名后，才能使用内置的这一项。"
+    }
+  },
+  "zh-TW": {
+    "authoringSkill": {
+      "name": "撰寫擴充",
+      "description": "教代理用 SDK 撰寫 Codeg 擴充，再用 codeg-cli 檢查和載入。",
+      "usage": "在輸入框輸入 /codeg-extension-authoring 加上擴充要做的事，例如 /codeg-extension-authoring 在狀態列顯示今天攔截了幾條命令；Codex 用 $codeg-extension-authoring。代理會用 codeg-cli extension validate 檢查，用 codeg-cli extension dev 載入，後者需要開啟「命令列存取」。啟用後新建的對話中才有這個技能。",
+      "nameTaken": "你有一項名為 codeg-extension-authoring 的技能擋著。在 技能 › Codeg 管理的 中把它改名後，才能使用內建的這一項。"
+    }
+  },
+  "ja": {
+    "authoringSkill": {
+      "name": "拡張機能の作成",
+      "description": "SDK で Codeg の拡張機能を書き、codeg-cli で検証して読み込む方法をエージェントに教えます。",
+      "usage": "入力欄に /codeg-extension-authoring と拡張機能にさせたいことを入力します。例: /codeg-extension-authoring 今日ブロックしたコマンドの数をステータスバーに表示して。Codex では $codeg-extension-authoring を使います。エージェントは codeg-cli extension validate で検証し、codeg-cli extension dev で読み込みます。後者には「コマンドラインアクセス」をオンにする必要があります。スキルは有効にした後に始めた会話で使えます。",
+      "nameTaken": "あなたの codeg-extension-authoring という名前のスキルが邪魔をしています。内蔵のものを使うには、スキル › Codeg 管理 でその名前を変えてください。"
+    }
+  },
+  "ko": {
+    "authoringSkill": {
+      "name": "확장 작성",
+      "description": "SDK로 Codeg 확장을 작성하고 codeg-cli로 검사하고 불러오는 방법을 에이전트에게 알려 줍니다.",
+      "usage": "입력창에 /codeg-extension-authoring과 확장이 할 일을 입력하세요. 예: /codeg-extension-authoring 오늘 차단한 명령 수를 상태 표시줄에 보여 줘. Codex에서는 $codeg-extension-authoring을 사용합니다. 에이전트는 codeg-cli extension validate로 검사하고 codeg-cli extension dev로 불러오며, 후자는 명령줄 액세스가 켜져 있어야 합니다. 스킬은 활성화한 뒤 새로 시작한 대화에서 사용할 수 있습니다.",
+      "nameTaken": "codeg-extension-authoring이라는 사용자 스킬이 막고 있습니다. 기본 제공 스킬을 쓰려면 스킬 › Codeg 관리에서 이름을 바꾸세요."
+    }
+  },
+  "es": {
+    "authoringSkill": {
+      "name": "Creación de extensiones",
+      "description": "Enseña al agente a escribir extensiones de Codeg con el SDK y a comprobarlas y cargarlas con codeg-cli.",
+      "usage": "Escribe /codeg-extension-authoring seguido de lo que debe hacer la extensión, por ejemplo /codeg-extension-authoring un elemento de la barra de estado que cuente los comandos bloqueados hoy. En Codex, usa $codeg-extension-authoring. El agente comprueba su trabajo con codeg-cli extension validate y lo carga con codeg-cli extension dev, que necesita activado el Acceso por línea de comandos. Un agente tiene la habilidad en las conversaciones que empiecen después de activarla.",
+      "nameTaken": "Una habilidad tuya llamada codeg-extension-authoring lo impide. Cámbiale el nombre en Habilidades › Gestionadas por Codeg para usar la integrada."
+    }
+  },
+  "de": {
+    "authoringSkill": {
+      "name": "Erweiterungen schreiben",
+      "description": "Bringt dem Agenten bei, Codeg-Erweiterungen mit dem SDK zu schreiben und sie mit codeg-cli zu prüfen und zu laden.",
+      "usage": "Gib /codeg-extension-authoring gefolgt davon ein, was die Erweiterung tun soll, zum Beispiel /codeg-extension-authoring ein Statusleisten-Element, das die heute blockierten Befehle zählt. In Codex verwendest du $codeg-extension-authoring. Der Agent prüft seine Arbeit mit codeg-cli extension validate und lädt sie mit codeg-cli extension dev; dafür muss der Befehlszeilenzugriff eingeschaltet sein. Ein Agent erhält den Skill in Unterhaltungen, die nach dem Aktivieren beginnen.",
+      "nameTaken": "Ein Skill von dir namens codeg-extension-authoring steht im Weg. Benenne ihn unter Skills › Von Codeg verwaltet um, um den mitgelieferten zu verwenden."
+    }
+  },
+  "fr": {
+    "authoringSkill": {
+      "name": "Écriture d'extensions",
+      "description": "Apprend à l'agent à écrire des extensions Codeg avec le SDK, puis à les vérifier et les charger avec codeg-cli.",
+      "usage": "Tapez /codeg-extension-authoring suivi de ce que l'extension doit faire, par exemple /codeg-extension-authoring un élément de la barre d'état qui compte les commandes bloquées aujourd'hui. Dans Codex, utilisez $codeg-extension-authoring. L'agent vérifie son travail avec codeg-cli extension validate et le charge avec codeg-cli extension dev, qui demande que l'Accès en ligne de commande soit activé. Un agent dispose de la compétence dans les conversations commencées après son activation.",
+      "nameTaken": "Une compétence à vous nommée codeg-extension-authoring bloque. Renommez-la dans Compétences › Gérées par Codeg pour utiliser celle qui est intégrée."
+    }
+  },
+  "pt": {
+    "authoringSkill": {
+      "name": "Criação de extensões",
+      "description": "Ensina o agente a escrever extensões do Codeg com o SDK e a verificá-las e carregá-las com o codeg-cli.",
+      "usage": "Digite /codeg-extension-authoring seguido do que a extensão deve fazer, por exemplo /codeg-extension-authoring um item na barra de status que conte os comandos bloqueados hoje. No Codex, use $codeg-extension-authoring. O agente verifica o trabalho com codeg-cli extension validate e o carrega com codeg-cli extension dev, que exige o Acesso pela linha de comando ativado. Um agente recebe a habilidade nas conversas iniciadas depois que você a ativar.",
+      "nameTaken": "Uma habilidade sua chamada codeg-extension-authoring está no caminho. Renomeie-a em Habilidades › Gerenciadas pelo Codeg para usar a integrada."
+    }
+  },
+  "ar": {
+    "authoringSkill": {
+      "name": "كتابة الامتدادات",
+      "description": "يعلّم الوكيل كتابة امتدادات Codeg باستخدام SDK، ثم فحصها وتحميلها باستخدام codeg-cli.",
+      "usage": "اكتب /codeg-extension-authoring متبوعًا بما يجب أن يفعله الامتداد، مثل /codeg-extension-authoring عنصر في شريط الحالة يعدّ الأوامر المحظورة اليوم. في Codex استخدم $codeg-extension-authoring. يفحص الوكيل عمله باستخدام codeg-cli extension validate ويحمّله باستخدام codeg-cli extension dev، الذي يتطلب تشغيل الوصول عبر سطر الأوامر. تتوفر المهارة للوكيل في المحادثات التي تبدأ بعد تفعيلها.",
+      "nameTaken": "مهارة لك باسم codeg-extension-authoring تعترض الطريق. أعد تسميتها في المهارات › يديرها Codeg لتستخدم المهارة المدمجة."
+    }
+  }
+}

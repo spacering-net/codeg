@@ -16,7 +16,7 @@ use super::model::{
     SkillOrigin, SkillsAgent, SkillsInventory, StoreSkill,
 };
 use super::owned::OwnedIndex;
-use super::provenance::{store_skills, Provenance, UI_IDS};
+use super::provenance::{store_skills, Provenance, AUTHORING_ID, UI_IDS};
 use super::record::LinkRecord;
 use super::{SkillsCtx, StorePaths};
 
@@ -524,7 +524,10 @@ pub fn bundled_pack_ids() -> Vec<(SkillOrigin, Vec<String>)> {
             SkillOrigin::Office,
             crate::commands::office_tools::bundled_skill_ids(),
         ),
-        (SkillOrigin::Ui, vec![UI_IDS[0].to_string()]),
+        (
+            SkillOrigin::Ui,
+            vec![UI_IDS[0].to_string(), AUTHORING_ID.to_string()],
+        ),
     ]
 }
 

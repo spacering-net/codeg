@@ -36,6 +36,15 @@
 //! way every `json-render` link of ours goes, and so does the old central copy
 //! once none is left. A choice made on the settings page for an agent takes
 //! its `json-render` away at once, so the move never undoes it.
+//!
+//! **The second skill.** `codeg-extension-authoring`
+//! (`genui/codeg-extension-authoring/SKILL.md`, written by hand) teaches an
+//! agent to write Codeg extensions (extensions plan §9.4). It goes the same
+//! way as `ui-render` — bundled, a marked central copy kept up to date at
+//! startup, never taken over from the user, linked per agent from the UI tab
+//! of Skill Packs (shown there while "Experimental: Extensions" is on) — but
+//! has no old name and no settings-page commands: the settings page's
+//! commands below stay about `ui-render` only.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -66,6 +75,29 @@ pub const SKILL_ID: &str = "ui-render";
 /// Generated from the frontend catalog (`src/lib/json-render/skill.ts`);
 /// `skill.test.ts` keeps the two equal.
 const SKILL_MD: &str = include_str!("../../../../genui/ui-render/SKILL.md");
+
+/// The extension authoring skill's name: its directory, and what the user
+/// types (`/codeg-extension-authoring`, `$codeg-extension-authoring` in
+/// Codex).
+pub const AUTHORING_SKILL_ID: &str = crate::skills::provenance::AUTHORING_ID;
+
+/// Written by hand against the extension SDK and `codeg-cli extension`.
+const AUTHORING_SKILL_MD: &str =
+    include_str!("../../../../genui/codeg-extension-authoring/SKILL.md");
+
+/// Every skill this module installs, with the `SKILL.md` Codeg ships for it.
+const BUNDLED: [(&str, &str); 2] = [
+    (SKILL_ID, SKILL_MD),
+    (AUTHORING_SKILL_ID, AUTHORING_SKILL_MD),
+];
+
+/// The `SKILL.md` Codeg ships for one of its UI pack's skills.
+fn bundled_skill_md(id: &str) -> Option<&'static str> {
+    BUNDLED
+        .iter()
+        .find(|(bundled, _)| *bundled == id)
+        .map(|(_, content)| *content)
+}
 
 /// Written into the central copy before anything else: says Codeg made it.
 pub const MARKER_FILE: &str = ".codeg-managed";
@@ -117,6 +149,11 @@ impl SkillHome {
 
     fn central_copy(&self) -> PathBuf {
         self.central_root().join(SKILL_ID)
+    }
+
+    /// The central copy of any of the bundled skills.
+    fn copy_of(&self, id: &str) -> PathBuf {
+        self.central_root().join(id)
     }
 
     fn legacy_copy(&self) -> PathBuf {
@@ -220,10 +257,10 @@ fn is_foreign(dir: &Path) -> bool {
 }
 
 /// Create the central copy on first use and rewrite its `SKILL.md` whenever
-/// it differs from the bundled one. Refuses to touch a copy that is not ours.
-/// Returns whether its content changed (Codeg's copies of it then follow:
-/// [`refresh_copies`]).
-fn ensure_central_copy(dir: &Path) -> io::Result<bool> {
+/// it differs from `content`, the bundled one. Refuses to touch a copy that
+/// is not ours. Returns whether its content changed (Codeg's copies of it
+/// then follow: [`refresh_copies`]).
+fn ensure_central_copy(dir: &Path, content: &str) -> io::Result<bool> {
     match central_copy_state(dir)? {
         CentralCopy::Foreign => {
             return Err(io::Error::new(
@@ -247,20 +284,20 @@ fn ensure_central_copy(dir: &Path) -> io::Result<bool> {
         CentralCopy::Ours => {}
     }
     let skill_md = dir.join("SKILL.md");
-    if fs::read(&skill_md).ok().as_deref() != Some(SKILL_MD.as_bytes()) {
+    if fs::read(&skill_md).ok().as_deref() != Some(content.as_bytes()) {
         // Through a rename, so an agent reading the skill never sees half.
-        crate::skills::fsio::write_content_atomic(&skill_md, SKILL_MD.as_bytes())?;
+        crate::skills::fsio::write_content_atomic(&skill_md, content.as_bytes())?;
         return Ok(true);
     }
     Ok(false)
 }
 
-/// After the central copy changed: Codeg's copies of it (where no link could
-/// be made) that nobody changed get the new content; one changed on the
-/// agent's side is kept, and stays "modified" in the inventory. Caller holds
-/// the skills lock.
-fn refresh_copies(ctx: &SkillsCtx) -> Vec<String> {
-    crate::skills::packs::refresh_copies(ctx, SKILL_ID)
+/// After the central copy of skill `id` changed: Codeg's copies of it (where
+/// no link could be made) that nobody changed get the new content; one
+/// changed on the agent's side is kept, and stays "modified" in the
+/// inventory. Caller holds the skills lock.
+fn refresh_copies(ctx: &SkillsCtx, id: &str) -> Vec<String> {
+    crate::skills::packs::refresh_copies(ctx, id)
 }
 
 // ─── Links ──────────────────────────────────────────────────────────────
@@ -328,9 +365,9 @@ fn apply_one(home: &SkillHome, ctx: &SkillsCtx, op: &LinkOp) -> (LinkOpResult, V
     if op.enable {
         // Also recreates a central copy that went missing, which brings back
         // every link of ours that was dangling for want of it.
-        match ensure_central_copy(&home.central_copy()) {
+        match ensure_central_copy(&home.central_copy(), SKILL_MD) {
             Ok(true) => {
-                for problem in refresh_copies(ctx) {
+                for problem in refresh_copies(ctx, SKILL_ID) {
                     tracing::warn!(target: "codeg_lib::commands::generative_ui", "[GenerativeUI] {problem}");
                 }
             }
@@ -382,23 +419,25 @@ fn install_statuses(home: &SkillHome) -> Vec<ExpertInstallStatus> {
 
 // ─── Startup ────────────────────────────────────────────────────────────
 
-/// An up-to-date central copy — quietly none while the name belongs to a
-/// skill of the user's, which the settings page reports — then the move from
-/// the old name. `legacy_switch` is `None` when it could not be read. Returns
-/// what went wrong, for the log.
+/// An up-to-date central copy of every bundled skill — quietly none while a
+/// name belongs to a skill of the user's, which the Skill Packs page reports
+/// — then the move from `ui-render`'s old name. `legacy_switch` is `None`
+/// when it could not be read. Returns what went wrong, for the log.
 fn install_blocking(home: &SkillHome, legacy_switch: Option<bool>) -> Vec<String> {
-    let central = home.central_copy();
     let mut problems = Vec::new();
-    if is_foreign(&central) {
-        tracing::info!(target: "codeg_lib::commands::generative_ui", 
-            "[GenerativeUI] {} is a skill of the user's; leaving it alone",
-            central.display()
-        );
-    } else {
-        match ensure_central_copy(&central) {
+    for (id, content) in BUNDLED {
+        let central = home.copy_of(id);
+        if is_foreign(&central) {
+            tracing::info!(target: "codeg_lib::commands::generative_ui",
+                "[GenerativeUI] {} is a skill of the user's; leaving it alone",
+                central.display()
+            );
+            continue;
+        }
+        match ensure_central_copy(&central, content) {
             // Updated: the copies Codeg made of it follow, as the other
             // packs' do.
-            Ok(true) => problems.extend(refresh_copies(&home.ctx())),
+            Ok(true) => problems.extend(refresh_copies(&home.ctx(), id)),
             Ok(false) => {}
             Err(err) => problems.push(format!("{}: {err}", central.display())),
         }
@@ -729,10 +768,17 @@ pub async fn generative_ui_apply_links(
     generative_ui_apply_links_core(&EventEmitter::from_app(&app), ops).await
 }
 
-/// The `SKILL.md` agents get, for the settings page's preview.
+/// The `SKILL.md` agents get, for the preview on the Skill Packs page: of
+/// `skill_id` (`ui-render` or `codeg-extension-authoring`), `ui-render`'s when
+/// it is not given (what callers from before the second skill send).
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn generative_ui_read_content() -> Result<String, AppCommandError> {
-    Ok(SKILL_MD.to_string())
+pub async fn generative_ui_read_content(
+    skill_id: Option<String>,
+) -> Result<String, AppCommandError> {
+    let id = skill_id.as_deref().unwrap_or(SKILL_ID);
+    bundled_skill_md(id)
+        .map(str::to_string)
+        .ok_or_else(|| AppCommandError::not_found(format!("unknown skill: {id}")))
 }
 
 #[cfg(test)]
@@ -1606,6 +1652,127 @@ mod tests {
         assert!(reserved(SKILL_ID) && !reserved(LEGACY_SKILL_ID));
         fs::write(home.legacy_copy().join(MARKER_FILE), MARKER_TEXT).unwrap();
         assert!(reserved(SKILL_ID) && reserved(LEGACY_SKILL_ID));
+    }
+
+    // ─── The extension authoring skill ──────────────────────────────────
+
+    /// An agent finds the authoring skill by its directory, and a user calls
+    /// it by its frontmatter name: the two must agree.
+    #[test]
+    fn the_authoring_skill_is_named_after_its_directory() {
+        assert!(AUTHORING_SKILL_MD
+            .starts_with(&format!("---\nname: {AUTHORING_SKILL_ID}\ndescription: ")));
+    }
+
+    /// Like `ui-render`'s: `.gitattributes` pins `genui/` to LF, so a Windows
+    /// checkout compiles in the same bytes.
+    #[test]
+    fn the_authoring_skill_has_lf_line_endings() {
+        assert!(
+            !AUTHORING_SKILL_MD.contains('\r'),
+            "genui/codeg-extension-authoring/SKILL.md was checked out with CRLF; \
+             check the `eol=lf` rule for genui/ in .gitattributes"
+        );
+    }
+
+    /// Startup writes the authoring skill's marked central copy, keeps it up
+    /// to date, and links it nowhere: an agent gets it only once the user
+    /// enables it for that agent.
+    #[tokio::test]
+    async fn startup_writes_the_authoring_skill_and_links_nothing() {
+        let fx = Fixture::new();
+        assert!(fx.ui.install(Some(false)).await.is_empty());
+
+        let copy = fx.ui.home.copy_of(AUTHORING_SKILL_ID);
+        assert_eq!(
+            fs::read_to_string(copy.join("SKILL.md")).unwrap(),
+            AUTHORING_SKILL_MD
+        );
+        assert!(copy.join(MARKER_FILE).is_file());
+        for dir in ["claude/skills", "codex/skills", "agents/skills"] {
+            assert!(!exists(&fx.root.join(dir)), "{dir} must not be created");
+        }
+
+        fs::write(copy.join("SKILL.md"), "an older version\n").unwrap();
+        assert!(fx.ui.install(Some(false)).await.is_empty());
+        assert_eq!(
+            fs::read_to_string(copy.join("SKILL.md")).unwrap(),
+            AUTHORING_SKILL_MD
+        );
+    }
+
+    /// A `codeg-extension-authoring` the user made is theirs: no overwrite,
+    /// no marker — and `ui-render` is installed all the same.
+    #[tokio::test]
+    async fn startup_leaves_a_users_skill_named_like_the_authoring_skill_alone() {
+        let fx = Fixture::new();
+        let copy = fx.ui.home.copy_of(AUTHORING_SKILL_ID);
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("SKILL.md"), "mine\n").unwrap();
+
+        assert!(fx.ui.install(Some(false)).await.is_empty());
+        assert_eq!(fs::read_to_string(copy.join("SKILL.md")).unwrap(), "mine\n");
+        assert!(!copy.join(MARKER_FILE).exists());
+        assert_eq!(
+            fs::read_to_string(fx.central().join("SKILL.md")).unwrap(),
+            SKILL_MD
+        );
+    }
+
+    /// The marked copy belongs to the UI pack: the skills engine shows it on
+    /// the UI tab, a Custom skill cannot take its name, nor can a Harness
+    /// install, and a folder of the user's under it reads as "name taken".
+    #[tokio::test]
+    async fn the_authoring_skill_is_the_ui_packs_and_its_name_is_reserved() {
+        use crate::commands::custom_skills::ensure_custom_id_in;
+        use crate::skills::provenance::Provenance;
+        let fx = Fixture::new();
+        let store = fx.ui.home.central_root();
+        assert!(
+            ensure_custom_id_in(&store, AUTHORING_SKILL_ID).is_ok(),
+            "free while Codeg's copy is not there"
+        );
+
+        assert!(fx.ui.install(Some(false)).await.is_empty());
+        assert_eq!(
+            Provenance::load(&store).origin_of(&store, AUTHORING_SKILL_ID),
+            Some(SkillOrigin::Ui)
+        );
+        assert!(ensure_custom_id_in(&store, AUTHORING_SKILL_ID).is_err());
+        assert_eq!(
+            crate::harness::skills::names::reserved(AUTHORING_SKILL_ID),
+            Some(SkillOrigin::Ui)
+        );
+        assert!(crate::skills::world::bundled_pack_ids()
+            .into_iter()
+            .any(|(pack, ids)| pack == SkillOrigin::Ui
+                && ids.iter().any(|id| id == AUTHORING_SKILL_ID)));
+    }
+
+    /// The Skill Packs page previews either skill; a caller from before the
+    /// second one sends no id and gets `ui-render`'s.
+    #[tokio::test]
+    async fn read_content_returns_each_bundled_skill() {
+        assert_eq!(generative_ui_read_content(None).await.unwrap(), SKILL_MD);
+        assert_eq!(
+            generative_ui_read_content(Some(SKILL_ID.to_string()))
+                .await
+                .unwrap(),
+            SKILL_MD
+        );
+        assert_eq!(
+            generative_ui_read_content(Some(AUTHORING_SKILL_ID.to_string()))
+                .await
+                .unwrap(),
+            AUTHORING_SKILL_MD
+        );
+        let err = generative_ui_read_content(Some("something-else".to_string()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err.code, crate::app_error::AppErrorCode::NotFound),
+            "{err:?}"
+        );
     }
 
     /// The settings page draws one column per agent with a skill store; one

@@ -7095,9 +7095,16 @@ export async function generativeUiApplyLinks(
   return getTransport().call("generative_ui_apply_links", { ops })
 }
 
-/** The skill's `SKILL.md`, for the matrix's preview drawer. */
-export async function generativeUiReadContent(): Promise<string> {
-  return getTransport().call("generative_ui_read_content")
+/** A UI pack skill's `SKILL.md`, for the matrix's preview drawer: of
+ *  `skillId` (`ui-render` or `codeg-extension-authoring`), `ui-render`'s
+ *  when left out. */
+export async function generativeUiReadContent(
+  skillId?: string
+): Promise<string> {
+  return getTransport().call(
+    "generative_ui_read_content",
+    skillId === undefined ? undefined : { skillId }
+  )
 }
 
 // ─── Live feedback settings + submit ───────────────────────────────────
