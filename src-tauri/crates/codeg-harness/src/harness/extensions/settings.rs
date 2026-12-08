@@ -744,9 +744,14 @@ async fn write_snapshot(
             drop(guard);
         }
     }
-    advance_settings_revision(instance);
     transition::announce(ctx, Some(instance));
     after_write(ctx, &lease).await;
+    // Only now, with the new settings handed to the extension (or its next
+    // start carrying them), may a client take an answer as one given under
+    // them: the revision moves and the clients hear of it again. A refused
+    // hand-over retried later moves it once more when it lands.
+    advance_settings_revision(instance);
+    transition::announce(ctx, Some(instance));
     drop(lease);
     view_now(ctx, instance).await
 }
@@ -880,9 +885,14 @@ async fn write_secret_value(
     .await
     .map_err(|error| to_settings_error(instance, error))?;
     drop(guard);
-    advance_settings_revision(instance);
     transition::announce(ctx, Some(instance));
     after_write(ctx, &lease).await;
+    // Only now, with the new settings handed to the extension (or its next
+    // start carrying them), may a client take an answer as one given under
+    // them: the revision moves and the clients hear of it again. A refused
+    // hand-over retried later moves it once more when it lands.
+    advance_settings_revision(instance);
+    transition::announce(ctx, Some(instance));
     drop(lease);
     view_now(ctx, instance).await
 }
@@ -1167,15 +1177,23 @@ fn retry_settings_changed(ctx: &Arc<ExtensionsCtx>, pending: PendingSettings) {
 /// One try of a refused `settings/changed`, under the delivery serial's
 /// mutex. `true` when it is still pending (refused again while open).
 fn try_pending_settings(ctx: &Arc<ExtensionsCtx>, pending: &PendingSettings) -> bool {
-    let sent = hold(&ctx.switches.settings_sent);
-    if sent.get(&pending.instance) != Some(&pending.serial) || !pending.handle.is_open() {
-        return false;
-    }
-    match pending
-        .handle
-        .notify(SETTINGS_CHANGED, pending.params.clone())
-    {
-        Ok(()) => false,
+    let outcome = {
+        let sent = hold(&ctx.switches.settings_sent);
+        if sent.get(&pending.instance) != Some(&pending.serial) || !pending.handle.is_open() {
+            return false;
+        }
+        pending
+            .handle
+            .notify(SETTINGS_CHANGED, pending.params.clone())
+    };
+    match outcome {
+        Ok(()) => {
+            // Handed over at last: answers given before were given under the
+            // old settings (see `SettingsView::revision`).
+            advance_settings_revision(&pending.instance);
+            transition::announce(ctx, Some(&pending.instance));
+            false
+        }
         // Still a full queue: try again. Anything else will not pass on a
         // later try either; the next start carries the values.
         Err(error) => error.is(ExtErrorCode::RateLimited) && pending.handle.is_open(),

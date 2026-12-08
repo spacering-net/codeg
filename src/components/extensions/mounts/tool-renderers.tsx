@@ -631,41 +631,51 @@ function ask(
 ): Promise<ToolRenderResult> {
   const cached = asked.get(key)
   if (cached) return cached
-  const answer = (async (): Promise<ToolRenderResult> => {
-    const finished = await questionTurn()
-    try {
-      const outcome = await contribRequest({
-        instance: renderer.instance,
-        kind: "toolRender",
-        id: renderer.renderer,
-        input: input(),
-      })
-      if (outcome.kind === "error") {
+  const answer: Promise<ToolRenderResult> =
+    (async (): Promise<ToolRenderResult> => {
+      const finished = await questionTurn()
+      // Waited for its turn while the rows moved on (folded, another
+      // conversation, a new phase): nobody holds the question any more, so
+      // nothing is sent, and the answer is not kept (whoever asks later sends
+      // it afresh).
+      if (!inUse.has(key)) {
+        finished()
+        if (asked.get(key) === answer) asked.delete(key)
+        return KEEP
+      }
+      try {
+        const outcome = await contribRequest({
+          instance: renderer.instance,
+          kind: "toolRender",
+          id: renderer.renderer,
+          input: input(),
+        })
+        if (outcome.kind === "error") {
+          console.warn(
+            `[Extensions] ${renderer.instance} could not render a tool call:`,
+            outcome.error
+          )
+          return KEEP
+        }
+        const result = asToolRenderResult(outcome.value)
+        if (!result) {
+          console.warn(
+            `[Extensions] ${renderer.instance} answered toolRender with something else:`,
+            outcome.value
+          )
+          return KEEP
+        }
+        return result
+      } catch (error) {
         console.warn(
           `[Extensions] ${renderer.instance} could not render a tool call:`,
-          outcome.error
+          error
         )
         return KEEP
+      } finally {
+        finished()
       }
-      const result = asToolRenderResult(outcome.value)
-      if (!result) {
-        console.warn(
-          `[Extensions] ${renderer.instance} answered toolRender with something else:`,
-          outcome.value
-        )
-        return KEEP
-      }
-      return result
-    } catch (error) {
-      console.warn(
-        `[Extensions] ${renderer.instance} could not render a tool call:`,
-        error
-      )
-      return KEEP
-    } finally {
-      finished()
-    }
-  })()
+    })()
   remember(key, answer)
   void answer.then((result) => {
     if (asked.get(key) !== answer) return
