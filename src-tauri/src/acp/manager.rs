@@ -1345,6 +1345,26 @@ impl ConnectionManager {
         disconnected
     }
 
+    /// Number of connections with a turn in flight (or a prompt being sent).
+    ///
+    /// The window recycler reloads a renderer that has been left hidden for a
+    /// while, and reloading mid-turn would tear the streaming UI out from under
+    /// a running answer, so it refuses while this is non-zero. A state whose
+    /// read lock is held counts as busy: the safe answer for a reload decision
+    /// is "not now".
+    pub async fn busy_connections(&self) -> usize {
+        let connections = self.connections.lock().await;
+        connections
+            .values()
+            .filter(|conn| match conn.state.try_read() {
+                Ok(state) => {
+                    state.status == ConnectionStatus::Prompting || state.turn_in_flight
+                }
+                Err(_) => true,
+            })
+            .count()
+    }
+
     /// Compare each running connection's spawn-time config fingerprint against a
     /// freshly recomputed one (keyed by agent type in `fresh`) and notify those
     /// that drifted. Drives the conversation-side "restart to apply" banner after

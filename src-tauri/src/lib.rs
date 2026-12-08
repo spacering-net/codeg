@@ -81,6 +81,8 @@ pub mod update;
 pub mod web;
 #[cfg(feature = "tauri-runtime")]
 mod webview_visibility;
+#[cfg(feature = "tauri-runtime")]
+pub mod window_recycle;
 pub mod work_task;
 pub mod workspace_state;
 pub mod workspace_transfer;
@@ -1487,6 +1489,22 @@ mod tauri_app {
                         cm,
                         idle_timeout,
                         std::time::Duration::from_secs(crate::acp::SWEEP_INTERVAL_SECS),
+                    ));
+                }
+
+                // Reload the main window's renderer once it has been left
+                // hidden long enough, so a session that has been open for
+                // hours does not keep the ~900 MB a long-lived WebView2
+                // renderer accumulates. Override the 15-minute default via
+                // `CODEG_RENDERER_RECYCLE_MIN` (`0` disables).
+                if let Some(threshold) = crate::window_recycle::recycle_after_from_env() {
+                    tauri::async_runtime::spawn(crate::window_recycle::window_recycle_task(
+                        app.handle().clone(),
+                        app.state::<ConnectionManager>().clone_ref(),
+                        threshold,
+                        std::time::Duration::from_secs(
+                            crate::window_recycle::RECYCLE_INTERVAL_SECS,
+                        ),
                     ));
                 }
 
