@@ -17001,6 +17001,31 @@ async fn run_conversation_loop(
                         // A mid-turn prompt can cross the agent's idle boundary and
                         // own a fresh response. Keep pumping its updates and controls.
                         prompt_result = &mut prompt_response, if mid_turn.is_empty() => {
+                            // A continue that waited out its delay (see
+                            // `AntigravityRetry`): its answer is only the
+                            // decision. Sent from here, the loop's own branch,
+                            // so its cut and its request never hold up a Stop.
+                            let agy_moved_on_from = match agy_retry.settle() {
+                                Some(AntigravityContinue::Send { cut }) => {
+                                    if let Some(event) = cut {
+                                        emit_with_state(state, emitter, event).await;
+                                    }
+                                    // The next failure's echo is the
+                                    // continued run's own chunk.
+                                    probe.antigravity_chunks.clear();
+                                    prompt_response = Box::pin(
+                                        cx.clone()
+                                            .send_request_to(
+                                                Agent,
+                                                antigravity_continue_request(sid.clone()),
+                                            )
+                                            .block_task(),
+                                    );
+                                    continue;
+                                }
+                                Some(AntigravityContinue::MovedOn(round)) => Some(round),
+                                None => None,
+                            };
                             // Kimi Code running a turn of its own — one it
                             // started before showing anything, or a stopped
                             // turn it has not wound down yet — refuses the
@@ -17249,6 +17274,12 @@ async fn run_conversation_loop(
                                     Some(rounds) => rounds.newest_failure().await,
                                     None => None,
                                 };
+                                // A continue that found the session moved on
+                                // sent nothing: the turn ends on what the
+                                // trajectory holds now, else on the failure
+                                // it was to continue past, as it would have
+                                // without the retry.
+                                let round = round.or(agy_moved_on_from);
                                 if let (Some(rounds), Some(round)) = (rounds, round) {
                                     // A flake, and the session lives on: the
                                     // turn stays open and the session is asked
@@ -17280,23 +17311,18 @@ async fn run_conversation_loop(
                                         // continued run's reply must not follow
                                         // it. Cut then, not now: a continue
                                         // that finds the session moved on ends
-                                        // the turn on this failure, whose
-                                        // record cuts it (just once).
+                                        // the turn on a failure whose record
+                                        // cuts it (just once).
                                         let cut = probe
                                             .streamed_whole(&round.failure.text)
                                             .then(|| retrying(true));
                                         emit_with_state(state, emitter, retrying(false)).await;
-                                        prompt_response = continue_after_antigravity_failure(
-                                            cx.clone(),
-                                            sid.clone(),
+                                        prompt_response = agy_retry.wait(
                                             rounds,
-                                            round.position,
+                                            round,
+                                            cut,
                                             delay_ms,
                                             retry_stop.clone(),
-                                            Arc::clone(&agy_retry.moved_on),
-                                            cut.map(|event| {
-                                                (Arc::clone(state), emitter.clone(), event)
-                                            }),
                                         );
                                         continue;
                                     }
@@ -19843,38 +19869,96 @@ const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &[400, 50, 50];
 /// `agy acp` ends a turn whose executor died on a flake the way it ends any
 /// failed turn: one reply chunk telling it, then `end_turn`. The session is
 /// alive and its next prompt goes through, so instead of ending the turn on
-/// the failure codeg keeps it open and asks the session to continue
-/// ([`continue_after_antigravity_failure`]).
+/// the failure codeg keeps it open and asks the session to continue: the
+/// turn's answer becomes a wait ([`Self::wait`]) whose own answer is only a
+/// decision, which the turn loop acts on ([`Self::settle`]).
 struct AntigravityRetry {
     /// Continues sent so far in this turn.
     sent: usize,
-    /// Set by a [`continue_after_antigravity_failure`] that found the session
-    /// had moved on and sent nothing: the turn then ends on what the
-    /// trajectory holds, and a failure stored since (the woken run's, or a
-    /// round another client prompted) is not this turn's to continue.
-    moved_on: Arc<std::sync::atomic::AtomicBool>,
+    /// The continue now waiting: the failure it is for, and the retry banner
+    /// marked `echoed_in_reply` that cuts its reply chunk, when one told it.
+    waiting: Option<(crate::parsers::antigravity::RoundFailure, Option<AcpEvent>)>,
+    /// What the wait decided ([`ANTIGRAVITY_CONTINUE_SEND`] or
+    /// [`ANTIGRAVITY_CONTINUE_MOVED_ON`]), or nothing yet.
+    decided: Arc<std::sync::atomic::AtomicU8>,
+    /// A wait found the session moved on: no failure read after it is this
+    /// turn's to continue (the woken run's, or a round another client
+    /// prompted).
+    moved_on: bool,
+}
+
+const ANTIGRAVITY_CONTINUE_SEND: u8 = 1;
+const ANTIGRAVITY_CONTINUE_MOVED_ON: u8 = 2;
+
+/// What the turn loop does once a continue's wait is over.
+enum AntigravityContinue {
+    /// Emit `cut` (if any) and send the continue.
+    Send { cut: Option<AcpEvent> },
+    /// Send nothing, and end the turn on a failure, this one if the
+    /// trajectory now holds none.
+    MovedOn(crate::parsers::antigravity::RoundFailure),
 }
 
 impl AntigravityRetry {
     fn new() -> Self {
         Self {
             sent: 0,
-            moved_on: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            waiting: None,
+            decided: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            moved_on: false,
         }
     }
 
     /// How long to wait before asking the session to continue after `round`,
     /// or `None` when its failure is to end the turn: it is no flake, the
     /// session has moved on from it already (something ran after it, or a
-    /// continue found it had), or the continues are spent.
+    /// wait found it had), or the continues are spent.
     fn next_delay_ms(&self, round: &crate::parsers::antigravity::RoundFailure) -> Option<u64> {
-        if round.failure.transient.is_none()
-            || !round.last_step
-            || self.moved_on.load(std::sync::atomic::Ordering::Acquire)
-        {
+        if round.failure.transient.is_none() || !round.last_step || self.moved_on {
             return None;
         }
         ANTIGRAVITY_RETRY_SCHEDULE_MS.get(self.sent).copied()
+    }
+
+    /// The turn's answer while it waits to continue past `round`: see
+    /// [`antigravity_continue_wait`].
+    fn wait(
+        &mut self,
+        rounds: AntigravityRounds,
+        round: crate::parsers::antigravity::RoundFailure,
+        cut: Option<AcpEvent>,
+        delay_ms: u64,
+        stop: CancellationToken,
+    ) -> PromptAnswer {
+        let position = round.position;
+        self.waiting = Some((round, cut));
+        self.decided
+            .store(0, std::sync::atomic::Ordering::Release);
+        antigravity_continue_wait(
+            rounds,
+            position,
+            delay_ms,
+            stop,
+            Arc::clone(&self.decided),
+        )
+    }
+
+    /// What to do now that the turn's answer came, when it is a wait's:
+    /// `None` for any other answer (an agent's), and for a wait that was
+    /// stopped.
+    fn settle(&mut self) -> Option<AntigravityContinue> {
+        let (round, cut) = self.waiting.take()?;
+        match self
+            .decided
+            .swap(0, std::sync::atomic::Ordering::AcqRel)
+        {
+            ANTIGRAVITY_CONTINUE_SEND => Some(AntigravityContinue::Send { cut }),
+            ANTIGRAVITY_CONTINUE_MOVED_ON => {
+                self.moved_on = true;
+                Some(AntigravityContinue::MovedOn(round))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -19919,33 +20003,25 @@ impl AntigravityRounds {
     }
 }
 
-/// Ask the Antigravity session to continue after `delay_ms`
-/// ([`crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT`]), as
-/// the turn's next prompt.
+/// Wait `delay_ms`, then decide whether the Antigravity session is to be
+/// asked to continue past the failure at `position`, into `decided`
+/// ([`AntigravityRetry::settle`] reads it). Sends nothing itself: the turn
+/// loop does, from its own branch, so neither the cut nor the request can
+/// hold up a Stop the loop is handling.
 ///
-/// Nothing is sent when the turn is stopped first (`stop`, the turn's
-/// `retry_stop`: a Stop hands this pending answer to a background task, which
-/// must not send it): the answer is then an error, as for a resend the turn
-/// dropped. Nor when the session has moved
-/// on from the failure at `position` meanwhile (a sub-agent's message woke it,
-/// and it is driving itself again): the answer is then a bare `end_turn`,
-/// `moved_on` is set so no failure read after it is continued, and the turn
-/// ends on that failure as it would have without the retry. The
-/// request is built only once both are ruled out, because a request goes on
-/// the wire the moment it is sent; `cut` (the retry banner marked
-/// `echoed_in_reply`, with where to emit it) goes out just before it, so the
-/// failure's reply chunk leaves the reply only when a continued reply is to
-/// follow.
-#[allow(clippy::too_many_arguments)]
-fn continue_after_antigravity_failure(
-    cx: ConnectionTo<Agent>,
-    session_id: SessionId,
+/// Answers an error when the turn is stopped first (`stop`, the turn's
+/// `retry_stop`: a Stop hands this pending answer to a background task), as
+/// for a resend the turn dropped. Otherwise a bare `end_turn`, having decided
+/// [`ANTIGRAVITY_CONTINUE_SEND`] while that failure is still the newest
+/// thing the trajectory holds, or [`ANTIGRAVITY_CONTINUE_MOVED_ON`] once
+/// anything ran after it (a sub-agent's message woke the session and it is
+/// driving itself again, another client prompted it).
+fn antigravity_continue_wait(
     rounds: AntigravityRounds,
     position: usize,
     delay_ms: u64,
     stop: CancellationToken,
-    moved_on: Arc<std::sync::atomic::AtomicBool>,
-    cut: Option<(Arc<RwLock<SessionState>>, EventEmitter, AcpEvent)>,
+    decided: Arc<std::sync::atomic::AtomicU8>,
 ) -> PromptAnswer {
     Box::pin(async move {
         let stopped = || {
@@ -19967,29 +20043,31 @@ fn continue_after_antigravity_failure(
         if stop.is_cancelled() {
             return Err(stopped());
         }
-        if !still_failed {
-            moved_on.store(true, std::sync::atomic::Ordering::Release);
-            return Ok(agent_client_protocol::schema::v1::PromptResponse::new(
-                StopReason::EndTurn,
-            ));
-        }
-        if let Some((state, emitter, event)) = cut {
-            emit_with_state(&state, &emitter, event).await;
-            // The emit yields too.
-            if stop.is_cancelled() {
-                return Err(stopped());
-            }
-        }
-        let request = PromptRequest::new(
-            session_id,
-            vec![ContentBlock::Text(
-                agent_client_protocol::schema::v1::TextContent::new(
-                    crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT,
-                ),
-            )],
+        decided.store(
+            if still_failed {
+                ANTIGRAVITY_CONTINUE_SEND
+            } else {
+                ANTIGRAVITY_CONTINUE_MOVED_ON
+            },
+            std::sync::atomic::Ordering::Release,
         );
-        cx.send_request_to(Agent, request).block_task().await
+        Ok(agent_client_protocol::schema::v1::PromptResponse::new(
+            StopReason::EndTurn,
+        ))
     })
+}
+
+/// What codeg asks a live Antigravity session after a transient failure
+/// ([`crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT`]).
+fn antigravity_continue_request(session_id: SessionId) -> PromptRequest {
+    PromptRequest::new(
+        session_id,
+        vec![ContentBlock::Text(
+            agent_client_protocol::schema::v1::TextContent::new(
+                crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT,
+            ),
+        )],
+    )
 }
 
 /// The `session/update` params an [`OPENCODE_CHILD_UPDATE_METHOD`] notification
@@ -56269,6 +56347,38 @@ mod tests {
         // failed for `codeg-cli` and the assistant engine) and cuts it once.
         assert_eq!(agy.cuts(), 0);
         assert!(failures[0].echoed_in_reply);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        agy.shutdown().await;
+    }
+
+    // Moved on to a round that went through (another client's), the turn
+    // still ends on the failure it was to continue past, as it would have
+    // without the retry: its chunk is cut by the record, which marks the
+    // `end_turn` failed, and is not handed back as the turn's answer.
+    #[tokio::test]
+    async fn an_antigravity_turn_whose_session_moved_on_to_a_success_still_ends_failed() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        crate::parsers::antigravity::append_test_round(
+            agy.dir.path(),
+            AGY_RETRY_SESSION,
+            chrono::Utc::now(),
+            "from another client",
+            crate::parsers::antigravity::TestRoundEnd::Reply("fine"),
+        );
+        let end = agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        assert_eq!(agy.cuts(), 0);
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
+        assert!(failures[0].echoed_in_reply);
+        assert_eq!(agy.state.read().await.last_assistant_text, None);
         assert_eq!(
             turn_completes(&agy.seen),
             vec![(end, "end_turn".to_string())]
