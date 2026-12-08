@@ -3610,14 +3610,7 @@ function reducer(
         answer && answer.extensions.length > 0
           ? answer.extensions
           : (known?.extensions ?? [])
-      // No stored original keeps one the client already holds: a steered
-      // note carries its own (it keeps no row, deltas D84), and a lookup a
-      // history load started before the note arrived answers nothing.
-      const original = answer
-        ? answer.original
-        : typeof known?.original === "string"
-          ? known.original
-          : null
+      const original = answer ? answer.original : null
       if (
         known &&
         known.original === original &&

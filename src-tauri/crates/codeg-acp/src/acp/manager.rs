@@ -5767,13 +5767,6 @@ impl ConnectionManager {
         let record_blocks = had_blocks
             .then(|| crate::acp::user_blocks_from_prompt(&wire_blocks))
             .filter(|projected| crate::acp::feedback::attachment_bytes(projected) > 0);
-        // What a history load needs to keep the send id of this steer's
-        // persisted copy (E2E-R-mac N1), taken before the admission moves
-        // into the task; recorded there once the agent took the steer.
-        let note_rewrite = admission
-            .as_ref()
-            .and_then(|admitted| admitted.rewrite.as_ref())
-            .map(prompt_admission::NoteRewrite::of);
         let conn_id_for_task = conn_id.to_string();
         let handle = tokio::spawn(async move {
             let outcome: Result<FeedbackItem, AcpError> = async {
@@ -5844,16 +5837,6 @@ impl ConnectionManager {
                              this session"
                         );
                         state.write().await.native_steering_available = false;
-                    }
-                }
-                // Consumed: a history load keeps the send id its persisted
-                // copy carries, so the mark every client holds for it live
-                // stays once the turn ends — recorded here, in the detached
-                // task, whether or not the caller is still waiting.
-                if let Some(note) = note_rewrite {
-                    let conversation_id = state.read().await.conversation_id;
-                    if let Some(conversation_id) = conversation_id {
-                        prompt_admission::remember_delivered_note_rewrite(conversation_id, note);
                     }
                 }
                 let mut item = FeedbackItem::new_delivered(
