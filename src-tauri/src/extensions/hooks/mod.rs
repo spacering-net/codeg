@@ -168,6 +168,10 @@ impl ExtensionHooks for HookChain {
         if *self.deps.booting.borrow() {
             return true;
         }
+        // The switches are read before and after the snapshot (E2Efix5): one
+        // noted when the request came, whose instance the snapshot then had
+        // nothing of, is found even if it ended in between.
+        let noted_before = (self.deps.switching.as_ref())();
         let (set, _starting) = chain::snapshot(&self.deps);
         let mut participants = chain::participants(&set, event, &self.deps.handlers);
         if event == HookEvent::PermissionRequest {
@@ -176,9 +180,13 @@ impl ExtensionHooks for HookChain {
             participants.retain(|participant| self.auto_answers(participant.active.instance()));
         }
         // Likewise while an extension that may take part is between its old
-        // and its new activation (E2Efix5); read after the snapshot, so one
-        // that left it meanwhile is found.
-        !participants.is_empty() || !chain::missing_switches(&self.deps, event, &set).is_empty()
+        // and its new activation.
+        !participants.is_empty()
+            || !chain::missing_switches(&self.deps, event, &set).is_empty()
+            || noted_before.iter().any(|switch| {
+                set.get(&switch.instance).is_none()
+                    && chain::switch_concerns(&self.deps, switch, event)
+            })
     }
 
     fn auto_answer_permissions(&self, instance: &InstanceId) -> bool {
@@ -1528,6 +1536,43 @@ mod tests {
             result.trace
         );
         assert_eq!(result.deps.iter().cloned().collect::<Vec<_>>(), vec![a]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_switch_back_after_the_wait_is_asked_at_its_turn() {
+        let fx = Fixture::new();
+        let a = fx.add(prompt_ext("acme.a"));
+        fx.runtime(&a)
+            .reply_after(HOOK_RUN, Duration::from_secs(1), json!({}));
+        let old = extension("acme.b", vec![denying(HookEvent::PromptBefore)], Vec::new());
+        let instance = old.activation.instance.clone();
+        let serial = fx.begin_switch(&instance, Some(old.clone()));
+
+        let chain = Arc::clone(&fx.chain);
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        // Not through in five seconds; it comes back while acme.a works.
+        tokio::time::sleep(Duration::from_millis(5500)).await;
+        let next = next_of(&old);
+        assert!(fx
+            .gate
+            .publish(next.activation.clone(), || Ok::<(), ()>(()))
+            .is_ok());
+        let next = fx.add(next);
+        fx.runtime(&next)
+            .reply(HOOK_RUN, json!({ "deny": { "reason": "blocked" } }));
+        fx.end_switch(&instance, serial, false);
+        let result = running.await.expect("the chain task");
+
+        // What is current at its turn decides, and the result hangs on it.
+        assert_eq!(
+            result.deny,
+            Some(HookDenial {
+                instance: instance.clone(),
+                reason: "blocked".to_owned(),
+            })
+        );
+        assert!(result.deps.contains(&next));
+        assert!(!result.deps.contains(&old.activation));
     }
 
     #[tokio::test(start_paused = true)]

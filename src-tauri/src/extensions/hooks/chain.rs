@@ -100,7 +100,11 @@ fn participant_of(
 /// does (one without a stand-in may take part in anything), and, for
 /// `permission.request`, its "answer permissions automatically" switch is
 /// on.
-fn switch_concerns(deps: &HookChainDeps, switch: &SwitchInProgress, event: HookEvent) -> bool {
+pub(super) fn switch_concerns(
+    deps: &HookChainDeps,
+    switch: &SwitchInProgress,
+    event: HookEvent,
+) -> bool {
     if event == HookEvent::PermissionRequest && !(deps.auto_answer.as_ref())(&switch.instance) {
         return false;
     }
@@ -251,6 +255,10 @@ fn snapshot_with(
 /// that fail meanwhile) and at the switches.
 const BOOT_LOOK: Duration = Duration::from_millis(50);
 
+/// How many more snapshots a chain takes after its startup deadline while
+/// the board keeps moving under it.
+const LATE_RETAKES: u32 = 3;
+
 /// What a chain saw while it waited ([`wait_for_starts`]).
 #[derive(Default)]
 struct Observed {
@@ -354,9 +362,8 @@ pub(super) struct StandIn {
 /// Of the state switches a chain waited for (`seen`), those that take part
 /// through their stand-in, given the activations it took (`set`, read
 /// before this): one `set` has no entry for that ended
-/// `SwitchEnd::Failed`, or that is still noted, or whose new activation
-/// only came after the snapshot, now that the wait is over (plan §7.1:
-/// waited for at most 5 s, then `onError`). One that ended
+/// `SwitchEnd::Failed`, or that is still noted now that the wait is over
+/// (plan §7.1: waited for at most 5 s, then `onError`). One that ended
 /// otherwise (a stop took it over, the eligibility check refused it) takes
 /// no part; one whose instance `set` has (the old activation, the new start
 /// or the new activation) takes part as that. A switch without a stand-in
@@ -387,11 +394,11 @@ fn switch_failures(
         {
             continue;
         }
-        // Still noted, or back only after the snapshot: not through in time.
+        // Still noted: not through in time. (One that came back after the
+        // snapshot moved the board, and the snapshot was taken again.)
         let message = if noted
             .iter()
             .any(|now| now.instance == instance && now.serial == serial)
-            || deps.gate.current(&instance).is_some()
         {
             format!(
                 "the extension was restarting (reload, update or enable) and did not start again within {} s",
@@ -864,6 +871,7 @@ impl ChainRun {
         let began = Instant::now();
         let startup_deadline = began + STARTUP_WAIT;
         let mut observed = Observed::default();
+        let mut retakes = 0_u32;
         let (set, pending) = loop {
             wait_for_starts(deps, event, startup_deadline, &mut observed).await;
             let (set, pending) = snapshot_with(deps, observed.starts.clone());
@@ -873,16 +881,24 @@ impl ChainRun {
             let missing = missing_switches(deps, event, &set);
             let waiting = !missing.is_empty();
             observed.note_switches(missing);
-            // A switch seen earlier that came back after the snapshot (its
-            // new activation is current, the snapshot has nothing of it):
-            // take the snapshot again.
-            let late = observed.switches.iter().any(|switch| {
-                set.get(&switch.instance).is_none() && deps.gate.current(&switch.instance).is_some()
-            });
-            if (!waiting && !late) || Instant::now() >= startup_deadline {
+            // The board moved since the snapshot (an activation came back,
+            // or went, while the switches were read): take it again, so a
+            // switch that published and was released in between is not
+            // missed. After the deadline only a few more times, no waiting.
+            let moved = deps.activations.current().version != set.version;
+            if !waiting && !moved {
                 break (set, pending);
             }
-            tokio::time::sleep_until((Instant::now() + BOOT_LOOK).min(startup_deadline)).await;
+            if Instant::now() >= startup_deadline {
+                retakes += 1;
+                if !moved || retakes > LATE_RETAKES {
+                    break (set, pending);
+                }
+                continue;
+            }
+            if !moved {
+                tokio::time::sleep_until((Instant::now() + BOOT_LOOK).min(startup_deadline)).await;
+            }
         };
         // Also what was starting when the snapshot was taken (published
         // early, D82, it is the board's entry and not pending): 5 s from the
@@ -946,6 +962,29 @@ impl ChainRun {
         let auto_answer_only = self.auto_answer_only;
         let instance = participant.active.instance();
         let admit = move || !auto_answer_only || chain.auto_answers(instance);
+        // A stand-in (E2Efix5): whatever of its instance is current at its
+        // turn decides (the policy in force now, a dependency like any);
+        // nothing current, it fails while its switch still stands, else it
+        // takes no part.
+        let current: Participant;
+        let (participant, stand_in_failure) = match self
+            .stand_ins
+            .iter()
+            .find(|stand_in| stand_in.activation == participant.active.activation)
+        {
+            None => (participant, None),
+            Some(stand_in) => match current_participant(chain.deps(), instance, payload.event()) {
+                Some(Some(found)) => {
+                    current = found;
+                    (&current, None)
+                }
+                Some(None) => return Step::Skipped,
+                None if stand_in_holds(chain.deps(), instance, stand_in) => {
+                    (participant, Some(stand_in.message.clone()))
+                }
+                None => return Step::Skipped,
+            },
+        };
         let activation = &participant.active.activation;
         let pending = self.pending.contains(activation);
         // A start in progress, or anything the chain already waited for, is
@@ -961,19 +1000,9 @@ impl ChainRun {
         // ask it.
         let published_before = pending && chain.deps().gate.is_valid(activation);
         let mut got_process = false;
-        let stand_in = self
-            .stand_ins
-            .iter()
-            .find(|stand_in| stand_in.activation == *activation);
-        let outcome = match stand_in {
-            // Its switch was ended by a stop since (it is not noted any more,
-            // did not fail, and nothing of the instance is current): the
-            // extension is going away and decides nothing.
-            Some(stand_in) if !stand_in_holds(chain.deps(), instance, stand_in) => {
-                StepOutcome::Skipped
-            }
+        let outcome = match stand_in_failure {
             // Never asked (revoked, or never published).
-            Some(stand_in) if admit() => failed(HookFailure::NotRunning, stand_in.message.clone()),
+            Some(message) if admit() => failed(HookFailure::NotRunning, message),
             Some(_) => StepOutcome::Skipped,
             None => {
                 run_participant_within(
@@ -1041,17 +1070,31 @@ impl ChainRun {
     }
 }
 
-/// Whether `stand_in`'s failure still stands at its turn: its switch is
-/// still noted, or ended failed, or an activation of `instance` is current
-/// (it came back too late). A switch ended `Done` with nothing current was
-/// ended by a stop (or refused by the eligibility check) after the wait:
-/// the stand-in takes no part.
+/// Whether `stand_in`'s failure still stands at its turn (nothing of
+/// `instance` is current then): its switch is still noted, or ended
+/// failed. One ended `Done` with nothing current was ended by a stop (or
+/// refused by the eligibility check) after the wait: the stand-in takes no
+/// part.
 fn stand_in_holds(deps: &HookChainDeps, instance: &InstanceId, stand_in: &StandIn) -> bool {
     (deps.switching.as_ref())()
         .iter()
         .any(|switch| switch.instance == *instance && switch.serial == stand_in.serial)
         || (deps.switch_failed.as_ref())(instance, stand_in.serial)
-        || deps.gate.current(instance).is_some()
+}
+
+/// The activation of `instance` current now (on the board and valid in the
+/// gate), as a participant of `event` (`Some(None)` when it does not take
+/// part); `None` when nothing of it is current.
+fn current_participant(
+    deps: &HookChainDeps,
+    instance: &InstanceId,
+    event: HookEvent,
+) -> Option<Option<Participant>> {
+    let set = deps.activations.current();
+    let active = set
+        .get(instance)
+        .filter(|active| deps.gate.is_valid(&active.activation))?;
+    Some(participant_of(Arc::clone(active), event, &deps.handlers))
 }
 
 #[cfg(test)]

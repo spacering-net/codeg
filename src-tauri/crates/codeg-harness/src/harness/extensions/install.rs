@@ -44,7 +44,7 @@ use codeg_extension::install::{
 };
 use codeg_extension::layout::{new_op_id, ExtensionsLayout};
 use codeg_extension::manifest::{AgentDistribution, PackageRules};
-use codeg_extension::runtime::RevokeReason;
+use codeg_extension::runtime::{ActivationSpec, LaunchSettings, Revision, RevokeReason, RunMode};
 use codeg_extension::tree_hash::{digest_tree, ExecutableBits};
 use serde_json::Map;
 use tokio_util::sync::CancellationToken;
@@ -520,8 +520,23 @@ async fn commit(
     };
     let lease = transition::acquire(ctx, &instance, op).await?;
     // Before anything is written or drained (E2Efix5): the hook chain waits
-    // for the instance while nothing of it is current.
-    transition::note_switch(ctx, &lease, None);
+    // for the instance while nothing of it is current, for the hooks the
+    // staged manifest declares and its grants allow.
+    let coming = ActivationSpec {
+        instance: instance.clone(),
+        revision: Revision::Installed {
+            content_sha256: pending.staged.content_sha256.clone(),
+        },
+        package_dir: ctx
+            .layout
+            .revision_dir(&pending.staged.manifest.id, &pending.staged.content_sha256),
+        data_dir: ctx.layout.data_dir(&instance),
+        manifest: Arc::new(pending.staged.manifest.clone()),
+        granted: pending.staged.grants.capabilities.clone(),
+        settings: LaunchSettings::default(),
+        mode: RunMode::Normal,
+    };
+    transition::note_switch(ctx, &lease, Some(&coming));
     transition::set_switch_target(ctx, &lease, pending.staged.manifest.version.to_string());
     transition::announce(ctx, Some(&instance));
     // Reinstalling the same tree may replace a damaged directory: what runs
