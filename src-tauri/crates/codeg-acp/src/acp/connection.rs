@@ -17023,14 +17023,21 @@ async fn run_conversation_loop(
                                     );
                                     continue;
                                 }
-                                // Unless a steer sent meanwhile answered:
-                                // its answer is the turn's, read as any.
-                                Some(AntigravityContinue::MovedOn(round))
-                                    if !mid_turn.answered() =>
-                                {
-                                    Some(round)
+                                Some(AntigravityContinue::MovedOn { round, cut }) => {
+                                    if mid_turn.answered() {
+                                        // A steer sent meanwhile answered:
+                                        // its answer is the turn's, read as
+                                        // any, and the failure's chunk is no
+                                        // part of it.
+                                        if let Some(event) = cut {
+                                            emit_with_state(state, emitter, event).await;
+                                        }
+                                        None
+                                    } else {
+                                        Some(round)
+                                    }
                                 }
-                                Some(AntigravityContinue::MovedOn(_)) | None => None,
+                                None => None,
                             };
                             // Kimi Code running a turn of its own — one it
                             // started before showing anything, or a stopped
@@ -19901,8 +19908,12 @@ const ANTIGRAVITY_CONTINUE_MOVED_ON: u8 = 2;
 enum AntigravityContinue {
     /// Emit `cut` (if any) and send the continue.
     Send { cut: Option<AcpEvent> },
-    /// Send nothing, and end the turn on this failure.
-    MovedOn(crate::parsers::antigravity::RoundFailure),
+    /// Send nothing, and end the turn on this failure, or, when a steer
+    /// answered the turn meanwhile, on that answer with `cut` emitted first.
+    MovedOn {
+        round: crate::parsers::antigravity::RoundFailure,
+        cut: Option<AcpEvent>,
+    },
 }
 
 impl AntigravityRetry {
@@ -19961,7 +19972,7 @@ impl AntigravityRetry {
             ANTIGRAVITY_CONTINUE_SEND => Some(AntigravityContinue::Send { cut }),
             ANTIGRAVITY_CONTINUE_MOVED_ON => {
                 self.moved_on = true;
-                Some(AntigravityContinue::MovedOn(round))
+                Some(AntigravityContinue::MovedOn { round, cut })
             }
             _ => None,
         }
