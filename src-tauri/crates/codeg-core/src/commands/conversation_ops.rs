@@ -752,7 +752,22 @@ pub async fn create_conversation_core(
         .await
         .map_err(AppCommandError::from)?;
     drop(ext_title);
+    emit_conversation_created(model.id);
     Ok(model.id)
+}
+
+/// `conversation.created` (plan §6.4, §7.6) for a row just written. Who
+/// created it is not known here; the projection reads what the row says
+/// (its `source`, an extension's origin row).
+fn emit_conversation_created(conversation_id: i32) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::ConversationCreated {
+                conversation_id,
+                origin: None,
+            },
+        );
+    }
 }
 
 /// [`create_conversation_core`] for the conversation a check of a message
@@ -772,7 +787,7 @@ pub async fn create_check_conversation_core(
         Some(folder) => detect_git_branch(&folder.path).await,
         None => None,
     };
-    conversation_service::create_check(
+    let model = conversation_service::create_check(
         conn,
         checked_conversation_id,
         folder_id,
@@ -781,7 +796,9 @@ pub async fn create_check_conversation_core(
         git_branch,
     )
     .await
-    .map_err(AppCommandError::from)
+    .map_err(AppCommandError::from)?;
+    emit_conversation_created(model.id);
+    Ok(model)
 }
 
 /// Result of [`create_chat_conversation_core`]: the new conversation id plus the
@@ -907,6 +924,7 @@ async fn create_chat_conversation_inner(
                 return Err(AppCommandError::from(create_err));
             }
         };
+    emit_conversation_created(model.id);
 
     Ok(CreateChatConversationResult {
         conversation_id: model.id,

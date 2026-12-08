@@ -647,9 +647,41 @@ pub async fn remove_folder_from_history_core(
     db: &AppDatabase,
     path: String,
 ) -> Result<(), AppCommandError> {
+    // `workspace.archived` (plan §6.4, §7.6) needs the folder's id, which
+    // the soft delete below hides: read it first, only when an extension
+    // wants the event.
+    let archived = if codeg_extension::events::backend_events_enabled() {
+        live_folder_id_at(db, &path).await
+    } else {
+        None
+    };
     folder_service::remove_folder(&db.conn, &path)
         .await
-        .map_err(AppCommandError::from)
+        .map_err(AppCommandError::from)?;
+    if let Some(folder_id) = archived {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorkspaceArchived {
+                folder_id: Some(folder_id),
+                path,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// The live (not deleted) folder row registered at exactly `path`, as
+/// [`folder_service::remove_folder`] finds it.
+async fn live_folder_id_at(db: &AppDatabase, path: &str) -> Option<i32> {
+    use crate::db::entities::folder;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    folder::Entity::find()
+        .filter(folder::Column::Path.eq(path))
+        .filter(folder::Column::DeletedAt.is_null())
+        .one(&db.conn)
+        .await
+        .ok()
+        .flatten()
+        .map(|row| row.id)
 }
 
 pub async fn list_open_folders_core(
@@ -686,10 +718,26 @@ pub async fn open_folder_core(
     let entry = folder_service::add_folder(&db.conn, &path)
         .await
         .map_err(AppCommandError::from)?;
-    folder_service::get_folder_by_id(&db.conn, entry.id)
+    let detail = folder_service::get_folder_by_id(&db.conn, entry.id)
         .await
         .map_err(AppCommandError::from)?
-        .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))
+        .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))?;
+    emit_workspace_opened(&detail);
+    Ok(detail)
+}
+
+/// `workspace.opened` (plan §6.4, §7.6) for a folder just opened. Who
+/// opened it is not known here.
+fn emit_workspace_opened(detail: &FolderDetail) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorkspaceOpened {
+                folder_id: detail.id,
+                path: detail.path.clone(),
+                origin: None,
+            },
+        );
+    }
 }
 
 /// Open a freshly created git worktree directory as a folder, recording the
@@ -830,10 +878,12 @@ pub async fn open_folder_by_id_core(
     folder_service::set_folder_open(&db.conn, folder_id, true)
         .await
         .map_err(AppCommandError::from)?;
-    folder_service::get_folder_by_id(&db.conn, folder_id)
+    let detail = folder_service::get_folder_by_id(&db.conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
-        .ok_or_else(|| AppCommandError::not_found(format!("Folder {folder_id} not found")))
+        .ok_or_else(|| AppCommandError::not_found(format!("Folder {folder_id} not found")))?;
+    emit_workspace_opened(&detail);
+    Ok(detail)
 }
 
 pub async fn remove_folder_from_workspace_core(
@@ -855,6 +905,15 @@ pub async fn remove_folder_from_workspace_core(
     folder_service::set_folder_open(&db.conn, folder_id, false)
         .await
         .map_err(AppCommandError::from)?;
+    // `workspace.closed` (plan §6.4, §7.6).
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorkspaceClosed {
+                folder_id,
+                path: folder_path.clone(),
+            },
+        );
+    }
 
     // Atomically drop this folder's open tabs + bump the version (always, as a
     // barrier so a concurrent stale save can't resurrect them) + snapshot, in one
@@ -2213,6 +2272,10 @@ pub async fn git_worktree_add(
     // in-flight guard), so a caller that goes away (a dropped HTTP request)
     // cannot release the guard while git is still adding the worktree.
     let created = admitted.path.clone();
+    // `worktree.created` (plan §6.4, §7.6) once git made it; the folder is
+    // registered by the frontend afterwards, so it has no id yet.
+    let created_branch =
+        codeg_extension::events::backend_events_enabled().then(|| branch_name.clone());
     tokio::spawn(async move {
         let result = git_worktree_add_at(path, branch_name, admitted.path.clone(), base).await;
         drop(admitted);
@@ -2220,6 +2283,17 @@ pub async fn git_worktree_add(
     })
     .await
     .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))??;
+    if let Some(branch) = created_branch {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeCreated {
+                folder_id: None,
+                repository_folder_id: None,
+                path: created.clone(),
+                branch: Some(branch),
+                origin: codeg_extension::hooks::Origin::User,
+            },
+        );
+    }
     Ok(created)
 }
 
@@ -3588,6 +3662,21 @@ pub async fn git_remove_worktree_core(
             }
         }
         removal.worktree_path = Some(worktree_path.clone());
+        // `worktree.archived` (plan §6.4, §7.6): removed by a person from
+        // the branch menu.
+        if codeg_extension::events::backend_events_enabled() {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::WorktreeArchived {
+                    folder_id: wt_folder.as_ref().map(|folder| folder.id),
+                    repository_folder_id: wt_folder.as_ref().and_then(|folder| folder.parent_id),
+                    path: wt_folder
+                        .as_ref()
+                        .map_or_else(|| worktree_path.clone(), |folder| folder.path.clone()),
+                    branch: Some(branch_name.clone()),
+                    origin: codeg_extension::hooks::Origin::User,
+                },
+            );
+        }
 
         // Only the "delete everything" variant drops the folder: removing just
         // the checkout is how you free a branch while keeping the workspace

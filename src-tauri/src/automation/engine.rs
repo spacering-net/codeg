@@ -736,6 +736,19 @@ impl AutomationEngine {
                 let wt = open_worktree_folder_core(&self.db, wt_path, root_folder_id)
                     .await
                     .map_err(|e| e.to_string())?;
+                // `worktree.created` (plan §6.4, §7.6). The branch is the
+                // one checked out there (a retry adds a suffix to it).
+                if codeg_extension::events::backend_events_enabled() {
+                    codeg_extension::events::emit_backend_event(
+                        codeg_extension::events::BackendEvent::WorktreeCreated {
+                            folder_id: Some(wt.id),
+                            repository_folder_id: Some(root_folder_id),
+                            path: wt.path.clone(),
+                            branch: None,
+                            origin: codeg_extension::hooks::Origin::Automation,
+                        },
+                    );
+                }
                 Ok(ResolvedCwd {
                     folder_id: wt.id,
                     working_dir: wt.path,

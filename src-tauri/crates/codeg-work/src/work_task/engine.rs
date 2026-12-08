@@ -2375,6 +2375,7 @@ impl TaskEngine {
         let wt = open_worktree_folder_core(&self.db, wt_path, task.folder_id)
             .await
             .map_err(|e| e.to_string())?;
+        emit_worktree_created(&wt, root.id, &branch_used);
         work_task_service::attach_worktree(
             &self.db.conn,
             task.id,
@@ -2623,6 +2624,7 @@ impl TaskEngine {
                 return Ok(None);
             }
         };
+        emit_worktree_created(&wt, root.id, branch);
         // Re-attach under the ORIGINAL base: the branch's history is diffed
         // against it, and re-recording today's HEAD would misstate the change
         // set the review shows.
@@ -4943,6 +4945,7 @@ impl TaskEngine {
             .await;
             return;
         }
+        emit_worktree_archived(task, wt_id, &wt.path);
         converge_worktree_removal(&self.db, &self.emitter, task_id, wt_id, task.folder_id, &wt.path)
             .await;
     }
@@ -7721,6 +7724,7 @@ impl TaskEngine {
             .await;
             return true;
         }
+        emit_worktree_archived(&task, wt_id, &wt.path);
 
         converge_worktree_removal(
             &self.db,
@@ -7968,6 +7972,38 @@ impl TaskEngine {
 struct WorktreeRef {
     folder_id: i32,
     path: String,
+}
+
+/// `worktree.created` (plan §6.4, §7.6) for a task worktree Codeg just
+/// created and registered as folder `wt`.
+fn emit_worktree_created(wt: &crate::models::FolderDetail, root_id: i32, branch: &str) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeCreated {
+                folder_id: Some(wt.id),
+                repository_folder_id: Some(root_id),
+                path: wt.path.clone(),
+                branch: Some(branch.to_owned()),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        );
+    }
+}
+
+/// `worktree.archived` (plan §6.4, §7.6) for `task`'s worktree (folder
+/// `wt_id` at `path`), removed by its cleanup.
+fn emit_worktree_archived(task: &crate::db::entities::work_task::Model, wt_id: i32, path: &str) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeArchived {
+                folder_id: Some(wt_id),
+                repository_folder_id: Some(task.folder_id),
+                path: path.to_owned(),
+                branch: task.work_branch.clone(),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        );
+    }
 }
 
 /// Converge DB + clients once a task worktree is off disk: the shared sequence

@@ -5,36 +5,53 @@
 //! prompt send that creates a conversation row.
 //!
 //! Owner after K2: W1. K2 put one call of these functions at each entry;
-//! their bodies are what W1 writes. Until then (and whenever extensions are
-//! off: `codeg_extension::hooks::workspace::workspace_hook_bridge()` is the
-//! empty bridge, or `wants(event)` is false) every function returns its
-//! input unchanged without awaiting anything, so the entries behave exactly
-//! as before.
+//! W1 wrote their bodies. Whenever extensions are off (no bridge installed,
+//! or `wants(event)` is false) every function returns its input unchanged
+//! without awaiting anything, so the entries behave exactly as before.
 //!
-//! What W1 implements behind these signatures:
-//! - ask the bridge (`wants`, then the chain), build the input (ids as
-//!   decimal strings, `AgentType::as_wire`), and commit the merged result
-//!   through `bridge.gate.commit(result.deps.as_slice(), InFlightKind::
-//!   HookResult, …)` at the moment it is used; a revoked dependency means:
-//!   run the chain again once, then fall back to the original value;
-//! - `worktree_create_before`: a path an extension chose is checked with
-//!   `check_redirect_path` and must not exist yet; `chosen_by_extension` is
-//!   true then, and the caller does not retry under another name when it is
-//!   taken; a `deny` is [`WorkspaceHookDenied`] (final: no retry);
-//! - `workspace_open_before`: the same for the folder path;
-//! - `conversation_create_before` runs the chain without any lock (the
-//!   manager calls it before `prompt_lock`), [`use_conversation_title`] only
-//!   commits (synchronous, safe under the lock) and hands back a
-//!   [`CommittedTitle`] whose guard the caller holds until the row has the
-//!   title, and [`conversation_title`] does both for callers that hold no
-//!   lock;
-//! - leave the visible trace (plan §7.1 "留痕") and the §6.4 events
-//!   (`worktree.created`, `workspace.opened`, `conversation.created`, …) at
-//!   the emit points W1 owns.
+//! # How a result is used
+//!
+//! - The chain runs without any lock; its merged result is committed through
+//!   `bridge.gate.commit(result.deps.as_slice(), InFlightKind::HookResult, …)`
+//!   at the moment it is used (plan §7.1 "结果作废"). A revoked dependency
+//!   means: run the chain once more (a new input, a new disk check); revoked
+//!   again: the original value (a `deny` counts only once committed too).
+//! - A path an extension chose is checked on disk *before* the commit (the
+//!   commit's critical section must not do I/O): a worktree's must not exist
+//!   yet and must not resolve into `.git` (`check_redirect_target`); a
+//!   folder to open must be an existing directory outside `.git`
+//!   (`check_open_target`). A path that fails is a refusal naming the
+//!   extension that chose it: the caller fails, with no retry under another
+//!   name (plan §7.6).
+//! - A worktree's in-flight guard travels in [`AdmittedWorktree`] until
+//!   `git worktree add` returns; a folder's path is used at once; a title's
+//!   guard travels in [`CommittedTitle`] until the row is written.
+//! - `conversation_create_before` only runs the chain (the manager calls it
+//!   before `prompt_lock`), [`use_conversation_title`] only commits
+//!   (synchronous, safe under the lock, never runs the chain again: deltas
+//!   D84), and [`conversation_title`] does both for callers holding no lock.
+//!
+//! # Trace (plan §7.1 "留痕")
+//!
+//! A refusal reaches the user through the caller's error path
+//! ([`WorkspaceHookDenied`]'s message names the extension and its reason).
+//! A path or a title an extension chose is logged (target
+//! `codeg_lib::extensions::hooks`). The persistent activity record is the
+//! timeline items' job (B2, deltas D80).
 
-use codeg_extension::gate::InFlightGuard;
-use codeg_extension::hooks::workspace::ConversationCreateHookResult;
-use codeg_extension::hooks::{ConversationCreateKind, Origin};
+use std::convert::Infallible;
+
+use codeg_extension::capability::HookEvent;
+use codeg_extension::gate::{CommitError, InFlightGuard, InFlightKind, RevocationGate};
+use codeg_extension::hooks::workspace::{
+    check_open_target, check_redirect_target, workspace_hook_bridge,
+    workspace_hook_bridge_installed, ConversationCreateHookResult, ConversationCreateInput,
+    RedirectPathError, WorkspaceHookBridge, WorkspaceHooks, WorkspaceOpenInput,
+    WorktreeCreateInput,
+};
+use codeg_extension::hooks::{
+    ConversationCreateKind, HookAction, HookDenial, HookDeps, HookTraceEntry, Origin,
+};
 
 use crate::app_error::AppCommandError;
 use crate::models::agent::AgentType;
@@ -159,40 +176,188 @@ impl std::fmt::Debug for CommittedTitle {
     }
 }
 
+/// How many times a chain runs for one use: once, and once more when its
+/// result was revoked before it could be used (plan §7.1 "结果作废").
+const CHAIN_RUNS: usize = 2;
+
 /// `worktree.create.before` for one candidate path. Call it for every
 /// candidate (a retry with a suffix is a new candidate), before creating
 /// anything.
 ///
-/// Errors: [`WorkspaceHookDenied`] when an extension refused.
+/// Errors: [`WorkspaceHookDenied`] when an extension refused, or when the
+/// path an extension chose is taken or resolves into `.git`.
 pub async fn worktree_create_before(
     candidate: WorktreeCandidate,
 ) -> Result<AdmittedWorktree, WorkspaceHookDenied> {
-    // NOT_IMPLEMENTED(W1)
-    Ok(AdmittedWorktree {
-        path: candidate.path,
-        chosen_by_extension: false,
-        guard: None,
-    })
+    if !workspace_hook_bridge_installed() {
+        return Ok(unchanged_worktree(candidate));
+    }
+    let bridge = workspace_hook_bridge();
+    if !bridge.wants(HookEvent::WorktreeCreateBefore) {
+        return Ok(unchanged_worktree(candidate));
+    }
+    worktree_create_before_with(bridge, candidate).await
+}
+
+/// [`worktree_create_before`] on `bridge` (tests pass their own: the
+/// process-wide bridge is never installed in tests).
+pub(crate) async fn worktree_create_before_with(
+    bridge: &WorkspaceHookBridge,
+    candidate: WorktreeCandidate,
+) -> Result<AdmittedWorktree, WorkspaceHookDenied> {
+    for _ in 0..CHAIN_RUNS {
+        let result = bridge
+            .hooks
+            .worktree_create_before(worktree_input(&candidate))
+            .await;
+        // Checked before the commit: blocking I/O has no place in the
+        // gate's critical section.
+        let chosen = match (&result.deny, &result.path) {
+            (None, Some(path)) if *path != candidate.path => {
+                let checked = check_target(path.clone(), Target::NewWorktree).await;
+                Some((path.clone(), checked))
+            }
+            _ => None,
+        };
+        let Some(guard) = commit(&bridge.gate, &result.deps) else {
+            continue;
+        };
+        if let Some(denial) = result.deny {
+            return Err(denied(denial));
+        }
+        let Some((path, checked)) = chosen else {
+            return Ok(AdmittedWorktree {
+                path: candidate.path,
+                chosen_by_extension: false,
+                guard: held(guard, &result.deps),
+            });
+        };
+        let by = chooser(&result.trace, is_changed_path);
+        if let Err(error) = checked {
+            return Err(WorkspaceHookDenied {
+                instance: by,
+                reason: refused_path(&path, &error),
+            });
+        }
+        tracing::info!(
+            target: "codeg_lib::extensions::hooks",
+            extension = %by,
+            "worktree.create.before: the worktree for {} goes to {path} instead of {}",
+            candidate.branch,
+            candidate.path
+        );
+        return Ok(AdmittedWorktree {
+            path,
+            chosen_by_extension: true,
+            guard: held(guard, &result.deps),
+        });
+    }
+    tracing::info!(
+        target: "codeg_lib::extensions::hooks",
+        "worktree.create.before: the extensions' answer was revoked twice; \
+         creating the worktree at {} as Codeg would",
+        candidate.path
+    );
+    Ok(unchanged_worktree(candidate))
 }
 
 /// `workspace.open.before` for a folder about to be opened by its path:
 /// the path to open.
 ///
-/// Errors: [`WorkspaceHookDenied`] when an extension refused.
+/// Errors: [`WorkspaceHookDenied`] when an extension refused, or when the
+/// folder an extension chose is not an existing directory outside `.git`.
 pub async fn workspace_open_before(path: String) -> Result<String, WorkspaceHookDenied> {
-    // NOT_IMPLEMENTED(W1)
+    if !workspace_hook_bridge_installed() {
+        return Ok(path);
+    }
+    let bridge = workspace_hook_bridge();
+    if !bridge.wants(HookEvent::WorkspaceOpenBefore) {
+        return Ok(path);
+    }
+    workspace_open_before_with(bridge, path).await
+}
+
+/// [`workspace_open_before`] on `bridge`.
+pub(crate) async fn workspace_open_before_with(
+    bridge: &WorkspaceHookBridge,
+    path: String,
+) -> Result<String, WorkspaceHookDenied> {
+    for _ in 0..CHAIN_RUNS {
+        let result = bridge
+            .hooks
+            .workspace_open_before(WorkspaceOpenInput { path: path.clone() })
+            .await;
+        let chosen = match (&result.deny, &result.path) {
+            (None, Some(other)) if *other != path => {
+                let checked = check_target(other.clone(), Target::Folder).await;
+                Some((other.clone(), checked))
+            }
+            _ => None,
+        };
+        let Some(guard) = commit(&bridge.gate, &result.deps) else {
+            continue;
+        };
+        // The caller registers the path right away (`add_folder`): nothing
+        // of the result stays in flight.
+        drop(guard);
+        if let Some(denial) = result.deny {
+            return Err(denied(denial));
+        }
+        let Some((other, checked)) = chosen else {
+            return Ok(path);
+        };
+        let by = chooser(&result.trace, is_changed_path);
+        if let Err(error) = checked {
+            return Err(WorkspaceHookDenied {
+                instance: by,
+                reason: refused_path(&other, &error),
+            });
+        }
+        tracing::info!(
+            target: "codeg_lib::extensions::hooks",
+            extension = %by,
+            "workspace.open.before: opening {other} instead of {path}"
+        );
+        return Ok(other);
+    }
+    tracing::info!(
+        target: "codeg_lib::extensions::hooks",
+        "workspace.open.before: the extensions' answer was revoked twice; opening {path}"
+    );
     Ok(path)
 }
 
 /// Runs `conversation.create.before` without using the result (no lock may
 /// be held: the manager calls it before `prompt_lock`). `None` when no
-/// extension handles the hook.
+/// extension handles the hook, or none chose a title.
 pub async fn conversation_create_before(
     candidate: ConversationCandidate,
 ) -> Option<ConversationTitleAdmission> {
-    let _ = candidate;
-    // NOT_IMPLEMENTED(W1)
-    None
+    if !workspace_hook_bridge_installed() {
+        return None;
+    }
+    let bridge = workspace_hook_bridge();
+    if !bridge.wants(HookEvent::ConversationCreateBefore) {
+        return None;
+    }
+    conversation_create_before_with(bridge, candidate).await
+}
+
+/// [`conversation_create_before`] on `bridge`.
+pub(crate) async fn conversation_create_before_with(
+    bridge: &WorkspaceHookBridge,
+    candidate: ConversationCandidate,
+) -> Option<ConversationTitleAdmission> {
+    let result = bridge
+        .hooks
+        .conversation_create_before(conversation_input(&candidate))
+        .await;
+    // No extension chose a title: nothing to admit.
+    if result.title.is_some() {
+        Some(ConversationTitleAdmission { result })
+    } else {
+        None
+    }
 }
 
 /// Commits a [`conversation_create_before`] answer when the caller decided
@@ -200,61 +365,642 @@ pub async fn conversation_create_before(
 /// with its in-flight guard, if its activations are all still current
 /// (`RevocationGate::commit` with the result's `deps`); `None` otherwise, and
 /// the caller keeps its default title (the chain is not run again under the
-/// lock). Synchronous. The caller writes `CommittedTitle::current()` and keeps
-/// the value alive until the row has it.
+/// lock, deltas D84). Synchronous. The caller writes
+/// `CommittedTitle::current()` and keeps the value alive until the row has
+/// it.
 pub fn use_conversation_title(
     admission: Option<ConversationTitleAdmission>,
 ) -> Option<CommittedTitle> {
-    let _ = admission;
-    // NOT_IMPLEMENTED(W1)
-    None
+    let admission = admission?;
+    use_conversation_title_with(&workspace_hook_bridge().gate, admission)
+}
+
+/// [`use_conversation_title`] through `gate`.
+pub(crate) fn use_conversation_title_with(
+    gate: &RevocationGate,
+    admission: ConversationTitleAdmission,
+) -> Option<CommittedTitle> {
+    let ConversationCreateHookResult {
+        title, deps, trace, ..
+    } = admission.result;
+    let title = title?;
+    let guard = commit(gate, &deps)?;
+    log_title(&title, &trace);
+    Some(CommittedTitle::new(title, held(guard, &deps)))
 }
 
 /// [`conversation_create_before`] then [`use_conversation_title`], for a
 /// caller that holds no lock (`create_conversation_core`): the title to
 /// save instead of `candidate.title`, if an extension chose one, held until
-/// the row is written.
+/// the row is written. A result revoked before its use runs the chain once
+/// more.
 pub async fn conversation_title(candidate: ConversationCandidate) -> Option<CommittedTitle> {
-    let _ = candidate;
-    // NOT_IMPLEMENTED(W1)
+    if !workspace_hook_bridge_installed() {
+        return None;
+    }
+    let bridge = workspace_hook_bridge();
+    if !bridge.wants(HookEvent::ConversationCreateBefore) {
+        return None;
+    }
+    conversation_title_with(bridge, candidate).await
+}
+
+/// [`conversation_title`] on `bridge`.
+pub(crate) async fn conversation_title_with(
+    bridge: &WorkspaceHookBridge,
+    candidate: ConversationCandidate,
+) -> Option<CommittedTitle> {
+    for _ in 0..CHAIN_RUNS {
+        let ConversationCreateHookResult {
+            title, deps, trace, ..
+        } = bridge
+            .hooks
+            .conversation_create_before(conversation_input(&candidate))
+            .await;
+        // No extension chose a title: nothing to use, nothing to commit.
+        let title = title?;
+        let Some(guard) = commit(&bridge.gate, &deps) else {
+            continue;
+        };
+        log_title(&title, &trace);
+        return Some(CommittedTitle::new(title, held(guard, &deps)));
+    }
+    tracing::info!(
+        target: "codeg_lib::extensions::hooks",
+        "conversation.create.before: the extensions' answer was revoked twice; \
+         keeping Codeg's title"
+    );
     None
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn unchanged_worktree(candidate: WorktreeCandidate) -> AdmittedWorktree {
+    AdmittedWorktree {
+        path: candidate.path,
+        chosen_by_extension: false,
+        guard: None,
+    }
+}
+
+fn worktree_input(candidate: &WorktreeCandidate) -> WorktreeCreateInput {
+    WorktreeCreateInput {
+        folder_id: candidate.folder_id.map(|id| id.to_string()),
+        repository_path: candidate.repository_path.clone(),
+        path: candidate.path.clone(),
+        branch: candidate.branch.clone(),
+        origin: candidate.origin.clone(),
+    }
+}
+
+fn conversation_input(candidate: &ConversationCandidate) -> ConversationCreateInput {
+    ConversationCreateInput {
+        agent: candidate.agent.as_wire().into_owned(),
+        folder_id: candidate.folder_id.map(|id| id.to_string()),
+        kind: candidate.kind,
+        parent_conversation_id: candidate.parent_conversation_id.map(|id| id.to_string()),
+        title: candidate.title.clone(),
+    }
+}
+
+/// Commits a merged result's use: its guard, or `None` when one of its
+/// activations is no longer current (the result must not be used).
+fn commit(gate: &RevocationGate, deps: &HookDeps) -> Option<InFlightGuard> {
+    match gate.commit(deps.as_slice(), InFlightKind::HookResult, |_| {
+        Ok::<(), Infallible>(())
+    }) {
+        Ok(committed) => Some(committed.guard),
+        Err(CommitError::Revoked { activation }) => {
+            tracing::info!(
+                target: "codeg_lib::extensions::hooks",
+                "a workspace hook result of {activation} was revoked before it was used"
+            );
+            None
+        }
+        Err(CommitError::Effect(never)) => match never {},
+    }
+}
+
+/// The guard to keep: `None` when no extension took part (nothing to
+/// revoke, the guard is inert).
+fn held(guard: InFlightGuard, deps: &HookDeps) -> Option<InFlightGuard> {
+    if deps.is_empty() {
+        None
+    } else {
+        Some(guard)
+    }
+}
+
+fn denied(denial: HookDenial) -> WorkspaceHookDenied {
+    let reason = if denial.reason.trim().is_empty() {
+        "no reason given".to_owned()
+    } else {
+        denial.reason
+    };
+    WorkspaceHookDenied {
+        instance: denial.instance.to_string(),
+        reason,
+    }
+}
+
+fn is_changed_path(action: &HookAction) -> bool {
+    matches!(action, HookAction::ChangedPath { .. })
+}
+
+fn is_changed_title(action: &HookAction) -> bool {
+    matches!(action, HookAction::ChangedTitle { .. })
+}
+
+/// The extension whose `action` is the last one of its kind in `trace`.
+fn chooser(trace: &[HookTraceEntry], action: fn(&HookAction) -> bool) -> String {
+    trace
+        .iter()
+        .rev()
+        .find(|entry| action(&entry.action))
+        .map_or_else(
+            || "an extension".to_owned(),
+            |entry| entry.instance.to_string(),
+        )
+}
+
+fn log_title(title: &str, trace: &[HookTraceEntry]) {
+    tracing::info!(
+        target: "codeg_lib::extensions::hooks",
+        extension = %chooser(trace, is_changed_title),
+        "conversation.create.before: the new conversation is titled {title:?}"
+    );
+}
+
+fn refused_path(path: &str, error: &RedirectPathError) -> String {
+    match error {
+        RedirectPathError::Taken => format!("{path} (chosen by the extension) already exists"),
+        other => format!("{path} (chosen by the extension) cannot be used: {other}"),
+    }
+}
+
+/// Which disk rule a path an extension chose must pass.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    /// A worktree to create: nothing there yet.
+    NewWorktree,
+    /// A folder to open: an existing directory.
+    Folder,
+}
+
+/// The disk check of a path an extension chose, off the async threads.
+async fn check_target(path: String, target: Target) -> Result<(), RedirectPathError> {
+    tokio::task::spawn_blocking(move || match target {
+        Target::NewWorktree => check_redirect_target(&path),
+        Target::Folder => check_open_target(&path),
+    })
+    .await
+    .unwrap_or_else(|error| Err(RedirectPathError::Unresolvable(error.to_string())))
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "W1: pending"]
-    fn ext_workspace_neutral_while_no_bridge_is_installed() {
-        // No bridge installed: every function returns its input unchanged
-        // and `chosen_by_extension` is false.
+    use std::sync::Arc;
+
+    use codeg_extension::events::{backend_events_enabled, capture, BackendEvent};
+    use codeg_extension::gate::ExpectedActivation;
+    use codeg_extension::hooks::workspace::{WorkspaceOpenHookResult, WorktreeCreateHookResult};
+    use codeg_extension::ids::ActivationRef;
+    use codeg_extension::testing::hooks::trace;
+    use codeg_extension::testing::{activation, instance, FakeWorkspaceHooks, WorkspaceHookCall};
+
+    use super::*;
+    use crate::app_error::AppErrorCode;
+    use crate::db::test_helpers::fresh_in_memory_db;
+    use crate::web::event_bridge::EventEmitter;
+
+    fn bridge() -> (Arc<FakeWorkspaceHooks>, WorkspaceHookBridge) {
+        let hooks = FakeWorkspaceHooks::new();
+        let bridge = WorkspaceHookBridge {
+            hooks: hooks.clone(),
+            gate: Arc::new(RevocationGate::new()),
+        };
+        (hooks, bridge)
     }
 
-    #[test]
-    #[ignore = "W1: pending"]
-    fn ext_workspace_worktree_path_from_an_extension_must_be_free() {
-        // FakeWorkspaceHooks returns an existing directory as `path`: the
-        // seam refuses it (an error, not a silent fallback); a free absolute
-        // path comes back with `chosen_by_extension: true`.
+    /// Publishes `instance_id`'s activation `activation_id` in `gate`.
+    fn published(gate: &RevocationGate, instance_id: &str, activation_id: &str) -> ActivationRef {
+        let reference = activation(instance_id, activation_id);
+        gate.publish(reference.clone(), || Ok::<(), Infallible>(()))
+            .expect("published");
+        reference
     }
 
-    #[test]
-    #[ignore = "W1: pending"]
-    fn ext_workspace_worktree_deny_is_final() {
-        // A deny becomes `WorkspaceHookDenied` naming the extension; it
-        // converts to `permission_denied`.
+    fn revoke(gate: &RevocationGate, instance_id: &str) {
+        drop(
+            gate.revoke(&instance(instance_id), &ExpectedActivation::Current)
+                .expect("revoked"),
+        );
     }
 
-    #[test]
-    #[ignore = "W1: pending"]
-    fn ext_workspace_revoked_result_is_not_used() {
-        // The hook's dependency is revoked between the chain and the use:
-        // the chain runs once more; revoked again: the original value.
+    fn deps_of(by: &ActivationRef) -> HookDeps {
+        std::iter::once(by.clone()).collect()
     }
 
-    #[test]
-    #[ignore = "W1: pending"]
-    fn ext_workspace_title_is_used_only_while_its_activations_are_current() {
-        // `use_conversation_title` answers the title with a current
-        // activation, `None` after the activation was revoked.
+    fn path_in(dir: &tempfile::TempDir, name: &str) -> String {
+        dir.path().join(name).to_string_lossy().into_owned()
+    }
+
+    fn worktree(path: &str) -> WorktreeCandidate {
+        WorktreeCandidate {
+            folder_id: Some(3),
+            repository_path: "/repo".to_owned(),
+            path: path.to_owned(),
+            branch: "task/7".to_owned(),
+            origin: Origin::Task,
+        }
+    }
+
+    fn redirected(by: &ActivationRef, path: &str) -> WorktreeCreateHookResult {
+        WorktreeCreateHookResult {
+            path: Some(path.to_owned()),
+            deny: None,
+            deps: deps_of(by),
+            trace: vec![trace(
+                by,
+                HookEvent::WorktreeCreateBefore,
+                HookAction::ChangedPath {
+                    path: path.to_owned(),
+                },
+            )],
+        }
+    }
+
+    fn worktree_denied(by: &ActivationRef, reason: &str) -> WorktreeCreateHookResult {
+        WorktreeCreateHookResult {
+            path: None,
+            deny: Some(HookDenial {
+                instance: by.instance.clone(),
+                reason: reason.to_owned(),
+            }),
+            deps: deps_of(by),
+            trace: Vec::new(),
+        }
+    }
+
+    fn conversation() -> ConversationCandidate {
+        ConversationCandidate {
+            agent: AgentType::ClaudeCode,
+            folder_id: Some(3),
+            kind: ConversationCreateKind::Regular,
+            parent_conversation_id: None,
+            title: Some("hello".to_owned()),
+        }
+    }
+
+    fn titled(by: &ActivationRef, title: &str) -> ConversationCreateHookResult {
+        ConversationCreateHookResult {
+            title: Some(title.to_owned()),
+            deps: deps_of(by),
+            trace: vec![trace(
+                by,
+                HookEvent::ConversationCreateBefore,
+                HookAction::ChangedTitle {
+                    title: title.to_owned(),
+                },
+            )],
+        }
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_neutral_while_no_bridge_is_installed() {
+        assert!(!workspace_hook_bridge_installed());
+        let admitted = worktree_create_before(worktree("/repo-task-7"))
+            .await
+            .expect("admitted");
+        assert_eq!(admitted.path, "/repo-task-7");
+        assert!(!admitted.chosen_by_extension);
+        assert!(admitted.guard.is_none());
+        assert_eq!(
+            workspace_open_before("/repo".to_owned()).await,
+            Ok("/repo".to_owned())
+        );
+        assert!(conversation_create_before(conversation()).await.is_none());
+        assert!(use_conversation_title(None).is_none());
+        assert!(conversation_title(conversation()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_worktree_path_from_an_extension_must_be_free() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let taken = path_in(&dir, "taken");
+        std::fs::create_dir(&taken).expect("an existing directory");
+        let free = path_in(&dir, "free");
+        let asked = path_in(&dir, "repo-task-7");
+        let (hooks, bridge) = bridge();
+        let a = published(&bridge.gate, "acme.a", "a1");
+        hooks.on_worktree_create(vec![redirected(&a, &taken), redirected(&a, &free)]);
+
+        let refused = worktree_create_before_with(&bridge, worktree(&asked))
+            .await
+            .expect_err("a taken path fails the creation");
+        assert_eq!(refused.instance, "acme.a");
+        assert!(
+            refused.reason.contains(&taken) && refused.reason.contains("already exists"),
+            "{}",
+            refused.reason
+        );
+        assert_eq!(hooks.calls().len(), 1, "no retry under another name");
+        assert_eq!(
+            hooks.calls(),
+            vec![WorkspaceHookCall::WorktreeCreate(WorktreeCreateInput {
+                folder_id: Some("3".to_owned()),
+                repository_path: "/repo".to_owned(),
+                path: asked.clone(),
+                branch: "task/7".to_owned(),
+                origin: Origin::Task,
+            })]
+        );
+
+        let admitted = worktree_create_before_with(&bridge, worktree(&asked))
+            .await
+            .expect("a free path is used");
+        assert_eq!(admitted.path, free);
+        assert!(admitted.chosen_by_extension);
+        assert!(admitted.guard.is_some());
+        assert_eq!(bridge.gate.in_flight(&a), 1, "held until the add returns");
+        drop(admitted);
+        assert_eq!(bridge.gate.in_flight(&a), 0);
+
+        // An extension that kept the path: the candidate, still guarded.
+        hooks.on_worktree_create(vec![WorktreeCreateHookResult {
+            deps: deps_of(&a),
+            ..WorktreeCreateHookResult::default()
+        }]);
+        let admitted = worktree_create_before_with(&bridge, worktree(&asked))
+            .await
+            .expect("kept");
+        assert_eq!(admitted.path, asked);
+        assert!(!admitted.chosen_by_extension);
+        assert!(admitted.guard.is_some());
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_worktree_deny_is_final() {
+        let (hooks, bridge) = bridge();
+        let a = published(&bridge.gate, "acme.a", "a1");
+        hooks.on_worktree_create(vec![worktree_denied(&a, "the board is frozen")]);
+
+        let refused = worktree_create_before_with(&bridge, worktree("/repo-task-7"))
+            .await
+            .expect_err("denied");
+        assert_eq!(
+            refused,
+            WorkspaceHookDenied {
+                instance: "acme.a".to_owned(),
+                reason: "the board is frozen".to_owned(),
+            }
+        );
+        assert_eq!(
+            refused.to_string(),
+            "extension acme.a refused: the board is frozen"
+        );
+        assert_eq!(hooks.calls().len(), 1, "a deny runs no second chain");
+        let error = AppCommandError::from(refused);
+        assert!(matches!(error.code, AppErrorCode::PermissionDenied));
+        assert!(error.message.contains("the board is frozen"));
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_revoked_result_is_not_used() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let asked = path_in(&dir, "repo-task-7");
+        let chosen = path_in(&dir, "elsewhere");
+        let (hooks, bridge) = bridge();
+        let a1 = published(&bridge.gate, "acme.a", "a1");
+        hooks.on_worktree_create(vec![redirected(&a1, &chosen)]);
+        revoke(&bridge.gate, "acme.a");
+
+        // Revoked at both uses: the candidate, as if no extension answered.
+        let admitted = worktree_create_before_with(&bridge, worktree(&asked))
+            .await
+            .expect("the candidate");
+        assert_eq!(admitted.path, asked);
+        assert!(!admitted.chosen_by_extension);
+        assert!(admitted.guard.is_none());
+        assert_eq!(hooks.calls().len(), 2, "the chain ran once more");
+
+        // Revoked once: the second run's (current) answer is used.
+        let a2 = published(&bridge.gate, "acme.a", "a2");
+        hooks.on_worktree_create(vec![redirected(&a1, &chosen), redirected(&a2, &chosen)]);
+        let admitted = worktree_create_before_with(&bridge, worktree(&asked))
+            .await
+            .expect("the second answer");
+        assert_eq!(admitted.path, chosen);
+        assert!(admitted.chosen_by_extension);
+        assert_eq!(hooks.calls().len(), 4);
+        drop(admitted);
+
+        // A revoked deny refuses nothing.
+        hooks.on_worktree_create(vec![worktree_denied(&a1, "stale")]);
+        let admitted = worktree_create_before_with(&bridge, worktree(&asked))
+            .await
+            .expect("a revoked deny lets the creation through");
+        assert_eq!(admitted.path, asked);
+
+        // The folder and the title follow the same rule.
+        hooks.on_workspace_open(WorkspaceOpenHookResult {
+            deny: Some(HookDenial {
+                instance: a1.instance.clone(),
+                reason: "stale".to_owned(),
+            }),
+            deps: deps_of(&a1),
+            ..WorkspaceOpenHookResult::default()
+        });
+        assert_eq!(
+            workspace_open_before_with(&bridge, asked.clone()).await,
+            Ok(asked.clone())
+        );
+        hooks.on_conversation_create(titled(&a1, "stale"));
+        assert!(conversation_title_with(&bridge, conversation())
+            .await
+            .is_none());
+        hooks.on_conversation_create(titled(&a2, "Sprint 12"));
+        let title = conversation_title_with(&bridge, conversation())
+            .await
+            .expect("a current title");
+        assert_eq!(title.current(), Some("Sprint 12"));
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_title_is_used_only_while_its_activations_are_current() {
+        let (hooks, bridge) = bridge();
+        let a = published(&bridge.gate, "acme.a", "a1");
+        hooks.on_conversation_create(titled(&a, "Sprint 12"));
+
+        let admission = conversation_create_before_with(&bridge, conversation()).await;
+        assert!(admission.is_some());
+        assert_eq!(
+            hooks.calls(),
+            vec![WorkspaceHookCall::ConversationCreate(
+                ConversationCreateInput {
+                    agent: "claude_code".to_owned(),
+                    folder_id: Some("3".to_owned()),
+                    kind: ConversationCreateKind::Regular,
+                    parent_conversation_id: None,
+                    title: Some("hello".to_owned()),
+                }
+            )]
+        );
+        let committed =
+            use_conversation_title_with(&bridge.gate, admission.clone().expect("an admission"))
+                .expect("the title is used");
+        assert_eq!(committed.current(), Some("Sprint 12"));
+        assert_eq!(
+            bridge.gate.in_flight(&a),
+            1,
+            "held until the row is written"
+        );
+
+        // Disabled while the title is held: it is not written.
+        revoke(&bridge.gate, "acme.a");
+        assert_eq!(committed.current(), None);
+        drop(committed);
+
+        // Disabled before the use: no title, and the chain is not run again.
+        assert!(
+            use_conversation_title_with(&bridge.gate, admission.expect("an admission")).is_none()
+        );
+        assert_eq!(hooks.calls().len(), 1);
+
+        // No extension chose a title: nothing to admit.
+        hooks.on_conversation_create(ConversationCreateHookResult::default());
+        assert!(conversation_create_before_with(&bridge, conversation())
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_open_path_from_an_extension_is_used_and_deny_refuses() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let asked = path_in(&dir, "asked");
+        let other = path_in(&dir, "other");
+        std::fs::create_dir(&other).expect("an existing directory");
+        let missing = path_in(&dir, "missing");
+        let (hooks, bridge) = bridge();
+        let a = published(&bridge.gate, "acme.a", "a1");
+        let changed = |path: &str| WorkspaceOpenHookResult {
+            path: Some(path.to_owned()),
+            deny: None,
+            deps: deps_of(&a),
+            trace: vec![trace(
+                &a,
+                HookEvent::WorkspaceOpenBefore,
+                HookAction::ChangedPath {
+                    path: path.to_owned(),
+                },
+            )],
+        };
+
+        hooks.on_workspace_open(changed(&other));
+        assert_eq!(
+            workspace_open_before_with(&bridge, asked.clone()).await,
+            Ok(other.clone())
+        );
+        assert_eq!(
+            hooks.calls(),
+            vec![WorkspaceHookCall::WorkspaceOpen(WorkspaceOpenInput {
+                path: asked.clone(),
+            })]
+        );
+        assert_eq!(bridge.gate.in_flight(&a), 0, "used at once");
+
+        // A folder that does not exist is refused, naming the extension.
+        hooks.on_workspace_open(changed(&missing));
+        let refused = workspace_open_before_with(&bridge, asked.clone())
+            .await
+            .expect_err("not a directory");
+        assert_eq!(refused.instance, "acme.a");
+        assert!(refused.reason.contains(&missing), "{}", refused.reason);
+
+        hooks.on_workspace_open(WorkspaceOpenHookResult {
+            deny: Some(HookDenial {
+                instance: a.instance.clone(),
+                reason: "not here".to_owned(),
+            }),
+            deps: deps_of(&a),
+            ..WorkspaceOpenHookResult::default()
+        });
+        assert_eq!(
+            workspace_open_before_with(&bridge, asked.clone()).await,
+            Err(WorkspaceHookDenied {
+                instance: "acme.a".to_owned(),
+                reason: "not here".to_owned(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_emit_points_record_workspace_and_conversation_events() {
+        let db = fresh_in_memory_db().await;
+        // Nothing installed and nothing captured: no event is wanted, so the
+        // emit points build none.
+        assert!(!backend_events_enabled());
+        let (events, _capture) = capture::record();
+        assert!(backend_events_enabled());
+
+        let path = "/tmp/codeg-w1-emit".to_owned();
+        let opened = super::super::folders::open_folder_core(&db, path.clone())
+            .await
+            .expect("opened");
+        let conversation_id = super::super::conversation_ops::create_conversation_core(
+            &db.conn,
+            opened.id,
+            AgentType::Codex,
+            Some("hi".to_owned()),
+        )
+        .await
+        .expect("created");
+        super::super::folders::remove_folder_from_workspace_core(
+            &EventEmitter::Noop,
+            &db,
+            opened.id,
+        )
+        .await
+        .expect("closed");
+        super::super::folders::open_folder_by_id_core(&db, opened.id)
+            .await
+            .expect("reopened");
+        super::super::folders::remove_folder_from_history_core(&db, path.clone())
+            .await
+            .expect("archived");
+        // Removing a path that is no longer in the history reports nothing.
+        super::super::folders::remove_folder_from_history_core(&db, path.clone())
+            .await
+            .expect("nothing to remove");
+
+        assert_eq!(
+            events.take(),
+            vec![
+                BackendEvent::WorkspaceOpened {
+                    folder_id: opened.id,
+                    path: path.clone(),
+                    origin: None,
+                },
+                BackendEvent::ConversationCreated {
+                    conversation_id,
+                    origin: None,
+                },
+                BackendEvent::WorkspaceClosed {
+                    folder_id: opened.id,
+                    path: Some(path.clone()),
+                },
+                BackendEvent::WorkspaceOpened {
+                    folder_id: opened.id,
+                    path: path.clone(),
+                    origin: None,
+                },
+                BackendEvent::WorkspaceArchived {
+                    folder_id: Some(opened.id),
+                    path,
+                },
+            ]
+        );
     }
 }

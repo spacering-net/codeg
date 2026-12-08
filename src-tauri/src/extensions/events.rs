@@ -40,14 +40,16 @@ use codeg_extension::api::tasks::TaskStatus;
 use codeg_extension::cli_wire::LogSource;
 use codeg_extension::events::{
     event_raw_input, AutomationRunFinishedEvent, AutomationRunStartedEvent, BackendEvent,
-    BackendEventSink, ConversationChangeKind, ConversationChangedEvent, ExtensionEvent,
-    GitCommittedEvent, GitPushedEvent, PermissionRequestedEvent, PermissionResolvedEvent,
-    SessionErrorEvent, SessionEvent, TaskChangeKind, TaskChangedEvent, ToolCalledEvent,
-    ToolUpdatedEvent, TurnCompletedEvent, TurnOrigin,
+    BackendEventSink, ConversationChangeKind, ConversationChangedEvent, ConversationCreatedEvent,
+    ExtensionEvent, GitCommittedEvent, GitPushedEvent, PermissionRequestedEvent,
+    PermissionResolvedEvent, SessionErrorEvent, SessionEvent, TaskChangeKind, TaskChangedEvent,
+    ToolCalledEvent, ToolUpdatedEvent, TurnCompletedEvent, TurnOrigin, WorkspaceEvent,
+    WorktreeEvent,
 };
 use codeg_extension::gate::RevocationGate;
 use codeg_extension::hooks::{
-    Origin, PermissionOption, PermissionOptionKind, PermissionToolCall, ToolLocation,
+    ConversationCreateKind, Origin, PermissionOption, PermissionOptionKind, PermissionToolCall,
+    ToolLocation,
 };
 use codeg_extension::ids::{ActivationRef, InstanceId};
 use codeg_extension::protocol::EVENT_DELIVER;
@@ -486,8 +488,122 @@ impl EventProjection {
                         .and_then(ConversationStatus::from_internal),
                 },
             )),
-            // Variants a later phase adds (workspace events) are not
-            // projected by this version.
+            BackendEvent::WorkspaceOpened {
+                folder_id,
+                path,
+                origin,
+            } => Some(ExtensionEvent::WorkspaceOpened(WorkspaceEvent {
+                folder_id: folder_id.to_string(),
+                path,
+                origin,
+            })),
+            BackendEvent::WorkspaceClosed { folder_id, path } => {
+                let path = match path {
+                    Some(path) => path,
+                    None => self.read_folder_path(folder_id).await?,
+                };
+                Some(ExtensionEvent::WorkspaceClosed(WorkspaceEvent {
+                    folder_id: folder_id.to_string(),
+                    path,
+                    origin: None,
+                }))
+            }
+            BackendEvent::WorkspaceArchived { folder_id, path } => {
+                // The emitter reads the id before the soft delete; once the
+                // row is deleted `folder_at` no longer finds it.
+                let folder_id = match folder_id {
+                    Some(id) => id,
+                    None => self.folder_at(&path).await?,
+                };
+                Some(ExtensionEvent::WorkspaceArchived(WorkspaceEvent {
+                    folder_id: folder_id.to_string(),
+                    path,
+                    origin: None,
+                }))
+            }
+            BackendEvent::WorktreeCreated {
+                folder_id,
+                repository_folder_id,
+                path,
+                branch,
+                origin,
+            } => {
+                let folder_id = match folder_id {
+                    Some(id) => Some(id),
+                    None => self.folder_at(&path).await,
+                };
+                let branch = match branch {
+                    Some(branch) => Some(branch),
+                    None => current_branch(&path).await,
+                };
+                Some(ExtensionEvent::WorktreeCreated(WorktreeEvent {
+                    folder_id: folder_id.map(|id| id.to_string()),
+                    repository_folder_id: repository_folder_id.map(|id| id.to_string()),
+                    path,
+                    branch,
+                    origin,
+                }))
+            }
+            BackendEvent::WorktreeArchived {
+                folder_id,
+                repository_folder_id,
+                path,
+                branch,
+                origin,
+            } => {
+                // The checkout is gone: no branch to read back from it.
+                let folder_id = match folder_id {
+                    Some(id) => Some(id),
+                    None => self.folder_at(&path).await,
+                };
+                Some(ExtensionEvent::WorktreeArchived(WorktreeEvent {
+                    folder_id: folder_id.map(|id| id.to_string()),
+                    repository_folder_id: repository_folder_id.map(|id| id.to_string()),
+                    path,
+                    branch,
+                    origin,
+                }))
+            }
+            BackendEvent::ConversationCreated {
+                conversation_id,
+                origin,
+            } => {
+                use crate::db::entities::conversation;
+                let row = conversation::Entity::find_by_id(conversation_id)
+                    .one(&self.deps.services.db.conn)
+                    .await
+                    .ok()
+                    .flatten()?;
+                // A row taken back right away (a refused first prompt) is
+                // not reported.
+                if row.deleted_at.is_some() {
+                    return None;
+                }
+                let origin = match origin {
+                    Some(origin) => Some(origin),
+                    None => self.conversation_origin(&row).await,
+                };
+                let delegated = row.kind == conversation::ConversationKind::Delegate;
+                Some(ExtensionEvent::ConversationCreated(
+                    ConversationCreatedEvent {
+                        conversation_id: conversation_id.to_string(),
+                        folder_id: Some(row.folder_id.to_string()),
+                        agent: row.agent_type,
+                        kind: if delegated {
+                            ConversationCreateKind::Delegation
+                        } else {
+                            ConversationCreateKind::Regular
+                        },
+                        parent_conversation_id: row
+                            .parent_id
+                            .filter(|_| delegated)
+                            .map(|id| id.to_string()),
+                        title: row.title,
+                        origin,
+                    },
+                ))
+            }
+            // Variants a later phase adds are not projected by this version.
             _ => None,
         }
     }
@@ -1180,6 +1296,41 @@ impl EventProjection {
             .flatten()
     }
 
+    /// The path of folder `folder_id` (deleted or not).
+    async fn read_folder_path(&self, folder_id: i32) -> Option<String> {
+        crate::db::entities::folder::Entity::find_by_id(folder_id)
+            .one(&self.deps.services.db.conn)
+            .await
+            .ok()
+            .flatten()
+            .map(|row| row.path)
+    }
+
+    /// Who created a conversation, when its row says: the extension of an
+    /// extension's conversation (`extension_conversation_origin`, written
+    /// right after the row), else the row's `source` (`codeg-cli`, the
+    /// personal assistant). `None` when neither says.
+    async fn conversation_origin(
+        &self,
+        row: &crate::db::entities::conversation::Model,
+    ) -> Option<Origin> {
+        use crate::db::entities::{conversation, extension_conversation_origin};
+        let by_extension = extension_conversation_origin::Entity::find_by_id(row.id)
+            .one(&self.deps.services.db.conn)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|origin| origin.instance_id.parse::<InstanceId>().ok());
+        if let Some(instance) = by_extension {
+            return Some(Origin::Extension { instance });
+        }
+        match row.source.as_deref() {
+            Some(conversation::SOURCE_CLI) => Some(Origin::Cli),
+            Some(conversation::SOURCE_PERSONAL_AGENT) => Some(Origin::Assistant),
+            _ => None,
+        }
+    }
+
     /// The registered (not deleted) folder whose path is `path`.
     async fn folder_at(&self, path: &str) -> Option<i32> {
         use crate::db::entities::folder;
@@ -1618,6 +1769,12 @@ fn is_backend_event(name: EventName) -> bool {
             | EventName::GitCommitted
             | EventName::GitPushed
             | EventName::ConversationChanged
+            | EventName::WorkspaceOpened
+            | EventName::WorkspaceClosed
+            | EventName::WorkspaceArchived
+            | EventName::WorktreeCreated
+            | EventName::WorktreeArchived
+            | EventName::ConversationCreated
     )
 }
 
@@ -2560,5 +2717,197 @@ mod tests {
         h.projection.publish(conversation_changed(1));
         assert_eq!(h.queued("acme.a"), Some(vec![conversation_changed(1)]));
         assert_eq!(h.queued("acme.b"), None);
+    }
+
+    #[tokio::test]
+    async fn events_workspace_backend_events_project_to_their_payloads() {
+        let h = harness(true).await;
+        let path = "/tmp/codeg-ev-workspace".to_owned();
+        let folder_id = seed_folder(&h.db, &path).await;
+        let workspace = |origin: Option<Origin>| WorkspaceEvent {
+            folder_id: folder_id.to_string(),
+            path: path.clone(),
+            origin,
+        };
+
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::WorkspaceOpened {
+                    folder_id,
+                    path: path.clone(),
+                    origin: Some(Origin::User),
+                })
+                .await,
+            Some(ExtensionEvent::WorkspaceOpened(workspace(Some(
+                Origin::User
+            ))))
+        );
+        // Closed without its path: read from the row.
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::WorkspaceClosed {
+                    folder_id,
+                    path: None,
+                })
+                .await,
+            Some(ExtensionEvent::WorkspaceClosed(workspace(None)))
+        );
+        // Archived without its id: found by the path while the row lives.
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::WorkspaceArchived {
+                    folder_id: None,
+                    path: path.clone(),
+                })
+                .await,
+            Some(ExtensionEvent::WorkspaceArchived(workspace(None)))
+        );
+        // ... and not at all when no folder has that path.
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::WorkspaceArchived {
+                    folder_id: None,
+                    path: "/tmp/codeg-ev-nowhere".to_owned(),
+                })
+                .await,
+            None
+        );
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::WorktreeCreated {
+                    folder_id: None,
+                    repository_folder_id: Some(1),
+                    path: path.clone(),
+                    branch: Some("task/7".to_owned()),
+                    origin: Origin::Task,
+                })
+                .await,
+            Some(ExtensionEvent::WorktreeCreated(WorktreeEvent {
+                folder_id: Some(folder_id.to_string()),
+                repository_folder_id: Some("1".to_owned()),
+                path: path.clone(),
+                branch: Some("task/7".to_owned()),
+                origin: Origin::Task,
+            }))
+        );
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::WorktreeArchived {
+                    folder_id: Some(folder_id),
+                    repository_folder_id: None,
+                    path: path.clone(),
+                    branch: None,
+                    origin: Origin::User,
+                })
+                .await,
+            Some(ExtensionEvent::WorktreeArchived(WorktreeEvent {
+                folder_id: Some(folder_id.to_string()),
+                repository_folder_id: None,
+                path: path.clone(),
+                branch: None,
+                origin: Origin::User,
+            }))
+        );
+
+        let conversation_id = crate::db::service::conversation_service::create(
+            &h.db.conn,
+            folder_id,
+            AgentType::Codex,
+            Some("fix login".to_owned()),
+            None,
+        )
+        .await
+        .expect("conversation")
+        .id;
+        let created = |origin: Option<Origin>| {
+            ExtensionEvent::ConversationCreated(ConversationCreatedEvent {
+                conversation_id: conversation_id.to_string(),
+                folder_id: Some(folder_id.to_string()),
+                agent: "codex".to_owned(),
+                kind: ConversationCreateKind::Regular,
+                parent_conversation_id: None,
+                title: Some("fix login".to_owned()),
+                origin,
+            })
+        };
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::ConversationCreated {
+                    conversation_id,
+                    origin: None,
+                })
+                .await,
+            Some(created(None))
+        );
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::ConversationCreated {
+                    conversation_id,
+                    origin: Some(Origin::User),
+                })
+                .await,
+            Some(created(Some(Origin::User)))
+        );
+        // No origin from the emitter: the row's source says who.
+        crate::db::service::conversation_service::set_source(
+            &h.db.conn,
+            conversation_id,
+            crate::db::entities::conversation::SOURCE_CLI,
+        )
+        .await
+        .expect("source");
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::ConversationCreated {
+                    conversation_id,
+                    origin: None,
+                })
+                .await,
+            Some(created(Some(Origin::Cli)))
+        );
+        // A row that does not exist is not reported.
+        assert_eq!(
+            h.projection
+                .project_backend(BackendEvent::ConversationCreated {
+                    conversation_id: conversation_id + 1000,
+                    origin: None,
+                })
+                .await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn events_workspace_names_are_backend_events() {
+        let workspace_names = [
+            EventName::WorkspaceOpened,
+            EventName::WorkspaceClosed,
+            EventName::WorkspaceArchived,
+            EventName::WorktreeCreated,
+            EventName::WorktreeArchived,
+            EventName::ConversationCreated,
+        ];
+        for name in workspace_names {
+            assert!(is_backend_event(name), "{name:?}");
+        }
+        assert!(!is_backend_event(EventName::SessionStarted));
+
+        // An extension subscribed to a workspace event alone makes the
+        // backend events wanted.
+        let h = harness(true).await;
+        h.activate(
+            "acme.a",
+            &[EventName::WorktreeCreated],
+            &[Capability::EventsWorkspace],
+            true,
+        );
+        let (tx, mut rx) = mpsc::channel(BACKEND_QUEUE_CAPACITY);
+        *lock(&h.projection.backend_tx) = Some(tx);
+        assert!(h.projection.enabled());
+        h.projection.emit(BackendEvent::WorkspaceArchived {
+            folder_id: Some(1),
+            path: "/tmp/codeg-ev-x".to_owned(),
+        });
+        assert!(rx.try_recv().is_ok());
     }
 }

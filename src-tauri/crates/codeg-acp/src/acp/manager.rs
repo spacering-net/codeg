@@ -2565,6 +2565,8 @@ impl ConnectionManager {
             let task_conn_id = conn_id.to_string();
             let task_delegation = delegation.clone();
             let task_selection = self.selection.clone();
+            // Who created the row Branch B may create, for `conversation.created`.
+            let task_origin = source.origin().cloned();
             let handle = tokio::spawn(async move {
                 // Holding the owned guard for the whole task is what shields the
                 // bind + publication from caller cancellation.
@@ -2739,6 +2741,20 @@ impl ConnectionManager {
                     // Branch B broadcast an `external_id: null` summary and a
                     // second upsert corrected it — this carries the complete
                     // summary first time.
+                    //
+                    // The extensions' `conversation.created` (plan §6.4,
+                    // §7.6) for a row Branch B created: sent with the same
+                    // announcement, never for an adopted row.
+                    if conversation_id.is_none()
+                        && codeg_extension::events::backend_events_enabled()
+                    {
+                        codeg_extension::events::emit_backend_event(
+                            codeg_extension::events::BackendEvent::ConversationCreated {
+                                conversation_id: linked_conversation_id,
+                                origin: task_origin.clone(),
+                            },
+                        );
+                    }
                     crate::commands::conversation_ops::emit_conversation_upsert(
                         &task_emitter,
                         &db_conn,

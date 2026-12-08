@@ -1189,6 +1189,7 @@ impl CliRunService {
             .map_err(|e| unavailable(e.to_string()))?;
             let id = detail.id;
             crate::commands::folders::emit_folder_upsert(&self.emitter, detail);
+            emit_worktree_created(worktree, id, root_id);
             return Ok(id);
         }
         let entry = folder_service::ensure_worktree_folder_closed(
@@ -1200,6 +1201,7 @@ impl CliRunService {
         .map_err(|e| unavailable(e.to_string()))?;
         crate::commands::folders::seed_worktree_alias(&self.db, entry.id, &worktree.workspace)
             .await;
+        emit_worktree_created(worktree, entry.id, root_id);
         Ok(entry.id)
     }
 
@@ -2890,6 +2892,22 @@ impl RunInner {
 struct TurnEnd {
     seq: u64,
     stop_reason: String,
+}
+
+/// `worktree.created` (plan §6.4, §7.6) for a run's worktree, once it is
+/// registered as folder `folder_id` under the workspace's root folder.
+fn emit_worktree_created(worktree: &RunWorktree, folder_id: i32, root_id: i32) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeCreated {
+                folder_id: Some(folder_id),
+                repository_folder_id: Some(root_id),
+                path: worktree.root.to_string_lossy().into_owned(),
+                branch: Some(worktree.branch.clone()),
+                origin: codeg_extension::hooks::Origin::Cli,
+            },
+        );
+    }
 }
 
 /// The subtype and error a stop settles a run with.
