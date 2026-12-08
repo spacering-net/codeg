@@ -1159,7 +1159,7 @@ impl CliRunService {
         } else if let Some(worktree) = worktree {
             // Nothing ran in it, and no conversation points at it.
             if super::worktree::remove(&worktree).await {
-                emit_worktree_archived(&worktree, worktree_folders);
+                super::worktree::emit_archived(&worktree, worktree_folders);
             }
             run.inner.lock().await.worktree = None;
         }
@@ -2917,24 +2917,6 @@ fn emit_worktree_created(worktree: &RunWorktree, folder_id: i32, root_id: i32) {
             codeg_extension::events::BackendEvent::WorktreeCreated {
                 folder_id: Some(folder_id),
                 repository_folder_id: Some(root_id),
-                path: worktree.root.to_string_lossy().into_owned(),
-                branch: Some(worktree.branch.clone()),
-                origin: codeg_extension::hooks::Origin::Cli,
-            },
-        );
-    }
-}
-
-/// `worktree.archived` (plan §6.4, §7.6) for a run's worktree that a failed
-/// launch took away again. `folders`: its folder and the workspace's root
-/// folder, when it had been registered (and announced as created); without
-/// them the extensions' projection looks the folder up by path.
-fn emit_worktree_archived(worktree: &RunWorktree, folders: Option<(i32, i32)>) {
-    if codeg_extension::events::backend_events_enabled() {
-        codeg_extension::events::emit_backend_event(
-            codeg_extension::events::BackendEvent::WorktreeArchived {
-                folder_id: folders.map(|(folder_id, _)| folder_id),
-                repository_folder_id: folders.map(|(_, root_id)| root_id),
                 path: worktree.root.to_string_lossy().into_owned(),
                 branch: Some(worktree.branch.clone()),
                 origin: codeg_extension::hooks::Origin::Cli,

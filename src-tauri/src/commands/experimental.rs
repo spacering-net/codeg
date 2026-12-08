@@ -343,14 +343,17 @@ mod tests {
         assert!(!ran, "not run while off");
 
         assert!(switch.set(true));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (flipped_tx, flipped_rx) = std::sync::mpsc::channel();
         let flipper = switch.clone();
         let mut flip = None;
         let written = switch.when_on(|| {
             flip = Some(std::thread::spawn(move || {
+                let _ = started_tx.send(());
                 flipper.set(false);
                 let _ = flipped_tx.send(());
             }));
+            started_rx.recv().expect("the switch-off is under way");
             // The switch-off waits for this work to end.
             assert!(
                 flipped_rx

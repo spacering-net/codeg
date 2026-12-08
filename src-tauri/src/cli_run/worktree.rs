@@ -119,7 +119,11 @@ pub async fn create(workspace: &str, name: &str, run_id: &str) -> Result<RunWork
                     branch,
                 };
                 if !workspace.is_dir() {
-                    remove(&made).await;
+                    // Made, then taken away again before the run could use
+                    // it (it was never registered as a folder).
+                    if remove(&made).await {
+                        emit_archived(&made, None);
+                    }
                     return Err(CliError::usage(
                         "workspace_not_in_worktree",
                         format!(
@@ -378,6 +382,25 @@ pub async fn remove(worktree: &RunWorktree) -> bool {
         }
     }
     checkout_removed
+}
+
+/// `worktree.archived` (plan §6.4, §7.6) for a run's worktree that its
+/// launch made and then took away again. `folders`: its folder and the
+/// workspace's root folder, when it had been registered (and announced as
+/// created); without them the extensions' projection looks the folder up by
+/// path. Not for a try whose checkout failed (`undo`): no worktree was made.
+pub(super) fn emit_archived(worktree: &RunWorktree, folders: Option<(i32, i32)>) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeArchived {
+                folder_id: folders.map(|(folder_id, _)| folder_id),
+                repository_folder_id: folders.map(|(_, root_id)| root_id),
+                path: worktree.root.to_string_lossy().into_owned(),
+                branch: Some(worktree.branch.clone()),
+                origin: codeg_extension::hooks::Origin::Cli,
+            },
+        );
+    }
 }
 
 /// The top of the repository `workspace` is in, and the workspace's path
@@ -713,5 +736,33 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.body.error.code, "workspace_not_in_worktree");
         assert!(!outer.path().join("repo-cli-x").exists());
+    }
+
+    /// The worktree made for a directory the HEAD lacks is taken away at
+    /// once; extensions hear it is gone.
+    #[tokio::test]
+    async fn a_worktree_taken_away_for_a_missing_directory_is_archived() {
+        use codeg_extension::events::{capture, BackendEvent};
+        let (_outer, repo) = repository();
+        let untracked = repo.join("new");
+        std::fs::create_dir_all(&untracked).unwrap();
+        let (recorder, _guard) = capture::record();
+        let err = create(&untracked.to_string_lossy(), "y", "8d0c7c2e")
+            .await
+            .unwrap_err();
+        assert_eq!(err.body.error.code, "workspace_not_in_worktree");
+        match &recorder.take()[..] {
+            [BackendEvent::WorktreeArchived {
+                folder_id: None,
+                repository_folder_id: None,
+                path,
+                branch,
+                origin: codeg_extension::hooks::Origin::Cli,
+            }] => {
+                assert!(path.ends_with("repo-cli-y"), "{path}");
+                assert_eq!(branch.as_deref(), Some("cli/y"));
+            }
+            other => panic!("one worktree.archived expected: {other:?}"),
+        }
     }
 }

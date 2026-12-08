@@ -59,6 +59,9 @@ export function ComposerUsageLimits({
 
   const report = useMemo(() => {
     if (!snapshot?.settings.enabled) return null
+    // Reads switched off for this agent: nothing, whichever report the
+    // session draws on (another agent sharing the login may still list it).
+    if (snapshot.settings.disabled_agents.includes(agentType)) return null
     if (sessionReportId)
       return snapshot.reports.find((r) => r.id === sessionReportId) ?? null
     if (!turnsDrawOnReport(agentType)) return null
