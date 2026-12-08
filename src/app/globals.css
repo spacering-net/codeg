@@ -4818,6 +4818,130 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   --pa-inset-hover: color-mix(in oklab, var(--foreground) 9%, transparent);
   --pa-inset-active: color-mix(in oklab, var(--foreground) 12%, transparent);
 }
+/* A card's colour by its kind (`CardMessage`'s `tone`: what needs an
+   answer amber, an acceptance green, a routine teal…): its head band
+   (`.pa-card-head`: `SheetHead`, `CARD_TITLE_BAND`; an assistant's
+   json-render card's header, `.pa-outer-card`) a faint wash of it, the
+   kind's icon and the small heading in its ink. An assistant's own card
+   (a brief, a report) is blue, as codeg's brief is, unless it sits in a
+   card of a kind. A
+   wash, not a colour of its own: over a workspace background image it
+   stays as see-through as the card under it. What a head says in a colour
+   of its own (a state's) keeps it, set on the words inside the head: these
+   rules are outside Tailwind's layers, so on the head itself they win over
+   any utility. */
+[data-pa-card-tone="amber"] {
+  --pa-card-tone: var(--color-amber-500);
+  --pa-card-ink: var(--color-amber-700);
+}
+.dark [data-pa-card-tone="amber"] {
+  --pa-card-tone: var(--color-amber-400);
+  --pa-card-ink: var(--color-amber-300);
+}
+[data-pa-card-tone="orange"] {
+  --pa-card-tone: var(--color-orange-500);
+  --pa-card-ink: var(--color-orange-700);
+}
+.dark [data-pa-card-tone="orange"] {
+  --pa-card-tone: var(--color-orange-400);
+  --pa-card-ink: var(--color-orange-300);
+}
+[data-pa-card-tone="rose"] {
+  --pa-card-tone: var(--color-rose-500);
+  --pa-card-ink: var(--color-rose-700);
+}
+.dark [data-pa-card-tone="rose"] {
+  --pa-card-tone: var(--color-rose-400);
+  --pa-card-ink: var(--color-rose-300);
+}
+[data-pa-card-tone="fuchsia"] {
+  --pa-card-tone: var(--color-fuchsia-500);
+  --pa-card-ink: var(--color-fuchsia-700);
+}
+.dark [data-pa-card-tone="fuchsia"] {
+  --pa-card-tone: var(--color-fuchsia-400);
+  --pa-card-ink: var(--color-fuchsia-300);
+}
+[data-pa-card-tone="violet"] {
+  --pa-card-tone: var(--color-violet-500);
+  --pa-card-ink: var(--color-violet-700);
+}
+.dark [data-pa-card-tone="violet"] {
+  --pa-card-tone: var(--color-violet-400);
+  --pa-card-ink: var(--color-violet-300);
+}
+[data-pa-card-tone="indigo"] {
+  --pa-card-tone: var(--color-indigo-500);
+  --pa-card-ink: var(--color-indigo-700);
+}
+.dark [data-pa-card-tone="indigo"] {
+  --pa-card-tone: var(--color-indigo-400);
+  --pa-card-ink: var(--color-indigo-300);
+}
+[data-pa-card-tone="blue"] {
+  --pa-card-tone: var(--color-blue-500);
+  --pa-card-ink: var(--color-blue-700);
+}
+.dark [data-pa-card-tone="blue"] {
+  --pa-card-tone: var(--color-blue-400);
+  --pa-card-ink: var(--color-blue-300);
+}
+[data-pa-card-tone="sky"] {
+  --pa-card-tone: var(--color-sky-500);
+  --pa-card-ink: var(--color-sky-700);
+}
+.dark [data-pa-card-tone="sky"] {
+  --pa-card-tone: var(--color-sky-400);
+  --pa-card-ink: var(--color-sky-300);
+}
+[data-pa-card-tone="cyan"] {
+  --pa-card-tone: var(--color-cyan-500);
+  --pa-card-ink: var(--color-cyan-700);
+}
+.dark [data-pa-card-tone="cyan"] {
+  --pa-card-tone: var(--color-cyan-400);
+  --pa-card-ink: var(--color-cyan-300);
+}
+[data-pa-card-tone="teal"] {
+  --pa-card-tone: var(--color-teal-500);
+  --pa-card-ink: var(--color-teal-700);
+}
+.dark [data-pa-card-tone="teal"] {
+  --pa-card-tone: var(--color-teal-400);
+  --pa-card-ink: var(--color-teal-300);
+}
+[data-pa-card-tone="emerald"] {
+  --pa-card-tone: var(--color-emerald-500);
+  --pa-card-ink: var(--color-emerald-700);
+}
+.dark [data-pa-card-tone="emerald"] {
+  --pa-card-tone: var(--color-emerald-400);
+  --pa-card-ink: var(--color-emerald-300);
+}
+:root {
+  --pa-card-tone-own: var(--color-blue-500);
+}
+.dark {
+  --pa-card-tone-own: var(--color-blue-400);
+}
+:where(.pa-card-head, .pa-outer-card > [data-slot="card-header"]) {
+  background-color: color-mix(
+    in oklab,
+    var(--pa-card-tone, var(--pa-card-tone-own)) 9%,
+    transparent
+  );
+}
+:where(.dark)
+  :where(.pa-card-head, .pa-outer-card > [data-slot="card-header"]) {
+  background-color: color-mix(
+    in oklab,
+    var(--pa-card-tone, var(--pa-card-tone-own)) 14%,
+    transparent
+  );
+}
+:where([data-pa-sheet-head]) {
+  color: var(--pa-card-ink, var(--muted-foreground));
+}
 [data-workspace-bg="on"] .pa-agent-bubble {
   background-color: color-mix(in oklab, var(--muted) 58%, transparent);
   box-shadow: inset 0 0 0 1px var(--border);

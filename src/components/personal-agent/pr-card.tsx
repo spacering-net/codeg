@@ -414,6 +414,7 @@ export function PrCard({ item }: { item: NoticeItem }) {
       }}
     >
       <CardMessage
+        tone="indigo"
         data-pa-pr={event}
         data-pa-pr-state={state}
         // Moved on since: a step back, the newer card the one to read.

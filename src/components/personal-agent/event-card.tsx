@@ -18,10 +18,12 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
+  ArrowUpRight,
   ChevronDown,
   ChevronUp,
   EyeOff,
   CornerDownRight,
+  CornerUpLeft,
   MoreHorizontal,
   Repeat,
   ShieldCheck,
@@ -274,6 +276,8 @@ function EventActions({
   next,
   review = false,
   work = null,
+  open = null,
+  tools = null,
 }: {
   strip: DispatchInfo | null
   /** The work as it is now, on its latest news: [Stop] while it moves. */
@@ -288,8 +292,16 @@ function EventActions({
    *  while it waits on the owner — the same as its rows' on the activity —
    *  and, ignored as it stands, its buttons folded away. */
   work?: DispatchInfo | null
+  /** Opens the work's session — the card's head no longer does: [View the
+   *  work session] among its buttons, unless the task card's are there
+   *  with the same one. */
+  open?: (() => void) | null
+  /** What else the card's head offered (the way to its source, making it
+   *  a routine, folding it): buttons of their own after the rest. */
+  tools?: ReactNode
 }) {
   const t = useTranslations("PersonalAgent.event")
+  const tTask = useTranslations("PersonalAgent.taskCard")
   const { readOnly } = usePageScope()
   const { botId } = usePersonalAgent()
   const stoppable = useWorkStoppable(live)
@@ -301,8 +313,20 @@ function EventActions({
   // Ignored afresh (it waited again, and was ignored again): folded again.
   if (!ignored && unfolded) setUnfolded(false)
   const showsNext = next != null && boardNextShown(next, readOnly, review)
+  const taskOpens = strip?.task != null && canOpenWork(workTargetOf(strip))
+  const openButton =
+    open && !taskOpens ? (
+      <Button size="sm" variant="secondary" data-pa-work-open onClick={open}>
+        <ArrowUpRight aria-hidden className="rtl:-scale-x-100" />
+        {tTask("openSession")}
+      </Button>
+    ) : null
+  const ownTools = openButton != null || tools != null
   const buttons =
-    (strip != null && hasTaskActions(strip)) || stoppable || showsNext
+    (strip != null && hasTaskActions(strip)) ||
+    stoppable ||
+    showsNext ||
+    ownTools
   if (!buttons && !waiting && !ignored) {
     // Nothing to show: the board's step still holds the task's details it
     // opened while the work moves on.
@@ -351,6 +375,8 @@ function EventActions({
       ) : (
         <>
           {strip ? <TaskActions d={strip} /> : null}
+          {openButton}
+          {tools}
           {/* At the end: [Stop] while it moves, [Ignore] while it waits on
               the owner — or, ignored and opened, the way to fold it again. */}
           {(live && stoppable) || waiting || ignored ? (
@@ -419,6 +445,38 @@ function WorkMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/** The work card's [Make it a routine…] (D1), at its foot: done, and not a
+ *  routine's already — every week at this weekday and time to start with
+ *  (6.9). */
+function MakeRoutineButton({
+  info,
+  botId,
+}: {
+  info: DispatchInfo
+  botId: number | null
+}) {
+  const t = useTranslations("PersonalAgent")
+  const openRoutineEditor = usePersonalAgentUi((s) => s.openRoutineEditor)
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      data-pa-weekly
+      onClick={() =>
+        openRoutineEditor({
+          botId,
+          routineId: null,
+          draft: weeklyDraft(info),
+          noticeId: null,
+        })
+      }
+    >
+      <Repeat aria-hidden />
+      {t("event.makeRoutine")}
+    </Button>
   )
 }
 
@@ -956,14 +1014,47 @@ function EventCardView({
   // — the way to the reply it answers at the end of its line, when that is
   // not the message above (A2) — then where it stands, what came of it and
   // its buttons, a hairline between.
+  // Its head the work, nothing on it to press: the way to its session,
+  // to the reply it answers (when that is not the message above, A2), to
+  // make it a routine and to fold it again are buttons at its foot.
+  const sourceRow =
+    row.reply_to != null && !item.quotesPrevious ? row.reply_to : null
+  const tools =
+    sourceRow != null || weekly || (foldable && !bare) ? (
+      <>
+        {sourceRow != null ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            data-pa-work-source
+            onClick={() => jumpTo(sourceRow)}
+          >
+            <CornerUpLeft aria-hidden className="rtl:-scale-x-100" />
+            {t("event.source")}
+          </Button>
+        ) : null}
+        {weekly ? <MakeRoutineButton info={weekly} botId={botId} /> : null}
+        {foldable && !bare ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-expanded
+            data-pa-event-fold
+            onClick={() => setUnfolded(row.id, false)}
+          >
+            <ChevronUp aria-hidden />
+            {t("event.fold")}
+          </Button>
+        ) : null}
+      </>
+    ) : null
   const card = (
-    <CardMessage data-pa-event-card>
+    <CardMessage tone="sky" data-pa-event-card>
       <WorkRow
-        flat
+        head
         mode={mode}
         title={title}
-        // The commit a merge landed as ends the line under the title
-        // (A5), where a narrow card cuts it rather than the menu.
+        // The commit a merge landed as ends the line under the title (A5).
         meta={[
           meta({
             by,
@@ -974,35 +1065,6 @@ function EventCardView({
         ]
           .filter(Boolean)
           .join(" · ")}
-        menu={
-          weekly || (foldable && !bare) ? (
-            <>
-              {weekly ? <WorkMenu info={weekly} botId={botId} /> : null}
-              {foldable && !bare ? (
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  className="text-muted-foreground hover:text-foreground"
-                  aria-label={t("event.fold")}
-                  title={t("event.fold")}
-                  aria-expanded
-                  data-pa-event-fold
-                  onClick={() => setUnfolded(row.id, false)}
-                >
-                  <ChevronUp aria-hidden className="size-4" />
-                </Button>
-              ) : null}
-            </>
-          ) : null
-        }
-        source={
-          row.reply_to != null && !item.quotesPrevious
-            ? {
-                label: t("event.source"),
-                onClick: () => jumpTo(row.reply_to!),
-              }
-            : null
-        }
         chip={
           now ? (
             newsLadder || now.task ? (
@@ -1016,7 +1078,7 @@ function EventCardView({
             <DispatchStateChip state={state} />
           )
         }
-        onOpen={canOpenWork(target) ? () => openWork(target) : null}
+        onOpen={null}
       />
       {/* One band under the head: what it was handed, where it stands,
             what it said in passing, what a check found, what came of it. */}
@@ -1112,6 +1174,8 @@ function EventCardView({
         next={!bare && acceptance?.card != null ? now : null}
         // [Ignore] is the work's own card's, not a line's bubble's.
         work={item.latest && !item.behind && !bare ? (info ?? null) : null}
+        open={canOpenWork(target) ? () => openWork(target) : null}
+        tools={tools}
       />
     </CardMessage>
   )
@@ -1281,14 +1345,14 @@ function WorkCardView({
     </span>
   )
   const card = (
-    <CardMessage data-pa-event-card data-pa-work-card>
+    <CardMessage tone="sky" data-pa-event-card data-pa-work-card>
       <WorkRow
-        flat
+        head
         mode={mode}
         title={title}
         meta={meta({ by, mode, folder: info?.folder_name ?? null })}
         chip={chip}
-        onOpen={canOpenWork(target) ? () => openWork(target) : null}
+        onOpen={null}
       />
       <SheetPart className="flex flex-col gap-2.5 empty:hidden">
         {handoff ? <HandoffSummary handoff={handoff} /> : null}
@@ -1331,6 +1395,7 @@ function WorkCardView({
         next={boardNext}
         review={boardNext != null && boardNext.ladder !== "checking"}
         work={bare ? null : (info ?? null)}
+        open={canOpenWork(target) ? () => openWork(target) : null}
       />
     </CardMessage>
   )

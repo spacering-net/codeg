@@ -433,6 +433,7 @@ export function RuleCard({ item }: { item: NoticeItem }) {
       }}
     >
       <CardMessage
+        tone="fuchsia"
         data-pa-rule-card={rule}
         data-pa-rule-card-state={state}
         head={
@@ -547,6 +548,7 @@ export function RuleGroupCard({ item }: { item: NoticeItem }) {
       }}
     >
       <CardMessage
+        tone="fuchsia"
         data-pa-rule-card={rule}
         data-pa-rule-group={rows.length}
         head={

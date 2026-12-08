@@ -1339,8 +1339,12 @@ describe("the bubbles", () => {
     expect(head.textContent).not.toContain("Codex")
     expect(head.textContent).not.toContain("Aide")
     expect(head.textContent).toContain("Done")
-    // Done, and not a routine's: its menu makes it one (D1).
-    expect(head.querySelector("[data-pa-work-menu]")).not.toBeNull()
+    // Done, and not a routine's: a button at its foot makes it one (D1),
+    // nothing on the head to press.
+    expect(head.querySelector("button")).toBeNull()
+    expect(
+      news.container.querySelector("[data-pa-event-actions] [data-pa-weekly]")
+    ).not.toBeNull()
     // On one card: the work its head, its result's gist in the band under
     // it, a hairline between — the whole of it, nothing more to open.
     const result = news.container.querySelector("[data-pa-result-text]")!
@@ -1387,9 +1391,12 @@ describe("the bubbles", () => {
     expect(sheet.className).toContain("overflow-hidden")
     expect(workRow.getAttribute("data-pa-work")).toBe("head")
     expect(workRow.className).not.toContain("bg-(--pa-object)")
-    // The card's head: the faintest step under the pointer, not the wash
-    // a thing on the card takes.
-    expect(workRow.className).toContain(SHEET_ROW_HOVER)
+    // The card's head: its title band on the wash of its kind's colour,
+    // nothing to press on it — no step under the pointer.
+    expect(sheet.getAttribute("data-pa-card-tone")).toBe("sky")
+    expect(workRow.className).toContain("pa-card-head")
+    expect(workRow.tagName).toBe("DIV")
+    expect(workRow.className).not.toContain(SHEET_ROW_HOVER)
     expect(workRow.className).not.toContain("hover:bg-(--pa-object-hover)")
     cleanup()
     const pills = draw(
@@ -1557,12 +1564,16 @@ describe("the bubbles", () => {
       "event"
     ) as Extract<MessageItem, { kind: "event" }>
     const { container } = draw(<EventCard item={item} />)
-    const open = container.querySelector<HTMLButtonElement>("[data-pa-work]")!
-    expect(open.disabled).toBe(false)
-    expect(open.title).toBe("View session")
+    const head = container.querySelector<HTMLElement>("[data-pa-work]")!
     // How the work stood when the news came, not how it stands now.
-    expect(open.textContent).toContain("Done")
-    expect(open.textContent).not.toContain("Running")
+    expect(head.textContent).toContain("Done")
+    expect(head.textContent).not.toContain("Running")
+    // The head opens nothing: a button at the card's foot does.
+    expect(head.querySelector("button")).toBeNull()
+    const open = container.querySelector<HTMLButtonElement>(
+      "[data-pa-event-actions] [data-pa-work-open]"
+    )!
+    expect(open.textContent).toBe("View the work session")
     fireEvent.click(open)
     const ui = usePersonalAgentUi.getState()
     expect(ui.workOpen).toBe(true)
@@ -1625,10 +1636,9 @@ describe("the bubbles", () => {
       "event"
     ) as Extract<MessageItem, { kind: "event" }>
     const { container } = draw(<EventCard item={item} />)
-    const work = container.querySelector<HTMLButtonElement>("[data-pa-work]")!
-    expect(work.disabled).toBe(true)
-    expect(work.hasAttribute("title")).toBe(false)
-    expect(work.querySelector(".lucide-arrow-up-right")).toBeNull()
+    expect(container.querySelector("[data-pa-work]")).not.toBeNull()
+    expect(container.querySelector("[data-pa-work-open]")).toBeNull()
+    expect(container.querySelector(".lucide-arrow-up-right")).toBeNull()
   })
 
   it("says unread beside the owner's bubble, and nothing once it was read", () => {
@@ -2197,7 +2207,7 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
     expect(sheet.querySelector('[aria-label="Copy"]')).toBeNull()
   })
 
-  it("draws no quote over it: the way to what it answers ends its head's line, a button of its own", () => {
+  it("draws no quote over it: the way to what it answers is a button at its foot", () => {
     const jumpTo = vi.fn()
     const { container } = draw(
       <EventCard item={eventOf([card({}, { reply_to: 5 })])} />,
@@ -2209,8 +2219,9 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
         .querySelector("[data-bubble]")!
         .firstElementChild?.hasAttribute("data-pa-work")
     ).toBe(true)
+    expect(container.querySelector("[data-pa-work] button")).toBeNull()
     const source = container.querySelector<HTMLButtonElement>(
-      "[data-pa-work] [data-pa-work-source]"
+      "[data-pa-event-actions] [data-pa-work-source]"
     )!
     expect(source.textContent).toBe("Source")
     expect(source.closest("button")).toBe(source)
@@ -2255,7 +2266,7 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
     )
   })
 
-  it("puts making it a routine in its head's menu, not a button under it (D1)", () => {
+  it("puts making it a routine in a button at its foot, not on its head (D1)", () => {
     pa.dispatchById = new Map([
       [
         40,
@@ -2272,19 +2283,20 @@ describe("a result card and the reply that reports it (A1, A2)", () => {
         item={eventOf([card({ state: "completed" }, { dispatch_id: 40 })])}
       />
     )
+    expect(container.querySelector("[data-pa-work] button")).toBeNull()
     expect(
-      container.querySelector("[data-pa-work] [data-pa-work-menu]")
-    ).not.toBeNull()
-    expect(container.querySelector("[data-pa-event-actions]")).toBeNull()
+      container.querySelector("[data-pa-event-actions] [data-pa-weekly]")
+        ?.textContent
+    ).toBe("Make it a routine…")
     cleanup()
-    // Read only: no menu.
+    // Read only: no button.
     const read = draw(
       <EventCard
         item={eventOf([card({ state: "completed" }, { dispatch_id: 40 })])}
       />,
       { readOnly: true }
     )
-    expect(read.container.querySelector("[data-pa-work-menu]")).toBeNull()
+    expect(read.container.querySelector("[data-pa-weekly]")).toBeNull()
   })
 
   it("names no one on its own work — not the agent it ran on — and the assistant whose it is when handed over, told apart by uid", () => {

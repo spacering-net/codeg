@@ -277,6 +277,7 @@ export function AcceptanceCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: row.body, at: row.created_at }}
     >
       <CardMessage
+        tone="emerald"
         data-pa-acceptance={phase}
         head={
           <>

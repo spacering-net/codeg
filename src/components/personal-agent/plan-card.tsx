@@ -275,6 +275,7 @@ export function PlanCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: row.body || null, at: row.created_at }}
     >
       <CardMessage
+        tone="sky"
         data-pa-plan-card={plan.state}
         head={
           <>

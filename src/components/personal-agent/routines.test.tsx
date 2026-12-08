@@ -738,14 +738,11 @@ describe("a result card", () => {
     )
   }
 
-  it("offers to do the same work every week, in its head's menu", async () => {
+  it("offers to do the same work every week, a button at its foot", async () => {
     ctx.dispatchById = new Map([[12, info()]])
     drawResult()
     const user = userEvent.setup()
-    await user.click(document.querySelector("[data-pa-work-menu]")!)
-    await user.click(
-      await screen.findByRole("menuitem", { name: "Make it a routine…" })
-    )
+    await user.click(screen.getByRole("button", { name: "Make it a routine…" }))
     const req = usePersonalAgentUi.getState().routineEditor
     expect(req?.routineId).toBeNull()
     expect(req?.draft).toMatchObject({
@@ -764,6 +761,6 @@ describe("a result card", () => {
   it("not on a routine's own work", () => {
     ctx.dispatchById = new Map([[12, info({ routine_id: 5 })]])
     drawResult()
-    expect(document.querySelector("[data-pa-work-menu]")).toBeNull()
+    expect(document.querySelector("[data-pa-weekly]")).toBeNull()
   })
 })

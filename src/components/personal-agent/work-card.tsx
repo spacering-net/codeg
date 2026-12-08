@@ -68,6 +68,7 @@ export function WorkRow({
   chip,
   onOpen,
   flat = false,
+  head = false,
   source,
   menu,
 }: {
@@ -82,6 +83,10 @@ export function WorkRow({
   onOpen: (() => void) | null
   /** The head of a card of its own (`PaSheet`): no surface of its own. */
   flat?: boolean
+  /** The card's title band (`WorkHead`): the work's card's head, on the
+   *  card's wash, nothing on it to press — its ways out (the session, the
+   *  source, the menu's) are buttons at the card's foot. */
+  head?: boolean
   /** The way to the message it follows up on, at the end of the line under
    *  the title (A2): a button of its own, reachable by keyboard and touch. */
   source?: { label: string; onClick: () => void } | null
@@ -90,6 +95,9 @@ export function WorkRow({
   menu?: React.ReactNode
 }) {
   const t = useTranslations("PersonalAgent")
+  if (head) {
+    return <WorkHead mode={mode} title={title} meta={meta} chip={chip} />
+  }
   if (source || menu) {
     return (
       <WorkRowWithControls
@@ -142,6 +150,40 @@ export function WorkRow({
         />
       ) : null}
     </button>
+  )
+}
+
+/** A work's card's title band: what the work is, how and where it runs and
+ *  where it stands, on the wash of the card's colour (`pa-card-head`), a
+ *  hairline under it as under every band. Nothing on it is pressed: the
+ *  card's buttons say where each goes, at its foot. */
+function WorkHead({
+  mode,
+  title,
+  meta,
+  chip,
+}: {
+  mode: DispatchMode | null
+  title: string
+  meta: string
+  chip: React.ReactNode
+}) {
+  return (
+    <div
+      data-pa-work="head"
+      className="pa-card-head flex w-full min-w-0 items-center gap-2.5 px-3 py-3 text-start"
+    >
+      <WorkGlyph mode={mode} size={AVATAR_SIZE} />
+      <span className="min-w-0 flex-1">
+        <span className="line-clamp-2 text-sm leading-5 font-medium break-words text-foreground">
+          {title}
+        </span>
+        <span className="block truncate text-xs leading-5 text-muted-foreground">
+          {meta}
+        </span>
+      </span>
+      {chip}
+    </div>
   )
 }
 
