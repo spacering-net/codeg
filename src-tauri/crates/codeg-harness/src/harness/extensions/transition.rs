@@ -1020,10 +1020,11 @@ async fn finish_uninstall_owned(
         }
         secrets_index::begin_cleanup(layout, guard, &probe)?;
         let finished = secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe)?;
-        // Never fails (E2E-E W-1): a directory another program holds open
-        // (Windows) stays where it is, and the next startup's recovery
-        // removes it, as it removes an old revision an update could not.
-        store::remove_extension_files(layout, guard, &target);
+        // A directory another program holds open (Windows) does not fail
+        // it (E2E-E W-1): it stays, listed for the next startup's recovery,
+        // as an old revision an update could not remove. Only a list that
+        // cannot be written fails it: the intent then stays.
+        store::remove_extension_files(layout, guard, &target)?;
         records.extensions.remove(&target);
         Ok(Some(finished))
     })

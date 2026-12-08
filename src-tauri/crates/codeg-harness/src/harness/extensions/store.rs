@@ -579,8 +579,8 @@ const LEFTOVERS_FILE_NAME: &str = "uninstall-leftovers.json";
 /// The format [`Leftovers`] is written in.
 const LEFTOVERS_FORMAT: u32 = 1;
 
-/// [`LEFTOVERS_FILE_NAME`]: directories (relative to the extensions root)
-/// an uninstall could not remove.
+/// [`LEFTOVERS_FILE_NAME`]: directories an uninstall could not remove, each
+/// written `<kind>/<id>` ([`Leftover::name`]).
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Leftovers {
@@ -589,163 +589,202 @@ struct Leftovers {
     dirs: BTreeSet<String>,
 }
 
+/// Which directory of an installed extension a list entry names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftoverKind {
+    Install,
+    Data,
+    Settings,
+}
+
+impl LeftoverKind {
+    const ALL: [LeftoverKind; 3] = [
+        LeftoverKind::Install,
+        LeftoverKind::Data,
+        LeftoverKind::Settings,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            LeftoverKind::Install => "installs",
+            LeftoverKind::Data => "data",
+            LeftoverKind::Settings => "settings",
+        }
+    }
+
+    /// The directory itself, always built by the layout (never from the
+    /// file's text): nothing outside these three can be named.
+    fn dir(self, layout: &ExtensionsLayout, id: &ExtensionId) -> PathBuf {
+        let instance = InstanceId::installed(id.clone());
+        match self {
+            LeftoverKind::Install => layout.install_dir(id),
+            LeftoverKind::Data => layout.data_dir(&instance),
+            LeftoverKind::Settings => layout.settings_dir(&instance),
+        }
+    }
+
+    fn name(self, id: &ExtensionId) -> String {
+        format!("{}/{}", self.as_str(), id.as_str())
+    }
+
+    /// An entry of the file: exactly `<kind>/<valid extension id>`;
+    /// anything else (a path, `..`, a drive) is `None` and is dropped.
+    fn parse(name: &str) -> Option<(LeftoverKind, ExtensionId)> {
+        let (kind, id) = name.split_once('/')?;
+        let kind = LeftoverKind::ALL
+            .into_iter()
+            .find(|candidate| candidate.as_str() == kind)?;
+        // A valid id has no separator, `..` or drive in it.
+        let id = ExtensionId::new(id).ok()?;
+        Some((kind, id))
+    }
+}
+
 fn leftovers_file(layout: &ExtensionsLayout) -> PathBuf {
     layout.root().join(LEFTOVERS_FILE_NAME)
 }
 
-/// The list as it is (missing: empty). `None` when it cannot be read or was
-/// written by a newer Codeg: then nothing is removed on its account.
-fn read_leftovers(layout: &ExtensionsLayout) -> Option<Leftovers> {
+/// The list as it is (missing: empty). Errors: it cannot be read, or a
+/// newer Codeg wrote it.
+fn read_leftovers(layout: &ExtensionsLayout) -> Result<Leftovers, InstallError> {
     let path = leftovers_file(layout);
-    let read = atomic::read_if_exists(&path).and_then(|bytes| match bytes {
-        None => Ok(Leftovers {
+    let storage = |message: String| InstallError::Storage {
+        message: format!("{}: {message}", path.display()),
+    };
+    let list = match atomic::read_if_exists(&path).map_err(io_at(&path))? {
+        None => Leftovers {
             format: LEFTOVERS_FORMAT,
             dirs: BTreeSet::new(),
-        }),
-        Some(bytes) => serde_json::from_slice::<Leftovers>(&bytes).map_err(io::Error::other),
-    });
-    match read {
-        Ok(list) if list.format <= LEFTOVERS_FORMAT => Some(list),
-        Ok(_) => None,
+        },
+        Some(bytes) => serde_json::from_slice::<Leftovers>(&bytes)
+            .map_err(|error| storage(format!("cannot be read: {error}")))?,
+    };
+    if list.format > LEFTOVERS_FORMAT {
+        return Err(storage("was written by a newer Codeg".to_owned()));
+    }
+    Ok(list)
+}
+
+/// Writes the list durably (removes the file when it is empty). Under the
+/// lock.
+fn write_leftovers(layout: &ExtensionsLayout, list: &Leftovers) -> Result<(), InstallError> {
+    let path = leftovers_file(layout);
+    if list.dirs.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(InstallError::Io { path, error })
+            }
+            _ => Ok(()),
+        };
+    }
+    atomic::write_json(
+        &path,
+        &Leftovers {
+            format: LEFTOVERS_FORMAT,
+            dirs: list.dirs.clone(),
+        },
+    )
+    .map_err(io_at(&path))
+}
+
+/// Startup recovery, under the lock: puts away every listed directory that
+/// is still there; what is gone (or put away now) leaves the list. One whose
+/// id a record names again (a backup restored meanwhile) only leaves the
+/// list: it is that install's now. An entry that is not `<kind>/<id>` is
+/// dropped untouched. Never fails: what cannot be done is logged and tried
+/// at the next startup.
+fn remove_leftovers(layout: &ExtensionsLayout, records: &InstallRecords) {
+    let mut list = match read_leftovers(layout) {
+        Ok(list) => list,
         Err(error) => {
             tracing::warn!(
                 target: "codeg_lib::harness::extensions::store",
-                "[extensions] {} cannot be read: {error}",
-                path.display()
+                "[extensions] what uninstalls left behind is not removed: {error}"
             );
-            None
+            return;
         }
-    }
-}
-
-/// Writes the list (removes the file when it is empty). Under the lock.
-fn write_leftovers(layout: &ExtensionsLayout, list: &Leftovers) {
-    let path = leftovers_file(layout);
-    let written = if list.dirs.is_empty() {
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
-    } else {
-        atomic::write_json(
-            &path,
-            &Leftovers {
-                format: LEFTOVERS_FORMAT,
-                dirs: list.dirs.clone(),
-            },
-        )
-    };
-    if let Err(error) = written {
-        tracing::warn!(
-            target: "codeg_lib::harness::extensions::store",
-            "[extensions] {} cannot be written: {error}",
-            path.display()
-        );
-    }
-}
-
-/// `dir`'s name in the list: relative to the extensions root, `/`-separated.
-fn leftover_name(layout: &ExtensionsLayout, dir: &Path) -> Option<String> {
-    let relative = dir.strip_prefix(layout.root()).ok()?;
-    let parts: Vec<String> = relative
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("/"))
-}
-
-/// Puts away every listed directory that is still there; what is gone (or
-/// put away now) leaves the list. One whose id a record names again (a
-/// backup restored meanwhile) only leaves the list: it is that install's
-/// now. Under the lock (startup recovery).
-fn remove_leftovers(layout: &ExtensionsLayout, records: &InstallRecords) {
-    let Some(mut list) = read_leftovers(layout) else {
-        return;
     };
     if list.dirs.is_empty() {
         return;
     }
-    let root = layout.root().to_path_buf();
-    list.dirs.retain(|name| {
-        let owned = name
-            .split('/')
-            .nth(1)
-            .and_then(|id| ExtensionId::new(id).ok())
-            .is_some_and(|id| records.get(&id).is_some());
-        if owned {
-            return false;
-        }
-        let dir = name
-            .split('/')
-            .fold(root.clone(), |dir, part| dir.join(part));
-        !put_away_or_keep(layout, &dir)
+    list.dirs.retain(|name| match LeftoverKind::parse(name) {
+        None => false,
+        Some((_, id)) if records.get(&id).is_some() => false,
+        Some((kind, id)) => !put_away_or_keep(layout, &kind.dir(layout, &id)),
     });
-    write_leftovers(layout, &list);
+    if let Err(error) = write_leftovers(layout, &list) {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::store",
+            "[extensions] the list of what uninstalls left behind is not updated: {error}"
+        );
+    }
 }
 
 /// Removes everything of an uninstalled extension under the lock: its
 /// revision directories, data directory and settings snapshots.
 ///
-/// Never fails (E2E-E W-1): a directory another program holds open
-/// (Windows) stays where it is, logged and listed in
-/// [`LEFTOVERS_FILE_NAME`]. The next startup's [`recover`] removes what is
-/// listed, as it removes an old revision an update could not; a fresh
-/// install of the id before that removes it first ([`discard_leftovers`]).
-pub fn remove_extension_files(layout: &ExtensionsLayout, guard: &StoreGuard, id: &ExtensionId) {
+/// A directory another program holds open (Windows) does not fail it (E2E-E
+/// W-1): it stays where it is, logged and listed in [`LEFTOVERS_FILE_NAME`].
+/// The next startup's [`recover`] removes what is listed, as it removes an
+/// old revision an update could not; a fresh install of the id before that
+/// removes it first ([`discard_leftovers`]).
+///
+/// Errors: only when the list cannot be read or written while something
+/// was left behind. The caller then keeps the record (and its uninstall
+/// intent, which the next uninstall or startup finishes): an uninstall is
+/// committed only with what it left behind on the list.
+pub fn remove_extension_files(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    id: &ExtensionId,
+) -> Result<(), InstallError> {
     let _ = guard;
-    let instance = InstanceId::installed(id.clone());
-    let mut left: Vec<String> = Vec::new();
-    for dir in [
-        layout.install_dir(id),
-        layout.data_dir(&instance),
-        layout.settings_dir(&instance),
-    ] {
-        if !put_away_or_keep(layout, &dir) {
-            left.extend(leftover_name(layout, &dir));
-        }
-    }
+    let left: Vec<String> = LeftoverKind::ALL
+        .into_iter()
+        .filter(|kind| !put_away_or_keep(layout, &kind.dir(layout, id)))
+        .map(|kind| kind.name(id))
+        .collect();
     if left.is_empty() {
-        return;
+        return Ok(());
     }
-    // Unreadable or newer: not touched (nothing listed is lost, the
-    // directory only stays).
-    if let Some(mut list) = read_leftovers(layout) {
-        list.dirs.extend(left);
-        write_leftovers(layout, &list);
-    }
+    let mut list = read_leftovers(layout)?;
+    list.dirs.extend(left);
+    write_leftovers(layout, &list)
 }
 
 /// A fresh install of `id` (no record names it), under the lock: removes the
 /// data directory and settings snapshots an earlier uninstall left behind
-/// (listed by [`remove_extension_files`]), so the new install does not
-/// inherit them. Directories not on the list are left alone.
+/// (listed by [`remove_extension_files`]), and takes them off the list,
+/// before the new record is written, so the new install neither inherits
+/// them nor has its own removed later. Directories not on the list are left
+/// alone.
 ///
 /// Errors: [`InstallError::Io`] when a listed one still cannot be moved
-/// (another program has a file in it open): close it and install again.
+/// (another program has a file in it open: close it and install again), or
+/// when the list cannot be read or updated.
 pub fn discard_leftovers(
     layout: &ExtensionsLayout,
     guard: &StoreGuard,
     id: &ExtensionId,
 ) -> Result<(), InstallError> {
     let _ = guard;
-    let Some(mut list) = read_leftovers(layout) else {
-        return Ok(());
-    };
-    let instance = InstanceId::installed(id.clone());
+    let mut list = read_leftovers(layout)?;
     let mut changed = false;
-    for dir in [layout.data_dir(&instance), layout.settings_dir(&instance)] {
-        let Some(name) = leftover_name(layout, &dir) else {
-            continue;
-        };
+    for kind in LeftoverKind::ALL {
+        let name = kind.name(id);
         if !list.dirs.contains(&name) {
             continue;
         }
-        put_away(layout, &dir).map_err(io_at(&dir))?;
+        // The revision directory is the placement's to replace or reuse.
+        if kind != LeftoverKind::Install {
+            let dir = kind.dir(layout, id);
+            put_away(layout, &dir).map_err(io_at(&dir))?;
+        }
         list.dirs.remove(&name);
         changed = true;
     }
     if changed {
-        write_leftovers(layout, &list);
+        write_leftovers(layout, &list)?;
     }
     Ok(())
 }
@@ -1061,6 +1100,31 @@ mod tests {
         ));
         assert!(save_records(&layout, &guard, &InstallRecords::empty()).is_err());
         assert_eq!(fs::read(layout.records_file()).expect("read"), bytes);
+    }
+
+    // E2Efix6 (Codex round 4): the list of what uninstalls left behind can
+    // only ever name an installed extension's own three directories; any
+    // other text (a path, `..`, a drive) is dropped, never followed.
+    #[test]
+    fn store_leftover_entries_name_only_an_extensions_own_directories() {
+        let (kind, id) = LeftoverKind::parse("data/acme.board").expect("an entry");
+        assert_eq!(kind, LeftoverKind::Data);
+        assert_eq!(id.as_str(), "acme.board");
+        assert!(LeftoverKind::parse("installs/acme.board").is_some());
+        assert!(LeftoverKind::parse("settings/acme.board").is_some());
+        for refused in [
+            "data/../outside",
+            "data/acme.board/../../etc",
+            "../data/acme.board",
+            "data/C:\\Windows",
+            "data//acme.board",
+            "data/dev/acme.board",
+            "trash/acme.board",
+            "data",
+            "data/",
+        ] {
+            assert!(LeftoverKind::parse(refused).is_none(), "{refused}");
+        }
     }
 
     #[test]
