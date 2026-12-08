@@ -163,7 +163,10 @@ impl FakeFailure {
                 retry_after_secs: *retry_after_secs,
                 message: "rate limited (fake)".to_owned(),
             },
-            FakeFailure::AuthRequired(host) => SourceError::AuthRequired { host: host.clone() },
+            FakeFailure::AuthRequired(host) => SourceError::AuthRequired {
+                host: host.clone(),
+                hint: None,
+            },
             FakeFailure::Integrity { expected, actual } => SourceError::Integrity {
                 expected: expected.clone(),
                 actual: actual.clone(),

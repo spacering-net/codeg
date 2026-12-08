@@ -34,7 +34,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -520,6 +520,9 @@ struct Tracked {
     /// For an [`SpawnMode::Unpublished`] spawn: where its guard goes once its
     /// activation is published.
     adopt: Option<oneshot::Sender<InFlightGuard>>,
+    /// Set when the host asked it to stop ([`ProcessSupervisor::stop`]):
+    /// its exit is then logged as the normal end it is.
+    stopping: Arc<AtomicBool>,
 }
 
 /// What the supervisor shares with the tasks it starts (they never hold the
@@ -614,12 +617,15 @@ impl ProcessSupervisor {
         command: &LaunchCommand,
         mode: SpawnMode,
     ) -> Result<SpawnedProcess, ProcessError> {
+        // Before the gate: its effect does no file I/O but the spawn.
+        self.prepare_data_dir(activation, command);
         let serial = self.next_serial.fetch_add(1, Ordering::Relaxed);
         let deps: &[ActivationRef] = match mode {
             SpawnMode::Gated => std::slice::from_ref(activation),
             SpawnMode::Unpublished => &[],
         };
         let (exit_tx, exit_rx) = watch::channel(None);
+        let stopping = Arc::new(AtomicBool::new(false));
         let (adopt_tx, adopt_rx) = oneshot::channel();
         let (adopt_slot, adopt_rx) = match mode {
             SpawnMode::Gated => (None, None),
@@ -641,6 +647,7 @@ impl ProcessSupervisor {
                         group: started.group.clone(),
                         exit: exit_rx.clone(),
                         adopt: adopt_slot,
+                        stopping: Arc::clone(&stopping),
                     },
                 );
                 Ok::<_, ProcessError>((started, ticket.cancellation().clone()))
@@ -688,6 +695,7 @@ impl ProcessSupervisor {
             shared: Arc::clone(&self.shared),
             logs: Arc::clone(&self.deps.logs),
             backstop: self.backstop,
+            stopping,
         }));
         let started_line = match pid {
             Some(pid) => format!("process started (pid {pid})"),
@@ -784,6 +792,7 @@ impl ProcessSupervisor {
             .map(|(_, tracked)| StopTarget {
                 group: tracked.group.clone(),
                 exit: tracked.exit.clone(),
+                stopping: Arc::clone(&tracked.stopping),
             })
             .collect()
     }
@@ -803,6 +812,43 @@ impl ProcessSupervisor {
             }
         }
         groups.len()
+    }
+
+    /// Creates the data directory `command` tells the process about
+    /// ([`EXTENSION_DATA_DIR_ENV`]) when it is missing, owner-only (plan §5
+    /// "数据目录": the host provides it; E2E-A S2), so an extension can write
+    /// there from its first line. A failure is logged (Codeg's log and the
+    /// instance's), not fatal: the process starts as it would have and finds
+    /// no directory. Scripted processes (tests) are left alone.
+    fn prepare_data_dir(&self, activation: &ActivationRef, command: &LaunchCommand) {
+        #[cfg(test)]
+        if self.fakes.is_some() {
+            return;
+        }
+        let Some(dir) = command.env.get(EXTENSION_DATA_DIR_ENV) else {
+            return;
+        };
+        let dir = std::path::Path::new(dir);
+        if dir.is_dir() {
+            return;
+        }
+        if let Err(error) = codeg_extension::platform::create_private_dir_all(dir) {
+            let message = format!(
+                "the data directory {} could not be created: {error}",
+                dir.display()
+            );
+            tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                instance = %activation.instance,
+                "[extensions] {message}"
+            );
+            self.deps.logs.append(
+                &activation.instance,
+                LogLevel::Warn,
+                LogSource::Host,
+                &message,
+            );
+        }
     }
 
     /// Starts the root process of `command` (synchronous: inside the gate).
@@ -843,12 +889,14 @@ impl ProcessSupervisor {
 struct StopTarget {
     group: Group,
     exit: watch::Receiver<Option<ProcessExit>>,
+    stopping: Arc<AtomicBool>,
 }
 
 /// Terminates every target, waits up to `grace` for all of them, kills the
 /// rest. Returns whether a kill was needed.
 async fn stop_targets(targets: Vec<StopTarget>, grace: Duration) -> bool {
     for target in &targets {
+        target.stopping.store(true, Ordering::Release);
         // A failed polite request is not fatal: the kill below follows.
         let _ = target.group.terminate();
     }
@@ -885,6 +933,7 @@ struct Supervision {
     shared: Arc<Shared>,
     logs: Arc<dyn LogSink>,
     backstop: Duration,
+    stopping: Arc<AtomicBool>,
 }
 
 /// Waits for the process to exit; meanwhile takes over the guard handed in
@@ -930,7 +979,10 @@ async fn supervise(mut task: Supervision) {
     task.group.sweep();
     lock(&task.shared.processes).remove(&task.serial);
     let _ = task.exit.send_replace(Some(exit.clone()));
-    let level = if exit.code == Some(0) {
+    // A stop the host asked for (disable, update, reload, shutdown: E2E-A
+    // S4) ends with the signal it sent; that is no warning. A crash, or an
+    // exit nobody asked for, is.
+    let level = if exit.code == Some(0) || task.stopping.load(Ordering::Acquire) {
         LogLevel::Info
     } else {
         LogLevel::Warn
@@ -1992,6 +2044,79 @@ mod tests {
             .expect("no process of the group holds stdout")
             .expect("read");
         assert!(processes.running().is_empty());
+    }
+
+    #[tokio::test]
+    async fn runtime_process_spawn_creates_the_private_data_dir() {
+        // E2E-A S2: the directory `CODEG_EXTENSION_DATA_DIR` names exists,
+        // owner-only, before the process runs.
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = supervisor(&gate, &logs);
+        let a1 = activation("acme.board", "a1");
+        published(&gate, &a1);
+        let root = tempfile::tempdir().expect("tempdir");
+        let data_dir = root.path().join("data").join("acme.board");
+        let mut command = sleeper();
+        command.env.insert(
+            EXTENSION_DATA_DIR_ENV.to_owned(),
+            data_dir.to_string_lossy().into_owned(),
+        );
+        let attachment = processes.spawn(&a1, &command).expect("spawn");
+        assert!(data_dir.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&data_dir)
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        assert!(!processes.stop(&a1, PATIENCE).await);
+        tokio::time::timeout(PATIENCE, attachment.exited)
+            .await
+            .expect("the exit is reported")
+            .expect("an exit");
+    }
+
+    #[tokio::test]
+    async fn runtime_process_requested_stop_is_logged_as_info() {
+        // E2E-A S4: the exit of a stop the host asked for is an info line;
+        // an exit nobody asked for stays a warning.
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = supervisor(&gate, &logs);
+        let stopped = activation("acme.board", "a1");
+        published(&gate, &stopped);
+        let attachment = processes.spawn(&stopped, &sleeper()).expect("spawn");
+        assert!(!processes.stop(&stopped, PATIENCE).await);
+        tokio::time::timeout(PATIENCE, attachment.exited)
+            .await
+            .expect("the exit is reported")
+            .expect("an exit");
+        let lines = lines_from(&logs, &stopped.instance, LogSource::Host, 2).await;
+        let exited = lines
+            .iter()
+            .find(|line| line.message.starts_with("process exited"))
+            .expect("an exit line");
+        assert_eq!(exited.level, LogLevel::Info, "{}", exited.message);
+
+        let crashed = activation("acme.crash", "a1");
+        published(&gate, &crashed);
+        let attachment = processes
+            .spawn(&crashed, &script_command("exit 3"))
+            .expect("spawn");
+        tokio::time::timeout(PATIENCE, attachment.exited)
+            .await
+            .expect("the exit is reported")
+            .expect("an exit");
+        let lines = lines_from(&logs, &crashed.instance, LogSource::Host, 2).await;
+        let exited = lines
+            .iter()
+            .find(|line| line.message.starts_with("process exited"))
+            .expect("an exit line");
+        assert_eq!(exited.level, LogLevel::Warn, "{}", exited.message);
     }
 
     #[tokio::test]

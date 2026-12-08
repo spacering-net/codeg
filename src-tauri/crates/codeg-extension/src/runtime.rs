@@ -46,6 +46,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::api::logging::LogLevel;
 use crate::capability::Capability;
 use crate::error::ExtError;
 use crate::gate::{ExpectedActivation, RevokeError};
@@ -629,6 +630,17 @@ pub trait ExtensionLifecycle: Send + Sync {
     fn migration_is_live(&self, activation: &ActivationRef) -> bool {
         let _ = activation;
         false
+    }
+
+    /// Adds a line from Codeg (`LogSource::Host`) to `instance`'s log, the
+    /// one `extension logs` and `extension dev` follow: why the installer
+    /// stopped an instance or keeps it stopped when the runtime cannot know
+    /// (a development link whose grants changed, E2E-A L1). Not for secrets.
+    ///
+    /// Cheap and synchronous: a brief lock, safe to call under the
+    /// installer's locks and switch ownership. The default keeps nothing.
+    fn host_log(&self, instance: &InstanceId, level: LogLevel, message: &str) {
+        let _ = (instance, level, message);
     }
 }
 

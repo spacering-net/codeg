@@ -2288,6 +2288,11 @@ impl ExtensionLifecycle for Coordinator {
     fn migration_is_live(&self, activation: &ActivationRef) -> bool {
         self.migration_live(activation)
     }
+
+    // E2Efix2 (E2E-A L1): the installer's reasons reach the same log.
+    fn host_log(&self, instance: &InstanceId, level: LogLevel, message: &str) {
+        self.host_line(instance, level, message);
+    }
 }
 
 /// What follows an unplanned end of a process (see [`exit_outcome`]).

@@ -55,6 +55,9 @@ use crate::extensions::ExtensionHost;
 
 /// The command error for an extension-boundary error (`commands.md` §1).
 pub fn ext_error(error: ExtError) -> AppCommandError {
+    if let Some(code) = actionable_code(&error) {
+        return with_ext_detail(AppCommandError::new(code, error.message.clone()), &error);
+    }
     let code = match error.code {
         ExtErrorCode::ParseError | ExtErrorCode::InvalidRequest | ExtErrorCode::InvalidParams => {
             AppErrorCode::InvalidInput
@@ -70,6 +73,32 @@ pub fn ext_error(error: ExtError) -> AppCommandError {
         | ExtErrorCode::Other(_) => AppErrorCode::TaskExecutionFailed,
     };
     with_ext_detail(AppCommandError::new(code, error.message.clone()), &error)
+}
+
+/// The code of an installer refusal the user can act on, which the web API
+/// answers with a 4xx rather than the 500 of `unavailable` and
+/// `rate_limited` in general (E2E-A S3), read from the `data` the installer
+/// sets (`InstallError` → `ExtError`):
+/// - `CODEG_HARNESS=off` closing SRN (`networkDisabled`): permission denied,
+///   as `HarnessError::Disabled`;
+/// - a source that needs an account (`source: authRequired`):
+///   authentication failed;
+/// - a source's rate limit (`source: rateLimited`): configuration missing
+///   (there is no 429 code; the answer is to add an account or wait).
+fn actionable_code(error: &ExtError) -> Option<AppErrorCode> {
+    let data = error.data.as_ref()?;
+    let reason = data.get("reason").and_then(Value::as_str)?;
+    let source = data.get("source").and_then(Value::as_str);
+    match (&error.code, reason, source) {
+        (ExtErrorCode::Unavailable, "networkDisabled", _) => Some(AppErrorCode::PermissionDenied),
+        (ExtErrorCode::Unavailable, "source", Some("authRequired")) => {
+            Some(AppErrorCode::AuthenticationFailed)
+        }
+        (ExtErrorCode::RateLimited, "source", Some("rateLimited")) => {
+            Some(AppErrorCode::ConfigurationMissing)
+        }
+        _ => None,
+    }
 }
 
 /// The command error for an installer error (its `ExtError` carries
@@ -1010,6 +1039,50 @@ mod tests {
         for (error, code) in cases {
             let app = ext_error(error);
             assert_eq!(serde_json::to_value(app.code).expect("code"), json!(code));
+        }
+    }
+
+    #[test]
+    fn extensions_actionable_install_refusals_are_not_server_errors() {
+        // E2E-A S3: what the user can fix (an account, the HARNESS switch, a
+        // rate limit) answers 4xx; a plain network failure stays a 500.
+        use codeg_extension::install::SourceError;
+
+        let source = |error: SourceError| InstallError::Source(Box::new(error));
+        let cases = [
+            (
+                source(SourceError::AuthRequired {
+                    host: "github.com".to_owned(),
+                    hint: None,
+                }),
+                "authentication_failed",
+            ),
+            (
+                source(SourceError::RateLimited {
+                    retry_after_secs: Some(60),
+                    message: "slow down".to_owned(),
+                }),
+                "configuration_missing",
+            ),
+            (
+                InstallError::NetworkDisabled {
+                    kind: "srn".to_owned(),
+                },
+                "permission_denied",
+            ),
+            (
+                source(SourceError::Network {
+                    message: "reset".to_owned(),
+                }),
+                "task_execution_failed",
+            ),
+        ];
+        for (error, code) in cases {
+            let app = install_error(error);
+            assert_eq!(serde_json::to_value(app.code).expect("code"), json!(code));
+            let detail: Value =
+                serde_json::from_str(app.detail.as_deref().expect("detail")).expect("json");
+            assert!(detail["data"]["reason"].is_string(), "{detail}");
         }
     }
 

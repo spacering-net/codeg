@@ -5,8 +5,11 @@
 //!   delegates the entry's `inner` spec to the registry of the other
 //!   sources (resolve, fetch), then requires the package to be the entry
 //!   (`IndexExpectation::matches`, else `SourceError::index_mismatch`). An
-//!   index entry is movable: confirm resolves it again. check_update
-//!   refetches the index and compares versions.
+//!   index entry is movable (plan §3.3): what it selects is the entry's
+//!   newest usable version, so resolving (the preview, and the confirm's
+//!   drift check) refuses a spec whose version is no longer that one
+//!   ([`check_newest`]), as well as one the index no longer lists with the
+//!   same source. check_update refetches the index and compares versions.
 //! - The subscribed indexes (`IndexSubscription`) are a system setting in
 //!   the database (key [`INDEXES_SETTINGS_KEY`], D41: they go into backups
 //!   with the database, not with the extensions root). The last fetch of
@@ -126,6 +129,39 @@ fn check_entry(
     }
 }
 
+/// Whether `expect` is still what its entry selects: the entry's newest
+/// usable version ([`newest_usable`], what the discovery page and the
+/// update check offer). An index that published a newer version since the
+/// spec was made (the preview, or the discovery page's listing) moved the
+/// selector: `SourceError::Drift`, which confirm reads as `selectorMoved`
+/// and the interface answers by looking the entry up again (E2E-A S1).
+/// Call after [`check_entry`] (which reports an entry or version gone).
+fn check_newest(
+    index: &IndexFile,
+    index_url: &str,
+    expect: &IndexExpectation,
+) -> Result<(), SourceError> {
+    let Some(entry) = index.entry(&expect.id) else {
+        return Ok(());
+    };
+    match newest_usable(index_url, entry) {
+        Some((newest, _))
+            if newest.version.cmp_precedence(&expect.version) == Ordering::Greater =>
+        {
+            Err(SourceError::Drift {
+                message: format!(
+                    "the index {} now offers {} {} (this was {}): preview again",
+                    shown_url(index_url),
+                    expect.id,
+                    newest.version,
+                    expect.version
+                ),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The newest version of `entry` (SemVer precedence) whose source is usable,
 /// with its `Index` spec.
 fn newest_usable<'a>(
@@ -149,7 +185,8 @@ impl Source for IndexEntrySource {
 
     /// Fetches the index again (an entry is movable: this is also the
     /// confirm's drift check) and requires it to still list the entry with
-    /// the same source, then resolves the inner spec.
+    /// the same source, and the version to still be the entry's newest
+    /// usable one, then resolves the inner spec.
     async fn resolve(
         &self,
         spec: &SourceSpec,
@@ -157,6 +194,8 @@ impl Source for IndexEntrySource {
     ) -> Result<ResolvedSource, SourceError> {
         let (index_url, inner, expect) = index_parts(spec)?;
         let index = fetch_index(index_url, &ctx.cancel).await?;
+        check_entry(&index, index_url, inner, expect)?;
+        check_newest(&index, index_url, expect)?;
         self.resolve_in(&index, index_url, inner, expect, ctx).await
     }
 
@@ -998,11 +1037,14 @@ mod tests {
             let source = IndexEntrySource::new(registry.clone());
             let ctx = SourceContext::new(CancellationToken::new());
 
-            let index = fetch_index(&index_url, &CancellationToken::new())
-                .await
-                .expect("index");
-            let entry = index.entry(&id()).expect("entry");
-            for (at, inner, resolved) in &cases {
+            // One version listed at a time: an entry selects its newest
+            // version (`check_newest`), so each kind is the newest in turn.
+            for ((at, inner, resolved), listed) in cases.iter().zip(three_versions()) {
+                *lock(&current) = Some(index_json("ACME", &[listed]));
+                let index = fetch_index(&index_url, &CancellationToken::new())
+                    .await
+                    .expect("index");
+                let entry = index.entry(&id()).expect("entry");
                 let listed = entry.version(&version(at)).expect("listed");
                 let spec = entry_spec(&index_url, entry, listed).expect("spec");
                 assert_eq!(spec, index_spec(&index_url, inner.clone(), at));
@@ -1088,6 +1130,66 @@ mod tests {
             *lock(&current) = Some(json!({ "format": 1, "extensions": [] }));
             let error = source.resolve(&spec, &ctx).await.expect_err("dropped");
             assert!(matches!(error, SourceError::Drift { .. }), "{error}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn index_entry_newer_version_after_preview_is_drift() {
+        // E2E-A S1 (plan §3.3): the index publishes a newer version and
+        // keeps the previewed one. The entry is the selector, so the
+        // confirm's resolve is refused (`selectorMoved`), not the old
+        // version installed; a spec of an older version is refused at
+        // preview the same way.
+        online(async {
+            let current = Arc::new(Mutex::new(Some(index_json(
+                "ACME",
+                &[("1.2.0", json!({ "npm": "@acme/board@1.2.0" }))],
+            ))));
+            let server = index_server(current.clone()).await;
+            let index_url = server.url("/index.json");
+
+            let registry = Arc::new(FakeSourceRegistry::new());
+            registry.serve_dir(npm_spec("1.2.0"), npm_resolved("1.2.0"), "/unused");
+            registry.serve_dir(npm_spec("1.3.0"), npm_resolved("1.3.0"), "/unused");
+            let source = IndexEntrySource::new(registry.clone());
+            let ctx = SourceContext::new(CancellationToken::new());
+            let spec = index_spec(&index_url, npm_spec("1.2.0"), "1.2.0");
+            source.resolve(&spec, &ctx).await.expect("preview");
+
+            *lock(&current) = Some(index_json(
+                "ACME",
+                &[
+                    ("1.3.0", json!({ "npm": "@acme/board@1.3.0" })),
+                    ("1.2.0", json!({ "npm": "@acme/board@1.2.0" })),
+                ],
+            ));
+            let error = source.resolve(&spec, &ctx).await.expect_err("moved");
+            assert!(matches!(error, SourceError::Drift { .. }), "{error}");
+            assert!(error.to_string().contains("1.3.0"), "{error}");
+            assert_eq!(InstallError::from(error).code(), "selectorMoved");
+
+            // The newest is what the entry selects now.
+            let newest = index_spec(&index_url, npm_spec("1.3.0"), "1.3.0");
+            let resolved = source.resolve(&newest, &ctx).await.expect("newest");
+            assert_eq!(
+                resolved,
+                index_resolved(&index_url, npm_resolved("1.3.0"), "1.3.0")
+            );
+
+            // A newer version whose source is not usable selects nothing:
+            // the newest usable one stays the selection.
+            *lock(&current) = Some(index_json(
+                "ACME",
+                &[
+                    ("1.4.0", json!({ "unknown": "x" })),
+                    ("1.3.0", json!({ "npm": "@acme/board@1.3.0" })),
+                ],
+            ));
+            source
+                .resolve(&newest, &ctx)
+                .await
+                .expect("an unusable newer version does not move it");
         })
         .await;
     }

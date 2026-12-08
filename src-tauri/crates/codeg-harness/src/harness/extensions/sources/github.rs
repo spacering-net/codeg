@@ -89,6 +89,9 @@ const ASSET_ACCEPT: &str = "application/octet-stream";
 /// of a tag is legal; a longer chain is refused).
 const MAX_TAG_DEPTH: usize = 4;
 
+/// Added to a private repository's "needs an account" without one.
+const AUTH_HINT: &str = "add a GitHub account for this host in Codeg's forge settings";
+
 /// Added to a rate limit hit without an account.
 const ACCOUNT_HINT: &str =
     "GitHub limits requests without an account; add a GitHub account for this host in Codeg's forge settings";
@@ -509,14 +512,19 @@ impl Access {
     /// account suggests adding one.
     fn explain(&self, error: SourceError, repository_step: bool) -> SourceError {
         let anonymous = self.credential.is_none();
+        // Where the account goes (E2E-A L2); a refused account is the
+        // account's problem, not a missing one.
+        let hint = anonymous.then(|| AUTH_HINT.to_owned());
         match error {
             SourceError::NotFound { .. } if repository_step && anonymous => {
                 SourceError::AuthRequired {
                     host: self.host.clone(),
+                    hint,
                 }
             }
             SourceError::AuthRequired { .. } => SourceError::AuthRequired {
                 host: self.host.clone(),
+                hint,
             },
             SourceError::RateLimited {
                 retry_after_secs,
@@ -1798,8 +1806,13 @@ mod tests {
                 .resolve(&spec(input), &source_ctx())
                 .await
                 .expect_err("private without an account");
+            let shown = error.to_string();
             match error {
-                SourceError::AuthRequired { host } => assert_eq!(host, GITHUB_HOST),
+                SourceError::AuthRequired { host, hint } => {
+                    assert_eq!(host, GITHUB_HOST);
+                    assert_eq!(hint.as_deref(), Some(AUTH_HINT));
+                    assert!(shown.contains("forge settings"), "{shown}");
+                }
                 other => panic!("expected AuthRequired, got {other:?}"),
             }
 

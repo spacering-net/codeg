@@ -268,6 +268,11 @@ pub struct SourceParseError {
     pub reason: &'static str,
 }
 
+/// Why an `index:` input is refused, and what works instead.
+const INDEX_INPUT_REASON: &str = "index entries are not installed by typing them: pick the entry \
+     in the discovery page (Extensions → Discover, the index as the source), or install the \
+     source the entry lists (its npm:, github: or archive URL) directly";
+
 /// Longest npm package name (npm's own limit).
 const MAX_NPM_NAME_LEN: usize = 214;
 
@@ -536,7 +541,8 @@ fn is_absolute_path(input: &str) -> bool {
 /// | an absolute path (`/…`, `C:\…`, `\\server\…`) | [`SourceSpec::Dir`] |
 ///
 /// SRN items and index entries are picked in the interface and built as
-/// specs directly.
+/// specs directly. An `index:` input (how an index entry's spec is shown) is
+/// refused with what to do instead (E2E-A S5).
 pub fn parse_source_input(input: &str) -> Result<SourceSpec, SourceParseError> {
     let trimmed = input.trim();
     let fail = |reason: &'static str| SourceParseError {
@@ -545,6 +551,12 @@ pub fn parse_source_input(input: &str) -> Result<SourceSpec, SourceParseError> {
     };
     if trimmed.is_empty() {
         return Err(fail("it is empty"));
+    }
+    if trimmed
+        .get(..6)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("index:"))
+    {
+        return Err(fail(INDEX_INPUT_REASON));
     }
     if let Some(rest) = trimmed.strip_prefix("npm:") {
         let (package, selector) = parse_npm(rest).map_err(fail)?;
@@ -1022,10 +1034,14 @@ pub enum SourceError {
         message: String,
     },
     /// The resource needs an account (a private repository or registry).
-    #[error("{host} needs an account")]
+    #[error("{host} needs an account{}", hint_suffix(.hint))]
     AuthRequired {
         /// The host.
         host: String,
+        /// Where in Codeg the user gives it one (the forge settings for
+        /// GitHub, "Extension sources" for an npm registry), when the source
+        /// knows; shown after the message.
+        hint: Option<String>,
     },
     /// Credentials could not be read.
     #[error(transparent)]
@@ -1083,6 +1099,13 @@ pub enum SourceError {
     /// An extension-boundary error (skeletons return `not_implemented`).
     #[error(transparent)]
     Ext(Box<ExtError>),
+}
+
+/// `": <hint>"`, or nothing (`SourceError::AuthRequired`'s message).
+fn hint_suffix(hint: &Option<String>) -> String {
+    hint.as_deref()
+        .map(|hint| format!(": {hint}"))
+        .unwrap_or_default()
 }
 
 impl From<ExtError> for SourceError {
@@ -1354,6 +1377,22 @@ mod tests {
             "https://example.com/x.zip#sha256=abc",
         ] {
             assert!(parse_source_input(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn source_index_input_is_refused_with_what_to_do() {
+        // E2E-A S5: the CLI takes what the install box takes (plan §9.2);
+        // an index entry's shown spec says how to install it instead.
+        for input in [
+            "index:https://ext.acme.dev/index.json#acme.board@1.2.0",
+            "INDEX:https://ext.acme.dev/index.json",
+        ] {
+            let error = parse_source_input(input).expect_err("refused");
+            assert_eq!(error.reason, INDEX_INPUT_REASON);
+            let shown = error.to_string();
+            assert!(shown.contains("discovery page"), "{shown}");
+            assert!(shown.contains("npm:"), "{shown}");
         }
     }
 

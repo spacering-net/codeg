@@ -306,8 +306,11 @@ export_line() { printf 'export %s=%q\n' "$1" "$2"; }
 {
   echo "# written by scripts/ext-fixtures/start.sh: source it in a shell to talk to this run."
   echo "# codeg-cli finds this run's local listener through CODEG_DATA_DIR (its discovery"
-  echo "# file); CODEG_URL would send it to the web API instead, which has no extension routes."
-  echo "unset CODEG_URL CODEG_CLI_ENDPOINT_FILE"
+  echo "# file). Every other CODEG_* is cleared first: CODEG_URL would send it to the web API"
+  echo "# (no extension routes), and inside a Codeg session CODEG_CLI_ENDPOINT_FILE (and"
+  echo "# CODEG_CLI_CALLER …) would connect it to that Codeg instead of this run."
+  echo 'for __fx_var in $(env | sed -n '"'"'s/^\(CODEG_[A-Za-z0-9_]*\)=.*/\1/p'"'"'); do unset "$__fx_var"; done'
+  echo 'unset __fx_var'
   export_line CODEG_DATA_DIR "$DATA"
   export_line FX_CODEG_URL "$CODEG_URL_E2E"
   export_line FX_CODEG_TOKEN "$FX_TOKEN"

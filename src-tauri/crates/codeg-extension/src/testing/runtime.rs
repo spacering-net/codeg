@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use crate::api::logging::LogLevel;
 use crate::error::ExtError;
 use crate::gate::{ExpectedActivation, PublishError, RevocationGate};
 use crate::ids::{ActivationId, ActivationRef, InstanceId};
@@ -430,6 +431,8 @@ struct FakeLifecycleState {
     /// The settings a process of each activation `start` minted would start
     /// with now: the spec's, then each `replace_settings`'.
     launch: HashMap<ActivationRef, LaunchSettings>,
+    /// Every `host_log` line, in order.
+    host_logs: Vec<(InstanceId, LogLevel, String)>,
 }
 
 /// An [`ExtensionLifecycle`] double.
@@ -562,6 +565,12 @@ impl FakeLifecycle {
     /// `replace_settings`. `None` for an activation `start` did not mint.
     pub fn launch_settings(&self, activation: &ActivationRef) -> Option<LaunchSettings> {
         lock(&self.state).launch.get(activation).cloned()
+    }
+
+    /// Every line given to `host_log` so far, in order (instance, level,
+    /// message).
+    pub fn host_logs(&self) -> Vec<(InstanceId, LogLevel, String)> {
+        lock(&self.state).host_logs.clone()
     }
 }
 
@@ -757,6 +766,13 @@ impl ExtensionLifecycle for FakeLifecycle {
             .migrations
             .get(activation)
             .is_some_and(SwitchToken::is_valid)
+    }
+
+    // Not recorded in `calls()` either: see `FakeLifecycle::host_logs`.
+    fn host_log(&self, instance: &InstanceId, level: LogLevel, message: &str) {
+        lock(&self.state)
+            .host_logs
+            .push((instance.clone(), level, message.to_owned()));
     }
 }
 

@@ -352,6 +352,7 @@ fn status_error(url: &Url, response: &reqwest::Response) -> Option<SourceError> 
         },
         401 | 403 => SourceError::AuthRequired {
             host: host_label(url),
+            hint: None,
         },
         _ => SourceError::Network { message },
     })
