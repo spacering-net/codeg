@@ -9,21 +9,32 @@
  *
  * Owner after K2: B2 (with its wiring in `activity-timeline.tsx`).
  *
- * Asking: every enabled extension with a matching renderer, in the
- * extensions' order (`selectExtensionList`), one at a time; the first
- * answer that is not `keep` decides. An error, a malformed answer or no
+ * Asking: every matching renderer of every enabled extension, in the
+ * extensions' order (`selectExtensionList`) and each extension's
+ * declaration order, one at a time; the first answer that is not `keep`
+ * decides and the rest are not asked. An error, a malformed answer or no
  * answer at all counts as `keep` (logged, never a toast). No matching
- * renderer: no request at all.
+ * renderer: no request at all. A question is sent with the call as it was
+ * when it was decided to ask (one snapshot for every renderer of it), and
+ * a question the row no longer needs (it moved on, it went away,
+ * extensions were switched off) asks no further renderer.
  *
  * Caching: one answer per (conversation, tool call, phase, instance,
  * activation, renderer, settings tick), module-wide, so re-rendering a row
- * (or the same call in another view) asks nothing again. The running
- * phase is asked once, when the row first shows running; its answer is
- * dropped once the call completes (a new phase, a new question). The
- * settings tick of an instance moves on `extensions://installs-changed`
- * for it (settings writes announce it), or for every instance when the
- * event names none: the rows showing ask again. A new activation of the
- * extension (reload, update) is a new key as well.
+ * (or the same call in another view) asks nothing again; every row showing
+ * a call re-renders when one of its answers comes in. The running phase is
+ * asked once, when the row first shows running; its answer is dropped once
+ * the call completes (a new phase, a new question). A new activation of
+ * the extension (reload, update) is a new key.
+ *
+ * Settings: `extensions://installs-changed` also reports runtime changes
+ * (a process started, stopped idle), so it is only a cue: on it (and on a
+ * reconnect) the settings of the extensions the rows on screen use are
+ * read again (`extensions_settings_get`), and only an extension whose
+ * settings (their target generation, values and set secret keys) differ
+ * from the last read moves its tick, which asks its rows again. While no
+ * row uses a renderer nothing is watched, and the answers are dropped: a
+ * row shown again later asks afresh.
  */
 
 import {
@@ -40,7 +51,9 @@ import { useTranslations } from "next-intl"
 import { ExtensionPanel } from "@/components/extensions/declarative-panel"
 import {
   displayPanelView,
+  displayPlacement,
   mountsOf,
+  useExtensionSurfaceVisible,
 } from "@/components/extensions/mounts/timeline-items"
 import { useExtensionPanelContext } from "@/components/extensions/panel-context"
 import {
@@ -50,7 +63,11 @@ import {
 } from "@/components/extensions/use-extension-ui"
 import { Button } from "@/components/ui/button"
 import type { StepStatus, ToolStepKind } from "@/lib/activity/types"
-import { contribRequest, onInstallsChanged } from "@/lib/extensions/api"
+import {
+  contribRequest,
+  getExtensionSettings,
+  onInstallsChanged,
+} from "@/lib/extensions/api"
 import type {
   ActivationId,
   ExtensionContributions,
@@ -61,6 +78,7 @@ import type {
   ToolRenderPhase,
   ToolRenderResult,
 } from "@/lib/extensions/types.gen"
+import { onTransportReconnect } from "@/lib/platform"
 import { selectExtensionList } from "@/stores/extensions-store"
 
 export interface ExtensionToolCallInfo {
@@ -198,8 +216,8 @@ function toolNameMatches(pattern: string, name: string | null): boolean {
     : name === pattern
 }
 
-/** Each extension's first renderer that takes the call, in the extensions'
- *  order. */
+/** Every renderer that takes the call: the extensions in their order,
+ *  each extension's renderers in its declaration order. */
 function matchingRenderers(
   extensions: readonly ExtensionContributions[],
   name: string | null,
@@ -208,36 +226,62 @@ function matchingRenderers(
 ): readonly MatchedRenderer[] {
   const matched: MatchedRenderer[] = []
   for (const extension of extensions) {
-    const renderer = mountsOf(extension)?.toolRenderers?.find(
-      (candidate) =>
-        (candidate.phases === undefined ||
-          candidate.phases.length === 0 ||
-          candidate.phases.includes(phase)) &&
-        ((candidate.tools ?? []).some((tool) => toolNameMatches(tool, name)) ||
-          (candidate.kinds ?? []).includes(kind))
-    )
-    if (renderer) {
-      matched.push({
-        instance: extension.instance,
-        activation: extension.activation,
-        renderer: renderer.id,
-      })
+    for (const renderer of mountsOf(extension)?.toolRenderers ?? []) {
+      const inPhase =
+        renderer.phases === undefined ||
+        renderer.phases.length === 0 ||
+        renderer.phases.includes(phase)
+      const takes =
+        (renderer.tools ?? []).some((tool) => toolNameMatches(tool, name)) ||
+        (renderer.kinds ?? []).includes(kind)
+      if (inPhase && takes) {
+        matched.push({
+          instance: extension.instance,
+          activation: extension.activation,
+          renderer: renderer.id,
+        })
+      }
     }
   }
   return matched.length > 0 ? matched : NO_RENDERERS
 }
 
-// ---------------------------------------------------------------------------
-// Settings ticks (`extensions://installs-changed`)
-// ---------------------------------------------------------------------------
-
-interface Ticks {
-  /** Moves when an event names no instance. */
-  all: number
-  byInstance: ReadonlyMap<InstanceId, number>
+/** What {@link useHasExtensionToolRenderer} reads of a call. */
+export interface ExtensionToolCallShape {
+  name: string | null
+  kind: string
 }
 
-let ticks: Ticks = { all: 0, byInstance: new Map() }
+/**
+ * Whether any enabled extension has a renderer for any of `calls`, in
+ * either phase: a group of calls drawn as one row hands such calls to their
+ * own rows, so each can be asked. Decided by the declarations alone (not by
+ * an answer, not by the phase), so the grouping does not change as answers
+ * come in or the calls finish. `false` while extensions are off.
+ */
+export function useHasExtensionToolRenderer(
+  calls: readonly ExtensionToolCallShape[]
+): boolean {
+  const extensions = useEnabledExtensions()
+  return useMemo(() => {
+    if (!extensions) return false
+    const list = selectExtensionList(extensions).filter(
+      (extension) => (mountsOf(extension)?.toolRenderers?.length ?? 0) > 0
+    )
+    if (list.length === 0) return false
+    return calls.some(
+      (call) =>
+        matchingRenderers(list, call.name, call.kind, "running").length > 0 ||
+        matchingRenderers(list, call.name, call.kind, "completed").length > 0
+    )
+  }, [extensions, calls])
+}
+
+// ---------------------------------------------------------------------------
+// Settings ticks
+// ---------------------------------------------------------------------------
+
+let ticks: ReadonlyMap<InstanceId, number> = new Map()
 const tickListeners = new Set<() => void>()
 
 function subscribeTicks(listener: () => void): () => void {
@@ -247,59 +291,134 @@ function subscribeTicks(listener: () => void): () => void {
   }
 }
 
-function getTicks(): Ticks {
+function getTicks(): ReadonlyMap<InstanceId, number> {
   return ticks
 }
 
-function bumpTicks(instance: InstanceId | null | undefined): void {
-  if (instance) {
-    const byInstance = new Map(ticks.byInstance)
-    byInstance.set(instance, (byInstance.get(instance) ?? 0) + 1)
-    ticks = { all: ticks.all, byInstance }
-  } else {
-    ticks = { all: ticks.all + 1, byInstance: ticks.byInstance }
-  }
+function bumpTick(instance: InstanceId): void {
+  const next = new Map(ticks)
+  next.set(instance, (next.get(instance) ?? 0) + 1)
+  ticks = next
   for (const listener of [...tickListeners]) listener()
 }
 
-function tickOf(current: Ticks, instance: InstanceId): string {
-  return `${current.all}.${current.byInstance.get(instance) ?? 0}`
+/** The settings of `instance` as far as an answer depends on them; a
+ *  failed read is a value of its own, so failing again is no change. */
+async function readSettingsPrint(instance: InstanceId): Promise<string> {
+  try {
+    const view = await getExtensionSettings(instance)
+    return JSON.stringify([
+      view.target,
+      view.values ?? null,
+      [...(view.setSecretKeys ?? [])].sort(),
+    ])
+  } catch {
+    return "!unreadable"
+  }
 }
 
-/** One `installs-changed` subscription for every row that has a matching
- *  renderer; the last one to go ends it. */
-let installsHolders = 0
-let installsGeneration = 0
-let installsUnsubscribe: (() => void) | null = null
+/** The rows using each instance's renderers (by count), and the settings
+ *  last read for it. */
+const watched = new Map<InstanceId, number>()
+const prints = new Map<InstanceId, string>()
+const printReads = new Map<InstanceId, number>()
+let watchHolders = 0
+let watchGeneration = 0
+let stopWatching: (() => void) | null = null
 
-function holdInstallsSubscription(): () => void {
-  installsHolders += 1
-  if (installsHolders === 1) {
-    const generation = ++installsGeneration
+/** Reads `instance`'s settings again. `cue`: after an event, when a
+ *  difference from the last read (or no last read yet) moves the tick; else
+ *  the first read, which only records them. */
+function refreshPrint(instance: InstanceId, cue: boolean): void {
+  const read = (printReads.get(instance) ?? 0) + 1
+  printReads.set(instance, read)
+  const generation = watchGeneration
+  void readSettingsPrint(instance).then((print) => {
+    if (
+      generation !== watchGeneration ||
+      printReads.get(instance) !== read ||
+      !watched.has(instance)
+    ) {
+      return
+    }
+    const before = prints.get(instance)
+    prints.set(instance, print)
+    if (cue && before !== print) bumpTick(instance)
+  })
+}
+
+function onSettingsCue(instance: InstanceId | null | undefined): void {
+  if (instance) {
+    if (watched.has(instance)) refreshPrint(instance, true)
+    return
+  }
+  for (const each of watched.keys()) refreshPrint(each, true)
+}
+
+/** Watches the settings of `instances` for one row; the returned function
+ *  ends it. The first row subscribes, the last one unsubscribes and drops
+ *  every answer; an instance no row uses any more has its answers retired
+ *  (nothing watches its settings meanwhile). */
+function holdSettingsWatch(instances: readonly InstanceId[]): () => void {
+  watchHolders += 1
+  if (watchHolders === 1) {
+    const generation = ++watchGeneration
+    let unlisten: (() => void) | null = null
+    let disposed = false
+    const offReconnect = onTransportReconnect(() => onSettingsCue(null))
+    stopWatching = () => {
+      disposed = true
+      unlisten?.()
+      offReconnect?.()
+    }
     void (async () => {
       try {
-        const unsubscribe = await onInstallsChanged((payload) => {
-          bumpTicks(payload.instance)
-        })
-        if (generation !== installsGeneration || installsHolders === 0) {
+        const unsubscribe = await onInstallsChanged((payload) =>
+          onSettingsCue(payload.instance)
+        )
+        if (disposed || generation !== watchGeneration) {
           unsubscribe()
           return
         }
-        installsUnsubscribe = unsubscribe
+        unlisten = unsubscribe
       } catch (error) {
         console.error("[Extensions] tool renderers subscribe failed:", error)
       }
     })()
   }
+  for (const instance of instances) {
+    const rows = watched.get(instance) ?? 0
+    watched.set(instance, rows + 1)
+    if (rows === 0 && !prints.has(instance)) refreshPrint(instance, false)
+  }
   let released = false
   return () => {
     if (released) return
     released = true
-    installsHolders -= 1
-    if (installsHolders === 0) {
-      installsGeneration += 1
-      installsUnsubscribe?.()
-      installsUnsubscribe = null
+    for (const instance of instances) {
+      const rows = (watched.get(instance) ?? 1) - 1
+      if (rows > 0) {
+        watched.set(instance, rows)
+        continue
+      }
+      // Unwatched from here on: its settings may change unseen, so its
+      // answers so far are not to be used again (a new tick) and its next
+      // row reads them afresh.
+      watched.delete(instance)
+      prints.delete(instance)
+      printReads.delete(instance)
+      bumpTick(instance)
+    }
+    watchHolders -= 1
+    if (watchHolders === 0) {
+      watchGeneration += 1
+      stopWatching?.()
+      stopWatching = null
+      watched.clear()
+      prints.clear()
+      printReads.clear()
+      asked.clear()
+      settled.clear()
     }
   }
 }
@@ -310,6 +429,28 @@ function holdInstallsSubscription(): () => void {
 
 const asked = new Map<string, Promise<ToolRenderResult>>()
 const settled = new Map<string, ToolRenderResult>()
+/** Moves when an answer comes in: the rows waiting re-render. */
+let answersVersion = 0
+const answerListeners = new Set<() => void>()
+
+function subscribeAnswers(listener: () => void): () => void {
+  answerListeners.add(listener)
+  return () => {
+    answerListeners.delete(listener)
+  }
+}
+
+function getAnswersVersion(): number {
+  return answersVersion
+}
+
+function subscribeNothing(): () => void {
+  return () => {}
+}
+
+function getNothing(): number {
+  return 0
+}
 
 function answerKey(
   conversationId: number,
@@ -470,7 +611,10 @@ function ask(
   })()
   remember(key, answer)
   void answer.then((result) => {
-    if (asked.get(key) === answer) settled.set(key, result)
+    if (asked.get(key) !== answer) return
+    settled.set(key, result)
+    answersVersion += 1
+    for (const listener of [...answerListeners]) listener()
   })
   return answer
 }
@@ -490,18 +634,19 @@ function settledAnswer(
   return null
 }
 
-/** Asks the renderers in order until one answers other than `keep`. */
+/** Asks the renderers in order until one answers other than `keep`, or
+ *  the question is no longer wanted (`cancelled`, checked before each). */
 async function decide(
   renderers: readonly MatchedRenderer[],
   keys: readonly string[],
-  input: () => ToolRenderInput
-): Promise<ExtensionToolRenderAnswer | null> {
+  input: () => ToolRenderInput,
+  cancelled: () => boolean
+): Promise<void> {
   for (let index = 0; index < renderers.length; index += 1) {
-    const renderer = renderers[index]!
-    const result = await ask(keys[index]!, renderer, input)
-    if (result.kind !== "keep") return { instance: renderer.instance, result }
+    if (cancelled()) return
+    const result = await ask(keys[index]!, renderers[index]!, input)
+    if (result.kind !== "keep") return
   }
-  return null
 }
 
 // ---------------------------------------------------------------------------
@@ -526,7 +671,14 @@ export function useExtensionToolRenderAnswer(
         : NO_RENDERERS,
     [extensions, phase, conversationId, toolCallId, name, kind]
   )
+  const watching = renderers.length > 0
   const currentTicks = useSyncExternalStore(subscribeTicks, getTicks, getTicks)
+  // Re-rendered when an answer comes in (only a row that asks anything).
+  useSyncExternalStore(
+    watching ? subscribeAnswers : subscribeNothing,
+    watching ? getAnswersVersion : getNothing,
+    getNothing
+  )
   const keys = useMemo(
     () =>
       phase
@@ -536,7 +688,7 @@ export function useExtensionToolRenderAnswer(
               toolCallId,
               phase,
               renderer,
-              tickOf(currentTicks, renderer.instance)
+              String(currentTicks.get(renderer.instance) ?? 0)
             )
           )
         : [],
@@ -551,37 +703,35 @@ export function useExtensionToolRenderAnswer(
     callRef.current = call
   })
 
-  const holding = renderers.length > 0
+  const instancesKey = useMemo(
+    () =>
+      [...new Set(renderers.map((renderer) => renderer.instance))].join("\n"),
+    [renderers]
+  )
   useEffect(() => {
-    if (!holding) return
-    return holdInstallsSubscription()
-  }, [holding])
+    if (!instancesKey) return
+    return holdSettingsWatch(instancesKey.split("\n"))
+  }, [instancesKey])
 
-  const [answered, setAnswered] = useState<{
-    key: string
-    answer: ExtensionToolRenderAnswer | null
-  } | null>(null)
   useEffect(() => {
     if (requestKey === null || phase === null) return
     if (phase === "completed") forgetRunning(conversationId, toolCallId)
     if (settledAnswer(renderers, keys) !== undefined) return
-    let disposed = false
-    void decide(renderers, keys, () =>
-      toolRenderInput(callRef.current, phase)
-    ).then((answer) => {
-      if (!disposed) setAnswered({ key: requestKey, answer })
-    })
+    let cancelled = false
+    // One snapshot of the call for every renderer this question reaches,
+    // taken now: the row as it is in this phase.
+    let input: ToolRenderInput | null = null
+    const inputOnce = () => (input ??= toolRenderInput(callRef.current, phase))
+    void decide(renderers, keys, inputOnce, () => cancelled)
     return () => {
-      disposed = true
+      cancelled = true
     }
     // `keys` and `renderers` change with `requestKey`; a new array with the
     // same keys runs this again, which the answer cache makes free.
   }, [requestKey, phase, conversationId, toolCallId, renderers, keys])
 
   if (requestKey === null) return null
-  const known = settledAnswer(renderers, keys)
-  if (known !== undefined) return known
-  return answered?.key === requestKey ? answered.answer : null
+  return settledAnswer(renderers, keys) ?? null
 }
 
 /** How the extensions want this call shown; `null` = as Codeg shows it. */
@@ -612,6 +762,7 @@ export function ExtensionToolReplacement({
   const name = useExtensionName()
   const t = useTranslations("extensions.B2")
   const context = useExtensionPanelContext()
+  const visible = useExtensionSurfaceVisible()
   const [original, setOriginal] = useState(false)
   const spec = answer.result.kind === "replace" ? answer.result.spec : null
   const view = useMemo(
@@ -651,7 +802,7 @@ export function ExtensionToolReplacement({
         <ExtensionPanel
           view={view}
           extension={extension}
-          placement="page"
+          placement={displayPlacement(visible)}
           context={context}
           className="h-auto overflow-visible p-0"
         />
@@ -664,5 +815,7 @@ export function ExtensionToolReplacement({
 export function resetToolRenderCache(): void {
   asked.clear()
   settled.clear()
-  ticks = { all: 0, byInstance: new Map() }
+  prints.clear()
+  printReads.clear()
+  ticks = new Map()
 }

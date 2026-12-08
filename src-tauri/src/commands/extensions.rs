@@ -496,9 +496,15 @@ pub async fn extensions_uninstall_core(
         .uninstall(&id)
         .await
         .map_err(install_error)?;
-    if let Err(error) =
-        crate::extensions::timeline::remove_for_instance(host, &InstanceId::installed(id.clone()))
-            .await
+    // Only what was written before the uninstall returned: a reinstall of
+    // the same id may already be writing its own items.
+    let uninstalled_at = chrono::Utc::now();
+    if let Err(error) = crate::extensions::timeline::remove_for_instance_until(
+        host,
+        &InstanceId::installed(id.clone()),
+        uninstalled_at,
+    )
+    .await
     {
         tracing::warn!(target: "codeg_lib::extensions::contributions", extension = %id, "could not remove the uninstalled extension's timeline items: {error}");
     }

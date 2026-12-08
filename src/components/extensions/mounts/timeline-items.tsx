@@ -24,7 +24,9 @@
  */
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -68,6 +70,44 @@ export interface ExtensionTimelineItemsProps {
 }
 
 const NO_ITEMS: readonly TimelineItem[] = []
+
+const ExtensionSurfaceVisibleContext = createContext(true)
+
+/**
+ * Whether the transcript below is on screen (its tab active, its route
+ * shown, the window visible). An extension's display-only spec (a timeline
+ * item, a tool call's replacement) runs its actions only while it is: a
+ * hidden transcript stays mounted, and a `watch` firing there must not act
+ * on whatever is on screen instead. Without a provider: on screen.
+ */
+export function ExtensionSurfaceVisibleProvider({
+  visible,
+  children,
+}: {
+  visible: boolean
+  children: ReactNode
+}) {
+  return (
+    <ExtensionSurfaceVisibleContext.Provider value={visible}>
+      {children}
+    </ExtensionSurfaceVisibleContext.Provider>
+  )
+}
+
+/** See {@link ExtensionSurfaceVisibleProvider}. */
+export function useExtensionSurfaceVisible(): boolean {
+  return useContext(ExtensionSurfaceVisibleContext)
+}
+
+/**
+ * The placement a display-only spec is drawn with. The declarative renderer
+ * runs actions for a `page` panel always and for a `workspace` one only
+ * while an aux tab of its key is the active one (never, for these), so the
+ * placement carries the transcript's visibility.
+ */
+export function displayPlacement(visible: boolean): "page" | "workspace" {
+  return visible ? "page" : "workspace"
+}
 
 /**
  * An extension's phase-two mount declarations from the snapshot. The
@@ -224,7 +264,9 @@ export function ExtensionTimelineItems({
       role="list"
       aria-label={t("timeline.label")}
       data-ext-timeline=""
-      className="flex min-w-0 flex-col gap-4 px-1 pt-4"
+      // At most part of the view: the thread follows its end, and the newest
+      // turn above this block stays in sight.
+      className="flex max-h-[40vh] min-w-0 flex-col gap-4 overflow-y-auto px-1 pt-4"
     >
       {items.map((item) => (
         <TimelineItemView
@@ -283,6 +325,7 @@ function ItemCard({
   const name = useExtensionName()
   const text = useExtensionText()
   const windowContext = useExtensionPanelContext()
+  const visible = useExtensionSurfaceVisible()
   const context = useMemo<PanelContext>(
     () => ({
       folderId: windowContext.folderId ?? null,
@@ -331,13 +374,11 @@ function ItemCard({
       </div>
     )
   } else if (view) {
-    // `page`: the panel is on screen wherever the thread is; a `workspace`
-    // panel would wait for an aux tab of its key to be the active one.
     body = (
       <ExtensionPanel
         view={view}
         extension={extension}
-        placement="page"
+        placement={displayPlacement(visible)}
         context={context}
         className="h-auto overflow-visible"
       />

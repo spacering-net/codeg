@@ -58,6 +58,7 @@ import {
   toolRenderPhase,
   useExtensionToolRender,
   useExtensionToolRenderAnswer,
+  useHasExtensionToolRenderer,
   type ExtensionToolCallInfo,
 } from "./tool-renderers"
 
@@ -340,6 +341,13 @@ describe("useExtensionToolRender", () => {
         return answers === 1 ? { kind: "keep" } : { kind: "omit" }
       },
     })
+    let values: Record<string, unknown> = { project: "CODEG" }
+    backend.answer("extensions_settings_get", (args) => ({
+      instance: args.instance,
+      target: { kind: "installed", record: 1 },
+      values,
+    }))
+    const settingsReads = () => backend.callsTo("extensions_settings_get")
 
     const { result, rerender } = renderHook(() =>
       useExtensionToolRender(call())
@@ -350,32 +358,51 @@ describe("useExtensionToolRender", () => {
     await waitFor(() =>
       expect(backend.listenerCount(INSTALLS_CHANGED_EVENT)).toBe(1)
     )
+    // The settings the row's extension has now: read once, as the base.
+    await waitFor(() => expect(settingsReads()).toHaveLength(1))
+    expect(settingsReads()[0].args).toEqual({ instance: "acme.alpha" })
     rerender()
     expect(result.current).toBeNull()
     expect(backend.callsTo("extensions_contrib_request")).toHaveLength(1)
 
-    // Another extension's settings: nothing to ask again.
+    // An extension no row uses: not even read.
     act(() => {
       backend.emit(INSTALLS_CHANGED_EVENT, { instance: "acme.zulu" })
     })
+    // The same event for a runtime change (a process started or stopped):
+    // the settings are read again, found the same, nothing is asked.
+    act(() => {
+      backend.emit(INSTALLS_CHANGED_EVENT, { instance: "acme.alpha" })
+    })
+    await waitFor(() => expect(settingsReads()).toHaveLength(2))
     await act(async () => {
       await Promise.resolve()
     })
     expect(backend.callsTo("extensions_contrib_request")).toHaveLength(1)
 
-    // This one's: asked again, and its new answer shows.
+    // The settings changed: asked again, and the new answer shows.
+    values = { project: "OTHER" }
     act(() => {
       backend.emit(INSTALLS_CHANGED_EVENT, { instance: "acme.alpha" })
     })
     await waitFor(() => expect(result.current).toEqual({ kind: "omit" }))
     expect(backend.callsTo("extensions_contrib_request")).toHaveLength(2)
 
-    // An event naming no instance: every row asks again.
+    // An event naming no instance, or a reconnect: every watched extension
+    // is read again; a change asks again.
+    values = { project: "THIRD" }
     act(() => {
       backend.emit(INSTALLS_CHANGED_EVENT, {})
     })
     await waitFor(() =>
       expect(backend.callsTo("extensions_contrib_request")).toHaveLength(3)
+    )
+    values = { project: "FOURTH" }
+    act(() => {
+      backend.reconnect()
+    })
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_contrib_request")).toHaveLength(4)
     )
 
     // A new activation of the extension is a new question as well.
@@ -386,7 +413,7 @@ describe("useExtensionToolRender", () => {
       },
     ])
     await waitFor(() =>
-      expect(backend.callsTo("extensions_contrib_request")).toHaveLength(4)
+      expect(backend.callsTo("extensions_contrib_request")).toHaveLength(5)
     )
   })
 
@@ -411,10 +438,17 @@ describe("useExtensionToolRender", () => {
       expect(backend.callsTo("extensions_contrib_request")).toHaveLength(3)
     )
 
-    // Only the renderer requests, and the calls themselves untouched.
-    expect(new Set(backend.commands())).toEqual(
-      new Set(["extensions_contrib_request"])
-    )
+    // Only the renderer requests (and the read of the extension's settings
+    // the answers depend on), and the calls themselves untouched.
+    expect(
+      backend
+        .commands()
+        .every(
+          (command) =>
+            command === "extensions_contrib_request" ||
+            command === "extensions_settings_get"
+        )
+    ).toBe(true)
     expect(given).toEqual(snapshot)
     expect(objectInput).toEqual({ nested: { list: [1, 2, 3] } })
 
@@ -497,5 +531,37 @@ describe("useExtensionToolRender", () => {
     expect(toolRenderPhase("completed")).toBe("completed")
     expect(toolRenderPhase("failed")).toBe("completed")
     expect(toolRenderPhase("unknown")).toBeNull()
+  })
+
+  it("hands grouped calls to their own rows only when a renderer could take one", () => {
+    show([
+      extension("acme.alpha", "Alpha", [
+        { id: "reads", kinds: ["read"], phases: ["completed"] },
+        { id: "grep", tools: ["Grep"] },
+      ]),
+    ])
+    const reads = [
+      { name: "Read", kind: "read" },
+      { name: "Glob", kind: "read" },
+    ]
+    const greps = [{ name: "Grep", kind: "search" }]
+    const commands = [{ name: "Bash", kind: "command" }]
+    expect(
+      renderHook(() => useHasExtensionToolRenderer(reads)).result.current
+    ).toBe(true)
+    expect(
+      renderHook(() => useHasExtensionToolRenderer(greps)).result.current
+    ).toBe(true)
+    expect(
+      renderHook(() => useHasExtensionToolRenderer(commands)).result.current
+    ).toBe(false)
+    show(
+      [extension("acme.alpha", "Alpha", [{ id: "reads", kinds: ["read"] }])],
+      false
+    )
+    expect(
+      renderHook(() => useHasExtensionToolRenderer(reads)).result.current
+    ).toBe(false)
+    expect(backend.calls).toHaveLength(0)
   })
 })

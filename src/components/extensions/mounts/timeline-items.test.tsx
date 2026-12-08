@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -289,6 +289,19 @@ describe("ExtensionTimelineItems", () => {
     await expect(h.frameCalls!("fileViewer/read", {})).rejects.toMatchObject({
       code: -32601,
     })
+    // In a transcript that is not on screen, the spec runs no actions: it
+    // is drawn as a panel whose tab is not the active one.
+    const hidden = render(
+      <Intl>
+        <ExtensionSurfaceVisibleProvider visible={false}>
+          <ExtensionTimelineItems conversationId={12} />
+        </ExtensionSurfaceVisibleProvider>
+      </Intl>
+    )
+    const hiddenSpecs = await within(hidden.container).findAllByTestId(
+      "spec-ext:acme.board:report"
+    )
+    expect(hiddenSpecs[0].getAttribute("data-placement")).toBe("workspace")
   })
 
   it("shows a placeholder for an item whose extension is not active", async () => {

@@ -69,7 +69,10 @@ import {
 } from "@/components/chat/agent-plan-overlay"
 import { SubAgentOverlay } from "@/components/chat/sub-agent-overlay"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
-import { ExtensionTimelineItems } from "@/components/extensions/mounts/timeline-items"
+import {
+  ExtensionSurfaceVisibleProvider,
+  ExtensionTimelineItems,
+} from "@/components/extensions/mounts/timeline-items"
 import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 import { normalizeToolName } from "@/lib/tool-call-normalization"
 import { parseResumeTaskId } from "@/lib/codeg-mcp-tool"
@@ -2108,8 +2111,9 @@ export function MessageListView({
   const { threadItems, nonStreamingAdapted, lastAssistantRunning } = threadState
   // What the virtualized thread draws: the thread, then — while extensions
   // are on, for a saved conversation with something in it — the extensions'
-  // timeline items. Everything else (tail, navigation, checks, jumps) reads
-  // `threadItems`, whose indexes this leaves as they are.
+  // timeline items (an empty thread shows them under its empty state,
+  // `renderedEmptyState`). Everything else (tail, navigation, checks, jumps)
+  // reads `threadItems`, whose indexes this leaves as they are.
   const extensionsShown = useExtensionUiEnabled()
   const extensionTimelineId =
     dbConversationId ?? (conversationId > 0 ? conversationId : null)
@@ -2274,6 +2278,18 @@ export function MessageListView({
         </div>
       ),
     [hideEmptyState, t]
+  )
+  const renderedEmptyState = useMemo(
+    () =>
+      extensionsShown && extensionTimelineId !== null ? (
+        <>
+          {emptyState}
+          <ExtensionTimelineItems conversationId={extensionTimelineId} />
+        </>
+      ) : (
+        emptyState
+      ),
+    [emptyState, extensionsShown, extensionTimelineId]
   )
 
   // Namespaced with `plan-` so this key can never equal `subAgentOverlayKey`
@@ -2780,7 +2796,7 @@ export function MessageListView({
             items={renderedThreadItems}
             getItemKey={getThreadItemKey}
             renderItem={renderThreadItem}
-            emptyState={emptyState}
+            emptyState={renderedEmptyState}
             scrollApiRef={scrollApiRef}
             hasOlder={hasOlderTurns}
             isLoadingOlder={loadingOlderTurns}
@@ -2865,7 +2881,9 @@ export function MessageListView({
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
               <TurnAgentProvider value={turnAgent}>
                 <KnownInvocationsProvider value={knownInvocations}>
-                  {thread}
+                  <ExtensionSurfaceVisibleProvider visible={surfaceVisible}>
+                    {thread}
+                  </ExtensionSurfaceVisibleProvider>
                 </KnownInvocationsProvider>
               </TurnAgentProvider>
             </RunningBackgroundAgentsProvider>

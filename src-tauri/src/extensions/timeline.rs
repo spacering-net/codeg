@@ -18,14 +18,15 @@
 //! cap given by the caller, so the host can later keep items of its own
 //! (deltas D80: a hook's lasting trace) under a kind no extension declares.
 
+use chrono::{DateTime, Utc};
 use codeg_extension::api::timeline::TimelineItem;
 use codeg_extension::ids::InstanceId;
 use codeg_extension::mounts::{TimelineChanged, TIMELINE_CHANGED_EVENT};
 use codeg_extension::{ExtError, ExtResult};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveValue, ColumnTrait, DatabaseConnection, DatabaseTransaction, DbErr, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, SqlErr, TransactionTrait,
+    ActiveValue, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbErr,
+    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QueryTrait, SqlErr, TransactionTrait,
 };
 use serde_json::Value;
 
@@ -52,8 +53,24 @@ pub async fn list_items(
 ///
 /// Errors: `internal` (database).
 pub async fn remove_for_instance(host: &ExtensionHost, instance: &InstanceId) -> ExtResult<u64> {
+    remove_for_instance_until(host, instance, Utc::now()).await
+}
+
+/// Removes the items `instance` keeps that were last written at or before
+/// `until`, in every conversation, and tells the clients of each
+/// conversation that lost any. The uninstall path passes the moment the
+/// uninstall returned: an item a reinstall of the same id wrote after that
+/// (a new one, or an old one written again) stays. Returns how many rows
+/// went.
+///
+/// Errors: `internal` (database).
+pub async fn remove_for_instance_until(
+    host: &ExtensionHost,
+    instance: &InstanceId,
+    until: DateTime<Utc>,
+) -> ExtResult<u64> {
     let services = host.services();
-    let removed = delete_for_instance(&services.db.conn, instance).await?;
+    let removed = delete_for_instance(&services.db.conn, instance, until).await?;
     for conversation_id in &removed.conversations {
         emit_changed(&services.emitter, *conversation_id);
     }
@@ -90,14 +107,15 @@ pub(crate) fn parse_conversation_id(raw: &str) -> ExtResult<i32> {
 /// Adds the item (`conversation_id`, `instance`, `kind`, `item_id`) or
 /// replaces its data. Returns `true` when it is new.
 ///
-/// One transaction: the conversation must exist and not be deleted
-/// (`not_found`); the existing row is updated in place (`data`,
-/// `updated_at`; `created_at` stays); a new row is refused with
-/// `rate_limited` when `instance` already keeps `max_items` items in this
-/// conversation (other instances' rows do not count). The update runs
-/// first, so it takes SQLite's write lock before the count: two writers of
-/// one instance cannot both pass the cap. Emits nothing (the caller does,
-/// after it returns). Errors: `not_found`, `rate_limited`, `internal`
+/// One transaction: the existing row is updated in place (`data`,
+/// `updated_at`; `created_at` stays); the conversation must exist and not
+/// be deleted (`not_found`, the update rolled back); a new row is refused
+/// with `rate_limited` when `instance` already keeps `max_items` items in
+/// this conversation (other instances' rows do not count). The update runs
+/// first, so it takes SQLite's write lock before any read: two writers of
+/// one instance cannot both pass the cap, and no read is stale by the time
+/// the transaction writes. Emits nothing (the caller does, after it
+/// returns). Errors: `not_found`, `rate_limited`, `internal`
 /// (database).
 pub(crate) async fn upsert(
     conn: &DatabaseConnection,
@@ -114,11 +132,10 @@ pub(crate) async fn upsert(
     let now = chrono::Utc::now();
 
     let txn = conn.begin().await.map_err(db_error)?;
-    if !conversation_exists(&txn, conversation_id).await? {
-        txn.rollback().await.map_err(db_error)?;
-        return Err(missing_conversation(conversation_id));
-    }
-
+    // A write first: it takes SQLite's write lock, so the reads below see
+    // what no other writer can change before this commits (a read first
+    // would make the later write fail with a busy snapshot when another
+    // connection wrote in between).
     let updated = extension_timeline_items::Entity::update_many()
         .col_expr(
             extension_timeline_items::Column::Data,
@@ -135,6 +152,10 @@ pub(crate) async fn upsert(
         .exec(&txn)
         .await
         .map_err(|error| write_error(error, conversation_id))?;
+    if !conversation_exists(&txn, conversation_id).await? {
+        txn.rollback().await.map_err(db_error)?;
+        return Err(missing_conversation(conversation_id));
+    }
     if updated.rows_affected > 0 {
         txn.commit().await.map_err(db_error)?;
         return Ok(false);
@@ -248,33 +269,33 @@ pub(crate) async fn list(
     Ok(items)
 }
 
-/// Removes every row of `instance`, in one transaction. Emits nothing.
+/// Removes the rows of `instance` last written at or before `until`, in
+/// one `DELETE … RETURNING` statement (atomic, no read before the write).
+/// Emits nothing. (SeaORM's own `exec_with_returning` needs a feature for
+/// SQLite that this build leaves off, as `srn_web_service` notes.)
 ///
 /// Errors: `internal` (database).
 pub(crate) async fn delete_for_instance(
     conn: &DatabaseConnection,
     instance: &InstanceId,
+    until: DateTime<Utc>,
 ) -> ExtResult<RemovedItems> {
-    let instance_id = instance.to_string();
-    let txn = conn.begin().await.map_err(db_error)?;
-    let conversations: Vec<i32> = extension_timeline_items::Entity::find()
-        .filter(extension_timeline_items::Column::InstanceId.eq(instance_id.as_str()))
-        .select_only()
-        .column(extension_timeline_items::Column::ConversationId)
-        .distinct()
-        .order_by_asc(extension_timeline_items::Column::ConversationId)
-        .into_tuple()
-        .all(&txn)
+    let mut query = extension_timeline_items::Entity::delete_many()
+        .filter(extension_timeline_items::Column::InstanceId.eq(instance.to_string()))
+        .filter(extension_timeline_items::Column::UpdatedAt.lte(until))
+        .into_query();
+    query.returning_all();
+    let statement = conn.get_database_backend().build(&query);
+    let rows = extension_timeline_items::Entity::find()
+        .from_raw_sql(statement)
+        .all(conn)
         .await
         .map_err(db_error)?;
-    let result = extension_timeline_items::Entity::delete_many()
-        .filter(extension_timeline_items::Column::InstanceId.eq(instance_id.as_str()))
-        .exec(&txn)
-        .await
-        .map_err(db_error)?;
-    txn.commit().await.map_err(db_error)?;
+    let mut conversations: Vec<i32> = rows.iter().map(|row| row.conversation_id).collect();
+    conversations.sort_unstable();
+    conversations.dedup();
     Ok(RemovedItems {
-        rows: result.rows_affected,
+        rows: rows.len() as u64,
         conversations,
     })
 }
@@ -520,5 +541,25 @@ mod tests {
             0
         );
         assert!(events.try_recv().is_err());
+
+        // An item written after the cut-off (a reinstall's) stays.
+        let cutoff = Utc::now();
+        upsert(conn, first, &a, "report", "new", &json!(1), CAP)
+            .await
+            .expect("append after the cut-off");
+        assert_eq!(
+            remove_for_instance_until(&fx.state.extensions, &a, cutoff)
+                .await
+                .expect("remove until"),
+            0
+        );
+        assert_eq!(
+            extension_timeline_items::Entity::find()
+                .filter(extension_timeline_items::Column::InstanceId.eq("acme.a"))
+                .count(conn)
+                .await
+                .expect("count"),
+            1
+        );
     }
 }

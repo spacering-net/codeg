@@ -16,6 +16,8 @@ import {
   contractToolStatus,
   ExtensionToolReplacement,
   useExtensionToolRenderAnswer,
+  useHasExtensionToolRenderer,
+  type ExtensionToolCallShape,
 } from "@/components/extensions/mounts/tool-renderers"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { hasVisibleAnswer, rowIdentity } from "@/lib/activity/build-activity"
@@ -338,6 +340,8 @@ function canOutliveTurn(item: ActivityItem): boolean {
   )
 }
 
+const NO_GROUP_CALLS: readonly ExtensionToolCallShape[] = []
+
 const ActivityItemView = memo(function ActivityItemView({
   item,
   followed,
@@ -350,7 +354,33 @@ const ActivityItemView = memo(function ActivityItemView({
   tail: boolean
 }) {
   const { pinnedOnly } = useActivityRender()
+  // A group whose calls an extension could render is drawn as its calls'
+  // own rows, each asked on its own (plan §8.5 `toolRenderers`). Decided by
+  // the declarations, not the answers or the phase: the grouping holds
+  // while answers come and the calls finish.
+  const groupCalls = useMemo(
+    () =>
+      item.type === "group"
+        ? item.steps.map(
+            (step): ExtensionToolCallShape => ({
+              name: step.part.toolName || null,
+              kind: contractToolKind(step.tool.kind),
+            })
+          )
+        : NO_GROUP_CALLS,
+    [item]
+  )
+  const ungrouped = useHasExtensionToolRenderer(groupCalls)
   if (pinnedOnly && !canOutliveTurn(item)) return null
+  if (item.type === "group" && ungrouped) {
+    return (
+      <>
+        {item.steps.map((step) => (
+          <StepView key={rowIdentity(step.key)} step={step} tail={false} />
+        ))}
+      </>
+    )
+  }
   if (item.type === "group") {
     return item.kind === "explore" ? (
       <ExploreGroupRow
