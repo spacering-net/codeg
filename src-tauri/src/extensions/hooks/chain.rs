@@ -100,20 +100,39 @@ pub fn participants(
 /// after it published it, so one that finishes between the two reads is on
 /// the board by then.
 pub(super) fn snapshot(deps: &HookChainDeps) -> (Arc<ActivationSet>, Vec<ActivationRef>) {
-    let starting = (deps.starting.as_ref())();
+    snapshot_with(deps, Vec::new())
+}
+
+/// [`snapshot`], also taking in `observed`: resident starts seen in progress
+/// earlier in this chain (while it waited for Codeg's start of the
+/// extensions). One that failed meanwhile is gone from the coordinator's
+/// list, yet the chain began while it was starting: it takes part, and its
+/// failure counts by its `onError` (plan §7.1). Later sightings of an
+/// instance replace earlier ones; the board's current entry wins over both.
+fn snapshot_with(
+    deps: &HookChainDeps,
+    observed: Vec<Arc<ActiveExtension>>,
+) -> (Arc<ActivationSet>, Vec<ActivationRef>) {
+    let mut starting = observed;
+    starting.extend((deps.starting.as_ref())());
     let set = deps.activations.current();
     if starting.is_empty() {
         return (set, Vec::new());
     }
     let mut merged = (*set).clone();
-    let mut pending = Vec::new();
+    let mut pending: Vec<ActivationRef> = Vec::new();
     for active in starting {
-        if merged.is_current(&active.activation) {
-            // Published meanwhile: the board's entry is the same activation.
+        let instance = active.instance().clone();
+        if set.get(&instance).is_some_and(|published| {
+            deps.gate.is_valid(&published.activation) || published.activation == active.activation
+        }) {
+            // Published (this start, or one after it): the board's entry
+            // stands.
             continue;
         }
+        pending.retain(|seen| seen.instance != instance);
         pending.push(active.activation.clone());
-        merged.active.insert(active.instance().clone(), active);
+        merged.active.insert(instance, active);
     }
     if pending.is_empty() {
         return (set, pending);
@@ -121,19 +140,36 @@ pub(super) fn snapshot(deps: &HookChainDeps) -> (Arc<ActivationSet>, Vec<Activat
     (Arc::new(merged), pending)
 }
 
+/// How often a chain waiting for Codeg's start of the extensions looks at
+/// the resident starts in progress (to keep those that fail meanwhile).
+const BOOT_LOOK: Duration = Duration::from_millis(50);
+
 /// Waits until Codeg's own start of the enabled extensions is through
 /// (`booting` reads `false`, or its sender is gone), but not past `until`.
-/// Returns at once when it is not running.
-async fn wait_for_boot(booting: &watch::Receiver<bool>, until: Instant) {
-    if !*booting.borrow() {
-        return;
+/// Returns at once when it is not running. Returns the resident starts seen
+/// in progress meanwhile (looked at every [`BOOT_LOOK`]), so a start that
+/// fails during the wait still takes part ([`snapshot_with`]).
+async fn wait_for_boot(deps: &HookChainDeps, until: Instant) -> Vec<Arc<ActiveExtension>> {
+    let mut observed: Vec<Arc<ActiveExtension>> = Vec::new();
+    if !*deps.booting.borrow() {
+        return observed;
     }
-    let mut booting = booting.clone();
-    let _ = tokio::time::timeout_at(until, async move {
-        // `false`: the host is gone; nothing is starting any more.
-        let _host_alive = booting.wait_for(|on| !*on).await.is_ok();
-    })
-    .await;
+    let mut booting = deps.booting.clone();
+    loop {
+        for active in (deps.starting.as_ref())() {
+            observed.retain(|seen| seen.activation != active.activation);
+            observed.push(active);
+        }
+        let look = (Instant::now() + BOOT_LOOK).min(until);
+        // `Ok(true)`: through; `Ok(false)`: the host is gone (nothing is
+        // starting any more); `Err`: still running at this look.
+        let waited =
+            tokio::time::timeout_at(look, async { booting.wait_for(|on| !*on).await.is_ok() })
+                .await;
+        if waited.is_ok() || Instant::now() >= until {
+            return observed;
+        }
+    }
 }
 
 /// Whether the process of `activation` may handle `event`: it registered
@@ -573,8 +609,8 @@ impl ChainRun {
         let deps = chain.deps();
         let began = Instant::now();
         let startup_deadline = began + STARTUP_WAIT;
-        wait_for_boot(&deps.booting, startup_deadline).await;
-        let (set, pending) = snapshot(deps);
+        let observed = wait_for_boot(deps, startup_deadline).await;
+        let (set, pending) = snapshot_with(deps, observed);
         let participants = participants(&set, event, &deps.handlers);
         Self {
             set,
@@ -619,6 +655,10 @@ impl ChainRun {
         } else {
             Instant::now() + STARTUP_WAIT
         };
+        // Published at its turn: a dependency whatever happens next (a
+        // revocation must void the result), even when no time was left to
+        // ask it.
+        let published_before = pending && chain.deps().gate.is_valid(activation);
         let mut got_process = false;
         let outcome = run_participant_within(
             chain.deps().lifecycle.as_ref(),
@@ -642,6 +682,7 @@ impl ChainRun {
         // handed out it was published, and any later failure keeps it a
         // dependency, so a revocation still voids the result.
         let independent = pending
+            && !published_before
             && !got_process
             && matches!(outcome, StepOutcome::Failed { .. })
             && !chain.deps().gate.is_valid(activation);

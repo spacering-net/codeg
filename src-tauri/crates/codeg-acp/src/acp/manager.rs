@@ -2591,7 +2591,7 @@ impl ConnectionManager {
                     .clone()
                     .filter(|id| !id.trim().is_empty())
                     .unwrap_or_else(|| format!("rewind-{}", uuid::Uuid::new_v4()));
-                let outcome = self
+                let rewound = self
                     .rewind_locked(
                         db,
                         conn_id,
@@ -2599,8 +2599,22 @@ impl ConnectionManager {
                         bound_conversation_id.or(conversation_id),
                         target,
                         &token,
+                        admission.as_ref(),
                     )
                     .await?;
+                // Stopped since the edit's admission began: void, nothing
+                // rewound.
+                let Some(outcome) = rewound else {
+                    let mut denial = prompt_admission::stopped_denial();
+                    if let Some(reservation) = reservation.as_mut() {
+                        if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                            denial.original =
+                                Some(prompt_admission::denied_original(&original).await);
+                        }
+                        reservation.consume();
+                    }
+                    return Ok(PromptSendOutcome::Denied(denial));
+                };
                 if !outcome.rewound {
                     return Err(AcpError::RewindRefused(outcome.reason.unwrap_or_else(
                         || crate::acp::rewind::REASON_UNAVAILABLE.to_string(),
@@ -3475,7 +3489,10 @@ impl ConnectionManager {
         conversation_id: Option<i32>,
         target: &crate::acp::rewind::RewindTarget,
         hold_token: &str,
-    ) -> Result<crate::acp::rewind::RewindOutcome, AcpError> {
+        // The edited message's admission: a stop since it began voids the
+        // edit before the rewind (`Ok(None)`).
+        admission: Option<&PromptAdmission>,
+    ) -> Result<Option<crate::acp::rewind::RewindOutcome>, AcpError> {
         let cmd_tx = {
             let connections = self.connections.lock().await;
             connections
@@ -3521,26 +3538,37 @@ impl ConnectionManager {
             &target.text,
         )?;
 
-        state_arc.write().await.rewind_hold =
-            Some(crate::acp::rewind::RewindHold::new(hold_token.to_string()));
+        // Capacity first: the stop check, the hold and the enqueue below are
+        // one critical section under the session's write guard.
+        let permit = cmd_tx
+            .reserve()
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        let outcome = match cmd_tx
-            .send(ConnectionCommand::Rewind {
+        {
+            let mut s = state_arc.write().await;
+            // The edit's stop boundary (plan §7.1, §7.3): stopped since its
+            // admission began, it is void before the history changes. Once the
+            // rewind is queued, the edited message has to go out.
+            if admission
+                .is_some_and(|admitted| prompt_admission::stopped_since_admitted(admitted, &s))
+            {
+                return Ok(None);
+            }
+            s.rewind_hold = Some(crate::acp::rewind::RewindHold::new(hold_token.to_string()));
+            permit.send(ConnectionCommand::Rewind {
                 cursor_id,
                 reply: reply_tx,
-            })
+            });
+        }
+        let outcome = reply_rx
             .await
-        {
-            Ok(()) => reply_rx
-                .await
-                .map_err(|_| AcpError::protocol("Rewind reply channel closed".to_string()))
-                .and_then(|r| r),
-            Err(_) => Err(AcpError::ProcessExited),
-        };
+            .map_err(|_| AcpError::protocol("Rewind reply channel closed".to_string()))
+            .and_then(|r| r);
         if !matches!(outcome, Ok(ref o) if o.rewound) {
             state_arc.write().await.rewind_hold = None;
         }
-        outcome
+        outcome.map(Some)
     }
 
     #[codeg_macros::boxed_async]

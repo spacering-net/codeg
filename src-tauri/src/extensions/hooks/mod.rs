@@ -1158,6 +1158,42 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn hooks_a_start_that_fails_while_codeg_starts_counts_by_on_error() {
+        let fx = Fixture::new();
+        fx.set_booting(true);
+        let b = fx.add_starting(extension(
+            "acme.b",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        // Its start will have failed: never published, no process.
+        fx.lifecycle.inner.fail_ensure_running(
+            b.clone(),
+            LifecycleError::NotActive {
+                activation: b.clone(),
+            },
+        );
+
+        let chain = Arc::clone(&fx.chain);
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // The handshake fails while the chain waits for Codeg's start: the
+        // coordinator no longer lists it.
+        fx.finish_starting(&b, false);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        fx.set_booting(false);
+        let result = running.await.expect("the chain task");
+
+        // The chain began while it was starting: its `onError: deny` holds,
+        // without depending on an activation that never existed.
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&b.instance)
+        );
+        assert!(!result.deps.contains(&b));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn hooks_wait_for_codeg_start_of_the_extensions() {
         let fx = Fixture::new();
         fx.set_booting(true);
