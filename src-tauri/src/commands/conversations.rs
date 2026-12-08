@@ -1905,6 +1905,15 @@ pub async fn create_ask_conversation_core(
         Some(folder) => detect_git_branch(&folder.path).await,
         None => None,
     };
+    // Extensions' `conversation.create.before` (plan §7.6): an ask is a
+    // conversation of its own (no parent shown, as in `conversation.created`).
+    // No lock is held here; the title as given while extensions are off.
+    let (title, ext_title) = codeg_core::commands::ext_workspace::new_conversation_title(
+        agent_type,
+        Some(folder_id),
+        title,
+    )
+    .await;
     let model = conversation_service::create_ask(
         conn,
         parent_conversation_id,
@@ -1915,6 +1924,7 @@ pub async fn create_ask_conversation_core(
     )
     .await
     .map_err(AppCommandError::from)?;
+    drop(ext_title);
     // A new conversation for extensions too: an ask is opened by the user,
     // from a selection in a conversation they are looking at.
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::User));
@@ -5198,6 +5208,89 @@ mod tests {
                 origin: Some(codeg_extension::hooks::Origin::User),
             }]
         );
+    }
+
+    /// An ask runs extensions' `conversation.create.before` (user 12-08),
+    /// asked as a conversation of its own (no parent, as
+    /// `conversation.created` shows it); with the hook off nothing is asked.
+    #[tokio::test]
+    async fn title_hook_renames_an_ask_conversation() {
+        use codeg_extension::hooks::workspace::{
+            ConversationCreateHookResult, ConversationCreateInput, WorkspaceHookBridge,
+        };
+        use codeg_extension::testing::{FakeWorkspaceHooks, WorkspaceHookCall};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-e2efix4-ask-title").await;
+        let main = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+            .await
+            .expect("main");
+        let (_broadcaster, emitter) = sync_test_emitter();
+        let hooks = FakeWorkspaceHooks::new();
+        hooks.on_conversation_create(ConversationCreateHookResult {
+            title: Some("Ask: why?".to_owned()),
+            ..Default::default()
+        });
+        let _routed = codeg_core::commands::ext_workspace::route_titles_through(
+            std::sync::Arc::new(WorkspaceHookBridge {
+                hooks: hooks.clone(),
+                gate: std::sync::Arc::new(codeg_extension::gate::RevocationGate::new()),
+            }),
+        );
+        async fn title_of(conn: &sea_orm::DatabaseConnection, id: i32) -> Option<String> {
+            use sea_orm::EntityTrait;
+            crate::db::entities::conversation::Entity::find_by_id(id)
+                .one(conn)
+                .await
+                .expect("read the row")
+                .expect("the row")
+                .title
+        }
+
+        let created = create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("why?".into()),
+        )
+        .await
+        .expect("ask");
+        assert_eq!(
+            title_of(&db.conn, created.conversation_id).await.as_deref(),
+            Some("Ask: why?")
+        );
+        assert_eq!(created.parent_conversation_id, main);
+        assert_eq!(
+            hooks.calls(),
+            vec![WorkspaceHookCall::ConversationCreate(
+                ConversationCreateInput {
+                    agent: "claude_code".to_owned(),
+                    folder_id: Some(folder_id.to_string()),
+                    kind: codeg_extension::hooks::ConversationCreateKind::Regular,
+                    parent_conversation_id: None,
+                    title: Some("why?".to_owned()),
+                }
+            )]
+        );
+
+        // Switched off: not asked, the ask keeps its own title.
+        hooks.set_enabled(false);
+        let plain = create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("how?".into()),
+        )
+        .await
+        .expect("ask");
+        assert_eq!(
+            title_of(&db.conn, plain.conversation_id).await.as_deref(),
+            Some("how?")
+        );
+        assert_eq!(hooks.calls().len(), 1, "not asked while off");
     }
 
     #[tokio::test]

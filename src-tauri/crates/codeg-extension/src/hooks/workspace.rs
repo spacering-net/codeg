@@ -128,6 +128,13 @@ pub enum ConversationCreateKind {
 
 /// The input of `conversation.create.before`: a conversation Codeg is about
 /// to save, including one created automatically when a prompt is sent.
+/// Asked for every new conversation, whoever starts it, as
+/// `conversation.created` reports them: the UI (an ask, a chat and a check
+/// of a message included), an automation, a board task, an IM chat channel,
+/// a personal assistant's session, `codeg-cli run`, an extension, a
+/// delegated child. Not asked: a row Codeg splits off an existing
+/// conversation to keep its history, and conversations imported from an
+/// agent's history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationCreateInput {

@@ -748,23 +748,10 @@ pub async fn create_conversation_core_from(
     };
 
     // Extensions' `conversation.create.before` (plan §7.6): no lock is held
-    // here. The title as given while extensions are off.
-    // The committed title is held (its in-flight guard alive) until the row
-    // is written right below, and read at that moment.
-    let ext_title =
-        super::ext_workspace::conversation_title(super::ext_workspace::ConversationCandidate {
-            agent: agent_type,
-            folder_id: Some(folder_id),
-            kind: codeg_extension::hooks::ConversationCreateKind::Regular,
-            parent_conversation_id: None,
-            title: title.clone(),
-        })
-        .await;
-    let title = ext_title
-        .as_ref()
-        .and_then(super::ext_workspace::CommittedTitle::current)
-        .map(str::to_owned)
-        .or(title);
+    // here. The title as given while extensions are off. The committed title
+    // is held (its in-flight guard alive) until the row is written.
+    let (title, ext_title) =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
     let model = conversation_service::create(conn, folder_id, agent_type, title, git_branch)
         .await
         .map_err(AppCommandError::from)?;
@@ -784,7 +771,10 @@ pub async fn create_conversation_core_from(
 /// segment ([`create_personal_conversation_core`]). Not for a row
 /// `conversation_service::bind_external_id` splits off to keep an older
 /// conversation, nor for imported history: neither is a new conversation.
-/// Cheap when no extension wants events.
+/// Cheap when no extension wants events. The same paths ask extensions'
+/// `conversation.create.before` for the title before writing the row
+/// (`ext_workspace::new_conversation_title`; the manager's prompt send asks
+/// before `prompt_lock`).
 pub fn emit_conversation_created(
     conversation_id: i32,
     origin: Option<codeg_extension::hooks::Origin>,
@@ -801,7 +791,8 @@ pub fn emit_conversation_created(
 
 /// The conversation an IM chat channel starts for a task sent from a chat
 /// (`/new` and the like): [`conversation_service::create`] with the folder's
-/// recorded branch, announced to extensions as `conversation.created` from
+/// recorded branch, titled through extensions' `conversation.create.before`
+/// and announced to them as `conversation.created` from
 /// [`Origin::ChatChannel`](codeg_extension::hooks::Origin::ChatChannel).
 #[codeg_macros::boxed_async]
 pub async fn create_chat_channel_conversation_core(
@@ -811,14 +802,18 @@ pub async fn create_chat_channel_conversation_core(
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
+    let (title, ext_title) =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
     let model =
         conversation_service::create(conn, folder_id, agent_type, title, git_branch).await?;
+    drop(ext_title);
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::ChatChannel));
     Ok(model)
 }
 
 /// One session segment of a personal assistant
-/// ([`conversation_service::create_personal`]), announced to extensions as
+/// ([`conversation_service::create_personal`]), titled through extensions'
+/// `conversation.create.before` and announced to them as
 /// `conversation.created` from
 /// [`Origin::Assistant`](codeg_extension::hooks::Origin::Assistant): each
 /// segment is a conversation of its own.
@@ -828,7 +823,10 @@ pub async fn create_personal_conversation_core(
     agent_type: AgentType,
     title: Option<String>,
 ) -> Result<conversation::Model, DbError> {
+    let (title, ext_title) =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
     let model = conversation_service::create_personal(conn, folder_id, agent_type, title).await?;
+    drop(ext_title);
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::Assistant));
     Ok(model)
 }
@@ -850,6 +848,10 @@ pub async fn create_check_conversation_core(
         Some(folder) => detect_git_branch(&folder.path).await,
         None => None,
     };
+    // Extensions' `conversation.create.before`, as for any conversation of
+    // its own (plan §7.6): no lock is held here.
+    let (title, ext_title) =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
     let model = conversation_service::create_check(
         conn,
         checked_conversation_id,
@@ -860,6 +862,7 @@ pub async fn create_check_conversation_core(
     )
     .await
     .map_err(AppCommandError::from)?;
+    drop(ext_title);
     emit_conversation_created(model.id, None);
     Ok(model)
 }
@@ -947,6 +950,12 @@ async fn create_chat_conversation_inner(
     existing_dir: Option<&str>,
     check_of: Option<i32>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
+    // Extensions' `conversation.create.before` (plan §7.6), before anything
+    // is made: a caller that goes away while the hook runs (a web request
+    // dropped) leaves no hidden folder behind. No folder to show yet: the
+    // chat's hidden one is made below.
+    let (title, ext_title) =
+        super::ext_workspace::new_conversation_title(agent_type, None, title).await;
     let path = match existing_dir {
         Some(dir) => {
             std::fs::create_dir_all(dir).map_err(AppCommandError::io)?;
@@ -987,6 +996,7 @@ async fn create_chat_conversation_inner(
                 return Err(AppCommandError::from(create_err));
             }
         };
+    drop(ext_title);
     emit_conversation_created(model.id, None);
 
     Ok(CreateChatConversationResult {
@@ -2094,5 +2104,351 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// Routes this thread's conversation titles through a fake extension
+    /// that titles every new conversation `title`. The fake records what it
+    /// was asked.
+    fn titled_by_extensions(
+        title: &str,
+    ) -> (
+        std::sync::Arc<codeg_extension::testing::FakeWorkspaceHooks>,
+        crate::commands::ext_workspace::ScopedTitleBridge,
+    ) {
+        let hooks = codeg_extension::testing::FakeWorkspaceHooks::new();
+        hooks.on_conversation_create(
+            codeg_extension::hooks::workspace::ConversationCreateHookResult {
+                title: Some(title.to_owned()),
+                ..Default::default()
+            },
+        );
+        let routed = crate::commands::ext_workspace::route_titles_through(std::sync::Arc::new(
+            codeg_extension::hooks::workspace::WorkspaceHookBridge {
+                hooks: hooks.clone(),
+                gate: std::sync::Arc::new(codeg_extension::gate::RevocationGate::new()),
+            },
+        ));
+        (hooks, routed)
+    }
+
+    /// What `conversation.create.before` was asked, in order.
+    fn titles_asked(
+        hooks: &codeg_extension::testing::FakeWorkspaceHooks,
+    ) -> Vec<codeg_extension::hooks::workspace::ConversationCreateInput> {
+        hooks
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                codeg_extension::testing::WorkspaceHookCall::ConversationCreate(input) => {
+                    Some(input)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A conversation of its own, as the title hook is asked about it.
+    fn regular_input(
+        agent: &str,
+        folder_id: Option<i32>,
+        title: &str,
+    ) -> codeg_extension::hooks::workspace::ConversationCreateInput {
+        codeg_extension::hooks::workspace::ConversationCreateInput {
+            agent: agent.to_owned(),
+            folder_id: folder_id.map(|id| id.to_string()),
+            kind: codeg_extension::hooks::ConversationCreateKind::Regular,
+            parent_conversation_id: None,
+            title: Some(title.to_owned()),
+        }
+    }
+
+    async fn saved_title(db: &crate::db::AppDatabase, conversation_id: i32) -> Option<String> {
+        use sea_orm::EntityTrait;
+        conversation::Entity::find_by_id(conversation_id)
+            .one(&db.conn)
+            .await
+            .expect("read the row")
+            .expect("the row")
+            .title
+    }
+
+    /// The button's conversation (and an extension's, an automation's, a
+    /// board task's, `codeg-cli run`'s: they share the path) is titled by
+    /// the extension.
+    #[tokio::test]
+    async fn title_hook_renames_a_conversation_made_by_the_button() {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder_id = seed_folder(&db, &dir.path().to_string_lossy()).await;
+        let (hooks, _routed) = titled_by_extensions("From the extension");
+
+        let id = create_conversation_core(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("typed".into()),
+        )
+        .await
+        .expect("created");
+
+        assert_eq!(
+            saved_title(&db, id).await.as_deref(),
+            Some("From the extension")
+        );
+        assert_eq!(
+            titles_asked(&hooks),
+            vec![regular_input("claude_code", Some(folder_id), "typed")]
+        );
+    }
+
+    /// An IM chat channel's conversation runs the title hook (user 12-08).
+    #[tokio::test]
+    async fn title_hook_renames_a_chat_channel_conversation() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-e2efix4-channel-title").await;
+        let (hooks, _routed) = titled_by_extensions("IM: build");
+
+        let channel = create_chat_channel_conversation_core(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("fix the build".into()),
+            Some("main".into()),
+        )
+        .await
+        .expect("the channel's conversation");
+
+        assert_eq!(channel.title.as_deref(), Some("IM: build"));
+        assert_eq!(channel.git_branch.as_deref(), Some("main"));
+        assert_eq!(
+            titles_asked(&hooks),
+            vec![regular_input(
+                "claude_code",
+                Some(folder_id),
+                "fix the build"
+            )]
+        );
+    }
+
+    /// A personal assistant's session segment runs the title hook (user
+    /// 12-08); the row stays a personal one.
+    #[tokio::test]
+    async fn title_hook_renames_an_assistant_session_segment() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-e2efix4-segment-title").await;
+        let (hooks, _routed) = titled_by_extensions("Assistant, session 1");
+
+        let segment = create_personal_conversation_core(
+            &db.conn,
+            folder_id,
+            AgentType::Codex,
+            Some("Personal agent · 1".into()),
+        )
+        .await
+        .expect("the segment's conversation");
+
+        assert_eq!(segment.title.as_deref(), Some("Assistant, session 1"));
+        assert_eq!(segment.kind, conversation::ConversationKind::Personal);
+        assert_eq!(
+            titles_asked(&hooks),
+            vec![regular_input(
+                "codex",
+                Some(folder_id),
+                "Personal agent · 1"
+            )]
+        );
+    }
+
+    /// A check of a message runs the title hook (user 12-08), asked as a
+    /// conversation of its own (no parent, as `conversation.created` shows
+    /// it); the row stays nested under the checked conversation.
+    #[tokio::test]
+    async fn title_hook_renames_a_check_conversation() {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder_id = seed_folder(&db, &dir.path().to_string_lossy()).await;
+        let checked = conversation_service::create(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("main".into()),
+            None,
+        )
+        .await
+        .expect("the checked conversation")
+        .id;
+        let (hooks, _routed) = titled_by_extensions("Check: is it right?");
+
+        let check = create_check_conversation_core(
+            &db.conn,
+            checked,
+            folder_id,
+            AgentType::Codex,
+            Some("check".into()),
+        )
+        .await
+        .expect("the check's conversation");
+
+        assert_eq!(check.title.as_deref(), Some("Check: is it right?"));
+        assert_eq!(check.kind, conversation::ConversationKind::Check);
+        assert_eq!(check.parent_id, Some(checked));
+        assert_eq!(
+            titles_asked(&hooks),
+            vec![regular_input("codex", Some(folder_id), "check")]
+        );
+    }
+
+    /// A chat (no project) runs the title hook (user 12-08) before its
+    /// hidden folder is made, so the hook is asked without a folder.
+    #[tokio::test]
+    async fn title_hook_renames_a_chat_conversation() {
+        let db = fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("temp data dir");
+        let (hooks, _routed) = titled_by_extensions("Chat from the extension");
+
+        let created = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            Some("hello".into()),
+            None,
+        )
+        .await
+        .expect("the chat");
+
+        assert_eq!(
+            saved_title(&db, created.conversation_id).await.as_deref(),
+            Some("Chat from the extension")
+        );
+        assert_eq!(
+            titles_asked(&hooks),
+            vec![regular_input("claude_code", None, "hello")]
+        );
+    }
+
+    /// A check of a chat's message runs the title hook too (user 12-08).
+    #[tokio::test]
+    async fn title_hook_renames_a_chat_check_conversation() {
+        let db = fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("temp data dir");
+        let chat = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            Some("chat".into()),
+            None,
+        )
+        .await
+        .expect("the chat");
+        let (hooks, _routed) = titled_by_extensions("Chat check");
+
+        let created = create_chat_check_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            chat.conversation_id,
+            AgentType::Codex,
+            Some("check".into()),
+        )
+        .await
+        .expect("the chat's check");
+
+        assert_eq!(
+            saved_title(&db, created.conversation_id).await.as_deref(),
+            Some("Chat check")
+        );
+        assert_eq!(
+            titles_asked(&hooks),
+            vec![regular_input("codex", None, "check")]
+        );
+    }
+
+    /// Extensions switched off, or none handling the hook: nothing is asked
+    /// on any of these paths and every title is Codeg's.
+    #[tokio::test]
+    async fn title_hook_is_not_asked_while_extensions_are_off() {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let data_dir = tempfile::tempdir().expect("temp data dir");
+        let folder_id = seed_folder(&db, &dir.path().to_string_lossy()).await;
+        let (hooks, _routed) = titled_by_extensions("never used");
+
+        for switched_off in [true, false] {
+            if switched_off {
+                hooks.set_enabled(false);
+            } else {
+                hooks.set_enabled(true);
+                hooks.set_handles(
+                    codeg_extension::capability::HookEvent::ConversationCreateBefore,
+                    false,
+                );
+            }
+            let button = create_conversation_core(
+                &db.conn,
+                folder_id,
+                AgentType::ClaudeCode,
+                Some("button".into()),
+            )
+            .await
+            .expect("button");
+            assert_eq!(saved_title(&db, button).await.as_deref(), Some("button"));
+            let channel = create_chat_channel_conversation_core(
+                &db.conn,
+                folder_id,
+                AgentType::ClaudeCode,
+                Some("channel".into()),
+                None,
+            )
+            .await
+            .expect("channel");
+            assert_eq!(channel.title.as_deref(), Some("channel"));
+            let segment = create_personal_conversation_core(
+                &db.conn,
+                folder_id,
+                AgentType::ClaudeCode,
+                Some("segment".into()),
+            )
+            .await
+            .expect("segment");
+            assert_eq!(segment.title.as_deref(), Some("segment"));
+            let check = create_check_conversation_core(
+                &db.conn,
+                button,
+                folder_id,
+                AgentType::ClaudeCode,
+                Some("check".into()),
+            )
+            .await
+            .expect("check");
+            assert_eq!(check.title.as_deref(), Some("check"));
+            let chat = create_chat_conversation_core(
+                &db.conn,
+                data_dir.path(),
+                AgentType::ClaudeCode,
+                Some("chat".into()),
+                None,
+            )
+            .await
+            .expect("chat");
+            assert_eq!(
+                saved_title(&db, chat.conversation_id).await.as_deref(),
+                Some("chat")
+            );
+            let chat_check = create_chat_check_conversation_core(
+                &db.conn,
+                data_dir.path(),
+                chat.conversation_id,
+                AgentType::ClaudeCode,
+                Some("chat check".into()),
+            )
+            .await
+            .expect("chat check");
+            assert_eq!(
+                saved_title(&db, chat_check.conversation_id)
+                    .await
+                    .as_deref(),
+                Some("chat check")
+            );
+        }
+        assert!(hooks.calls().is_empty(), "the hook was never asked");
     }
 }
