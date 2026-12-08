@@ -588,6 +588,13 @@ function ThingRow({
       ? faceColorOf(entries?.find((e) => e.id === row.bot_id)?.avatar)
       : null
   const face = painted && isFaceColor(painted) ? painted : null
+  // One of no assistant's (the owner's own board task): the personal
+  // assistant's, for its main button.
+  const home =
+    row.bot_id == null
+      ? faceColorOf(entries?.find((e) => e.kind === "primary")?.avatar)
+      : null
+  const homeFace = home && isFaceColor(home) ? home : null
   const shell: ShellProps = {
     row,
     group,
@@ -603,6 +610,7 @@ function ThingRow({
     menuRef,
     flash,
     face,
+    homeFace,
   }
   if (today?.kind === "matter_closed")
     return <MatterClosedShell {...shell} today={today} />
@@ -638,6 +646,9 @@ interface ShellProps {
   flash: boolean
   /** Its assistant's colour (its face's): its name's badge in it. */
   face: BotColor | null
+  /** One of no assistant's: the personal assistant's colour, its main
+   *  button in it. */
+  homeFace: BotColor | null
 }
 
 /** What a kind of row says of itself, for its card. */
@@ -820,6 +831,7 @@ function finish(base: CardBase, p: ShellProps): ActivityCardProps {
     quietActs: p.group !== "needs",
     menu,
     flash: p.flash,
+    face: row.bot_id != null ? p.face : p.homeFace,
     // A right click on it opens its "More" where it was pressed — but on
     // what has a menu of its own, a link, words being typed, or words
     // picked out to copy.

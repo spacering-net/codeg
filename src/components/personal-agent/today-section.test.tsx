@@ -790,6 +790,8 @@ describe("the activity's list", () => {
     expect(word(approval)).toBe("Needs your approval")
     expect(who(approval)).toBe("Dev")
     expect(approval.querySelector("[data-pa-card-badge]")).toBeTruthy()
+    // Its assistant's colour on the card, for its main button.
+    expect(approval.getAttribute("data-pa-face")).toBe("blue")
     expect(
       approval.querySelector("[data-pa-card-sub] [data-pa-state-word]")
     ).toBeTruthy()
@@ -802,6 +804,8 @@ describe("the activity's list", () => {
     expect(where(session)).toBe("my-app")
     expect(within(session).getByText("Keep the old API?")).toBeTruthy()
     expect(session.querySelector("[data-pa-card-badge]")).toBeNull()
+    // The owner's own: the personal assistant's colour.
+    expect(session.getAttribute("data-pa-face")).toBe("blue")
     expect(session.querySelector("[data-pa-card-kind]")).toBeNull()
     // A board task no assistant has: a to-do's badge in its place.
     const task = document.querySelector('[data-key="task:3"]') as HTMLElement

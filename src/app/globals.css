@@ -4755,6 +4755,27 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   --primary: var(--pa-own-ink);
 }
 
+/* Personal agent: a card's main button is filled in its assistant's colour
+   (its face's body, the words in its eyes') — a card in its conversation
+   (codeg's `data-pa-surface`, an assistant's json-render card), and an
+   activity card of its (`ActivityCard`'s `face`). One with a picture for a
+   face, or of no assistant, keeps the theme's. Only the button's own
+   colours: a main button drawn outlined (`QUIET_MAIN`) stays so. A button
+   by its element, not its `data-slot`: one a tooltip or a popover opens
+   from (`asChild`) carries the trigger's slot. */
+[data-pa-face]
+  [data-pa-list]
+  :is([data-pa-surface], [data-slot="card"])
+  :is(button, a)[data-variant="default"]:not(
+    .pa-owner-bubble *,
+    [data-slot="badge"]
+  ),
+[data-pa-shape="card"][data-pa-face]
+  :is(button, a)[data-variant="default"]:not([data-slot="badge"]) {
+  --primary: var(--pa-body);
+  --primary-foreground: var(--pa-eyes);
+}
+
 /* Personal agent: the bubbles on the assistants' side — the personal
    agent's replies, and the news of the work it handed out — are a plain
    grey with no border, whatever the theme's colour: the theme's own text
@@ -5339,6 +5360,15 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
    buttons; the bar's strip stays unmasked. `data-fade` is kept by the box. */
 .pa-composer .codeg-composer-scroll {
   scrollbar-gutter: stable;
+}
+/* Personal agent: the input box in its assistant's colour, as the owner's
+   bubbles are — its border while it has the focus, its send button (the
+   words in its eyes' colour), the line round what is dragged onto it. One
+   with a picture for a face keeps the theme's. */
+[data-pa-face] .pa-composer {
+  --primary: var(--pa-body);
+  --primary-foreground: var(--pa-eyes);
+  --ring: var(--pa-body);
 }
 .pa-composer .codeg-composer-scroll::-webkit-scrollbar {
   width: 10px;
