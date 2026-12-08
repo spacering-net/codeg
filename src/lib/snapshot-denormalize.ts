@@ -163,9 +163,18 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
           ...(wire.remote_control.at_startup ? { at_startup: true } : {}),
         }
       : null,
-    liveMessage: wire.live_message
-      ? denormalizeLiveMessage(wire.live_message, toolMap)
-      : null,
+    // Between turns (`connected`) the backend's live message holds only what
+    // the agent streamed out of turn — e.g. a turn Claude Code opened on its
+    // own to read a background task's result. No watching client keeps that
+    // as a reply (the reducer drops wire content outside `prompting`; the
+    // transcript overlay renders it), so a client attaching now must not
+    // either: hydrated, it read as the reply of the round in progress, and a
+    // read-only viewer then hid the round's persisted turns behind those few
+    // steps.
+    liveMessage:
+      wire.live_message && wire.status !== "connected"
+        ? denormalizeLiveMessage(wire.live_message, toolMap)
+        : null,
     pendingPermission: wire.pending_permission
       ? {
           request_id: wire.pending_permission.request_id,

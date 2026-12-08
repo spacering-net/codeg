@@ -90,6 +90,7 @@ describe("denormalizeSnapshot — subagent attribution on live blocks", () => {
   it("forwards parent_tool_use_id onto text/thinking, absent field stays undefined", () => {
     const patch = denormalizeSnapshot(
       baseSnapshot({
+        status: "prompting",
         live_message: {
           id: "lm-1",
           role: "assistant",
@@ -151,6 +152,7 @@ describe("denormalizeSnapshot — failed turn", () => {
   it("hydrates the failure line the backend kept, as the agent's words", () => {
     const patch = denormalizeSnapshot(
       baseSnapshot({
+        status: "prompting",
         live_message: {
           id: "lm-1",
           role: "assistant",
@@ -167,11 +169,41 @@ describe("denormalizeSnapshot — failed turn", () => {
   })
 })
 
+describe("denormalizeSnapshot — live message between turns", () => {
+  const outOfTurn = {
+    id: "lm-bg",
+    role: "assistant" as const,
+    started_at: "2026-12-08T00:18:36Z",
+    content: [{ kind: "text" as const, text: "The tests passed." }],
+  }
+
+  // What Claude Code streams in a turn it opened on its own (a background
+  // task's result) reaches the backend's live message while the connection
+  // reads `connected`. Hydrated, a read-only viewer took it for the reply of
+  // the round in progress and showed only those steps.
+  it("drops what the agent streamed out of turn", () => {
+    const patch = denormalizeSnapshot(
+      baseSnapshot({ status: "connected", live_message: outOfTurn })
+    )
+    expect(patch.liveMessage).toBeNull()
+  })
+
+  it("keeps the reply of a turn in flight", () => {
+    const patch = denormalizeSnapshot(
+      baseSnapshot({ status: "prompting", live_message: outOfTurn })
+    )
+    expect(patch.liveMessage?.content).toEqual([
+      { type: "text", text: "The tests passed.", parentToolUseId: undefined },
+    ])
+  })
+})
+
 describe("denormalizeSnapshot — tool call raw output", () => {
   function snapshotWithOutput(
     output: ToolCallState["output"]
   ): LiveSessionSnapshot {
     return baseSnapshot({
+      status: "prompting",
       live_message: {
         id: "lm-1",
         role: "assistant",
