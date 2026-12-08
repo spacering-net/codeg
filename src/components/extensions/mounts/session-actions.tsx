@@ -14,7 +14,9 @@
  * - Actions come from every active extension (by extension id, then in
  *   manifest order), at most {@link MAX_SESSION_ACTIONS} per extension.
  *   `placements` picks the header (`header`) and/or the menus (`menu`);
- *   none listed means both.
+ *   none listed means both. The header's own "more" menu is part of the
+ *   header: it lists every action (header and menu ones), so an action whose
+ *   button the header has no room for is still there.
  * - A command runs with the action's `args`, or else the mount point's
  *   context `{ conversationId, folderId }` (decimal strings). A panel opens
  *   as an aux tab when it may show there (the panel offers `workspace` and
@@ -22,11 +24,10 @@
  *   only Session Details in the aux panel), else as the extension page; the
  *   conversation is made the current one first (the row's click from the
  *   context menu, the header's tab from the header), so the panel sees it.
- * - The header shows at most {@link HEADER_SLOTS} buttons: past that, the
- *   first two and a "more" menu. On a narrow header (container below 32rem,
- *   or a phone) two or more fold into one menu button; below 8rem (a split
- *   pane barely wider than its own "more" button) the extensions' header
- *   triggers are left out so Codeg's own menu stays reachable.
+ * - The header shows at most {@link HEADER_SLOTS} buttons (the first header
+ *   actions), and none on a narrow header (container below 32rem, a split
+ *   pane) or a phone: those are in the "more" menu all the same, and Codeg's
+ *   own controls keep their room.
  * - While extensions are off nothing renders and no shell hook runs.
  */
 
@@ -46,11 +47,8 @@ import {
   ContextMenuSeparator,
 } from "@/components/ui/context-menu"
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useSidebarContext } from "@/contexts/sidebar-context"
@@ -135,7 +133,8 @@ function isRunnable(action: MountActionDeclaration): boolean {
 /** The session actions for `placement`, in order. */
 function useSessionActionEntries(
   extensions: ReadonlyMap<InstanceId, ExtensionContributions>,
-  placement: "header" | "menu"
+  /** `any`: every action (the header's "more" menu). */
+  placement: "header" | "menu" | "any"
 ): readonly MountActionEntry[] {
   const text = useExtensionText()
   const nameOf = useExtensionName()
@@ -148,6 +147,7 @@ function useSessionActionEntries(
       for (const declaration of declared.slice(0, MAX_SESSION_ACTIONS)) {
         const placements = declaration.placements
         if (
+          placement !== "any" &&
           placements &&
           placements.length > 0 &&
           !placements.includes(placement)
@@ -360,7 +360,7 @@ function SessionHeaderActions({
 const HEADER_BUTTON_CLASS =
   "flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:text-foreground"
 
-/** Header buttons at most: past it, the first two and a "more" menu. */
+/** Header buttons at most: the rest are in the "more" menu. */
 export const HEADER_SLOTS = 3
 
 function SessionHeaderButtons({
@@ -372,86 +372,30 @@ function SessionHeaderButtons({
   context: MountActionContext
   target: MountActionTarget
 }) {
-  const t = useTranslations("extensions.B3")
   const run = useRunMountAction()
   const isMobile = useIsMobile()
-
-  const button = (entry: MountActionEntry) => (
-    <button
-      key={entry.key}
-      type="button"
-      data-extension-session-action={entry.key}
-      className={HEADER_BUTTON_CLASS}
-      aria-label={entry.title}
-      title={entry.title}
-      onClick={() => run(entry, context, target)}
-    >
-      <MountActionIcon entry={entry} className="size-4" />
-    </button>
-  )
-  // One button takes no more room than the menu would. Below 8rem the
-  // header has room for its own "more" button only: the extensions' go.
-  if (entries.length === 1) {
-    return isMobile ? (
-      button(entries[0])
-    ) : (
-      <div className="flex items-center @max-[8rem]:hidden">
-        {button(entries[0])}
-      </div>
-    )
-  }
-
-  const menu = (list: readonly MountActionEntry[], label: string) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          data-extension-session-actions-menu=""
-          className={HEADER_BUTTON_CLASS}
-          aria-label={label}
-          title={label}
-        >
-          <Puzzle className="size-4" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {list.map((entry) => (
-          <DropdownMenuItem
-            key={entry.key}
-            data-extension-session-action={entry.key}
-            onSelect={() => run(entry, context, target)}
-          >
-            <MountActionIcon entry={entry} className="size-4" />
-            <MountActionLabel entry={entry} />
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-  const collapsed = menu(entries, t("actionsMenu"))
-  if (isMobile) return collapsed
-  const fits = entries.length <= HEADER_SLOTS
-  const inline = fits ? entries : entries.slice(0, HEADER_SLOTS - 1)
-  const overflow = fits ? [] : entries.slice(HEADER_SLOTS - 1)
-  // The header row is the `@container`: wide, buttons (and "more" past
-  // three); narrow, one menu button. Both are in the DOM, one is
-  // `display: none`.
+  if (isMobile) return null
+  // The header row is the `@container`: only a wide one shows the buttons
+  // (`display: none` below 32rem); every action is in "more" either way.
   return (
-    <>
-      <div
-        data-extension-session-buttons=""
-        className="hidden items-center @min-[32rem]:flex"
-      >
-        {inline.map(button)}
-        {overflow.length > 0 ? menu(overflow, t("moreActions")) : null}
-      </div>
-      <div
-        data-extension-session-collapsed=""
-        className="flex items-center @max-[8rem]:hidden @min-[32rem]:hidden"
-      >
-        {collapsed}
-      </div>
-    </>
+    <div
+      data-extension-session-buttons=""
+      className="hidden items-center @min-[32rem]:flex"
+    >
+      {entries.slice(0, HEADER_SLOTS).map((entry) => (
+        <button
+          key={entry.key}
+          type="button"
+          data-extension-session-action={entry.key}
+          className={HEADER_BUTTON_CLASS}
+          aria-label={entry.title}
+          title={entry.title}
+          onClick={() => run(entry, context, target)}
+        >
+          <MountActionIcon entry={entry} className="size-4" />
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -492,7 +436,12 @@ function SessionMenuItems({
   variant: "dropdown" | "context"
   onOpenConversation?: () => void
 }) {
-  const entries = useSessionActionEntries(extensions, "menu")
+  // The header's "more" menu lists every action (it is the header's
+  // overflow); a context menu, the `menu` ones.
+  const entries = useSessionActionEntries(
+    extensions,
+    variant === "dropdown" ? "any" : "menu"
+  )
   if (entries.length === 0) return null
   return (
     <SessionMenuItemList

@@ -186,7 +186,7 @@ function actionKeys(root: HTMLElement): (string | undefined)[] {
   ).map((node) => node.dataset.extensionSessionAction)
 }
 
-/** The wide header's own buttons (the narrow menu is in the DOM too). */
+/** The wide header's own buttons. */
 function wideButtons(): HTMLElement {
   const group = document.querySelector<HTMLElement>(
     "[data-extension-session-buttons]"
@@ -219,33 +219,62 @@ function loadFolders(extra: FolderDetail[] = []) {
   })
 }
 
+/** The header's "more" menu, open, with Codeg's own "Delete" first. */
+function MoreMenu({
+  conversationId = 42,
+  folderId = 7,
+  onOpenConversation,
+}: {
+  conversationId?: number | null
+  folderId?: number | null
+  onOpenConversation?: () => void
+}) {
+  return (
+    // Not modal: a modal menu hides the rest of the page from the
+    // accessibility tree (and from `getByRole`).
+    <DropdownMenu open modal={false}>
+      <DropdownMenuTrigger>more</DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem>Delete</DropdownMenuItem>
+        <ExtensionSessionMenuItems
+          variant="dropdown"
+          conversationId={conversationId}
+          folderId={folderId}
+          onOpenConversation={onOpenConversation}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+function extensionItems(): (string | undefined)[] {
+  return screen
+    .getAllByRole("menuitem")
+    .map((item) => item.dataset.extensionSessionAction)
+    .filter((key) => key !== undefined)
+}
+
 describe("ExtensionSessionHeaderActions", () => {
-  it("shows the header placements of every active extension's session actions", async () => {
+  it("shows the header placements of every active extension's session actions", () => {
     show([sentry, jira])
-    const user = userEvent.setup({ pointerEventsCheck: 0 })
     render(
       <Intl>
         <ExtensionSessionHeaderActions conversationId={42} folderId={7} />
       </Intl>
     )
     const group = wideButtons()
-    // `header` and unplaced ones, by extension id then manifest order: four,
-    // so the first two as buttons and the rest in "more".
-    expect(actionKeys(group)).toEqual(["acme.jira:sync", "acme.jira:board"])
+    // `header` and unplaced ones, by extension id then manifest order; the
+    // first three as buttons (all of them are in "more").
+    expect(actionKeys(group)).toEqual([
+      "acme.jira:sync",
+      "acme.jira:board",
+      "acme.jira:report",
+    ])
     // Icon buttons named by the action title.
     const sync = within(group).getByRole("button", { name: "Sync issue" })
     expect(sync).toHaveAttribute("title", "Sync issue")
-    await user.click(within(group).getByRole("button", { name: m.moreActions }))
-    expect(
-      screen
-        .getAllByRole("menuitem")
-        .map((item) => item.dataset.extensionSessionAction)
-    ).toEqual(["acme.jira:report", "acme.sentry:errors"])
-    // Wide: buttons; narrow: one menu (CSS picks).
+    // Only a wide header shows them (CSS container query on the row).
     expect(group).toHaveClass("hidden", "@min-[32rem]:flex")
-    expect(
-      document.querySelector("[data-extension-session-collapsed]")
-    ).toHaveClass("flex", "@min-[32rem]:hidden")
   })
 
   it("runs the command with the conversation id, or opens the panel with it", async () => {
@@ -259,15 +288,10 @@ describe("ExtensionSessionHeaderActions", () => {
           folderId={7}
           onOpenConversation={focusTab}
         />
+        <MoreMenu onOpenConversation={focusTab} />
       </Intl>
     )
     const group = wideButtons()
-    const fromMore = async (name: RegExp) => {
-      await user.click(
-        within(group).getByRole("button", { name: m.moreActions })
-      )
-      await user.click(screen.getByRole("menuitem", { name }))
-    }
 
     // No `args`: the conversation and its folder, as decimal strings.
     await user.click(within(group).getByRole("button", { name: "Sync issue" }))
@@ -278,8 +302,8 @@ describe("ExtensionSessionHeaderActions", () => {
         args: { conversationId: "42", folderId: "7" },
       })
     )
-    // Its own `args` win.
-    await fromMore(/^Errors/)
+    // Its own `args` win (from the "more" menu: past the three buttons).
+    await user.click(screen.getByRole("menuitem", { name: /^Errors/ }))
     await waitFor(() =>
       expect(backend.lastCall("extensions_command_invoke")?.args).toEqual({
         instance: "acme.sentry",
@@ -301,7 +325,7 @@ describe("ExtensionSessionHeaderActions", () => {
 
     // A page-only panel: the extension page.
     h.calls = []
-    await fromMore(/^Report/)
+    await user.click(within(group).getByRole("button", { name: "Report" }))
     expect(useExtensionsStore.getState().pageTarget).toBe(REPORT)
     expect(h.calls).toEqual(["focus-tab", "route:extension"])
     expect(h.toastError).not.toHaveBeenCalled()
@@ -329,17 +353,7 @@ describe("ExtensionSessionHeaderActions", () => {
     const { container } = render(
       <Intl>
         <ExtensionSessionHeaderActions conversationId={null} folderId={7} />
-        <DropdownMenu open>
-          <DropdownMenuTrigger>more</DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <DropdownMenuItem>Delete</DropdownMenuItem>
-            <ExtensionSessionMenuItems
-              variant="dropdown"
-              conversationId={null}
-              folderId={7}
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <MoreMenu conversationId={null} />
       </Intl>
     )
     expect(
@@ -364,7 +378,7 @@ describe("ExtensionSessionHeaderActions", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("keeps at most eight session actions per extension", async () => {
+  it("keeps at most eight session actions per extension", () => {
     const many = Array.from({ length: 10 }, (_, index) => ({
       id: `a${index}`,
       title: { en: `Action ${index}` },
@@ -372,22 +386,16 @@ describe("ExtensionSessionHeaderActions", () => {
       action: { command: `c${index}` },
     }))
     show([extension("acme.many", "Many", many), sentry])
-    const user = userEvent.setup({ pointerEventsCheck: 0 })
     render(
       <Intl>
         <ExtensionSessionHeaderActions conversationId={42} folderId={7} />
+        <MoreMenu />
       </Intl>
     )
-    const collapsed = document.querySelector<HTMLElement>(
-      "[data-extension-session-collapsed]"
-    )
-    if (!collapsed) throw new Error("no collapsed menu")
-    await user.click(
-      within(collapsed).getByRole("button", { name: m.actionsMenu })
-    )
-    const keys = screen
-      .getAllByRole("menuitem")
-      .map((item) => item.dataset.extensionSessionAction)
+    // Three buttons in the header…
+    expect(actionKeys(wideButtons())).toHaveLength(3)
+    // …and the eight the extension may have in "more".
+    const keys = extensionItems()
     expect(keys.filter((key) => key?.startsWith("acme.many:"))).toEqual(
       Array.from({ length: 8 }, (_, index) => `acme.many:a${index}`)
     )
@@ -395,34 +403,27 @@ describe("ExtensionSessionHeaderActions", () => {
     expect(keys).toContain("acme.sentry:errors")
   })
 
-  it("folds the header actions into one menu on a narrow header", async () => {
+  it("leaves the header actions to the more menu on a narrow header or a phone", async () => {
     show([sentry, jira])
     const user = userEvent.setup({ pointerEventsCheck: 0 })
-    const view = render(
+    render(
       <Intl>
-        <ExtensionSessionHeaderActions conversationId={42} folderId={7} />
+        <MoreMenu />
       </Intl>
     )
-    // The narrow form: one menu button with every header action.
-    const collapsed = document.querySelector<HTMLElement>(
-      "[data-extension-session-collapsed]"
-    )
-    if (!collapsed) throw new Error("no collapsed menu")
-    await user.click(
-      within(collapsed).getByRole("button", { name: m.actionsMenu })
-    )
-    const items = screen.getAllByRole("menuitem")
-    expect(items.map((item) => item.dataset.extensionSessionAction)).toEqual([
+    // "More" lists every action, header-only ones included, so a header too
+    // narrow for the buttons (they are `display: none` there) loses none.
+    expect(extensionItems()).toEqual([
       "acme.jira:sync",
+      "acme.jira:note",
       "acme.jira:board",
       "acme.jira:report",
       "acme.sentry:errors",
     ])
     // The extension name follows the title in grey.
-    expect(within(items[0]).getByText("Jira")).toHaveClass(
-      "text-muted-foreground"
-    )
-    await user.click(items[0])
+    const sync = screen.getByRole("menuitem", { name: /^Sync issue/ })
+    expect(within(sync).getByText("Jira")).toHaveClass("text-muted-foreground")
+    await user.click(sync)
     await waitFor(() =>
       expect(backend.lastCall("extensions_command_invoke")?.args).toEqual({
         instance: "acme.jira",
@@ -430,21 +431,15 @@ describe("ExtensionSessionHeaderActions", () => {
         args: { conversationId: "42", folderId: "7" },
       })
     )
-    view.unmount()
 
-    // On a phone only the menu.
+    // On a phone the header has no extension buttons at all.
     h.mobile = true
-    render(
+    const { container } = render(
       <Intl>
         <ExtensionSessionHeaderActions conversationId={42} folderId={7} />
       </Intl>
     )
-    expect(
-      document.querySelector("[data-extension-session-buttons]")
-    ).toBeNull()
-    expect(
-      screen.getByRole("button", { name: m.actionsMenu })
-    ).toBeInTheDocument()
+    expect(container).toBeEmptyDOMElement()
   })
 })
 
@@ -454,25 +449,20 @@ describe("ExtensionSessionMenuItems", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const view = render(
       <Intl>
-        <DropdownMenu open>
-          <DropdownMenuTrigger>more</DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <ExtensionSessionMenuItems
-              variant="dropdown"
-              conversationId={42}
-              folderId={7}
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <MoreMenu />
       </Intl>
     )
-    // `menu` and unplaced ones.
-    const dropdownItems = screen.getAllByRole("menuitem")
-    expect(
-      dropdownItems.map((item) => item.dataset.extensionSessionAction)
-    ).toEqual(["acme.jira:note", "acme.jira:board", "acme.sentry:errors"])
-    expect(dropdownItems[0]).toHaveAttribute("data-slot", "dropdown-menu-item")
-    await user.click(dropdownItems[0])
+    // The header's "more": every action (it is the header's overflow too).
+    expect(extensionItems()).toEqual([
+      "acme.jira:sync",
+      "acme.jira:note",
+      "acme.jira:board",
+      "acme.jira:report",
+      "acme.sentry:errors",
+    ])
+    const note = screen.getByRole("menuitem", { name: /^Add note/ })
+    expect(note).toHaveAttribute("data-slot", "dropdown-menu-item")
+    await user.click(note)
     await waitFor(() =>
       expect(backend.lastCall("extensions_command_invoke")?.args).toEqual({
         instance: "acme.jira",
@@ -483,7 +473,8 @@ describe("ExtensionSessionMenuItems", () => {
     view.unmount()
 
     // The sidebar row's context menu, for a conversation that may not be the
-    // current one: a panel opens after the row's conversation does.
+    // current one: `menu` and unplaced ones; a panel opens after the row's
+    // conversation does.
     const openRow = vi.fn(() => h.calls.push("open-row"))
     render(
       <Intl>
@@ -530,30 +521,17 @@ describe("ExtensionSessionMenuItems", () => {
     show([sentry, jira])
     const view = render(
       <Intl>
-        <DropdownMenu open>
-          <DropdownMenuTrigger>more</DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <DropdownMenuItem>Delete</DropdownMenuItem>
-            <ExtensionSessionMenuItems
-              variant="dropdown"
-              conversationId={42}
-              folderId={7}
-            />
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <MoreMenu />
       </Intl>
     )
-    const menu = screen.getByRole("menu")
-    const slots = Array.from(menu.children).map((node) =>
+    const slots = Array.from(screen.getByRole("menu").children).map((node) =>
       node.getAttribute("data-slot")
     )
     // Codeg's own, a separator, then the extensions'.
     expect(slots).toEqual([
       "dropdown-menu-item",
       "dropdown-menu-separator",
-      "dropdown-menu-item",
-      "dropdown-menu-item",
-      "dropdown-menu-item",
+      ...Array.from({ length: 5 }, () => "dropdown-menu-item"),
     ])
     view.unmount()
 
@@ -592,8 +570,8 @@ describe("ExtensionSessionMenuItems", () => {
     ])
   })
 
-  it("adds no separator when no action goes in the menus", () => {
-    // Header-only actions: the menus stay as they are.
+  it("adds no separator when no action goes in the context menu", () => {
+    // Header-only actions: the row's context menu stays as it is.
     show([
       extension("acme.only", "Only", [
         {
@@ -606,19 +584,20 @@ describe("ExtensionSessionMenuItems", () => {
     ])
     render(
       <Intl>
-        <DropdownMenu open>
-          <DropdownMenuTrigger>more</DropdownMenuTrigger>
-          <DropdownMenuContent>
-            <DropdownMenuItem>Delete</DropdownMenuItem>
+        <ContextMenu>
+          <ContextMenuTrigger>row</ContextMenuTrigger>
+          <ContextMenuContent>
+            <ContextMenuItem>Delete</ContextMenuItem>
             <ExtensionSessionMenuItems
-              variant="dropdown"
+              variant="context"
               conversationId={42}
               folderId={7}
             />
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </ContextMenuContent>
+        </ContextMenu>
       </Intl>
     )
+    fireEvent.contextMenu(screen.getByText("row"))
     expect(screen.getAllByRole("menuitem")).toHaveLength(1)
     expect(screen.queryByRole("separator")).toBeNull()
   })
