@@ -89,17 +89,21 @@ jobs:
           shared-key: deb-x64
 
       - name: Install Linux build dependencies
-        # Non-interactive and time-boxed. On a runner `apt-get` can sit waiting
-        # on a dpkg lock or a `needrestart` prompt and never print anything, so
-        # a hang looks exactly like a slow build — one run burned 45 minutes
-        # here. A step-level timeout turns that into a fast, visible failure.
-        timeout-minutes: 20
+        # Two things this step has to survive. First, the EC2 apt mirror can
+        # crawl: one run spent 20 minutes fetching 68 packages at a few kB/s
+        # with `Ign:` retries, which is a network problem, not a hang, so the
+        # step gets a generous ceiling and more retries than the default.
+        # Second, `--no-install-recommends` keeps the download honest: the
+        # recommends of libwebkit2gtk-4.1-dev drag in gstreamer plugins, ffmpeg
+        # codec libs and fonts that a build never links against.
+        timeout-minutes: 60
         env:
           DEBIAN_FRONTEND: noninteractive
           NEEDRESTART_MODE: a
         run: |
-          sudo -E apt-get update -o Acquire::Retries=5
-          sudo -E apt-get install -y \
+          sudo -E apt-get update -o Acquire::Retries=10
+          sudo -E apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=10 \
             -o Dpkg::Options::=--force-confdef \
             -o Dpkg::Options::=--force-confold \
             libwebkit2gtk-4.1-dev \
