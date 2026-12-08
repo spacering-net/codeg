@@ -349,7 +349,7 @@ pub fn combine(
         None => {
             let messages: Vec<String> = failures
                 .iter()
-                .filter_map(|(vendor, failure)| named(*vendor, failure))
+                .filter_map(|(vendor, failure)| named(vendor, failure))
                 .collect();
             if messages.is_empty() {
                 UsageProblem::NotSignedIn

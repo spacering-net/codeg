@@ -3971,9 +3971,49 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     needs `subagents` or AIR `nativeSubagentSessions`. codeg
             //     declares neither and reads transcripts itself, so none of
             //     them reaches it.
+            //
+            // 0.115.1 (2026-12-07) moves to the Claude Agent SDK 0.3.337
+            // (Claude Code 2.1.337) and ACP SDK 2.12.1; `engines.node` stays
+            // ">=22". Measured over stdio with codeg's client capabilities
+            // against a local fake Anthropic API, 0.115.0 and 0.115.1 side by
+            // side: `session/new`, two prompts, `session/load` in a fresh
+            // process, a prompt after it and `_providers/models` answer alike.
+            //   * Claude Code 2.1.337 flags the `success` result of a turn in
+            //     which auto mode refused a call it could not check
+            //     (`permission_denials[].auto_mode_unchecked`; measured through
+            //     a gateway: `no_check_in_session`) with `is_error`, though the
+            //     work ran to its end. 0.115.1 still ends such a turn
+            //     `end_turn` (`isFailedResult`); the refused call fails with
+            //     the reason, and the CLI's `informational` warning says auto
+            //     mode cannot check this session, as before. codeg reads the
+            //     stop reason, never the result's `is_error`, so no change.
+            //   * #1786 leaves Claude Code's own (`builtin`) commands that do
+            //     nothing over ACP out of `available_commands_update`. Measured
+            //     on a new session, the `/` menu loses `agents`, `fast`,
+            //     `heapdump`, `auto-mode-setup`, `design-consent`,
+            //     `design-revoke`, `__remote-workflow` and
+            //     `workflow-launch-exec` (45 → 37 rows once the first turn's
+            //     list settles); a user's, project's or plugin's command of
+            //     such a name stays. codeg lists what the adapter sends, and
+            //     the folder's remembered list (`advertised-commands-store`)
+            //     is replaced by the next list a connection there advertises.
+            //   * #1785 stamps `origin: {kind: "human"}` on the client's
+            //     prompts only. The adapter's own (the approved plan it sends
+            //     into a cleared context, its idle `/compact`) carry none.
+            //     Measured, the cleared context's "Implement the following
+            //     plan:" `user` record has no `origin` and `turnOrigin: "sdk"`
+            //     (0.115.0: `human`). codeg reads `origin` only on a
+            //     `queued_command` attachment (`queued_human_prompt`), so the
+            //     plan stays the fresh session's first user message.
+            //   * Transcripts of 2.1.337 gain an `api-request-route` record
+            //     (the provider and credential kind of the requests) and a
+            //     `turnPromptId` on `user` records; a parser test pins that
+            //     neither is conversation.
+            //   * #1758 makes a quiet `_session/read` poll cheap; codeg does
+            //     not use `_session/read` (see 0.114.0).
             distribution: AgentDistribution::Npx {
-                version: "0.115.0",
-                package: "@agentclientprotocol/claude-agent-acp@0.115.0",
+                version: "0.115.1",
+                package: "@agentclientprotocol/claude-agent-acp@0.115.1",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -11812,8 +11852,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.115.0",
-            "@agentclientprotocol/claude-agent-acp@0.115.0",
+            "0.115.1",
+            "@agentclientprotocol/claude-agent-acp@0.115.1",
             Some("22.0.0"),
         );
         assert_npx_version(

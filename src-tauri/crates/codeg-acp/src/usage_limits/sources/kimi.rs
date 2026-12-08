@@ -566,8 +566,8 @@ fn limit_window(
     let length = duration(meta);
     let mins = length.as_ref().map(|(_, _, mins)| *mins).or(default_mins);
     let standard = match mins {
-        Some(m) if m == 300.0 => Some(("five_hour", WindowKind::Session, "Session")),
-        Some(m) if m == 10_080.0 => Some(("weekly", WindowKind::Weekly, "Weekly")),
+        Some(300.0) => Some(("five_hour", WindowKind::Session, "Session")),
+        Some(10_080.0) => Some(("weekly", WindowKind::Weekly, "Weekly")),
         _ => None,
     };
     let (id, kind, label) = match standard {

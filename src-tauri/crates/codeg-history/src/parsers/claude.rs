@@ -10206,6 +10206,12 @@ mod tests {
                 "type": "user", "sessionId": "s1", "uuid": "u1", "timestamp": "2026-10-15T13:55:16.940Z", "promptId": "p1",
                 "message": {"role": "user", "content": [{"type": "text", "text": "Run the records probe"}]},
             }),
+            // CLI 2.1.337 writes where the requests go before each one, as
+            // measured through a custom endpoint (no timestamp, no uuid).
+            json!({
+                "type": "api-request-route", "provider": "customEndpoint",
+                "credential": "token", "sessionId": "s1",
+            }),
             shape,
             blob(
                 "696a9d59",
@@ -10274,7 +10280,7 @@ mod tests {
                 r
             })
             .collect();
-        assert_eq!(with_requests.len() - without_requests.len(), 7);
+        assert_eq!(with_requests.len() - without_requests.len(), 8);
 
         let with = parse_lines("req", &record_lines(&with_requests));
         let without = parse_lines("req", &record_lines(&without_requests));
@@ -10316,6 +10322,58 @@ mod tests {
             serde_json::to_value(summary).unwrap()
         };
         assert_eq!(summarize(&with_requests), summarize(&without_requests));
+    }
+
+    /// claude-agent-acp 0.115.1 (#1785) sends the approved plan into a cleared
+    /// context without the `human` origin it gives the client's prompts. The
+    /// fresh session's first record, as measured with Claude Code 2.1.337: no
+    /// `origin`, `turnOrigin: "sdk"`, and the 2.1.337 `turnPromptId`. It is
+    /// still that session's first user message, as with 0.115.0 (`origin:
+    /// {kind: "human"}`, `turnOrigin: "human"`): only a `queued_command`
+    /// attachment is read by its origin (`queued_human_prompt`).
+    #[test]
+    fn the_adapters_plan_prompt_without_a_human_origin_is_a_user_message() {
+        let plan = "Implement the following plan:\n\n# Probe plan\n\n1. Say FRESH_CONTEXT_DONE.";
+        let record = |origin: Option<serde_json::Value>, turn_origin: &str| {
+            let mut r = json!({
+                "type": "user", "sessionId": "s2", "uuid": "u1", "parentUuid": null,
+                "timestamp": "2026-12-08T00:20:01.000Z", "promptId": "p1", "turnPromptId": "p1",
+                "turnOrigin": turn_origin, "promptSource": "sdk",
+                "turnPosition": {"promptIndex": 1, "turnIndex": 1},
+                "message": {"role": "user", "content": [{"type": "text", "text": plan}]},
+            });
+            if let Some(origin) = origin {
+                r["origin"] = origin;
+            }
+            vec![
+                r,
+                json!({
+                    "type": "assistant", "sessionId": "s2", "uuid": "a1", "parentUuid": "u1",
+                    "timestamp": "2026-12-08T00:20:02.000Z",
+                    "message": {
+                        "id": "msg_1", "role": "assistant", "model": "claude-opus-5-5",
+                        "content": [{"type": "text", "text": "FRESH_CONTEXT_DONE"}],
+                        "usage": {"input_tokens": 10, "output_tokens": 5},
+                    },
+                }),
+            ]
+        };
+        let adapter = parse_lines("plan", &record_lines(&record(None, "sdk")));
+        let human = parse_lines(
+            "plan",
+            &record_lines(&record(Some(json!({"kind": "human"})), "human")),
+        );
+        assert_eq!(
+            turn_texts(&adapter.turns),
+            vec![
+                ("user", plan.to_string()),
+                ("assistant", "FRESH_CONTEXT_DONE".to_string()),
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&adapter.turns).unwrap(),
+            serde_json::to_value(&human.turns).unwrap()
+        );
     }
 
     /// #948: built with an agent's launch env, the parser reads where THAT
