@@ -34,7 +34,7 @@ use codeg_extension::grants::{diff_grants, grants_sha256, GrantDiff, GrantSet};
 use codeg_extension::ids::{ActivationRef, ConsentSha256, ExtensionId, InstanceId, LinkGeneration};
 use codeg_extension::install::{now_ms, DevLinkRecord, SettingsBinding, SourceError, StopIntent};
 use codeg_extension::manifest::{load_package, HostCompat, LoadedPackage, Manifest, PackageRules};
-use codeg_extension::runtime::{DevLinkReloadRequest, RevokeReason};
+use codeg_extension::runtime::{DevLinkReloadRequest, RevokeReason, SwitchEnd};
 use codeg_extension::tree_hash::ExecutableBits;
 use tokio::sync::mpsc;
 
@@ -668,6 +668,9 @@ pub async fn handle_reload(
         Ok(package) if package.manifest.id == id => package,
         Ok(package) => {
             transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
+            // The reload failed: a hook chain that waited for the new start
+            // applies the extension's `onError` (E2Efix5).
+            transition::end_switch(ctx, &lease, SwitchEnd::Failed);
             let message = format!(
                 "the linked folder now holds {}, not {id}",
                 package.manifest.id
@@ -678,6 +681,7 @@ pub async fn handle_reload(
         }
         Err(error) => {
             transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
+            transition::end_switch(ctx, &lease, SwitchEnd::Failed);
             let message = error.to_string();
             tell(&format!(
                 "stopped: the linked folder cannot be loaded: {message}"

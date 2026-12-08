@@ -23,7 +23,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{HandlerLookup, HookChain, HookChainDeps};
+use super::{HandlerLookup, HookChain, HookChainDeps, SwitchInProgress};
 
 /// The whole chain's budget (10 s).
 pub const CHAIN_BUDGET: Duration = codeg_extension::protocol::HOOK_CHAIN_BUDGET;
@@ -66,26 +66,78 @@ pub fn participants(
 ) -> Vec<Participant> {
     set.in_chain_order()
         .into_iter()
-        .filter_map(|active| {
-            let hook = active
-                .manifest
-                .contributes
-                .hooks
+        .filter_map(|active| participant_of(active, event, handlers))
+        .collect()
+}
+
+/// `active` as a participant of `event`, when it takes part (see
+/// [`participants`]).
+fn participant_of(
+    active: Arc<ActiveExtension>,
+    event: HookEvent,
+    handlers: &HandlerLookup,
+) -> Option<Participant> {
+    let hook = active
+        .manifest
+        .contributes
+        .hooks
+        .iter()
+        .find(|hook| hook.event == event)?
+        .clone();
+    // Manifest validation already ties each hook to its capability; the
+    // grant is checked again because the user may have granted less than
+    // the manifest asks for.
+    if !active.has_capability(event.required_capability()) {
+        return None;
+    }
+    if !may_handle(handlers, &active.activation, event) {
+        return None;
+    }
+    Some(Participant { active, hook })
+}
+
+/// The state switches a chain of `event` waits for (E2Efix5): noted by the
+/// installer as on their way to a new activation, with neither a current
+/// activation of the instance (in the gate) nor a start of it in progress
+/// yet — the window between revoking the old activation and the new
+/// `start` listing itself, during which the instance is in no list. Only
+/// those whose stand-in takes part in `event` (and, for
+/// `permission.request`, whose "answer permissions automatically" switch is
+/// on); one without a stand-in (nothing was current) may take part in
+/// anything.
+///
+/// Read in the order a switch moves through them: noted switches, then the
+/// starts in progress, then the gate. A switch that moves on in between is
+/// at worst taken as still waiting (looked at again a moment later), never
+/// missed.
+pub(super) fn waiting_switches(deps: &HookChainDeps, event: HookEvent) -> Vec<SwitchInProgress> {
+    let noted = (deps.switching.as_ref())();
+    if noted.is_empty() {
+        return noted;
+    }
+    let starting = (deps.starting.as_ref())();
+    noted
+        .into_iter()
+        .filter(|switch| {
+            !starting
                 .iter()
-                .find(|hook| hook.event == event)?
-                .clone();
-            // Manifest validation already ties each hook to its capability;
-            // the grant is checked again because the user may have granted
-            // less than the manifest asks for.
-            if !active.has_capability(event.required_capability()) {
-                return None;
-            }
-            if !may_handle(handlers, &active.activation, event) {
-                return None;
-            }
-            Some(Participant { active, hook })
+                .any(|active| *active.instance() == switch.instance)
+                && deps.gate.current(&switch.instance).is_none()
+                && switch_concerns(deps, switch, event)
         })
         .collect()
+}
+
+/// Whether `switch` may take part in `event` once through (see
+/// [`waiting_switches`]).
+fn switch_concerns(deps: &HookChainDeps, switch: &SwitchInProgress, event: HookEvent) -> bool {
+    if event == HookEvent::PermissionRequest && !(deps.auto_answer.as_ref())(&switch.instance) {
+        return false;
+    }
+    match &switch.stand_in {
+        Some(stand_in) => participant_of(Arc::clone(stand_in), event, &deps.handlers).is_some(),
+        None => true,
+    }
 }
 
 /// The activations a chain sees: the published ones, plus the resident ones
@@ -99,32 +151,34 @@ pub fn participants(
 /// after it published it, so one that finishes between the two reads is on
 /// the board by then.
 pub(super) fn snapshot(deps: &HookChainDeps) -> (Arc<ActivationSet>, Vec<ActivationRef>) {
-    snapshot_with(deps, Vec::new())
+    snapshot_with(deps, Vec::new(), Vec::new())
 }
 
 /// [`snapshot`], also taking in `observed`: resident starts seen in progress
 /// earlier in this chain (while it waited for Codeg's start of the
 /// extensions). One that failed meanwhile is gone from the coordinator's
 /// list, yet the chain began while it was starting: it takes part, and its
-/// failure counts by its `onError` (plan §7.1). Later sightings of an
-/// instance replace earlier ones; the board's current entry wins over both.
+/// failure counts by its `onError` (plan §7.1). Also takes in `stand_ins`:
+/// the stand-ins of state switches the chain waited for that failed or were
+/// not through in time (E2Efix5, [`switch_failures`]), before everything
+/// else. Later sightings of an instance replace earlier ones; the board's
+/// current entry wins over all of them.
 fn snapshot_with(
     deps: &HookChainDeps,
     observed: Vec<Arc<ActiveExtension>>,
+    stand_ins: Vec<Arc<ActiveExtension>>,
 ) -> (Arc<ActivationSet>, Vec<ActivationRef>) {
     let now_starting = (deps.starting.as_ref())();
+    let mut starting: Vec<Arc<ActiveExtension>> = stand_ins;
     // Of the starts seen earlier that are no longer in progress, only those
     // that failed take part; one that published is the board's (and when it
     // was revoked meanwhile, it takes no part at all).
-    let mut starting: Vec<Arc<ActiveExtension>> = observed
-        .into_iter()
-        .filter(|seen| {
-            !now_starting
-                .iter()
-                .any(|active| active.activation == seen.activation)
-                && (deps.start_failed.as_ref())(&seen.activation)
-        })
-        .collect();
+    starting.extend(observed.into_iter().filter(|seen| {
+        !now_starting
+            .iter()
+            .any(|active| active.activation == seen.activation)
+            && (deps.start_failed.as_ref())(&seen.activation)
+    }));
     starting.extend(now_starting);
     let set = deps.activations.current();
     if starting.is_empty() {
@@ -151,36 +205,114 @@ fn snapshot_with(
     (Arc::new(merged), pending)
 }
 
-/// How often a chain waiting for Codeg's start of the extensions looks at
-/// the resident starts in progress (to keep those that fail meanwhile).
+/// How often a chain waiting for Codeg's start of the extensions, or for a
+/// state switch, looks at the resident starts in progress (to keep those
+/// that fail meanwhile) and at the switches.
 const BOOT_LOOK: Duration = Duration::from_millis(50);
 
+/// What a chain saw while it waited ([`wait_for_starts`]).
+#[derive(Default)]
+struct Observed {
+    /// The resident starts seen in progress.
+    starts: Vec<Arc<ActiveExtension>>,
+    /// The state switches seen waiting ([`waiting_switches`]).
+    switches: Vec<SwitchInProgress>,
+}
+
 /// Waits until Codeg's own start of the enabled extensions is through
-/// (`booting` reads `false`, or its sender is gone), but not past `until`.
-/// Returns at once when it is not running. Returns the resident starts seen
-/// in progress meanwhile (looked at every [`BOOT_LOOK`]), so a start that
-/// fails during the wait still takes part ([`snapshot_with`]).
-async fn wait_for_boot(deps: &HookChainDeps, until: Instant) -> Vec<Arc<ActiveExtension>> {
-    let mut observed: Vec<Arc<ActiveExtension>> = Vec::new();
-    if !*deps.booting.borrow() {
-        return observed;
-    }
+/// (`booting` reads `false`, or its sender is gone) and no state switch
+/// that may take part in `event` is between its old and its new activation
+/// ([`waiting_switches`], E2Efix5), but not past `until`. Returns at once
+/// when there is nothing to wait for. Returns what it saw meanwhile (looked
+/// at every [`BOOT_LOOK`]): the resident starts in progress, so a start
+/// that fails during the wait still takes part ([`snapshot_with`]), and the
+/// switches waited for, so one that failed or is not through by `until`
+/// still takes part ([`switch_failures`]).
+async fn wait_for_starts(deps: &HookChainDeps, event: HookEvent, until: Instant) -> Observed {
+    let mut observed = Observed::default();
     let mut booting = deps.booting.clone();
+    let mut boot_on = *booting.borrow();
     loop {
-        for active in (deps.starting.as_ref())() {
-            observed.retain(|seen| seen.activation != active.activation);
-            observed.push(active);
-        }
-        let look = (Instant::now() + BOOT_LOOK).min(until);
-        // `Ok(true)`: through; `Ok(false)`: the host is gone (nothing is
-        // starting any more); `Err`: still running at this look.
-        let waited =
-            tokio::time::timeout_at(look, async { booting.wait_for(|on| !*on).await.is_ok() })
-                .await;
-        if waited.is_ok() || Instant::now() >= until {
+        let switches = waiting_switches(deps, event);
+        let waiting = !switches.is_empty();
+        if !boot_on && !waiting {
             return observed;
         }
+        for switch in switches {
+            observed
+                .switches
+                .retain(|seen| seen.instance != switch.instance || seen.serial != switch.serial);
+            observed.switches.push(switch);
+        }
+        for active in (deps.starting.as_ref())() {
+            observed
+                .starts
+                .retain(|seen| seen.activation != active.activation);
+            observed.starts.push(active);
+        }
+        if Instant::now() >= until {
+            return observed;
+        }
+        let look = (Instant::now() + BOOT_LOOK).min(until);
+        if boot_on {
+            // `Ok(true)`: through; `Ok(false)`: the host is gone (nothing is
+            // starting any more); `Err`: still running at this look.
+            let waited =
+                tokio::time::timeout_at(look, async { booting.wait_for(|on| !*on).await.is_ok() })
+                    .await;
+            if waited.is_ok() {
+                boot_on = false;
+            }
+        } else {
+            tokio::time::sleep_until(look).await;
+        }
     }
+}
+
+/// Of the state switches a chain waited for (`seen`), those that still take
+/// part, with why they fail (E2Efix5): one that ended
+/// `SwitchEnd::Failed`, or one still between its old and its new
+/// activation now that the wait is over, fails as not running and its
+/// stand-in's `onError` applies (plan §7.1: waited for at most 5 s, then
+/// `onError`). One that ended otherwise (a stop took it over, the
+/// eligibility check refused it) takes no part; one whose new activation is
+/// starting or published takes part as that one ([`snapshot_with`] lets it
+/// replace the stand-in). A switch without a stand-in has no `onError` to
+/// apply and takes no part.
+fn switch_failures(
+    deps: &HookChainDeps,
+    event: HookEvent,
+    seen: Vec<SwitchInProgress>,
+) -> Vec<(Arc<ActiveExtension>, String)> {
+    if seen.is_empty() {
+        return Vec::new();
+    }
+    let still_waiting = waiting_switches(deps, event);
+    seen.into_iter()
+        .filter_map(|switch| {
+            let SwitchInProgress {
+                instance,
+                serial,
+                stand_in,
+            } = switch;
+            let stand_in = stand_in?;
+            let message = if still_waiting
+                .iter()
+                .any(|waiting| waiting.instance == instance && waiting.serial == serial)
+            {
+                format!(
+                    "the extension was restarting (reload, update or enable) and did not start again within {} s",
+                    STARTUP_WAIT.as_secs()
+                )
+            } else if (deps.switch_failed.as_ref())(&instance, serial) {
+                "the extension was restarting (reload, update or enable) and its new start failed"
+                    .to_owned()
+            } else {
+                return None;
+            };
+            Some((stand_in, message))
+        })
+        .collect()
 }
 
 /// Whether the process of `activation` may handle `event`: it registered
@@ -597,6 +729,10 @@ pub(super) struct ChainRun {
     /// The activations in `set` that were starting, not yet published, when
     /// the chain began.
     pub(super) pending: Vec<ActivationRef>,
+    /// The stand-ins in `set` (old activations of switches that failed or
+    /// were not through in time, E2Efix5), each with why it fails: never
+    /// asked, they fail as not running and their `onError` applies.
+    pub(super) stand_ins: Vec<(ActivationRef, String)>,
     /// The participants, in chain order (a hook may narrow them further).
     pub(super) participants: Vec<Participant>,
     /// When the whole chain's budget runs out.
@@ -613,19 +749,36 @@ pub(super) struct ChainRun {
 impl ChainRun {
     /// Takes one snapshot of the activations (the resident starts in
     /// progress included) and the participants of `event`; the budget
-    /// starts now. While Codeg's own start of the extensions runs, waits for
-    /// it first (at most [`STARTUP_WAIT`], within the budget), so the
-    /// extensions it is about to start are not left out.
+    /// starts now. While Codeg's own start of the extensions runs, or a
+    /// state switch that may take part is between its old and its new
+    /// activation (E2Efix5), waits for it first (at most [`STARTUP_WAIT`],
+    /// within the budget), so the extensions about to start are not left
+    /// out.
     pub(super) async fn start(chain: &HookChain, event: HookEvent) -> Self {
         let deps = chain.deps();
         let began = Instant::now();
         let startup_deadline = began + STARTUP_WAIT;
-        let observed = wait_for_boot(deps, startup_deadline).await;
-        let (set, pending) = snapshot_with(deps, observed);
+        let Observed { starts, switches } = wait_for_starts(deps, event, startup_deadline).await;
+        let failures = switch_failures(deps, event, switches);
+        let (set, pending) = snapshot_with(
+            deps,
+            starts,
+            failures
+                .iter()
+                .map(|(stand_in, _)| Arc::clone(stand_in))
+                .collect(),
+        );
+        // Only the stand-ins nothing newer of their instance replaced.
+        let stand_ins = failures
+            .into_iter()
+            .filter(|(stand_in, _)| pending.contains(&stand_in.activation))
+            .map(|(stand_in, message)| (stand_in.activation.clone(), message))
+            .collect();
         let participants = participants(&set, event, &deps.handlers);
         Self {
             set,
             pending,
+            stand_ins,
             participants,
             deadline: began + CHAIN_BUDGET,
             startup_deadline,
@@ -671,18 +824,41 @@ impl ChainRun {
         // ask it.
         let published_before = pending && chain.deps().gate.is_valid(activation);
         let mut got_process = false;
-        let outcome = run_participant_within(
-            chain.deps().lifecycle.as_ref(),
-            &chain.deps().handlers,
-            participant,
-            payload,
-            self.deadline,
-            startup_deadline,
-            &admit,
-            &mut got_process,
-        )
-        .await;
+        let stand_in = self
+            .stand_ins
+            .iter()
+            .find(|(stand_in, _)| stand_in == activation)
+            .map(|(_, message)| message.clone());
+        let outcome = match stand_in {
+            // A switch's old activation: never asked (it was revoked).
+            Some(message) if admit() => failed(HookFailure::NotRunning, message),
+            Some(_) => StepOutcome::Skipped,
+            None => {
+                run_participant_within(
+                    chain.deps().lifecycle.as_ref(),
+                    &chain.deps().handlers,
+                    participant,
+                    payload,
+                    self.deadline,
+                    startup_deadline,
+                    &admit,
+                    &mut got_process,
+                )
+                .await
+            }
+        };
         if outcome == StepOutcome::Skipped {
+            return Step::Skipped;
+        }
+        // A start given up because a stop (disable, uninstall, unlink,
+        // suspension) took its switch over, before it published (E2Efix5):
+        // the extension is going away and decides nothing.
+        if pending
+            && !got_process
+            && matches!(outcome, StepOutcome::Failed { .. })
+            && !chain.deps().gate.is_valid(activation)
+            && (chain.deps().start_withdrawn.as_ref())(activation)
+        {
             return Step::Skipped;
         }
         // A start that never got its process to the chain (it failed, was

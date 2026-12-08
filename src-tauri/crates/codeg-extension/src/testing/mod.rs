@@ -47,6 +47,7 @@ pub use hooks::{FakeHooks, HookCall};
 pub use runtime::{
     process_call, DispatchedCall, FakeActivationSource, FakeDevLinkReload, FakeDispatcher,
     FakeLifecycle, FakeRuntime, FakeTransport, HeldCall, LifecycleCall, RecordedMessage, Reply,
+    SwitchNote,
 };
 pub use tools::{FakeToolProvider, RecordedToolCall, ToolReply};
 pub use workspace::{FakeUsageSources, FakeWorkspaceHooks, WorkspaceHookCall};

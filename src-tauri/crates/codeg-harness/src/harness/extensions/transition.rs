@@ -43,7 +43,7 @@ use codeg_extension::install::{
     StopIntent, Suspension,
 };
 use codeg_extension::runtime::{
-    LifecycleError, RevokeOutcome, RevokeReason, RunMode, StartOutcome, SwitchToken,
+    LifecycleError, RevokeOutcome, RevokeReason, RunMode, StartOutcome, SwitchEnd, SwitchToken,
 };
 use codeg_extension::settings::SettingsSnapshot;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryTrait};
@@ -168,13 +168,21 @@ pub struct SwitchLease {
 
 impl Drop for SwitchLease {
     fn drop(&mut self) {
-        let mut entries = hold(&self.ctx.switches.entries);
-        if entries
-            .get(&self.instance)
-            .is_some_and(|entry| entry.serial == self.serial)
         {
-            entries.remove(&self.instance);
+            let mut entries = hold(&self.ctx.switches.entries);
+            if entries
+                .get(&self.instance)
+                .is_some_and(|entry| entry.serial == self.serial)
+            {
+                entries.remove(&self.instance);
+            }
         }
+        // Whatever this switch noted for the hook chain is over (E2Efix5);
+        // a failure was already said by `activate`, and an end of a switch
+        // that noted nothing, or already ended, changes nothing.
+        self.ctx
+            .lifecycle
+            .switch_ended(&self.instance, self.serial, SwitchEnd::Done);
     }
 }
 
@@ -312,7 +320,7 @@ pub async fn acquire(
 pub fn take_over(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, op: SwitchOp) -> SwitchLease {
     let token = SwitchToken::new(instance.clone());
     let serial = next_serial(ctx);
-    {
+    let taken = {
         let mut entries = hold(&ctx.switches.entries);
         let previous = entries.insert(
             instance.clone(),
@@ -325,11 +333,36 @@ pub fn take_over(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, op: SwitchOp) 
         );
         // Synchronous (it only cancels the token and wakes its waiters):
         // safe under the table's mutex.
-        if let Some(previous) = previous {
+        previous.map(|previous| {
             previous.token.revoke();
-        }
+            previous.serial
+        })
+    };
+    // The switch taken over will not start anything (E2Efix5): a hook chain
+    // waiting for it stops waiting now, not when that switch notices.
+    if let Some(taken) = taken {
+        ctx.lifecycle.switch_ended(instance, taken, SwitchEnd::Done);
     }
     new_lease(ctx, instance, op, token, serial)
+}
+
+/// Notes `lease`'s switch as on its way to a new activation
+/// (`ExtensionLifecycle::switch_began`, E2Efix5): from here until it ends,
+/// the hook chain waits for the instance (at most 5 s, plan §7.1) instead of
+/// skipping it while no activation of it is current. Called by [`drain`]
+/// before a non-stop revocation and by [`activate`]; nothing once the lease
+/// was taken over.
+pub(super) fn note_switch(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
+    if lease.token.is_valid() {
+        ctx.lifecycle.switch_began(&lease.instance, lease.serial);
+    }
+}
+
+/// Ends what [`note_switch`] noted for `lease` (`end` says how; see
+/// `SwitchEnd`). Dropping the lease ends it as `Done` too.
+pub(super) fn end_switch(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease, end: SwitchEnd) {
+    ctx.lifecycle
+        .switch_ended(&lease.instance, lease.serial, end);
 }
 
 /// Whether `lease` still owns its instance: the table still names it (by
@@ -484,6 +517,11 @@ pub(super) fn announce(ctx: &Arc<ExtensionsCtx>, instance: Option<&InstanceId>) 
 ///
 /// A start the coordinator refuses (no Node.js, the process failed) is an
 /// error ([`InstallError::Lifecycle`]); the runtime state shows it.
+///
+/// The switch is noted for the hook chain from the start of the check until
+/// the start returns ([`note_switch`]): a failure (while the lease still
+/// owns the instance) ends it as `SwitchEnd::Failed`, anything else as
+/// `Done` (E2Efix5).
 pub async fn activate(
     ctx: &Arc<ExtensionsCtx>,
     lease: &SwitchLease,
@@ -492,6 +530,24 @@ pub async fn activate(
     if !lease.token.is_valid() {
         return Ok(ActivationResult::Superseded);
     }
+    note_switch(ctx, lease);
+    let result = activate_noted(ctx, lease, cause).await;
+    // A stop that took the switch over meanwhile is not a failure of it:
+    // the extension is going away.
+    let end = match &result {
+        Err(_) if lease.token.is_valid() => SwitchEnd::Failed,
+        _ => SwitchEnd::Done,
+    };
+    end_switch(ctx, lease, end);
+    result
+}
+
+/// [`activate`]'s work, while its switch is noted.
+async fn activate_noted(
+    ctx: &Arc<ExtensionsCtx>,
+    lease: &SwitchLease,
+    cause: ActivationCause,
+) -> Result<ActivationResult, InstallError> {
     let instance = lease.instance.clone();
     let (verdict, binding, stale_repair) = match &instance {
         InstanceId::Installed(id) => {
@@ -638,6 +694,12 @@ pub(super) async fn drain(
         return Err(InstallError::Busy {
             instance: instance.to_string(),
         });
+    }
+    if !is_stop_reason(reason) {
+        // A reload, restart, update or settings drain is followed by a new
+        // start (or ends the switch): noted before the revocation, so the
+        // hook chain never finds the instance missing in between (E2Efix5).
+        note_switch(ctx, lease);
     }
     let expected = match current_activation(ctx, instance) {
         Some(activation) => ExpectedActivation::Exactly(activation.activation),
@@ -1586,7 +1648,7 @@ pub(super) mod test_kit {
     use codeg_extension::runtime::{
         ActivationSpec, ExtensionLifecycle, LaunchSettings, LifecycleError, MigrationRequest,
         RevokeOutcome, RevokeReason, RuntimeHandle, RuntimeState, SettingsDelivery, StartOutcome,
-        SwitchToken,
+        SwitchEnd, SwitchToken,
     };
     use codeg_extension::testing::install::{
         dir_source, write_package, FakeGitCredentials, FakeSourceRegistry,
@@ -1787,6 +1849,14 @@ pub(super) mod test_kit {
 
         fn host_log(&self, instance: &InstanceId, level: LogLevel, message: &str) {
             self.fake.host_log(instance, level, message);
+        }
+
+        fn switch_began(&self, instance: &InstanceId, switch: u64) {
+            self.fake.switch_began(instance, switch);
+        }
+
+        fn switch_ended(&self, instance: &InstanceId, switch: u64, end: SwitchEnd) {
+            self.fake.switch_ended(instance, switch, end);
         }
     }
 
@@ -2156,7 +2226,7 @@ mod tests {
     use codeg_extension::runtime::ExtensionLifecycle;
     use codeg_extension::runtime::{LifecycleError, RevokeReason};
     use codeg_extension::testing::install::{code_manifest_json, minimal_manifest_json};
-    use codeg_extension::testing::runtime::LifecycleCall;
+    use codeg_extension::testing::runtime::{LifecycleCall, SwitchNote};
     use futures::future::BoxFuture;
     use sea_orm::{ActiveModelTrait, EntityTrait, Set};
     use serde_json::{json, Map};
@@ -2622,6 +2692,139 @@ mod tests {
             current_activation(&kit.ctx, &board).map(|activation| activation.activation),
             Some(ActivationId::new("a2").expect("id"))
         );
+    }
+
+    #[tokio::test]
+    async fn transition_reload_window_is_noted_from_before_the_revoke_until_the_start() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        let fake = Arc::clone(kit.fake());
+        let before = fake.switch_notes().len();
+        let at_revoke: Arc<std::sync::Mutex<Option<Vec<SwitchNote>>>> = Arc::default();
+        {
+            let at_revoke = Arc::clone(&at_revoke);
+            let fake = Arc::clone(&fake);
+            kit.lifecycle
+                .at_next_revoke(Box::new(move |_ctx: &Arc<ExtensionsCtx>| {
+                    *hold(&at_revoke) = Some(fake.switch_notes());
+                }));
+        }
+
+        restart(&kit.ctx, &board).await.expect("restart");
+
+        // Noted before the old activation was revoked, so the hook chain
+        // never finds the instance missing in between.
+        let seen = hold(&at_revoke).clone().expect("revoked");
+        let Some(SwitchNote::Began {
+            instance: noted,
+            switch,
+        }) = seen[before..].first().cloned()
+        else {
+            panic!("not noted before the revoke: {seen:?}");
+        };
+        assert_eq!(noted, board);
+        // One switch from start to end; it started, so it ended `Done`.
+        let notes = fake.switch_notes()[before..].to_vec();
+        assert!(
+            notes.iter().all(|note| match note {
+                SwitchNote::Began {
+                    instance,
+                    switch: at,
+                }
+                | SwitchNote::Ended {
+                    instance,
+                    switch: at,
+                    ..
+                } => *instance == board && *at == switch,
+            }),
+            "{notes:?}"
+        );
+        assert!(matches!(
+            notes.last(),
+            Some(SwitchNote::Ended {
+                end: SwitchEnd::Done,
+                ..
+            })
+        ));
+        assert!(!notes.iter().any(|note| matches!(
+            note,
+            SwitchNote::Ended {
+                end: SwitchEnd::Failed,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn transition_failed_reload_start_ends_its_switch_as_failed() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        let before = kit.fake().switch_notes().len();
+        kit.fake().fail_next_start(
+            board.clone(),
+            LifecycleError::StartFailed {
+                instance: board.clone(),
+                message: "boom".to_owned(),
+            },
+        );
+
+        restart(&kit.ctx, &board).await.expect("restart");
+
+        let notes = kit.fake().switch_notes()[before..].to_vec();
+        let failed = notes.iter().position(|note| {
+            matches!(
+                note,
+                SwitchNote::Ended {
+                    end: SwitchEnd::Failed,
+                    ..
+                }
+            )
+        });
+        assert!(failed.is_some(), "{notes:?}");
+        // Only the lease's own `Done` (which the lifecycle ignores) follows.
+        assert!(notes[failed.unwrap_or_default() + 1..]
+            .iter()
+            .all(|note| matches!(
+                note,
+                SwitchNote::Ended {
+                    end: SwitchEnd::Done,
+                    ..
+                }
+            )));
+    }
+
+    #[tokio::test]
+    async fn transition_stop_taking_over_ends_the_switch_it_took() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        let update = acquire(&kit.ctx, &board, SwitchOp::Update)
+            .await
+            .expect("update owns it");
+        note_switch(&kit.ctx, &update);
+        let disable = take_over(&kit.ctx, &board, SwitchOp::Disable);
+
+        // Ended at the take-over, before the update notices: a hook chain
+        // waiting for it leaves it out at once.
+        assert_eq!(
+            kit.fake().switch_notes().last(),
+            Some(&SwitchNote::Ended {
+                instance: board.clone(),
+                switch: update.serial,
+                end: SwitchEnd::Done,
+            })
+        );
+        // Taken over, the update notes nothing any more.
+        let count = kit.fake().switch_notes().len();
+        note_switch(&kit.ctx, &update);
+        assert_eq!(kit.fake().switch_notes().len(), count);
+        drop(update);
+        drop(disable);
     }
 
     #[tokio::test]
