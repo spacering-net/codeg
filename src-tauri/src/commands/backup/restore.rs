@@ -1375,6 +1375,8 @@ pub(crate) mod test_access {
     }
 
     /// `move_path`'s fallback across filesystems, as every other unit moves.
+    /// Only the Unix-only symlink test uses it.
+    #[cfg(unix)]
     pub(crate) fn copy_plain(src: &Path, dst: &Path) -> std::io::Result<()> {
         super::copy_recursive(src, dst, super::CopyMode::Plain)
     }
