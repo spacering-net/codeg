@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file provides guidance to Code Agent when working with code in this repository.
+This file provides guidance to coding agents when working with code in this repository.
 
 ## 项目概述
 
@@ -66,27 +66,21 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 
 ### 双模式运行与 workspace
 
-`src-tauri/` 是一个 Cargo workspace。根包 `codeg`（lib 名 `codeg_lib`）通过 feature flags 产出两种二进制：
+`src-tauri/` 是 Cargo workspace，依赖自下而上：
 
-- **`codeg`**（`tauri-runtime`，默认）：完整桌面应用，包含 Tauri 窗口管理、系统通知、自动更新等
-- **`codeg-server`**（`--no-default-features --features server-bin`）：独立服务器模式，仅编译 Axum HTTP API + WebSocket。`server-bin` 默认不开：Tauri CLI 会把根包里所有 feature 已开的二进制目标打进桌面安装包，不开就不进包。
+- **底层库**（`crates/`）：`codeg-base`（paths、process、logging）、`codeg-protocol`（跨进程消息类型）、`codeg-db-schema`（entities、migration）、`codeg-history`（parsers、消息与会话模型）、`codeg-macros`。不依赖其它层和 tauri/wry/axum；sea-orm 仅限 `codeg-db-schema`、`codeg-history`。
+- **中间层**（`crates/`）：`codeg-core` → `codeg-acp` → `codeg-work` / `codeg-harness`（互不依赖）→ `codeg-personal-agent`。
+- **根包 `codeg`**（lib 名 `codeg_lib`）：桌面二进制 `codeg`（默认 feature）；服务器二进制 `codeg-server`（`--no-default-features --features server-bin`，不含 tauri）。
+- **`apps/`**：`codeg-mcp`（注入 agent 的 MCP 服务，提供子智能体委托）、`codeg-cli`、`codeg-computer-helper`。不依赖根包，由 `pnpm tauri:prepare-sidecars` 构建为 sidecar。
 
-`apps/` 下是三个独立的程序包，各出一个同名二进制。它们不依赖根包，Tauri CLI 不编译它们；由 `pnpm tauri:prepare-sidecars`（`cargo build --release -p codeg-mcp -p codeg-computer-helper -p codeg-cli`）构建成 sidecar，服务器归档与 Docker 镜像也用 `-p` 单独构建：
+约定：
 
-- **`codeg-mcp`**：per-launch stdio MCP 伴生进程，被注入到代理 CLI 的 MCP 配置中，向 LLM 暴露**异步**子智能体委托工具。
-- **`codeg-cli`**：命令行客户端（`codeg-cli run …`）。
-- **`codeg-computer-helper`**：computer use 执行端（执行部分在它的默认 feature `exec` 下；根包以 `default-features = false` 依赖它与宿主共用的模块）。
-
-`crates/` 下是从根包拆出的库，分两层：
-
-- 底层：`codeg-base`（paths、process、logging 等）、`codeg-protocol`（跨进程的消息与值类型）、`codeg-db-schema`（db entities、migration）、`codeg-history`（parsers、消息与会话模型）。不得依赖 `codeg`、中间层、tauri、wry、axum、sea-orm（`codeg-db-schema`、`codeg-history` 除外）。
-- 中间层，自下而上：`codeg-core`（models、db 服务、事件接口 `web::event_bridge`、ACP 数据类型、agent 目录、会话公共函数 `commands::conversation_ops` 等）→ `codeg-acp`（ACP 连接、终端、computer use、MCP 配置）→ `codeg-work`（看板、forge、提交信息）与 `codeg-harness`（Harness、技能、SRN），两者互不依赖 → `codeg-personal-agent` → 根包 `codeg`。哪个模块在哪个包，看 `crates/*/src/` 的目录。
-
-模块在各包里保持原路径（`src/acp/manager.rs` 搬到 `crates/codeg-acp/src/acp/manager.rs`，仍是 `crate::acp::manager`）。一个模块分在几个包里时，上层包里的同名模块是“门面”：放本包的部分，并重导出下层包的部分；根包在原路径重导出全部（`codeg_lib::…` 路径不变）。下层需要上层的东西时，用下层定义、上层在启动时注入的钩子（`acp::pa_bridge`、`acp::chat_bridge`、`work_task::pa_hooks`、`db::init_database_with` 等），钩子没装时的行为等于“上层不在”。中间层包都有 `tauri-runtime`（tauri 只是它的可选依赖）和 `test-utils` 两个 feature，由根包转发；某个包的测试辅助要给别的包的测试用时，放在 `#[cfg(any(test, feature = "test-utils"))]` 下。依赖方向和“服务器构建不含 tauri”由 `scripts/check-crate-boundaries.sh` 检查。所有拆出的包里，tracing 宏、`#[instrument]` 都显式写原来的 target（`target: "codeg_lib::…"`），保住用户按 target 保存的日志过滤。
-
-**跨包的 async 入口**：release 构建里 async 函数体在每个 await 它的包里都要重编一遍（连带它 await 的整条链），根包因此曾重编中间层近一半的 async 代码。中间层里被根包（命令胶水、web handler、启动流程）直接 await 的 async 函数加 `#[codeg_macros::boxed_async]`（`crates/codeg-macros`）：签名不变，函数体装箱后只在本包编译，代价是每次调用一次分配。写在 `fn` 那一行正上方（`tauri::command`、`#[instrument]` 等在它上面）；泛型函数不适用。新加这类入口时照做。
-
-**版本**：发版改 `src-tauri/Cargo.toml` 的 `[workspace.package]` 里的 `version`（所有成员继承），同时改 `tauri.conf.json`、`package.json`，再在 `src-tauri/` 下跑 `cargo update --workspace --offline`（不编译），把 `Cargo.lock` 里所有成员的版本行一起更新。别对 `Cargo.lock` 按版本号全局替换：有第三方包（`windows` 等）恰好同号。锁文件没跟上时 Test 的 crates 格（`--locked`）会失败，发版构建本身不受影响。`release.yml` 可手动触发（`workflow_dispatch`）做发版演练：按 `tauri.conf.json` 的版本构建全部产物并作为 workflow artifact 上传，不建 release、不推镜像。
+- 模块路径与所在包无关：`crates/codeg-acp/src/acp/manager.rs` 是 `crate::acp::manager`，根包以 `codeg_lib::acp::manager` 重导出。同一模块跨多个包时，上层同名模块重导出下层部分。
+- 下层用到上层功能时走钩子：下层定义，上层启动时注入（`acp::pa_bridge`、`work_task::pa_hooks`、`db::init_database_with`），未注入即视为没有上层。
+- 中间层包的 feature 为 `tauri-runtime`、`test-utils`，由根包转发；跨包共用的测试辅助放在 `#[cfg(any(test, feature = "test-utils"))]` 下。
+- `crates/`、`apps/` 中的 tracing 宏和 `#[instrument]` 必须写 `target: "codeg_lib::<模块路径>"`。
+- 被根包直接 await 的中间层 async 函数加 `#[codeg_macros::boxed_async]`（紧贴 `fn`，泛型函数不适用）。
+- 版本号在 `src-tauri/Cargo.toml` 的 `[workspace.package].version`、`tauri.conf.json`、`package.json` 三处保持一致；改后在 `src-tauri/` 下跑 `cargo update --workspace --offline` 同步 `Cargo.lock`。
 
 ### 共享核心
 
@@ -147,3 +141,13 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - ESLint：next/core-web-vitals + typescript + prettier
 - TypeScript：strict 模式，启用 `noUnusedLocals` 和 `noUnusedParameters`
 - Rust：2021 edition，使用 `thiserror` 定义错误类型
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+## This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

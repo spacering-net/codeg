@@ -252,7 +252,7 @@ required-features = ["server-bin"]
 tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-# Workspace crates (see the workspace section of `CLAUDE.md`). Their modules keep the
+# Workspace crates (see the workspace section of `AGENTS.md`). Their modules keep the
 # paths they had here and are re-exported at those paths, so `crate::paths`,
 # `crate::parsers::codex` and the rest still resolve.
 codeg-base = { workspace = true }
