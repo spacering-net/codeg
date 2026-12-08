@@ -29,7 +29,7 @@ use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, EventEnvelope, PromptInputBlock};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
-use crate::commands::conversations::{create_conversation_core, emit_conversation_upsert};
+use crate::commands::conversations::{create_conversation_core_from, emit_conversation_upsert};
 use crate::commands::folders::{
     emit_folder_upsert, get_folder_core, git_checkout, git_is_clean, git_list_branches,
     git_worktree_add_at, open_worktree_folder_core, resolve_worktree_folder_core,
@@ -547,7 +547,15 @@ impl AutomationEngine {
         // every run of an automation carried the identical one.
         let title = first_chars(&auto.name, 80);
         let conversation_id =
-            match create_conversation_core(&self.db.conn, cwd.folder_id, agent_type, Some(title)).await
+            // An automation run's: said with the extensions' `conversation.created`.
+            match create_conversation_core_from(
+                &self.db.conn,
+                cwd.folder_id,
+                agent_type,
+                Some(title),
+                Some(codeg_extension::hooks::Origin::Automation),
+            )
+            .await
             {
                 Ok(id) => id,
                 Err(e) => {
@@ -736,6 +744,19 @@ impl AutomationEngine {
                 let wt = open_worktree_folder_core(&self.db, wt_path, root_folder_id)
                     .await
                     .map_err(|e| e.to_string())?;
+                // `worktree.created` (plan §6.4, §7.6). The branch is the
+                // one checked out there (a retry adds a suffix to it).
+                if codeg_extension::events::backend_events_enabled() {
+                    codeg_extension::events::emit_backend_event(
+                        codeg_extension::events::BackendEvent::WorktreeCreated {
+                            folder_id: Some(wt.id),
+                            repository_folder_id: Some(root_folder_id),
+                            path: wt.path.clone(),
+                            branch: None,
+                            origin: codeg_extension::hooks::Origin::Automation,
+                        },
+                    );
+                }
                 Ok(ResolvedCwd {
                     folder_id: wt.id,
                     working_dir: wt.path,

@@ -169,6 +169,8 @@ pub(super) fn check_answer_shape(event: HookEvent, answer: &Value) -> Result<(),
     };
     let objects: &[&str] = match event {
         HookEvent::PermissionRequest => &[],
+        // It cannot deny: a `deny` there is an unknown field, ignored.
+        HookEvent::ConversationCreateBefore => &[],
         _ => &["deny"],
     };
     for name in objects {
