@@ -208,12 +208,18 @@ pub async fn extensions_command_invoke(
 // ---------------------------------------------------------------------------
 
 /// `extensions_frame_open`: An iframe panel's entry document (§8.4 P7a).
+/// With `resource_base` (P7b, CCR FR2-1) the frame also gets a capability
+/// for its `ui/` files under that URL prefix.
 pub async fn extensions_frame_open_core(
     host: &ExtensionHost,
     key: PanelKey,
+    resource_base: Option<String>,
 ) -> Result<FrameDocument, AppCommandError> {
     require_enabled(host)?;
-    host.frames().open(&key).await.map_err(ext_error)
+    host.frames()
+        .open_with_resources(&key, resource_base.as_deref())
+        .await
+        .map_err(ext_error)
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -221,8 +227,9 @@ pub async fn extensions_frame_open_core(
 pub async fn extensions_frame_open(
     host: tauri::State<'_, Arc<ExtensionHost>>,
     key: PanelKey,
+    resource_base: Option<String>,
 ) -> Result<FrameDocument, AppCommandError> {
-    extensions_frame_open_core(host.inner(), key).await
+    extensions_frame_open_core(host.inner(), key, resource_base).await
 }
 
 // ---------------------------------------------------------------------------
@@ -273,6 +280,28 @@ pub async fn extensions_frame_close(
     frame_id: String,
 ) -> Result<(), AppCommandError> {
     extensions_frame_close_core(host.inner(), frame_id).await
+}
+
+// ---------------------------------------------------------------------------
+
+/// `extensions_frame_resource_base` (desktop only, §8.4 P7b, CCR FR2-1):
+/// the resource base a window passes to `extensions_frame_open` — the local
+/// loopback listener's for this process's frames, or (with `connection_id`)
+/// its route for a remote connection's. Starts the listener the first time.
+/// A browser has no such command: its base is the server's own resource
+/// route.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn extensions_frame_resource_base(
+    host: tauri::State<'_, Arc<ExtensionHost>>,
+    db: tauri::State<'_, crate::db::AppDatabase>,
+    connection_id: Option<i32>,
+) -> Result<String, AppCommandError> {
+    require_enabled(host.inner())?;
+    host.frames()
+        .resource_base(&db.conn, connection_id)
+        .await
+        .map_err(ext_error)
 }
 
 // ---------------------------------------------------------------------------
@@ -1076,7 +1105,7 @@ mod tests {
             "open".to_owned(),
             None
         ));
-        refused!(extensions_frame_open_core(panel()));
+        refused!(extensions_frame_open_core(panel(), None));
         refused!(extensions_frame_call_core(
             "frame-1".to_owned(),
             "ping".to_owned(),

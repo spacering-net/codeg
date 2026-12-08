@@ -1039,6 +1039,7 @@ mod extensions {
         crate::commands::extensions::extensions_frame_open,
         crate::commands::extensions::extensions_frame_call,
         crate::commands::extensions::extensions_frame_close,
+        crate::commands::extensions::extensions_frame_resource_base,
         crate::commands::extensions::extensions_list,
         crate::commands::extensions::extensions_get,
         crate::commands::extensions::extensions_parse_source,

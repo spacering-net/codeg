@@ -705,6 +705,9 @@ mod tauri_app {
             // Computer use's stop shortcut. Registered from Rust alone; no
             // webview is granted the plugin's commands.
             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            // No webview navigates to the iframe panels' resource listener
+            // (extensions plan §8.4 "导航守卫").
+            .plugin(crate::extensions::frame::listener::navigation_guard())
             // "Launch at login". LaunchAgent rather than AppleScript on macOS:
             // writing `~/Library/LaunchAgents/codeg.plist` needs no Automation
             // consent prompt, where scripting System Events does. No extra

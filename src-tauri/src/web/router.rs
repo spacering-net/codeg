@@ -2756,6 +2756,15 @@ pub fn build_router_with_srn(
             "/backup_download/{ticket}",
             get(handlers::backup::backup_download),
         )
+        // iframe panels' resources (extensions plan §8.4 P7b): an iframe's
+        // sub-resource request cannot carry a Bearer header, so every URL
+        // carries a short-lived capability bound to one frame and only
+        // reaches that revision's `ui/` files. See
+        // `extensions::frame::resources`.
+        .route(
+            "/extensions/frame/{capability}/{*path}",
+            get(crate::extensions::frame::resources::frame_resource),
+        )
         // Office watch preview proxy (server mode): the iframe can't carry a
         // Bearer header, so these self-authenticate via a per-watch `?cap=`
         // capability + an SSRF port whitelist. `any` so OPTIONS (CORS preflight)
@@ -2787,7 +2796,9 @@ pub fn build_router_with_srn(
     let api = public_api.merge(api).layer(middleware::from_fn(
         |req: axum::extract::Request, next: Next| async move {
             let method = req.method().clone();
-            let path = req.uri().path().to_string();
+            // A frame resource's path carries its capability: never logged.
+            let path = crate::extensions::frame::resources::redact_resource_path(req.uri().path())
+                .into_owned();
             let request_id = uuid::Uuid::new_v4();
             let span = tracing::info_span!("http", %method, %path, %request_id);
             next.run(req).instrument(span).await
@@ -2917,7 +2928,9 @@ async fn health_check() -> impl IntoResponse {
 }
 
 async fn api_not_found(uri: axum::http::Uri) -> impl IntoResponse {
-    let command = uri.path().trim_start_matches('/');
+    // A mistyped frame resource URL carries a capability: never logged.
+    let path = crate::extensions::frame::resources::redact_resource_path(uri.path());
+    let command = path.trim_start_matches('/');
     tracing::info!("[WEB] Unimplemented API endpoint: {}", command);
     (
         StatusCode::NOT_IMPLEMENTED,

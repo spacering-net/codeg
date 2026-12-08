@@ -639,6 +639,8 @@ impl ExtensionHost {
         self.installer.shutdown().await;
         self.dev_watch.stop_all();
         self.transport.close_all("Codeg is shutting down");
+        // The desktop's iframe resource listener (P7b).
+        self.frames.shutdown().await;
         if report.forced > 0 || report.timed_out {
             tracing::warn!(
                 target: "codeg_lib::extensions",
