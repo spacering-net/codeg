@@ -73,7 +73,10 @@ vi.mock("@json-render/react", async (importOriginal) => {
 })
 
 import { ExtensionPanel } from "@/components/extensions/declarative-panel"
-import { createPanelStore } from "@/components/extensions/declarative-panel/panel-store"
+import {
+  createPanelStore,
+  mergeProcessState,
+} from "@/components/extensions/declarative-panel/panel-store"
 import {
   useWorkbenchRoute,
   WorkbenchRouteProvider,
@@ -446,6 +449,78 @@ describe("json-render panel", () => {
 
     expect(await screen.findByText("Closed")).toBeInTheDocument()
     expect(screen.getByText("Resolved")).toBeInTheDocument()
+  })
+
+  it("keeps a request's resultPath write when the extension pushes a state patch", async () => {
+    backend.answer("extensions_panel_request", { kind: "ok", value: "CTX-1" })
+    const spec: PanelSpec = {
+      root: "main",
+      elements: {
+        main: { type: "Stack", props: {}, children: ["ask", "ctx", "text"] },
+        ask: {
+          type: "Button",
+          props: { label: "Ask" },
+          on: {
+            press: {
+              action: "codeg.request",
+              params: { name: "context", resultPath: "/ctx" },
+            },
+          },
+        },
+        ctx: { type: "Text", props: { text: { $state: "/ctx" } } },
+        text: { type: "Text", props: { text: { $state: "/view/text" } } },
+      },
+    }
+    const { push } = renderPanel(panelView(spec, { view: { text: "FIRST" } }))
+    expect(await screen.findByText("FIRST")).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole("button", { name: "Ask" }))
+    expect(await screen.findByText("CTX-1")).toBeInTheDocument()
+
+    // The backend's whole state after `ui/panelPost {state: {"/view/text":
+    // "SECOND"}}`: it never had `/ctx`, which the panel wrote itself.
+    push(panelView(spec, { view: { text: "SECOND" } }))
+
+    expect(await screen.findByText("SECOND")).toBeInTheDocument()
+    expect(screen.getByText("CTX-1")).toBeInTheDocument()
+  })
+
+  it("merges only what the process changed into the panel's state", () => {
+    const before = {
+      a: 1,
+      gone: true,
+      list: [1, 2],
+      nested: { x: 1, y: 1 },
+    }
+    const after = {
+      a: 2,
+      list: [1, 2],
+      nested: { x: 1, y: 2 },
+      added: "new",
+    }
+    const current = {
+      a: 1,
+      gone: true,
+      list: [1, 2, 3],
+      nested: { x: 5, y: 1 },
+      own: "mine",
+    }
+    expect(mergeProcessState(current, before, after)).toEqual({
+      a: 2,
+      list: [1, 2, 3],
+      nested: { x: 5, y: 2 },
+      added: "new",
+      own: "mine",
+    })
+    // Untouched.
+    expect(current.gone).toBe(true)
+    // The same process state again (a new object): the panel's, as it is.
+    expect(
+      mergeProcessState(current, before, JSON.parse(JSON.stringify(before)))
+    ).toBe(current)
+    // A changed array is written whole.
+    expect(
+      mergeProcessState(current, before, { ...before, list: [9] }).list
+    ).toEqual([9])
   })
 
   it("refuses a state patch that reaches into __proto__", async () => {

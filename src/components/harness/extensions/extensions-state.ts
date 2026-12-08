@@ -183,8 +183,10 @@ export const DISCOVER_INDEX_QUERY = defineHarnessSlot<string>(
 )
 
 /** Read the extensions list again. */
-export async function reloadExtensions(slots: HarnessSlotStore): Promise<void> {
-  if (!extensionsOn()) return
+export async function reloadExtensions(
+  slots: HarnessSlotStore
+): Promise<ExtensionListItem[] | null> {
+  if (!extensionsOn()) return null
   const request = newRequest()
   slots.set(
     EXTENSIONS_LIST,
@@ -197,7 +199,8 @@ export async function reloadExtensions(slots: HarnessSlotStore): Promise<void> {
   const current = () => slots.get(EXTENSIONS_LIST).request === request
   try {
     const value = await listExtensions()
-    if (!current()) return
+    // What this read found, even when a newer read is the one shown.
+    if (!current()) return value
     slots.set(
       EXTENSIONS_LIST,
       (prev): Loaded<ExtensionListItem[]> => ({
@@ -207,16 +210,19 @@ export async function reloadExtensions(slots: HarnessSlotStore): Promise<void> {
         failure: null,
       })
     )
+    return value
   } catch (error) {
-    if (!current()) return
-    slots.set(
-      EXTENSIONS_LIST,
-      (prev): Loaded<ExtensionListItem[]> => ({
-        ...prev,
-        phase: "error",
-        failure: extFailureOf(error),
-      })
-    )
+    if (current()) {
+      slots.set(
+        EXTENSIONS_LIST,
+        (prev): Loaded<ExtensionListItem[]> => ({
+          ...prev,
+          phase: "error",
+          failure: extFailureOf(error),
+        })
+      )
+    }
+    return null
   }
 }
 
@@ -271,16 +277,23 @@ export async function reloadExtensionDetail(
 }
 
 /** The list, and the open detail with it: after every action and on
- *  `extensions://installs-changed` (for `instance`, or for all when absent). */
+ *  `extensions://installs-changed` (for `instance`, or for all when absent).
+ *  The detail is read once the list is, and not when the new list no longer
+ *  has it (it was just uninstalled: reading it would only fail). */
 export function reloadExtensionsView(
   slots: HarnessSlotStore,
   instance?: InstanceId | null
 ): void {
-  void reloadExtensions(slots)
   const open = slots.get(EXTENSIONS_SELECTED)
-  if (open !== null && (instance == null || instance === open)) {
+  const listed = reloadExtensions(slots)
+  if (open === null || (instance != null && instance !== open)) return
+  void listed.then((list) => {
+    if (slots.get(EXTENSIONS_SELECTED) !== open) return
+    if (list !== null && !list.some((entry) => entry.instance === open)) {
+      return
+    }
     void reloadExtensionDetail(slots, open)
-  }
+  })
 }
 
 /** Read the extension sources again. */

@@ -41,6 +41,7 @@ import {
   offeredTerminalThemes,
   offeredThemes,
   setTerminalColorsChoice,
+  shownExtensionTheme as findShownExtensionTheme,
   useTerminalColorsChoice,
   type ExtensionThemeChoice,
 } from "@/lib/extensions/declarative-contributions"
@@ -217,9 +218,11 @@ export function AppearanceSettings() {
   const extensionThemes = useOfferedExtensionThemes()
   // An extension theme is shown in place of the preset highlight only while
   // its extension is here; away, the preset is what applies.
-  const extensionThemeShown = extensionThemes.some(
-    (choice) => choice.key === extensionTheme
+  const shownExtensionTheme = findShownExtensionTheme(
+    extensionThemes,
+    extensionTheme
   )
+  const extensionThemeShown = shownExtensionTheme !== null
   const { zoomLevel, setZoomLevel } = useZoomLevel()
   const { showWelcomeQuickActions, setShowWelcomeQuickActions } =
     useWelcomeQuickActions()
@@ -355,7 +358,11 @@ export function AppearanceSettings() {
 
           <p className="text-2xs text-muted-foreground">
             {t("themeColor.current", {
-              color: t(`themeColor.options.${themeColor}`),
+              // The extension theme in place of the preset names itself.
+              color:
+                shownExtensionTheme !== null
+                  ? shownExtensionTheme.title
+                  : t(`themeColor.options.${themeColor}`),
             })}
           </p>
         </section>

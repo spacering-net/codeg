@@ -17,7 +17,11 @@
  *   and goes straight to `extensions_settings_set_secret` (see
  *   `secret-field.tsx`). Nothing here keeps or logs it.
  * - "Settings need repair" (`issues`): shown at the top and under the fields;
- *   saving stays possible, since that is how the settings get repaired.
+ *   saving stays possible, since that is how the settings get repaired. A
+ *   field's own issue stops showing once that field is edited (the stored
+ *   value it was about is no longer what the form holds); the next answer of
+ *   the backend says again what is wrong.
+ * - A save or reset that went through says so ("Saved") until the next edit.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -81,6 +85,7 @@ const EMPTY_DRAFT: FormDraft = {
   explicit: keyedRecord<boolean>(),
 }
 const NO_ERRORS = keyedRecord<FormProblem>()
+const NO_KEYS: ReadonlySet<string> = new Set()
 
 /** The readable text of a rejected command (the extension error's message
  *  when there is one, not its JSON). */
@@ -114,6 +119,9 @@ export function ExtensionSettingsForm({
   const [busy, setBusy] = useState<Busy>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  // Fields edited since the view was last adopted with its drafts.
+  const [edited, setEdited] = useState<ReadonlySet<string>>(NO_KEYS)
+  const [saved, setSaved] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
   // Bumped by every read and by a change of instance: an answer that comes
   // back after a newer read started (or for another instance) is dropped.
@@ -128,6 +136,8 @@ export function ExtensionSettingsForm({
         if (!live || seq !== readSeq.current) return
         setLoad({ instance, status: "ready", view })
         setForm(initialDraft(view))
+        setEdited(NO_KEYS)
+        setSaved(false)
         setAttempted(false)
         setNotice(null)
         setActionError(null)
@@ -157,6 +167,7 @@ export function ExtensionSettingsForm({
     setLoad({ instance, status: "ready", view: next })
     if (resetDrafts) {
       setForm(initialDraft(next))
+      setEdited(NO_KEYS)
       setAttempted(false)
     }
     return true
@@ -185,6 +196,7 @@ export function ExtensionSettingsForm({
     setAttempted(true)
     setNotice(null)
     setActionError(null)
+    setSaved(false)
     if (Object.keys(built.errors).length > 0) return
     const seq = readSeq.current
     setBusy("save")
@@ -194,7 +206,10 @@ export function ExtensionSettingsForm({
         view.target,
         built.values
       )
-      if (adopt(seq, next, true)) onSaved?.(next)
+      if (adopt(seq, next, true)) {
+        setSaved(true)
+        onSaved?.(next)
+      }
     } catch (error) {
       if (seq !== readSeq.current) return
       if (isSettingsChanged(error)) await reread()
@@ -208,11 +223,15 @@ export function ExtensionSettingsForm({
     if (!view || busy) return
     setNotice(null)
     setActionError(null)
+    setSaved(false)
     const seq = readSeq.current
     setBusy("reset")
     try {
       const next = await resetExtensionSettings(view.instance, view.target)
-      if (adopt(seq, next, true)) onSaved?.(next)
+      if (adopt(seq, next, true)) {
+        setSaved(true)
+        onSaved?.(next)
+      }
     } catch (error) {
       if (seq !== readSeq.current) return
       if (isSettingsChanged(error)) await reread()
@@ -327,11 +346,14 @@ export function ExtensionSettingsForm({
   // them.
   const canWrite = fields.length > 0 || issues.length > 0
 
-  /** Backend issues of `key`, then the form's own problem, without repeats. */
+  /** Backend issues of `key` (until the field is edited), then the form's
+   *  own problem, without repeats. */
   const problemsOf = (key: string): string[] => {
-    const texts = issues
-      .filter((issue) => issue.key === key)
-      .map((issue) => problemText(issue.problem))
+    const texts = edited.has(key)
+      ? []
+      : issues
+          .filter((issue) => issue.key === key)
+          .map((issue) => problemText(issue.problem))
     const own = ownEntry(clientErrors, key)
     if (own) texts.push(problemText(own))
     return [...new Set(texts)]
@@ -339,6 +361,10 @@ export function ExtensionSettingsForm({
 
   const setDraft = (key: string, draft: FieldDraft) => {
     setForm((current) => editDraft(current, key, draft))
+    setEdited((current) =>
+      current.has(key) ? current : new Set([...current, key])
+    )
+    setSaved(false)
   }
 
   return (
@@ -433,6 +459,11 @@ export function ExtensionSettingsForm({
             )}
             {t("actions.reset")}
           </Button>
+        )}
+        {saved && (
+          <span role="status" className="text-xs text-muted-foreground">
+            {t("saved")}
+          </span>
         )}
         <span className="ms-auto" />
         {onCancel && (

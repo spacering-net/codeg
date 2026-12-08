@@ -59,7 +59,8 @@
       "cancel": "Cancel",
       "confirm": "Save",
       "failed": "Could not save the secret: {message}"
-    }
+    },
+    "saved": "Saved"
   },
   "zh-CN": {
     "loading": "正在读取设置…",
@@ -121,7 +122,8 @@
       "cancel": "取消",
       "confirm": "保存",
       "failed": "保存密钥失败：{message}"
-    }
+    },
+    "saved": "已保存"
   },
   "zh-TW": {
     "loading": "正在讀取設定…",
@@ -183,7 +185,8 @@
       "cancel": "取消",
       "confirm": "儲存",
       "failed": "儲存金鑰失敗：{message}"
-    }
+    },
+    "saved": "已儲存"
   },
   "ja": {
     "loading": "設定を読み込んでいます…",
@@ -245,7 +248,8 @@
       "cancel": "キャンセル",
       "confirm": "保存",
       "failed": "シークレットを保存できませんでした: {message}"
-    }
+    },
+    "saved": "保存しました"
   },
   "ko": {
     "loading": "설정을 불러오는 중…",
@@ -307,7 +311,8 @@
       "cancel": "취소",
       "confirm": "저장",
       "failed": "비밀 값을 저장하지 못했습니다: {message}"
-    }
+    },
+    "saved": "저장됨"
   },
   "es": {
     "loading": "Cargando la configuración…",
@@ -369,7 +374,8 @@
       "cancel": "Cancelar",
       "confirm": "Guardar",
       "failed": "No se pudo guardar el secreto: {message}"
-    }
+    },
+    "saved": "Guardado"
   },
   "de": {
     "loading": "Einstellungen werden geladen…",
@@ -431,7 +437,8 @@
       "cancel": "Abbrechen",
       "confirm": "Speichern",
       "failed": "Das Geheimnis konnte nicht gespeichert werden: {message}"
-    }
+    },
+    "saved": "Gespeichert"
   },
   "fr": {
     "loading": "Chargement des paramètres…",
@@ -493,7 +500,8 @@
       "cancel": "Annuler",
       "confirm": "Enregistrer",
       "failed": "Impossible d’enregistrer le secret : {message}"
-    }
+    },
+    "saved": "Enregistré"
   },
   "pt": {
     "loading": "Carregando as configurações…",
@@ -555,7 +563,8 @@
       "cancel": "Cancelar",
       "confirm": "Salvar",
       "failed": "Não foi possível salvar o segredo: {message}"
-    }
+    },
+    "saved": "Salvo"
   },
   "ar": {
     "loading": "جارٍ تحميل الإعدادات…",
@@ -617,6 +626,7 @@
       "cancel": "إلغاء",
       "confirm": "حفظ",
       "failed": "تعذّر حفظ السرّ: {message}"
-    }
+    },
+    "saved": "تم الحفظ"
   }
 }

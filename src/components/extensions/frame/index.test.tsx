@@ -38,7 +38,10 @@ import {
   MIN_FRAME_HEIGHT,
   PANEL_MAX_HEIGHT,
 } from "@/components/extensions/frame/bridge"
-import { ExtensionFramePanel } from "@/components/extensions/frame"
+import {
+  ExtensionFramePanel,
+  FRAME_HELLO_TIMEOUT_MS,
+} from "@/components/extensions/frame"
 import { MountFrameCallsProvider } from "@/components/extensions/mounts/frame-calls"
 
 // ---------------------------------------------------------------------------
@@ -636,6 +639,80 @@ describe("iframe panel", () => {
     // The port works the same.
     const port = connect()
     expect(port.notifications("frame/ready")).toHaveLength(1)
+  })
+})
+
+describe("iframe panel that does not start", () => {
+  const stalled = fragment.en.stalled
+  const proxyHint = stalled.proxyHint.replace(
+    "{path}",
+    "/api/extensions/frame/*"
+  )
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Renders the panel under fake timers and waits for its iframe. */
+  async function renderStarted() {
+    vi.useFakeTimers()
+    render(<Panel />)
+    for (let i = 0; i < 5 && screen.queryByTitle("Board") === null; i += 1) {
+      await flush()
+    }
+    expect(screen.getByTitle("Board")).toBeInTheDocument()
+  }
+
+  async function advance(ms: number) {
+    await act(async () => {
+      vi.advanceTimersByTime(ms)
+    })
+  }
+
+  it("says the panel did not start, and that a proxy may block its files, when no hello comes in time", async () => {
+    installBackend("web")
+    await renderStarted()
+
+    await advance(FRAME_HELLO_TIMEOUT_MS - 1)
+    expect(screen.queryByText(stalled.title)).toBeNull()
+    await advance(1)
+
+    expect(screen.getByText(stalled.title)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        stalled.description.replace(
+          "{seconds}",
+          String(FRAME_HELLO_TIMEOUT_MS / 1000)
+        )
+      )
+    ).toBeInTheDocument()
+    expect(screen.getByText(proxyHint)).toBeInTheDocument()
+    // The iframe stays: a late hello still connects, and clears the notice.
+    const port = connect()
+    expect(port.notifications("frame/ready")).toHaveLength(1)
+    expect(screen.queryByText(stalled.title)).toBeNull()
+  })
+
+  it("reopens the panel from the notice, and leaves out the proxy hint in a desktop window", async () => {
+    await renderStarted()
+    await advance(FRAME_HELLO_TIMEOUT_MS)
+
+    expect(screen.getByText(stalled.title)).toBeInTheDocument()
+    expect(screen.queryByText(proxyHint)).toBeNull()
+
+    act(() => {
+      screen.getByRole("button", { name: fragment.en.retry }).click()
+    })
+    for (let i = 0; i < 5; i += 1) await flush()
+    expect(backend.callsTo("extensions_frame_open")).toHaveLength(2)
+    expect(screen.queryByText(stalled.title)).toBeNull()
+  })
+
+  it("does not say so once the frame said hello", async () => {
+    await renderStarted()
+    connect()
+    await advance(FRAME_HELLO_TIMEOUT_MS * 2)
+    expect(screen.queryByText(stalled.title)).toBeNull()
   })
 })
 

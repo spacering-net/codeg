@@ -57,6 +57,7 @@ import {
   readExtensionThemeCache,
   readTerminalColorsChoice,
   setTerminalColorsChoice,
+  shownExtensionTheme,
   subscribeTerminalColors,
   useOfferedQuickMessages,
 } from "./declarative-contributions"
@@ -200,6 +201,16 @@ describe("declarative contributions", () => {
     expect(offeredThemes(useExtensionsStore.getState(), "ja")[0].title).toBe(
       "Dusk"
     )
+  })
+
+  it("names the shown extension theme as the current one, while it is offered", () => {
+    showExtensions(dusk())
+    const themes = offeredThemes(useExtensionsStore.getState(), "en")
+
+    expect(shownExtensionTheme(themes, THEME_KEY)?.title).toBe("Dusk")
+    // None chosen, or its extension away: the preset is the current one.
+    expect(shownExtensionTheme(themes, null)).toBeNull()
+    expect(shownExtensionTheme([], THEME_KEY)).toBeNull()
   })
 
   it("applies an extension theme's tokens without a first-frame flash", () => {

@@ -408,7 +408,11 @@ export function ExtensionDetailPane({
         <header className={HARNESS_DETAIL_HEADER_CLASS}>
           <div className="flex min-w-0 items-start gap-3">
             <span className={HARNESS_DETAIL_TILE_CLASS}>
-              <ExtensionTile icon={item.icon} className="size-5" />
+              <ExtensionTile
+                icon={item.icon}
+                instance={item.instance}
+                className="size-5"
+              />
             </span>
             <div className="min-w-0 flex-1 space-y-1">
               <h2
