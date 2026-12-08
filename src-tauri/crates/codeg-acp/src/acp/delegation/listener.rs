@@ -2608,7 +2608,7 @@ mod tests {
     }
 
     /// Full async round-trip through the listener: `delegate_to_agent` returns a
-    /// Running ack, the lifecycle resolves the child via `complete_call`, and a
+    /// Running ack, the lifecycle resolves the child via `complete_child_turn`, and a
     /// follow-up `get_delegation_status` collects the Completed result.
     #[tokio::test]
     async fn happy_path_ack_then_status_collects_result() {

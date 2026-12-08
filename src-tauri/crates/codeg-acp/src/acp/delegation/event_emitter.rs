@@ -13,7 +13,7 @@
 //! child is spawned and its first prompt is in flight — and `emit_completed`
 //! from every terminal path:
 //!
-//! 1. `complete_call` — happy path (kind=ok) and error completions
+//! 1. `complete_child_turn` — happy path (kind=ok) and error completions
 //!    (kind=err) propagated by the listener/lifecycle.
 //! 2. `cancel_by_external_handle` — MCP `notifications/cancelled`
 //!    routed from the companion drains the pending entry; emits

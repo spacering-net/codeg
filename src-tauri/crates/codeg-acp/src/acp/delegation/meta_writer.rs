@@ -8,7 +8,7 @@
 //!
 //! 1. After `send_prompt_linked_for_delegation` returns Ok — sets
 //!    `status: "running"` with the child's connection / conversation ids.
-//! 2. In `complete_call` — sets `status: "completed"` (ok branch) or
+//! 2. In `complete_child_turn` — sets `status: "completed"` (ok branch) or
 //!    `status: "failed"` + `error_code` (err branch).
 //! 3. In `cancel_by_parent` / `cancel_by_child_connection` — sets
 //!    `status: "failed"` + `error_code: "canceled"`.

@@ -139,8 +139,7 @@ pub trait ConnectionSpawner: Send + Sync {
     /// [`Self::send_prompt_linked_for_delegation`] this adopts the row instead
     /// of creating one and passes NO delegation link — the row already carries
     /// `parent_id` / `parent_tool_use_id` / `delegation_call_id` from the
-    /// original delegation, which is exactly what re-arms the lifecycle's
-    /// TurnComplete → `complete_call` routing for the resumed run.
+    /// original delegation.
     ///
     /// `brief` rides the continuation prompt exactly as it rides the first one.
     async fn send_resume_prompt(

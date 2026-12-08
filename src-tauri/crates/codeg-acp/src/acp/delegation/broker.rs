@@ -25,7 +25,7 @@
 //!    during setup / a cancel reached it mid-setup / setup itself failed).
 //! 6. Later, a terminal event resolves the task — migrating it `running` →
 //!    `completed` and tearing the child down:
-//!       - the lifecycle calling [`DelegationBroker::complete_call`] on
+//!       - the lifecycle calling [`DelegationBroker::complete_child_turn`] on
 //!         `TurnComplete` (happy path), or
 //!       - a cancel — MCP-side (`notifications/cancelled` →
 //!         [`DelegationBroker::cancel_by_external_handle`]), child-side
@@ -369,9 +369,9 @@ struct PendingCalls {
 /// Both CHILD-terminal pre-park resolvers are covered, because either can win
 /// the race against the parent `write_meta` await between `send_prompt` and the
 /// park:
-///   * `complete_call` — a fast/empty turn's `TurnComplete` (the prompt is only
+///   * `complete_child_turn` — a fast/empty turn's `TurnComplete` (the prompt is only
 ///     *enqueued* by `send_prompt`; the child loop emits `TurnComplete`
-///     independently). Keyed by `call_id`.
+///     independently). Keyed by `child_connection_id`.
 ///   * `cancel_by_child_connection` — a freshly-spawned child connection dying
 ///     before its first prompt is answered. Keyed by `child_connection_id`.
 ///
@@ -510,17 +510,23 @@ impl PendingInner {
             .any(|child| child == child_connection_id)
     }
 
-    /// Buffer a completion for a still-reserved delegation, stamped with the
-    /// current arrival clock so the park can order it against a racing parent
-    /// cancel. No-op when the `call_id` isn't reserved (already resolved by
-    /// another terminal path), so the buffer only ever holds genuine
-    /// pre-registration races.
-    fn buffer_early_complete(&mut self, call_id: &str, outcome: DelegationOutcome) {
-        if self.setups.contains_key(call_id) {
-            let stamp = self.tick();
-            self.early_completes
-                .insert(call_id.to_string(), (stamp, outcome));
-        }
+    /// Buffer a child's completion for the delegation reserved on that child
+    /// connection, stamped with the current arrival clock so the park can
+    /// order it against a racing parent cancel. No-op when no setup is
+    /// reserved on this child (already resolved by another terminal path, or
+    /// a replaced child of a resumed task), so the buffer only ever holds
+    /// genuine pre-registration races.
+    fn buffer_early_complete(&mut self, child_connection_id: &str, outcome: DelegationOutcome) {
+        let Some(call_id) = self
+            .setups
+            .iter()
+            .find(|(_, child)| *child == child_connection_id)
+            .map(|(call_id, _)| call_id.clone())
+        else {
+            return;
+        };
+        let stamp = self.tick();
+        self.early_completes.insert(call_id, (stamp, outcome));
     }
 
     /// Buffer a child failure for a still-reserved delegation, stamped with the
@@ -2576,7 +2582,7 @@ impl DelegationBroker {
     /// (claim/depth checks → spawn → send first prompt), registers the task in
     /// `running`, and returns a `Running` ack [`DelegationTaskReport`] WITHOUT
     /// waiting for the child to finish. The child resolves later via the
-    /// lifecycle → [`complete_call`] (or a cancel path), which migrates the task
+    /// lifecycle → [`complete_child_turn`] (or a cancel path), which migrates the task
     /// into `completed` and wakes any `get_delegation_status` long-poll.
     ///
     /// Returns a terminal report instead of a `Running` ack in three cases: the
@@ -2905,10 +2911,9 @@ impl DelegationBroker {
         // no-oping and stranding `rx.await`. There is no `.await` between this
         // reservation and `send_prompt` (so nothing the child does can be
         // observed before the reservation is in place); it's cleared at park or
-        // on the send-failure path. Reserving by `call_id` AND
-        // `child_connection_id` lets each resolver gate on the id it holds —
-        // `complete_call` the `call_id`, `cancel_by_child_connection` the
-        // `child_connection_id`.
+        // on the send-failure path. The reservation maps the `call_id` to the
+        // `child_connection_id` both child resolvers
+        // (`complete_child_turn`, `cancel_by_child_connection`) gate on.
         self.pending
             .inner
             .lock()
@@ -2991,7 +2996,7 @@ impl DelegationBroker {
         // everything a concurrent resolver may have recorded while we were
         // setting up:
         //   * a child terminal buffered against the reservation — a
-        //     `TurnComplete` via `complete_call` (keyed by `call_id`) OR a child
+        //     `TurnComplete` via `complete_child_turn` (keyed by connection) OR a child
         //     failure via `cancel_by_child_connection` (keyed by
         //     `child_connection_id`); either can race ahead of this park; or
         //   * a parent cancel that flagged this in-flight setup
@@ -3265,91 +3270,116 @@ impl DelegationBroker {
         }
 
         // Registered and running in the background — return the ack. The child
-        // resolves later via the lifecycle → `complete_call` (or a cancel path).
+        // resolves later via the lifecycle → `complete_child_turn` (or a cancel path).
         running_ack(call_id, child_conversation_id, req.agent_type)
     }
 
-    /// Called by the child-session lifecycle subscriber on `TurnComplete`
-    /// (success path) or by error mappers (failure path).
+    /// Called by the child-session lifecycle subscriber when the child
+    /// connection `child_connection_id` ends a prompt turn with `outcome`.
+    ///
+    /// Only the task this connection is currently running is resolved: a
+    /// resumed task keeps its `call_id` but runs on a new child connection, so
+    /// a late `TurnComplete` from the replaced child must not end the resumed
+    /// run. A connection running no task (a plain conversation, or a child
+    /// whose task already resolved) is a no-op, so the call is idempotent.
     ///
     /// Migrates the task from `running` into `completed` (atomically, under one
     /// lock) and then finalizes (terminal meta + `DelegationCompleted` event +
     /// child teardown) and wakes any `get_delegation_status` long-poll.
     ///
-    /// If no entry is in `running` under `call_id`, the outcome is buffered for
-    /// a racing `start_delegation` to drain at registration — but ONLY while the
-    /// delegation is still reserved (mid-setup). This closes the window where a
-    /// fast/empty turn's `TurnComplete` propagates through the lifecycle while
-    /// `start_delegation` is still between `send_prompt` and the `running`
-    /// insert: the prompt is only *enqueued* by `send_prompt`, and the child
-    /// loop emits `TurnComplete` independently, so a completion CAN beat it. When
-    /// the `call_id` is no longer reserved the call was already resolved by
-    /// another terminal path, so the buffer is skipped (silent no-op).
-    pub async fn complete_call(&self, call_id: &str, outcome: DelegationOutcome) {
+    /// If this connection runs no entry in `running`, the outcome is buffered
+    /// for a racing `start_delegation` to drain at registration — but ONLY while
+    /// a delegation is still reserved (mid-setup) on this connection. This
+    /// closes the window where a fast/empty turn's `TurnComplete` propagates
+    /// through the lifecycle while `start_delegation` is still between
+    /// `send_prompt` and the `running` insert: the prompt is only *enqueued* by
+    /// `send_prompt`, and the child loop emits `TurnComplete` independently, so
+    /// a completion CAN beat it.
+    pub async fn complete_child_turn(&self, child_connection_id: &str, outcome: DelegationOutcome) {
+        let call_id = {
+            let mut inner = self.pending.inner.lock().await;
+            let running = inner
+                .running
+                .iter()
+                .find(|(_, task)| task.child_connection_id == child_connection_id)
+                .map(|(call_id, _)| call_id.clone());
+            match running {
+                Some(call_id) => call_id,
+                None => {
+                    inner.buffer_early_complete(child_connection_id, outcome);
+                    return;
+                }
+            }
+        };
         // What the child got through, for the finished report. Read with the
         // pending lock released — the child's `SessionState` lock never nests
         // inside it (see the live-reply lock-ordering note) — and before the
         // teardown below takes the child down. Its turn's tool calls are
         // already cleared by now, so this is the tally its `TurnComplete` kept.
+        let progress = self.live_reply_lookup.progress(child_connection_id).await;
+        let (task, duration_ms) = {
+            let mut inner = self.pending.inner.lock().await;
+            // Re-checked: the task may have resolved, and even been resumed on
+            // another child, while the lock was released.
+            let still_ours = inner
+                .running
+                .get(&call_id)
+                .is_some_and(|task| task.child_connection_id == child_connection_id);
+            let Some(task) = still_ours.then(|| inner.running.remove(&call_id)).flatten() else {
+                inner.buffer_early_complete(child_connection_id, outcome);
+                return;
+            };
+            // Atomic running → completed so a concurrent status query
+            // never sees the task as neither running nor completed.
+            let duration_ms = task.started_at.elapsed().as_millis() as u64;
+            let mut completed = build_completed(
+                &task.parent_connection_id,
+                task.child_conversation_id,
+                task.agent_type,
+                task.assistant.as_ref(),
+                duration_ms,
+                &outcome,
+            );
+            completed.progress = progress;
+            inner.insert_completed(&call_id, completed);
+            (task, duration_ms)
+        };
+        self.finalize_delegation(
+            &task.parent_connection_id,
+            &task.parent_tool_use_id,
+            &task.child_connection_id,
+            task.child_conversation_id,
+            task.agent_type,
+            task.assistant.as_ref(),
+            duration_ms,
+            &outcome,
+            &task.task_preview,
+            &task.task_id,
+        )
+        .await;
+        self.result_notify.notify_waiters();
+    }
+
+    /// Test-only: resolve the task `call_id` as its current child connection
+    /// would, through [`Self::complete_child_turn`].
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn complete_call(&self, call_id: &str, outcome: DelegationOutcome) {
         let child_connection_id = {
             let inner = self.pending.inner.lock().await;
             inner
                 .running
                 .get(call_id)
                 .map(|task| task.child_connection_id.clone())
+                .or_else(|| inner.setups.get(call_id).cloned())
         };
-        let progress = match &child_connection_id {
-            Some(child) => self.live_reply_lookup.progress(child).await,
-            None => None,
-        };
-        let task = {
-            let mut inner = self.pending.inner.lock().await;
-            match inner.running.remove(call_id) {
-                Some(task) => {
-                    // Atomic running → completed so a concurrent status query
-                    // never sees the task as neither running nor completed.
-                    let duration_ms = task.started_at.elapsed().as_millis() as u64;
-                    let mut completed = build_completed(
-                        &task.parent_connection_id,
-                        task.child_conversation_id,
-                        task.agent_type,
-                        task.assistant.as_ref(),
-                        duration_ms,
-                        &outcome,
-                    );
-                    completed.progress = progress;
-                    inner.insert_completed(call_id, completed);
-                    Some((task, duration_ms))
-                }
-                None => {
-                    // Buffer for the racing `start_delegation` to drain iff still
-                    // reserved (mid-setup); a no-op otherwise, so the clone only
-                    // materializes on the genuine pre-registration race.
-                    inner.buffer_early_complete(call_id, outcome.clone());
-                    None
-                }
-            }
-        };
-        if let Some((task, duration_ms)) = task {
-            self.finalize_delegation(
-                &task.parent_connection_id,
-                &task.parent_tool_use_id,
-                &task.child_connection_id,
-                task.child_conversation_id,
-                task.agent_type,
-                task.assistant.as_ref(),
-                duration_ms,
-                &outcome,
-                &task.task_preview,
-                &task.task_id,
-            )
-            .await;
-            self.result_notify.notify_waiters();
+        if let Some(child_connection_id) = child_connection_id {
+            self.complete_child_turn(&child_connection_id, outcome)
+                .await;
         }
     }
 
     /// Write the terminal meta, emit `DelegationCompleted`, and tear down the
-    /// child for a resolved delegation. Shared by `complete_call` and
+    /// child for a resolved delegation. Shared by `complete_child_turn` and
     /// `start_delegation`'s early-terminal pickup. Mirrors the resolution onto
     /// the parent's `delegate_to_agent` ToolCallState meta (including a bounded
     /// `text_preview` on the completed path so a post-refresh snapshot renders
@@ -4271,10 +4301,10 @@ impl DelegationBroker {
     /// `external_id`), nudged by a fixed continuation prompt that may carry
     /// only the bounded `reason` as interruption context.
     ///
-    /// The resumed run KEEPS the task id: the child row already persists it as
-    /// `delegation_call_id`, so the lifecycle's TurnComplete routing
-    /// (`forward_turn_complete_to_broker` → [`Self::complete_call`]) re-arms
-    /// automatically once the continuation prompt lands in the same row — and
+    /// The resumed run KEEPS the task id (the child row already persists it as
+    /// `delegation_call_id`) but is registered on the new child connection, so
+    /// only that connection's TurnComplete ([`Self::complete_child_turn`])
+    /// resolves it — not a late one from the replaced child — and
     /// the caller's `get_delegation_status` / `cancel_delegation` keep working
     /// on the id they already hold. Ownership is re-anchored to the CALLER:
     /// the registered [`RunningTask`] carries the calling connection (the
@@ -4715,9 +4745,8 @@ impl DelegationBroker {
 
         // Reserve BEFORE sending — identical race contract to
         // `start_delegation`: once the continuation prompt is dispatched, a
-        // fast TurnComplete (`complete_call`, keyed by `call_id` — live again
-        // because the row's `delegation_call_id` never changed) or an immediate
-        // child failure (`cancel_by_child_connection`, keyed by connection) can
+        // fast TurnComplete (`complete_child_turn`) or an immediate child
+        // failure (`cancel_by_child_connection`), both keyed by connection, can
         // fire before the entry is parked; the reservation buffers either for
         // the disposition block to drain.
         self.pending
@@ -8294,7 +8323,7 @@ mod tests {
         );
     }
 
-    /// The SAME race on the SUCCESS path: a `TurnComplete` whose `complete_call`
+    /// The SAME race on the SUCCESS path: a `TurnComplete` whose `complete_child_turn`
     /// fires AFTER the delegation reserved but BEFORE `handle_request` parked (a
     /// fast/empty turn whose completion propagates while the broker is still
     /// awaiting the parent `write_meta`) must still resolve the request. The
@@ -9121,7 +9150,7 @@ mod tests {
     // Issue: `.docs/issues/2026-05-24-delegation-termination-cascade.md`.
     // The broker must emit `AcpEvent::DelegationCompleted` once per drained
     // pending entry, regardless of which terminal path drained it (happy
-    // `complete_call`, MCP `cancel_by_external_handle`, child-disconnect
+    // `complete_child_turn`, MCP `cancel_by_external_handle`, child-disconnect
     // cleanup, or parent-cancel cascade). Without these emits the frontend's live
     // delegation binding stays at "running" forever — see the issue doc
     // for the full path matrix.
@@ -10477,8 +10506,8 @@ mod tests {
     /// A crash-interrupted task (nothing in memory, DB row `cancelled`) resumes:
     /// Running ack under the SAME id, the child re-spawned by loading the
     /// recorded agent session in the recorded working dir, the continuation
-    /// prompt sent into the SAME conversation row — and a later `complete_call`
-    /// on the unchanged id finishes it normally.
+    /// prompt sent into the SAME conversation row — and a later turn end from the
+    /// resumed child finishes it under the unchanged id.
     #[tokio::test]
     async fn resume_after_interruption_runs_under_same_id_then_completes() {
         let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
@@ -10514,7 +10543,7 @@ mod tests {
             .await;
         assert_eq!(report.status, TaskStatus::Running);
 
-        // TurnComplete routes through the unchanged delegation_call_id.
+        // The resumed child's turn end resolves the task under the unchanged id.
         broker
             .complete_call(
                 "task-1",
@@ -10586,6 +10615,85 @@ mod tests {
             .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
             .await;
         assert_eq!(report.status, TaskStatus::Completed);
+    }
+
+    /// A resumed task keeps its id but runs on a new child connection: a late
+    /// turn end from the canceled child leaves the resumed run alone, and only
+    /// the current child's turn end resolves it.
+    #[tokio::test]
+    async fn late_turn_end_from_a_replaced_child_does_not_end_the_resumed_run() {
+        let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let task_id = broker
+            .start_delegation(request(1, "pt-orig"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .cancel_task_by_id("parent-conn", Some(1), &task_id)
+            .await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2")))
+            .await;
+        mock.queue_resume_send(Ok(())).await;
+        let ack = broker.resume_delegation(resume_request(&task_id)).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        let outcome = |text: &str| {
+            DelegationOutcome::Ok(DelegationSuccess {
+                text: text.into(),
+                child_conversation_id: 42,
+                child_agent_type: AgentType::ClaudeCode,
+                turn_count: 1,
+                duration_ms: 5,
+                token_usage: None,
+            })
+        };
+
+        broker
+            .complete_child_turn("child-conn-1", outcome("stale"))
+            .await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Running);
+
+        broker
+            .complete_child_turn("child-conn-2", outcome("resumed"))
+            .await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("resumed"));
+    }
+
+    /// A turn end that beats registration is buffered only for the child the
+    /// setup is reserved on, never for another connection.
+    #[tokio::test]
+    async fn early_turn_end_is_buffered_only_for_the_reserved_child() {
+        let broker = DelegationBroker::new(Arc::new(MockSpawner::new()), shallow_lookup());
+        broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .reserve("task-1", "child-conn-2");
+
+        broker
+            .complete_child_turn("child-conn-1", canceled_outcome(42, "stale"))
+            .await;
+        assert!(broker.pending.inner.lock().await.early_completes.is_empty());
+
+        broker
+            .complete_child_turn("child-conn-2", canceled_outcome(42, "early"))
+            .await;
+        assert!(broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .early_completes
+            .contains_key("task-1"));
     }
 
     /// A still-running task is NOT resumable — and stays untouched.
