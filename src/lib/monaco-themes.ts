@@ -9,6 +9,7 @@ import {
   type ThemeColor,
 } from "./theme-presets"
 import { useCustomStyle, useWorkspaceBackground } from "@/hooks/use-appearance"
+import { observeEditorFonts } from "./monaco-font-metrics"
 import { toHexColor } from "./custom-style"
 
 // Editor canvas background per theme color = that theme's `--card` token (see the
@@ -568,6 +569,7 @@ function withCanvasBackground(
 }
 
 export const defineMonacoThemes: BeforeMount = (monaco) => {
+  observeEditorFonts(monaco)
   defineDiffLanguage(monaco)
   fixPythonTripleQuotes(monaco)
   configureLanguageValidation(monaco)
