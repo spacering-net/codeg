@@ -5571,6 +5571,8 @@
         "skipped": "Se conservaron {count} archivo(s) existente(s)",
         "refused": "No se reescribieron {count} base(s) de datos de sesión",
         "refusedHint": "Provienen de una copia antigua que guardaba la base de datos y su registro de escritura anticipada por separado, y no se puede demostrar que se correspondan. Tus bases de datos actuales quedaron intactas: restaura a una carpeta aparte para obtener los archivos originales.",
+        "unsupportedNames": "No se restauraron {count} archivo(s) porque sus nombres no se pueden usar en este sistema",
+        "unsupportedNamesHint": "Se copiaron en otro sistema operativo, cuyos nombres de archivo admiten caracteres que este no admite (como \\ o :). Todo lo demás se restaura con normalidad.",
         "restartNow": "Reiniciar ahora",
         "later": "Más tarde"
       }
@@ -5712,7 +5714,8 @@
         "corrupted": "El archivo de copia de seguridad está dañado.",
         "unknownFormat": "Este archivo no es una copia de seguridad de codeg reconocida.",
         "newerVersion": "Esta copia fue creada por codeg {backupVersion}, más reciente que esta versión ({appVersion}).",
-        "alreadyPending": "Ya hay una restauración preparada. Reinicia para aplicarla antes de preparar otra."
+        "alreadyPending": "Ya hay una restauración preparada. Reinicia para aplicarla antes de preparar otra.",
+        "unsupportedNames": "Más de {limit} archivos de esta copia de seguridad tienen nombres que no se pueden usar en este sistema, así que no se puede restaurar aquí."
       }
     },
     "error": {

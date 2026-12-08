@@ -5571,6 +5571,8 @@
         "skipped": "{count} arquivo(s) existente(s) foram mantidos",
         "refused": "{count} banco(s) de dados de sessão não foram regravados",
         "refusedHint": "Vêm de um backup antigo que guardava o banco e o registro de escrita antecipada separadamente, e não é possível provar que correspondem. Seus bancos atuais ficaram intactos — restaure para uma pasta à parte para obter os arquivos originais.",
+        "unsupportedNames": "{count} arquivo(s) não foram restaurados porque seus nomes não podem ser usados neste sistema",
+        "unsupportedNamesHint": "Eles foram copiados em outro sistema operacional, cujos nomes de arquivo aceitam caracteres que este não aceita (como \\ ou :). Todo o resto é restaurado normalmente.",
         "restartNow": "Reiniciar agora",
         "later": "Depois"
       }
@@ -5712,7 +5714,8 @@
         "corrupted": "O arquivo de backup está corrompido.",
         "unknownFormat": "Este arquivo não é um backup do codeg reconhecido.",
         "newerVersion": "Este backup foi criado pelo codeg {backupVersion}, mais recente que esta versão ({appVersion}).",
-        "alreadyPending": "Já existe uma restauração preparada. Reinicie para aplicá-la antes de preparar outra."
+        "alreadyPending": "Já existe uma restauração preparada. Reinicie para aplicá-la antes de preparar outra.",
+        "unsupportedNames": "Mais de {limit} arquivos deste backup têm nomes que não podem ser usados neste sistema, então ele não pode ser restaurado aqui."
       }
     },
     "error": {

@@ -5571,6 +5571,8 @@
         "skipped": "{count} vorhandene Datei(en) wurden beibehalten",
         "refused": "{count} Sitzungsdatenbank(en) wurden nicht zurückgeschrieben",
         "refusedHint": "Sie stammen aus einer älteren Sicherung, die Datenbank und Write-Ahead-Log getrennt ablegte; dass beide zusammengehören, lässt sich nicht belegen. Deine vorhandenen Datenbanken blieben unangetastet – stelle in einen Nebenordner wieder her, um die Rohdateien zu erhalten.",
+        "unsupportedNames": "{count} Datei(en) wurden nicht wiederhergestellt, weil ihre Namen auf diesem System nicht verwendbar sind",
+        "unsupportedNamesHint": "Sie wurden auf einem anderen Betriebssystem gesichert, dessen Dateinamen Zeichen erlauben, die dieses nicht erlaubt (etwa \\ oder :). Alles andere wird wie gewohnt wiederhergestellt.",
         "restartNow": "Jetzt neu starten",
         "later": "Später"
       }
@@ -5712,7 +5714,8 @@
         "corrupted": "Das Sicherungsarchiv ist beschädigt.",
         "unknownFormat": "Diese Datei ist keine erkannte codeg-Sicherung.",
         "newerVersion": "Diese Sicherung wurde mit codeg {backupVersion} erstellt, neuer als diese Version ({appVersion}).",
-        "alreadyPending": "Es ist bereits eine Wiederherstellung vorbereitet. Starte neu, um sie anzuwenden, bevor du eine weitere vorbereitest."
+        "alreadyPending": "Es ist bereits eine Wiederherstellung vorbereitet. Starte neu, um sie anzuwenden, bevor du eine weitere vorbereitest.",
+        "unsupportedNames": "Mehr als {limit} Dateien in dieser Sicherung haben Namen, die auf diesem System nicht verwendbar sind. Sie kann hier nicht wiederhergestellt werden."
       }
     },
     "error": {

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
@@ -190,11 +190,10 @@ pub fn read_manifest(zip_path: &Path) -> Result<BackupManifest, AppCommandError>
 pub fn validate_manifest(manifest: &BackupManifest) -> Result<(), AppCommandError> {
     let mut seen = HashSet::new();
     for e in &manifest.entries {
-        let p = Path::new(&e.path);
-        let safe = !e.path.is_empty()
-            && e.path != MANIFEST_ENTRY_NAME
-            && !p.is_absolute()
-            && p.components().all(|c| matches!(c, Component::Normal(_)));
+        // Judged as the archive's own `/`-separated name, not with this host's
+        // path rules: whether a structurally sound name can be a file HERE is
+        // a per-entry question ([`host_rel_path`]), answered at extraction.
+        let safe = e.path != MANIFEST_ENTRY_NAME && is_safe_entry_name(&e.path);
         if !safe {
             return Err(corrupted_error());
         }
@@ -225,19 +224,99 @@ pub fn validate_manifest(manifest: &BackupManifest) -> Result<(), AppCommandErro
     Ok(())
 }
 
-/// Extract entries into `dest_root`, with zip-slip protection (`enclosed_name`)
-/// AND manifest-bounding: only files listed in `manifest` are extracted, and an
-/// archive carrying any *unlisted* file entry is rejected. Combined with
-/// [`verify_checksums`], this guarantees the extracted set is exactly the
-/// checksum-covered manifest set — a tampered payload cannot smuggle an
-/// unverified `tokens.json`, `uploads/*`, or `external/*` file into staging.
+/// Most entries an archive may carry whose names cannot be files on this
+/// host (see [`host_rel_path`]) before restoring it is refused outright. A
+/// handful are skipped and listed; past this, so much of the backup would be
+/// missing that staging it is more likely to hurt than help.
+pub const MAX_UNSUPPORTED_NAMES: usize = 20;
+
+/// Whether `name` is a safe relative archive path: `/`-separated segments,
+/// none empty, `.`, `..` or containing NUL. Host-independent on purpose — a
+/// backslash or colon is an ordinary character here.
+fn is_safe_entry_name(name: &str) -> bool {
+    name.split('/')
+        .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && !seg.contains('\0'))
+}
+
+/// The relative path an archive entry name maps to on this host, or `None`
+/// when the name is unsafe ([`is_safe_entry_name`]) or one of its segments
+/// cannot be a file name here.
+///
+/// Backups store each file under the name it had (`a/b\c.md` from Linux is
+/// the file `b\c.md`), so the name is split on `/` alone — never with the
+/// Windows-style rules `zip`'s `enclosed_name` applies on every host, which
+/// would read that same file as `b/c.md` and lose it. On Windows a segment
+/// carrying `\`, `:` or another reserved character, a reserved device name,
+/// or a trailing dot/space is rejected rather than reinterpreted.
+pub(crate) fn host_rel_path(name: &str) -> Option<PathBuf> {
+    if !is_safe_entry_name(name) {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for seg in name.split('/') {
+        #[cfg(windows)]
+        if !is_windows_file_name(seg) {
+            return None;
+        }
+        out.push(seg);
+    }
+    // Belt and braces: whatever the segments were, the result must be a plain
+    // relative path, so joining it onto a root can never leave that root.
+    out.components()
+        .all(|c| matches!(c, Component::Normal(_)))
+        .then_some(out)
+}
+
+/// Whether `seg` can be a single file or directory name on Windows.
+#[cfg(any(windows, test))]
+fn is_windows_file_name(seg: &str) -> bool {
+    if seg
+        .chars()
+        .any(|c| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    if seg.ends_with('.') || seg.ends_with(' ') {
+        return false;
+    }
+    // `CON`, `nul.txt`, `COM1.log`, `lpt¹`: device names whatever the
+    // extension, compared case-insensitively on the part before the first dot
+    // (trailing spaces there are ignored too). `COM0`/`LPT0` are not devices:
+    // Windows opens them as ordinary files.
+    let stem = seg.split('.').next().unwrap_or_default().trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.chars().count() == 4
+            && upper
+                .chars()
+                .nth(3)
+                .is_some_and(|d| matches!(d, '1'..='9' | '¹' | '²' | '³')));
+    !device
+}
+
+/// Extract entries into `dest_root`, with zip-slip protection
+/// ([`host_rel_path`]) AND manifest-bounding: only files listed in `manifest`
+/// are extracted, and an archive carrying any *unlisted* file entry is
+/// rejected. Combined with [`verify_checksums`], this guarantees the extracted
+/// set is exactly the checksum-covered manifest set — a tampered payload cannot
+/// smuggle an unverified `tokens.json`, `uploads/*`, or `external/*` file into
+/// staging.
+///
+/// An entry is matched to the manifest by its name exactly as stored. One
+/// whose name cannot be a file on this host — by [`host_rel_path`]'s rules (a
+/// Linux file named `a\b` or `c:x`, restored on Windows) or because the file
+/// system refuses it (a component over its length limit) — is not extracted.
+/// The names are returned for the caller to tell the user and to hand to
+/// [`verify_checksums`]. More than [`MAX_UNSUPPORTED_NAMES`] of them fails the
+/// whole extraction.
 pub fn extract_all(
     zip_path: &Path,
     dest_root: &Path,
     manifest: &BackupManifest,
     cancel: &CancellationToken,
     progress: &mut ProgressFn<'_>,
-) -> Result<(), AppCommandError> {
+) -> Result<Vec<String>, AppCommandError> {
     // path -> manifest-declared size, used to bound each entry's decompressed
     // output (a decompression bomb stops at the declared size + 1 and is
     // rejected, rather than filling the disk before checksum verification).
@@ -246,36 +325,55 @@ pub fn extract_all(
     let mut ar = ZipArchive::new(BufReader::new(f)).map_err(|_| unknown_format_error())?;
     let mut processed = 0u64;
     let mut seen: HashSet<String> = HashSet::new();
+    let mut unsupported: Vec<String> = Vec::new();
     for i in 0..ar.len() {
         if cancel.is_cancelled() {
             return Err(cancelled_error());
         }
         let mut entry = ar.by_index(i).map_err(zip_err)?;
-        let Some(rel) = entry.enclosed_name() else {
-            return Err(AppCommandError::invalid_input(
-                "Backup archive contains an unsafe path entry",
-            ));
-        };
-        let rel_str = rel_to_slash(&rel);
-        if rel_str == MANIFEST_ENTRY_NAME {
+        // Neither UTF-8 nor CP437: not something this app wrote.
+        let name = entry.name().map_err(|_| corrupted_error())?.into_owned();
+        if name == MANIFEST_ENTRY_NAME {
             continue;
         }
-        if entry.is_dir() {
+        // Only a trailing `/` marks a directory: `entry.is_dir()` also takes a
+        // trailing `\`, which on Unix is the last character of a file name.
+        if name.ends_with('/') {
             continue;
         }
-        // Reject any file not covered by the manifest (and thus not checksummed).
-        let Some(&expected) = sizes.get(rel_str.as_str()) else {
+        // Reject any file not covered by the manifest (and thus not
+        // checksummed). The manifest's names are safe ones
+        // ([`validate_manifest`]), so this also rejects every unsafe name.
+        let Some(&expected) = sizes.get(name.as_str()) else {
             return Err(corrupted_error());
         };
         // Reject duplicate ZIP entries for the same logical path.
-        if !seen.insert(rel_str.clone()) {
+        if !seen.insert(name.clone()) {
             return Err(corrupted_error());
         }
+        let Some(rel) = host_rel_path(&name) else {
+            note_unsupported(&mut unsupported, name)?;
+            continue;
+        };
         let out = dest_root.join(&rel);
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).map_err(AppCommandError::io)?;
+        let created = match out.parent() {
+            Some(parent) => std::fs::create_dir_all(parent),
+            None => Ok(()),
         }
-        let mut w = BufWriter::new(File::create(&out).map_err(AppCommandError::io)?);
+        .and_then(|()| File::create(&out));
+        let file = match created {
+            Ok(file) => file,
+            // A name the rules let through but this file system refuses (a
+            // component past its length limit, a name Windows rejects): the
+            // same case, skipped the same way. Nothing was created at `out`.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidFilename => {
+                note_unsupported(&mut unsupported, name)?;
+                continue;
+            }
+            Err(e) => return Err(AppCommandError::io(e)),
+        };
+        let rel_str = name;
+        let mut w = BufWriter::new(file);
         // Bound the decompressed output to the declared size (+1 to detect
         // overflow); `verify_checksums` then confirms the exact size + digest.
         let mut limited = entry.by_ref().take(expected + 1);
@@ -307,6 +405,16 @@ pub fn extract_all(
         processed += n;
         progress(&rel_str, processed);
     }
+    Ok(unsupported)
+}
+
+/// Add `name` to the entries [`extract_all`] skips, failing once there are
+/// more than [`MAX_UNSUPPORTED_NAMES`].
+fn note_unsupported(unsupported: &mut Vec<String>, name: String) -> Result<(), AppCommandError> {
+    unsupported.push(name);
+    if unsupported.len() > MAX_UNSUPPORTED_NAMES {
+        return Err(super::too_many_unsupported_names_error(MAX_UNSUPPORTED_NAMES));
+    }
     Ok(())
 }
 
@@ -325,17 +433,28 @@ fn entry_mode(src: &Path) -> u32 {
 }
 
 /// Re-hash extracted files against the manifest. Any size or digest mismatch
-/// (or missing file) is a corrupted-backup error.
+/// (or missing file) is a corrupted-backup error. `skipped` is what
+/// [`extract_all`] returned: entries it found in the archive but could not
+/// write here. Only those are passed over — a manifest entry the archive does
+/// not carry is still missing, whatever its name.
 pub fn verify_checksums(
     dest_root: &Path,
     manifest: &BackupManifest,
+    skipped: &[String],
     cancel: &CancellationToken,
 ) -> Result<(), AppCommandError> {
+    let skipped: HashSet<&str> = skipped.iter().map(String::as_str).collect();
     for e in &manifest.entries {
         if cancel.is_cancelled() {
             return Err(cancelled_error());
         }
-        let p = dest_root.join(&e.path);
+        if skipped.contains(e.path.as_str()) {
+            continue;
+        }
+        let Some(rel) = host_rel_path(&e.path) else {
+            return Err(corrupted_error());
+        };
+        let p = dest_root.join(rel);
         let f = File::open(&p).map_err(|_| corrupted_error())?;
         let mut reader = BufReader::new(f);
         let mut hasher = Sha256::new();
@@ -489,11 +608,11 @@ mod tests {
         assert_eq!(std::fs::read(out.join("uploads/a.txt")).unwrap(), b"hello");
         assert!(!out.join("manifest.json").exists());
 
-        verify_checksums(&out, &reread, &cancel).unwrap();
+        verify_checksums(&out, &reread, &[], &cancel).unwrap();
 
         // Corrupt a file → verify must fail.
         std::fs::write(out.join("uploads/a.txt"), b"tampered").unwrap();
-        assert!(verify_checksums(&out, &reread, &cancel).is_err());
+        assert!(verify_checksums(&out, &reread, &[], &cancel).is_err());
     }
 
     #[test]
@@ -571,5 +690,231 @@ mod tests {
             sha256: "y".into(),
         });
         assert!(validate_manifest(&m4).is_err());
+
+        // Absolute, empty segment, `.` segment.
+        for bad in ["/etc/passwd", "uploads//a", "uploads/./a"] {
+            let mut m5 = m.clone();
+            m5.entries.push(ManifestEntry {
+                path: bad.into(),
+                size: 1,
+                sha256: "x".into(),
+            });
+            assert!(validate_manifest(&m5).is_err(), "{bad}");
+        }
+
+        // A backslash or colon is part of a file name, not a separator or a
+        // drive: the manifest is sound wherever it is read.
+        let mut m6 = m.clone();
+        for ok in ["skills/a\\b.md", "skills/c:x"] {
+            m6.entries.push(ManifestEntry {
+                path: ok.into(),
+                size: 1,
+                sha256: "x".into(),
+            });
+        }
+        assert!(validate_manifest(&m6).is_ok());
+    }
+
+    #[test]
+    fn host_rel_path_splits_on_slash_only() {
+        for bad in ["", "/abs", "a//b", "a/", "../x", "a/../b", "a/./b", "a\0b"] {
+            assert_eq!(host_rel_path(bad), None, "{bad:?}");
+        }
+        let p = host_rel_path("uploads/sub/b.txt").unwrap();
+        assert_eq!(p, Path::new("uploads").join("sub").join("b.txt"));
+
+        #[cfg(unix)]
+        {
+            let p = host_rel_path("skills/a\\b.md").unwrap();
+            assert_eq!(p.components().count(), 2);
+            assert_eq!(p.file_name().unwrap(), "a\\b.md");
+            assert!(host_rel_path("skills/c:x").is_some());
+            assert!(host_rel_path("skills/ends-in\\").is_some());
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(host_rel_path("skills/a\\b.md"), None);
+            assert_eq!(host_rel_path("c:x"), None);
+            assert_eq!(host_rel_path("skills/aux.json"), None);
+        }
+    }
+
+    #[test]
+    fn windows_file_name_rules() {
+        for bad in [
+            "a\\b", "c:x", "a|b", "a?b", "a*b", "a\"b", "a<b", "a>b", "a\tb", "x.", "x ", "CON",
+            "nul.txt", "Aux.json", "com1.log", "LPT9", "lpt\u{b9}", "con .txt",
+        ] {
+            assert!(!is_windows_file_name(bad), "{bad:?}");
+        }
+        for ok in [
+            "notes.md", "console.md", "com10", "com0", "lpt0.dat", "lpt", "nul-ish", ".hidden",
+            "日本語.md",
+        ] {
+            assert!(is_windows_file_name(ok), "{ok:?}");
+        }
+    }
+
+    /// A file named with a backslash on a Unix host comes back under that
+    /// same name, rather than as a subdirectory the manifest does not list.
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_unix_file_name_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("skills")).unwrap();
+        std::fs::write(src.join("db.bin"), b"db").unwrap();
+        std::fs::write(src.join("skills/notes\\setup.md"), b"one").unwrap();
+        std::fs::write(src.join("skills/ends-in\\"), b"two").unwrap();
+        std::fs::write(src.join("skills/c:x"), b"three").unwrap();
+        let zip_path = dir.path().join("backup.zip");
+        let cancel = CancellationToken::new();
+        let mut prog = null_progress();
+        let mut b = ArchiveBuilder::create(&zip_path).unwrap();
+        b.add_file("db/codeg.db", &src.join("db.bin"), &cancel, &mut prog)
+            .unwrap();
+        b.add_dir("skills", &src.join("skills"), &|_| false, &cancel, &mut prog)
+            .unwrap();
+        b.finish(sample_manifest()).unwrap();
+
+        let manifest = read_manifest(&zip_path).unwrap();
+        validate_manifest(&manifest).unwrap();
+        let out = dir.path().join("out");
+        let skipped =
+            extract_all(&zip_path, &out, &manifest, &cancel, &mut null_progress()).unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        verify_checksums(&out, &manifest, &skipped, &cancel).unwrap();
+        assert_eq!(std::fs::read(out.join("skills/notes\\setup.md")).unwrap(), b"one");
+        assert_eq!(std::fs::read(out.join("skills/ends-in\\")).unwrap(), b"two");
+        assert_eq!(std::fs::read(out.join("skills/c:x")).unwrap(), b"three");
+        assert!(!out.join("skills/notes").exists());
+    }
+
+    /// A name over this file system's length limit is skipped and listed like
+    /// one the rules catch; the rest restores and verifies.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_the_file_system_refuses_is_skipped_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("payload.bin");
+        std::fs::write(&src, b"payload").unwrap();
+        let long = format!("skills/{}.md", "a".repeat(300));
+        let zip_path = dir.path().join("backup.zip");
+        let cancel = CancellationToken::new();
+        let mut prog = null_progress();
+        let mut b = ArchiveBuilder::create(&zip_path).unwrap();
+        b.add_file("db/codeg.db", &src, &cancel, &mut prog).unwrap();
+        b.add_file(&long, &src, &cancel, &mut prog).unwrap();
+        b.add_file("skills/ok.md", &src, &cancel, &mut prog).unwrap();
+        b.finish(sample_manifest()).unwrap();
+
+        let manifest = read_manifest(&zip_path).unwrap();
+        validate_manifest(&manifest).unwrap();
+        let out = dir.path().join("out");
+        let skipped =
+            extract_all(&zip_path, &out, &manifest, &cancel, &mut null_progress()).unwrap();
+        assert_eq!(skipped, [long]);
+        verify_checksums(&out, &manifest, &skipped, &cancel).unwrap();
+        assert_eq!(std::fs::read(out.join("skills/ok.md")).unwrap(), b"payload");
+    }
+
+    /// Only entries extraction actually met and skipped are passed over: one
+    /// the manifest lists but the archive lacks is missing, whether or not its
+    /// name could be a file here.
+    #[test]
+    fn a_listed_entry_the_archive_lacks_fails_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("payload.bin");
+        std::fs::write(&src, b"payload").unwrap();
+        let zip_path = dir.path().join("backup.zip");
+        let cancel = CancellationToken::new();
+        let mut prog = null_progress();
+        let mut b = ArchiveBuilder::create(&zip_path).unwrap();
+        b.add_file("db/codeg.db", &src, &cancel, &mut prog).unwrap();
+        b.finish(sample_manifest()).unwrap();
+
+        let mut manifest = read_manifest(&zip_path).unwrap();
+        // `c:x` cannot be a file on Windows; elsewhere it can.
+        manifest.entries.push(ManifestEntry {
+            path: "skills/c:x".into(),
+            size: 7,
+            sha256: "x".into(),
+        });
+        validate_manifest(&manifest).unwrap();
+        let out = dir.path().join("out");
+        let skipped =
+            extract_all(&zip_path, &out, &manifest, &cancel, &mut null_progress()).unwrap();
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert!(verify_checksums(&out, &manifest, &skipped, &cancel).is_err());
+    }
+
+    /// Writes an archive holding the database plus one small file under each of
+    /// `names`, as a Unix host would have named them.
+    #[cfg(windows)]
+    fn archive_with_names(dir: &Path, names: &[String]) -> (std::path::PathBuf, BackupManifest) {
+        let src = dir.join("payload.bin");
+        std::fs::write(&src, b"payload").unwrap();
+        let zip_path = dir.join("backup.zip");
+        let cancel = CancellationToken::new();
+        let mut prog = null_progress();
+        let mut b = ArchiveBuilder::create(&zip_path).unwrap();
+        b.add_file("db/codeg.db", &src, &cancel, &mut prog).unwrap();
+        for name in names {
+            b.add_file(name, &src, &cancel, &mut prog).unwrap();
+        }
+        b.finish(sample_manifest()).unwrap();
+        let manifest = read_manifest(&zip_path).unwrap();
+        validate_manifest(&manifest).unwrap();
+        (zip_path, manifest)
+    }
+
+    /// On Windows a name that cannot be a file there is skipped and reported,
+    /// and the rest of the archive restores and verifies.
+    #[cfg(windows)]
+    #[test]
+    fn names_this_host_cannot_use_are_skipped_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = ["skills/a\\b.md", "skills/c:x", "skills/aux.json", "skills/ok.md"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (zip_path, manifest) = archive_with_names(dir.path(), &names);
+        let out = dir.path().join("out");
+        let cancel = CancellationToken::new();
+        let skipped =
+            extract_all(&zip_path, &out, &manifest, &cancel, &mut null_progress()).unwrap();
+        assert_eq!(skipped, ["skills/a\\b.md", "skills/c:x", "skills/aux.json"]);
+        verify_checksums(&out, &manifest, &skipped, &cancel).unwrap();
+        assert_eq!(std::fs::read(out.join("skills").join("ok.md")).unwrap(), b"payload");
+        assert!(out.join("db").join("codeg.db").is_file());
+        assert!(!out.join("skills").join("a").exists());
+    }
+
+    /// Up to the limit they are skipped; one more and the restore is refused.
+    #[cfg(windows)]
+    #[test]
+    fn too_many_unusable_names_refuse_the_restore() {
+        let cancel = CancellationToken::new();
+
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> =
+            (0..MAX_UNSUPPORTED_NAMES).map(|i| format!("skills/n{i}:x")).collect();
+        let (zip_path, manifest) = archive_with_names(dir.path(), &names);
+        let out = dir.path().join("out");
+        let skipped =
+            extract_all(&zip_path, &out, &manifest, &cancel, &mut null_progress()).unwrap();
+        assert_eq!(skipped.len(), MAX_UNSUPPORTED_NAMES);
+
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> =
+            (0..=MAX_UNSUPPORTED_NAMES).map(|i| format!("skills/n{i}:x")).collect();
+        let (zip_path, manifest) = archive_with_names(dir.path(), &names);
+        let out = dir.path().join("out");
+        let err = extract_all(&zip_path, &out, &manifest, &cancel, &mut null_progress())
+            .unwrap_err();
+        assert_eq!(
+            err.i18n_key.as_deref(),
+            Some(crate::app_error::BACKUP_I18N_KEY_UNSUPPORTED_NAMES)
+        );
     }
 }

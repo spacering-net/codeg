@@ -102,6 +102,12 @@ pub struct StagedRestore {
     /// not touched.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused_external: Vec<super::external::RefusedExternal>,
+    /// Files in the archive whose names cannot be file names on this system
+    /// (a Linux `a\b` restored on Windows), as the archive names them. They
+    /// were not restored; everything else was. At most
+    /// [`archive::MAX_UNSUPPORTED_NAMES`] — past that, staging fails instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_unsupported_names: Vec<String>,
     /// Set when the requested external mode could not be honored and a safer
     /// one was used instead. Never an error: the core restore is already
     /// committed by this point, so failing the call would tell the UI "don't
@@ -237,7 +243,7 @@ pub(crate) async fn stage_restore_core(
     // The manifest already knows the plaintext total, so extraction reports a
     // real fraction rather than sitting indeterminate.
     let total = manifest.total_bytes();
-    tokio::task::spawn_blocking(move || -> Result<(), AppCommandError> {
+    let skipped_unsupported_names = tokio::task::spawn_blocking(move || {
         let mut prog = |path: &str, processed: u64| {
             emit_progress(
                 &emitter_c,
@@ -248,11 +254,19 @@ pub(crate) async fn stage_restore_core(
                 Some(path.to_string()),
             );
         };
-        archive::extract_all(&zip_c, &staging_c, &manifest_c, &cancel_c, &mut prog)?;
-        archive::verify_checksums(&staging_c, &manifest_c, &cancel_c)
+        let skipped = archive::extract_all(&zip_c, &staging_c, &manifest_c, &cancel_c, &mut prog)?;
+        archive::verify_checksums(&staging_c, &manifest_c, &skipped, &cancel_c)?;
+        Ok::<_, AppCommandError>(skipped)
     })
     .await
     .map_err(spawn_err)??;
+    if !skipped_unsupported_names.is_empty() {
+        tracing::warn!(
+            "[RESTORE] skipped {} file(s) whose names this system cannot use: {:?}",
+            skipped_unsupported_names.len(),
+            skipped_unsupported_names
+        );
+    }
     emit(emitter, op_id, BackupPhase::Verifying);
 
     // Force-create the staged directory of every `AlwaysReplace` section this
@@ -284,6 +298,7 @@ pub(crate) async fn stage_restore_core(
         restored_external_path: None,
         skipped_conflicts: Vec::new(),
         refused_external: Vec::new(),
+        skipped_unsupported_names,
         external_downgraded: None,
     })
 }
@@ -339,7 +354,16 @@ pub(crate) async fn dispatch_external_after_stage(
         }
     }
 
-    match handle_external(&staging_root, data_dir, &staged.manifest, effective, cancel).await {
+    match handle_external(
+        &staging_root,
+        data_dir,
+        &staged.manifest,
+        &staged.skipped_unsupported_names,
+        effective,
+        cancel,
+    )
+    .await
+    {
         Ok((path, report)) => {
             if let (Some(d), Some(p)) = (staged.external_downgraded.as_mut(), path.as_ref()) {
                 d.path = p.clone();
@@ -1094,6 +1118,7 @@ async fn handle_external(
     staging_root: &Path,
     data_dir: &Path,
     manifest: &BackupManifest,
+    unextracted: &[String],
     mode: ExternalRestoreMode,
     cancel: &CancellationToken,
 ) -> Result<(Option<String>, super::external::ExternalRestoreReport), AppCommandError> {
@@ -1121,9 +1146,15 @@ async fn handle_external(
         }
         ExternalRestoreMode::OriginalLocations { on_conflict } => {
             let staged_c = staged_external.clone();
+            let unextracted_c = unextracted.to_vec();
             let cancel_c = cancel.clone();
             let report = tokio::task::spawn_blocking(move || {
-                super::external::restore_external_from_staging(&staged_c, on_conflict, &cancel_c)
+                super::external::restore_external_from_staging(
+                    &staged_c,
+                    &unextracted_c,
+                    on_conflict,
+                    &cancel_c,
+                )
             })
             .await
             .map_err(spawn_err)??;
@@ -1756,6 +1787,7 @@ mod tests {
             restored_external_path: None,
             skipped_conflicts: Vec::new(),
             refused_external: Vec::new(),
+            skipped_unsupported_names: Vec::new(),
             external_downgraded: None,
         };
 

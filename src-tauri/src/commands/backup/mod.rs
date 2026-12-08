@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use crate::app_error::{
     AppCommandError, BACKUP_I18N_KEY_CANCELLED, BACKUP_I18N_KEY_CORRUPTED,
     BACKUP_I18N_KEY_DISK_SPACE, BACKUP_I18N_KEY_NEWER_VERSION, BACKUP_I18N_KEY_UNKNOWN_FORMAT,
+    BACKUP_I18N_KEY_UNSUPPORTED_NAMES,
 };
 
 /// Map an I/O error to a friendlier "out of disk space" error when it is an
@@ -51,6 +52,17 @@ pub(crate) fn unknown_format_error() -> AppCommandError {
 pub(crate) fn corrupted_error() -> AppCommandError {
     AppCommandError::invalid_input("Backup archive is corrupted (checksum mismatch)")
         .with_i18n(BACKUP_I18N_KEY_CORRUPTED, BTreeMap::new())
+}
+
+/// More than `limit` of the archive's file names cannot be file names on this
+/// system (a Linux backup restored on Windows), too many to skip.
+pub(crate) fn too_many_unsupported_names_error(limit: usize) -> AppCommandError {
+    let mut params = BTreeMap::new();
+    params.insert("limit".to_string(), limit.to_string());
+    AppCommandError::invalid_input(format!(
+        "More than {limit} files in this backup have names this system cannot use"
+    ))
+    .with_i18n(BACKUP_I18N_KEY_UNSUPPORTED_NAMES, params)
 }
 
 /// The backup was taken by a newer app version whose schema we can't represent.

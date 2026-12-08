@@ -5571,6 +5571,8 @@
         "skipped": "保留了 {count} 個已存在的檔案",
         "refused": "有 {count} 個工作階段資料庫未寫回",
         "refusedHint": "它們來自舊版備份，資料庫與其預寫日誌是分開儲存的，無法證明兩者相符。你現有的資料庫未被更動——選擇還原到旁路資料夾即可取得原始檔案。",
+        "unsupportedNames": "有 {count} 個檔案因檔名在本系統上無法使用而未還原",
+        "unsupportedNamesHint": "它們來自另一種作業系統，檔名含有本系統不允許的字元（如 \\ 或 :）。其餘內容照常還原。",
         "restartNow": "立即重新啟動",
         "later": "稍後"
       }
@@ -5712,7 +5714,8 @@
         "corrupted": "備份封存檔已損毀。",
         "unknownFormat": "此檔案不是可識別的 codeg 備份。",
         "newerVersion": "此備份由 codeg {backupVersion} 建立，比目前版本（{appVersion}）更新。",
-        "alreadyPending": "已有一個還原在等待生效。請先重新啟動套用它，再暫存新的還原。"
+        "alreadyPending": "已有一個還原在等待生效。請先重新啟動套用它，再暫存新的還原。",
+        "unsupportedNames": "這份備份中有超過 {limit} 個檔案的檔名在本系統上無法使用，無法在此還原。"
       }
     },
     "error": {

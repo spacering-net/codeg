@@ -5571,6 +5571,8 @@
         "skipped": "保留了 {count} 个已存在的文件",
         "refused": "有 {count} 个会话数据库未写回",
         "refusedHint": "它们来自旧版备份，数据库与其预写日志是分开保存的，无法证明二者匹配。你现有的数据库未被改动——选择恢复到旁路目录即可拿到原始文件。",
+        "unsupportedNames": "有 {count} 个文件因文件名在本系统上不可用而未恢复",
+        "unsupportedNamesHint": "它们来自另一种操作系统，文件名里有本系统不允许的字符（如 \\ 或 :）。其余内容照常恢复。",
         "restartNow": "立即重启",
         "later": "稍后"
       }
@@ -5712,7 +5714,8 @@
         "corrupted": "备份归档已损坏。",
         "unknownFormat": "该文件不是可识别的 codeg 备份。",
         "newerVersion": "该备份由 codeg {backupVersion} 创建，比当前版本（{appVersion}）更新。",
-        "alreadyPending": "已有一个恢复在等待生效。请先重启应用它，再暂存新的恢复。"
+        "alreadyPending": "已有一个恢复在等待生效。请先重启应用它，再暂存新的恢复。",
+        "unsupportedNames": "这份备份里有超过 {limit} 个文件的文件名在本系统上不可用，无法在这里恢复。"
       }
     },
     "error": {

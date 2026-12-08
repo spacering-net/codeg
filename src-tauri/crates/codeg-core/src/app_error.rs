@@ -72,6 +72,9 @@ pub const BACKUP_I18N_KEY_DISK_SPACE: &str = "backup.error.diskSpace";
 pub const BACKUP_I18N_KEY_CANCELLED: &str = "backup.error.cancelled";
 /// A restore is already staged and awaiting restart; only one at a time.
 pub const BACKUP_I18N_KEY_ALREADY_PENDING: &str = "backup.restore.error.alreadyPending";
+/// More of the archive's file names than restore will skip cannot be file
+/// names on this system. Params: `limit`.
+pub const BACKUP_I18N_KEY_UNSUPPORTED_NAMES: &str = "backup.restore.error.unsupportedNames";
 
 // ─── Config sync i18n keys ───────────────────────────────────────────
 //

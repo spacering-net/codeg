@@ -5571,6 +5571,8 @@
         "skipped": "{count} fichier(s) existant(s) ont été conservés",
         "refused": "{count} base(s) de sessions n'ont pas été réécrites",
         "refusedHint": "Elles proviennent d'une sauvegarde ancienne qui stockait la base et son journal d'écriture anticipée séparément, et rien ne prouve qu'ils se correspondent. Tes bases existantes n'ont pas été touchées — restaure vers un dossier annexe pour récupérer les fichiers bruts.",
+        "unsupportedNames": "{count} fichier(s) n'ont pas été restaurés, car leurs noms ne sont pas utilisables sur ce système",
+        "unsupportedNamesHint": "Ils ont été sauvegardés sur un autre système d'exploitation, dont les noms de fichiers admettent des caractères que celui-ci refuse (comme \\ ou :). Tout le reste est restauré normalement.",
         "restartNow": "Redémarrer maintenant",
         "later": "Plus tard"
       }
@@ -5712,7 +5714,8 @@
         "corrupted": "L'archive de sauvegarde est corrompue.",
         "unknownFormat": "Ce fichier n'est pas une sauvegarde codeg reconnue.",
         "newerVersion": "Cette sauvegarde a été créée par codeg {backupVersion}, plus récent que cette version ({appVersion}).",
-        "alreadyPending": "Une restauration est déjà préparée. Redémarrez pour l'appliquer avant d'en préparer une autre."
+        "alreadyPending": "Une restauration est déjà préparée. Redémarrez pour l'appliquer avant d'en préparer une autre.",
+        "unsupportedNames": "Plus de {limit} fichiers de cette sauvegarde ont des noms inutilisables sur ce système : elle ne peut pas être restaurée ici."
       }
     },
     "error": {
