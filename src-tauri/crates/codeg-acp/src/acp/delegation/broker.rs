@@ -1433,6 +1433,24 @@ fn with_resume_hint(message: Option<&str>) -> String {
     }
 }
 
+/// Note on a task whose child ended its turn while delegations it started
+/// (`task_ids`, non-empty) were still running: the child's teardown cancels
+/// them, and the parent would otherwise see only a plain result. Worded as
+/// "ending the turn cancels" rather than "were canceled": one may still finish
+/// on its own between this snapshot and the teardown.
+fn orphaned_children_note(task_ids: &[&str]) -> String {
+    let (count, verb, pronoun) = match task_ids.len() {
+        1 => ("1 background delegation".to_string(), "was", "it"),
+        n => (format!("{n} background delegations"), "were", "them"),
+    };
+    format!(
+        "This sub-agent ended its turn while {count} it started {verb} still running; \
+         ending the turn cancels {pronoun}: {}. Their partial changes may remain in the \
+         working tree.",
+        task_ids.join(", ")
+    )
+}
+
 /// Child terminal-error codes (the `[code]` prefix the lifecycle's
 /// `format_terminal_error` puts on a child's error, `code` being
 /// `AcpError::code()`) that fail the same way on every retry, so a
@@ -3629,6 +3647,23 @@ impl DelegationBroker {
                 &outcome,
             );
             completed.progress = progress;
+            // The teardown below disconnects the child, and its connection
+            // cleanup cancels every delegation it still runs. Say so instead
+            // of letting those grandchildren vanish behind a plain result.
+            let mut orphaned: Vec<&str> = inner
+                .running
+                .iter()
+                .filter(|(_, t)| t.parent_connection_id == child_connection_id)
+                .map(|(id, _)| id.as_str())
+                .collect();
+            orphaned.sort_unstable();
+            if !orphaned.is_empty() {
+                let note = orphaned_children_note(&orphaned);
+                completed.message = Some(match completed.message.take() {
+                    Some(m) if !m.is_empty() => format!("{m}\n{note}"),
+                    _ => note,
+                });
+            }
             inner.insert_completed(&call_id, completed);
             (task, duration_ms)
         };
@@ -8295,6 +8330,103 @@ mod tests {
                 "task_id must be the broker call id on every write"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn lifecycle_child_ending_with_running_grandchild_reports_the_cancel() {
+        // A child that ends its turn while a delegation it started still runs
+        // is torn down, and its teardown cancels that grandchild. The parent's
+        // result must say so instead of reading as a plain completion.
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-c".into())).await;
+        mock.queue_send(Ok(42)).await;
+        mock.queue_spawn(Ok("gc-conn".into())).await;
+        mock.queue_send(Ok(43)).await;
+        let writer = Arc::new(MockMetaWriter::new());
+        let broker = broker_with_meta(mock.clone(), writer.clone()).await;
+
+        let child_id = broker
+            .start_delegation(request(1, "pt-child"))
+            .await
+            .task_id
+            .unwrap();
+        let mut gc_req = request(42, "pt-gc");
+        gc_req.parent_connection_id = "child-conn-c".into();
+        let gc_id = broker.start_delegation(gc_req).await.task_id.unwrap();
+
+        let ok = |conv| {
+            DelegationOutcome::Ok(DelegationSuccess {
+                text: "done".into(),
+                child_conversation_id: conv,
+                child_agent_type: AgentType::ClaudeCode,
+                turn_count: 1,
+                duration_ms: 5,
+                token_usage: None,
+            })
+        };
+        broker.complete_call(&child_id, ok(42)).await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &child_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("done"));
+        let message = report.message.expect("the cancel must be reported");
+        assert!(message.contains("1 background delegation it started was"), "{message}");
+        assert!(message.contains(&format!("ending the turn cancels it: {gc_id}.")), "{message}");
+
+        // The grandchild itself started nothing: its result stays plain.
+        broker.complete_call(&gc_id, ok(43)).await;
+        let report = broker
+            .get_task_status("child-conn-c", Some(42), &gc_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.message, None);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_canceled_child_with_running_grandchildren_keeps_its_reason() {
+        // An errored turn already carries a message: the note joins it on its
+        // own line instead of replacing it, and names every grandchild.
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-c".into())).await;
+        mock.queue_send(Ok(42)).await;
+        for (conn, conv) in [("gc-conn-1", 43), ("gc-conn-2", 44)] {
+            mock.queue_spawn(Ok(conn.into())).await;
+            mock.queue_send(Ok(conv)).await;
+        }
+        let broker = broker_with_meta(mock.clone(), Arc::new(MockMetaWriter::new())).await;
+
+        let child_id = broker
+            .start_delegation(request(1, "pt-child"))
+            .await
+            .task_id
+            .unwrap();
+        let mut gc_ids = Vec::new();
+        for tool_use in ["pt-gc-1", "pt-gc-2"] {
+            let mut gc_req = request(42, tool_use);
+            gc_req.parent_connection_id = "child-conn-c".into();
+            gc_ids.push(broker.start_delegation(gc_req).await.task_id.unwrap());
+        }
+        gc_ids.sort();
+
+        broker
+            .complete_call(&child_id, canceled_outcome(42, "stopped by user"))
+            .await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &child_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Canceled);
+        let message = report.message.unwrap();
+        let (reason, rest) = message.split_once('\n').unwrap();
+        assert!(reason.contains("stopped by user"), "{message}");
+        assert!(
+            rest.starts_with(
+                "This sub-agent ended its turn while 2 background delegations it started \
+                 were still running; ending the turn cancels them:"
+            ),
+            "{message}"
+        );
+        assert!(rest.contains(&format!("{}, {}.", gc_ids[0], gc_ids[1])), "{message}");
     }
 
     #[tokio::test]
