@@ -199,6 +199,7 @@ beforeEach(() => {
   backend = createMockTransport()
   backend.answer("extensions_command_invoke", { kind: "ok", value: null })
   Object.assign(h, { calls: [], mobile: false, drawerOpen: false })
+  loadFolders()
   h.toastError.mockReset()
 })
 
@@ -206,6 +207,17 @@ afterEach(() => {
   resetExtensionsStore()
   useAppWorkspaceStore.setState({ allFolders: [] })
 })
+
+/** The conversations' folders: workspaces (an aux tab may show there). */
+function loadFolders(extra: FolderDetail[] = []) {
+  useAppWorkspaceStore.setState({
+    allFolders: [
+      { id: 7, kind: "regular" } as unknown as FolderDetail,
+      { id: 8, kind: "regular" } as unknown as FolderDetail,
+      ...extra,
+    ],
+  })
+}
 
 describe("ExtensionSessionHeaderActions", () => {
   it("shows the header placements of every active extension's session actions", async () => {
@@ -297,9 +309,7 @@ describe("ExtensionSessionHeaderActions", () => {
 
   it("opens a workspace panel as the page for a chat-mode conversation", async () => {
     // Chat mode shows only Session Details in the aux panel.
-    useAppWorkspaceStore.setState({
-      allFolders: [{ id: 9, kind: "chat" } as unknown as FolderDetail],
-    })
+    loadFolders([{ id: 9, kind: "chat" } as unknown as FolderDetail])
     show([jira])
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     render(

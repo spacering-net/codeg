@@ -24,7 +24,9 @@
  *   context menu, the header's tab from the header), so the panel sees it.
  * - The header shows at most {@link HEADER_SLOTS} buttons: past that, the
  *   first two and a "more" menu. On a narrow header (container below 32rem,
- *   or a phone) two or more fold into one menu button.
+ *   or a phone) two or more fold into one menu button; below 8rem (a split
+ *   pane barely wider than its own "more" button) the extensions' header
+ *   triggers are left out so Codeg's own menu stays reachable.
  * - While extensions are off nothing renders and no shell hook runs.
  */
 
@@ -52,6 +54,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useSidebarContext } from "@/contexts/sidebar-context"
+import { useTabStore } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { isExtensionAuxTab } from "@/lib/aux-panel-tab-order"
@@ -97,16 +100,16 @@ export interface MountActionTarget {
 }
 
 /**
- * Whether the aux panel shows a workspace tab for `folderId`: a folder
+ * Whether the aux panel shows a workspace tab for `folderId`: a known folder
  * workspace, not chat mode (the aux panel's rule, `resolveAuxTabView`). A
- * folder not loaded yet counts as a workspace.
+ * folder not loaded yet may turn out to be a chat: not counted.
  */
 function showsWorkspaceTabs(folderId: number | null): boolean {
   if (folderId == null) return false
   const folder = useAppWorkspaceStore
     .getState()
     .allFolders.find((entry) => entry.id === folderId)
-  return folder?.kind !== "chat"
+  return folder != null && folder.kind !== "chat"
 }
 
 /** One action ready to render: an entry of a session or workspace list. */
@@ -172,7 +175,12 @@ function useSessionActionEntries(
  * `context`), or opens the panel, as an aux tab when it may show there for
  * `target.folderId`, else as the extension page.
  * `target.openConversation` runs first when a panel opens, so the panel's
- * context is the conversation the action was for. Needs the workspace shell
+ * context is the conversation the action was for; when that switches the
+ * active tab, the panel opens a task later, once the switch has settled (the
+ * route sync returns a newly active tab to the conversations, and the active
+ * folder follows the tab in an effect: opened in the same turn, the page
+ * would be left at once and an aux tab reset to Session Details while the
+ * previous folder still showed). Needs the workspace shell
  * (route, sidebar); render it only where actions exist. Shared with
  * `workspace-actions.tsx`.
  */
@@ -229,14 +237,22 @@ export function useRunMountAction(): (
       // On a phone the sidebar is a drawer over the page: close it on the
       // way out, as its own rows do.
       if (isMobile && drawerOpen) toggleDrawer()
-      target.openConversation?.()
-      if (tab != null && aux != null) {
-        openConversations()
-        aux.openTab(tab)
-        return
+      const open = () => {
+        if (tab != null && aux != null) {
+          openConversations()
+          aux.openTab(tab)
+          return
+        }
+        useExtensionsStore.getState().openPage(key)
+        setRoute("extension")
       }
-      useExtensionsStore.getState().openPage(key)
-      setRoute("extension")
+      const before = useTabStore.getState().activeTabId
+      target.openConversation?.()
+      if (useTabStore.getState().activeTabId !== before) {
+        window.setTimeout(open, 0)
+      } else {
+        open()
+      }
     },
     [t, setRoute, openConversations, aux, isMobile, drawerOpen, toggleDrawer]
   )
@@ -373,8 +389,17 @@ function SessionHeaderButtons({
       <MountActionIcon entry={entry} className="size-4" />
     </button>
   )
-  // One button takes no more room than the menu would.
-  if (entries.length === 1) return button(entries[0])
+  // One button takes no more room than the menu would. Below 8rem the
+  // header has room for its own "more" button only: the extensions' go.
+  if (entries.length === 1) {
+    return isMobile ? (
+      button(entries[0])
+    ) : (
+      <div className="flex items-center @max-[8rem]:hidden">
+        {button(entries[0])}
+      </div>
+    )
+  }
 
   const menu = (list: readonly MountActionEntry[], label: string) => (
     <DropdownMenu>
@@ -422,7 +447,7 @@ function SessionHeaderButtons({
       </div>
       <div
         data-extension-session-collapsed=""
-        className="flex items-center @min-[32rem]:hidden"
+        className="flex items-center @max-[8rem]:hidden @min-[32rem]:hidden"
       >
         {collapsed}
       </div>

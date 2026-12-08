@@ -27,7 +27,7 @@ const h = vi.hoisted(() => ({
   routeId: "conversations",
   mobile: false,
   narrow: false,
-  aux: { isOpen: false, width: 320 },
+  aux: { isOpen: false, minWidth: 200 },
   toastError: vi.fn(),
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
@@ -43,7 +43,8 @@ vi.mock("@/contexts/workbench-route-context", () => {
 vi.mock("@/contexts/aux-panel-context", () => {
   const value = () => ({
     isOpen: h.aux.isOpen,
-    width: h.aux.width,
+    width: 320,
+    minWidth: h.aux.minWidth,
     toggle: () => {},
     openTab: (tab: string) => h.calls.push(`aux:${tab}`),
   })
@@ -220,7 +221,7 @@ beforeEach(() => {
     routeId: "conversations",
     mobile: false,
     narrow: false,
-    aux: { isOpen: false, width: 320 },
+    aux: { isOpen: false, minWidth: 200 },
   })
   h.toastError.mockReset()
   window.matchMedia = ((query: string) => ({
@@ -491,10 +492,11 @@ describe("ExtensionWorkspaceActions", () => {
   })
 
   it("uses only the slots that fit over an open aux panel", () => {
-    // Over the aux panel the cluster may not reach past its left edge
-    // (the 116 px built-in cluster on macOS, 28 px a slot).
+    // Over the aux panel the cluster may not reach past its left edge, and
+    // the panel may be drawn as narrow as its minimum (the 116 px built-in
+    // cluster on macOS, 28 px a slot).
     show([sentry, jira])
-    h.aux = { isOpen: true, width: 200 }
+    h.aux = { isOpen: true, minWidth: 200 }
     // (200 - 116) / 28 = 3: every button.
     expect(width()).toBe(3 * SLOT_WIDTH)
     const wide = render(
@@ -506,7 +508,7 @@ describe("ExtensionWorkspaceActions", () => {
     wide.unmount()
 
     // One slot: one menu.
-    h.aux = { isOpen: true, width: 160 }
+    h.aux = { isOpen: true, minWidth: 160 }
     expect(width()).toBe(SLOT_WIDTH)
     const one = render(
       <Intl>
@@ -519,8 +521,8 @@ describe("ExtensionWorkspaceActions", () => {
     ).toBeInTheDocument()
     one.unmount()
 
-    // Not even one: nothing (back when the panel widens or closes).
-    h.aux = { isOpen: true, width: 130 }
+    // Not even one (Windows/Linux): nothing, back when the panel closes.
+    h.aux = { isOpen: true, minWidth: 130 }
     expect(width()).toBe(0)
     const none = render(
       <Intl>

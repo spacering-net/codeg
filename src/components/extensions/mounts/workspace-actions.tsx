@@ -19,8 +19,8 @@
  *   button each; past it the first `DESKTOP_SLOTS - 1` keep theirs and the
  *   rest go into one "more" menu button. Below {@link NARROW_DESKTOP} two or
  *   more actions fold into one menu button. While the aux panel is open the
- *   cluster sits over it, so only the slots that still fit inside the panel
- *   are used (none when not even one does). The width hook counts exactly the
+ *   cluster sits over it, so only the slots that fit inside the panel's
+ *   minimum width are used (none when not even one does). The width hook counts exactly the
  *   slots drawn, so the cluster and the columns' reserve grow together and
  *   the cluster's drag head keeps its width.
  * - A chat-mode folder counts as no folder (its folder chrome is hidden).
@@ -130,8 +130,11 @@ export function desktopActionLayout(
 /**
  * The desktop slots the cluster may use. With the aux panel open the
  * cluster (and, on Windows/Linux, the caption strip beside it) floats over
- * the panel, which can be as narrow as its minimum: only the slots that
- * still fit inside it, so the overlay never spills over the middle column.
+ * the panel. The panel is drawn narrower than its stored width when the
+ * window is short of room, but never below its minimum: only the slots that
+ * fit inside that minimum, so the overlay never spills over the middle
+ * column (on Windows/Linux, whose minimum just clears the built-in cluster
+ * and caption strip, none).
  */
 function useDesktopSlotBudget(): number {
   const aux = useOptionalAuxPanelContext()
@@ -145,7 +148,7 @@ function useDesktopSlotBudget(): number {
   const slot = (SLOT_WIDTH * zoomLevel) / 100
   return Math.max(
     0,
-    Math.min(DESKTOP_SLOTS, Math.floor((aux.width - base) / slot))
+    Math.min(DESKTOP_SLOTS, Math.floor((aux.minWidth - base) / slot))
   )
 }
 
