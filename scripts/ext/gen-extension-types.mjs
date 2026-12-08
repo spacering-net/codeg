@@ -95,6 +95,66 @@ function mergeDefinitions(schemas) {
   return merged
 }
 
+/** Keywords that say what a schema accepts; a schema with none of them
+ *  (`serde_json::Value`: only a description) accepts anything. */
+const SHAPE_KEYWORDS = [
+  "type",
+  "$ref",
+  "properties",
+  "items",
+  "prefixItems",
+  "enum",
+  "const",
+  "oneOf",
+  "anyOf",
+  "allOf",
+  "not",
+  "additionalProperties",
+  "patternProperties",
+  "tsType",
+]
+
+/** `unknown` for every schema that accepts anything: json-schema-to-typescript
+ *  would make it an object with an index signature, which rejects `null`,
+ *  strings and arrays the wire allows. */
+function anyAsUnknown(schema) {
+  if (schema === true) return { tsType: "unknown" }
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) {
+    return schema
+  }
+  const out = { ...schema }
+  for (const key of [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+  ]) {
+    if (out[key] && typeof out[key] === "object") {
+      out[key] = Object.fromEntries(
+        Object.entries(out[key]).map(([name, sub]) => [name, anyAsUnknown(sub)])
+      )
+    }
+  }
+  for (const key of [
+    "items",
+    "additionalProperties",
+    "not",
+    "contains",
+    "propertyNames",
+    "if",
+    "then",
+    "else",
+  ]) {
+    if (out[key] && typeof out[key] === "object")
+      out[key] = anyAsUnknown(out[key])
+  }
+  for (const key of ["oneOf", "anyOf", "allOf", "prefixItems"]) {
+    if (Array.isArray(out[key])) out[key] = out[key].map(anyAsUnknown)
+  }
+  if (!SHAPE_KEYWORDS.some((key) => key in out)) out.tsType = "unknown"
+  return out
+}
+
 /** `ExtensionCommandMap` / `ExtensionEventMap` from frontend.schema.json. */
 function frontendMaps(frontend) {
   const extra = {}
@@ -196,7 +256,7 @@ async function generate({ schemaDir, out }) {
   const sorted = Object.fromEntries(
     Object.entries(defs)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([name, def]) => [name, { ...def, title: name }])
+      .map(([name, def]) => [name, { ...anyAsUnknown(def), title: name }])
   )
   const root = {
     $schema: "https://json-schema.org/draft/2020-12/schema",
