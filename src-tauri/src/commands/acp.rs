@@ -26849,7 +26849,7 @@ model = "gpt"
         let tmp = tempfile::tempdir().unwrap();
         let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
         let sdk = sdk_dir_in(&adapter.join("node_modules"));
-        write_claude_adapter(&adapter, &sdk, &format!(r#""{package}":""#));
+        write_claude_adapter(&adapter, &sdk, &format!("\"{package}\":\"\""));
         assert_eq!(
             inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
             ClaudeNativeBinaryStatus::Ready
