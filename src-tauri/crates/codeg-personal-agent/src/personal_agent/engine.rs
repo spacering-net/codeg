@@ -5499,7 +5499,12 @@ impl PersonalAgentEngine {
             .ok_or("the connection is gone")?;
         let (native, in_flight, info) = {
             let s = state.read().await;
-            (s.native_steering_available, s.turn_in_flight, s.agent_info.clone())
+            (
+                s.native_steering
+                    .is_some_and(crate::acp::feedback::NativeSteering::confirms_on_send),
+                s.turn_in_flight,
+                s.agent_info.clone(),
+            )
         };
         if !native || !in_flight {
             return Err("the agent does not fold input into a running turn".into());
