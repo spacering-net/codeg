@@ -1,3 +1,5 @@
+"use client"
+
 /**
  * The extensions' contributions in this window (plan §8.1). U2 implements it;
  * the skeleton fixes its state, actions and selectors so U3, U5, U6 and FR
