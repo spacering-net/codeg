@@ -520,25 +520,21 @@ static NOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static GONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// What a delivered steer an extension rewrote leaves for a history load to
-/// pair its persisted copy with: only what the check needs, never its
-/// original (that stays with the clients that saw it go out, plan deltas
-/// D84).
+/// pair its persisted copy with: its send id and the hash of its approved
+/// text — fixed size, never its original (that stays with the clients that
+/// saw it go out, plan deltas D84).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteRewrite {
     send_id: String,
     rewritten_text_sha256: String,
-    /// The text its attachments may come back as in the agent's history
-    /// ([`attachment_markers`]).
-    markers: Vec<String>,
 }
 
 impl NoteRewrite {
-    /// `rewrite`, sent with the approved `visible` blocks.
-    pub fn of(rewrite: &PromptRewrite, visible: &[PromptInputBlock]) -> Self {
+    /// What `rewrite` leaves.
+    pub fn of(rewrite: &PromptRewrite) -> Self {
         Self {
             send_id: rewrite.send_id.clone(),
             rewritten_text_sha256: rewrite.rewritten_text_sha256.clone(),
-            markers: attachment_markers(visible),
         }
     }
 }
@@ -2280,7 +2276,7 @@ fn pair_with_notes(
             } else {
                 notes.iter().any(|note| {
                     note.send_id == send_id
-                        && text_matches_turn(&note.rewritten_text_sha256, &note.markers, turn)
+                        && text_run_matches_turn(&note.rewritten_text_sha256, turn)
                 })
             };
         if !paired {
@@ -2400,6 +2396,26 @@ fn attachment_markers(blocks: &[PromptInputBlock]) -> Vec<String> {
         })
         .collect()
 }
+
+/// Whether some run of consecutive text blocks of `turn` hashes to
+/// `rewritten_text_sha256` (joined like the visible text). A steer's
+/// attachments come back in an agent's history as text blocks of their own,
+/// as many and in whatever form the adapter wrote them, before or after the
+/// prose (or both); the prose the extensions approved is one run between
+/// them. At most [`MAX_MATCHED_TEXT_BLOCKS`] blocks are looked at.
+fn text_run_matches_turn(rewritten_text_sha256: &str, turn: &MessageTurn) -> bool {
+    let texts = turn_texts(turn);
+    if texts.len() > MAX_MATCHED_TEXT_BLOCKS {
+        return rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn));
+    }
+    (0..texts.len()).any(|start| {
+        (start + 1..=texts.len())
+            .any(|end| rewritten_text_sha256 == sha256_hex(&texts[start..end].join("\n\n")))
+    })
+}
+
+/// How many text blocks [`text_run_matches_turn`] tries runs of.
+const MAX_MATCHED_TEXT_BLOCKS: usize = 32;
 
 /// Whether `turn`'s visible text hashes to `rewritten_text_sha256`, also
 /// with the attachment `markers` left out of it.
@@ -2990,8 +3006,7 @@ mod tests {
             rewritten_text_sha256: sha256_hex("API-STEER4-REWRITTEN"),
             original_text: "steer original".into(),
         };
-        let note = NoteRewrite::of(&rewrite, &[text("API-STEER4-REWRITTEN")]);
-        assert!(note.markers.is_empty());
+        let note = NoteRewrite::of(&rewrite);
         remember_delivered_note_rewrite(7_007, note.clone());
         remember_delivered_note_rewrite(7_007, note.clone());
         let notes = note_rewrites_for(7_007);
@@ -3009,6 +3024,24 @@ mod tests {
         pair_with_notes(&mut turns, &[], &notes);
         let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
         assert_eq!(ids, vec![Some("sr-e2efix7-note"), None, None]);
+
+        // Attachments the agent kept as text blocks of their own, before and
+        // after the prose: the prose is still found.
+        let mut with_attachments = user_turn("API-STEER4-REWRITTEN", Some("sr-e2efix7-note"));
+        with_attachments.blocks = vec![
+            ContentBlock::Text {
+                text: "https://example.test/page".into(),
+            },
+            ContentBlock::Text {
+                text: "API-STEER4-REWRITTEN".into(),
+            },
+            ContentBlock::Text {
+                text: "<context>page text</context>".into(),
+            },
+        ];
+        let mut turns = [with_attachments];
+        pair_with_notes(&mut turns, &[], &notes);
+        assert_eq!(turns[0].send_id.as_deref(), Some("sr-e2efix7-note"));
 
         // A stored row naming the same send id is the one that counts.
         let stored = PromptRewriteRecord {

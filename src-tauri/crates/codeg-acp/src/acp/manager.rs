@@ -5770,12 +5770,10 @@ impl ConnectionManager {
         // What a history load needs to keep the send id of this steer's
         // persisted copy (E2E-R-mac N1), taken before the admission moves
         // into the task; recorded there once the agent took the steer.
-        let note_rewrite = admission.as_ref().and_then(|admitted| {
-            admitted
-                .rewrite
-                .as_ref()
-                .map(|rewrite| prompt_admission::NoteRewrite::of(rewrite, &admitted.visible))
-        });
+        let note_rewrite = admission
+            .as_ref()
+            .and_then(|admitted| admitted.rewrite.as_ref())
+            .map(prompt_admission::NoteRewrite::of);
         let conn_id_for_task = conn_id.to_string();
         let handle = tokio::spawn(async move {
             let outcome: Result<FeedbackItem, AcpError> = async {
