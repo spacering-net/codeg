@@ -221,7 +221,7 @@ async fn undo(repository: &Path, root: &Path, branch: &str, nonce: &str) {
     if ours {
         // Twice: a locked worktree is only removed so.
         let root_arg = root.to_string_lossy().into_owned();
-        let _ = git(
+        let removed = git(
             repository,
             &[
                 "worktree",
@@ -232,6 +232,11 @@ async fn undo(repository: &Path, root: &Path, branch: &str, nonce: &str) {
             ],
         )
         .await;
+        // The try's own checkout, which git had registered: Codeg made a
+        // worktree and took it away.
+        if removed.is_ok() {
+            emit_archived_at(root, branch, None);
+        }
     }
     let _ = std::fs::remove_dir(root);
     let _ = git(repository, &["branch", "-D", branch]).await;
@@ -388,15 +393,20 @@ pub async fn remove(worktree: &RunWorktree) -> bool {
 /// launch made and then took away again. `folders`: its folder and the
 /// workspace's root folder, when it had been registered (and announced as
 /// created); without them the extensions' projection looks the folder up by
-/// path. Not for a try whose checkout failed (`undo`): no worktree was made.
+/// path. `undo` reports the checkout of a failed try it takes away too.
 pub(super) fn emit_archived(worktree: &RunWorktree, folders: Option<(i32, i32)>) {
+    emit_archived_at(&worktree.root, &worktree.branch, folders);
+}
+
+/// [`emit_archived`] for the checkout at `root` on `branch`.
+fn emit_archived_at(root: &Path, branch: &str, folders: Option<(i32, i32)>) {
     if codeg_extension::events::backend_events_enabled() {
         codeg_extension::events::emit_backend_event(
             codeg_extension::events::BackendEvent::WorktreeArchived {
                 folder_id: folders.map(|(folder_id, _)| folder_id),
                 repository_folder_id: folders.map(|(_, root_id)| root_id),
-                path: worktree.root.to_string_lossy().into_owned(),
-                branch: Some(worktree.branch.clone()),
+                path: root.to_string_lossy().into_owned(),
+                branch: Some(branch.to_owned()),
                 origin: codeg_extension::hooks::Origin::Cli,
             },
         );
@@ -590,6 +600,41 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&branches.stdout)
         );
+    }
+
+    /// A refusing hook leaves the try's own checkout registered; taking it
+    /// away again is reported to extensions like any worktree Codeg removes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_checkout_taken_away_is_archived() {
+        use codeg_extension::events::{capture, BackendEvent};
+        use std::os::unix::fs::PermissionsExt;
+        let (_outer, repo) = repository();
+        let hook = repo.join(".git").join("hooks").join("post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (recorder, _guard) = capture::record();
+        create(&repo.to_string_lossy(), "refused", "8d0c7c2e-3f0b")
+            .await
+            .unwrap_err();
+        let archived = recorder.take();
+        assert!(!archived.is_empty(), "the try's checkout went");
+        for event in &archived {
+            match event {
+                BackendEvent::WorktreeArchived {
+                    folder_id: None,
+                    repository_folder_id: None,
+                    path,
+                    branch: Some(branch),
+                    origin: codeg_extension::hooks::Origin::Cli,
+                } => {
+                    assert!(path.contains("repo-cli-refused"), "{path}");
+                    assert!(branch.starts_with("cli/refused"), "{branch}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// A branch another program made under the name is not this run's to take
