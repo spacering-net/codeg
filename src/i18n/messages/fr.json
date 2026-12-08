@@ -13774,6 +13774,12 @@
       "openInBrowser": {
         "title": "Ouvrez cet espace de travail dans un navigateur",
         "description": "Sous Windows, la fenêtre de bureau ne peut pas encore afficher ce panneau d’extension pour un espace de travail distant. Ouvrez l’espace de travail dans un navigateur pour l’utiliser."
+      },
+      "stalled": {
+        "title": "Ce panneau ne s'est pas connecté à Codeg",
+        "description": "Sa page n'a pas ouvert sa connexion à Codeg en {seconds} secondes. Un panneau qui n'utilise pas cette connexion peut ignorer ce message.",
+        "proxyHint": "Si Codeg est derrière un proxy d'authentification (comme Cloudflare Access), le proxy bloque peut-être les fichiers du panneau. Laissez passer sans la connexion du proxy les requêtes GET vers {path} : chacune porte son propre jeton d'accès de courte durée, et les réponses sont isolées dans un bac à sable.",
+        "dismiss": "Masquer"
       }
     },
     "U1": {
@@ -14323,7 +14329,8 @@
         "cancel": "Annuler",
         "confirm": "Enregistrer",
         "failed": "Impossible d’enregistrer le secret : {message}"
-      }
+      },
+      "saved": "Enregistré"
     },
     "U5": {
       "loading": "Chargement du panneau…",

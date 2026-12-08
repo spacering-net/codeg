@@ -13774,6 +13774,12 @@
       "openInBrowser": {
         "title": "Diesen Arbeitsbereich im Browser öffnen",
         "description": "Unter Windows kann das Desktopfenster dieses Erweiterungspanel für einen Remote-Arbeitsbereich noch nicht anzeigen. Öffne den Arbeitsbereich im Browser, um es zu verwenden."
+      },
+      "stalled": {
+        "title": "Dieses Panel hat sich nicht mit Codeg verbunden",
+        "description": "Seine Seite hat innerhalb von {seconds} Sekunden keine Verbindung zu Codeg geöffnet. Ein Panel, das diese Verbindung nicht nutzt, kann diesen Hinweis ignorieren.",
+        "proxyHint": "Wenn Codeg hinter einem authentifizierenden Proxy (etwa Cloudflare Access) läuft, blockiert der Proxy möglicherweise die Dateien des Panels. Lass GET-Anfragen an {path} ohne die Anmeldung des Proxys durch: Jede trägt ihr eigenes kurzlebiges Zugriffstoken, und die Antworten sind in einer Sandbox isoliert.",
+        "dismiss": "Ausblenden"
       }
     },
     "U1": {
@@ -14323,7 +14329,8 @@
         "cancel": "Abbrechen",
         "confirm": "Speichern",
         "failed": "Das Geheimnis konnte nicht gespeichert werden: {message}"
-      }
+      },
+      "saved": "Gespeichert"
     },
     "U5": {
       "loading": "Panel wird geladen…",

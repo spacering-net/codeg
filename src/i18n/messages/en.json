@@ -13774,6 +13774,12 @@
       "openInBrowser": {
         "title": "Open this workspace in a browser",
         "description": "On Windows, the desktop window cannot show this extension panel for a remote workspace yet. Open the workspace in a browser to use it."
+      },
+      "stalled": {
+        "title": "This panel has not connected to Codeg",
+        "description": "Its page has not opened its connection to Codeg within {seconds} seconds. A panel that does not use the connection can ignore this.",
+        "proxyHint": "If Codeg is behind an authenticating proxy (such as Cloudflare Access), the proxy may be blocking the panel's files. Let GET requests to {path} through without the proxy's sign-in: each one carries its own short-lived access token, and the responses are sandboxed.",
+        "dismiss": "Dismiss"
       }
     },
     "U1": {
@@ -14323,7 +14329,8 @@
         "cancel": "Cancel",
         "confirm": "Save",
         "failed": "Could not save the secret: {message}"
-      }
+      },
+      "saved": "Saved"
     },
     "U5": {
       "loading": "Loading the panel…",

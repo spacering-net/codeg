@@ -13774,6 +13774,12 @@
       "openInBrowser": {
         "title": "Abra este espaço de trabalho em um navegador",
         "description": "No Windows, a janela da área de trabalho ainda não consegue mostrar este painel de extensão para um espaço de trabalho remoto. Abra o espaço de trabalho em um navegador para usá-lo."
+      },
+      "stalled": {
+        "title": "Este painel não se conectou ao Codeg",
+        "description": "A página dele não abriu a conexão com o Codeg em {seconds} segundos. Um painel que não usa essa conexão pode ignorar este aviso.",
+        "proxyHint": "Se o Codeg estiver atrás de um proxy de autenticação (como o Cloudflare Access), o proxy pode estar bloqueando os arquivos do painel. Deixe passar sem o login do proxy as solicitações GET para {path}: cada uma leva seu próprio token de acesso de curta duração, e as respostas ficam isoladas em sandbox.",
+        "dismiss": "Dispensar"
       }
     },
     "U1": {
@@ -14323,7 +14329,8 @@
         "cancel": "Cancelar",
         "confirm": "Salvar",
         "failed": "Não foi possível salvar o segredo: {message}"
-      }
+      },
+      "saved": "Salvo"
     },
     "U5": {
       "loading": "Carregando o painel…",

@@ -13774,6 +13774,12 @@
       "openInBrowser": {
         "title": "请在浏览器里打开此工作区",
         "description": "在 Windows 上，桌面窗口暂时无法为远端工作区显示这个扩展面板。请在浏览器里打开此工作区来使用它。"
+      },
+      "stalled": {
+        "title": "此面板还没有连上 Codeg",
+        "description": "它的页面在 {seconds} 秒内没有打开与 Codeg 的连接。不使用这个连接的面板可以忽略此提示。",
+        "proxyHint": "如果 Codeg 前面有认证代理（例如 Cloudflare Access），代理可能拦下了面板的文件。请让代理对 {path} 的 GET 请求免登录放行：每个请求都带着自己的短期访问令牌，响应也是沙箱化的。",
+        "dismiss": "关闭提示"
       }
     },
     "U1": {
@@ -14323,7 +14329,8 @@
         "cancel": "取消",
         "confirm": "保存",
         "failed": "保存密钥失败：{message}"
-      }
+      },
+      "saved": "已保存"
     },
     "U5": {
       "loading": "正在加载面板…",
