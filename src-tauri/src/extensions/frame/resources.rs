@@ -305,9 +305,9 @@ impl FrameRegistry {
 /// streamed with the resource headers, or an empty 404.
 ///
 /// The capability is checked again once the file is open, and before every
-/// chunk of the body: closing the frame or revoking its activation cuts off
-/// a response that is still streaming (the body ends short of its
-/// `Content-Length`, so the client sees a failed load, not a complete file).
+/// chunk of the body: closing the frame or revoking its activation makes a
+/// response that is still streaming fail with a body error (the connection
+/// is aborted; the client sees a failed load, never a complete file).
 pub async fn resource_response(
     frames: &Arc<FrameRegistry>,
     capability: &str,
@@ -332,8 +332,17 @@ pub async fn resource_response(
     }
     let registry = Arc::clone(frames);
     let capability = capability.to_owned();
-    let body = ReaderStream::new(handle)
-        .take_while(move |_| std::future::ready(registry.resource_grant_stands(&capability)));
+    // Revoked mid-way: the body fails (never a clean, shorter end), so the
+    // transfer fails through compression and the desktop relay alike.
+    let body = ReaderStream::new(handle).map(move |chunk| {
+        if registry.resource_grant_stands(&capability) {
+            chunk
+        } else {
+            Err(std::io::Error::other(
+                "the iframe panel's resource capability was revoked",
+            ))
+        }
+    });
     let mut response = Response::new(Body::from_stream(body));
     let headers = response.headers_mut();
     headers.insert(

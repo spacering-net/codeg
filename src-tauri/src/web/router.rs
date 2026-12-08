@@ -2928,7 +2928,9 @@ async fn health_check() -> impl IntoResponse {
 }
 
 async fn api_not_found(uri: axum::http::Uri) -> impl IntoResponse {
-    let command = uri.path().trim_start_matches('/');
+    // A mistyped frame resource URL carries a capability: never logged.
+    let path = crate::extensions::frame::resources::redact_resource_path(uri.path());
+    let command = path.trim_start_matches('/');
     tracing::info!("[WEB] Unimplemented API endpoint: {}", command);
     (
         StatusCode::NOT_IMPLEMENTED,
