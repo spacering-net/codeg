@@ -1587,6 +1587,8 @@ mod tests {
             "http://127.0.0.1:4555/a'b/",
             "/api/extensions/frame/",
             "not a url",
+            // CSP cannot name an IPv6 literal host.
+            "http://[::1]:3080/api/extensions/frame/",
         ] {
             let error = fx
                 .registry
@@ -1763,15 +1765,39 @@ mod tests {
             .await
             .is_some());
 
-        // Idle for longer: gone for good, the frame itself still open.
+        // Idle for longer: gone for good, the frame itself still open. A
+        // call of the frame after that does not bring it back.
         tokio::time::advance(RESOURCE_GRANT_IDLE_TTL + Duration::from_secs(1)).await;
+        let outcome = fx
+            .registry
+            .call(&document.frame_id, "conversations/list", None, None)
+            .await
+            .expect("never a command error");
+        assert!(matches!(outcome, CallOutcome::Ok { .. }));
+        assert!(fx.registry.lock_frames().grants.is_empty());
         assert!(fx
             .registry
             .resolve_resource(&capability, "app.js")
             .await
             .is_none());
-        assert!(fx.registry.lock_frames().grants.is_empty());
         assert!(fx.registry.get(&document.frame_id).is_some());
+    }
+
+    #[test]
+    fn frame_resource_paths_are_redacted_in_logs() {
+        let capability = "0123456789abcdef0123456789abcdef";
+        for path in [
+            format!("/api/extensions/frame/{capability}/app.js"),
+            format!("/extensions/frame/{capability}/js/app.js"),
+        ] {
+            let redacted = resources::redact_resource_path(&path);
+            assert!(!redacted.contains(capability), "{redacted}");
+            assert!(redacted.contains("{capability}"), "{redacted}");
+        }
+        assert_eq!(
+            resources::redact_resource_path("/extensions_frame_open"),
+            "/extensions_frame_open"
+        );
     }
 
     #[tokio::test]
@@ -1880,6 +1906,33 @@ mod tests {
         ] {
             assert!(!refused(raw), "{raw}");
         }
+    }
+
+    #[cfg(feature = "tauri-runtime")]
+    #[test]
+    fn frame_remote_resource_url_stays_under_the_resource_route() {
+        let capability = "0123456789abcdef0123456789abcdef";
+        let url = |base: &str, path: &str| {
+            listener::remote_resource_url(base, capability, path).map(|url| url.to_string())
+        };
+        assert_eq!(
+            url("http://box:3080", "js/app.js").as_deref(),
+            Some(format!("http://box:3080/api/extensions/frame/{capability}/js/app.js").as_str())
+        );
+        // Under the connection's own base path; segments encoded one by one.
+        assert_eq!(
+            url("https://box.example/codeg/", "sub dir/a#b.js").as_deref(),
+            Some(
+                format!(
+                    "https://box.example/codeg/api/extensions/frame/{capability}/sub%20dir/a%23b.js"
+                )
+                .as_str()
+            )
+        );
+        // A query or fragment would swallow the route; not http(s).
+        assert_eq!(url("http://box:3080/?x=1", "app.js"), None);
+        assert_eq!(url("http://box:3080/#x", "app.js"), None);
+        assert_eq!(url("file:///srv/codeg", "app.js"), None);
     }
 
     #[cfg(feature = "tauri-runtime")]
@@ -1998,6 +2051,11 @@ mod tests {
                                 )
                                     .into_response(),
                                 "broken.js" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                                "moved.js" => (
+                                    StatusCode::FOUND,
+                                    [(header::LOCATION, "/api/extensions_list")],
+                                )
+                                    .into_response(),
                                 _ => StatusCode::NOT_FOUND.into_response(),
                             }
                         }
@@ -2062,6 +2120,9 @@ mod tests {
         );
         assert_eq!(fetch("missing.js").await.expect("get").status(), 404);
         assert_eq!(fetch("broken.js").await.expect("get").status(), 502);
+        // A redirect is never followed with the connection's credentials.
+        assert_eq!(fetch("moved.js").await.expect("get").status(), 502);
+        assert_eq!(seen.lock().expect("seen").len(), 4);
 
         // Not a capability, not a package path, no such connection: answered
         // here, nothing sent.

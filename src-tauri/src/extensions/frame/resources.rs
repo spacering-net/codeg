@@ -38,6 +38,7 @@ use codeg_extension::ids::ActivationRef;
 use codeg_extension::manifest::PackagePath;
 use codeg_extension::tree_hash::check_package_path;
 use codeg_extension::{ExtError, ExtResult};
+use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use tokio::time::Instant;
 use tokio_util::io::ReaderStream;
@@ -126,8 +127,13 @@ impl ResourceBase {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(refuse("not http or https"));
         }
-        if url.host_str().is_none_or(str::is_empty) {
-            return Err(refuse("no host"));
+        match url.host() {
+            Some(url::Host::Domain(name)) if !name.is_empty() => {}
+            Some(url::Host::Ipv4(_)) => {}
+            // CSP host sources cannot name an IPv6 literal (Chromium drops
+            // such a source): the document could load none of its files.
+            Some(url::Host::Ipv6(_)) => return Err(refuse("an IPv6 literal host")),
+            _ => return Err(refuse("no host")),
         }
         if !url.username().is_empty() || url.password().is_some() {
             return Err(refuse("carries credentials"));
@@ -215,7 +221,7 @@ impl FrameRegistry {
         if !is_capability(capability) {
             return None;
         }
-        let grant = self.use_grant(capability)?;
+        let grant = self.grant_standing(capability, true)?;
         if !self.is_current(&grant.activation) {
             return None;
         }
@@ -233,8 +239,9 @@ impl FrameRegistry {
         if !metadata.is_file() {
             return None;
         }
-        // The lookups above awaited: the activation may have moved on.
-        if !self.is_current(&grant.activation) {
+        // The lookups above awaited: the frame may have closed, or the
+        // activation moved on, in the meantime.
+        if !self.resource_grant_stands(capability) {
             return None;
         }
         Some(ResourceFile {
@@ -244,10 +251,18 @@ impl FrameRegistry {
         })
     }
 
+    /// Whether `capability` still stands: its frame registered for the same
+    /// activation, not expired, and that activation still current. Does not
+    /// restart the idle time.
+    pub fn resource_grant_stands(&self, capability: &str) -> bool {
+        self.grant_standing(capability, false)
+            .is_some_and(|grant| self.is_current(&grant.activation))
+    }
+
     /// The grant of `capability` if it still stands (its frame registered
-    /// for the same activation, not expired), with its idle time restarted;
-    /// a grant that no longer stands is dropped.
-    fn use_grant(&self, capability: &str) -> Option<ResourceGrant> {
+    /// for the same activation, not expired), its idle time restarted when
+    /// `renew`; a grant that no longer stands is dropped.
+    fn grant_standing(&self, capability: &str, renew: bool) -> Option<ResourceGrant> {
         let now = Instant::now();
         let mut guard = self.lock_frames();
         let frames = &mut *guard;
@@ -263,18 +278,24 @@ impl FrameRegistry {
             return None;
         }
         let grant = frames.grants.get_mut(capability)?;
-        grant.expires = now + RESOURCE_GRANT_IDLE_TTL;
+        if renew {
+            grant.expires = now + RESOURCE_GRANT_IDLE_TTL;
+        }
         Some(grant.clone())
     }
 
-    /// Restarts the idle time of `frame_id`'s capabilities (the frame is in
-    /// use: it called the host).
+    /// Restarts the idle time of `frame_id`'s live capabilities (the frame
+    /// is in use: it called the host). One that already expired stays
+    /// expired: it is dropped here, never revived.
     pub(super) fn touch_grants(&self, frame_id: &str) {
-        let expires = Instant::now() + RESOURCE_GRANT_IDLE_TTL;
+        let now = Instant::now();
         let mut frames = self.lock_frames();
+        frames
+            .grants
+            .retain(|_, grant| grant.frame_id != frame_id || grant.expires > now);
         for grant in frames.grants.values_mut() {
             if grant.frame_id == frame_id {
-                grant.expires = expires;
+                grant.expires = now + RESOURCE_GRANT_IDLE_TTL;
             }
         }
     }
@@ -282,7 +303,16 @@ impl FrameRegistry {
 
 /// The HTTP answer for `GET <resource origin>/<capability>/<path>`: the file
 /// streamed with the resource headers, or an empty 404.
-pub async fn resource_response(frames: &FrameRegistry, capability: &str, path: &str) -> Response {
+///
+/// The capability is checked again once the file is open, and before every
+/// chunk of the body: closing the frame or revoking its activation cuts off
+/// a response that is still streaming (the body ends short of its
+/// `Content-Length`, so the client sees a failed load, not a complete file).
+pub async fn resource_response(
+    frames: &Arc<FrameRegistry>,
+    capability: &str,
+    path: &str,
+) -> Response {
     let Some(file) = frames.resolve_resource(capability, path).await else {
         return not_found();
     };
@@ -297,7 +327,14 @@ pub async fn resource_response(frames: &FrameRegistry, capability: &str, path: &
             return not_found();
         }
     };
-    let mut response = Response::new(Body::from_stream(ReaderStream::new(handle)));
+    if !frames.resource_grant_stands(capability) {
+        return not_found();
+    }
+    let registry = Arc::clone(frames);
+    let capability = capability.to_owned();
+    let body = ReaderStream::new(handle)
+        .take_while(move |_| std::future::ready(registry.resource_grant_stands(&capability)));
+    let mut response = Response::new(Body::from_stream(body));
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -353,6 +390,18 @@ pub async fn frame_resource(
         return not_found();
     }
     resource_response(state.extensions.frames(), &capability, &path).await
+}
+
+/// `path` (a request path, with or without the `/api` prefix) with the
+/// capability of a frame resource URL replaced, for logs: anyone holding the
+/// URL could read the frame's files while it lives.
+pub fn redact_resource_path(path: &str) -> std::borrow::Cow<'_, str> {
+    for prefix in [SERVER_RESOURCE_PATH, "/extensions/frame/"] {
+        if path.starts_with(prefix) {
+            return std::borrow::Cow::Owned(format!("{prefix}{{capability}}/…"));
+        }
+    }
+    std::borrow::Cow::Borrowed(path)
 }
 
 /// The `Content-Type` of a resource, by its extension; with `nosniff` the

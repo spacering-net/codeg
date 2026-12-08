@@ -36,7 +36,6 @@ use axum::routing::get;
 use axum::Router;
 use codeg_extension::tree_hash::check_package_path;
 use codeg_extension::{ExtError, ExtResult};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use sea_orm::DatabaseConnection;
 use tauri::Manager;
 use tokio::task::JoinHandle;
@@ -44,10 +43,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::resources::{
     apply_resource_headers, is_capability, not_found, resource_response, status_response,
-    SERVER_RESOURCE_PATH,
 };
 use super::FrameRegistry;
-use crate::commands::remote_proxy::connection_redirect_policy;
 use crate::db::service::remote_workspace_connection_service;
 use crate::extensions::ExtensionHost;
 use crate::models::ToHeaderMap;
@@ -60,13 +57,6 @@ const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long shutdown waits for the listener to end.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
-
-/// Characters kept as they are in a path segment sent to a remote.
-const PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
 
 /// The running listener.
 pub struct FrameResourceListener {
@@ -81,8 +71,8 @@ struct ListenerState {
     frames: Weak<FrameRegistry>,
     /// Where the remote connections are.
     db: DatabaseConnection,
-    /// For remote resources: never follows a redirect off the connection's
-    /// origin (its custom headers are credentials).
+    /// For remote resources: follows no redirect (the connection's token and
+    /// custom headers are credentials).
     http: reqwest::Client,
 }
 
@@ -116,8 +106,10 @@ impl FrameResourceListener {
                 ))
             })?
             .port();
+        // No redirect is followed: a hop would carry the connection's
+        // credentials to another path (or origin) than the resource route.
         let http = reqwest::Client::builder()
-            .redirect(connection_redirect_policy())
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(REMOTE_CONNECT_TIMEOUT)
             .build()
             .map_err(|error| {
@@ -273,17 +265,16 @@ async fn remote_resource(
             return status_response(StatusCode::BAD_GATEWAY);
         }
     };
-    let mut url = format!(
-        "{}{SERVER_RESOURCE_PATH}{capability}",
-        connection.base_url.trim_end_matches('/')
-    );
-    for segment in path.split('/') {
-        url.push('/');
-        url.extend(utf8_percent_encode(segment, PATH_SEGMENT));
-    }
+    let Some(url) = remote_resource_url(&connection.base_url, &capability, path) else {
+        tracing::warn!(
+            target: "codeg_lib::extensions::frame",
+            "[extensions] frame resource: remote connection {connection_id} has an unusable URL"
+        );
+        return status_response(StatusCode::BAD_GATEWAY);
+    };
     let answer = state
         .http
-        .get(&url)
+        .get(url)
         .bearer_auth(connection.token.trim())
         .headers(connection.headers.to_header_map())
         .timeout(REMOTE_RESOURCE_TIMEOUT)
@@ -295,7 +286,8 @@ async fn remote_resource(
             tracing::warn!(
                 target: "codeg_lib::extensions::frame",
                 "[extensions] frame resource from remote connection {connection_id}: {}",
-                crate::commands::remote_proxy::request_error_detail(&error)
+                // Without the URL: its path carries the capability.
+                crate::commands::remote_proxy::request_error_detail(&error.without_url())
             );
             return status_response(StatusCode::BAD_GATEWAY);
         }
@@ -321,6 +313,32 @@ async fn remote_resource(
     headers.insert(header::CONTENT_TYPE, content_type);
     apply_resource_headers(headers);
     response
+}
+
+/// `<base_url>/api/extensions/frame/<capability>/<path…>`, each segment
+/// encoded as one path segment under the connection's own base path; `None`
+/// for a base URL with a query or fragment (the route must not end up
+/// inside them) or one that is not `http(s)`.
+pub(super) fn remote_resource_url(
+    base_url: &str,
+    capability: &str,
+    path: &str,
+) -> Option<url::Url> {
+    let mut url = url::Url::parse(base_url.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    {
+        let mut segments = url.path_segments_mut().ok()?;
+        segments
+            .pop_if_empty()
+            .extend(["api", "extensions", "frame", capability])
+            .extend(path.split('/'));
+    }
+    Some(url)
 }
 
 /// A Tauri plugin with only a navigation callback: no webview of this

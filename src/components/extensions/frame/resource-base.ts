@@ -9,7 +9,8 @@
  *   resources itself with the connection's credentials.
  *
  * `null` when there is none (the listener could not start, no server
- * address): the panel then opens single-file (P7a), as before.
+ * address, a server reached by an IPv6 literal): the panel then opens
+ * single-file (P7a), as before.
  */
 
 import { frameResourceBase } from "@/lib/extensions/api"
@@ -25,11 +26,22 @@ export const SERVER_FRAME_RESOURCE_PATH = "/api/extensions/frame/"
 export async function resolveFrameResourceBase(): Promise<string | null> {
   if (!isDesktop()) {
     const server = getServerBaseUrl().replace(/\/+$/, "")
-    return server ? `${server}${SERVER_FRAME_RESOURCE_PATH}` : null
+    // A CSP source cannot name an IPv6 literal host (the backend refuses
+    // such a base): single-file there.
+    if (!server || isIpv6Literal(server)) return null
+    return `${server}${SERVER_FRAME_RESOURCE_PATH}`
   }
   try {
     return await frameResourceBase(getActiveRemoteConnectionId())
   } catch {
     return null
+  }
+}
+
+function isIpv6Literal(origin: string): boolean {
+  try {
+    return new URL(origin).hostname.startsWith("[")
+  } catch {
+    return true
   }
 }

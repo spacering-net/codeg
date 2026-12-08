@@ -2796,7 +2796,9 @@ pub fn build_router_with_srn(
     let api = public_api.merge(api).layer(middleware::from_fn(
         |req: axum::extract::Request, next: Next| async move {
             let method = req.method().clone();
-            let path = req.uri().path().to_string();
+            // A frame resource's path carries its capability: never logged.
+            let path = crate::extensions::frame::resources::redact_resource_path(req.uri().path())
+                .into_owned();
             let request_id = uuid::Uuid::new_v4();
             let span = tracing::info_span!("http", %method, %path, %request_id);
             next.run(req).instrument(span).await
