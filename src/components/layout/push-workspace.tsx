@@ -34,14 +34,7 @@ import {
 import {
   Commit,
   CommitContent,
-  CommitFileAdditions,
-  CommitFileChanges,
-  CommitFileDeletions,
-  CommitFileIcon,
-  CommitFileInfo,
-  CommitFilePath,
   CommitFiles,
-  CommitFileStatus,
   CommitHash,
   CommitHeader,
   CommitInfo,
@@ -49,6 +42,7 @@ import {
   CommitMetadata,
   CommitTimestamp,
 } from "@/components/ai-elements/commit"
+import { CommitFileTreeRowContent } from "@/components/layout/commit-file-tree-row"
 import { DiffViewer } from "@/components/diff/diff-viewer"
 import { ImageDiffView } from "@/components/diff/image-diff-view"
 import { Button } from "@/components/ui/button"
@@ -858,21 +852,14 @@ function PushCommitFilesTree({
         path={node.path}
         title={file.path}
       >
-        <>
-          {/* Leading glyph == the status letter, in the same column as a
-              sibling folder's chevron (no spacer in front of it). */}
-          <CommitFileInfo className="flex-1 min-w-0 gap-1.5">
-            <CommitFileStatus status={mapFileStatus(file.status)}>
-              {file.status}
-            </CommitFileStatus>
-            <CommitFileIcon />
-            <CommitFilePath title={file.path}>{node.name}</CommitFilePath>
-          </CommitFileInfo>
-          <CommitFileChanges>
-            <CommitFileAdditions count={file.additions} />
-            <CommitFileDeletions count={file.deletions} />
-          </CommitFileChanges>
-        </>
+        <CommitFileTreeRowContent
+          path={file.path}
+          name={node.name}
+          status={file.status}
+          statusKind={mapFileStatus(file.status)}
+          additions={file.additions}
+          deletions={file.deletions}
+        />
       </FileTreeFile>
     )
   }

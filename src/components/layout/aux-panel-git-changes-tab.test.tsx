@@ -242,6 +242,11 @@ vi.mock("@/components/ai-elements/file-tree", () => ({
     name: string
     children?: React.ReactNode
   }) => <div>{children ?? name}</div>,
+  FileTreeIcon: ({ children }: { children?: React.ReactNode }) => (
+    <span>{children}</span>
+  ),
+  useFileTreeDepth: () => 1,
+  fileTreeRowIndentStyle: () => ({}),
 }))
 
 function id(n: number): string {

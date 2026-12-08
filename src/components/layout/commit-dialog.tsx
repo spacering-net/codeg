@@ -875,7 +875,7 @@ export function CommitWorkspace({
       return (
         <ContextMenu key={`tracked:${node.path}`}>
           <ContextMenuTrigger>
-            {/* No padding override: the row keeps the primitive's own px-2 so
+            {/* No padding override: the row keeps the primitive's own indent so
                 the checkbox lands in the column a sibling folder spends on its
                 chevron, and both rows end flush on the right. */}
             <FileTreeFile name={node.name} path={node.path}>
@@ -979,7 +979,7 @@ export function CommitWorkspace({
       return (
         <ContextMenu key={`untracked:${node.path}`}>
           <ContextMenuTrigger>
-            {/* No padding override: the row keeps the primitive's own px-2 so
+            {/* No padding override: the row keeps the primitive's own indent so
                 the checkbox lands in the column a sibling folder spends on its
                 chevron, and both rows end flush on the right. */}
             <FileTreeFile name={node.name} path={node.path}>

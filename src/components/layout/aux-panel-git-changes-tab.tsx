@@ -31,19 +31,13 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
-  CommitFileAdditions,
-  CommitFileChanges,
-  CommitFileDeletions,
-  CommitFileIcon,
-  CommitFileInfo,
-  CommitFilePath,
-  CommitFileStatus,
-} from "@/components/ai-elements/commit"
-import {
   FileTree,
   FileTreeFile,
   FileTreeFolder,
+  fileTreeRowIndentStyle,
+  useFileTreeDepth,
 } from "@/components/ai-elements/file-tree"
+import { CommitFileTreeRowContent } from "@/components/layout/commit-file-tree-row"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Textarea } from "@/components/ui/textarea"
@@ -464,14 +458,17 @@ function ChangeTreeOverflowRow({
   label: string
   onReveal: () => void
 }) {
+  // Indented to its sibling rows' depth (rows indent themselves; the folder's
+  // children wrapper adds no inset), so its text starts in their leading
+  // column — under a folder's chevron or a file's icon.
+  const depth = useFileTreeDepth()
   return (
     <button
       type="button"
       onClick={onReveal}
-      className="flex w-full min-w-full items-center gap-1 rounded px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+      className="flex w-full min-w-full items-center gap-1 rounded py-1 pr-2 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+      style={fileTreeRowIndentStyle(depth)}
     >
-      {/* Starts in the same leading column as its sibling rows' first glyph
-          (a folder's chevron, a file's status letter or icon). */}
       <span className="truncate">{label}</span>
     </button>
   )
@@ -1352,23 +1349,14 @@ export function GitChangesTab() {
               path={node.path}
               title={file.path}
             >
-              <>
-                {/* The status letter is this row's LEADING glyph, sitting in
-                    the same column as a sibling folder's chevron — no spacer
-                    in front of it, or every file would hang one glyph right of
-                    the directory it lives in. */}
-                <CommitFileInfo className="flex-1 min-w-0 gap-1.5">
-                  <CommitFileStatus status={mapStatus(file.status)}>
-                    {file.status}
-                  </CommitFileStatus>
-                  <CommitFileIcon />
-                  <CommitFilePath title={file.path}>{node.name}</CommitFilePath>
-                </CommitFileInfo>
-                <CommitFileChanges>
-                  <CommitFileAdditions count={file.additions} />
-                  <CommitFileDeletions count={file.deletions} />
-                </CommitFileChanges>
-              </>
+              <CommitFileTreeRowContent
+                path={file.path}
+                name={node.name}
+                status={file.status}
+                statusKind={mapStatus(file.status)}
+                additions={file.additions}
+                deletions={file.deletions}
+              />
             </FileTreeFile>
           </ContextMenuTrigger>
           <ContextMenuContent>
@@ -1537,15 +1525,8 @@ export function GitChangesTab() {
               path={node.path}
               title={file.path}
             >
-              <>
-                {/* Untracked rows carry no status letter, so the file icon is
-                    the leading glyph and lines up with a sibling folder's
-                    chevron. See the tracked renderer above. */}
-                <CommitFileInfo className="flex-1 min-w-0 gap-1.5">
-                  <CommitFileIcon />
-                  <CommitFilePath title={file.path}>{node.name}</CommitFilePath>
-                </CommitFileInfo>
-              </>
+              {/* Every row here is untracked, so no status column. */}
+              <CommitFileTreeRowContent path={file.path} name={node.name} />
             </FileTreeFile>
           </ContextMenuTrigger>
           <ContextMenuContent>
