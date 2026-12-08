@@ -45837,6 +45837,7 @@ mod tests {
             attempt,
             max_retries,
             retry_delay_ms,
+            ..
         }) = opencode_retry_event(meta.as_object(), now)
         else {
             panic!("retry banner expected");
