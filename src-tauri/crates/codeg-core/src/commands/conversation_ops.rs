@@ -750,9 +750,13 @@ pub async fn create_conversation_core_from(
     // Extensions' `conversation.create.before` (plan §7.6): no lock is held
     // here. The title as given while extensions are off. The committed title
     // is held (its in-flight guard alive) until the row is written.
-    let ext_title =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
-            .await;
+    let ext_title = super::ext_workspace::new_conversation_title(
+        agent_type,
+        Some(folder_id),
+        title.as_deref(),
+        origin.clone(),
+    )
+    .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model = conversation_service::create(conn, folder_id, agent_type, title, git_branch)
         .await
@@ -804,9 +808,13 @@ pub async fn create_chat_channel_conversation_core(
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
-    let ext_title =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
-            .await;
+    let ext_title = super::ext_workspace::new_conversation_title(
+        agent_type,
+        Some(folder_id),
+        title.as_deref(),
+        Some(codeg_extension::hooks::Origin::ChatChannel),
+    )
+    .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model =
         conversation_service::create(conn, folder_id, agent_type, title, git_branch).await?;
@@ -827,9 +835,13 @@ pub async fn create_personal_conversation_core(
     agent_type: AgentType,
     title: Option<String>,
 ) -> Result<conversation::Model, DbError> {
-    let ext_title =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
-            .await;
+    let ext_title = super::ext_workspace::new_conversation_title(
+        agent_type,
+        Some(folder_id),
+        title.as_deref(),
+        Some(codeg_extension::hooks::Origin::Assistant),
+    )
+    .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model = conversation_service::create_personal(conn, folder_id, agent_type, title).await?;
     drop(ext_title);
@@ -857,9 +869,14 @@ pub async fn create_check_conversation_core(
     // Extensions' `conversation.create.before`, as for any conversation of
     // its own (plan §7.6): no lock a host API call could need is held here
     // (the assistant's dispatch calls it under its own `dispatch_lock`).
-    let ext_title =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
-            .await;
+    // No origin: its `conversation.created` reads none from the row either.
+    let ext_title = super::ext_workspace::new_conversation_title(
+        agent_type,
+        Some(folder_id),
+        title.as_deref(),
+        None,
+    )
+    .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model = conversation_service::create_check(
         conn,
@@ -963,8 +980,10 @@ async fn create_chat_conversation_inner(
     // is made: a caller that goes away while the hook runs (a web request
     // dropped) leaves no hidden folder behind. No folder to show yet: the
     // chat's hidden one is made below. The title is read at the insert.
+    // No origin, as its `conversation.created` (the row has none to read).
     let ext_title =
-        super::ext_workspace::new_conversation_title(agent_type, None, title.as_deref()).await;
+        super::ext_workspace::new_conversation_title(agent_type, None, title.as_deref(), None)
+            .await;
     let path = match existing_dir {
         Some(dir) => {
             std::fs::create_dir_all(dir).map_err(AppCommandError::io)?;
@@ -2169,6 +2188,21 @@ mod tests {
             kind: codeg_extension::hooks::ConversationCreateKind::Regular,
             parent_conversation_id: None,
             title: Some(title.to_owned()),
+            origin: None,
+        }
+    }
+
+    /// [`regular_input`] from `origin` (CCR E2Efix6-1: the same as its
+    /// `conversation.created` says).
+    fn regular_input_from(
+        agent: &str,
+        folder_id: Option<i32>,
+        title: &str,
+        origin: codeg_extension::hooks::Origin,
+    ) -> codeg_extension::hooks::workspace::ConversationCreateInput {
+        codeg_extension::hooks::workspace::ConversationCreateInput {
+            origin: Some(origin),
+            ..regular_input(agent, folder_id, title)
         }
     }
 
@@ -2232,10 +2266,11 @@ mod tests {
         assert_eq!(channel.git_branch.as_deref(), Some("main"));
         assert_eq!(
             titles_asked(&hooks),
-            vec![regular_input(
+            vec![regular_input_from(
                 "claude_code",
                 Some(folder_id),
-                "fix the build"
+                "fix the build",
+                codeg_extension::hooks::Origin::ChatChannel,
             )]
         );
     }
@@ -2261,10 +2296,11 @@ mod tests {
         assert_eq!(segment.kind, conversation::ConversationKind::Personal);
         assert_eq!(
             titles_asked(&hooks),
-            vec![regular_input(
+            vec![regular_input_from(
                 "codex",
                 Some(folder_id),
-                "Personal agent · 1"
+                "Personal agent · 1",
+                codeg_extension::hooks::Origin::Assistant,
             )]
         );
     }

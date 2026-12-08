@@ -109,6 +109,26 @@ pub trait SecretBackend: Send + Sync {
     ) -> Result<(), SecretBackendError>;
 }
 
+/// What the system keychain is on this platform, and what it needs: said
+/// with every failure of it, because an extension with a secret setting does
+/// not run without it (E2E-D: "installed, but not running").
+const KEYRING_HINT: &str = if cfg!(target_os = "linux") {
+    "the system keychain is not available (Linux needs a running Secret \
+     Service, such as GNOME Keyring or KWallet); start one, then restart the \
+     extension"
+} else if cfg!(target_os = "macos") {
+    "the login keychain could not be used; unlock it, then restart the extension"
+} else {
+    "the Windows Credential Manager could not be used; restart the extension \
+     once it is"
+};
+
+/// [`unavailable`] for the system keychain: its own message, then
+/// [`KEYRING_HINT`].
+fn keyring_unavailable(message: String) -> SecretBackendError {
+    unavailable(format!("{message}. {KEYRING_HINT}"))
+}
+
 /// The desktop backend: the OS keyring (`keyring_store::{get,set,delete}_secret_in`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KeyringSecrets;
@@ -122,7 +142,7 @@ impl SecretBackend for KeyringSecrets {
     ) -> Result<Option<SecretValue>, SecretBackendError> {
         crate::keyring_store::get_secret_in(store.keyring_service(), &secret_account(instance, key))
             .map(|value| value.map(SecretValue::new))
-            .map_err(unavailable)
+            .map_err(keyring_unavailable)
     }
 
     fn set(
@@ -137,7 +157,7 @@ impl SecretBackend for KeyringSecrets {
             &secret_account(instance, key),
             value.expose(),
         )
-        .map_err(unavailable)
+        .map_err(keyring_unavailable)
     }
 
     fn delete(
@@ -150,7 +170,7 @@ impl SecretBackend for KeyringSecrets {
             store.keyring_service(),
             &secret_account(instance, key),
         )
-        .map_err(unavailable)
+        .map_err(keyring_unavailable)
     }
 }
 

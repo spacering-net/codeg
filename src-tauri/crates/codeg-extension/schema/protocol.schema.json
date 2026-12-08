@@ -966,6 +966,17 @@
             "null"
           ],
           "description": "The title Codeg would give it, if it has one yet (a conversation\ncreated by sending a prompt is titled from the prompt)."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who creates it, when known: the same as the `origin` of the\n`conversation.created` that follows (an IM chat channel's is\n`chatChannel`, an ask `user`, a personal assistant's session\n`assistant`, `codeg-cli run` `cli`, an automation `automation`, an\nextension `extension`; a prompt sent without a conversation, its\nsender's)."
         }
       },
       "required": [

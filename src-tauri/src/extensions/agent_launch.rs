@@ -188,16 +188,7 @@ impl PreparedAgentLaunch for AgentLauncher {
         // when the work itself finished (it is never started).
         stop.check()?;
         let prepared = prepared?;
-        if !runs_literally(&prepared.program) {
-            return Err(unsupported_entry(
-                &entry.id,
-                format!(
-                    "Windows would not start its executable {} as named (a batch \
-                     file, or one with a sibling `.exe` started in its place)",
-                    prepared.program.display()
-                ),
-            ));
-        }
+        check_runs_as_named(&entry.id, &prepared)?;
         if !self.gate.is_valid(&entry.activation) {
             return Err(AgentLaunchError::Revoked {
                 agent: entry.id.clone(),
@@ -219,6 +210,32 @@ struct Prepared {
     program: PathBuf,
     args: Vec<String>,
     env: BTreeMap<String, String>,
+    /// `program` is the node [`find_node`] found (a JavaScript entry): it
+    /// passed the rules every Node launch of an extension shares (a
+    /// `node.cmd` included, E2E-E W-2), not the stricter ones for an entry
+    /// the package or a download supplies.
+    found_node: bool,
+}
+
+/// Refuses a prepared command Windows would not start as named
+/// ([`runs_literally`]). The node [`find_node`] found is checked by
+/// `find_node` itself, with the same rules as the extension's process and
+/// its MCP servers: a `node.cmd` runs there as it does for them.
+fn check_runs_as_named(
+    agent: &ExtensionAgentId,
+    prepared: &Prepared,
+) -> Result<(), AgentLaunchError> {
+    if prepared.found_node || runs_literally(&prepared.program) {
+        return Ok(());
+    }
+    Err(unsupported_entry(
+        agent,
+        format!(
+            "Windows would not start its executable {} as named (a batch \
+             file, or one with a sibling `.exe` started in its place)",
+            prepared.program.display()
+        ),
+    ))
 }
 
 impl AgentLauncher {
@@ -246,6 +263,7 @@ impl AgentLauncher {
                 program: node.path,
                 args,
                 env: bundled.env.clone(),
+                found_node: true,
             });
         }
         let Some(file) = PlatformKey::current().and_then(|platform| bundled.binary.get(&platform))
@@ -263,6 +281,7 @@ impl AgentLauncher {
             program: path,
             args: bundled.args.clone(),
             env: bundled.env.clone(),
+            found_node: false,
         })
     }
 
@@ -356,12 +375,14 @@ impl AgentLauncher {
                     program: node.path,
                     args,
                     env,
+                    found_node: true,
                 })
             }
             Ok(EntryKind::Native) => Ok(Prepared {
                 program: script,
                 args: npx.args.clone(),
                 env: npx.env.clone(),
+                found_node: false,
             }),
             Err(reason) => Err(unsupported_shebang(agent, reason)),
         }
@@ -555,6 +576,7 @@ impl AgentLauncher {
             program,
             args: uvx.args.clone(),
             env: uvx.env.clone(),
+            found_node: false,
         })
     }
 
@@ -668,6 +690,7 @@ impl AgentLauncher {
             program,
             args: artifact.args.clone(),
             env: artifact.env.clone(),
+            found_node: false,
         })
     }
 
@@ -1909,6 +1932,33 @@ mod tests {
 
     fn agent_id() -> ExtensionAgentId {
         ExtensionAgentId::new(ext_id("acme.board"), "helper").expect("valid agent id")
+    }
+
+    // E2Efix6 (E2E-E W-2): the node `find_node` found runs the agent even
+    // when it is a `node.cmd` (as it runs the extension's process and its MCP
+    // servers); a batch file the package supplies is still refused on
+    // Windows.
+    #[test]
+    fn agent_launch_found_node_batch_file_passes_the_entry_check() {
+        let prepared = |program: &str, found_node: bool| Prepared {
+            program: PathBuf::from(program),
+            args: vec!["C:/pkg/agent.js".to_owned()],
+            env: BTreeMap::new(),
+            found_node,
+        };
+        assert!(
+            check_runs_as_named(&agent_id(), &prepared("C:/mise/shims/node.cmd", true)).is_ok()
+        );
+        assert!(check_runs_as_named(&agent_id(), &prepared("C:/pkg/agent.exe", false)).is_ok());
+        let supplied = check_runs_as_named(&agent_id(), &prepared("C:/pkg/agent.cmd", false));
+        if cfg!(windows) {
+            assert!(
+                matches!(&supplied, Err(AgentLaunchError::UnsupportedEntry { .. })),
+                "{supplied:?}"
+            );
+        } else {
+            assert!(supplied.is_ok(), "Unix runs the file it names");
+        }
     }
 
     fn entry_for(

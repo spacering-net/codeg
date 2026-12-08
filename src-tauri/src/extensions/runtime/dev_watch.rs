@@ -76,6 +76,14 @@ pub enum DevWatchError {
     Ext(#[from] ExtError),
 }
 
+/// Where a watch reports what it could not watch once it is under way (the
+/// folder or one of its subdirectories, e.g. the system's inotify watches
+/// used up): the coordinator writes it into the extension's log, the one
+/// `codeg-cli extension dev` follows (E2E-E L-4), so the developer learns
+/// that changes will not reload. Called from the watch's task: must not
+/// block.
+pub type WatchProblems = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// One watched folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchedFolder {
@@ -128,8 +136,14 @@ impl DevWatcher {
         generation: LinkGeneration,
         folder: &Path,
     ) -> Result<(), DevWatchError> {
-        self.watch_while(extension, generation, folder, || true)
-            .map(|_| ())
+        self.watch_while(
+            extension,
+            generation,
+            folder,
+            || true,
+            Arc::new(|_: &str| {}),
+        )
+        .map(|_| ())
     }
 
     /// [`DevWatcher::watch`], registered only if `still_wanted` (called under
@@ -138,12 +152,16 @@ impl DevWatcher {
     /// unlink revokes in the gate before it unwatches, so a start that
     /// overlaps it either sees the revocation here and registers nothing, or
     /// registers first and is then unwatched.
+    ///
+    /// What cannot be watched once the registration runs goes to `problems`
+    /// as well as to Codeg's log (a failure before, the returned error).
     pub fn watch_while(
         &self,
         extension: &ExtensionId,
         generation: LinkGeneration,
         folder: &Path,
         still_wanted: impl FnOnce() -> bool,
+        problems: WatchProblems,
     ) -> Result<bool, DevWatchError> {
         if !folder.is_dir() {
             return Err(DevWatchError::NotADirectory(folder.to_path_buf()));
@@ -195,13 +213,24 @@ impl DevWatcher {
                 tokio::task::spawn_blocking(move || register(&mut lock(&*registering), &root))
                     .await;
             match registered {
-                Ok(Ok(())) => {}
+                Ok(Ok(unwatched)) => {
+                    for problem in unwatched {
+                        (*problems)(&format!(
+                            "changes there will not reload the extension: {problem}"
+                        ));
+                    }
+                }
                 Ok(Err(error)) => {
                     tracing::warn!(
                         target: "codeg_lib::extensions::runtime",
                         "[extensions] cannot watch the development folder {}: {error}",
                         canonical.display()
                     );
+                    (*problems)(&format!(
+                        "the development folder {} is not watched, so changes will not \
+                         reload the extension: {error}",
+                        canonical.display()
+                    ));
                     return;
                 }
                 Err(error) => {
@@ -321,11 +350,13 @@ impl DevWatcher {
 }
 
 /// Registers `root` without recursion and each of its subdirectories (not
-/// ignored, not a symbolic link) recursively. Blocking.
-fn register(watcher: &mut RecommendedWatcher, root: &Path) -> notify::Result<()> {
+/// ignored, not a symbolic link) recursively. Blocking. Returns, for each
+/// subdirectory that could not be watched, what went wrong (logged too).
+fn register(watcher: &mut RecommendedWatcher, root: &Path) -> notify::Result<Vec<String>> {
     watcher.watch(root, RecursiveMode::NonRecursive)?;
+    let mut unwatched = Vec::new();
     let Ok(entries) = std::fs::read_dir(root) else {
-        return Ok(());
+        return Ok(unwatched);
     };
     for entry in entries.flatten() {
         let Ok(kind) = entry.file_type() else {
@@ -340,9 +371,10 @@ fn register(watcher: &mut RecommendedWatcher, root: &Path) -> notify::Result<()>
                 "[extensions] cannot watch {}: {error}",
                 entry.path().display()
             );
+            unwatched.push(format!("cannot watch {}: {error}", entry.path().display()));
         }
     }
-    Ok(())
+    Ok(unwatched)
 }
 
 fn is_ignored_name(name: &OsStr) -> bool {

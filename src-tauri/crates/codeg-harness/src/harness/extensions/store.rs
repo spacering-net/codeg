@@ -40,6 +40,8 @@ use codeg_extension::install::{
 };
 use codeg_extension::layout::{new_op_id, ExtensionsLayout, DEV_DIR_NAME};
 use codeg_extension::manifest::{parse_manifest, Manifest, MANIFEST_FILE_NAME};
+#[cfg(unix)]
+use codeg_extension::manifest::{AgentDistribution, PackagePath, RuntimeSpec};
 use codeg_extension::settings::{SettingsGeneration, SettingsSnapshot};
 use codeg_extension::tree_hash::{digest_tree, ExecutableBits, TreeHashError};
 
@@ -443,6 +445,64 @@ pub fn place_revision(
     Ok(placement)
 }
 
+/// Unix: gives the files `manifest` starts as programs (every platform's
+/// `runtime.binary`, its bundled agents' binaries, its MCP servers' command
+/// files) an execute bit, on disk, in the revision `dir` just placed. A
+/// package zipped on Windows, or by a tool that drops the modes, has none,
+/// and the system would refuse to start them (E2E-E L-1).
+///
+/// The tree hash is not touched: it keeps the execute bits as the package
+/// had them (the record's `executables`), so the same package hashes the
+/// same on every platform and from every source, and the eligibility check
+/// (which hashes with those recorded bits) still finds it intact. A file
+/// that cannot be changed is logged; starting it then fails with the
+/// system's reason. No-op elsewhere.
+pub fn make_entry_points_executable(dir: &Path, manifest: &Manifest) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for entry in program_entries(manifest) {
+            let path = entry.to_path(dir);
+            // A link is left alone: only a regular file of the package.
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() || meta.permissions().mode() & 0o111 == 0o111 {
+                continue;
+            }
+            if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o755)) {
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::store",
+                    "[extensions] {} could not be made executable: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, manifest);
+    }
+}
+
+/// The package files `manifest` starts as programs, for every platform.
+#[cfg(unix)]
+fn program_entries(manifest: &Manifest) -> Vec<&PackagePath> {
+    let mut entries: Vec<&PackagePath> = Vec::new();
+    if let Some(RuntimeSpec::Binary { binary }) = &manifest.runtime {
+        entries.extend(binary.values());
+    }
+    for server in &manifest.contributes.mcp {
+        entries.extend(server.command.file());
+    }
+    for agent in &manifest.contributes.agents {
+        if let AgentDistribution::Bundled(bundled) = &agent.distribution {
+            entries.extend(bundled.binary.values());
+        }
+    }
+    entries
+}
+
 /// Whether `installs/<id>/<content>/` is still the tree it was installed as
 /// (its tree hash equals `content`). `Ok(false)` also when it is missing.
 pub fn revision_intact(
@@ -461,18 +521,272 @@ pub fn trash(layout: &ExtensionsLayout, path: &Path) -> Result<(), InstallError>
     atomic::discard_dir(path, &layout.trash_dir()).map_err(io_at(path))
 }
 
+/// Moves `dir` into `.trash/` (out of sight in one step), then deletes it
+/// there; a delete that fails leaves it in `.trash/`, which the next startup
+/// empties. `Ok` once it is out of sight, or when it does not exist; `Err`
+/// when it cannot be looked at or moved: on Windows, while another program
+/// has a file in it open without sharing its deletion (an editor, a
+/// terminal working in it, a virus scanner; `atomic::rename` already retries
+/// a few times).
+fn put_away(layout: &ExtensionsLayout, dir: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    let trash_dir = layout.trash_dir();
+    atomic::create_dir_all_durable(&trash_dir)?;
+    let name = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "dir".to_owned());
+    let aside = trash_dir.join(format!("{name}-{}", new_op_id()));
+    atomic::rename(dir, &aside)?;
+    if let Some(parent) = dir.parent() {
+        let _ = atomic::sync_dir(parent);
+    }
+    if let Err(error) = atomic::remove_dir_all_if_exists(&aside) {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::store",
+            "[extensions] {} stays in the trash until the next startup: {error}",
+            aside.display()
+        );
+    }
+    Ok(())
+}
+
+/// [`put_away`], a failure logged. Returns whether it is out of sight.
+fn put_away_or_keep(layout: &ExtensionsLayout, dir: &Path) -> bool {
+    match put_away(layout, dir) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::store",
+                "[extensions] {} stays until the next startup: {error}",
+                dir.display()
+            );
+            false
+        }
+    }
+}
+
+/// The file, in the extensions root, listing the directories uninstalls
+/// left behind ([`remove_extension_files`]). Only what it lists is removed
+/// later: a directory is never deleted for merely having no record (a lost
+/// or unreadable `records.json` must not cost the extensions' data).
+const LEFTOVERS_FILE_NAME: &str = "uninstall-leftovers.json";
+
+/// The format [`Leftovers`] is written in.
+const LEFTOVERS_FORMAT: u32 = 1;
+
+/// [`LEFTOVERS_FILE_NAME`]: directories an uninstall could not remove, each
+/// written `<kind>/<id>` ([`Leftover::name`]).
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Leftovers {
+    format: u32,
+    #[serde(default)]
+    dirs: BTreeSet<String>,
+}
+
+/// Which directory of an installed extension a list entry names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftoverKind {
+    Install,
+    Data,
+    Settings,
+}
+
+impl LeftoverKind {
+    const ALL: [LeftoverKind; 3] = [
+        LeftoverKind::Install,
+        LeftoverKind::Data,
+        LeftoverKind::Settings,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            LeftoverKind::Install => "installs",
+            LeftoverKind::Data => "data",
+            LeftoverKind::Settings => "settings",
+        }
+    }
+
+    /// The directory itself, always built by the layout (never from the
+    /// file's text): nothing outside these three can be named.
+    fn dir(self, layout: &ExtensionsLayout, id: &ExtensionId) -> PathBuf {
+        let instance = InstanceId::installed(id.clone());
+        match self {
+            LeftoverKind::Install => layout.install_dir(id),
+            LeftoverKind::Data => layout.data_dir(&instance),
+            LeftoverKind::Settings => layout.settings_dir(&instance),
+        }
+    }
+
+    fn name(self, id: &ExtensionId) -> String {
+        format!("{}/{}", self.as_str(), id.as_str())
+    }
+
+    /// An entry of the file: exactly `<kind>/<valid extension id>`;
+    /// anything else (a path, `..`, a drive) is `None` and is dropped.
+    fn parse(name: &str) -> Option<(LeftoverKind, ExtensionId)> {
+        let (kind, id) = name.split_once('/')?;
+        let kind = LeftoverKind::ALL
+            .into_iter()
+            .find(|candidate| candidate.as_str() == kind)?;
+        // A valid id has no separator, `..` or drive in it.
+        let id = ExtensionId::new(id).ok()?;
+        Some((kind, id))
+    }
+}
+
+fn leftovers_file(layout: &ExtensionsLayout) -> PathBuf {
+    layout.root().join(LEFTOVERS_FILE_NAME)
+}
+
+/// The list as it is (missing: empty). Errors: it cannot be read, or a
+/// newer Codeg wrote it.
+fn read_leftovers(layout: &ExtensionsLayout) -> Result<Leftovers, InstallError> {
+    let path = leftovers_file(layout);
+    let storage = |message: String| InstallError::Storage {
+        message: format!("{}: {message}", path.display()),
+    };
+    let list = match atomic::read_if_exists(&path).map_err(io_at(&path))? {
+        None => Leftovers {
+            format: LEFTOVERS_FORMAT,
+            dirs: BTreeSet::new(),
+        },
+        Some(bytes) => serde_json::from_slice::<Leftovers>(&bytes)
+            .map_err(|error| storage(format!("cannot be read: {error}")))?,
+    };
+    if list.format > LEFTOVERS_FORMAT {
+        return Err(storage("was written by a newer Codeg".to_owned()));
+    }
+    Ok(list)
+}
+
+/// Writes the list durably (removes the file when it is empty). Under the
+/// lock.
+fn write_leftovers(layout: &ExtensionsLayout, list: &Leftovers) -> Result<(), InstallError> {
+    let path = leftovers_file(layout);
+    if list.dirs.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(InstallError::Io { path, error })
+            }
+            _ => Ok(()),
+        };
+    }
+    atomic::write_json(
+        &path,
+        &Leftovers {
+            format: LEFTOVERS_FORMAT,
+            dirs: list.dirs.clone(),
+        },
+    )
+    .map_err(io_at(&path))
+}
+
+/// Startup recovery, under the lock: puts away every listed directory that
+/// is still there; what is gone (or put away now) leaves the list. One whose
+/// id a record names again (a backup restored meanwhile) only leaves the
+/// list: it is that install's now. An entry that is not `<kind>/<id>` is
+/// dropped untouched. Never fails: what cannot be done is logged and tried
+/// at the next startup.
+fn remove_leftovers(layout: &ExtensionsLayout, records: &InstallRecords) {
+    let mut list = match read_leftovers(layout) {
+        Ok(list) => list,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::store",
+                "[extensions] what uninstalls left behind is not removed: {error}"
+            );
+            return;
+        }
+    };
+    if list.dirs.is_empty() {
+        return;
+    }
+    list.dirs.retain(|name| match LeftoverKind::parse(name) {
+        None => false,
+        Some((_, id)) if records.get(&id).is_some() => false,
+        Some((kind, id)) => !put_away_or_keep(layout, &kind.dir(layout, &id)),
+    });
+    if let Err(error) = write_leftovers(layout, &list) {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::store",
+            "[extensions] the list of what uninstalls left behind is not updated: {error}"
+        );
+    }
+}
+
 /// Removes everything of an uninstalled extension under the lock: its
 /// revision directories, data directory and settings snapshots.
+///
+/// A directory another program holds open (Windows) does not fail it (E2E-E
+/// W-1): it stays where it is, logged and listed in [`LEFTOVERS_FILE_NAME`].
+/// The next startup's [`recover`] removes what is listed, as it removes an
+/// old revision an update could not; a fresh install of the id before that
+/// removes it first ([`discard_leftovers`]).
+///
+/// Errors: only when the list cannot be read or written while something
+/// was left behind. The caller then keeps the record (and its uninstall
+/// intent, which the next uninstall or startup finishes): an uninstall is
+/// committed only with what it left behind on the list.
 pub fn remove_extension_files(
     layout: &ExtensionsLayout,
     guard: &StoreGuard,
     id: &ExtensionId,
 ) -> Result<(), InstallError> {
     let _ = guard;
-    let instance = InstanceId::installed(id.clone());
-    trash(layout, &layout.install_dir(id))?;
-    trash(layout, &layout.data_dir(&instance))?;
-    trash(layout, &layout.settings_dir(&instance))
+    let left: Vec<String> = LeftoverKind::ALL
+        .into_iter()
+        .filter(|kind| !put_away_or_keep(layout, &kind.dir(layout, id)))
+        .map(|kind| kind.name(id))
+        .collect();
+    if left.is_empty() {
+        return Ok(());
+    }
+    let mut list = read_leftovers(layout)?;
+    list.dirs.extend(left);
+    write_leftovers(layout, &list)
+}
+
+/// A fresh install of `id` (no record names it), under the lock: removes the
+/// data directory and settings snapshots an earlier uninstall left behind
+/// (listed by [`remove_extension_files`]), and takes them off the list,
+/// before the new record is written, so the new install neither inherits
+/// them nor has its own removed later. Directories not on the list are left
+/// alone.
+///
+/// Errors: [`InstallError::Io`] when a listed one still cannot be moved
+/// (another program has a file in it open: close it and install again), or
+/// when the list cannot be read or updated.
+pub fn discard_leftovers(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    id: &ExtensionId,
+) -> Result<(), InstallError> {
+    let _ = guard;
+    let mut list = read_leftovers(layout)?;
+    let mut changed = false;
+    for kind in LeftoverKind::ALL {
+        let name = kind.name(id);
+        if !list.dirs.contains(&name) {
+            continue;
+        }
+        // The revision directory is the placement's to replace or reuse.
+        if kind != LeftoverKind::Install {
+            let dir = kind.dir(layout, id);
+            put_away(layout, &dir).map_err(io_at(&dir))?;
+        }
+        list.dirs.remove(&name);
+        changed = true;
+    }
+    if changed {
+        write_leftovers(layout, &list)?;
+    }
+    Ok(())
 }
 
 /// The names of the entries of `dir` (none when it is missing).
@@ -533,7 +847,16 @@ pub fn recover(
     report.staging_removed = child_names(&staging)?.len();
     atomic::remove_dir_all_if_exists(&staging).map_err(io_at(&staging))?;
     let trash_dir = layout.trash_dir();
-    atomic::remove_dir_all_if_exists(&trash_dir).map_err(io_at(&trash_dir))?;
+    // Out of sight already: what another program still holds (Windows) is
+    // tried again at the next startup instead of keeping this one from
+    // starting any extension.
+    if let Err(error) = atomic::remove_dir_all_if_exists(&trash_dir) {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::store",
+            "[extensions] the trash {} is not empty yet: {error}",
+            trash_dir.display()
+        );
+    }
 
     // Revisions: keep what each record names (current and previous).
     let mut kept: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -544,25 +867,32 @@ pub fn recover(
             revisions.insert(previous.content_sha256.as_str().to_owned());
         }
     }
+    // A directory another program still holds (Windows) stays for the next
+    // startup rather than keeping this one from starting any extension.
     let installs = layout.installs_dir();
     for id in child_names(&installs)? {
         let dir = installs.join(&id);
         let revisions = child_names(&dir)?;
         match kept.get(&id) {
             None => {
-                for revision in &revisions {
-                    report.revisions_removed.push(format!("{id}/{revision}"));
+                if put_away_or_keep(layout, &dir) {
+                    for revision in &revisions {
+                        report.revisions_removed.push(format!("{id}/{revision}"));
+                    }
                 }
-                trash(layout, &dir)?;
             }
             Some(names) => {
                 for revision in revisions.iter().filter(|name| !names.contains(*name)) {
-                    trash(layout, &dir.join(revision))?;
-                    report.revisions_removed.push(format!("{id}/{revision}"));
+                    if put_away_or_keep(layout, &dir.join(revision)) {
+                        report.revisions_removed.push(format!("{id}/{revision}"));
+                    }
                 }
             }
         }
     }
+
+    // What uninstalls could not remove (E2E-E W-1), as they listed it.
+    remove_leftovers(layout, &records);
 
     // Settings snapshots: keep the one each record names.
     let settings = layout
@@ -578,8 +908,9 @@ pub fn recover(
             .ok()
             .and_then(|id| records.get(&id).cloned());
         let Some(record) = record else {
-            report.snapshots_removed += files.len();
-            trash(layout, &dir)?;
+            if put_away_or_keep(layout, &dir) {
+                report.snapshots_removed += files.len();
+            }
             continue;
         };
         let current = record.settings.map(|binding| binding.generation);
@@ -591,7 +922,13 @@ pub fn recover(
             match fs::remove_file(&path) {
                 Ok(()) => report.snapshots_removed += 1,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(InstallError::Io { path, error }),
+                // Like a directory it cannot move: kept for the next
+                // startup, never a reason to start no extension at all.
+                Err(error) => tracing::warn!(
+                    target: "codeg_lib::harness::extensions::store",
+                    "[extensions] the old settings snapshot {} stays until the next startup: {error}",
+                    path.display()
+                ),
             }
         }
     }
@@ -769,6 +1106,31 @@ mod tests {
         ));
         assert!(save_records(&layout, &guard, &InstallRecords::empty()).is_err());
         assert_eq!(fs::read(layout.records_file()).expect("read"), bytes);
+    }
+
+    // E2Efix6 (Codex round 4): the list of what uninstalls left behind can
+    // only ever name an installed extension's own three directories; any
+    // other text (a path, `..`, a drive) is dropped, never followed.
+    #[test]
+    fn store_leftover_entries_name_only_an_extensions_own_directories() {
+        let (kind, id) = LeftoverKind::parse("data/acme.board").expect("an entry");
+        assert_eq!(kind, LeftoverKind::Data);
+        assert_eq!(id.as_str(), "acme.board");
+        assert!(LeftoverKind::parse("installs/acme.board").is_some());
+        assert!(LeftoverKind::parse("settings/acme.board").is_some());
+        for refused in [
+            "data/../outside",
+            "data/acme.board/../../etc",
+            "../data/acme.board",
+            "data/C:\\Windows",
+            "data//acme.board",
+            "data/dev/acme.board",
+            "trash/acme.board",
+            "data",
+            "data/",
+        ] {
+            assert!(LeftoverKind::parse(refused).is_none(), "{refused}");
+        }
     }
 
     #[test]

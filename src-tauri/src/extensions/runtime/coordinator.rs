@@ -87,7 +87,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::dev_watch::DevWatcher;
+use super::dev_watch::{DevWatcher, WatchProblems};
 use super::process::{
     find_node, launch_command, restart_delay, ExitNotice, LaunchCommand, LogSink, ProcessError,
     ProcessSupervisor, SpawnMode, SpawnedProcess,
@@ -1106,6 +1106,15 @@ impl Coordinator {
             }
         };
         drop(attach);
+        // A handshake that failed says how its process ended, if it did right
+        // away (E2E-E L-1); waited for while `abandoned` still cleans up.
+        let result = match result {
+            Ok(Err(mut error)) => {
+                error.message = with_exit(error.message, exit.clone()).await;
+                Ok(Err(error))
+            }
+            other => other,
+        };
         // Decided: from here on this function cleans up itself.
         abandoned.disarm();
 
@@ -2202,15 +2211,32 @@ impl Coordinator {
             // Only while the activation is current, checked under the
             // watcher's lock: an unlink that revoked it meanwhile has
             // unwatched already (or unwatches after this registers).
+            // E2Efix6 (E2E-E L-4): what cannot be watched reaches the
+            // extension's log too, the one `codeg-cli extension dev` follows,
+            // not only Codeg's.
+            let logs = Arc::clone(&self.deps.logs);
+            let watched = instance.clone();
+            let problems: WatchProblems = Arc::new(move |problem: &str| {
+                logs.append(&watched, LogLevel::Warn, LogSource::Host, problem);
+            });
             if let Err(error) = self.deps.dev_watch.watch_while(
                 instance.extension_id(),
                 *link_generation,
                 &spec.package_dir,
                 || self.deps.gate.is_valid(&activation),
+                problems,
             ) {
                 tracing::warn!(
                     target: "codeg_lib::extensions::runtime",
                     "[extensions] {instance}: the development folder is not watched: {error}"
+                );
+                self.host_line(
+                    &instance,
+                    LogLevel::Warn,
+                    &format!(
+                        "the development folder is not watched, so changes will not reload \
+                         the extension: {error}"
+                    ),
                 );
             }
         }
@@ -2766,6 +2792,30 @@ fn process_error(instance: &InstanceId, error: ProcessError) -> LifecycleError {
     }
 }
 
+/// How long a failed handshake waits to learn how its process ended.
+const EXIT_REPORT_WAIT: Duration = Duration::from_millis(500);
+
+/// `message` (why a handshake failed), with how the process ended when it
+/// ended right away: a process that exits before it answers says more than
+/// "the extension's stdout ended" (E2E-E L-1). On Unix, 126 and 127 are what
+/// a program that could not be executed at all usually ends with.
+async fn with_exit(message: String, mut exit: watch::Receiver<Option<ProcessExit>>) -> String {
+    let ended: Option<ProcessExit> =
+        match tokio::time::timeout(EXIT_REPORT_WAIT, exit.wait_for(Option::is_some)).await {
+            Ok(Ok(ended)) => ended.clone(),
+            _ => None,
+        };
+    let Some(ended) = ended else {
+        return message;
+    };
+    let hint = if cfg!(unix) && matches!(ended.code, Some(126 | 127)) {
+        "; it could not be executed: check its execute permission and interpreter"
+    } else {
+        ""
+    };
+    format!("{message} (the process ended: {}{hint})", ended.description)
+}
+
 /// A start whose process twice did not take the settings replaced while it
 /// started.
 fn not_taken(activation: &ActivationRef) -> LifecycleError {
@@ -3006,6 +3056,7 @@ mod tests {
         observer: Arc<RecordingObserver>,
         dev_watch: Arc<DevWatcher>,
         switch: ExtensionsSwitch,
+        logs: Arc<ExtensionLogs>,
     }
 
     fn harness_with(transport: Arc<dyn TransportLifecycle>, emitter: EventEmitter) -> Harness {
@@ -3044,6 +3095,7 @@ mod tests {
             observer,
             dev_watch,
             switch,
+            logs,
         }
     }
 
@@ -4489,6 +4541,56 @@ mod tests {
             .await
             .expect("revoke");
         assert!(!h.dev_watch.is_watching(&extension));
+    }
+
+    // E2Efix6 (E2E-E L-1): a handshake that failed because the process
+    // ended says how it ended, not only that its stdout ended.
+    #[tokio::test]
+    async fn runtime_coordinator_failed_handshake_says_how_the_process_ended() {
+        let (ended, exit) = watch::channel(None);
+        ended.send_replace(Some(ProcessExit {
+            code: Some(127),
+            description: "exit status: 127".to_owned(),
+        }));
+        let message = with_exit("the extension's stdout ended".to_owned(), exit).await;
+        assert!(
+            message.starts_with("the extension's stdout ended"),
+            "{message}"
+        );
+        assert!(message.contains("exit status: 127"), "{message}");
+        if cfg!(unix) {
+            assert!(message.contains("could not be executed"), "{message}");
+        }
+
+        // Still running (a handshake that timed out): the message as it was.
+        let (_running, exit) = watch::channel(None);
+        assert_eq!(with_exit("timed out".to_owned(), exit).await, "timed out");
+    }
+
+    // E2Efix6 (E2E-E L-4): a development folder that cannot be watched is
+    // said in the extension's log (what `codeg-cli extension dev` follows),
+    // not only in Codeg's.
+    #[tokio::test]
+    async fn runtime_coordinator_dev_folder_not_watched_is_said_in_the_extension_log() {
+        let h = harness(FakeTransport::new());
+        let folder = tempfile::tempdir().expect("tempdir");
+        let mut spec = activation_spec("dev:acme.board", on_demand("acme.board"));
+        spec.package_dir = folder.path().join("gone");
+        spec.revision = Revision::Dev {
+            link_generation: LinkGeneration::new(3),
+        };
+        let instance = spec.instance.clone();
+        start(&h, spec).await;
+
+        assert!(!h.dev_watch.is_watching(instance.extension_id()));
+        let page = h.logs.read(&instance, 0);
+        assert!(
+            page.lines.iter().any(|line| line.source == LogSource::Host
+                && line.level == LogLevel::Warn
+                && line.message.contains("not watched")),
+            "{:?}",
+            page.lines
+        );
     }
 
     #[tokio::test]

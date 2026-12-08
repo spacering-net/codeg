@@ -528,6 +528,12 @@ pub struct InstallConfirmResponse {
     pub enabled: bool,
     /// Whether it waits for the user to fix its settings before it can run.
     pub settings_need_repair: bool,
+    /// Installed and enabled, but it did not start: why (e.g. the system
+    /// keychain its secret settings live in is not available, or no Node.js).
+    /// The extension list shows the same as its status.
+    // CCR(E2Efix6-2)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_running: Option<String>,
 }
 
 /// Body of [`route::PREVIEW_DISCARD`].

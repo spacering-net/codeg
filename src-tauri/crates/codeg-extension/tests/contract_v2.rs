@@ -445,11 +445,26 @@ fn contract_v2_workspace_hook_outputs_decode() {
         kind: ConversationCreateKind::Regular,
         parent_conversation_id: None,
         title: Some("Fix the build".to_owned()),
+        origin: None,
     });
     assert_eq!(
         serde_json::to_value(&conversation).expect("serialize")["payload"],
         json!({ "agent": "codex", "kind": "regular", "title": "Fix the build" })
     );
+    // CCR(E2Efix6-1): `origin` is optional, written as `conversation.created`
+    // writes it.
+    let from_im = HookPayload::ConversationCreateBefore(ConversationCreateInput {
+        agent: "codex".to_owned(),
+        folder_id: Some("3".to_owned()),
+        kind: ConversationCreateKind::Regular,
+        parent_conversation_id: None,
+        title: None,
+        origin: Some(Origin::ChatChannel),
+    });
+    let wire = serde_json::to_value(&from_im).expect("serialize");
+    assert_eq!(wire["payload"]["origin"], json!({ "kind": "chatChannel" }));
+    let back: HookPayload = serde_json::from_value(wire).expect("deserialize");
+    assert_eq!(back, from_im);
     assert!(check_redirect_path("relative/.git/wt").is_err());
 }
 

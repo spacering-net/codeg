@@ -250,6 +250,10 @@ fn write_installed(installed: &InstallConfirmResponse, json: bool, out: &mut dyn
         line.push_str(
             " — its settings need fixing before it can run (Codeg → Harness → Extensions)",
         );
+    } else if let Some(reason) = &installed.not_running {
+        // Installed and enabled, but it did not start (E2E-D: the system
+        // keychain unavailable, no Node.js): not just "installed".
+        line.push_str(&format!(" — installed, but not running: {reason}"));
     } else if !installed.enabled {
         line.push_str(" (disabled)");
     }
@@ -754,6 +758,7 @@ mod tests {
             version: "1.2.0".to_string(),
             enabled: true,
             settings_need_repair: false,
+            not_running: None,
         }
     }
 
@@ -887,6 +892,30 @@ mod tests {
             vec![json!({ "previewId": "p1" })]
         );
         assert!(server.bodies(route::INSTALL_CONFIRM).is_empty());
+    }
+
+    // E2Efix6 (E2E-D): an extension that is installed but did not start
+    // says so and why, in text and in `--json`.
+    #[test]
+    fn install_prints_installed_but_not_running_with_the_reason() {
+        let mut answer = installed();
+        answer.not_running = Some("the secret store is unavailable".to_string());
+        let mut out: Vec<u8> = Vec::new();
+        write_installed(&answer, false, &mut out);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            "installed acme.board 1.2.0 — installed, but not running: \
+             the secret store is unavailable\n"
+        );
+        let mut out: Vec<u8> = Vec::new();
+        write_installed(&answer, true, &mut out);
+        let line: serde_json::Value = serde_json::from_slice(&out).expect("one JSON line");
+        assert_eq!(line["notRunning"], "the secret store is unavailable");
+
+        let mut out: Vec<u8> = Vec::new();
+        write_installed(&installed(), true, &mut out);
+        let line: serde_json::Value = serde_json::from_slice(&out).expect("one JSON line");
+        assert!(line.get("notRunning").is_none(), "{line}");
     }
 
     #[test]

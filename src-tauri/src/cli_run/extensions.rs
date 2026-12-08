@@ -768,6 +768,7 @@ mod tests {
                 version: "1.2.0".to_owned(),
                 enabled: true,
                 settings_need_repair: false,
+                not_running: None,
             })
         }
 

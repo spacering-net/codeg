@@ -131,6 +131,9 @@ pub struct ConversationCandidate {
     pub parent_conversation_id: Option<i32>,
     /// The title Codeg would give it, if any yet.
     pub title: Option<String>,
+    /// Who creates it, when known: what its `conversation.created` will say
+    /// (CCR E2Efix6-1).
+    pub origin: Option<Origin>,
 }
 
 /// The chain's answer for a conversation title, not yet used: commit it with
@@ -479,6 +482,10 @@ pub(crate) async fn conversation_title_with(
 /// conversation and an assistant's session segment. The manager's prompt
 /// send asks [`conversation_create_before`] instead, before `prompt_lock`.
 ///
+/// `origin` is who creates it, as the caller then tells
+/// `conversation.created` (`None` where that event works it out from the row:
+/// the input has no row to read yet).
+///
 /// While extensions are off or none handles the hook: `None` with no input
 /// built and nothing awaited. The hook cannot refuse: an extension's error
 /// or timeout keeps `title`.
@@ -487,17 +494,18 @@ pub async fn new_conversation_title(
     agent: AgentType,
     folder_id: Option<i32>,
     title: Option<&str>,
+    origin: Option<Origin>,
 ) -> Option<CommittedTitle> {
     #[cfg(any(test, feature = "test-utils"))]
     {
         if let Some(bridge) = scoped_title_bridge() {
-            return new_conversation_title_with(&bridge, agent, folder_id, title).await;
+            return new_conversation_title_with(&bridge, agent, folder_id, title, origin).await;
         }
     }
     if !workspace_hook_bridge_installed() {
         return None;
     }
-    new_conversation_title_with(workspace_hook_bridge(), agent, folder_id, title).await
+    new_conversation_title_with(workspace_hook_bridge(), agent, folder_id, title, origin).await
 }
 
 /// [`new_conversation_title`] on `bridge`.
@@ -506,6 +514,7 @@ pub(crate) async fn new_conversation_title_with(
     agent: AgentType,
     folder_id: Option<i32>,
     title: Option<&str>,
+    origin: Option<Origin>,
 ) -> Option<CommittedTitle> {
     if !bridge.wants(HookEvent::ConversationCreateBefore) {
         return None;
@@ -518,6 +527,7 @@ pub(crate) async fn new_conversation_title_with(
             kind: ConversationCreateKind::Regular,
             parent_conversation_id: None,
             title: title.map(str::to_owned),
+            origin,
         },
     )
     .await
@@ -601,6 +611,7 @@ fn conversation_input(candidate: &ConversationCandidate) -> ConversationCreateIn
         kind: candidate.kind,
         parent_conversation_id: candidate.parent_conversation_id.map(|id| id.to_string()),
         title: candidate.title.clone(),
+        origin: candidate.origin.clone(),
     }
 }
 
@@ -790,6 +801,7 @@ mod tests {
             kind: ConversationCreateKind::Regular,
             parent_conversation_id: None,
             title: Some("hello".to_owned()),
+            origin: Some(Origin::User),
         }
     }
 
@@ -1011,6 +1023,7 @@ mod tests {
                     kind: ConversationCreateKind::Regular,
                     parent_conversation_id: None,
                     title: Some("hello".to_owned()),
+                    origin: Some(Origin::User),
                 }
             )]
         );

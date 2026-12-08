@@ -2347,6 +2347,8 @@ impl ConnectionManager {
                             .as_ref()
                             .map(|link| link.parent_conversation_id),
                         title: delegation_child_title_seed(shown),
+                        // CCR(E2Efix6-1): what its `conversation.created` says.
+                        origin: source.origin().cloned(),
                     },
                 )
                 .await;
