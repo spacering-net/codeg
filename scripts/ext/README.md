@@ -95,7 +95,7 @@ checkpoint.sh --list
 | `clippy-desktop`、`clippy-server` | 同上两条换成 `cargo clippy … -- -D warnings` |
 | `boundaries` | `cargo update --workspace`（让 `Cargo.lock` 跟上新包，边界脚本自己带 `--locked`），然后 `bash scripts/check-crate-boundaries.sh` |
 | `tracing` | `python3 scripts/check_tracing_targets.py` |
-| `fixtures` | `node --test scripts/ext-fixtures/test/fixtures.test.mjs`（端到端测试环境的假服务，FX；工作树里没有这个文件就跳过） |
+| `fixtures` | `node --test --test-reporter=tap scripts/ext-fixtures/test/fixtures.test.mjs`（端到端测试环境的假服务，FX；工作树里没有这个文件就跳过；失败按 JS 测试分派） |
 | `tsc` | `node_modules/.bin/tsc --noEmit --pretty false -p tsconfig.json` |
 | `lint` | `pnpm lint .` |
 | `sdk-typecheck`、`examples-typecheck`、`srn-typecheck` | `pnpm run <脚本>`，脚本取 package.json 里第一个有的：`typecheck`、`check`（`EXT_CP_TYPECHECK_SCRIPTS`） |

@@ -84,10 +84,11 @@ step_kind() {
     check-* | clippy-*) echo cargo ;;
     test-desktop | test-server | test-server-integration | test-crates) echo cargo-test ;;
     sdk-typecheck | examples-typecheck | srn-typecheck) echo js-typecheck ;;
-    sdk-test | examples-test | srn-test) echo js-test ;;
+    # fixtures: a Node test run, routed by route-errors.py like the other JS tests
+    sdk-test | examples-test | srn-test | fixtures) echo js-test ;;
     tsc) echo tsc ;;
     lint) echo eslint ;;
-    *) echo "$1" ;; # vitest boundaries tracing fixtures schema schema-check
+    *) echo "$1" ;; # vitest boundaries tracing schema schema-check
   esac
 }
 
@@ -450,8 +451,9 @@ run_fixtures() {
     STEP_NOTE="没有 $FIXTURES_TEST"
     return 3
   fi
-  [ "$DRY_RUN" = 1 ] || log_header "$LOG_DIR/$step.log" "node --test $FIXTURES_TEST"
-  run_logged "$step" "$CODEG" node --test "$FIXTURES_TEST"
+  # TAP: route-errors.py reads the failing test's name and file from it
+  [ "$DRY_RUN" = 1 ] || log_header "$LOG_DIR/$step.log" "node --test --test-reporter=tap $FIXTURES_TEST"
+  run_logged "$step" "$CODEG" node --test --test-reporter=tap "$FIXTURES_TEST"
 }
 
 run_schema_check() {
@@ -548,11 +550,16 @@ run_step() {
       run_cargo "$step"
       ;;
     js-typecheck) run_js "$step" "$(step_repo "$step")" "$TYPECHECK_SCRIPTS" ;;
-    js-test) run_js "$step" "$(step_repo "$step")" "$TEST_SCRIPTS" ;;
+    js-test)
+      if [ "$step" = fixtures ]; then
+        run_fixtures
+      else
+        run_js "$step" "$(step_repo "$step")" "$TEST_SCRIPTS"
+      fi
+      ;;
     tsc | eslint | vitest) run_frontend "$step" "$kind" ;;
     boundaries) run_boundaries ;;
     tracing) run_tracing ;;
-    fixtures) run_fixtures ;;
     schema-check) run_schema_check ;;
     schema)
       ensure_frontend_dist

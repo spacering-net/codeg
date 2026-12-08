@@ -611,7 +611,7 @@ def guess_kind(step: str) -> str:
         return "cargo-test"
     if step.endswith("-typecheck"):
         return "js-typecheck"
-    if step.endswith("-test"):
+    if step.endswith("-test") or step == "fixtures":
         return "js-test"
     return {"tsc": "tsc", "lint": "eslint", "vitest": "vitest", "tracing": "tracing",
             "boundaries": "boundaries", "schema": "schema", "schema-check": "schema-check"}.get(step, "other")
