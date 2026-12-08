@@ -7,6 +7,12 @@
     "openInBrowser": {
       "title": "Open this workspace in a browser",
       "description": "On Windows, the desktop window cannot show this extension panel for a remote workspace yet. Open the workspace in a browser to use it."
+    },
+    "stalled": {
+      "title": "This panel has not connected to Codeg",
+      "description": "Its page has not opened its connection to Codeg within {seconds} seconds. A panel that does not use the connection can ignore this.",
+      "proxyHint": "If Codeg is behind an authenticating proxy (such as Cloudflare Access), the proxy may be blocking the panel's files. Let GET requests to {path} through without the proxy's sign-in: each one carries its own short-lived access token, and the responses are sandboxed.",
+      "dismiss": "Dismiss"
     }
   },
   "zh-CN": {
@@ -17,6 +23,12 @@
     "openInBrowser": {
       "title": "请在浏览器里打开此工作区",
       "description": "在 Windows 上，桌面窗口暂时无法为远端工作区显示这个扩展面板。请在浏览器里打开此工作区来使用它。"
+    },
+    "stalled": {
+      "title": "此面板还没有连上 Codeg",
+      "description": "它的页面在 {seconds} 秒内没有打开与 Codeg 的连接。不使用这个连接的面板可以忽略此提示。",
+      "proxyHint": "如果 Codeg 前面有认证代理（例如 Cloudflare Access），代理可能拦下了面板的文件。请让代理对 {path} 的 GET 请求免登录放行：每个请求都带着自己的短期访问令牌，响应也是沙箱化的。",
+      "dismiss": "关闭提示"
     }
   },
   "zh-TW": {
@@ -27,6 +39,12 @@
     "openInBrowser": {
       "title": "請在瀏覽器中開啟此工作區",
       "description": "在 Windows 上，桌面視窗暫時無法為遠端工作區顯示這個擴充面板。請在瀏覽器中開啟此工作區來使用它。"
+    },
+    "stalled": {
+      "title": "此面板還沒有連上 Codeg",
+      "description": "它的頁面在 {seconds} 秒內沒有開啟與 Codeg 的連線。不使用這個連線的面板可以忽略此提示。",
+      "proxyHint": "如果 Codeg 前面有認證代理（例如 Cloudflare Access），代理可能擋下了面板的檔案。請讓代理對 {path} 的 GET 請求免登入放行：每個請求都帶著自己的短期存取權杖，回應也是沙箱化的。",
+      "dismiss": "關閉提示"
     }
   },
   "ja": {
@@ -37,6 +55,12 @@
     "openInBrowser": {
       "title": "このワークスペースをブラウザで開いてください",
       "description": "Windows では、リモートワークスペースのこの拡張機能パネルをデスクトップウィンドウでまだ表示できません。ブラウザでワークスペースを開いて使用してください。"
+    },
+    "stalled": {
+      "title": "このパネルはまだ Codeg に接続していません",
+      "description": "パネルのページが {seconds} 秒以内に Codeg との接続を開きませんでした。この接続を使わないパネルであれば無視してかまいません。",
+      "proxyHint": "Codeg の前段に認証プロキシ（Cloudflare Access など）がある場合、プロキシがパネルのファイルをブロックしている可能性があります。{path} への GET リクエストはプロキシのサインインなしで通してください。各リクエストは専用の短期アクセストークンを持ち、レスポンスはサンドボックス化されています。",
+      "dismiss": "閉じる"
     }
   },
   "ko": {
@@ -47,6 +71,12 @@
     "openInBrowser": {
       "title": "이 워크스페이스를 브라우저에서 여세요",
       "description": "Windows에서는 데스크톱 창이 원격 워크스페이스의 이 확장 패널을 아직 표시할 수 없습니다. 워크스페이스를 브라우저에서 열어 사용하세요."
+    },
+    "stalled": {
+      "title": "이 패널이 아직 Codeg에 연결되지 않았습니다",
+      "description": "패널 페이지가 {seconds}초 안에 Codeg와의 연결을 열지 않았습니다. 이 연결을 쓰지 않는 패널이라면 무시해도 됩니다.",
+      "proxyHint": "Codeg 앞에 인증 프록시(예: Cloudflare Access)가 있다면 프록시가 패널 파일을 막고 있을 수 있습니다. {path}에 대한 GET 요청은 프록시 로그인 없이 통과시키세요. 요청마다 자체 단기 액세스 토큰이 있고 응답은 샌드박스로 격리됩니다.",
+      "dismiss": "닫기"
     }
   },
   "es": {
@@ -57,6 +87,12 @@
     "openInBrowser": {
       "title": "Abre este espacio de trabajo en un navegador",
       "description": "En Windows, la ventana de escritorio todavía no puede mostrar este panel de extensión para un espacio de trabajo remoto. Abre el espacio de trabajo en un navegador para usarlo."
+    },
+    "stalled": {
+      "title": "Este panel no se ha conectado a Codeg",
+      "description": "Su página no abrió su conexión con Codeg en {seconds} segundos. Un panel que no usa esa conexión puede ignorar este aviso.",
+      "proxyHint": "Si Codeg está detrás de un proxy de autenticación (como Cloudflare Access), el proxy puede estar bloqueando los archivos del panel. Deja pasar sin el inicio de sesión del proxy las solicitudes GET a {path}: cada una lleva su propio token de acceso de corta duración y las respuestas están aisladas en un sandbox.",
+      "dismiss": "Descartar"
     }
   },
   "de": {
@@ -67,6 +103,12 @@
     "openInBrowser": {
       "title": "Diesen Arbeitsbereich im Browser öffnen",
       "description": "Unter Windows kann das Desktopfenster dieses Erweiterungspanel für einen Remote-Arbeitsbereich noch nicht anzeigen. Öffne den Arbeitsbereich im Browser, um es zu verwenden."
+    },
+    "stalled": {
+      "title": "Dieses Panel hat sich nicht mit Codeg verbunden",
+      "description": "Seine Seite hat innerhalb von {seconds} Sekunden keine Verbindung zu Codeg geöffnet. Ein Panel, das diese Verbindung nicht nutzt, kann diesen Hinweis ignorieren.",
+      "proxyHint": "Wenn Codeg hinter einem authentifizierenden Proxy (etwa Cloudflare Access) läuft, blockiert der Proxy möglicherweise die Dateien des Panels. Lass GET-Anfragen an {path} ohne die Anmeldung des Proxys durch: Jede trägt ihr eigenes kurzlebiges Zugriffstoken, und die Antworten sind in einer Sandbox isoliert.",
+      "dismiss": "Ausblenden"
     }
   },
   "fr": {
@@ -77,6 +119,12 @@
     "openInBrowser": {
       "title": "Ouvrez cet espace de travail dans un navigateur",
       "description": "Sous Windows, la fenêtre de bureau ne peut pas encore afficher ce panneau d’extension pour un espace de travail distant. Ouvrez l’espace de travail dans un navigateur pour l’utiliser."
+    },
+    "stalled": {
+      "title": "Ce panneau ne s'est pas connecté à Codeg",
+      "description": "Sa page n'a pas ouvert sa connexion à Codeg en {seconds} secondes. Un panneau qui n'utilise pas cette connexion peut ignorer ce message.",
+      "proxyHint": "Si Codeg est derrière un proxy d'authentification (comme Cloudflare Access), le proxy bloque peut-être les fichiers du panneau. Laissez passer sans la connexion du proxy les requêtes GET vers {path} : chacune porte son propre jeton d'accès de courte durée, et les réponses sont isolées dans un bac à sable.",
+      "dismiss": "Masquer"
     }
   },
   "pt": {
@@ -87,6 +135,12 @@
     "openInBrowser": {
       "title": "Abra este espaço de trabalho em um navegador",
       "description": "No Windows, a janela da área de trabalho ainda não consegue mostrar este painel de extensão para um espaço de trabalho remoto. Abra o espaço de trabalho em um navegador para usá-lo."
+    },
+    "stalled": {
+      "title": "Este painel não se conectou ao Codeg",
+      "description": "A página dele não abriu a conexão com o Codeg em {seconds} segundos. Um painel que não usa essa conexão pode ignorar este aviso.",
+      "proxyHint": "Se o Codeg estiver atrás de um proxy de autenticação (como o Cloudflare Access), o proxy pode estar bloqueando os arquivos do painel. Deixe passar sem o login do proxy as solicitações GET para {path}: cada uma leva seu próprio token de acesso de curta duração, e as respostas ficam isoladas em sandbox.",
+      "dismiss": "Dispensar"
     }
   },
   "ar": {
@@ -97,6 +151,12 @@
     "openInBrowser": {
       "title": "افتح مساحة العمل هذه في متصفح",
       "description": "على Windows، لا يمكن لنافذة سطح المكتب بعدُ عرض لوحة الامتداد هذه لمساحة عمل بعيدة. افتح مساحة العمل في متصفح لاستخدامها."
+    },
+    "stalled": {
+      "title": "لم تتصل هذه اللوحة بـ Codeg بعد",
+      "description": "لم تفتح صفحتها اتصالها بـ Codeg خلال {seconds} ثانية. يمكن تجاهل هذا التنبيه إذا كانت اللوحة لا تستخدم هذا الاتصال.",
+      "proxyHint": "إذا كان Codeg خلف وكيل مصادقة (مثل Cloudflare Access)، فقد يحظر الوكيل ملفات اللوحة. اسمح بمرور طلبات GET إلى {path} دون تسجيل الدخول في الوكيل: يحمل كل طلب رمز وصول قصير الأجل خاصًا به، والاستجابات تُعرض داخل بيئة معزولة.",
+      "dismiss": "تجاهل"
     }
   }
 }

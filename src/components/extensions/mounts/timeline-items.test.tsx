@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -332,6 +339,70 @@ describe("ExtensionTimelineItems", () => {
     await expect(calls("timelineItem/read", {})).resolves.toEqual(current)
     current = item({ id: "x", data: 2 })
     await expect(calls("timelineItem/read", {})).resolves.toEqual(current)
+  })
+
+  it("keeps the newest item in sight inside a block that scrolls on its own", async () => {
+    // A ResizeObserver whose reports the test sends.
+    const reports: (() => void)[] = []
+    const Inert = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) {
+        reports.push(() => callback([], this as unknown as ResizeObserver))
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    try {
+      show([board])
+      backend.answer("extensions_timeline_items", [item({ id: "a" })])
+      const { container } = renderItems()
+      await screen.findAllByTestId("spec-ext:acme.board:report")
+      const block = container.querySelector<HTMLElement>("[data-ext-timeline]")
+      expect(block).not.toBeNull()
+      // Lay the block out: 200 px tall, its content taller.
+      let scrollHeight = 600
+      let scrollTop = 0
+      Object.defineProperty(block!, "scrollHeight", {
+        configurable: true,
+        get: () => scrollHeight,
+      })
+      Object.defineProperty(block!, "clientHeight", {
+        configurable: true,
+        get: () => 200,
+      })
+      Object.defineProperty(block!, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value
+        },
+      })
+      const grow = (to: number) => {
+        scrollHeight = to
+        act(() => {
+          for (const report of reports) report()
+        })
+      }
+
+      // Content grew (a new item at the end): the block follows its end.
+      grow(600)
+      expect(scrollTop).toBe(600)
+
+      // Scrolled up by the user: a new item does not pull it down.
+      scrollTop = 100
+      fireEvent.scroll(block!)
+      grow(900)
+      expect(scrollTop).toBe(100)
+
+      // Back at the end: it follows again.
+      scrollTop = 700
+      fireEvent.scroll(block!)
+      grow(1000)
+      expect(scrollTop).toBe(1000)
+    } finally {
+      globalThis.ResizeObserver = Inert
+    }
   })
 
   it("renders nothing and reads nothing while extensions are off", async () => {

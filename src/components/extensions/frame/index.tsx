@@ -28,6 +28,17 @@
  * - A Windows desktop window of a remote workspace shows "open this
  *   workspace in a browser" instead: there the webview may hand the iframe
  *   the local IPC (plan §8.4 "Windows 桌面上的已知差异").
+ * - In a browser, a document opened with a resource base that has scripts of
+ *   its own and sends no hello within `FRAME_HELLO_TIMEOUT_MS` gets a
+ *   dismissible note over it (the iframe stays; a late hello still connects
+ *   and clears it). It says only that the page has not connected — a page
+ *   that does not use the bridge may ignore it — and names the likely cause
+ *   when it should have: an authenticating proxy in front of Codeg that
+ *   refuses the iframe's resource requests (an opaque-origin document's
+ *   module scripts, their imports and `fetch` never carry cookies), so
+ *   `GET /api/extensions/frame/*` must be let through. A document without
+ *   scripts is never flagged, nor is a desktop window (its resources come
+ *   through the desktop itself).
  */
 
 import {
@@ -39,7 +50,7 @@ import {
   type ReactNode,
 } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { AlertCircle, Globe, Loader2 } from "lucide-react"
+import { AlertCircle, Globe, Info, Loader2 } from "lucide-react"
 
 import {
   clampFrameHeight,
@@ -52,7 +63,10 @@ import {
   buildFrameContext,
   useFrameTheme,
 } from "@/components/extensions/frame/frame-context"
-import { resolveFrameResourceBase } from "@/components/extensions/frame/resource-base"
+import {
+  resolveFrameResourceBase,
+  SERVER_FRAME_RESOURCE_PATH,
+} from "@/components/extensions/frame/resource-base"
 import {
   MOUNT_FRAME_METHODS,
   useMountFrameCalls,
@@ -75,6 +89,32 @@ export type ExtensionFramePanelProps = ExtensionPanelRenderProps
 
 /** The iframe's sandbox: scripts and forms, nothing else. */
 const FRAME_SANDBOX = "allow-scripts allow-forms"
+
+/**
+ * How long the panel's document has to post its hello before the panel says
+ * it did not start. The SDK's own `connect` waits as long for `frame/ready`.
+ */
+export const FRAME_HELLO_TIMEOUT_MS = 10_000
+
+/** A `<script>` element that runs code: any but a JSON data block (such as
+ *  the bootstrap Codeg injects). Inline module scripts count: their imports
+ *  are files too. */
+const CODE_SCRIPT =
+  /<script\b(?![^>]*\btype\s*=\s*["']?application\/json)[^>]*>/i
+
+/**
+ * Whether a document that never says hello gets the note: in a browser,
+ * opened with a resource base (whose requests a sign-in proxy can refuse),
+ * with scripts of its own. A page without scripts cannot connect and needs
+ * no note.
+ */
+export function watchesFrameStart(
+  html: string,
+  resourceBase: string | null,
+  desktop: boolean
+): boolean {
+  return !desktop && resourceBase !== null && CODE_SCRIPT.test(html)
+}
 
 /**
  * Whether this window must not show iframe panels: a Windows desktop window
@@ -114,6 +154,8 @@ interface Loaded {
   attempt: number
   document: FrameDocument | null
   error: string | null
+  /** The resource base the document was opened with (P7b), if any. */
+  resourceBase: string | null
 }
 
 function FramePanel({
@@ -192,14 +234,33 @@ function FramePanel({
     attempt: -1,
     document: null,
     error: null,
+    resourceBase: null,
   })
   const [requestedHeight, setRequestedHeight] = useState<number | null>(null)
+  // The document that has not said hello in time, and the one whose notice
+  // was dismissed; each only counts while it is the one shown.
+  const [stalledDocument, setStalledDocument] = useState<FrameDocument | null>(
+    null
+  )
+  const [dismissedStall, setDismissedStall] = useState<FrameDocument | null>(
+    null
+  )
 
   const loading = loaded.attempt !== attempt
   const frameDocument = loading ? null : loaded.document
   const failure = loading ? null : loaded.error
   const revoked =
     frameDocument !== null && currentActivation !== frameDocument.activation
+  const stalled =
+    frameDocument !== null &&
+    stalledDocument === frameDocument &&
+    dismissedStall !== frameDocument &&
+    !revoked
+  // Whether this document gets the start watch (a browser, a resource
+  // base, script files: what a sign-in proxy in front of Codeg can break).
+  const watchStart =
+    frameDocument !== null &&
+    watchesFrameStart(frameDocument.html, loaded.resourceBase, isDesktop())
   const height =
     requestedHeight === null
       ? null
@@ -224,10 +285,12 @@ function FramePanel({
   useEffect(() => {
     let disposed = false
     let opened: FrameDocument | null = null
+    let usedBase: string | null = null
     resolveFrameResourceBase()
       .then((resourceBase) => {
         // Gone before the open: nothing to register.
         if (disposed) return null
+        usedBase = resourceBase
         return openFrame(panelKey, resourceBase)
       })
       .then(
@@ -238,7 +301,12 @@ function FramePanel({
             return
           }
           opened = doc
-          setLoaded({ attempt, document: doc, error: null })
+          setLoaded({
+            attempt,
+            document: doc,
+            error: null,
+            resourceBase: usedBase,
+          })
         },
         (error: unknown) => {
           if (disposed) return
@@ -246,6 +314,7 @@ function FramePanel({
             attempt,
             document: null,
             error: extErrorOf(error)?.message ?? toErrorMessage(error),
+            resourceBase: null,
           })
         }
       )
@@ -264,6 +333,10 @@ function FramePanel({
     if (!frameDocument) return
     const doc = frameDocument
     let bridge: FrameBridge | null = null
+    // No hello in time: say so (the listener stays; a late hello connects).
+    const stallTimer = watchStart
+      ? window.setTimeout(() => setStalledDocument(doc), FRAME_HELLO_TIMEOUT_MS)
+      : undefined
     const onMessage = (event: MessageEvent) => {
       if (bridge) return
       const frameWindow = iframeRef.current?.contentWindow
@@ -272,6 +345,8 @@ function FramePanel({
       const port = event.ports[0] as MessagePort | undefined
       if (!port) return
       window.removeEventListener("message", onMessage)
+      window.clearTimeout(stallTimer)
+      setStalledDocument((current) => (current === doc ? null : current))
       const servesMountCalls = mountCallsRef.current !== null
       bridge = new FrameBridge({
         port,
@@ -308,6 +383,7 @@ function FramePanel({
     }
     window.addEventListener("message", onMessage)
     return () => {
+      window.clearTimeout(stallTimer)
       window.removeEventListener("message", onMessage)
       if (bridge) {
         const current =
@@ -317,7 +393,7 @@ function FramePanel({
         if (bridgeRef.current === bridge) bridgeRef.current = null
       }
     }
-  }, [frameDocument])
+  }, [frameDocument, watchStart])
 
   // The extension was disabled, updated or reloaded: the port is done.
   useEffect(() => {
@@ -342,6 +418,48 @@ function FramePanel({
           style={{ height: height ?? "100%", minHeight: "100%" }}
         />
       ) : null}
+      {stalled && frameDocument ? (
+        <div
+          role="status"
+          data-ext-frame-stalled=""
+          className="absolute inset-x-0 top-0 flex flex-col gap-1.5 border-b border-border bg-background/95 p-3 text-xs text-muted-foreground"
+        >
+          <span className="flex items-center gap-1.5 font-medium text-foreground">
+            <Info className="size-4 shrink-0" aria-hidden />
+            {t("stalled.title")}
+          </span>
+          <span>
+            {t("stalled.description", {
+              seconds: FRAME_HELLO_TIMEOUT_MS / 1000,
+            })}
+          </span>
+          <span>
+            {t("stalled.proxyHint", {
+              path: `${SERVER_FRAME_RESOURCE_PATH}*`,
+            })}
+          </span>
+          <span className="flex flex-wrap gap-2 pt-1">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setStalledDocument(null)
+                setAttempt((value) => value + 1)
+              }}
+            >
+              {t("retry")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDismissedStall(frameDocument)}
+            >
+              {t("stalled.dismiss")}
+            </Button>
+          </span>
+        </div>
+      ) : null}
+
       {loading ? (
         <PanelMessage
           icon={<Loader2 className="size-4 animate-spin" aria-hidden />}

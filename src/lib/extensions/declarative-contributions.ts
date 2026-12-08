@@ -223,6 +223,20 @@ export function offeredThemes(
   )
 }
 
+/**
+ * The extension theme in effect among `choices`: the chosen one while its
+ * extension offers it; `null` when none is chosen or its extension is away
+ * (the built-in preset applies then). The appearance settings name it as the
+ * current color.
+ */
+export function shownExtensionTheme(
+  choices: readonly ExtensionThemeChoice[],
+  chosen: string | null
+): ExtensionThemeChoice | null {
+  if (chosen === null) return null
+  return choices.find((choice) => choice.key === chosen) ?? null
+}
+
 /** The chosen theme's checked values, as the first-paint cache holds them. */
 export interface ExtensionThemeCacheEntry {
   /** The choice they belong to: `ext:<instance>:<id>`. */

@@ -9,7 +9,7 @@
 
 import { useTranslations } from "next-intl"
 
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { DiscoverMark } from "@/components/harness/discover/discover-card"
 import {
   HARNESS_ROW_CLASS,
@@ -139,80 +139,102 @@ export function ExtensionRow({ item, selected, onSelect }: ExtensionRowProps) {
   }
 
   return (
-    <li className="min-w-0" data-extension-instance={item.instance}>
-      <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          aria-current={selected}
-          onClick={onSelect}
-          className={cn(HARNESS_ROW_CLASS, "flex-1")}
-        >
-          <span className={HARNESS_ROW_TILE_CLASS}>
-            <ExtensionTile icon={item.icon} className="size-4" />
-          </span>
-          <span className="min-w-0 flex-1 space-y-0.5">
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="min-w-0 truncate text-sm font-medium">
-                {title}
-              </span>
-              {dev && (
-                <DiscoverMark size="sm" tone="info">
-                  {t("row.dev")}
-                </DiscoverMark>
-              )}
-              {item.channel === "official" && item.approved === true && (
-                <DiscoverMark size="sm" tone="success">
-                  {t("row.approved")}
-                </DiscoverMark>
-              )}
-              {item.channel === "official" && item.approved === false && (
-                <DiscoverMark size="sm" tone="warning">
-                  {t("source.notApproved")}
-                </DiscoverMark>
-              )}
-              {item.status.kind === "active" && item.runtimeMode && (
-                <DiscoverMark size="sm">
-                  {labels.mode(item.runtimeMode)}
-                </DiscoverMark>
-              )}
+    // The action button sits inside the row's card, over its end: a button
+    // cannot hold another, so the row keeps an invisible copy of it there
+    // to make room.
+    <li className="relative min-w-0" data-extension-instance={item.instance}>
+      <button
+        type="button"
+        aria-current={selected}
+        onClick={onSelect}
+        className={HARNESS_ROW_CLASS}
+      >
+        <span className={HARNESS_ROW_TILE_CLASS}>
+          <ExtensionTile
+            icon={item.icon}
+            instance={item.instance}
+            className="size-4"
+          />
+        </span>
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="min-w-0 truncate text-sm font-medium">
+              {title}
             </span>
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-              {/* Approval is the mark beside the title. */}
-              <SourceLabel source={item.source} className="truncate" />
-              <span aria-hidden="true">·</span>
-              <span className="tabular-nums">
-                {t("row.version", { version: item.version })}
-              </span>
-              {update && (
-                <DiscoverMark size="sm" tone="info">
-                  {update.version
-                    ? t("row.updateTo", { version: update.version })
-                    : t("row.updateAvailable")}
-                </DiscoverMark>
-              )}
-            </span>
-            <span
-              className={cn(
-                "block min-w-0 truncate text-xs",
-                STATUS_TONE_CLASS[tone]
-              )}
-            >
-              {statusText}
-            </span>
-            {item.highImpact.length > 0 && (
-              // Spans, not the shared list: this is inside a button.
-              <span className="flex min-w-0 flex-wrap gap-1 pt-0.5">
-                {item.highImpact.map((ability) => (
-                  <DiscoverMark key={ability} size="sm" tone="warning">
-                    {labels.highImpact(ability)}
-                  </DiscoverMark>
-                ))}
-              </span>
+            {dev && (
+              <DiscoverMark size="sm" tone="info">
+                {t("row.dev")}
+              </DiscoverMark>
+            )}
+            {item.channel === "official" && item.approved === true && (
+              <DiscoverMark size="sm" tone="success">
+                {t("row.approved")}
+              </DiscoverMark>
+            )}
+            {item.channel === "official" && item.approved === false && (
+              <DiscoverMark size="sm" tone="warning">
+                {t("source.notApproved")}
+              </DiscoverMark>
+            )}
+            {item.status.kind === "active" && item.runtimeMode && (
+              <DiscoverMark size="sm">
+                {labels.mode(item.runtimeMode)}
+              </DiscoverMark>
             )}
           </span>
-        </button>
-        {action && <RowActionButton item={item} action={action} />}
-      </div>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+            {/* Approval is the mark beside the title. */}
+            <SourceLabel source={item.source} className="truncate" />
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">
+              {t("row.version", { version: item.version })}
+            </span>
+            {update && (
+              <DiscoverMark size="sm" tone="info">
+                {update.version
+                  ? t("row.updateTo", { version: update.version })
+                  : t("row.updateAvailable")}
+              </DiscoverMark>
+            )}
+          </span>
+          <span
+            className={cn(
+              "block min-w-0 truncate text-xs",
+              STATUS_TONE_CLASS[tone]
+            )}
+          >
+            {statusText}
+          </span>
+          {item.highImpact.length > 0 && (
+            // Spans, not the shared list: this is inside a button.
+            <span className="flex min-w-0 flex-wrap gap-1 pt-0.5">
+              {item.highImpact.map((ability) => (
+                <DiscoverMark key={ability} size="sm" tone="warning">
+                  {labels.highImpact(ability)}
+                </DiscoverMark>
+              ))}
+            </span>
+          )}
+        </span>
+        {action && (
+          <span
+            aria-hidden="true"
+            className={cn(
+              buttonVariants({ variant: "outline", size: "xs" }),
+              "invisible shrink-0 max-md:h-9"
+            )}
+          >
+            {t(`rowActions.${action}`)}
+          </span>
+        )}
+      </button>
+      {action && (
+        <RowActionButton
+          item={item}
+          action={action}
+          className="absolute end-3 top-1/2 -translate-y-1/2"
+        />
+      )}
     </li>
   )
 }

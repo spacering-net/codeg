@@ -10,8 +10,13 @@
  *   not drawn; the panel says why.
  * - the state the process sends (`load`; the backend sends the whole state
  *   after each patch): refused when it holds a `__proto__` key, then counted
- *   against the work budget with the spec it will be drawn with. A push of
- *   only a new spec keeps the state the panel has (its own writes too).
+ *   against the work budget with the spec it will be drawn with. The first
+ *   one is the panel's state; after that only what changed between the
+ *   process's previous state and this one is written into the panel's
+ *   (`mergeProcessState`): a `ui/panelPost` is a patch, so the panel's own
+ *   writes (`$bindState`, a request's `resultPath`) stay unless the process
+ *   writes the same place. A push of only a new spec keeps the state the
+ *   panel has.
  * - every write from inside the panel — `$bindState` inputs, json-render's
  *   `setState` family, a request's `resultPath` (`set` / `update` /
  *   `replace`): refused
@@ -228,6 +233,101 @@ export function prepareSpec(raw: PanelSpec | null | undefined): PreparedSpec {
   return { kind: "ok", spec }
 }
 
+/** Whether two JSON values are equal (objects by their own keys, in any
+ *  order; arrays element by element). */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a)) {
+    return (
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, index) => jsonEqual(item, b[index]))
+    )
+  }
+  if (isRecord(a)) {
+    if (!isRecord(b)) return false
+    const keys = Object.keys(a)
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => hasOwn(b, key) && jsonEqual(a[key], b[key]))
+    )
+  }
+  return false
+}
+
+/** `current` with what changed from `before` to `after` written into it;
+ *  `current` itself when nothing did. See {@link mergeProcessState}. */
+function mergeValue(
+  current: unknown,
+  before: unknown,
+  after: unknown
+): unknown {
+  if (before === after) return current
+  if (isRecord(before) && isRecord(after)) {
+    // The panel replaced the object with something else: it stays unless
+    // the process changed something under it, which then wins, as the
+    // process's object.
+    if (!isRecord(current)) return jsonEqual(before, after) ? current : after
+    return mergeRecord(current, before, after)
+  }
+  return jsonEqual(before, after) ? current : after
+}
+
+function mergeRecord(
+  current: Record<string, unknown>,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): Record<string, unknown> {
+  let result: Record<string, unknown> | null = null
+  const put = (key: string, value: unknown) => {
+    const target = (result ??= { ...current })
+    // `defineProperty`, not assignment: a key named `__proto__` (refused
+    // before this runs) would otherwise set the object's prototype.
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  }
+  for (const key of Object.keys(after)) {
+    if (!hasOwn(before, key)) {
+      // The process added it: written, unless the panel has the same.
+      if (!(hasOwn(current, key) && jsonEqual(current[key], after[key]))) {
+        put(key, after[key])
+      }
+      continue
+    }
+    const merged = mergeValue(current[key], before[key], after[key])
+    if (merged !== current[key]) put(key, merged)
+  }
+  for (const key of Object.keys(before)) {
+    if (hasOwn(after, key) || !hasOwn(current, key)) continue
+    // The process removed it.
+    const target = (result ??= { ...current })
+    delete target[key]
+  }
+  return result ?? current
+}
+
+/**
+ * The panel's state after the process's state went from `before` to
+ * `after`: only the places that changed between the two are written into
+ * `current` (added, replaced, or removed; an array is one value). The
+ * backend sends its whole state after each `ui/panelPost`, and a post's
+ * state is a patch: places the process did not touch keep what the panel
+ * wrote there. `current` itself when nothing changed; never mutated.
+ *
+ * `after` must have been checked for `__proto__` keys first.
+ */
+export function mergeProcessState(
+  current: StateModel,
+  before: StateModel,
+  after: StateModel
+): StateModel {
+  return mergeRecord(current, before, after)
+}
+
 /** The panel's store, loaded with the spec and state it opens with. */
 export function createPanelStore(
   spec: PanelSpec | null | undefined,
@@ -329,17 +429,36 @@ export function createPanelStore(
     }
     const next = prepared.kind === "ok" ? prepared.spec : null
 
-    // A new state from the process replaces the panel's; a push of only a
-    // spec keeps it, the panel's own writes included. Before there is any,
-    // the backend's state, else the spec's initial one. "New" is measured
-    // against the state last taken, not the last one seen: a state that
-    // came with a refused spec is still to be taken.
+    // The first state is the backend's, else the spec's initial one. After
+    // that, a new state from the process is written into the panel's as the
+    // patch it is (what changed since the state last taken), so the panel's
+    // own writes elsewhere stay; a push of only a spec keeps the state.
+    // "New" is measured against the state last taken, not the last one
+    // seen: a state that came with a refused spec is still to be taken.
     let candidate: StateModel
-    if (seeded && rawState === adoptedState) candidate = snapshot
-    else if (isRecord(rawState)) candidate = rawState
-    else candidate = next?.state ?? {}
     let notice: PanelNotice | null = null
-    if (candidate !== snapshot) {
+    if (seeded && rawState === adoptedState) {
+      candidate = snapshot
+    } else if (isRecord(rawState)) {
+      // Checked before it is merged: the merge copies its keys.
+      const forbidden = findForbiddenValue(rawState)
+      if (forbidden !== null) {
+        console.warn("[Extensions] panel state refused at", forbidden)
+        notice = { kind: "forbidden", at: forbidden }
+        candidate = snapshot
+      } else if (seeded) {
+        candidate = mergeProcessState(
+          snapshot,
+          isRecord(adoptedState) ? adoptedState : {},
+          rawState
+        )
+      } else {
+        candidate = rawState
+      }
+    } else {
+      candidate = next?.state ?? {}
+    }
+    if (notice === null && candidate !== snapshot) {
       const forbidden = findForbiddenValue(candidate)
       if (forbidden !== null) {
         console.warn("[Extensions] panel state refused at", forbidden)

@@ -282,9 +282,16 @@ function SidebarViewItems({
                 fallback={Puzzle}
                 className="size-4 text-muted-foreground"
               />
-              <span className="min-w-0 truncate">{title}</span>
+              {/* Both may be cut short: the extension's name takes at most
+                  half the row, so a long one cannot squeeze the title away. */}
+              <span className="min-w-0 truncate" title={title}>
+                {title}
+              </span>
               {name !== title ? (
-                <span className="ms-auto shrink-0 ps-3 text-xs text-muted-foreground">
+                <span
+                  className="ms-auto min-w-0 max-w-[50%] truncate ps-3 text-xs text-muted-foreground"
+                  title={name}
+                >
                   {name}
                 </span>
               ) : null}

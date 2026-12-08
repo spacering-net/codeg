@@ -1,4 +1,4 @@
-import { act, render, renderHook, screen } from "@testing-library/react"
+import { act, render, renderHook, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import type { ReactNode } from "react"
@@ -226,6 +226,26 @@ describe("ExtensionSidebarViewItems", () => {
     expect(radios[3]).toHaveAttribute(
       "data-extension-sidebar-view",
       ERRORS_VIEW
+    )
+  })
+
+  it("cuts a long extension name short instead of the view title", () => {
+    show([sentry, plain, linear])
+    render(
+      <Intl>
+        <Menu />
+      </Intl>
+    )
+
+    const name = within(radio(/^Errors/)).getByText("Sentry")
+    // The name may shrink (to at most half the row) and is cut with an
+    // ellipsis; the title keeps its share.
+    expect(name).toHaveClass("min-w-0", "max-w-[50%]", "truncate")
+    expect(name).not.toHaveClass("shrink-0")
+    expect(name).toHaveAttribute("title", "Sentry")
+    expect(within(radio(/^Errors/)).getByText("Errors")).toHaveAttribute(
+      "title",
+      "Errors"
     )
   })
 

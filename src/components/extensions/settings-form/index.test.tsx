@@ -492,6 +492,47 @@ describe("extension settings form", () => {
     expect(screen.getByText(m.repair.title)).toBeInTheDocument()
   })
 
+  it("drops a field's stored issue once it is edited and says when the save went through", async () => {
+    backend.answer(
+      "extensions_settings_get",
+      settingsView({
+        values: { site: "x", limit: 99 },
+        issues: [
+          { key: "limit", problem: { kind: "aboveMax", max: 60 } },
+          { key: "token", problem: { kind: "secretRequired" } },
+        ],
+      })
+    )
+    backend.answer(
+      "extensions_settings_save",
+      settingsView({
+        target: { kind: "installed", record: 4 },
+        values: { site: "x", limit: 5 },
+        issues: [{ key: "token", problem: { kind: "secretRequired" } }],
+      })
+    )
+    renderForm()
+    const user = userEvent.setup()
+    const aboveMax = fill(m.problem.aboveMax, { max: "60" })
+
+    expect(await screen.findByText(aboveMax)).toBeInTheDocument()
+    const limit = screen.getByRole("textbox", { name: /^Limit/ })
+    await user.clear(limit)
+    await user.type(limit, "5")
+    // Edited: the stored value's issue is gone before any save; the other
+    // field's stays.
+    expect(screen.queryByText(aboveMax)).not.toBeInTheDocument()
+    expect(screen.getByText(m.problem.secretRequired)).toBeInTheDocument()
+    expect(screen.queryByText(m.saved)).not.toBeInTheDocument()
+
+    await user.click(await saveButton())
+    expect(await screen.findByText(m.saved)).toHaveAttribute("role", "status")
+
+    // The next edit takes it away again.
+    await user.type(limit, "0")
+    expect(screen.queryByText(m.saved)).not.toBeInTheDocument()
+  })
+
   it("shows field titles and descriptions in the current language", async () => {
     backend.answer("extensions_settings_get", settingsView())
     renderForm({ locale: "zh-CN" })

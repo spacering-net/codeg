@@ -27,6 +27,7 @@ import {
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
 import type {
+  ExtensionContributions,
   ExtensionListItem,
   ExtensionStatus,
 } from "@/lib/extensions/types.gen"
@@ -141,6 +142,40 @@ describe("harness extensions section", () => {
     ).toBe(true)
   })
 
+  it("shows an active extension's Lucide icon in its row", async () => {
+    // The list item carries only a packaged image; a Lucide name comes from
+    // the contributions snapshot while the extension is active.
+    backend.answer("extensions_list", [listItem()])
+    const contributions: ExtensionContributions = {
+      instance: "acme.board",
+      activation: "a1",
+      revision: { kind: "installed", contentSha256: "0".repeat(64) },
+      version: "1.0.0",
+      title: { en: "Board" },
+      icon: "kanban",
+      media: {},
+      themes: [],
+      terminalThemes: [],
+      quickMessages: [],
+      automationTemplates: [],
+      commands: [],
+      panels: [],
+      statusBar: [],
+      navBadges: [],
+    }
+    useExtensionsStore.setState({
+      extensions: new Map([["acme.board", contributions]]),
+    })
+    renderSection()
+
+    const item = await row("Board")
+    await waitFor(() =>
+      expect(
+        item.querySelector('svg[data-extension-icon="kanban"]')
+      ).not.toBeNull()
+    )
+  })
+
   it("labels a self-installed extension's source as not reviewed", async () => {
     backend.answer("extensions_list", [
       listItem(),
@@ -251,6 +286,23 @@ describe("harness extensions section", () => {
     )
   })
 
+  it("keeps a row's action button inside the row's card", async () => {
+    backend.answer("extensions_list", [
+      listItem({ status: { kind: "errored", message: "boom" } }),
+    ])
+    renderSection()
+
+    const item = await row("Board")
+    const [card, action] = within(item).getAllByRole("button")
+    expect(action).toHaveTextContent(m.rowActions.restart)
+    // Over the card's end, not beside it; the card keeps room for it.
+    expect(item).toHaveClass("relative")
+    expect(action).toHaveClass("absolute")
+    const room = card.querySelector('[aria-hidden="true"].invisible')
+    expect(room).toHaveTextContent(m.rowActions.restart)
+    expect(within(item).getAllByRole("button")).toHaveLength(2)
+  })
+
   it("enables and disables with extensions_set_enabled", async () => {
     let enabled = true
     backend.answer("extensions_list", () => [
@@ -328,6 +380,32 @@ describe("harness extensions section", () => {
     await waitFor(() =>
       expect(backend.callsTo("extensions_list")).toHaveLength(3)
     )
+  })
+
+  it("does not read the detail of an extension the list no longer has", async () => {
+    backend.answer("extensions_list", [listItem()])
+    backend.answer("extensions_get", detailOf(listItem()))
+    renderSection()
+    await openDetail("Board")
+    await screen.findByRole("article")
+    await waitFor(() =>
+      expect(backend.listenerCount("extensions://installs-changed")).toBe(1)
+    )
+    const reads = backend.callsTo("extensions_get").length
+
+    // Uninstalled elsewhere: the change event comes, the list is empty.
+    backend.answer("extensions_list", [])
+    const lists = backend.callsTo("extensions_list").length
+    act(() =>
+      backend.emit("extensions://installs-changed", { instance: "acme.board" })
+    )
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_list")).toHaveLength(lists + 1)
+    )
+    await act(async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve()
+    })
+    expect(backend.callsTo("extensions_get")).toHaveLength(reads)
   })
 
   it("shows the detail with integrity, grants and contributions", async () => {

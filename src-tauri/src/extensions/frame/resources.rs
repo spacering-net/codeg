@@ -390,15 +390,45 @@ pub fn apply_resource_headers(headers: &mut HeaderMap) {
 
 /// `GET /api/extensions/frame/{capability}/{*path}` (codeg-server and the
 /// desktop's Web service; public: the capability authenticates). Nothing is
-/// served while "Experimental: Extensions" is off.
+/// served while "Experimental: Extensions" is off, nor to a navigation
+/// ([`is_navigation_request`]).
 pub async fn frame_resource(
     Extension(state): Extension<Arc<AppState>>,
     RoutePath((capability, path)): RoutePath<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
-    if !state.extensions.is_enabled() {
+    if !state.extensions.is_enabled() || is_navigation_request(&headers) {
         return not_found();
     }
     resource_response(state.extensions.frames(), &capability, &path).await
+}
+
+/// Whether a request loads a document (a frame navigating, a tab opening
+/// the URL) rather than a sub-resource, by the browser's `Sec-Fetch-Mode`
+/// (`navigate`, or the older `nested-navigate`) or `Sec-Fetch-Dest`
+/// (`document`, `iframe`, `frame`). A panel is one document and never
+/// navigates (plan §8.4), so in a browser, where there is no navigation
+/// guard, these get the same bare 404 as anything else not served: the
+/// navigation is refused rather than loading an inert page. A request
+/// without these headers (an older browser) is served as before, sandboxed
+/// by the response's CSP.
+pub fn is_navigation_request(headers: &HeaderMap) -> bool {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim().to_ascii_lowercase())
+    };
+    if matches!(
+        header("sec-fetch-mode").as_deref(),
+        Some("navigate" | "nested-navigate")
+    ) {
+        return true;
+    }
+    matches!(
+        header("sec-fetch-dest").as_deref(),
+        Some("document" | "iframe" | "frame")
+    )
 }
 
 /// `path` (a request path, with or without the `/api` prefix) with the
@@ -447,5 +477,52 @@ pub fn content_type_for(path: &Path) -> &'static str {
         "mp4" => "video/mp4",
         "webm" => "video/webm",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_resource_refuses_navigation_requests() {
+        let with = |pairs: &[(&'static str, &'static str)]| {
+            let mut headers = HeaderMap::new();
+            for &(name, value) in pairs {
+                headers.insert(name, HeaderValue::from_static(value));
+            }
+            headers
+        };
+        // Sub-resources, and a browser that says nothing: served.
+        assert!(!is_navigation_request(&HeaderMap::new()));
+        for (mode, dest) in [
+            ("cors", "script"),
+            ("no-cors", "style"),
+            ("no-cors", "image"),
+            ("cors", "empty"),
+            ("cors", "font"),
+        ] {
+            assert!(
+                !is_navigation_request(&with(&[
+                    ("sec-fetch-mode", mode),
+                    ("sec-fetch-dest", dest)
+                ])),
+                "{mode} {dest}"
+            );
+        }
+        // A frame navigating, a tab opening the URL: refused.
+        assert!(is_navigation_request(&with(&[
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "iframe")
+        ])));
+        assert!(is_navigation_request(&with(&[
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document")
+        ])));
+        assert!(is_navigation_request(&with(&[(
+            "sec-fetch-mode",
+            "nested-navigate"
+        )])));
+        assert!(is_navigation_request(&with(&[("sec-fetch-dest", "Frame")])));
     }
 }

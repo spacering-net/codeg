@@ -277,6 +277,44 @@ function useScrollPortShare(element: HTMLElement | null): number | null {
   return height
 }
 
+/** How close to its end, in CSS pixels, the block still counts as being at
+ *  its end. */
+const FOLLOW_SLACK = 8
+
+/**
+ * Keeps the block scrolled to its end while it is there: when its content
+ * grows (a new item, an item that loaded taller) or the block itself
+ * resizes, the newest item stays in sight. It starts at its end; scrolled
+ * up by the user it stays put, until scrolled back down to its end.
+ */
+function useFollowBlockEnd(
+  block: HTMLElement | null,
+  content: HTMLElement | null
+): void {
+  useEffect(() => {
+    if (!block || !content) return
+    let following = true
+    const toEnd = () => {
+      if (following) block.scrollTop = block.scrollHeight
+    }
+    const onScroll = () => {
+      following =
+        block.scrollHeight - block.scrollTop - block.clientHeight <=
+        FOLLOW_SLACK
+    }
+    block.addEventListener("scroll", onScroll, { passive: true })
+    toEnd()
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(toEnd)
+    observer?.observe(content)
+    observer?.observe(block)
+    return () => {
+      block.removeEventListener("scroll", onScroll)
+      observer?.disconnect()
+    }
+  }, [block, content])
+}
+
 /** A conversation's extension timeline items. */
 export function ExtensionTimelineItems({
   conversationId,
@@ -285,26 +323,34 @@ export function ExtensionTimelineItems({
   const items = useTimelineItems(conversationId, enabled)
   const t = useTranslations("extensions.B2")
   const [block, setBlock] = useState<HTMLDivElement | null>(null)
+  const [content, setContent] = useState<HTMLDivElement | null>(null)
   const maxHeight = useScrollPortShare(block)
+  useFollowBlockEnd(block, content)
   if (!enabled || conversationId <= 0 || items.length === 0) return null
   return (
     <div
       ref={setBlock}
-      role="list"
-      aria-label={t("timeline.label")}
       data-ext-timeline=""
-      // Scrolls on its own past its share of the transcript; its items keep
-      // their height (`shrink-0`) and scroll within it.
+      // Scrolls on its own past its share of the transcript, following its
+      // end (`useFollowBlockEnd`); its items keep their height (`shrink-0`)
+      // and scroll within it.
       style={maxHeight !== null ? { maxHeight } : undefined}
-      className="flex max-h-[40vh] min-w-0 flex-col gap-4 overflow-y-auto px-1 pt-4"
+      className="max-h-[40vh] min-w-0 overflow-y-auto px-1 pt-4"
     >
-      {items.map((item) => (
-        <TimelineItemView
-          key={itemKey(item)}
-          item={item}
-          conversationId={conversationId}
-        />
-      ))}
+      <div
+        ref={setContent}
+        role="list"
+        aria-label={t("timeline.label")}
+        className="flex min-w-0 flex-col gap-4"
+      >
+        {items.map((item) => (
+          <TimelineItemView
+            key={itemKey(item)}
+            item={item}
+            conversationId={conversationId}
+          />
+        ))}
+      </div>
     </div>
   )
 }
@@ -399,7 +445,9 @@ function ItemCard({
   let body: ReactNode
   if (declaration.panel) {
     body = (
-      <div className="h-80 min-h-0 overflow-auto">
+      // As tall as the frame asks (`autoResize`), up to 20rem; taller
+      // content scrolls inside the card.
+      <div className="max-h-80 min-h-0 overflow-auto">
         <MountFrameCallsProvider handler={frameCalls}>
           <ExtensionPanelHost
             panelKey={formatPanelKey(item.instance, declaration.panel)}

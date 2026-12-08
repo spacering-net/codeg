@@ -13,6 +13,7 @@ import { useCallback, useSyncExternalStore } from "react"
 import { Puzzle } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 
+import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import { MachineText } from "@/components/harness/machine-text"
 import { DiscoverMark } from "@/components/harness/discover/discover-card"
 import { useOptionalHarnessView } from "@/contexts/harness-view-context"
@@ -35,6 +36,7 @@ import type {
 } from "@/lib/extensions/types.gen"
 import { formatBytes } from "@/lib/harness/display"
 import { cn } from "@/lib/utils"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import { EXTENSIONS_LIST } from "./extensions-state"
 
 // ---------------------------------------------------------------------------
@@ -306,19 +308,40 @@ export function useExtensionLabels() {
 // Blocks
 // ---------------------------------------------------------------------------
 
-/** An extension's icon (a data URL the backend made) or a puzzle piece. */
+/**
+ * An extension's icon: the package image the backend inlined as a data URL;
+ * else, while the extension is active, its manifest icon as the
+ * contributions snapshot has it (a Lucide icon name, which the list item
+ * does not carry); else a puzzle piece.
+ */
 export function ExtensionTile({
   icon,
+  instance,
   className,
 }: {
   icon?: string | null
+  /** The extension, to find its manifest icon among the active ones. */
+  instance?: InstanceId
   className?: string
 }) {
+  const contributions = useExtensionsStore((state) =>
+    instance === undefined ? null : (state.extensions.get(instance) ?? null)
+  )
   // Only an inline image: a link would be fetched from wherever it points.
   if (icon && icon.startsWith("data:image/")) {
     return (
       // eslint-disable-next-line @next/next/no-img-element -- a data URL
       <img src={icon} alt="" aria-hidden="true" className={className} />
+    )
+  }
+  if (contributions?.icon) {
+    return (
+      <ExtensionIcon
+        icon={contributions.icon}
+        extension={contributions}
+        fallback={Puzzle}
+        className={className}
+      />
     )
   }
   return <Puzzle aria-hidden="true" className={className} />

@@ -200,3 +200,25 @@ describe("ExtensionPage / ExtensionPageTitle", () => {
     expect(route.openConversations).toHaveBeenCalled()
   })
 })
+
+describe("panel context", () => {
+  it("has no folder for a draft tab's 0 placeholder", async () => {
+    // The real module: this file mocks it for the page tests above.
+    const { panelContextOf } = await vi.importActual<
+      typeof import("@/components/extensions/panel-context")
+    >("@/components/extensions/panel-context")
+
+    expect(panelContextOf(0, null)).toEqual({
+      folderId: null,
+      conversationId: null,
+    })
+    expect(panelContextOf(null, 42)).toEqual({
+      folderId: null,
+      conversationId: "42",
+    })
+    expect(panelContextOf(7, 42)).toEqual({
+      folderId: "7",
+      conversationId: "42",
+    })
+  })
+})
