@@ -256,12 +256,20 @@ struct Instance {
     /// waits for it (plan §7.1). Set and cleared by that start while it
     /// holds the instance's turn ([`StartingMark`]).
     starting: Option<Arc<ActiveExtension>>,
-    /// The last resident start of this instance that ended without
-    /// publishing its activation (handshake failed, given up, revoked token):
-    /// a hook chain that saw it starting applies its `onError`
-    /// ([`Coordinator::start_failed`]).
-    failed_start: Option<ActivationRef>,
+    /// The latest resident starts of this instance that ended without
+    /// publishing their activation (handshake failed, given up, revoked
+    /// token), at most [`FAILED_STARTS_KEPT`]: a hook chain that saw one
+    /// starting applies its `onError` ([`Coordinator::start_failed`]).
+    failed_starts: Vec<ActivationRef>,
+    /// The activation last published for this instance (set in the same
+    /// step as `current`, kept after a revocation): a start whose activation
+    /// is this one published, whatever became of its launch afterwards.
+    last_published: Option<ActivationRef>,
 }
+
+/// How many failed starts each instance remembers (a chain only asks about
+/// starts it saw during its own wait, a few seconds at most).
+const FAILED_STARTS_KEPT: usize = 8;
 
 impl Default for Instance {
     fn default() -> Self {
@@ -270,7 +278,8 @@ impl Default for Instance {
             runtime: RuntimeState::NotRunning,
             current: None,
             starting: None,
-            failed_start: None,
+            failed_starts: Vec::new(),
+            last_published: None,
         }
     }
 }
@@ -298,8 +307,13 @@ impl Drop for StartingMark<'_> {
                 .is_some_and(|active| active.activation == self.activation)
             {
                 entry.starting = None;
-                if !self.published {
-                    entry.failed_start = Some(self.activation.clone());
+                let published =
+                    self.published || entry.last_published.as_ref() == Some(&self.activation);
+                if !published {
+                    if entry.failed_starts.len() >= FAILED_STARTS_KEPT {
+                        entry.failed_starts.remove(0);
+                    }
+                    entry.failed_starts.push(self.activation.clone());
                 }
             }
         }
@@ -631,8 +645,7 @@ impl Coordinator {
         self.state()
             .instances
             .get(&activation.instance)
-            .and_then(|entry| entry.failed_start.as_ref())
-            .is_some_and(|failed| failed == activation)
+            .is_some_and(|entry| entry.failed_starts.contains(activation))
     }
 
     /// Whether `activation` is a resident start in progress (see
@@ -1082,6 +1095,7 @@ impl Coordinator {
             .instances
             .entry(activation.instance.clone())
             .or_default();
+        entry.last_published = Some(activation.clone());
         entry.current = Some(Current {
             activation: activation.clone(),
             spec: Arc::clone(spec),
