@@ -112,7 +112,7 @@ case "$CP" in
   *[!0-9.]*|*..*) die "--cp must be a checkpoint number: $CP" ;;
 esac
 FIXTURE_BRANCH="fixtures/cp-$CP"
-git -C "$EXAMPLES" rev-parse --verify --quiet "refs/heads/$FIXTURE_BRANCH^{commit}" >/dev/null \
+FIXTURE_COMMIT="$(git -C "$EXAMPLES" rev-parse --verify --quiet "refs/heads/$FIXTURE_BRANCH^{commit}")" \
   || die "the examples repository has no branch $FIXTURE_BRANCH"
 
 if [ "$FIXTURES_ONLY" -eq 0 ]; then
@@ -281,14 +281,14 @@ wait_for fixtures-http "$FIXTURES/_fx/state"
 if [ "$WITH_SRN" -eq 1 ]; then
   # Seeded once and kept: seeding again gives the items new ids, which Codeg
   # (whose data is kept too) would take for withdrawn items. --fresh resets both.
-  SEEDED_REF=""
+  SEEDED_COMMIT=""
   if [ -f "$SRN_STATE/seed.json" ]; then
-    SEEDED_REF="$(node -e 'try { process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).ref ?? "")) } catch {}' "$SRN_STATE/seed.json")"
+    SEEDED_COMMIT="$(node -e 'try { process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).commit ?? "")) } catch {}' "$SRN_STATE/seed.json")"
   fi
-  if [ -f "$SRN_STATE/harness.sqlite" ] && [ -n "$SEEDED_REF" ]; then
-    [ "$SEEDED_REF" = "$FIXTURE_BRANCH" ] \
-      || die "the SRN state was seeded from $SEEDED_REF, not $FIXTURE_BRANCH: start with --fresh to reset Codeg and the SRN together"
-    say "reusing the SRN seeded from $SEEDED_REF ($SRN_STATE; --fresh seeds it again)"
+  if [ -f "$SRN_STATE/harness.sqlite" ] && [ -n "$SEEDED_COMMIT" ]; then
+    [ "$SEEDED_COMMIT" = "$FIXTURE_COMMIT" ] \
+      || die "the SRN state was seeded from commit $SEEDED_COMMIT, but $FIXTURE_BRANCH of $EXAMPLES is $FIXTURE_COMMIT: start with --fresh to reset Codeg and the SRN together (stop.sh stops what did start)"
+    say "reusing the SRN seeded from $FIXTURE_BRANCH ($FIXTURE_COMMIT; --fresh seeds it again)"
   else
     (cd "$SRN" && "$NODE_BIN" --import ./tests/harness/register.mjs scripts/ext-fixtures/seed.mjs \
       --examples-repo "$EXAMPLES" --ref "$FIXTURE_BRANCH" --state "$SRN_STATE") >>"$LOGS/srn-seed.log" 2>&1 \

@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Stops what start.sh started (README.md): each service's whole process group
-# (TERM, then KILL after 10 s). A pid is signalled only while it is still the
-# process start.sh started (same start time) or, once that process is gone,
-# while its process group still has members (a group id is not reused while
-# any member lives).
+# (TERM, then KILL after 10 s). A group is signalled only while its leader
+# is still the process start.sh started (same start time).
 #
 #   scripts/ext-fixtures/stop.sh [--sweep]
 #
@@ -17,6 +15,12 @@
 set -uo pipefail
 
 E2E_ROOT="${E2E_ROOT:-/Users/xggz/work/ext-e2e}"
+case "$E2E_ROOT" in
+  /*) ;;
+  *) E2E_ROOT="$PWD/$E2E_ROOT" ;;
+esac
+# the physical path, as start.sh recorded it
+if [ -d "$E2E_ROOT" ]; then E2E_ROOT="$(cd -P "$E2E_ROOT" && pwd -P)"; fi
 RUN="$E2E_ROOT/run"
 SWEEP=0
 case "${1:-}" in
@@ -40,13 +44,14 @@ for name in codeg-server srn fixtures-http fake-npm fake-github; do
     ''|*[!0-9]*) continue ;;
   esac
   current="$(ps -p "$pid" -o lstart= 2>/dev/null || true)"
-  if [ -n "$current" ]; then
-    if [ -z "$recorded" ] || [ "$current" != "$recorded" ]; then
-      say "$name: pid $pid is now another process (started $current): left alone"
-      continue
-    fi
-  elif ! group_alive "$pid"; then
+  if [ -z "$current" ]; then
+    # Without its leader a group cannot be told from another one that took
+    # the same id later: leave it (its members show up below).
     say "$name (pid $pid) was not running"
+    continue
+  fi
+  if [ -z "$recorded" ] || [ "$current" != "$recorded" ]; then
+    say "$name: pid $pid is now another process (started $current): left alone"
     continue
   fi
   # start.sh made each service the leader of its own session and group
@@ -64,7 +69,11 @@ for name in codeg-server srn fixtures-http fake-npm fake-github; do
   fi
 done
 
-left="$(pgrep -f -- "$E2E_ROOT/(data|home)/" 2>/dev/null | grep -v "^$$\$" || true)"
+# literal matches on the command line (the paths are not patterns); the paths
+# reach awk through its environment, so its own command line does not match
+left="$(ps -axo pid=,command= 2>/dev/null \
+  | FX_DATA="$E2E_ROOT/data/" FX_HOME="$E2E_ROOT/home/" awk 'index($0, ENVIRON["FX_DATA"]) || index($0, ENVIRON["FX_HOME"]) { print $1 }' \
+  | grep -v "^$$\$" || true)"
 if [ -n "$left" ]; then
   if [ "$SWEEP" -eq 1 ]; then
     say "ending processes still mentioning $E2E_ROOT/data or /home:"
