@@ -13702,7 +13702,6 @@
     "notFetched": "Ainda não verificado.",
     "notFetchedManual": "Toque em atualizar para verificar. Cada verificação atualiza a cota uma vez no Google.",
     "naTitle": "Sem informações de limite",
-    "naHint": "O codeg não consegue ler limites destes agentes ativados.",
     "na": {
       "apiKey": "Usa uma chave de API ou gateway ({var}), não limites de assinatura",
       "providerWithoutBalance": "Vinculado ao provedor de modelos “{name}”, que não tem um endpoint de saldo verificado",

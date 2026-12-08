@@ -13702,7 +13702,6 @@
     "notFetched": "Pas encore vérifié.",
     "notFetchedManual": "Appuyez sur actualiser pour vérifier. Chaque vérification actualise le quota une fois chez Google.",
     "naTitle": "Aucune limite disponible",
-    "naHint": "codeg ne peut lire aucune limite pour ces agents activés.",
     "na": {
       "apiKey": "Utilise une clé d’API ou une passerelle ({var}), pas les limites d’abonnement",
       "providerWithoutBalance": "Associé au fournisseur de modèles « {name} », sans point d’accès de solde vérifié",

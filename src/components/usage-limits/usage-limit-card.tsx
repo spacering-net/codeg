@@ -412,11 +412,11 @@ export function UsageLimitCard({
       className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
     >
       <header className="flex items-start gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
+        <span className="flex size-9 shrink-0 items-center justify-center">
           {iconAgent ? (
-            <AgentIcon agentType={iconAgent} className="size-4.5" />
+            <AgentIcon agentType={iconAgent} className="size-7" />
           ) : (
-            <Wallet className="size-4 text-muted-foreground" />
+            <Wallet className="size-6 text-muted-foreground" />
           )}
         </span>
         <div className="min-w-0 flex-1">

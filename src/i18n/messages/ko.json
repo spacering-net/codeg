@@ -13702,7 +13702,6 @@
     "notFetched": "아직 확인하지 않았습니다.",
     "notFetchedManual": "새로 고침을 눌러 확인하세요. 확인할 때마다 Google 쪽 할당량이 한 번 새로 고쳐집니다.",
     "naTitle": "한도 정보 없음",
-    "naHint": "활성화된 이 에이전트들은 한도를 읽을 수 없습니다.",
     "na": {
       "apiKey": "API 키 또는 게이트웨이({var})를 사용하므로 구독 한도를 쓰지 않습니다",
       "providerWithoutBalance": "모델 제공자 “{name}”에 연결되어 있지만 확인된 잔액 API가 없습니다",

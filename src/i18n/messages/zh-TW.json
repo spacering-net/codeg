@@ -13702,7 +13702,6 @@
     "notFetched": "還沒有查詢。",
     "notFetchedManual": "點重新整理查詢。每次查詢都會在 Google 端重新整理一次額度。",
     "naTitle": "未提供額度資訊",
-    "naHint": "這些已啟用的 agent 查不到額度。",
     "na": {
       "apiKey": "使用 API key 或閘道（{var}），不消耗訂閱額度",
       "providerWithoutBalance": "綁定了模型供應商「{name}」，該供應商沒有已核實的餘額介面",

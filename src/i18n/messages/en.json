@@ -13702,7 +13702,6 @@
     "notFetched": "Not checked yet.",
     "notFetchedManual": "Press refresh to check. Each check refreshes the quota on Google's side once.",
     "naTitle": "No limits available",
-    "naHint": "These enabled agents have no limits codeg can read.",
     "na": {
       "apiKey": "Uses an API key or gateway ({var}), not subscription limits",
       "providerWithoutBalance": "Bound to the model provider “{name}”, which has no known balance endpoint",

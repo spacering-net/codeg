@@ -13702,7 +13702,6 @@
     "notFetched": "Noch nicht geprüft.",
     "notFetchedManual": "Zum Prüfen auf Aktualisieren drücken. Jede Prüfung aktualisiert das Kontingent einmal bei Google.",
     "naTitle": "Keine Limits verfügbar",
-    "naHint": "Für diese aktivierten Agenten kann codeg keine Limits lesen.",
     "na": {
       "apiKey": "Nutzt einen API-Schlüssel oder ein Gateway ({var}), keine Abo-Limits",
       "providerWithoutBalance": "Mit dem Modellanbieter „{name}“ verknüpft, für den kein geprüfter Guthaben-Endpunkt bekannt ist",

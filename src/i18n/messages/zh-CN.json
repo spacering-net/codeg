@@ -13702,7 +13702,6 @@
     "notFetched": "还没有查询。",
     "notFetchedManual": "点刷新查询。每次查询都会在 Google 端刷新一次额度。",
     "naTitle": "未提供额度信息",
-    "naHint": "这些已启用的 agent 查不到额度。",
     "na": {
       "apiKey": "使用 API key 或网关（{var}），不消耗订阅额度",
       "providerWithoutBalance": "绑定了模型供应商「{name}」，该供应商没有已核实的余额接口",
