@@ -750,8 +750,10 @@ pub async fn create_conversation_core_from(
     // Extensions' `conversation.create.before` (plan §7.6): no lock is held
     // here. The title as given while extensions are off. The committed title
     // is held (its in-flight guard alive) until the row is written.
-    let (title, ext_title) =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
+    let ext_title =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
+            .await;
+    let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model = conversation_service::create(conn, folder_id, agent_type, title, git_branch)
         .await
         .map_err(AppCommandError::from)?;
@@ -802,8 +804,10 @@ pub async fn create_chat_channel_conversation_core(
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
-    let (title, ext_title) =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
+    let ext_title =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
+            .await;
+    let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model =
         conversation_service::create(conn, folder_id, agent_type, title, git_branch).await?;
     drop(ext_title);
@@ -823,8 +827,10 @@ pub async fn create_personal_conversation_core(
     agent_type: AgentType,
     title: Option<String>,
 ) -> Result<conversation::Model, DbError> {
-    let (title, ext_title) =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
+    let ext_title =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
+            .await;
+    let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model = conversation_service::create_personal(conn, folder_id, agent_type, title).await?;
     drop(ext_title);
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::Assistant));
@@ -850,8 +856,10 @@ pub async fn create_check_conversation_core(
     };
     // Extensions' `conversation.create.before`, as for any conversation of
     // its own (plan §7.6): no lock is held here.
-    let (title, ext_title) =
-        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title).await;
+    let ext_title =
+        super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
+            .await;
+    let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model = conversation_service::create_check(
         conn,
         checked_conversation_id,
@@ -953,9 +961,9 @@ async fn create_chat_conversation_inner(
     // Extensions' `conversation.create.before` (plan §7.6), before anything
     // is made: a caller that goes away while the hook runs (a web request
     // dropped) leaves no hidden folder behind. No folder to show yet: the
-    // chat's hidden one is made below.
-    let (title, ext_title) =
-        super::ext_workspace::new_conversation_title(agent_type, None, title).await;
+    // chat's hidden one is made below. The title is read at the insert.
+    let ext_title =
+        super::ext_workspace::new_conversation_title(agent_type, None, title.as_deref()).await;
     let path = match existing_dir {
         Some(dir) => {
             std::fs::create_dir_all(dir).map_err(AppCommandError::io)?;
@@ -975,6 +983,7 @@ async fn create_chat_conversation_inner(
     // soft-deleting the just-created hidden folder — otherwise it would linger as
     // an orphan (active, conversation-less, never reached by the delete path) and
     // pollute the active-folder scope.
+    let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let created = match check_of {
         Some(checked) => {
             conversation_service::create_check(conn, checked, folder.id, agent_type, title, None)

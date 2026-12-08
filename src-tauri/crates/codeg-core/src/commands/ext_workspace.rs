@@ -454,11 +454,11 @@ pub(crate) async fn conversation_title_with(
 }
 
 /// `conversation.create.before` for a conversation of its own that a caller
-/// holding no lock is about to save (plan §7.6): the title to write — the
-/// one an extension chose, or `title` as given — and the committed title.
-/// Keep the second alive until the row is written, then drop it (a
-/// revocation that starts meanwhile waits for it; one that started before
-/// already left `title`).
+/// holding no lock is about to save (plan §7.6): the title an extension
+/// chose, committed, if any. Keep it alive until the row is written, then
+/// drop it; take the title to write with [`title_to_write`] right before
+/// the insert, so a revocation that started meanwhile leaves `title` (one
+/// that starts after that waits for the drop).
 ///
 /// Asked as `kind: regular` with no parent, the way `conversation.created`
 /// shows these conversations: by the button and an extension's
@@ -468,15 +468,15 @@ pub(crate) async fn conversation_title_with(
 /// conversation and an assistant's session segment. The manager's prompt
 /// send asks [`conversation_create_before`] instead, before `prompt_lock`.
 ///
-/// While extensions are off or none handles the hook: `(title, None)` with
-/// no input built and nothing awaited. The hook cannot refuse: an
-/// extension's error or timeout keeps `title`.
+/// While extensions are off or none handles the hook: `None` with no input
+/// built and nothing awaited. The hook cannot refuse: an extension's error
+/// or timeout keeps `title`.
 #[codeg_macros::boxed_async]
 pub async fn new_conversation_title(
     agent: AgentType,
     folder_id: Option<i32>,
-    title: Option<String>,
-) -> (Option<String>, Option<CommittedTitle>) {
+    title: Option<&str>,
+) -> Option<CommittedTitle> {
     #[cfg(any(test, feature = "test-utils"))]
     {
         if let Some(bridge) = scoped_title_bridge() {
@@ -484,7 +484,7 @@ pub async fn new_conversation_title(
         }
     }
     if !workspace_hook_bridge_installed() {
-        return (title, None);
+        return None;
     }
     new_conversation_title_with(workspace_hook_bridge(), agent, folder_id, title).await
 }
@@ -494,28 +494,32 @@ pub(crate) async fn new_conversation_title_with(
     bridge: &WorkspaceHookBridge,
     agent: AgentType,
     folder_id: Option<i32>,
-    title: Option<String>,
-) -> (Option<String>, Option<CommittedTitle>) {
+    title: Option<&str>,
+) -> Option<CommittedTitle> {
     if !bridge.wants(HookEvent::ConversationCreateBefore) {
-        return (title, None);
+        return None;
     }
-    let committed = conversation_title_with(
+    conversation_title_with(
         bridge,
         ConversationCandidate {
             agent,
             folder_id,
             kind: ConversationCreateKind::Regular,
             parent_conversation_id: None,
-            title: title.clone(),
+            title: title.map(str::to_owned),
         },
     )
-    .await;
-    let title = committed
-        .as_ref()
+    .await
+}
+
+/// The title to write into a new row: the committed extension title while
+/// all its activations are still current, otherwise `title`. Call it right
+/// before the insert (synchronous; safe under any lock).
+pub fn title_to_write(committed: Option<&CommittedTitle>, title: Option<String>) -> Option<String> {
+    committed
         .and_then(CommittedTitle::current)
         .map(str::to_owned)
-        .or(title);
-    (title, committed)
+        .or(title)
 }
 
 // A bridge a test routes this thread's [`new_conversation_title`] through,

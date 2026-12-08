@@ -1908,12 +1908,14 @@ pub async fn create_ask_conversation_core(
     // Extensions' `conversation.create.before` (plan §7.6): an ask is a
     // conversation of its own (no parent shown, as in `conversation.created`).
     // No lock is held here; the title as given while extensions are off.
-    let (title, ext_title) = codeg_core::commands::ext_workspace::new_conversation_title(
+    // Read right before the insert; the guard is held until it is done.
+    let ext_title = codeg_core::commands::ext_workspace::new_conversation_title(
         agent_type,
         Some(folder_id),
-        title,
+        title.as_deref(),
     )
     .await;
+    let title = codeg_core::commands::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let model = conversation_service::create_ask(
         conn,
         parent_conversation_id,
