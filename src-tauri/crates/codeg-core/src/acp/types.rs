@@ -342,6 +342,13 @@ pub fn async_task_state_is_terminal(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "stopped")
 }
 
+/// The async-task type published for an autonomous turn the agent started
+/// on its own without a user prompt (Claude Code `autonomous-turn-*` and
+/// Kimi Code `kimi-autonomous-turn-*`). Kept out of the "waiting on..."
+/// running list while keeping holds, teardown protection, and conversation
+/// `InProgress` status active.
+pub const AUTONOMOUS_TURN_TASK_TYPE: &str = "turn";
+
 /// The turn that produced a completion. Omitted on the wire for an
 /// ordinary prompt (also the default when reading older events).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

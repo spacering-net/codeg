@@ -2564,7 +2564,8 @@ export function MessageListView({
         asyncTasks: liveRuns?.asyncTasks ?? EMPTY_ASYNC_TASKS,
         foregroundAgents,
         backgroundTasks,
-        nativeShellTasks: agentType === "antigravity",
+        nativeShellTasks:
+          agentType === "antigravity" || agentType === "kimi_code",
         findLaunchCard: (toolCallId) => {
           if (!cardThread) return null
           for (let i = cardThread.length - 1; i >= 0; i -= 1) {

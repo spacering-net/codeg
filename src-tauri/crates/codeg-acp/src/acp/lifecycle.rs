@@ -30,8 +30,10 @@ use crate::acp::delegation::types::{DelegationError, DelegationOutcome, Delegati
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::{SessionState, TurnStatusWriter};
-use crate::acp::types::TurnCompletionOrigin;
-use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
+use crate::acp::types::{
+    async_task_state_is_terminal, AcpEvent, ConnectionStatus, EventEnvelope, TurnCompletionOrigin,
+    AUTONOMOUS_TURN_TASK_TYPE,
+};
 use crate::db::entities::conversation::ConversationStatus;
 use crate::db::error::DbError;
 use crate::db::service::{conversation_service, tool_approval_service};
@@ -74,24 +76,31 @@ const WORKER_QUEUE_CAPACITY: usize = 64;
 /// `register_delegation_tool_call_from_event`, so these high-frequency events
 /// never need to reach a worker.
 fn is_lifecycle_relevant(event: &AcpEvent) -> bool {
-    matches!(
-        event,
+    match event {
         AcpEvent::SessionStarted { .. }
-            | AcpEvent::TurnComplete { .. }
-            | AcpEvent::ConversationLinked { .. }
-            | AcpEvent::SessionModes { .. }
-            | AcpEvent::ModeChanged { .. }
-            | AcpEvent::SessionConfigOptions { .. }
-            | AcpEvent::SelectorsReady
-            | AcpEvent::ComposerModeChanged { .. }
-            | AcpEvent::NativeSessionTitle { .. }
-            | AcpEvent::TranscriptRolledOver { .. }
-            | AcpEvent::ToolApproval { .. }
-            | AcpEvent::StatusChanged {
-                status: ConnectionStatus::Disconnected
-            }
-            | AcpEvent::Error { .. }
-    )
+        | AcpEvent::TurnComplete { .. }
+        | AcpEvent::ConversationLinked { .. }
+        | AcpEvent::SessionModes { .. }
+        | AcpEvent::ModeChanged { .. }
+        | AcpEvent::SessionConfigOptions { .. }
+        | AcpEvent::SelectorsReady
+        | AcpEvent::ComposerModeChanged { .. }
+        | AcpEvent::NativeSessionTitle { .. }
+        | AcpEvent::TranscriptRolledOver { .. }
+        | AcpEvent::ToolApproval { .. }
+        | AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting | ConnectionStatus::Disconnected,
+        }
+        | AcpEvent::Error { .. } => true,
+        AcpEvent::AsyncTask { delta } => {
+            (delta.spawned && delta.task_type.as_deref() == Some(AUTONOMOUS_TURN_TASK_TYPE))
+                || delta
+                    .state
+                    .as_deref()
+                    .is_some_and(async_task_state_is_terminal)
+        }
+        _ => false,
+    }
 }
 
 /// Whether this event starts or ends a prompt that BLOCKS the agent until a
@@ -337,6 +346,54 @@ async fn write_dropped_turn_status(
     Ok(())
 }
 
+/// Transition a bound, non-delegation conversation row to `InProgress` when an
+/// autonomous follow-up turn starts running on its connection.
+///
+/// Missing, soft-deleted, or delegation rows are ignored cleanly (`Ok(())`),
+/// transient DB errors propagate for worker retry, and rows already at
+/// `InProgress` skip both the write and event emit.
+async fn ensure_conversation_in_progress(
+    db_conn: &DatabaseConnection,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    conversation_id: i32,
+) -> Result<(), DbError> {
+    use crate::db::entities::conversation;
+    use sea_orm::EntityTrait;
+
+    let Some(row) = conversation::Entity::find_by_id(conversation_id)
+        .one(db_conn)
+        .await?
+    else {
+        return Ok(());
+    };
+    if row.deleted_at.is_some()
+        || row.kind == conversation::ConversationKind::Delegate
+        || row.status == ConversationStatus::InProgress
+    {
+        return Ok(());
+    }
+    let changed = conversation_service::update_status_if(
+        db_conn,
+        conversation_id,
+        row.status,
+        ConversationStatus::InProgress,
+    )
+    .await?;
+    if changed {
+        emit_with_state(
+            state,
+            emitter,
+            AcpEvent::ConversationStatusChanged {
+                conversation_id,
+                status: ConversationStatus::InProgress,
+            },
+        )
+        .await;
+    }
+    Ok(())
+}
+
 pub async fn handle_event(
     db_conn: &DatabaseConnection,
     manager: &ConnectionManager,
@@ -432,16 +489,19 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let (conversation_id, last_text, claimed) = {
+            let (conversation_id, last_text, claimed, autonomous_turn_live) = {
                 let mut snap = state_arc.write().await;
                 // Re-entrant for this worker: a retry of this same envelope
                 // claims again and goes on. Only a CLI run's fallback that
                 // already wrote this turn's status makes it skip.
                 let claimed = snap.claim_turn_status(envelope.seq, TurnStatusWriter::Lifecycle);
+                snap.last_stopped_autonomous_turn = None;
+                let autonomous_turn_live = snap.has_live_autonomous_turn_task(chrono::Utc::now());
                 (
                     snap.conversation_id,
                     snap.last_assistant_text.clone(),
                     claimed,
+                    autonomous_turn_live,
                 )
             };
             // No conversation row bound (defensive — should never happen in
@@ -457,7 +517,7 @@ pub async fn handle_event(
                 }
                 return Ok(());
             }
-            if claimed {
+            if claimed && !(stop_reason == "end_turn" && autonomous_turn_live) {
                 write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason).await?;
             }
 
@@ -560,6 +620,167 @@ pub async fn handle_event(
                 return Ok(());
             };
             tool_approval_service::record(db_conn, cid, approval).await
+        }
+        AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        } => {
+            let Some(((state_arc, emitter), live)) =
+                live_or_known(manager, &envelope.connection_id, known).await
+            else {
+                return Ok(());
+            };
+            if !live {
+                return Ok(());
+            }
+            let cid = {
+                let mut snap = state_arc.write().await;
+                if !snap.agent_initiated_turn || snap.status != ConnectionStatus::Prompting {
+                    return Ok(());
+                }
+                snap.last_stopped_autonomous_turn = None;
+                snap.conversation_id
+            };
+            let Some(cid) = cid else {
+                return Ok(());
+            };
+            ensure_conversation_in_progress(db_conn, &state_arc, &emitter, cid).await
+        }
+        AcpEvent::AsyncTask { delta } => {
+            let Some(((state_arc, emitter), live)) =
+                live_or_known(manager, &envelope.connection_id, known).await
+            else {
+                return Ok(());
+            };
+            let (cid, is_task_live, idle_for_settle, matches_stopped) = {
+                let mut snap = state_arc.write().await;
+                let task = snap.async_tasks.get(&delta.task_id);
+                let is_autonomous_turn = delta.task_type.as_deref()
+                    == Some(AUTONOMOUS_TURN_TASK_TYPE)
+                    || task.is_some_and(|t| t.task_type == AUTONOMOUS_TURN_TASK_TYPE);
+                if !is_autonomous_turn {
+                    return Ok(());
+                }
+                let is_task_live = task.map_or_else(
+                    || {
+                        delta.spawned
+                            && !delta
+                                .state
+                                .as_deref()
+                                .is_some_and(async_task_state_is_terminal)
+                    },
+                    |t| !async_task_state_is_terminal(&t.state),
+                );
+                if is_task_live {
+                    snap.last_stopped_autonomous_turn = None;
+                }
+                let idle_for_settle = !snap.turn_in_flight
+                    && !snap.agent_initiated_turn
+                    && snap.status != ConnectionStatus::Prompting
+                    && !snap.has_live_autonomous_turn_task(chrono::Utc::now());
+                let matches_stopped =
+                    snap.last_stopped_autonomous_turn.as_deref() == Some(delta.task_id.as_str());
+                (
+                    snap.conversation_id,
+                    is_task_live,
+                    idle_for_settle,
+                    matches_stopped,
+                )
+            };
+            let Some(cid) = cid else {
+                return Ok(());
+            };
+            if is_task_live {
+                if !live {
+                    return Ok(());
+                }
+                return ensure_conversation_in_progress(db_conn, &state_arc, &emitter, cid).await;
+            }
+            let Some(state_str) = delta.state.as_deref() else {
+                return Ok(());
+            };
+            if !async_task_state_is_terminal(state_str) || !idle_for_settle {
+                return Ok(());
+            }
+            use crate::db::entities::conversation;
+            use sea_orm::EntityTrait;
+            let Some(row) = conversation::Entity::find_by_id(cid).one(db_conn).await? else {
+                return Ok(());
+            };
+            if row.deleted_at.is_some() || row.kind == conversation::ConversationKind::Delegate {
+                return Ok(());
+            }
+            match state_str {
+                "completed" => {
+                    let changed = conversation_service::update_status_if(
+                        db_conn,
+                        cid,
+                        ConversationStatus::InProgress,
+                        ConversationStatus::PendingReview,
+                    )
+                    .await?
+                        || (matches_stopped
+                            && conversation_service::update_status_if(
+                                db_conn,
+                                cid,
+                                ConversationStatus::Cancelled,
+                                ConversationStatus::PendingReview,
+                            )
+                            .await?);
+                    if matches_stopped {
+                        let mut snap = state_arc.write().await;
+                        if snap.last_stopped_autonomous_turn.as_deref()
+                            == Some(delta.task_id.as_str())
+                        {
+                            snap.last_stopped_autonomous_turn = None;
+                        }
+                    }
+                    if changed {
+                        emit_with_state(
+                            &state_arc,
+                            &emitter,
+                            AcpEvent::ConversationStatusChanged {
+                                conversation_id: cid,
+                                status: ConversationStatus::PendingReview,
+                            },
+                        )
+                        .await;
+                    }
+                }
+                "failed" | "stopped" => {
+                    let changed = conversation_service::update_status_if(
+                        db_conn,
+                        cid,
+                        ConversationStatus::InProgress,
+                        ConversationStatus::Cancelled,
+                    )
+                    .await?;
+                    if changed {
+                        if state_str == "stopped" {
+                            let mut snap = state_arc.write().await;
+                            if !snap.turn_in_flight
+                                && !snap.agent_initiated_turn
+                                && snap
+                                    .async_tasks
+                                    .get(&delta.task_id)
+                                    .is_none_or(|t| t.state == "stopped")
+                            {
+                                snap.last_stopped_autonomous_turn = Some(delta.task_id.clone());
+                            }
+                        }
+                        emit_with_state(
+                            &state_arc,
+                            &emitter,
+                            AcpEvent::ConversationStatusChanged {
+                                conversation_id: cid,
+                                status: ConversationStatus::Cancelled,
+                            },
+                        )
+                        .await;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
         }
         // Other events don't need cross-connection DB persistence today; extend
         // this dispatcher with new arms as the lifecycle scope grows.
@@ -3915,7 +4136,48 @@ mod tests {
             transcript_id: "new-sess".into(),
         }));
         assert!(is_lifecycle_relevant(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        }));
+        assert!(is_lifecycle_relevant(&AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected,
+        }));
+        assert!(is_lifecycle_relevant(&AcpEvent::AsyncTask {
+            delta: crate::acp::types::AsyncTaskDelta {
+                task_id: "turn-1".into(),
+                spawned: true,
+                name: None,
+                task_type: Some(AUTONOMOUS_TURN_TASK_TYPE.into()),
+                description: None,
+                show_in_transcript: None,
+                can_stop: None,
+                state: Some("running".into()),
+                summary: None,
+                last_tool_name: None,
+                usage: None,
+                output_file_path: None,
+                tool_call_id: None,
+                phase: None,
+                current_agent: None,
+            },
+        }));
+        assert!(is_lifecycle_relevant(&AcpEvent::AsyncTask {
+            delta: crate::acp::types::AsyncTaskDelta {
+                task_id: "turn-1".into(),
+                spawned: false,
+                name: None,
+                task_type: None,
+                description: None,
+                show_in_transcript: None,
+                can_stop: None,
+                state: Some("completed".into()),
+                summary: None,
+                last_tool_name: None,
+                usage: None,
+                output_file_path: None,
+                tool_call_id: None,
+                phase: None,
+                current_agent: None,
+            },
         }));
         assert!(is_lifecycle_relevant(&AcpEvent::Error {
             message: "boom".into(),
@@ -3945,8 +4207,24 @@ mod tests {
         assert!(!is_lifecycle_relevant(&AcpEvent::StatusChanged {
             status: ConnectionStatus::Connected,
         }));
-        assert!(!is_lifecycle_relevant(&AcpEvent::StatusChanged {
-            status: ConnectionStatus::Prompting,
+        assert!(!is_lifecycle_relevant(&AcpEvent::AsyncTask {
+            delta: crate::acp::types::AsyncTaskDelta {
+                task_id: "shell-1".into(),
+                spawned: true,
+                name: None,
+                task_type: Some("shell".into()),
+                description: None,
+                show_in_transcript: None,
+                can_stop: None,
+                state: Some("running".into()),
+                summary: None,
+                last_tool_name: None,
+                usage: None,
+                output_file_path: None,
+                tool_call_id: None,
+                phase: None,
+                current_agent: None,
+            },
         }));
         // ToolCall / ToolCallUpdate are NO LONGER worker-relevant: delegation
         // tool_call_id capture moved to the dispatcher loop
@@ -4935,5 +5213,270 @@ mod tests {
 
         drop(bus);
         let _ = dispatcher.await;
+    }
+
+    fn async_task_delta(
+        task_id: &str,
+        spawned: bool,
+        task_type: Option<&str>,
+        state: Option<&str>,
+    ) -> crate::acp::types::AsyncTaskDelta {
+        crate::acp::types::AsyncTaskDelta {
+            task_id: task_id.into(),
+            spawned,
+            name: None,
+            task_type: task_type.map(Into::into),
+            description: None,
+            show_in_transcript: None,
+            can_stop: None,
+            state: state.map(Into::into),
+            summary: None,
+            last_tool_name: None,
+            usage: None,
+            output_file_path: None,
+            tool_call_id: None,
+            phase: None,
+            current_agent: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn autonomous_turn_status_changed_and_turn_complete_sync() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/auto-status").await;
+        let conv =
+            conversation_service::create(&db.conn, folder_id, AgentType::KimiCode, None, None)
+                .await
+                .unwrap();
+        conversation_service::update_status(&db.conn, conv.id, ConversationStatus::PendingReview)
+            .await
+            .unwrap();
+
+        let mgr = ConnectionManager::new();
+        let conn = fake_connection_with_state("c-auto", Some(conv.id));
+        let state = conn.state.clone();
+        mgr.connections.lock().await.insert("c-auto".into(), conn);
+
+        // User prompt StatusChanged (agent_initiated_turn == false) must not overwrite PendingReview.
+        {
+            let mut snap = state.write().await;
+            snap.status = ConnectionStatus::Prompting;
+            snap.agent_initiated_turn = false;
+        }
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 1,
+                connection_id: "c-auto".into(),
+                payload: AcpEvent::StatusChanged {
+                    status: ConnectionStatus::Prompting,
+                },
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::PendingReview);
+
+        // Agent-initiated StatusChanged flips PendingReview -> InProgress.
+        {
+            let mut snap = state.write().await;
+            assert!(snap.begin_agent_initiated_turn());
+            snap.status = ConnectionStatus::Prompting;
+        }
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 2,
+                connection_id: "c-auto".into(),
+                payload: AcpEvent::StatusChanged {
+                    status: ConnectionStatus::Prompting,
+                },
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::InProgress);
+
+        // TurnComplete{end_turn} while an autonomous turn task is still live keeps InProgress.
+        {
+            let mut snap = state.write().await;
+            snap.apply_event(&AcpEvent::AsyncTask {
+                delta: async_task_delta(
+                    "kimi-turn-1",
+                    true,
+                    Some(AUTONOMOUS_TURN_TASK_TYPE),
+                    Some("running"),
+                ),
+            });
+        }
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 3,
+                connection_id: "c-auto".into(),
+                payload: AcpEvent::TurnComplete {
+                    origin: TurnCompletionOrigin::Prompt,
+                    session_id: "s".into(),
+                    stop_reason: "end_turn".into(),
+                    agent_type: "kimi_code".into(),
+                },
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::InProgress);
+
+        // Once the autonomous turn completes and only a shell task remains, TurnComplete flips to PendingReview.
+        {
+            let mut snap = state.write().await;
+            snap.apply_event(&AcpEvent::AsyncTask {
+                delta: async_task_delta("kimi-turn-1", false, None, Some("completed")),
+            });
+            snap.apply_event(&AcpEvent::AsyncTask {
+                delta: async_task_delta("shell-1", true, Some("shell"), Some("running")),
+            });
+        }
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 4,
+                connection_id: "c-auto".into(),
+                payload: AcpEvent::TurnComplete {
+                    origin: TurnCompletionOrigin::Prompt,
+                    session_id: "s".into(),
+                    stop_reason: "end_turn".into(),
+                    agent_type: "kimi_code".into(),
+                },
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::PendingReview);
+    }
+
+    #[tokio::test]
+    async fn autonomous_turn_async_task_lifecycle_and_stopped_revision() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/auto-async-task").await;
+        let conv =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        conversation_service::update_status(&db.conn, conv.id, ConversationStatus::PendingReview)
+            .await
+            .unwrap();
+
+        let mgr = ConnectionManager::new();
+        let conn = fake_connection_with_state("c-task", Some(conv.id));
+        let state = conn.state.clone();
+        mgr.connections.lock().await.insert("c-task".into(), conn);
+
+        // Background shell task spawn & completion must NOT change DB status.
+        let shell_spawn = AcpDeltaEvent::new(&state, async_task_delta("sh-1", true, Some("shell"), Some("running"))).await;
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 1,
+                connection_id: "c-task".into(),
+                payload: shell_spawn,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::PendingReview);
+
+        // Autonomous turn spawn flips PendingReview -> InProgress.
+        let turn_spawn = AcpDeltaEvent::new(
+            &state,
+            async_task_delta(
+                "autonomous-turn-1",
+                true,
+                Some(AUTONOMOUS_TURN_TASK_TYPE),
+                Some("running"),
+            ),
+        )
+        .await;
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 2,
+                connection_id: "c-task".into(),
+                payload: turn_spawn,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::InProgress);
+
+        // Stopped delta CAS InProgress -> Cancelled, and trailing completed revises Cancelled -> PendingReview.
+        let turn_stop = AcpDeltaEvent::new(
+            &state,
+            async_task_delta("autonomous-turn-1", false, None, Some("stopped")),
+        )
+        .await;
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 3,
+                connection_id: "c-task".into(),
+                payload: turn_stop,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::Cancelled);
+
+        let turn_done = AcpDeltaEvent::new(
+            &state,
+            async_task_delta("autonomous-turn-1", false, None, Some("completed")),
+        )
+        .await;
+        handle_event(
+            &db.conn,
+            &mgr,
+            &EventEnvelope {
+                seq: 4,
+                connection_id: "c-task".into(),
+                payload: turn_done,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(read_row_status(&db, conv.id).await, ConversationStatus::PendingReview);
+    }
+
+    struct AcpDeltaEvent;
+    impl AcpDeltaEvent {
+        async fn new(
+            state: &Arc<RwLock<SessionState>>,
+            delta: crate::acp::types::AsyncTaskDelta,
+        ) -> AcpEvent {
+            let ev = AcpEvent::AsyncTask { delta };
+            state.write().await.apply_event(&ev);
+            ev
+        }
     }
 }

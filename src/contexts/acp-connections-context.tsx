@@ -117,6 +117,8 @@ import {
 } from "@/lib/session-failures"
 import {
   adoptUnknownAsyncTasks,
+  AUTONOMOUS_TURN_TASK_TYPE,
+  isAsyncTaskTerminal,
   mergeAsyncTasks,
   upsertAsyncTask,
 } from "@/lib/async-tasks"
@@ -620,6 +622,19 @@ export interface ConnectionState {
    * the snapshot — dismissal is per-client UI state.
    */
   configStaleDismissed: boolean
+}
+
+const SELF_RESUMING_AGENTS = new Set<string>([
+  "claude_code",
+  "kimi_code",
+  "grok",
+  "antigravity",
+])
+
+function hasPendingSelfResumingWork(conn: ConnectionState): boolean {
+  if (!SELF_RESUMING_AGENTS.has(conn.agentType)) return false
+  if (conn.backgroundOutstanding > 0) return true
+  return conn.asyncTasks.some((task) => !isAsyncTaskTerminal(task))
 }
 
 type ConnectRequest = {
@@ -6583,15 +6598,43 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           })
           break
         case "async_task": {
-          // JetBrains AIR async-task delta (claude only) — Claude's background
-          // shells / workflows / monitors. Merged into the connection's task
-          // table; the live rows render in the "N running" list above the
-          // composer (`LiveRunsChip`).
+          // JetBrains AIR async-task delta (claude / kimi / grok) — background
+          // shells / workflows / monitors / autonomous follow-up turns. Merged
+          // into the connection's task table; the live rows render in the
+          // "N running" list above the composer (`LiveRunsChip`).
+          const prevTask = storeRef.current.connections
+            .get(contextKey)
+            ?.asyncTasks.find((t) => t.task_id === e.delta.task_id)
           dispatch({
             type: "ASYNC_TASK",
             contextKey,
             delta: e.delta,
           })
+          const afterConn = storeRef.current.connections.get(contextKey)
+          const afterTask = afterConn?.asyncTasks.find(
+            (t) => t.task_id === e.delta.task_id
+          )
+          if (
+            !quiet &&
+            afterConn &&
+            SELF_RESUMING_AGENTS.has(afterConn.agentType) &&
+            afterTask &&
+            afterTask.task_type === AUTONOMOUS_TURN_TASK_TYPE &&
+            afterTask.state === "completed" &&
+            (!prevTask || !isAsyncTaskTerminal(prevTask)) &&
+            afterConn.status !== "prompting" &&
+            !hasPendingSelfResumingWork(afterConn) &&
+            !latestActiveTerminalFailure(afterConn.sessionFailures)
+          ) {
+            const agentLabel = getAgentLabel(afterConn.agentType)
+            void notifyDesktop(
+              "turn_complete",
+              sessionNotification(contextKey, {
+                body: t("notificationTurnComplete", { agent: agentLabel }),
+              })
+            )
+            void requestWindowAttention("turn_complete")
+          }
           break
         }
         case "turn_retrying": {
@@ -6718,7 +6761,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                   })
                 )
                 void requestWindowAttention("error")
-              } else {
+              } else if (!hasPendingSelfResumingWork(nc)) {
                 void notifyDesktop(
                   "turn_complete",
                   sessionNotification(contextKey, {

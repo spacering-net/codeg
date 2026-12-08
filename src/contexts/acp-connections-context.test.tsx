@@ -38,6 +38,7 @@ import {
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
 import type {
+  AgentType,
   DbConversationSummary,
   EventEnvelope,
   FolderDetail,
@@ -11185,5 +11186,279 @@ describe("modeOptionsPointedAt (#1309)", () => {
     expect(next[1]).toBe(options[1])
     expect(modeOptionsPointedAt(options, "default")).toBe(options)
     expect(modeOptionsPointedAt(options, "plan")).toBe(options)
+  })
+})
+
+describe("self-resuming turn_complete gating and autonomous turn completion notices", () => {
+  async function connectAgent(agentType: AgentType): Promise<AttachHandlers> {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, agentType, "/tmp/x", "sess-1", 42)
+    })
+    h.notifyDesktop.mockClear()
+    h.requestWindowAttention.mockClear()
+    return latestAttachHandlers()
+  }
+
+  function startTurn(handlers: AttachHandlers, seq: number) {
+    emitAcpEvent(handlers, {
+      seq,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+  }
+
+  it("suppresses turn_complete notification for kimi_code and claude_code when background work remains", async () => {
+    for (const agent of ["kimi_code", "claude_code"] as const) {
+      const handlers = await connectAgent(agent)
+      startTurn(handlers, 1)
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "background_activity",
+        session_id: "sess-1",
+        turns: [],
+        outstanding: 1,
+        settled: [],
+        watermark: 0,
+      })
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "end_turn",
+      })
+      expect(h.notifyDesktop).not.toHaveBeenCalled()
+      expect(h.requestWindowAttention).not.toHaveBeenCalled()
+
+      // Live AIR async task also suppresses turn_complete even with outstanding = 0.
+      emitAcpEvent(handlers, {
+        seq: 4,
+        connection_id: "spawned-conn",
+        type: "background_activity",
+        session_id: "sess-1",
+        turns: [],
+        outstanding: 0,
+        settled: [],
+        watermark: 1,
+      })
+      startTurn(handlers, 5)
+      emitAcpEvent(handlers, {
+        seq: 6,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "shell-1",
+          spawned: true,
+          task_type: "shell",
+          state: "running",
+        },
+      })
+      emitAcpEvent(handlers, {
+        seq: 7,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "end_turn",
+      })
+      expect(h.notifyDesktop).not.toHaveBeenCalled()
+      expect(h.requestWindowAttention).not.toHaveBeenCalled()
+
+      // Clearing all live tasks allows turn_complete notification on the next clean turn.
+      emitAcpEvent(handlers, {
+        seq: 8,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "shell-1",
+          spawned: false,
+          state: "completed",
+        },
+      })
+      startTurn(handlers, 9)
+      emitAcpEvent(handlers, {
+        seq: 10,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "end_turn",
+      })
+      expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+      expect(h.notifyDesktop).toHaveBeenCalledWith(
+        "turn_complete",
+        expect.anything()
+      )
+      expect(h.requestWindowAttention).toHaveBeenCalledWith("turn_complete")
+    }
+  })
+
+  it("still notifies turn_complete for non-self-resuming agents when background work is tracked", async () => {
+    const handlers = await connectAgent("codex")
+    startTurn(handlers, 1)
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "async_task",
+      delta: {
+        task_id: "codex-bg-1",
+        spawned: true,
+        task_type: "shell",
+        state: "running",
+      },
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "turn_complete",
+      session_id: "sess-1",
+      stop_reason: "end_turn",
+    })
+    expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+    expect(h.notifyDesktop).toHaveBeenCalledWith(
+      "turn_complete",
+      expect.anything()
+    )
+    expect(h.requestWindowAttention).toHaveBeenCalledWith("turn_complete")
+  })
+
+  it("notifies once when an idle autonomous turn completes cleanly and no self-resuming work remains", async () => {
+    for (const agent of ["claude_code", "kimi_code"] as const) {
+      const handlers = await connectAgent(agent)
+      emitAcpEvent(handlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-1",
+          spawned: true,
+          task_type: "turn",
+          state: "running",
+        },
+      })
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-1",
+          spawned: false,
+          state: "completed",
+        },
+      })
+      expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+      expect(h.notifyDesktop).toHaveBeenCalledWith(
+        "turn_complete",
+        expect.anything()
+      )
+      expect(h.requestWindowAttention).toHaveBeenCalledTimes(1)
+      expect(h.requestWindowAttention).toHaveBeenCalledWith("turn_complete")
+
+      // Does not notify while prompting, while another background task runs, or on stopped/failed.
+      h.notifyDesktop.mockClear()
+      h.requestWindowAttention.mockClear()
+      startTurn(handlers, 3)
+      emitAcpEvent(handlers, {
+        seq: 4,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-2",
+          spawned: true,
+          task_type: "turn",
+          state: "running",
+        },
+      })
+      emitAcpEvent(handlers, {
+        seq: 5,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-2",
+          spawned: false,
+          state: "completed",
+        },
+      })
+      expect(h.notifyDesktop).not.toHaveBeenCalled()
+
+      emitAcpEvent(handlers, {
+        seq: 6,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "end_turn",
+      })
+      h.notifyDesktop.mockClear()
+      h.requestWindowAttention.mockClear()
+
+      emitAcpEvent(handlers, {
+        seq: 7,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "shell-still-running",
+          spawned: true,
+          task_type: "shell",
+          state: "running",
+        },
+      })
+      emitAcpEvent(handlers, {
+        seq: 8,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-3",
+          spawned: true,
+          task_type: "turn",
+          state: "running",
+        },
+      })
+      emitAcpEvent(handlers, {
+        seq: 9,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-3",
+          spawned: false,
+          state: "completed",
+        },
+      })
+      expect(h.notifyDesktop).not.toHaveBeenCalled()
+
+      emitAcpEvent(handlers, {
+        seq: 10,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "shell-still-running",
+          spawned: false,
+          state: "completed",
+        },
+      })
+      emitAcpEvent(handlers, {
+        seq: 11,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-4",
+          spawned: true,
+          task_type: "turn",
+          state: "running",
+        },
+      })
+      emitAcpEvent(handlers, {
+        seq: 12,
+        connection_id: "spawned-conn",
+        type: "async_task",
+        delta: {
+          task_id: "autonomous-turn-4",
+          spawned: false,
+          state: "stopped",
+        },
+      })
+      expect(h.notifyDesktop).not.toHaveBeenCalled()
+    }
   })
 })

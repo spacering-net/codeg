@@ -38,6 +38,7 @@ pub mod host_tools_policy;
 pub mod idle_sweep;
 pub use codeg_core::acp::internal_bus;
 pub use codeg_history::acp::js_text;
+pub mod kimi_background;
 pub mod latest_release;
 pub mod lifecycle;
 pub mod manager;

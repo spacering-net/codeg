@@ -40,6 +40,7 @@ use crate::acp::manager::{ConnectionBusy, ConnectionManager};
 use crate::acp::session_state::{background_keepalive_max_age, SessionState};
 use crate::acp::types::{
     async_task_state_is_terminal, BackgroundOutstandingTask, BackgroundTaskKind, ConnectionStatus,
+    AUTONOMOUS_TURN_TASK_TYPE,
 };
 use crate::models::agent::AgentType;
 
@@ -53,11 +54,6 @@ pub const HOLD_POLL: Duration = Duration::from_secs(2);
 /// reports itself running again (milliseconds, measured up to about a second),
 /// so this mostly buys margin, at the price of settling a little later.
 pub const HOLD_QUIET: Duration = Duration::from_secs(15);
-
-/// The async-task type claude-agent-acp gives a turn Claude Code started on
-/// its own. It is the agent working, not work the agent left running, so it
-/// keeps a hold open but is never listed as one of the things waited for.
-const AUTONOMOUS_TURN_TASK_TYPE: &str = "turn";
 
 /// The clock of a hold: how often it looks, how long it must stay quiet, and
 /// the longest it may go with nothing moving.
@@ -92,13 +88,14 @@ impl HoldTiming {
 /// starts a turn for every `<task-notification>`, and so does the native
 /// Antigravity CLI (the legacy 1.5.0 adapter has no task store, so its
 /// connections never count background work and never hold); Grok starts turns
-/// of its own on its idle loop. The others (codex's background terminals among
-/// them) wait to be prompted — keeping their connection up would only keep the
-/// run from settling, with nobody left to read what the work produced.
+/// of its own on its idle loop; Kimi Code (2.9.0+) streams background-task
+/// follow-up turns outside any prompt. The others (codex's background terminals
+/// among them) wait to be prompted — keeping their connection up would only keep
+/// the run from settling, with nobody left to read what the work produced.
 pub fn agent_resumes_after_background_work(agent_type: AgentType) -> bool {
     matches!(
         agent_type,
-        AgentType::ClaudeCode | AgentType::Grok | AgentType::Antigravity
+        AgentType::ClaudeCode | AgentType::Grok | AgentType::Antigravity | AgentType::KimiCode
     )
 }
 
@@ -607,6 +604,7 @@ mod tests {
             (AgentType::ClaudeCode, true),
             (AgentType::Grok, true),
             (AgentType::Antigravity, true),
+            (AgentType::KimiCode, true),
             (AgentType::Codex, false),
         ] {
             let manager = connection(agent_type).await;
@@ -787,6 +785,32 @@ mod tests {
         let probe = manager.turn_end_probe(CONN).await.expect("probe");
         assert_eq!(probe.blocker, Some(ConnectionBusy::BackgroundWork));
         assert_eq!(probe.running, vec!["run b2".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn kimi_holds_for_background_activity_and_autonomous_turns() {
+        let manager = connection(AgentType::KimiCode).await;
+        apply(&manager, watcher(1)).await;
+        apply(
+            &manager,
+            delta("kimi-turn-1", AUTONOMOUS_TURN_TASK_TYPE, "running", true),
+        )
+        .await;
+        let probe = should_hold(&manager, CONN, "end_turn").await.expect("held");
+        assert_eq!(probe.blocker, Some(ConnectionBusy::BackgroundWork));
+        assert_eq!(probe.running, vec!["watched build".to_string()]);
+
+        apply(&manager, watcher(0)).await;
+        let probe = manager.turn_end_probe(CONN).await.expect("probe");
+        assert_eq!(probe.blocker, Some(ConnectionBusy::BackgroundWork));
+        assert!(probe.running.is_empty());
+
+        apply(
+            &manager,
+            delta("kimi-turn-1", AUTONOMOUS_TURN_TASK_TYPE, "completed", false),
+        )
+        .await;
+        assert!(should_hold(&manager, CONN, "end_turn").await.is_none());
     }
 
     /// The shape of a real hold: the gate runs, finishes, the agent's own turn
