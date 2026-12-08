@@ -16,7 +16,10 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { rightChromeClusterWidth } from "@/lib/window-chrome"
-import { ExtensionWorkspaceActions } from "@/components/extensions/mounts/workspace-actions"
+import {
+  ExtensionWorkspaceActions,
+  useExtensionWorkspaceActionsWidth,
+} from "@/components/extensions/mounts/workspace-actions"
 
 /**
  * Contents of the window's fixed top-RIGHT chrome overlay: terminal + aux-panel
@@ -45,6 +48,7 @@ export function RightEdgeChrome() {
   const isMac = useIsMac()
   const { shortcuts } = useShortcutSettings()
   const { zoomLevel } = useZoomLevel()
+  const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
 
   const handleOpenSettings = useCallback(() => {
     openSettingsWindow().catch((err) => {
@@ -55,7 +59,9 @@ export function RightEdgeChrome() {
   return (
     <div
       className="flex h-full items-center"
-      style={{ width: rightChromeClusterWidth(zoomLevel) }}
+      style={{
+        width: rightChromeClusterWidth(zoomLevel, extensionActionsWidth),
+      }}
     >
       {/* Empty head is a window-drag region; buttons stay flush right. */}
       <div data-tauri-drag-region className="h-full min-w-0 flex-1" />

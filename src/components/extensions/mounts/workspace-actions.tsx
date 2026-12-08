@@ -17,6 +17,17 @@ export interface ExtensionWorkspaceActionsProps {
   compact?: boolean
 }
 
+/**
+ * How wide (px at 100% zoom) the extensions' buttons make the desktop right
+ * edge cluster: `rightChromeClusterWidth` and every `rightChromeReserve`
+ * caller add it, so tabs never run under the buttons. 0 while extensions are
+ * off or nothing is shown.
+ */
+export function useExtensionWorkspaceActionsWidth(): number {
+  // NOT_IMPLEMENTED(B3)
+  return 0
+}
+
 /** The extensions' workspace header buttons for the current folder. */
 export function ExtensionWorkspaceActions(
   props: ExtensionWorkspaceActionsProps

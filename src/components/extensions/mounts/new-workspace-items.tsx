@@ -15,6 +15,7 @@ import type {
   NewWorkspacePatch,
   NewWorkspaceTarget,
 } from "@/lib/extensions/types.gen"
+import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 
 export interface ExtensionNewWorkspaceItemsProps {
   /** Which form. */
@@ -29,7 +30,9 @@ export interface ExtensionNewWorkspaceItemsProps {
 export function ExtensionNewWorkspaceItems(
   props: ExtensionNewWorkspaceItemsProps
 ) {
+  const enabled = useExtensionUiEnabled()
   void props
+  if (!enabled) return null
   // NOT_IMPLEMENTED(B6)
   return null
 }

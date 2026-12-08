@@ -738,6 +738,12 @@ pub struct MountDeclarations {
     /// Usage sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub usage_sources: Vec<UsageSourceContribution>,
+    /// The json-render spec of every timeline item kind declared with
+    /// `spec`, read from the package by the host: kind id → spec. A kind
+    /// whose file could not be read is missing (the item shows a
+    /// placeholder).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub timeline_specs: BTreeMap<String, PanelSpec>,
 }
 
 impl MountDeclarations {
@@ -756,6 +762,7 @@ impl MountDeclarations {
             sidebar_views: contributes.sidebar_views.clone(),
             new_workspace_items: contributes.new_workspace_items.clone(),
             usage_sources: contributes.usage_sources.clone(),
+            timeline_specs: BTreeMap::new(),
         }
     }
 
@@ -773,6 +780,7 @@ impl MountDeclarations {
             && self.sidebar_views.is_empty()
             && self.new_workspace_items.is_empty()
             && self.usage_sources.is_empty()
+            && self.timeline_specs.is_empty()
     }
 }
 
@@ -799,6 +807,17 @@ pub const FILE_VIEWER_READ: &str = "fileViewer/read";
 /// buffer revision. Params [`FileViewerWriteParams`], result
 /// [`FileViewerWriteResult`].
 pub const FILE_VIEWER_WRITE: &str = "fileViewer/write";
+
+/// The frame bridge call a timeline item's frame panel makes to read the
+/// item it draws: served by the Codeg window that shows the timeline, not by
+/// the backend. Params [`TimelineItemReadParams`], result
+/// [`crate::api::timeline::TimelineItem`] (as `extensions_timeline_items`
+/// lists it, current `data` included).
+pub const TIMELINE_ITEM_READ: &str = "timelineItem/read";
+
+/// Params of `timelineItem/read`: none (the frame draws one item).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TimelineItemReadParams {}
 
 /// Params of `fileViewer/read`: none.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -43,6 +43,7 @@ import {
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import { isDesktop } from "@/lib/platform"
 import { rightChromeReserve } from "@/lib/window-chrome"
+import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
 import { cn } from "@/lib/utils"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import {
@@ -154,6 +155,8 @@ export function AuxPanel() {
   const isMobile = useIsMobile()
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
+  // Extension workspace buttons widen the right chrome (extensions plan §8.5).
+  const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
   const tabOrder = useAuxTabOrder()
   const extensionTabs = useExtensionAuxTabs()
   const extensionTabByKey = useMemo(
@@ -219,7 +222,11 @@ export function AuxPanel() {
   // RIGHT end. The strip keeps exactly that much blank, so the title truncates
   // before it can run underneath.
   const winLinuxControls = isDesktop() && (isWindows || isLinux)
-  const rightReserve = rightChromeReserve(winLinuxControls, zoomLevel)
+  const rightReserve = rightChromeReserve(
+    winLinuxControls,
+    zoomLevel,
+    extensionActionsWidth
+  )
 
   const tabLabel = useCallback(
     (tab: AuxTabKey) => {

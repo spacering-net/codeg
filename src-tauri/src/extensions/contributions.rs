@@ -1211,7 +1211,8 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
                 .automation_templates
                 .iter()
                 .filter_map(|template| template.icon.as_ref()),
-        );
+        )
+        .chain(mount_icons(&manifest.contributes));
     for icon in icons {
         let Some(path) = icon.file() else {
             continue;
@@ -1257,6 +1258,27 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
         })
         .collect();
 
+    // Phase two (plan §8.5): the mount point declarations, with the spec of
+    // every timeline item kind that names one read like a panel's.
+    let mut mounts =
+        codeg_extension::mounts::MountDeclarations::from_contributes(&manifest.contributes);
+    for item in &manifest.contributes.timeline_items {
+        let Some(path) = &item.spec else {
+            continue;
+        };
+        match read_entry_spec(&active.package_dir, path) {
+            Ok(spec) => {
+                mounts
+                    .timeline_specs
+                    .insert(item.id.as_str().to_owned(), spec);
+            }
+            Err(problem) => note(format!(
+                "the spec of the timeline item kind {} was not loaded: {problem}",
+                item.id
+            )),
+        }
+    }
+
     let status_bar = manifest
         .contributes
         .status_bar
@@ -1281,8 +1303,49 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
         panels,
         status_bar,
         nav_badges: Vec::new(),
-        mounts: codeg_extension::mounts::MountDeclarations::from_contributes(&manifest.contributes),
+        mounts,
     }
+}
+
+/// The icons of the phase-two mount points (plan §8.5) that can name a
+/// package image.
+fn mount_icons(
+    contributes: &codeg_extension::manifest::Contributes,
+) -> impl Iterator<Item = &codeg_extension::manifest::IconRef> + '_ {
+    contributes
+        .attachment_sources
+        .iter()
+        .filter_map(|item| item.icon.as_ref())
+        .chain(
+            contributes
+                .composer_actions
+                .iter()
+                .filter_map(|item| item.icon.as_ref()),
+        )
+        .chain(
+            contributes
+                .session_actions
+                .iter()
+                .filter_map(|item| item.icon.as_ref()),
+        )
+        .chain(
+            contributes
+                .workspace_actions
+                .iter()
+                .filter_map(|item| item.icon.as_ref()),
+        )
+        .chain(
+            contributes
+                .sidebar_views
+                .iter()
+                .filter_map(|item| item.icon.as_ref()),
+        )
+        .chain(
+            contributes
+                .usage_sources
+                .iter()
+                .filter_map(|item| item.icon.as_ref()),
+        )
 }
 
 /// A package image as a `data:` URL.

@@ -16,6 +16,7 @@ import type {
   FileViewerContribution,
   InstanceId,
 } from "@/lib/extensions/types.gen"
+import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 
 export interface ExtensionFileViewerChoice {
   instance: InstanceId
@@ -26,7 +27,9 @@ export interface ExtensionFileViewerChoice {
 export function useExtensionFileViewers(
   path: string | null
 ): ExtensionFileViewerChoice[] {
+  const enabled = useExtensionUiEnabled()
   void path
+  if (!enabled) return []
   // NOT_IMPLEMENTED(B5)
   return []
 }
@@ -40,7 +43,9 @@ export interface ExtensionFileViewerProps {
 
 /** A file shown in an extension's frame panel. */
 export function ExtensionFileViewer(props: ExtensionFileViewerProps) {
+  const enabled = useExtensionUiEnabled()
   void props
+  if (!enabled) return null
   // NOT_IMPLEMENTED(B5)
   return <span hidden data-ext-stub="B5" />
 }

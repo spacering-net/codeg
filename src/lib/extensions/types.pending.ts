@@ -674,6 +674,8 @@ export interface MountDeclarations {
   sidebarViews?: SidebarViewContribution[]
   newWorkspaceItems?: NewWorkspaceItemContribution[]
   usageSources?: UsageSourceContribution[]
+  /** Kind id → the spec read from the package (kinds declared with `spec`). */
+  timelineSpecs?: { [kind: string]: PanelSpec }
 }
 
 /** A `contrib/request` kind (`extensions_contrib_request`). */
@@ -861,6 +863,10 @@ export interface FileViewerDocument {
 }
 
 export type FileViewerReadParams = Record<string, never>
+
+/** `timelineItem/read`: a timeline item's frame panel reads its item
+ *  (answered with a `TimelineItem`). */
+export type TimelineItemReadParams = Record<string, never>
 
 export interface FileViewerWriteParams {
   content: string

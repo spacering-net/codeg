@@ -6,8 +6,8 @@
 //! | `manifest.schema.json` | the manifest (`codeg-extension.json`) | — |
 //! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes), `x-codeg-panel-host-actions` (the actions a declarative panel can bind) |
 //! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events`, `x-codeg-contrib-kinds` (phase two: every `contrib/request` kind) |
-//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-file-viewer` (phase two: a file viewer panel's calls) |
-//! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result), `x-codeg-contrib-kinds`, `x-codeg-file-viewer` |
+//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-mount-calls` (phase two: the calls of a file viewer's or a timeline item's frame panel) |
+//! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result), `x-codeg-contrib-kinds`, `x-codeg-mount-calls` |
 //!
 //! Every file is a JSON Schema draft 2020-12 document; named types are under
 //! `$defs`, sorted, and every `$ref` points into the same file. A type that
@@ -62,9 +62,9 @@ use crate::mounts::{
     ContribKind, FileViewerDocument, FileViewerReadParams, FileViewerWriteParams,
     FileViewerWriteResult, NewWorkspaceApplyInput, NewWorkspaceApplyResult,
     NewWorkspaceOptionsInput, NewWorkspaceOptionsResult, SlashCommandInput, SlashCommandResult,
-    TimelineChanged, ToolRenderInput, ToolRenderResult, UsageReportInput, UsageReportResult,
-    WorkspaceBadgesInput, WorkspaceBadgesResult, FILE_VIEWER_READ, FILE_VIEWER_WRITE,
-    TIMELINE_CHANGED_EVENT,
+    TimelineChanged, TimelineItemReadParams, ToolRenderInput, ToolRenderResult, UsageReportInput,
+    UsageReportResult, WorkspaceBadgesInput, WorkspaceBadgesResult, FILE_VIEWER_READ,
+    FILE_VIEWER_WRITE, TIMELINE_CHANGED_EVENT, TIMELINE_ITEM_READ,
 };
 use crate::protocol::{
     Direction, Message, PanelContext, JSONRPC_VERSION, MAX_MESSAGE_BYTES, PROTOCOL_METHODS,
@@ -316,9 +316,10 @@ fn contrib_kinds(generator: &mut SchemaGenerator) -> Value {
     Value::Array(kinds)
 }
 
-/// `x-codeg-file-viewer` (phase two): the two frame bridge calls a file
-/// viewer panel makes, served by the window hosting it.
-fn file_viewer_calls(generator: &mut SchemaGenerator) -> Value {
+/// `x-codeg-mount-calls` (phase two): the frame bridge calls a mount
+/// point's frame panel makes (a file viewer, a timeline item), served by the
+/// window hosting it.
+fn mount_frame_calls(generator: &mut SchemaGenerator) -> Value {
     json!([
         {
             "name": FILE_VIEWER_READ,
@@ -333,6 +334,13 @@ fn file_viewer_calls(generator: &mut SchemaGenerator) -> Value {
             "kind": "request",
             "params": named::<FileViewerWriteParams>(generator),
             "result": named::<FileViewerWriteResult>(generator),
+        },
+        {
+            "name": TIMELINE_ITEM_READ,
+            "direction": "frameToHost",
+            "kind": "request",
+            "params": named::<TimelineItemReadParams>(generator),
+            "result": named::<TimelineItem>(generator),
         },
     ])
 }
@@ -463,7 +471,7 @@ pub fn frame_schema() -> Value {
             "params": named::<FrameResizeParams>(&mut generator),
         }),
     ];
-    let file_viewer = file_viewer_calls(&mut generator);
+    let mount_calls = mount_frame_calls(&mut generator);
     document(
         &mut generator,
         "Codeg extension iframe bridge",
@@ -484,7 +492,7 @@ pub fn frame_schema() -> Value {
             ),
             ("x-codeg-methods", Value::Array(methods)),
             ("x-codeg-host-methods", json!(frame_methods())),
-            ("x-codeg-file-viewer", file_viewer),
+            ("x-codeg-mount-calls", mount_calls),
         ],
     )
 }
@@ -823,7 +831,7 @@ pub fn frontend_schema() -> Value {
         }),
     ];
     let contrib_kinds = contrib_kinds(&mut generator);
-    let file_viewer = file_viewer_calls(&mut generator);
+    let mount_calls = mount_frame_calls(&mut generator);
     let snapshot = named::<ContributionSnapshot>(&mut generator);
     let deltas_query = named::<ContributionDeltasQuery>(&mut generator);
     let deltas = named::<ContributionDeltas>(&mut generator);
@@ -846,7 +854,7 @@ pub fn frontend_schema() -> Value {
             ),
             ("x-codeg-commands", Value::Array(commands)),
             ("x-codeg-contrib-kinds", contrib_kinds),
-            ("x-codeg-file-viewer", file_viewer),
+            ("x-codeg-mount-calls", mount_calls),
         ],
     )
 }
