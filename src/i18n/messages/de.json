@@ -13908,13 +13908,19 @@
         "eventsTask": "Ereignisse: Board-Aufgaben",
         "eventsAutomation": "Ereignisse: Automatisierungsläufe",
         "eventsGit": "Ereignisse: Commits und Pushes",
-        "eventsConversation": "Ereignisse: Änderungen an Unterhaltungen"
+        "eventsConversation": "Ereignisse: Änderungen an Unterhaltungen",
+        "timelineWrite": "Einträge zur Zeitleiste von Unterhaltungen hinzufügen",
+        "hooksWorkspace": "Hook: bevor Worktrees erstellt, Ordner geöffnet oder Unterhaltungen angelegt werden",
+        "eventsWorkspace": "Ereignisse: Arbeitsbereiche, Worktrees und neue Unterhaltungen"
       },
       "hooks": {
         "sessionOpen": "Bevor eine Sitzung öffnet: kann ihre MCP-Server ein- oder ausschalten und Anweisungen ergänzen",
         "prompt": "Bevor ein Prompt gesendet wird: kann Prompts umschreiben, ergänzen oder stoppen, auch die, die du tippst",
         "permission": "Berechtigungsanfragen: kann Aktionen des Agenten für dich erlauben oder ablehnen",
-        "hostTool": "Bevor Dateien geschrieben oder Terminals gestartet werden: kann stoppen, was Codeg für den Agenten tut"
+        "hostTool": "Bevor Dateien geschrieben oder Terminals gestartet werden: kann stoppen, was Codeg für den Agenten tut",
+        "worktreeCreate": "Bevor ein Worktree erstellt wird: kann ihn woanders anlegen oder stoppen",
+        "workspaceOpen": "Bevor ein Ordner geöffnet wird: kann einen anderen Pfad öffnen oder es stoppen",
+        "conversationCreate": "Bevor eine Unterhaltung angelegt wird: kann ihr einen Titel geben"
       },
       "surfaces": {
         "runtime": "Ein Hintergrundprozess",
@@ -14379,6 +14385,80 @@
       "noteDenied": "Eine Erweiterung hat diese Notiz nicht gesendet",
       "answerRefused": "Die Antwort wurde nicht angenommen: {reason}",
       "resendFailed": "Die Notiz konnte nicht erneut gesendet werden"
-    }
+    },
+    "B1": {
+      "slashFailed": "{extension} konnte /{name} nicht ausführen",
+      "commandFailed": "{extension} konnte den Befehl nicht ausführen",
+      "panelUnavailable": "Das Panel von {extension} ist nicht verfügbar",
+      "searchPlaceholder": "Suchen",
+      "searching": "Suche läuft…",
+      "searchEmpty": "Nichts gefunden",
+      "searchFailed": "Die Suche ist fehlgeschlagen",
+      "attachFailed": "{extension} konnte den Eintrag nicht anhängen",
+      "moreActions": "Aktionen von Erweiterungen"
+    },
+    "B2": {
+      "timeline": {
+        "label": "Erweiterungseinträge",
+        "unavailable": "Dieser Eintrag stammt von der Erweiterung {name}, die gerade nicht aktiviert ist.",
+        "unsupported": "Die Erweiterung {name} kann diesen Eintrag gerade nicht anzeigen."
+      },
+      "tool": {
+        "shownBy": "Angezeigt von der Erweiterung {name}",
+        "showOriginal": "Original anzeigen",
+        "showExtension": "Ansicht der Erweiterung anzeigen"
+      }
+    },
+    "B3": {
+      "actionFailed": "Die Aktion der Erweiterung wurde nicht abgeschlossen",
+      "panelUnavailable": "Dieses Erweiterungspanel ist gerade nicht verfügbar",
+      "actionsMenu": "Aktionen von Erweiterungen",
+      "moreActions": "Weitere Aktionen von Erweiterungen"
+    },
+    "B4": {
+      "view": {
+        "heading": "Seitenleistenansicht",
+        "conversations": "Konversationen"
+      },
+      "badge": {
+        "label": "{title}: {text}"
+      }
+    },
+    "B5": {
+      "openWith": "Öffnen mit",
+      "openedWith": "Öffnen mit: {viewer}",
+      "codegView": "Codeg-Editor",
+      "fromExtension": "Aus der Erweiterung {name}",
+      "loading": "Datei wird geladen…",
+      "unavailable": "Dieser Viewer ist gerade nicht verfügbar. Wähle den Codeg-Editor, um weiter an der Datei zu arbeiten.",
+      "loadFailed": "Codeg konnte diese Datei nicht lesen oder speichern, daher kann der Viewer sie nicht anzeigen. Wähle den Codeg-Editor, um den Grund zu sehen."
+    },
+    "B6": {
+      "fromExtension": "Von der Erweiterung {name}",
+      "choose": "Auswählen…",
+      "loading": "Wird geladen…",
+      "noOptions": "Keine Optionen",
+      "searchPlaceholder": "Suchen…",
+      "noResults": "Keine Ergebnisse",
+      "resultsLabel": "Ergebnisse für {title}",
+      "chosen": "Ausgewählt: {title}",
+      "optionsFailed": "Optionen konnten nicht geladen werden: {message}",
+      "applyFailed": "Auswahl konnte nicht angewendet werden: {message}",
+      "startsFrom": "Beginnt bei {ref}",
+      "startFromHead": "Stattdessen bei HEAD beginnen"
+    },
+    "B7": {
+      "fromExtension": "Von der Erweiterung {name}",
+      "unnamedSource": "Nutzung der Erweiterung"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "Erweiterungen schreiben",
+        "description": "Bringt dem Agenten bei, Codeg-Erweiterungen mit dem SDK zu schreiben und sie mit codeg-cli zu prüfen und zu laden.",
+        "usage": "Gib /codeg-extension-authoring gefolgt davon ein, was die Erweiterung tun soll, zum Beispiel /codeg-extension-authoring ein Statusleisten-Element, das die heute blockierten Befehle zählt. In Codex verwendest du $codeg-extension-authoring. Der Agent prüft seine Arbeit mit codeg-cli extension validate und lädt sie mit codeg-cli extension dev; dafür muss der Befehlszeilenzugriff eingeschaltet sein. Ein Agent erhält den Skill in Unterhaltungen, die nach dem Aktivieren beginnen.",
+        "nameTaken": "Ein Skill von dir namens codeg-extension-authoring steht im Weg. Benenne ihn unter Skills › Von Codeg verwaltet um, um den mitgelieferten zu verwenden."
+      }
+    },
+    "W1": {}
   }
 }

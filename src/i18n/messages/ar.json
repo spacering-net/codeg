@@ -13908,13 +13908,19 @@
         "eventsTask": "أحداث: مهام اللوحة",
         "eventsAutomation": "أحداث: تشغيلات الأتمتة",
         "eventsGit": "أحداث: الإيداعات والدفع",
-        "eventsConversation": "أحداث: تغييرات المحادثات"
+        "eventsConversation": "أحداث: تغييرات المحادثات",
+        "timelineWrite": "إضافة عناصر إلى الخط الزمني للمحادثات",
+        "hooksWorkspace": "خطاف: قبل إنشاء أشجار العمل أو فتح المجلدات أو إنشاء المحادثات",
+        "eventsWorkspace": "أحداث: مساحات العمل وأشجار العمل والمحادثات الجديدة"
       },
       "hooks": {
         "sessionOpen": "قبل فتح جلسة: يمكنه تشغيل خوادم ⁦MCP⁩ الخاصة به أو إيقافها وإضافة تعليمات",
         "prompt": "قبل إرسال مطالبة: يمكنه إعادة صياغة المطالبات أو الإضافة إليها أو منعها، بما فيها ما تكتبه بنفسك",
         "permission": "طلبات الأذونات: يمكنه السماح بإجراءات الوكيل أو رفضها نيابةً عنك",
-        "hostTool": "قبل كتابة الملفات أو تشغيل الطرفيات: يمكنه إيقاف ما يفعله ⁦Codeg⁩ للوكيل"
+        "hostTool": "قبل كتابة الملفات أو تشغيل الطرفيات: يمكنه إيقاف ما يفعله ⁦Codeg⁩ للوكيل",
+        "worktreeCreate": "قبل إنشاء شجرة عمل: يمكنه نقلها إلى مكان آخر أو منعها",
+        "workspaceOpen": "قبل فتح مجلد: يمكنه فتح مسار آخر أو منعه",
+        "conversationCreate": "قبل إنشاء محادثة: يمكنه إعطاؤها عنوانًا"
       },
       "surfaces": {
         "runtime": "عملية في الخلفية",
@@ -14379,6 +14385,80 @@
       "noteDenied": "منع امتداد إرسال هذه الملاحظة",
       "answerRefused": "لم تُقبل الإجابة: {reason}",
       "resendFailed": "تعذّرت إعادة إرسال الملاحظة"
-    }
+    },
+    "B1": {
+      "slashFailed": "تعذّر على {extension} تنفيذ /{name}",
+      "commandFailed": "تعذّر على {extension} تنفيذ الأمر",
+      "panelUnavailable": "لوحة {extension} غير متاحة الآن",
+      "searchPlaceholder": "بحث",
+      "searching": "جارٍ البحث…",
+      "searchEmpty": "لم يُعثر على شيء",
+      "searchFailed": "فشل البحث",
+      "attachFailed": "تعذّر على {extension} إرفاق العنصر",
+      "moreActions": "إجراءات الامتدادات"
+    },
+    "B2": {
+      "timeline": {
+        "label": "عناصر الامتدادات",
+        "unavailable": "هذا العنصر من الامتداد {name}، وهو غير مفعّل الآن.",
+        "unsupported": "لا يستطيع الامتداد {name} عرض هذا العنصر الآن."
+      },
+      "tool": {
+        "shownBy": "يعرضه الامتداد {name}",
+        "showOriginal": "عرض المحتوى الأصلي",
+        "showExtension": "عرض واجهة الامتداد"
+      }
+    },
+    "B3": {
+      "actionFailed": "لم يكتمل إجراء الامتداد",
+      "panelUnavailable": "لوحة الامتداد هذه غير متاحة الآن",
+      "actionsMenu": "إجراءات الامتدادات",
+      "moreActions": "مزيد من إجراءات الامتدادات"
+    },
+    "B4": {
+      "view": {
+        "heading": "عرض الشريط الجانبي",
+        "conversations": "المحادثات"
+      },
+      "badge": {
+        "label": "{title}: {text}"
+      }
+    },
+    "B5": {
+      "openWith": "فتح باستخدام",
+      "openedWith": "فتح باستخدام: {viewer}",
+      "codegView": "محرر Codeg",
+      "fromExtension": "من الامتداد {name}",
+      "loading": "جارٍ تحميل الملف…",
+      "unavailable": "هذا العارض غير متاح الآن. اختر محرر Codeg لمتابعة العمل على الملف.",
+      "loadFailed": "تعذّر على Codeg قراءة هذا الملف أو حفظه، لذا لا يستطيع العارض عرضه. اختر محرر Codeg لمعرفة السبب."
+    },
+    "B6": {
+      "fromExtension": "من الامتداد {name}",
+      "choose": "اختر…",
+      "loading": "جارٍ التحميل…",
+      "noOptions": "لا توجد خيارات",
+      "searchPlaceholder": "بحث…",
+      "noResults": "لا توجد نتائج",
+      "resultsLabel": "نتائج {title}",
+      "chosen": "المختار: {title}",
+      "optionsFailed": "تعذّر تحميل الخيارات: {message}",
+      "applyFailed": "تعذّر تطبيق الاختيار: {message}",
+      "startsFrom": "يبدأ من {ref}",
+      "startFromHead": "البدء من HEAD بدلًا من ذلك"
+    },
+    "B7": {
+      "fromExtension": "من الامتداد {name}",
+      "unnamedSource": "استخدام الامتداد"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "كتابة الامتدادات",
+        "description": "يعلّم الوكيل كتابة امتدادات Codeg باستخدام SDK، ثم فحصها وتحميلها باستخدام codeg-cli.",
+        "usage": "اكتب /codeg-extension-authoring متبوعًا بما يجب أن يفعله الامتداد، مثل /codeg-extension-authoring عنصر في شريط الحالة يعدّ الأوامر المحظورة اليوم. في Codex استخدم $codeg-extension-authoring. يفحص الوكيل عمله باستخدام codeg-cli extension validate ويحمّله باستخدام codeg-cli extension dev، الذي يتطلب تشغيل الوصول عبر سطر الأوامر. تتوفر المهارة للوكيل في المحادثات التي تبدأ بعد تفعيلها.",
+        "nameTaken": "مهارة لك باسم codeg-extension-authoring تعترض الطريق. أعد تسميتها في المهارات › يديرها Codeg لتستخدم المهارة المدمجة."
+      }
+    },
+    "W1": {}
   }
 }

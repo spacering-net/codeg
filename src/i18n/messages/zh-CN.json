@@ -13908,13 +13908,19 @@
         "eventsTask": "事件：看板任务",
         "eventsAutomation": "事件：自动化运行",
         "eventsGit": "事件：提交和推送",
-        "eventsConversation": "事件：会话变化"
+        "eventsConversation": "事件：会话变化",
+        "timelineWrite": "往会话时间线里添加条目",
+        "hooksWorkspace": "钩子：创建工作树、打开文件夹、新建会话之前",
+        "eventsWorkspace": "事件：工作区、工作树和新会话"
       },
       "hooks": {
         "sessionOpen": "会话打开之前：可以启用、停用它的 MCP，追加指令",
         "prompt": "提示词发出之前：可以改写、追加或拦下提示词，包括你亲手输入的",
         "permission": "权限请求：可以替你允许或拒绝 agent 的操作",
-        "hostTool": "写文件、开终端之前：可以拦下 Codeg 代 agent 执行的操作"
+        "hostTool": "写文件、开终端之前：可以拦下 Codeg 代 agent 执行的操作",
+        "worktreeCreate": "创建工作树之前：可以换个位置或拦下",
+        "workspaceOpen": "打开文件夹之前：可以换个路径或拦下",
+        "conversationCreate": "新建会话之前：可以给它起标题"
       },
       "surfaces": {
         "runtime": "后台进程",
@@ -14379,6 +14385,80 @@
       "noteDenied": "扩展没有让这条反馈发出去",
       "answerRefused": "这次应答没有生效：{reason}",
       "resendFailed": "这条反馈没有重发成功"
-    }
+    },
+    "B1": {
+      "slashFailed": "{extension} 没能执行 /{name}",
+      "commandFailed": "{extension} 没能执行这个命令",
+      "panelUnavailable": "{extension} 的面板现在不可用",
+      "searchPlaceholder": "搜索",
+      "searching": "正在搜索…",
+      "searchEmpty": "没有找到",
+      "searchFailed": "搜索失败",
+      "attachFailed": "{extension} 没能添加这个附件",
+      "moreActions": "扩展操作"
+    },
+    "B2": {
+      "timeline": {
+        "label": "扩展条目",
+        "unavailable": "这条内容来自扩展 {name}，它现在没有启用。",
+        "unsupported": "扩展 {name} 现在无法显示这条内容。"
+      },
+      "tool": {
+        "shownBy": "由扩展 {name} 显示",
+        "showOriginal": "显示原始内容",
+        "showExtension": "显示扩展的视图"
+      }
+    },
+    "B3": {
+      "actionFailed": "扩展操作没有完成",
+      "panelUnavailable": "这个扩展面板现在不可用",
+      "actionsMenu": "扩展操作",
+      "moreActions": "更多扩展操作"
+    },
+    "B4": {
+      "view": {
+        "heading": "侧栏视图",
+        "conversations": "会话"
+      },
+      "badge": {
+        "label": "{title}：{text}"
+      }
+    },
+    "B5": {
+      "openWith": "打开方式",
+      "openedWith": "打开方式：{viewer}",
+      "codegView": "Codeg 编辑器",
+      "fromExtension": "来自扩展 {name}",
+      "loading": "正在加载文件…",
+      "unavailable": "此查看器暂时不可用。选择 Codeg 编辑器可以继续编辑这个文件。",
+      "loadFailed": "Codeg 无法读取或保存这个文件，查看器无法显示它。选择 Codeg 编辑器查看原因。"
+    },
+    "B6": {
+      "fromExtension": "来自扩展 {name}",
+      "choose": "请选择…",
+      "loading": "加载中…",
+      "noOptions": "没有选项",
+      "searchPlaceholder": "搜索…",
+      "noResults": "没有结果",
+      "resultsLabel": "{title}的结果",
+      "chosen": "已选：{title}",
+      "optionsFailed": "无法加载选项：{message}",
+      "applyFailed": "无法应用所选内容：{message}",
+      "startsFrom": "起点：{ref}",
+      "startFromHead": "改为从 HEAD 开始"
+    },
+    "B7": {
+      "fromExtension": "来自扩展 {name}",
+      "unnamedSource": "扩展额度"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "编写扩展",
+        "description": "教智能体用 SDK 编写 Codeg 扩展，再用 codeg-cli 检查和加载。",
+        "usage": "输入 /codeg-extension-authoring 加上扩展要做的事，例如 /codeg-extension-authoring 在状态栏显示今天拦截了几条命令；Codex 用 $codeg-extension-authoring。智能体会用 codeg-cli extension validate 检查，用 codeg-cli extension dev 加载，后者需要打开「命令行访问」。启用后新建的会话里才有这个技能。",
+        "nameTaken": "你有一项名为 codeg-extension-authoring 的技能挡着。在 技能 › Codeg 管理的 中把它改名后，才能使用内置的这一项。"
+      }
+    },
+    "W1": {}
   }
 }

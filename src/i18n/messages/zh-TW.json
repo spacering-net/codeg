@@ -13908,13 +13908,19 @@
         "eventsTask": "事件：看板任務",
         "eventsAutomation": "事件：自動化執行",
         "eventsGit": "事件：提交和推送",
-        "eventsConversation": "事件：對話變化"
+        "eventsConversation": "事件：對話變化",
+        "timelineWrite": "在對話時間軸中加入項目",
+        "hooksWorkspace": "鉤子：建立工作樹、開啟資料夾、新建對話之前",
+        "eventsWorkspace": "事件：工作區、工作樹和新對話"
       },
       "hooks": {
         "sessionOpen": "對話開啟之前：可以啟用、停用它的 MCP，追加指令",
         "prompt": "提示詞送出之前：可以改寫、追加或攔下提示詞，包括你親手輸入的",
         "permission": "權限請求：可以替你允許或拒絕智慧體的操作",
-        "hostTool": "寫入檔案、開啟終端機之前：可以攔下 Codeg 代智慧體執行的操作"
+        "hostTool": "寫入檔案、開啟終端機之前：可以攔下 Codeg 代智慧體執行的操作",
+        "worktreeCreate": "建立工作樹之前：可以換個位置或攔下",
+        "workspaceOpen": "開啟資料夾之前：可以換個路徑或攔下",
+        "conversationCreate": "新建對話之前：可以替它命名"
       },
       "surfaces": {
         "runtime": "背景程序",
@@ -14379,6 +14385,80 @@
       "noteDenied": "擴充沒有讓這則回饋送出",
       "answerRefused": "這次應答沒有生效：{reason}",
       "resendFailed": "這則回饋沒有重發成功"
-    }
+    },
+    "B1": {
+      "slashFailed": "{extension} 沒能執行 /{name}",
+      "commandFailed": "{extension} 沒能執行這個命令",
+      "panelUnavailable": "{extension} 的面板現在無法使用",
+      "searchPlaceholder": "搜尋",
+      "searching": "正在搜尋…",
+      "searchEmpty": "找不到結果",
+      "searchFailed": "搜尋失敗",
+      "attachFailed": "{extension} 沒能加入這個附件",
+      "moreActions": "擴充操作"
+    },
+    "B2": {
+      "timeline": {
+        "label": "擴充條目",
+        "unavailable": "這則內容來自擴充 {name}，它目前沒有啟用。",
+        "unsupported": "擴充 {name} 目前無法顯示這則內容。"
+      },
+      "tool": {
+        "shownBy": "由擴充 {name} 顯示",
+        "showOriginal": "顯示原始內容",
+        "showExtension": "顯示擴充的檢視"
+      }
+    },
+    "B3": {
+      "actionFailed": "擴充操作沒有完成",
+      "panelUnavailable": "這個擴充面板現在無法使用",
+      "actionsMenu": "擴充操作",
+      "moreActions": "更多擴充操作"
+    },
+    "B4": {
+      "view": {
+        "heading": "側欄檢視",
+        "conversations": "會話"
+      },
+      "badge": {
+        "label": "{title}：{text}"
+      }
+    },
+    "B5": {
+      "openWith": "開啟方式",
+      "openedWith": "開啟方式：{viewer}",
+      "codegView": "Codeg 編輯器",
+      "fromExtension": "來自擴充 {name}",
+      "loading": "正在載入檔案…",
+      "unavailable": "此檢視器暫時無法使用。選擇 Codeg 編輯器可以繼續編輯這個檔案。",
+      "loadFailed": "Codeg 無法讀取或儲存這個檔案，檢視器無法顯示它。選擇 Codeg 編輯器查看原因。"
+    },
+    "B6": {
+      "fromExtension": "來自擴充 {name}",
+      "choose": "請選擇…",
+      "loading": "載入中…",
+      "noOptions": "沒有選項",
+      "searchPlaceholder": "搜尋…",
+      "noResults": "沒有結果",
+      "resultsLabel": "{title}的結果",
+      "chosen": "已選：{title}",
+      "optionsFailed": "無法載入選項：{message}",
+      "applyFailed": "無法套用所選內容：{message}",
+      "startsFrom": "起點：{ref}",
+      "startFromHead": "改為從 HEAD 開始"
+    },
+    "B7": {
+      "fromExtension": "來自擴充 {name}",
+      "unnamedSource": "擴充額度"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "撰寫擴充",
+        "description": "教代理用 SDK 撰寫 Codeg 擴充，再用 codeg-cli 檢查和載入。",
+        "usage": "在輸入框輸入 /codeg-extension-authoring 加上擴充要做的事，例如 /codeg-extension-authoring 在狀態列顯示今天攔截了幾條命令；Codex 用 $codeg-extension-authoring。代理會用 codeg-cli extension validate 檢查，用 codeg-cli extension dev 載入，後者需要開啟「命令列存取」。啟用後新建的對話中才有這個技能。",
+        "nameTaken": "你有一項名為 codeg-extension-authoring 的技能擋著。在 技能 › Codeg 管理的 中把它改名後，才能使用內建的這一項。"
+      }
+    },
+    "W1": {}
   }
 }

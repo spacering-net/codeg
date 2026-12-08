@@ -13908,13 +13908,19 @@
         "eventsTask": "イベント：ボードのタスク",
         "eventsAutomation": "イベント：自動化の実行",
         "eventsGit": "イベント：コミットとプッシュ",
-        "eventsConversation": "イベント：会話の変化"
+        "eventsConversation": "イベント：会話の変化",
+        "timelineWrite": "会話のタイムラインに項目を追加",
+        "hooksWorkspace": "フック：ワークツリー作成・フォルダーを開く・会話作成の前",
+        "eventsWorkspace": "イベント：ワークスペース、ワークツリー、新しい会話"
       },
       "hooks": {
         "sessionOpen": "セッションを開く前：その MCP の有効化・無効化や指示の追加ができる",
         "prompt": "プロンプトを送る前：プロンプトの書き換え・追記・ブロックができる（あなたが入力したものも含む）",
         "permission": "権限リクエスト：エージェントの操作をあなたの代わりに許可・拒否できる",
-        "hostTool": "ファイル書き込み・ターミナル実行の前：Codeg がエージェントの代わりに行う操作を止められる"
+        "hostTool": "ファイル書き込み・ターミナル実行の前：Codeg がエージェントの代わりに行う操作を止められる",
+        "worktreeCreate": "ワークツリーを作る前：場所の変更や作成の中止ができる",
+        "workspaceOpen": "フォルダーを開く前：別のパスを開く、または中止できる",
+        "conversationCreate": "会話を作る前：タイトルを付けられる"
       },
       "surfaces": {
         "runtime": "バックグラウンドプロセス",
@@ -14379,6 +14385,80 @@
       "noteDenied": "拡張機能がこのフィードバックの送信を止めました",
       "answerRefused": "この応答は受け付けられませんでした：{reason}",
       "resendFailed": "このフィードバックを再送できませんでした"
-    }
+    },
+    "B1": {
+      "slashFailed": "{extension} は /{name} を実行できませんでした",
+      "commandFailed": "{extension} はコマンドを実行できませんでした",
+      "panelUnavailable": "{extension} のパネルは現在利用できません",
+      "searchPlaceholder": "検索",
+      "searching": "検索中…",
+      "searchEmpty": "見つかりませんでした",
+      "searchFailed": "検索に失敗しました",
+      "attachFailed": "{extension} は項目を添付できませんでした",
+      "moreActions": "拡張機能の操作"
+    },
+    "B2": {
+      "timeline": {
+        "label": "拡張機能の項目",
+        "unavailable": "この項目は拡張機能 {name} によるものですが、現在有効になっていません。",
+        "unsupported": "拡張機能 {name} は現在この項目を表示できません。"
+      },
+      "tool": {
+        "shownBy": "拡張機能 {name} による表示",
+        "showOriginal": "元の内容を表示",
+        "showExtension": "拡張機能の表示に戻す"
+      }
+    },
+    "B3": {
+      "actionFailed": "拡張機能の操作を完了できませんでした",
+      "panelUnavailable": "この拡張機能のパネルは現在利用できません",
+      "actionsMenu": "拡張機能の操作",
+      "moreActions": "その他の拡張機能の操作"
+    },
+    "B4": {
+      "view": {
+        "heading": "サイドバーの表示",
+        "conversations": "会話"
+      },
+      "badge": {
+        "label": "{title}: {text}"
+      }
+    },
+    "B5": {
+      "openWith": "開く方法",
+      "openedWith": "開く方法: {viewer}",
+      "codegView": "Codeg エディター",
+      "fromExtension": "拡張機能 {name} から",
+      "loading": "ファイルを読み込んでいます…",
+      "unavailable": "このビューアーは現在利用できません。Codeg エディターを選ぶとファイルの編集を続けられます。",
+      "loadFailed": "Codeg がこのファイルを読み込めないか保存できなかったため、ビューアーで表示できません。Codeg エディターを選ぶと理由を確認できます。"
+    },
+    "B6": {
+      "fromExtension": "拡張機能 {name} から",
+      "choose": "選択…",
+      "loading": "読み込み中…",
+      "noOptions": "選択肢がありません",
+      "searchPlaceholder": "検索…",
+      "noResults": "結果がありません",
+      "resultsLabel": "{title} の結果",
+      "chosen": "選択済み：{title}",
+      "optionsFailed": "選択肢を読み込めませんでした：{message}",
+      "applyFailed": "選択内容を適用できませんでした：{message}",
+      "startsFrom": "起点：{ref}",
+      "startFromHead": "代わりに HEAD から開始"
+    },
+    "B7": {
+      "fromExtension": "拡張機能 {name} から",
+      "unnamedSource": "拡張機能の使用量"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "拡張機能の作成",
+        "description": "SDK で Codeg の拡張機能を書き、codeg-cli で検証して読み込む方法をエージェントに教えます。",
+        "usage": "入力欄に /codeg-extension-authoring と拡張機能にさせたいことを入力します。例: /codeg-extension-authoring 今日ブロックしたコマンドの数をステータスバーに表示して。Codex では $codeg-extension-authoring を使います。エージェントは codeg-cli extension validate で検証し、codeg-cli extension dev で読み込みます。後者には「コマンドラインアクセス」をオンにする必要があります。スキルは有効にした後に始めた会話で使えます。",
+        "nameTaken": "あなたの codeg-extension-authoring という名前のスキルが邪魔をしています。内蔵のものを使うには、スキル › Codeg 管理 でその名前を変えてください。"
+      }
+    },
+    "W1": {}
   }
 }

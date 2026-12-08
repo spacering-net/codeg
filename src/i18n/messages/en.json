@@ -13908,13 +13908,19 @@
         "eventsTask": "Hear about board tasks",
         "eventsAutomation": "Hear about automation runs",
         "eventsGit": "Hear about commits and pushes",
-        "eventsConversation": "Hear about conversation changes"
+        "eventsConversation": "Hear about conversation changes",
+        "timelineWrite": "Add items to conversation timelines",
+        "hooksWorkspace": "Hook in before worktrees, folders and conversations are created or opened",
+        "eventsWorkspace": "Hear about workspaces, worktrees and new conversations"
       },
       "hooks": {
         "sessionOpen": "Before a session opens: can turn its MCP servers on or off and add instructions",
         "prompt": "Before a prompt is sent: can rewrite, add to or stop prompts, including the ones you type",
         "permission": "Permission requests: can allow or deny agent actions for you",
-        "hostTool": "Before files are written or terminals run: can stop what Codeg does for the agent"
+        "hostTool": "Before files are written or terminals run: can stop what Codeg does for the agent",
+        "worktreeCreate": "Before a worktree is created: can move it elsewhere or stop it",
+        "workspaceOpen": "Before a folder is opened: can open another path or stop it",
+        "conversationCreate": "Before a conversation is created: can give it a title"
       },
       "surfaces": {
         "runtime": "A background process",
@@ -14379,6 +14385,80 @@
       "noteDenied": "An extension did not let this note go out",
       "answerRefused": "The answer was not accepted: {reason}",
       "resendFailed": "Could not resend the note"
-    }
+    },
+    "B1": {
+      "slashFailed": "{extension} could not run /{name}",
+      "commandFailed": "{extension} could not run the command",
+      "panelUnavailable": "The panel of {extension} is not available",
+      "searchPlaceholder": "Search",
+      "searching": "Searching…",
+      "searchEmpty": "Nothing found",
+      "searchFailed": "The search failed",
+      "attachFailed": "{extension} could not attach the item",
+      "moreActions": "Extension actions"
+    },
+    "B2": {
+      "timeline": {
+        "label": "Extension items",
+        "unavailable": "This item comes from the extension {name}, which is not enabled now.",
+        "unsupported": "The extension {name} cannot show this item now."
+      },
+      "tool": {
+        "shownBy": "Shown by the extension {name}",
+        "showOriginal": "Show original",
+        "showExtension": "Show the extension's view"
+      }
+    },
+    "B3": {
+      "actionFailed": "The extension action did not finish",
+      "panelUnavailable": "This extension panel is not available right now",
+      "actionsMenu": "Extension actions",
+      "moreActions": "More extension actions"
+    },
+    "B4": {
+      "view": {
+        "heading": "Sidebar view",
+        "conversations": "Conversations"
+      },
+      "badge": {
+        "label": "{title}: {text}"
+      }
+    },
+    "B5": {
+      "openWith": "Open with",
+      "openedWith": "Open with: {viewer}",
+      "codegView": "Codeg editor",
+      "fromExtension": "From the extension {name}",
+      "loading": "Loading file…",
+      "unavailable": "This viewer is not available right now. Choose Codeg editor to keep working on the file.",
+      "loadFailed": "Codeg could not read or save this file, so the viewer cannot show it. Choose Codeg editor to see why."
+    },
+    "B6": {
+      "fromExtension": "From extension {name}",
+      "choose": "Choose…",
+      "loading": "Loading…",
+      "noOptions": "No options",
+      "searchPlaceholder": "Search…",
+      "noResults": "No results",
+      "resultsLabel": "Results for {title}",
+      "chosen": "Chosen: {title}",
+      "optionsFailed": "Couldn't load the options: {message}",
+      "applyFailed": "Couldn't apply the choice: {message}",
+      "startsFrom": "Starts from {ref}",
+      "startFromHead": "Start from HEAD instead"
+    },
+    "B7": {
+      "fromExtension": "From extension {name}",
+      "unnamedSource": "Extension usage"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "Extension Authoring",
+        "description": "Teaches the agent to write Codeg extensions with the SDK, then check and load them with codeg-cli.",
+        "usage": "Type /codeg-extension-authoring followed by what the extension should do, for example /codeg-extension-authoring a status bar item that counts today's blocked commands. In Codex, use $codeg-extension-authoring. The agent checks its work with codeg-cli extension validate and loads it with codeg-cli extension dev, which needs Command-line access on. An agent gets the skill in conversations started after you enable it.",
+        "nameTaken": "A skill of yours named codeg-extension-authoring is in the way. Rename it in Skills › Codeg-managed to use the built-in one."
+      }
+    },
+    "W1": {}
   }
 }

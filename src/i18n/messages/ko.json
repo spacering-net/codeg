@@ -13908,13 +13908,19 @@
         "eventsTask": "이벤트: 보드 작업",
         "eventsAutomation": "이벤트: 자동화 실행",
         "eventsGit": "이벤트: 커밋과 푸시",
-        "eventsConversation": "이벤트: 대화 변경"
+        "eventsConversation": "이벤트: 대화 변경",
+        "timelineWrite": "대화 타임라인에 항목 추가",
+        "hooksWorkspace": "훅: 워크트리 생성, 폴더 열기, 대화 생성 전",
+        "eventsWorkspace": "이벤트: 워크스페이스, 워크트리, 새 대화"
       },
       "hooks": {
         "sessionOpen": "세션을 열기 전: 해당 MCP를 켜거나 끄고 지시를 추가할 수 있음",
         "prompt": "프롬프트를 보내기 전: 직접 입력한 것을 포함해 프롬프트를 수정, 추가, 차단할 수 있음",
         "permission": "권한 요청: 에이전트의 작업을 대신 허용하거나 거부할 수 있음",
-        "hostTool": "파일 쓰기, 터미널 실행 전: Codeg가 에이전트 대신 하는 작업을 막을 수 있음"
+        "hostTool": "파일 쓰기, 터미널 실행 전: Codeg가 에이전트 대신 하는 작업을 막을 수 있음",
+        "worktreeCreate": "워크트리를 만들기 전: 위치를 바꾸거나 막을 수 있음",
+        "workspaceOpen": "폴더를 열기 전: 다른 경로를 열거나 막을 수 있음",
+        "conversationCreate": "대화를 만들기 전: 제목을 붙일 수 있음"
       },
       "surfaces": {
         "runtime": "백그라운드 프로세스",
@@ -14379,6 +14385,80 @@
       "noteDenied": "확장이 이 피드백을 보내지 않았습니다",
       "answerRefused": "이 응답은 적용되지 않았습니다: {reason}",
       "resendFailed": "이 피드백을 다시 보내지 못했습니다"
-    }
+    },
+    "B1": {
+      "slashFailed": "{extension}에서 /{name}을(를) 실행하지 못했습니다",
+      "commandFailed": "{extension}에서 명령을 실행하지 못했습니다",
+      "panelUnavailable": "{extension}의 패널을 지금 사용할 수 없습니다",
+      "searchPlaceholder": "검색",
+      "searching": "검색 중…",
+      "searchEmpty": "찾은 항목이 없습니다",
+      "searchFailed": "검색하지 못했습니다",
+      "attachFailed": "{extension}에서 항목을 첨부하지 못했습니다",
+      "moreActions": "확장 작업"
+    },
+    "B2": {
+      "timeline": {
+        "label": "확장 항목",
+        "unavailable": "이 항목은 확장 {name}에서 왔지만 지금은 사용 설정되어 있지 않습니다.",
+        "unsupported": "확장 {name}이(가) 지금은 이 항목을 표시할 수 없습니다."
+      },
+      "tool": {
+        "shownBy": "확장 {name}이(가) 표시함",
+        "showOriginal": "원래 내용 보기",
+        "showExtension": "확장 보기로 돌아가기"
+      }
+    },
+    "B3": {
+      "actionFailed": "확장 작업을 완료하지 못했습니다",
+      "panelUnavailable": "이 확장 패널은 지금 사용할 수 없습니다",
+      "actionsMenu": "확장 작업",
+      "moreActions": "확장 작업 더 보기"
+    },
+    "B4": {
+      "view": {
+        "heading": "사이드바 보기",
+        "conversations": "대화"
+      },
+      "badge": {
+        "label": "{title}: {text}"
+      }
+    },
+    "B5": {
+      "openWith": "열기 방식",
+      "openedWith": "열기 방식: {viewer}",
+      "codegView": "Codeg 편집기",
+      "fromExtension": "확장 {name} 제공",
+      "loading": "파일을 불러오는 중…",
+      "unavailable": "이 뷰어는 지금 사용할 수 없습니다. Codeg 편집기를 선택하면 파일 작업을 계속할 수 있습니다.",
+      "loadFailed": "Codeg가 이 파일을 읽거나 저장하지 못해 뷰어로 표시할 수 없습니다. Codeg 편집기를 선택하면 이유를 볼 수 있습니다."
+    },
+    "B6": {
+      "fromExtension": "확장 {name}에서",
+      "choose": "선택…",
+      "loading": "불러오는 중…",
+      "noOptions": "옵션 없음",
+      "searchPlaceholder": "검색…",
+      "noResults": "결과 없음",
+      "resultsLabel": "{title} 결과",
+      "chosen": "선택됨: {title}",
+      "optionsFailed": "옵션을 불러오지 못했습니다: {message}",
+      "applyFailed": "선택을 적용하지 못했습니다: {message}",
+      "startsFrom": "시작 지점: {ref}",
+      "startFromHead": "대신 HEAD에서 시작"
+    },
+    "B7": {
+      "fromExtension": "확장 {name} 제공",
+      "unnamedSource": "확장 사용량"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "확장 작성",
+        "description": "SDK로 Codeg 확장을 작성하고 codeg-cli로 검사하고 불러오는 방법을 에이전트에게 알려 줍니다.",
+        "usage": "입력창에 /codeg-extension-authoring과 확장이 할 일을 입력하세요. 예: /codeg-extension-authoring 오늘 차단한 명령 수를 상태 표시줄에 보여 줘. Codex에서는 $codeg-extension-authoring을 사용합니다. 에이전트는 codeg-cli extension validate로 검사하고 codeg-cli extension dev로 불러오며, 후자는 명령줄 액세스가 켜져 있어야 합니다. 스킬은 활성화한 뒤 새로 시작한 대화에서 사용할 수 있습니다.",
+        "nameTaken": "codeg-extension-authoring이라는 사용자 스킬이 막고 있습니다. 기본 제공 스킬을 쓰려면 스킬 › Codeg 관리에서 이름을 바꾸세요."
+      }
+    },
+    "W1": {}
   }
 }
