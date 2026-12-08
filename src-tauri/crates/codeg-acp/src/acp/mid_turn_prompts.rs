@@ -266,6 +266,12 @@ impl MidTurnPrompts {
         event
     }
 
+    /// Whether a prompt sent during the turn answered since the turn's last
+    /// result was taken ([`Self::turn_result`] will hand back its answer).
+    pub(super) fn answered(&self) -> bool {
+        self.last_response.is_some()
+    }
+
     pub(super) fn turn_result(&mut self, original: Response) -> Response {
         match (original, self.last_response.take()) {
             // A dead connection stays fatal whatever the later prompts answered.

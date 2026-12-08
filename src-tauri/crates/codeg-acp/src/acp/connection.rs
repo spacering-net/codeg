@@ -17023,8 +17023,14 @@ async fn run_conversation_loop(
                                     );
                                     continue;
                                 }
-                                Some(AntigravityContinue::MovedOn(round)) => Some(round),
-                                None => None,
+                                // Unless a steer sent meanwhile answered:
+                                // its answer is the turn's, read as any.
+                                Some(AntigravityContinue::MovedOn(round))
+                                    if !mid_turn.answered() =>
+                                {
+                                    Some(round)
+                                }
+                                Some(AntigravityContinue::MovedOn(_)) | None => None,
                             };
                             // Kimi Code running a turn of its own — one it
                             // started before showing anything, or a stopped
@@ -17270,16 +17276,17 @@ async fn run_conversation_loop(
                                 let rounds =
                                     AntigravityRounds::of_turn(state, &sid.0, turn_started_at_ms)
                                         .await;
-                                let round = match &rounds {
-                                    Some(rounds) => rounds.newest_failure().await,
-                                    None => None,
-                                };
                                 // A continue that found the session moved on
-                                // sent nothing: the turn ends on what the
-                                // trajectory holds now, else on the failure
+                                // sent nothing: the turn ends on the failure
                                 // it was to continue past, as it would have
-                                // without the retry.
-                                let round = round.or(agy_moved_on_from);
+                                // without the retry. Whatever ran since (a
+                                // woken run, a round another client
+                                // prompted) is not this turn's.
+                                let round = match (&rounds, agy_moved_on_from) {
+                                    (_, Some(round)) => Some(round),
+                                    (Some(rounds), None) => rounds.newest_failure().await,
+                                    (None, None) => None,
+                                };
                                 if let (Some(rounds), Some(round)) = (rounds, round) {
                                     // A flake, and the session lives on: the
                                     // turn stays open and the session is asked
@@ -19894,8 +19901,7 @@ const ANTIGRAVITY_CONTINUE_MOVED_ON: u8 = 2;
 enum AntigravityContinue {
     /// Emit `cut` (if any) and send the continue.
     Send { cut: Option<AcpEvent> },
-    /// Send nothing, and end the turn on a failure, this one if the
-    /// trajectory now holds none.
+    /// Send nothing, and end the turn on this failure.
     MovedOn(crate::parsers::antigravity::RoundFailure),
 }
 
@@ -56192,9 +56198,9 @@ mod tests {
     }
 
     // A continue that finds the session moved on sends nothing, and the turn
-    // ends on what the trajectory holds, even when what ran since (here a
-    // round another client prompted) failed transiently too: that failure is
-    // not this turn's to continue.
+    // ends on the failure it was to continue past, even when what ran since
+    // (here a round another client prompted) failed transiently too: that
+    // failure is not this turn's, to continue or to end on.
     #[tokio::test]
     async fn an_antigravity_turn_whose_session_moved_on_does_not_continue_a_later_failure() {
         let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound]).await;
@@ -56213,7 +56219,8 @@ mod tests {
         assert_eq!(agy.retries().len(), 1);
         let failures = agy.failures();
         assert_eq!(failures.len(), 1, "{failures:?}");
-        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:3"));
+        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
+        assert!(failures[0].echoed_in_reply);
         assert_eq!(
             turn_completes(&agy.seen),
             vec![(end, "end_turn".to_string())]
