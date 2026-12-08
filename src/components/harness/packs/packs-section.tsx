@@ -93,7 +93,7 @@ import { getScienceIcon } from "@/lib/science-presentation"
 import { listenSkillsChanged } from "@/lib/skills/changes"
 import { freeCopyId, freeId } from "@/lib/skills/ids"
 import type { SkillsFailure } from "@/lib/skills/errors"
-import type { SkillsModel } from "@/lib/skills/model"
+import { seenBy, type SkillsModel } from "@/lib/skills/model"
 import { cn } from "@/lib/utils"
 import { useExtensionsStore } from "@/stores/extensions-store"
 import {
@@ -153,7 +153,8 @@ const OFFICE_ICONS: Record<string, LucideIcon> = {
 
 /** The UI pack's second skill, which teaches agents to write extensions
  *  (`AUTHORING_SKILL_ID` in the backend's `commands/generative_ui.rs`). Its
- *  row shows only while "Experimental: Extensions" is on. */
+ *  row shows while "Experimental: Extensions" is on, or an agent still has
+ *  it. */
 const EXTENSION_AUTHORING_SKILL_ID = "codeg-extension-authoring"
 
 const ORDER: Record<HarnessPackTab, Record<string, number>> = {
@@ -391,10 +392,15 @@ function usePackRows(
           marks: nameTaken ? nameTakenMark : undefined,
         },
       ]
-      if (extensionsOn) {
-        const id = EXTENSION_AUTHORING_SKILL_ID
-        const authoringTaken = model.nameTaken.has(id)
-        const authoring = authoringTaken ? null : (store.get(id) ?? null)
+      const id = EXTENSION_AUTHORING_SKILL_ID
+      const authoringTaken = model.nameTaken.has(id)
+      const authoring = authoringTaken ? null : (store.get(id) ?? null)
+      // While extensions are on — and, with them off, while some agent still
+      // has the skill, so that it can be switched off here.
+      if (
+        extensionsOn ||
+        (authoring !== null && seenBy(authoring).length > 0)
+      ) {
         rows.push({
           id,
           skill: authoring,

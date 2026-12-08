@@ -52,14 +52,18 @@ codeg-cli extension logs dev:acme.my-board # read the process's log
   `DIR` defaults to the current folder and must be empty unless `--force`
   (which keeps existing files). Without `--id` the id is `local.<folder>`;
   pick a real publisher.
-- **The SDK is not on npm yet.** If `npm install` cannot find
-  `@codeg/extension`, ask the user for a local SDK tarball (built from the
-  `codeg-extension-sdk` repository with `pnpm install && pnpm build && npm
-  pack`) and either re-run `init` with
+- **The SDK is not on npm yet.** Before the first `init`, ask the user for a
+  local SDK tarball (built from the `codeg-extension-sdk` repository with
+  `pnpm install && pnpm build && npm pack`) and run `init` with
   `CODEG_EXT_SDK_SPEC="file:/absolute/path/codeg-extension-1.0.0-alpha.0.tgz"`
-  or put that `file:` spec in `devDependencies` yourself.
+  set. If the project already exists (`init` refuses a non-empty folder, and
+  `--force` keeps the `package.json` already there), put that `file:` spec as
+  `@codeg/extension` in `devDependencies` yourself and run `npm install` again.
 - While `dev` is linked, Codeg reloads the extension when files in the folder
-  change: rebuild (`npm run build`) and read the log again.
+  change: rebuild (`npm run build`) and read the log again. A change to the
+  grants (capabilities, hooks, events, MCP servers, agents, tools, how it runs
+  code) stops it instead until the user consents again — in Harness ›
+  Extensions, or by running `codeg-cli extension dev dist` again.
 
 ## 2. Project and package
 
@@ -235,7 +239,10 @@ in turn (by extension id); a `deny` stops the chain.
 - **`permission.request` uses the Agent Client Protocol's words**:
   `decision` is `allow_once`, `allow_always`, `reject_once`, `reject_always`
   or `ask`. There is no `deny`; `{ decision: "deny" }` makes the hook fail.
-  Pick a decision whose kind the request's `options` actually offer.
+  Codeg applies an allow or reject only when the request's `options` hold
+  **exactly one** option of that kind; otherwise the user is asked. The hook
+  does not run for an extension whose **Answer permissions automatically**
+  switch (its settings in Harness › Extensions, on by default) is off.
 - `prompt.before`: `append` blocks with `visible: false` reach the agent as
   hidden context (≤ 32 KiB per extension); `attachments` can only be removed.
 - Manifest entry: `{ "event": "…", "onError": "pass" | "deny", "timeoutMs": 1–10000 }`
@@ -259,10 +266,10 @@ codeg.hooks.on("prompt.before", (input) => {
 codeg.hooks.on("permission.request", (input) => {
   const command = JSON.stringify(input.toolCall.rawInput ?? "")
   if (!/\brm\s+-rf\s+\//.test(command)) return
-  const reject = input.options.find((option) => option.kind === "reject_once")
-  return reject
-    ? { decision: "reject_once", reason: "rm -rf / is blocked" }
-    : { decision: "ask", reason: "rm -rf / needs your decision" }
+  const offered = (kind: string) => input.options.filter((option) => option.kind === kind).length
+  if (offered("reject_once") === 1) return { decision: "reject_once", reason: "rm -rf / is blocked" }
+  if (offered("reject_always") === 1) return { decision: "reject_always", reason: "rm -rf / is blocked" }
+  return { decision: "ask", reason: "rm -rf / needs your decision" }
 })
 
 codeg.hooks.on("hostTool.before", (input) => {
@@ -301,7 +308,7 @@ Event handlers are not hooks: they may call any granted method.
 
 ```ts
 codeg.commands.register("sync", async (args, { signal }) => {
-  // runs from the command palette, its shortcut, a status bar item or the CLI
+  // runs from the command palette, its shortcut or a status bar item
   return { ok: true }
 })
 codeg.statusBar.set("count", {
@@ -398,20 +405,31 @@ codeg.panels.post("main", { state: { "/message": "pushed" } }) // JSON Pointer �
 scripts and styles inlined), shown in a sandboxed iframe. In the page:
 
 ```ts
-// src/ui/board.ts, bundled and inlined into ui/board.html
-import { connect } from "@codeg/extension/frame"
+// src/ui/board.ts, bundled (as an IIFE, so no top-level await) and inlined into ui/board.html
+import { connect, type FrameContext } from "@codeg/extension/frame"
 
-const codeg = await connect()                         // applies Codeg's theme variables
-const items = await codeg.request("load", { page: 1 }) // the process's panels.handle("board", "load", …)
-codeg.onContext((context) => render(context))          // theme, locale, workspace, conversation
-codeg.autoResize()
-// host methods marked for frames, through the same capability checks:
-if (codeg.has("conversations/create")) { /* codeg.call("conversations/create", { folderId, agent }) */ }
+function render(items: unknown, context: FrameContext): void {
+  const root = document.getElementById("root")
+  if (root) root.textContent = `${JSON.stringify(items)} (${context.locale})`
+}
+
+async function main(): Promise<void> {
+  const codeg = await connect()                            // applies Codeg's theme variables
+  const items = await codeg.request("load", { page: 1 })   // the process's panels.handle("board", "load", …)
+  render(items, codeg.context)
+  codeg.onContext((context) => render(items, context))     // theme, locale, workspace, conversation
+  codeg.autoResize()
+  // host methods marked for frames go through the same capability checks:
+  // if (codeg.has("conversations/create")) await codeg.call("conversations/create", { folderId, agent })
+}
+
+void main()
 ```
 
-The template's `build.mjs` does not build frames. Add to it (after the other
-bundles), keeping `src/ui/<name>.html` as the page and `src/ui/<name>.ts` as
-its script:
+The template's `build.mjs` does not build frames. Add this to it **before**
+the step that writes `dist/package.json` (whose `files` lists what is in
+`dist/` at that point), keeping `src/ui/<name>.html` as the page (with a
+`<div id="root"></div>` and a `</body>`) and `src/ui/<name>.ts` as its script:
 
 ```js
 for (const name of existsSync("src/ui") ? readdirSync("src/ui") : []) {
@@ -506,8 +524,11 @@ codeg.tools.handle("search", async (input, { signal, conversationId }) => {
 1. `npm run build`.
 2. `codeg-cli extension validate dist` — manifest, files, rules, grants and
    fingerprint, plus a hint listing host methods Codeg does not have. Exit
-   code 1 means errors; fix them all. `--official` also applies the official
-   center's size limits; `--json` for machine output.
+   code 1 means errors; fix them all. `--official` also applies size limits
+   like the official center's, but its built-in numbers (64 MiB per package,
+   32 MiB per platform runtime) are above what the center currently accepts
+   (24 MiB for both): keep an official upload under 24 MiB. `--json` for
+   machine output.
 3. `codeg-cli extension dev dist` — links the folder as `dev:<id>`. It first
    shows the grants and asks for consent on the terminal; without a terminal
    it fails asking for `--yes`. **`--yes` consents on the user's behalf: show

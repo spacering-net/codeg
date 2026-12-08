@@ -950,6 +950,27 @@ describe("the UI tab", () => {
       expect(screen.queryByText(tAuthoring.usage)).toBeNull()
     })
 
+    it("keeps the extension authoring skill while an agent has it, extensions off", async () => {
+      setup({
+        skills: [
+          { id: "ui-render", origin: "ui", cells: { claude_code: "linked" } },
+          { id: AUTHORING, origin: "ui", cells: { claude_code: "linked" } },
+        ],
+      })
+      render(<Page />)
+      await chooseTab("UI")
+      await userEvent.click(
+        await screen.findByRole("switch", {
+          name: `${tAuthoring.name}, Claude Code: On`,
+        })
+      )
+      await waitFor(() =>
+        expect(engine.writes()[0]).toEqual([
+          { skill: AUTHORING, agent: "claude_code", action: "disable" },
+        ])
+      )
+    })
+
     it("previews the extension authoring skill's own SKILL.md", async () => {
       useExtensionsStore.setState({ enabled: true })
       withAuthoring()
