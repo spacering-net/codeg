@@ -5789,7 +5789,7 @@
       "hint": "Permite que um agente passe uma subtarefa autônoma para outro agente, que a executa na própria sessão e devolve o resultado. O restante — quantos níveis de aninhamento, qual agente executa — está na seção logo acima."
     },
     "feedback": {
-      "label": "Feedback ao vivo",
+      "label": "Feedback ao vivo (Direcionamento)",
       "short": "Acrescenta notas sem interromper o turno.",
       "hint": "Envie notas e correções a um agente enquanto ele trabalha. Se o agente oferecer inserção instantânea, sua nota entra imediatamente no turno em andamento; caso contrário, o agente recebe uma ferramenta para verificar seu feedback — esses agentes normalmente só verificam quando você menciona isso no prompt, por exemplo, adicione \"verifique meu feedback ao vivo regularmente\" à sua mensagem."
     },

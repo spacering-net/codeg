@@ -1,7 +1,7 @@
 //! Live user-feedback settings persistence + the submit command surface.
 //!
 //! One knob survives across restarts:
-//!   * `feedback.enabled` — feature kill switch (default false). When on,
+//!   * `feedback.enabled` — feature kill switch (**default true**). When on,
 //!     `codeg-mcp` exposes the `check_user_feedback` tool so an agent can pull
 //!     mid-turn user notes; the conversation UI shows the "send a note" bar.
 //!
@@ -26,11 +26,18 @@ use crate::web::event_bridge::{emit_event, EventEmitter, FEEDBACK_SETTINGS_CHANG
 
 pub const KEY_FEEDBACK_ENABLED: &str = "feedback.enabled";
 
-/// Off by default (`enabled: false`): enabling injects a new tool into every
-/// agent and changes agent behavior, so it is opt-in (matching delegation).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+/// On by default (`enabled: true`): steering a running turn is a core part of
+/// working with an agent, and the tool only does anything when the user
+/// actually sends a note. A user who never wants it can turn it off.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FeedbackSettings {
     pub enabled: bool,
+}
+
+impl Default for FeedbackSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 impl FeedbackSettings {
@@ -41,8 +48,8 @@ impl FeedbackSettings {
     }
 }
 
-/// Read the persisted key from `app_metadata`, falling back to the default for
-/// a missing or malformed value. Never errors hard — corrupt persistence is
+/// Read the persisted key from `app_metadata`, falling back to the default
+/// (enabled) for a missing or malformed value. Never errors hard — corrupt persistence is
 /// treated as "no preference yet" (matches `load_delegation_settings`).
 pub async fn load_feedback_settings(conn: &DatabaseConnection) -> FeedbackSettings {
     let mut settings = FeedbackSettings::default();
@@ -158,32 +165,43 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn load_returns_default_when_unset() {
+    async fn load_returns_default_enabled_when_unset() {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let settings = load_feedback_settings(&db.conn).await;
-        assert!(!settings.enabled);
+        assert!(settings.enabled, "live feedback defaults ON");
+    }
+
+    #[tokio::test]
+    async fn apply_persisted_enables_runtime_when_unset() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let config = FeedbackRuntimeConfig::new();
+        apply_persisted_feedback_config(&db.conn, &config).await;
+        assert!(config.is_enabled().await);
     }
 
     #[tokio::test]
     async fn set_then_load_round_trip_and_runtime_applied() {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let config = FeedbackRuntimeConfig::new();
+        apply_persisted_feedback_config(&db.conn, &config).await;
+        assert!(config.is_enabled().await);
+        // Turn the default-on feature off.
         let saved = set_feedback_settings_core(
             &db.conn,
             &config,
             &EventEmitter::Noop,
-            FeedbackSettings { enabled: true },
+            FeedbackSettings { enabled: false },
         )
         .await
         .unwrap();
-        assert!(saved.enabled);
+        assert!(!saved.enabled);
 
-        // Persisted + reloaded identically.
+        // Persisted + reloaded identically (not the default).
         let loaded = load_feedback_settings(&db.conn).await;
-        assert!(loaded.enabled);
+        assert!(!loaded.enabled);
 
         // Runtime handle received the new value (MCP injection reads this).
-        assert!(config.is_enabled().await);
+        assert!(!config.is_enabled().await);
     }
 
     #[tokio::test]

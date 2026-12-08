@@ -142,7 +142,7 @@ describe("StatusBarMcp", () => {
     await openPopover()
 
     expect(toolSwitch("Delegation")).toBeChecked()
-    expect(toolSwitch("Live Feedback")).toBeChecked()
+    expect(toolSwitch("Live Feedback (Steering)")).toBeChecked()
     expect(toolSwitch("Ask user question")).not.toBeChecked()
     expect(toolSwitch("Get session info")).not.toBeChecked()
   })

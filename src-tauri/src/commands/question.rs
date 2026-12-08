@@ -6,11 +6,10 @@
 //!     `codeg-mcp` exposes the `ask_user_question` tool so an agent can block on
 //!     a multiple-choice question rendered above the conversation input box.
 //!
-//! Default-ON deliberately diverges from live-feedback / delegation (both
-//! default OFF). Those add a tool the agent polls / fans out unprompted, so they
-//! are opt-in; `ask_user_question` only surfaces when the agent *explicitly*
-//! pauses on a decision that is genuinely the user's, so it is far less
-//! intrusive and ships enabled. A user who never wants the agent to ask can turn
+//! Default-ON deliberately diverges from delegation (default OFF). That adds a
+//! tool the agent fans out unprompted, so it is opt-in; `ask_user_question`
+//! only surfaces when the agent *explicitly* pauses on a decision that is
+//! genuinely the user's, so it is far less intrusive and ships enabled. A user who never wants the agent to ask can turn
 //! it off in settings.
 //!
 //! On startup `apply_persisted_question_config` reads this key from
@@ -30,7 +29,7 @@ use crate::web::event_bridge::{emit_event, EventEmitter, QUESTION_SETTINGS_CHANG
 pub const KEY_QUESTION_ENABLED: &str = "question.enabled";
 
 /// On by default (`enabled: true`) — see the module docs for why this diverges
-/// from the opt-in feedback/delegation features.
+/// from the opt-in delegation feature.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QuestionSettings {
     pub enabled: bool,

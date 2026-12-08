@@ -5789,7 +5789,7 @@
       "hint": "Lets an agent hand a self-contained sub-task to another agent, which runs in its own session and reports back. The rest of it — how deep delegations may nest, which agent runs them — is the section just above."
     },
     "feedback": {
-      "label": "Live Feedback",
+      "label": "Live Feedback (Steering)",
       "short": "Add notes mid-turn without interrupting.",
       "hint": "Send notes and corrections to an agent while it's working. When the agent supports instant steering, your note is inserted into the running turn immediately; otherwise the agent gets a tool to check for your feedback — those agents typically only check when you mention it in your prompt, for example add \"check my live feedback regularly\" to your message."
     },

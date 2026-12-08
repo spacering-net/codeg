@@ -8907,7 +8907,9 @@ where
     servers.push(McpServer::Stdio(server));
     Some(CompanionInjection {
         token,
-        feedback_available: feedback_enabled,
+        // What was actually exposed, not the setting: the personal agent never
+        // gets the tool, so it must not accept notes it has no way to read.
+        feedback_available: flags.feedback,
         delegation_enabled: flags.delegation,
         result_enabled: flags.result,
     })
@@ -50717,6 +50719,9 @@ mod tests {
         .await
         .expect("a companion for the personal agent's tools");
         assert!(!injected.delegation_enabled);
+        // With live feedback switched on, the session must still report the
+        // tool as absent, or it would accept notes the agent cannot read.
+        assert!(!injected.feedback_available);
         let McpServer::Stdio(server) = &servers[0] else {
             panic!("a stdio server: {servers:?}");
         };
