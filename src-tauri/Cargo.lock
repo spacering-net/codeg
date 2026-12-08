@@ -1362,6 +1362,7 @@ dependencies = [
  "uuid",
  "which 7.0.3",
  "windows-sys 0.59.0",
+ "zip 2.4.2",
 ]
 
 [[package]]
@@ -1513,6 +1514,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "tar",
  "tauri",
  "temp-env",
  "tempfile",
