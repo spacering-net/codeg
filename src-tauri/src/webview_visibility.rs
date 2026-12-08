@@ -172,6 +172,9 @@ mod tracked {
             // SAFETY: `with_webview` hands over this window's live WebView2
             // controller on the UI thread, where its COM methods belong.
             if let Err(err) = unsafe { platform.controller().SetIsVisible(visible) } {
+                // WebView2 did not take it, so it was never told: the next
+                // sync must try again rather than find the answer recorded.
+                untell(&told, visible);
                 tracing::warn!(
                     "[window] {told}: cannot set its webview's visibility to {visible}: {err}"
                 );
@@ -183,6 +186,17 @@ mod tracked {
             // label starts from a clean slate.
             forget(label);
             tracing::warn!("[window] {label}: cannot reach its webview to set visibility: {err}");
+        }
+    }
+
+    /// Drop a recorded answer that never reached WebView2 — unless a later
+    /// sync has already recorded a different one, which stands.
+    fn untell(label: &str, visible: bool) {
+        let Ok(mut followed) = FOLLOWED.lock() else {
+            return;
+        };
+        if followed.told.get(label) == Some(&visible) {
+            followed.told.remove(label);
         }
     }
 
