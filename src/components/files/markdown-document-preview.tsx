@@ -584,6 +584,8 @@ export function MarkdownDocumentPreview({
         plugins={plugins}
         mode="static"
         parseIncompleteMarkdown={false}
+        // Tables grow to their full height: no inner vertical scroll.
+        tableMaxHeight={0}
         rehypePlugins={previewRehypePlugins}
         components={components}
       >

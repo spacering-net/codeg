@@ -620,6 +620,8 @@ function MessageResponseImpl({
       // in the Arabic interface reads left-to-right with its full stop at the
       // end, and an Arabic one in an English interface the other way.
       dir="auto"
+      // Tables grow to their full height: no inner vertical scroll.
+      tableMaxHeight={0}
       {...props}
       // Merge after spreading props so a caller can still override other
       // elements, but the link icon + safety routing on `a`, the diagram and

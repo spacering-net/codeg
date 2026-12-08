@@ -58,6 +58,8 @@ const TABLE_TOOLBAR =
   '[data-streamdown="table-wrapper"]:not([data-streamdown="table-fullscreen"] > *) > div:first-child:has(button)'
 const TABLE_CARD =
   '[data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"])'
+const FULLSCREEN_TABLE_TOOLBAR =
+  '[data-streamdown="table-fullscreen"] > [data-streamdown="table-wrapper"] > div:first-child:has(button)'
 const FULLSCREEN_TABLE_CARD =
   '[data-streamdown="table-fullscreen"] > [data-streamdown="table-wrapper"] > div:has(> [data-streamdown="table"])'
 
@@ -269,7 +271,8 @@ describe("MessageResponse table chrome", () => {
       inlineToolbar,
     ])
 
-    // Its card hugs the table instead of tracing the screen edge.
+    // Its card hugs the table instead of tracing the screen edge, and takes
+    // the table's full height: the view scrolls, not the card.
     const fullscreenTable = fullscreen!.querySelector(
       '[data-streamdown="table"]'
     )
@@ -277,10 +280,25 @@ describe("MessageResponse table chrome", () => {
       fullscreenTable!.parentElement,
     ])
     expect(declarations(FULLSCREEN_TABLE_CARD)).toMatchObject({
-      flex: "0 1 auto",
-      "min-height": "0",
+      flex: "none",
       padding: "0",
     })
+    expect(declarations('[data-streamdown="table-fullscreen"]')).toMatchObject({
+      "overflow-y": "auto",
+    })
+    // The exit button stays at the top while the view scrolls.
+    expect(exit.closest(FULLSCREEN_TABLE_TOOLBAR)).toBeInstanceOf(HTMLElement)
+    expect(declarations(FULLSCREEN_TABLE_TOOLBAR)).toMatchObject({
+      position: "sticky",
+      top: "0",
+    })
+  })
+
+  it("lets an inline table grow to its full height", () => {
+    const { container } = renderReply()
+    const card = container.querySelector<HTMLElement>(TABLE_CARD)
+    expect(card).toBeInstanceOf(HTMLElement)
+    expect(card!.style.maxHeight).toBe("")
   })
 
   it("takes a browser tab's page down while the table is fullscreen", async () => {

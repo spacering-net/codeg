@@ -2060,13 +2060,32 @@
   border-bottom: 1px solid var(--border);
 }
 /* 全屏表格（2.7 的 table-fullscreen）：滚动容器是 flex-1 + p-4 pt-0，上面那条卡片边框会沿着
-   整块屏幕画框、表格缩在框里。改成贴着表格：去掉内边距换成外边距，按内容高度收缩、超出
-   屏幕时在卡片内滚动。 */
+   整块屏幕画框、表格缩在框里。改成贴着表格：去掉内边距换成外边距，按内容高度撑开。
+   高度不设上限（行内表格的 tableMaxHeight 同样关掉）：卡片不再缩到一屏、在卡片内竖向滚动，
+   而是整个全屏层竖向滚动；卡片只管横向滚动。工具条（复制/下载/退出）贴在顶部不随之滚走。
+   表头的 sticky 以卡片为滚动容器，卡片不再竖向滚动后表头随表格一起滚走。 */
+[data-streamdown="table-fullscreen"] {
+  overflow-y: auto;
+}
+/* flex: none——否则它在全屏层（flex 列）里会被压回 100% 高，表格溢出它，粘顶的工具条
+   随它的底边一起滚走。 */
+[data-streamdown="table-fullscreen"] > [data-streamdown="table-wrapper"] {
+  flex: none;
+  height: auto;
+  min-height: 100%;
+}
+[data-streamdown="table-fullscreen"]
+  > [data-streamdown="table-wrapper"]
+  > div:first-child:has(button) {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background-color: var(--background);
+}
 [data-streamdown="table-fullscreen"]
   > [data-streamdown="table-wrapper"]
   > div:has(> [data-streamdown="table"]) {
-  flex: 0 1 auto;
-  min-height: 0;
+  flex: none;
   margin: 0 1rem 1rem;
   padding: 0;
 }
