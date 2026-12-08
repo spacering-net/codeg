@@ -14172,7 +14172,10 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
         // Persist detected version to DB for binary and system agents (npx
         // written during install/upgrade). Both are probed on every list, so
         // the probe is the authority and the row only mirrors it.
-        if dist_type == "binary" || dist_type == "system" {
+        // Only when it changed: this runs on every list.
+        if (dist_type == "binary" || dist_type == "system")
+            && setting.is_some_and(|m| m.installed_version != local_installed_version)
+        {
             let _ = agent_setting_service::set_installed_version(
                 &db.conn,
                 agent_type,

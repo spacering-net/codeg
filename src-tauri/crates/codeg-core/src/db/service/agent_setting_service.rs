@@ -86,13 +86,20 @@ pub async fn ensure_defaults(
     conn: &DatabaseConnection,
     defaults: &[AgentDefaultInput],
 ) -> Result<(), DbError> {
+    // One read for all of them, and a write only for a row that is missing or
+    // stale: every agent list goes through here, and writes from read paths
+    // queue on SQLite's single write lock (Windows users saw the pool time
+    // out under a few lists at once).
+    let mut existing_rows: HashMap<String, agent_setting::Model> = agent_setting::Entity::find()
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|row| (row.agent_type.clone(), row))
+        .collect();
     for default in defaults {
         let agent_type = serde_json::to_string(&default.agent_type)
             .map_err(|e| DbError::Migration(format!("agent_type serialize failed: {e}")))?;
-        let existing = agent_setting::Entity::find()
-            .filter(agent_setting::Column::AgentType.eq(agent_type.clone()))
-            .one(conn)
-            .await?;
+        let existing = existing_rows.remove(&agent_type);
 
         if let Some(model) = existing {
             if model.registry_id != default.registry_id {
@@ -276,6 +283,12 @@ pub async fn set_installed_version(
         .one(conn)
         .await?
     {
+        // Unchanged: no write. The list and status paths mirror every probe
+        // here, so an unconditional write would take SQLite's write lock for
+        // nothing on each of them.
+        if model.installed_version == installed_version {
+            return Ok(());
+        }
         let mut active = model.into_active_model();
         active.installed_version = Set(installed_version);
         active.updated_at = Set(Utc::now());
@@ -356,5 +369,47 @@ mod tests {
         for agent in crate::models::agent::BUILTIN_AGENT_TYPES {
             assert!(default_enabled(*agent), "{agent:?} defaults to disabled");
         }
+    }
+
+    fn default_for(agent_type: AgentType) -> AgentDefaultInput {
+        AgentDefaultInput {
+            agent_type,
+            registry_id: "registry-id".to_string(),
+            default_sort_order: 0,
+        }
+    }
+
+    // Agent lists run these on every call; a write that changes nothing still
+    // queues on SQLite's write lock, which is how a few lists at once timed
+    // the pool out on Windows. Nothing changed ⇒ the row is left untouched.
+    #[tokio::test]
+    async fn unchanged_defaults_and_version_do_not_write() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let agent = AgentType::ClaudeCode;
+        ensure_defaults(&db.conn, &[default_for(agent)])
+            .await
+            .unwrap();
+        set_installed_version(&db.conn, agent, Some("1.0.0".into()))
+            .await
+            .unwrap();
+        let before = get_by_agent_type(&db.conn, agent).await.unwrap().unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        ensure_defaults(&db.conn, &[default_for(agent)])
+            .await
+            .unwrap();
+        set_installed_version(&db.conn, agent, Some("1.0.0".into()))
+            .await
+            .unwrap();
+        let after = get_by_agent_type(&db.conn, agent).await.unwrap().unwrap();
+        assert_eq!(after.updated_at, before.updated_at);
+
+        // A real change is still written.
+        set_installed_version(&db.conn, agent, Some("1.0.1".into()))
+            .await
+            .unwrap();
+        let changed = get_by_agent_type(&db.conn, agent).await.unwrap().unwrap();
+        assert_eq!(changed.installed_version.as_deref(), Some("1.0.1"));
+        assert!(changed.updated_at > before.updated_at);
     }
 }
