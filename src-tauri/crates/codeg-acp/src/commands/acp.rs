@@ -5368,10 +5368,19 @@ fn migrate_grok_permission_mode(value: &str) -> &str {
 /// the ACP launch, or `None` to pass no flag. `default` (grok's own default —
 /// ACP permission requests flow to codeg's UI) and unset/unrecognized values map
 /// to `None`, preserving the historical "ask" behaviour where codeg prompts.
+///
+/// `acceptEdits` passes no flag either: since Grok 1.0.104, `grok
+/// --permission-mode acceptEdits agent stdio` exits before answering
+/// `initialize` ("only supported when the session runs on the daemon"), and on
+/// 1.0.98 the flag was accepted but an edit still asked. Without it the session
+/// starts and asks for edits; the value stays in config.toml for Grok itself.
 fn grok_config_permission_mode(config_toml: &str) -> Option<String> {
     parse_grok_settings(config_toml)
         .permission_mode
-        .filter(|m| m != "default" && GROK_PERMISSION_MODES.contains(&m.as_str()))
+        .filter(|m| {
+            !matches!(m.as_str(), "default" | "acceptEdits")
+                && GROK_PERMISSION_MODES.contains(&m.as_str())
+        })
 }
 
 /// The `--permission-mode <value>` Grok's ACP launch should carry, read from the
@@ -18518,9 +18527,11 @@ mod tests {
         );
         // A real granular mode passes through.
         assert_eq!(
-            grok_config_permission_mode("[ui]\npermission_mode = \"acceptEdits\"\n").as_deref(),
-            Some("acceptEdits")
+            grok_config_permission_mode("[ui]\npermission_mode = \"dontAsk\"\n").as_deref(),
+            Some("dontAsk")
         );
+        // acceptEdits aborts an `agent stdio` launch since 1.0.104: no flag.
+        assert!(grok_config_permission_mode("[ui]\npermission_mode = \"acceptEdits\"\n").is_none());
         // `default` (grok's own default) and legacy `ask` keep the flag off so
         // ACP permission requests reach codeg's UI.
         assert!(grok_config_permission_mode("[ui]\npermission_mode = \"default\"\n").is_none());
@@ -23074,7 +23085,7 @@ wire_api = "chat"
                 "hermes-agent",
             ),
             (
-                &["@xai-official/grok@1.0.104", "@xai-official/grok"][..],
+                &["@xai-official/grok@1.0.106", "@xai-official/grok"][..],
                 "@xai-official/grok",
             ),
         ] {
@@ -23099,7 +23110,7 @@ wire_api = "chat"
             assert!(npm_run_scripts_args(spec).is_empty(), "{spec}");
         }
         // Grok's postinstall downloads nothing and leaves no runtime to check.
-        assert!(!npm_package_bootstraps_runtime("@xai-official/grok@1.0.104"));
+        assert!(!npm_package_bootstraps_runtime("@xai-official/grok@1.0.106"));
         assert_eq!(
             hermes_npx_argv("hermes-agent@0.23.6", &["acp", "--setup"]),
             [
@@ -23757,7 +23768,7 @@ model = "gpt"
         // whose postinstall codeg also runs but which downloads nothing.
         for other in [
             "@zed-industries/claude-code-acp",
-            "@xai-official/grok@1.0.104",
+            "@xai-official/grok@1.0.106",
         ] {
             let other = annotate_npm_bootstrap_failure(other, download());
             assert!(!other.to_string().contains("HTTP(S)_PROXY"));

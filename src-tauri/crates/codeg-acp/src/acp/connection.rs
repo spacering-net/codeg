@@ -2191,11 +2191,11 @@ fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.1.106 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.1.107 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
-/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104, 1.1.105, 1.1.106) takes
-/// `--settings`, and 1.1.30 and 1.1.64 open sessions with this one as without
-/// it.
+/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104, 1.1.105, 1.1.106,
+/// 1.1.107) takes `--settings`, and 1.1.30 and 1.1.64 open sessions with this
+/// one as without it.
 pub const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -2384,10 +2384,12 @@ async fn build_agent(
             //  - `--permission-mode <value>`: grok's real permission enum
             //    (default/acceptEdits/auto/dontAsk/bypassPermissions/plan), read
             //    from the Grok panel's `[ui].permission_mode`. Only passed for a
-            //    non-`default` mode; `default`/unset leaves it off so ACP
-            //    permission requests still reach codeg's UI. (Grok exposes no ACP
-            //    `modes` channel for permission — verified against 0.2.99 — so this
-            //    launch flag, not a live `session/set_mode`, is the control point;
+            //    mode other than `default` and `acceptEdits` (which since 1.0.104
+            //    makes `agent stdio` exit before `initialize`); `default`/unset
+            //    leaves it off so ACP permission requests still reach codeg's
+            //    UI. (Grok exposes no ACP `modes` channel for permission —
+            //    verified against 0.2.99 — so this launch flag, not a live
+            //    `session/set_mode`, is the control point;
             //    since 1.0.98 a `plan` launch alone advertises `default`/`plan`
             //    modes, which codeg does not drive.)
             if agent_type == AgentType::Grok {
@@ -8357,12 +8359,13 @@ fn load_mcp_servers_for_agent_with_env(
     // codeg's MCP settings UI manages directly — forwarding the same servers
     // over the wire would double-mount them.
     //
-    // Antigravity joins it too, for the same reason with one nuance: its ACP
-    // server reads `<GEMINI_HOME>/config/mcp_config.json` (which codeg's MCP
-    // settings UI manages) and MERGES it with the wire list BY NAME, wire
-    // winning — so forwarding would not actually double-mount. It is skipped
-    // anyway because defining one server through two channels is noise, and
-    // because the `codeg-mcp` companion is injected separately regardless.
+    // Antigravity joins it too: `agy acp` reads
+    // `<GEMINI_HOME>/config/mcp_config.json` (which codeg's MCP settings UI
+    // manages) on its own. A wire server sharing a name with one there was
+    // hidden behind the file's through 1.5.25; from 1.5.26 both load, the
+    // wire one renamed `<name>_<8 hex>` (a hash of its spec), so forwarding
+    // the file's servers would mount every one of them twice. The `codeg-mcp`
+    // companion is injected separately regardless.
     //
     // Kiro joins it: `kiro-cli acp` loads `<KIRO_HOME>/settings/mcp.json`
     // (default `~/.kiro/settings/mcp.json`) for its default agent — verified
@@ -8734,6 +8737,37 @@ struct LaunchGroups {
     /// delegation or board-authoring ones: it hands work out only through its
     /// own dispatch tool, which the runtime (not this connection) owns.
     personal_agent: bool,
+}
+
+/// Keep every tool of the codeg-mcp entry handed to Antigravity EAGER.
+///
+/// From 1.5.26 `agy acp` loads a client's MCP servers lazily by default: the
+/// model is given one `call_mcp_tool` and a `Lazy:` list of names, and reads
+/// `<appDataDir>/mcp/<server>/<tool>.json` before calling. That call reaches
+/// codeg named `call_mcp_tool`, titled `MCP Tool <tool>`, with
+/// `{ServerName, ToolName, Arguments}` as input — no `mcp_codeg-mcp_<tool>`
+/// name for the cards or [`is_codeg_read_only_tool_name`] to key on, and none
+/// of codeg-mcp's tool descriptions in the prompt. `forceAllToolsEager` in
+/// the entry's `_meta.antigravity` restores the 1.5.25 shape (measured: the
+/// same declarations, frames and trajectory). agy reads it from the entry on
+/// each request that carries it — `session/new`, `session/load`,
+/// `session/resume` — so it is set where the entry is built; 1.5.25 ignores
+/// it.
+fn keep_antigravity_codeg_mcp_eager(servers: &mut [McpServer]) {
+    for server in servers {
+        let McpServer::Stdio(server) = server else {
+            continue;
+        };
+        if server.name != "codeg-mcp" {
+            continue;
+        }
+        let mut meta = server.meta.take().unwrap_or_default();
+        meta.insert(
+            "antigravity".to_string(),
+            serde_json::json!({ "forceAllToolsEager": true }),
+        );
+        server.meta = Some(meta);
+    }
 }
 
 async fn inject_codeg_mcp(
@@ -9906,6 +9940,9 @@ async fn run_connection(
             } else {
                 None
             };
+            if agent_type == AgentType::Antigravity {
+                keep_antigravity_codeg_mcp_eager(&mut mcp_servers);
+            }
             {
                 let mut s = state.write().await;
                 // Native steering is independent of the MCP companion — set it
@@ -9933,7 +9970,15 @@ async fn run_connection(
                 if let Some(method) = goal_method {
                     s.goal_control_method = method;
                 }
-                s.goal_actions = Some(goal_actions);
+                // OpenCode (2.4.6+) reports its goal (see
+                // `opencode_goal_value`) but has no control request: pausing or
+                // clearing it is its own `/goal pause` / `/goal clear`, so its
+                // cards offer no controls rather than the legacy codex pair.
+                s.goal_actions = Some(if agent_type == AgentType::OpenCode {
+                    Vec::new()
+                } else {
+                    goal_actions
+                });
                 if let Some(ref injected) = delegate_injection {
                     s.delegation_token = Some(injected.token.clone());
                     s.delegation_enabled = injected.delegation_enabled;
@@ -14622,7 +14667,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.189.0) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.190.0) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -14703,7 +14748,7 @@ async fn wait_out_prompt_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.189.0) answers the next prompt it runs `cancelled` even though that
+/// 2.190.0) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -21174,6 +21219,52 @@ fn session_info_goal_value(
     }
 }
 
+/// OpenCode's goal in a `session_info_update`: from 2.4.6 each change to a
+/// session's `/goal` arrives as `_meta["opencode/goal"]` — the goal
+/// (`id`, `objective`, `status` `active`/`paused`/`complete`, `reason`,
+/// `rounds`, `maxRounds`, ...) or `null` once it is cleared. It names no
+/// goal extension at `initialize`, so it is read by agent, not by channel.
+/// The updates arrive after the `/goal` prompt's turn has ended (and each
+/// round runs on its own, sending nothing), so their cards raise the
+/// out-of-turn notice, and the re-read draws them from history
+/// (`parsers::opencode`'s goal cards).
+fn opencode_goal_value(
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<&serde_json::Value> {
+    meta?.get("opencode/goal")
+}
+
+/// The goal card for an OpenCode goal update. Unlike Codex's, every update
+/// makes one, a clear included even when the goal was paused or finished
+/// already, or set before this connection (OpenCode sends no goal on attach,
+/// so a reopened session's connection may have seen none): the cards arrive
+/// out of turn, where what they do is raise the notice that re-reads history,
+/// and a clear changes what history shows. A clear of an objective this
+/// connection never saw is the bare `update_goal` alias, as a Codex clear with
+/// no objective is.
+fn opencode_goal_marker(
+    last_objective: &mut Option<String>,
+    goal: &serde_json::Value,
+) -> Option<crate::acp::codex_goal::CodexGoalMarker> {
+    if goal.is_null() {
+        let Some(objective) = last_objective.take() else {
+            return Some(crate::acp::codex_goal::CodexGoalMarker {
+                tool_name: "update_goal",
+                objective: String::new(),
+                title: "update_goal".to_string(),
+                input_json: "{}".to_string(),
+                output_json: serde_json::json!({ "goal": null }).to_string(),
+            });
+        };
+        return crate::acp::codex_goal::goal_marker(
+            &serde_json::json!({ "objective": objective, "status": "complete" }),
+        );
+    }
+    let marker = crate::acp::codex_goal::goal_marker(goal)?;
+    *last_objective = Some(marker.objective.clone());
+    Some(marker)
+}
+
 /// What a `session_info_update` says about the predicted follow-up prompt:
 /// `Some(Some(text))` offers `text`, `Some(None)` withdraws the one offered,
 /// and `None` (the key absent or unreadable) leaves it as it is.
@@ -22539,6 +22630,10 @@ struct CodeBuddyLiveState {
     /// brand-new connection resets both together (empty live blocks + fresh state).
     /// So this state never resets while goal blocks it would close still exist.
     codex_open_goal: Option<String>,
+    /// Objective of OpenCode's goal as last reported, whatever its status, so
+    /// that clearing a paused or finished goal still makes a card (see
+    /// [`opencode_goal_marker`]).
+    opencode_goal_objective: Option<String>,
     /// Monotonic per-connection counter for synthetic goal tool-call ids. Occurrence
     /// (not content) addressing keeps two runs that share an objective from
     /// colliding in the reducer's id-keyed live block list.
@@ -29246,10 +29341,18 @@ async fn emit_conversation_update(
                 emit_with_state(state, emitter, AcpEvent::PromptSuggestion { text }).await;
             }
             let neutral_goal_channel = state.read().await.neutral_goal_channel;
-            if let Some(goal) = session_info_goal_value(neutral_goal_channel, info.meta.as_ref()) {
-                if let Some(marker) =
+            let goal = if agent_type == AgentType::OpenCode {
+                opencode_goal_value(info.meta.as_ref())
+            } else {
+                session_info_goal_value(neutral_goal_channel, info.meta.as_ref())
+            };
+            if let Some(goal) = goal {
+                let marker = if agent_type == AgentType::OpenCode {
+                    opencode_goal_marker(&mut cb_state.opencode_goal_objective, goal)
+                } else {
                     crate::acp::codex_goal::next_goal_marker(&mut cb_state.codex_open_goal, goal)
-                {
+                };
+                if let Some(marker) = marker {
                     cb_state.codex_goal_seq += 1;
                     let tool_call_id =
                         crate::acp::codex_goal::goal_tool_call_id(cb_state.codex_goal_seq);
@@ -29277,7 +29380,11 @@ async fn emit_conversation_update(
                 // goal justifies following a pause/clear with an interrupt. A
                 // paused goal is not driving anything, so clearing it must
                 // leave whatever the user started themselves alone.
-                state.write().await.goal_active = cb_state.codex_open_goal.is_some();
+                state.write().await.goal_active = if agent_type == AgentType::OpenCode {
+                    goal.get("status").and_then(|status| status.as_str()) == Some("active")
+                } else {
+                    cb_state.codex_open_goal.is_some()
+                };
             }
             // JetBrains AIR typed session failure (claude-agent-acp 0.67+/
             // codex-acp 1.2+): published only because codeg advertises
@@ -32066,6 +32173,33 @@ mod tests {
             assert!(!init_advertises_goal(Some(&meta)));
         }
         assert!(!init_advertises_goal(None));
+    }
+
+    #[test]
+    fn opencode_goal_value_reads_its_own_key() {
+        let goal = meta_map(serde_json::json!({"opencode/goal": {
+            "id": "g1", "objective": "ship it", "status": "paused",
+            "reason": "Paused by the user", "rounds": 1, "maxRounds": 50,
+        }}));
+        let value = opencode_goal_value(Some(&goal)).expect("goal");
+        let marker = crate::acp::codex_goal::goal_marker(value).expect("marker");
+        assert_eq!(marker.tool_name, "update_goal");
+        assert_eq!(marker.title, "Goal updated (paused): ship it");
+        // `null` is the clear, not an absent key.
+        let cleared = meta_map(serde_json::json!({"opencode/goal": null}));
+        assert_eq!(opencode_goal_value(Some(&cleared)), Some(&serde_json::Value::Null));
+        // Clearing the paused goal still makes a card (it raises the notice).
+        let mut last = None;
+        assert!(opencode_goal_marker(&mut last, value).is_some());
+        let clear = opencode_goal_marker(&mut last, &serde_json::Value::Null).expect("clear");
+        assert_eq!(clear.title, "Goal updated (complete): ship it");
+        // A clear this connection saw nothing before still makes one.
+        let unseen = opencode_goal_marker(&mut last, &serde_json::Value::Null).expect("clear");
+        assert_eq!(unseen.title, "update_goal");
+        // Neither of the other agents' keys.
+        let other = meta_map(serde_json::json!({"goal": {"objective": "x"}}));
+        assert!(opencode_goal_value(Some(&other)).is_none());
+        assert!(opencode_goal_value(None).is_none());
     }
 
     #[test]
@@ -41743,6 +41877,20 @@ mod tests {
             name,
             std::path::PathBuf::from("/usr/local/bin/node"),
         ))
+    }
+
+    // agy 1.5.26 loads client MCP servers lazily unless the entry opts out;
+    // codeg's own entry opts out, the user's are left to agy's default.
+    #[test]
+    fn antigravity_codeg_mcp_entry_is_forced_eager() {
+        let mut servers = vec![stdio_server("codeg-mcp"), stdio_server("other")];
+        keep_antigravity_codeg_mcp_eager(&mut servers);
+        let wire = serde_json::to_value(&servers).unwrap();
+        assert_eq!(
+            wire[0].get("_meta"),
+            Some(&serde_json::json!({ "antigravity": { "forceAllToolsEager": true } }))
+        );
+        assert!(wire[1].get("_meta").is_none_or(serde_json::Value::is_null));
     }
 
     // The `supports_mcp` hint fires only where the declaration could actually
