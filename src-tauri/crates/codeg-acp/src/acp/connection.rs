@@ -16660,6 +16660,9 @@ async fn run_conversation_loop(
                 // that has seen every edge up to this send.
                 let kimi_resend = (agent_type == AgentType::KimiCode).then(|| prompt_request.clone());
                 let (kimi_turn_ended, mut kimi_since_send) = tokio::sync::watch::channel(());
+                // The continues this turn has sent Antigravity after a
+                // transient failure (see `AntigravityRetry`).
+                let mut agy_retry = AntigravityRetry::new();
                 // Use Box::pin (heap) instead of tokio::pin! (stack) so the
                 // future can be moved into a background task on cancel.
                 let retry_stop = CancellationToken::new();
@@ -17233,22 +17236,71 @@ async fn run_conversation_loop(
                             // but says so only as a reply chunk; its trajectory
                             // holds the typed account (see
                             // `antigravity_turn_failure`).
-                            let terminal_failure =
-                                match response_session_failure(response.meta.as_ref()) {
-                                    Some(record) => Some(record),
-                                    None if agent_type == AgentType::Antigravity
-                                        && matches!(response.stop_reason, StopReason::EndTurn) =>
-                                    {
-                                        antigravity_turn_failure(
-                                            state,
-                                            &sid.0,
-                                            turn_started_at_ms,
-                                            &probe,
-                                        )
-                                        .await
-                                    }
+                            let mut terminal_failure =
+                                response_session_failure(response.meta.as_ref());
+                            if terminal_failure.is_none()
+                                && agent_type == AgentType::Antigravity
+                                && matches!(response.stop_reason, StopReason::EndTurn)
+                            {
+                                let rounds =
+                                    AntigravityRounds::of_turn(state, &sid.0, turn_started_at_ms)
+                                        .await;
+                                let round = match &rounds {
+                                    Some(rounds) => rounds.newest_failure().await,
                                     None => None,
                                 };
+                                if let (Some(rounds), Some(round)) = (rounds, round) {
+                                    // A flake, and the session lives on: the
+                                    // turn stays open and the session is asked
+                                    // to continue (see `AntigravityRetry`).
+                                    if let Some(delay_ms) = agy_retry.next_delay_ms(&round) {
+                                        agy_retry.sent += 1;
+                                        let attempt = agy_retry.sent;
+                                        let max = ANTIGRAVITY_RETRY_SCHEDULE_MS.len();
+                                        tracing::info!(target: "codeg_lib::acp::connection",
+                                            "[ACP][{conn_id}] Antigravity turn failed transiently \
+                                             ({:?}); asking it to continue in {delay_ms} ms \
+                                             ({attempt}/{max})",
+                                            round.failure.transient
+                                        );
+                                        emit_with_state(
+                                            state,
+                                            emitter,
+                                            AcpEvent::TurnRetrying {
+                                                message: round.failure.text.clone(),
+                                                error_status: round
+                                                    .failure
+                                                    .transient
+                                                    .and_then(|t| t.http_status())
+                                                    .map(i64::from),
+                                                attempt: u32::try_from(attempt).ok(),
+                                                max_retries: u32::try_from(max).ok(),
+                                                retry_delay_ms: Some(delay_ms),
+                                            },
+                                        )
+                                        .await;
+                                        prompt_response = continue_after_antigravity_failure(
+                                            cx.clone(),
+                                            sid.clone(),
+                                            rounds,
+                                            round.position,
+                                            delay_ms,
+                                            retry_stop.clone(),
+                                        );
+                                        continue;
+                                    }
+                                    if round.failure.transient.is_some() {
+                                        tracing::warn!(target: "codeg_lib::acp::connection",
+                                            "[ACP][{conn_id}] Antigravity turn failed transiently \
+                                             after {} continue(s), or moved on from it; ending \
+                                             the turn on the failure",
+                                            agy_retry.sent
+                                        );
+                                    }
+                                    terminal_failure =
+                                        Some(antigravity_turn_failure(&sid.0, round, &probe));
+                                }
+                            }
                             if let Some(record) = &terminal_failure {
                                 emit_with_state(
                                     state,
@@ -19758,6 +19810,149 @@ fn resend_after_kimi_turn(
     })
 }
 
+/// When codeg asks a live Antigravity session to continue a turn that a
+/// transient failure ended ([`crate::parsers::antigravity::TransientFailure`]):
+/// after each of these delays in turn (see [`AntigravityRetry`]). Once they
+/// are spent the failure ends the turn as it did before, 42 seconds later.
+/// That bound is what keeps a fault which is no flake from being retried for
+/// long.
+const ANTIGRAVITY_RETRY_DELAYS_MS: [u64; 3] = [2_000, 10_000, 30_000];
+
+#[cfg(not(test))]
+const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &ANTIGRAVITY_RETRY_DELAYS_MS;
+/// The loop tests' schedule: as many delays, short, the first still long
+/// enough for a Stop to land inside it.
+#[cfg(test)]
+const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &[400, 50, 50];
+
+/// One prompt's turn riding out Antigravity's transient failures.
+///
+/// `agy acp` ends a turn whose executor died on a flake the way it ends any
+/// failed turn: one reply chunk telling it, then `end_turn`. The session is
+/// alive and its next prompt goes through, so instead of ending the turn on
+/// the failure codeg keeps it open and asks the session to continue
+/// ([`continue_after_antigravity_failure`]).
+struct AntigravityRetry {
+    /// Continues sent so far in this turn.
+    sent: usize,
+}
+
+impl AntigravityRetry {
+    fn new() -> Self {
+        Self { sent: 0 }
+    }
+
+    /// How long to wait before asking the session to continue after `round`,
+    /// or `None` when its failure is to end the turn: it is no flake, the
+    /// session has moved on from it already (something ran after it), or the
+    /// continues are spent.
+    fn next_delay_ms(&self, round: &crate::parsers::antigravity::RoundFailure) -> Option<u64> {
+        if round.failure.transient.is_none() || !round.last_step {
+            return None;
+        }
+        ANTIGRAVITY_RETRY_SCHEDULE_MS.get(self.sent).copied()
+    }
+}
+
+/// Where a turn's Antigravity failure is read: the session's trajectory,
+/// from the round the turn's prompt opened (see
+/// `parsers::antigravity::newest_round_failure`).
+#[derive(Clone)]
+struct AntigravityRounds {
+    dir: PathBuf,
+    session_id: String,
+    since: chrono::DateTime<chrono::Utc>,
+}
+
+impl AntigravityRounds {
+    async fn of_turn(
+        state: &Arc<RwLock<SessionState>>,
+        session_id: &str,
+        turn_started_at_ms: u64,
+    ) -> Option<Self> {
+        let dir = state.read().await.antigravity_sessions_dir.clone()?;
+        let since = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(turn_started_at_ms).ok()?,
+        )?;
+        Some(Self {
+            dir,
+            session_id: session_id.to_string(),
+            since,
+        })
+    }
+
+    async fn newest_failure(&self) -> Option<crate::parsers::antigravity::RoundFailure> {
+        let Self {
+            dir,
+            session_id,
+            since,
+        } = self.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::parsers::antigravity::newest_round_failure(&dir, &session_id, since)
+        })
+        .await
+        .ok()?
+    }
+}
+
+/// Ask the Antigravity session to continue after `delay_ms`
+/// ([`crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT`]), as
+/// the turn's next prompt.
+///
+/// Nothing is sent when the turn is stopped first (`stop`, the turn's
+/// `retry_stop`: a Stop hands this pending answer to a background task, which
+/// must not send it): the answer is then an error, as for a resend the turn
+/// dropped. Nor when the session has moved
+/// on from the failure at `position` meanwhile (a sub-agent's message woke it,
+/// and it is driving itself again): the answer is then a bare `end_turn`, and
+/// the turn ends on that failure as it would have without the retry. The
+/// request is built only once both are ruled out, because a request goes on
+/// the wire the moment it is sent.
+fn continue_after_antigravity_failure(
+    cx: ConnectionTo<Agent>,
+    session_id: SessionId,
+    rounds: AntigravityRounds,
+    position: usize,
+    delay_ms: u64,
+    stop: CancellationToken,
+) -> PromptAnswer {
+    Box::pin(async move {
+        let stopped = || {
+            agent_client_protocol::Error::new(
+                -32603,
+                "the turn was stopped before Antigravity was asked to continue; nothing was sent",
+            )
+        };
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return Err(stopped()),
+            () = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+        }
+        let still_failed = rounds
+            .newest_failure()
+            .await
+            .is_some_and(|round| round.position == position && round.last_step);
+        // The read yields: a Stop can have come in meanwhile.
+        if stop.is_cancelled() {
+            return Err(stopped());
+        }
+        if !still_failed {
+            return Ok(agent_client_protocol::schema::v1::PromptResponse::new(
+                StopReason::EndTurn,
+            ));
+        }
+        let request = PromptRequest::new(
+            session_id,
+            vec![ContentBlock::Text(
+                agent_client_protocol::schema::v1::TextContent::new(
+                    crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT,
+                ),
+            )],
+        );
+        cx.send_request_to(Agent, request).block_task().await
+    })
+}
+
 /// The `session/update` params an [`OPENCODE_CHILD_UPDATE_METHOD`] notification
 /// stands for, or `None` for one that carries nothing for the main
 /// conversation.
@@ -21518,24 +21713,17 @@ fn reclassify_codex_spend_limit(record: &mut SessionFailureRecord) {
 /// newest_round_failure`, on disk before the response is sent), worded as the
 /// chunk was. As a terminal record it closes the turn with the failure line
 /// (taking the place of the chunk that told it — `echoed_in_reply`), and is
-/// told once as the turn's failure.
-async fn antigravity_turn_failure(
-    state: &Arc<RwLock<SessionState>>,
+/// told once as the turn's failure. A transient one is first ridden out
+/// ([`AntigravityRetry`]).
+fn antigravity_turn_failure(
     session_id: &str,
-    turn_started_at_ms: u64,
+    round: crate::parsers::antigravity::RoundFailure,
     probe: &TurnOutputProbe,
-) -> Option<SessionFailureRecord> {
-    let dir = state.read().await.antigravity_sessions_dir.clone()?;
-    let since = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
-        i64::try_from(turn_started_at_ms).ok()?,
-    )?;
-    let session = session_id.to_string();
-    let (position, failure) = tokio::task::spawn_blocking(move || {
-        crate::parsers::antigravity::newest_round_failure(&dir, &session, since)
-    })
-    .await
-    .ok()??;
-    Some(SessionFailureRecord {
+) -> SessionFailureRecord {
+    let crate::parsers::antigravity::RoundFailure {
+        position, failure, ..
+    } = round;
+    SessionFailureRecord {
         // Unique per step of the session: records are kept per connection as
         // revision watermarks, and a fork moves the connection to another
         // session whose positions start over.
@@ -21548,7 +21736,7 @@ async fn antigravity_turn_failure(
         details: None,
         actions: Vec::new(),
         resolved: false,
-    })
+    }
 }
 
 /// The compaction card for an Antigravity turn that compacted the context.
@@ -55532,6 +55720,483 @@ mod tests {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.client).await;
             self.agent.abort();
         }
+    }
+
+    // ---- Antigravity: a transient failure is ridden out ---------------------
+
+    /// A session id as `agy acp` names one: the trajectory's file name.
+    const AGY_RETRY_SESSION: &str = "5d0c1e2a-7b4f-4c55-9e3a-a9f1c0de7e57";
+    /// What agy 1.5.25 told the user for the 404 of 2026-12-07.
+    const AGY_NOT_FOUND_TEXT: &str =
+        "Agent execution error: NOT_FOUND (code 404): Requested entity was not found.";
+    const AGY_REFUSED_TEXT: &str = "Your current account is not eligible for Gemini Code Assist \
+                                    for individuals because it is not currently available in \
+                                    your location.";
+
+    /// How the scripted `agy acp` answers one prompt.
+    #[derive(Debug, Clone, Copy)]
+    enum AgyAnswer {
+        Reply(&'static str),
+        /// The executor dies on Google's 404 (transient).
+        NotFound,
+        /// Google refuses the account (not transient).
+        Refused,
+    }
+
+    /// `(attempt, max, delay, status)` of one retry the loop announced.
+    type AgyRetryNotice = (Option<u32>, Option<u32>, Option<u64>, Option<i64>);
+
+    fn agy_chunk(text: &str) -> GrokFrame {
+        (
+            "session/update",
+            serde_json::json!({
+                "sessionId": AGY_RETRY_SESSION,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}
+                }
+            }),
+        )
+    }
+
+    /// `run_conversation_loop` for Antigravity over a scripted `agy acp`. Each
+    /// prompt takes the next answer the way agy 1.5.25 gives it: the round is
+    /// stored in a real trajectory first, then ONE reply chunk says what
+    /// happened, then the turn ends `end_turn`, even when the executor died.
+    struct AgyLoop {
+        dir: tempfile::TempDir,
+        state: Arc<RwLock<SessionState>>,
+        cmd_tx: mpsc::Sender<ConnectionCommand>,
+        events: tokio::sync::broadcast::Receiver<Arc<crate::acp::types::EventEnvelope>>,
+        /// Every event the loop emitted so far, in order.
+        seen: Vec<AcpEvent>,
+        /// The text of every prompt the agent received, in order.
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+        client: tokio::task::JoinHandle<()>,
+        agent: tokio::task::JoinHandle<()>,
+    }
+
+    impl AgyLoop {
+        async fn start(answers: Vec<AgyAnswer>) -> Self {
+            use crate::parsers::antigravity::{append_test_round, TestRoundEnd};
+            use agent_client_protocol::schema::v1::PromptResponse;
+            let dir = tempfile::tempdir().unwrap();
+            let trajectories = dir.path().to_path_buf();
+            let answers = Arc::new(std::sync::Mutex::new(VecDeque::from(answers)));
+            let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let agent_prompts = Arc::clone(&prompts);
+            let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+
+            let agent = tokio::spawn(async move {
+                let _ = Agent
+                    .builder()
+                    .on_receive_request(
+                        async |_req: NewSessionRequest,
+                               responder: Responder<NewSessionResponse>,
+                               _cx: ConnectionTo<Client>| {
+                            responder
+                                .respond(NewSessionResponse::new(SessionId::new(AGY_RETRY_SESSION)))
+                        },
+                        on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |req: PromptRequest,
+                                    responder: Responder<PromptResponse>,
+                                    cx: ConnectionTo<Client>| {
+                            let query = req
+                                .prompt
+                                .iter()
+                                .find_map(|block| match block {
+                                    ContentBlock::Text(text) => Some(text.text.clone()),
+                                    _ => None,
+                                })
+                                .unwrap_or_default();
+                            agent_prompts.lock().unwrap().push(query.clone());
+                            let answer = answers
+                                .lock()
+                                .unwrap()
+                                .pop_front()
+                                .unwrap_or(AgyAnswer::Reply("ok"));
+                            let (end, told) = match answer {
+                                AgyAnswer::Reply(text) => (TestRoundEnd::Reply(text), text),
+                                AgyAnswer::NotFound => (TestRoundEnd::NotFound, AGY_NOT_FOUND_TEXT),
+                                AgyAnswer::Refused => (TestRoundEnd::Refused, AGY_REFUSED_TEXT),
+                            };
+                            append_test_round(
+                                &trajectories,
+                                AGY_RETRY_SESSION,
+                                chrono::Utc::now(),
+                                &query,
+                                end,
+                            );
+                            send_grok_frames(&cx, &[agy_chunk(told)])?;
+                            responder.respond(PromptResponse::new(StopReason::EndTurn))
+                        },
+                        on_receive_request!(),
+                    )
+                    .on_receive_notification(
+                        async |_cancel: CancelNotification, _cx: ConnectionTo<Client>| {
+                            Ok::<(), agent_client_protocol::Error>(())
+                        },
+                        on_receive_notification!(),
+                    )
+                    .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                        std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                    })
+                    .await;
+            });
+
+            let state = Arc::new(RwLock::new(SessionState::new(
+                "conn-agy".to_string(),
+                AgentType::Antigravity,
+                None,
+                "win".to_string(),
+                None,
+            )));
+            state.write().await.antigravity_sessions_dir = Some(dir.path().to_path_buf());
+            let events = state.read().await.event_stream().subscribe();
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+            let loop_state = Arc::clone(&state);
+            let client = tokio::spawn(async move {
+                let _ = Client
+                    .builder()
+                    .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+                        let raw = cx
+                            .send_request_to(
+                                Agent,
+                                UntypedMessage::new("session/new", NewSessionRequest::new("/tmp"))?,
+                            )
+                            .block_task()
+                            .await?;
+                        let response: NewSessionResponse = serde_json::from_value(raw)
+                            .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        let mut session = AgentSession::attach(&cx, response)?;
+                        let perms = PendingPermissions::default();
+                        let ledger = background_watch::PromptLedger::shared();
+                        let stderr_tail = Arc::new(StderrTail::new());
+                        run_conversation_loop(
+                            &mut session,
+                            "conn-agy",
+                            &EventEmitter::Noop,
+                            &loop_state,
+                            AgentType::Antigravity,
+                            &perms,
+                            &mut cmd_rx,
+                            Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
+                            "/tmp",
+                            false,
+                            &[],
+                            &ledger,
+                            None,
+                            &stderr_tail,
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                    .await;
+            });
+
+            Self {
+                dir,
+                state,
+                cmd_tx,
+                events,
+                seen: Vec::new(),
+                prompts,
+                client,
+                agent,
+            }
+        }
+
+        /// Send a prompt the way `send_prompt_inner` admits one.
+        async fn prompt(&mut self, text: &str) {
+            self.state.write().await.turn_in_flight = true;
+            self.cmd_tx
+                .send(ConnectionCommand::Prompt {
+                    blocks: vec![PromptInputBlock::Text { text: text.into() }],
+                    user_message: None,
+                    internal_suffix: Vec::new(),
+                    reply_token: None,
+                    receipt: None,
+                })
+                .await
+                .expect("the loop is running");
+        }
+
+        /// Record events until one matches, and return its index in `seen`.
+        async fn until(&mut self, what: &str, matches: impl Fn(&AcpEvent) -> bool) -> usize {
+            let deadline = std::time::Duration::from_secs(10);
+            loop {
+                let envelope = tokio::time::timeout(deadline, self.events.recv())
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("timed out waiting for {what}; saw {:#?}", self.seen)
+                    })
+                    .expect("event stream");
+                self.seen.push(envelope.payload.clone());
+                if matches(&envelope.payload) {
+                    return self.seen.len() - 1;
+                }
+            }
+        }
+
+        async fn until_turn_end(&mut self) -> usize {
+            self.until("the turn end", |e| {
+                matches!(e, AcpEvent::TurnComplete { .. })
+            })
+            .await
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().unwrap().clone()
+        }
+
+        /// Every retry the loop announced, in order.
+        fn retries(&self) -> Vec<AgyRetryNotice> {
+            self.seen
+                .iter()
+                .filter_map(|e| match e {
+                    AcpEvent::TurnRetrying {
+                        attempt,
+                        max_retries,
+                        retry_delay_ms,
+                        error_status,
+                        ..
+                    } => Some((*attempt, *max_retries, *retry_delay_ms, *error_status)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn failures(&self) -> Vec<SessionFailureRecord> {
+            self.seen
+                .iter()
+                .filter_map(|e| match e {
+                    AcpEvent::SessionFailure { record } => Some(record.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        async fn shutdown(self) {
+            let _ = self.cmd_tx.send(ConnectionCommand::Disconnect).await;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.client).await;
+            self.agent.abort();
+        }
+    }
+
+    // The field case (2026-12-07): Google answered one model call 404 and agy
+    // ended the turn on it, though the session was alive and its next prompt
+    // went through. The turn now stays open, says it is retrying, asks the
+    // session to continue, and ends as the continued run does.
+    #[tokio::test]
+    async fn an_antigravity_404_flake_is_retried_inside_the_same_turn() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound, AgyAnswer::Reply("done")]).await;
+        agy.prompt("go").await;
+        let retrying = agy
+            .until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        match &agy.seen[retrying] {
+            AcpEvent::TurnRetrying { message, .. } => assert_eq!(message, AGY_NOT_FOUND_TEXT),
+            other => panic!("expected the retry, got {other:?}"),
+        }
+        assert!(
+            turn_completes(&agy.seen).is_empty(),
+            "the failure did not end the turn"
+        );
+        let done = agy
+            .until(
+                "the continued reply",
+                |e| matches!(e, AcpEvent::ContentDelta { text, .. } if text == "done"),
+            )
+            .await;
+        let end = agy.until_turn_end().await;
+        assert!(retrying < done && done < end);
+        assert_eq!(
+            agy.retries(),
+            vec![(
+                Some(1),
+                Some(3),
+                Some(ANTIGRAVITY_RETRY_SCHEDULE_MS[0]),
+                Some(404)
+            )]
+        );
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        assert!(
+            agy.failures().is_empty(),
+            "a flake ridden out is no failure"
+        );
+        assert_eq!(
+            agy.prompts(),
+            vec![
+                "go".to_string(),
+                crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT.to_string()
+            ]
+        );
+        agy.shutdown().await;
+    }
+
+    // Strict bounds: a flake that does not clear is retried three times, then
+    // the fourth failure ends the turn exactly as any failure did before.
+    #[tokio::test]
+    async fn an_antigravity_flake_that_persists_ends_the_turn_after_the_last_retry() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound; 4]).await;
+        agy.prompt("go").await;
+        let end = agy.until_turn_end().await;
+        let attempts: Vec<_> = agy.retries().iter().map(|r| (r.0, r.1)).collect();
+        assert_eq!(
+            attempts,
+            vec![(Some(1), Some(3)), (Some(2), Some(3)), (Some(3), Some(3))]
+        );
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        let record = &failures[0];
+        assert_eq!(record.severity, "error");
+        assert_eq!(record.title, AGY_NOT_FOUND_TEXT);
+        // The fourth round's failure: prompt and failure per round.
+        assert_eq!(record.id, format!("antigravity:{AGY_RETRY_SESSION}:7"));
+        assert!(record.echoed_in_reply);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        let prompts = agy.prompts();
+        assert_eq!(prompts.len(), 4, "{prompts:?}");
+        assert!(prompts[1..]
+            .iter()
+            .all(|p| p == crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT));
+        agy.shutdown().await;
+    }
+
+    // A failure that is not a flake surfaces at once, as before.
+    #[tokio::test]
+    async fn an_antigravity_refusal_is_not_retried() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::Refused]).await;
+        agy.prompt("go").await;
+        let end = agy.until_turn_end().await;
+        assert!(agy.retries().is_empty());
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].category, "access");
+        assert_eq!(failures[0].title, AGY_REFUSED_TEXT);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        agy.shutdown().await;
+    }
+
+    // A Stop while the retry waits ends the turn at once, and the continue
+    // never goes out (the Stop hands the pending answer to a background
+    // task, which must not send it). The session takes the next prompt.
+    #[tokio::test]
+    async fn a_stop_during_an_antigravity_retry_delay_sends_nothing() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound, AgyAnswer::Reply("next")]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        agy.cmd_tx
+            .send(ConnectionCommand::Cancel)
+            .await
+            .expect("the loop is running");
+        let end = agy.until_turn_end().await;
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "cancelled".to_string())]
+        );
+        // Well past the delay the continue would have waited out.
+        tokio::time::sleep(std::time::Duration::from_millis(
+            ANTIGRAVITY_RETRY_SCHEDULE_MS[0] * 2,
+        ))
+        .await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+
+        agy.prompt("again").await;
+        agy.until(
+            "the next reply",
+            |e| matches!(e, AcpEvent::ContentDelta { text, .. } if text == "next"),
+        )
+        .await;
+        agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string(), "again".to_string()]);
+        agy.shutdown().await;
+    }
+
+    // The 404 of 2026-12-07 was followed five seconds later by a sub-agent's
+    // message that woke the session on its own. Woken while the retry waits,
+    // the session is driving itself again: nothing is sent on top of it, and
+    // the turn ends on the failure as it did before the retry existed.
+    #[tokio::test]
+    async fn an_antigravity_session_woken_during_the_retry_delay_is_not_prompted_over() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        crate::parsers::antigravity::append_test_wake(
+            agy.dir.path(),
+            AGY_RETRY_SESSION,
+            chrono::Utc::now(),
+        );
+        let end = agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        assert_eq!(agy.retries().len(), 1);
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].title, AGY_NOT_FOUND_TEXT);
+        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        agy.shutdown().await;
+    }
+
+    #[test]
+    fn antigravity_retries_are_bounded_and_only_for_a_flake_nothing_followed() {
+        use crate::parsers::antigravity::{RoundFailure, TransientFailure, TurnFailure};
+        let round = |transient, last_step| RoundFailure {
+            position: 3,
+            failure: TurnFailure {
+                text: AGY_NOT_FOUND_TEXT.into(),
+                category: "unknown",
+                transient,
+            },
+            last_step,
+        };
+        let flake = round(Some(TransientFailure::NotFound), true);
+        let mut retry = AntigravityRetry::new();
+        for delay in ANTIGRAVITY_RETRY_SCHEDULE_MS {
+            assert_eq!(retry.next_delay_ms(&flake), Some(*delay));
+            retry.sent += 1;
+        }
+        assert_eq!(retry.next_delay_ms(&flake), None, "the continues are spent");
+
+        let fresh = AntigravityRetry::new();
+        assert_eq!(fresh.next_delay_ms(&round(None, true)), None, "no flake");
+        let model_key = Some(TransientFailure::UnknownModelKey);
+        assert_eq!(
+            fresh.next_delay_ms(&round(model_key, false)),
+            None,
+            "the session moved on"
+        );
+        assert_eq!(
+            fresh.next_delay_ms(&round(model_key, true)),
+            Some(ANTIGRAVITY_RETRY_SCHEDULE_MS[0])
+        );
+
+        // The shipped schedule: as many continues as the tests run, each wait
+        // longer than the last, and a failure that never clears still ends
+        // the turn within a minute.
+        assert_eq!(
+            ANTIGRAVITY_RETRY_DELAYS_MS.len(),
+            ANTIGRAVITY_RETRY_SCHEDULE_MS.len()
+        );
+        assert!(ANTIGRAVITY_RETRY_DELAYS_MS.windows(2).all(|w| w[0] < w[1]));
+        assert!(ANTIGRAVITY_RETRY_DELAYS_MS.iter().sum::<u64>() <= 60_000);
     }
 
     #[tokio::test]
