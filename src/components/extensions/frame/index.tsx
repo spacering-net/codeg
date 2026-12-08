@@ -28,16 +28,17 @@
  * - A Windows desktop window of a remote workspace shows "open this
  *   workspace in a browser" instead: there the webview may hand the iframe
  *   the local IPC (plan §8.4 "Windows 桌面上的已知差异").
- * - In a browser, a document opened with a resource base whose scripts are
- *   files of its own (`<script src>`) and that sends no hello within
- *   `FRAME_HELLO_TIMEOUT_MS` gets a notice over it (the iframe stays; a late
- *   hello still connects and clears it): the likely cause is an
- *   authenticating proxy in front of Codeg that refuses the iframe's
- *   resource requests (an opaque-origin document's module scripts and
- *   `fetch` never carry cookies), so `GET /api/extensions/frame/*` must be
- *   let through. A document without script files (inline scripts only, or
- *   none: a page that needs no bridge) is never flagged, nor is a desktop
- *   window (its resources come through the desktop itself).
+ * - In a browser, a document opened with a resource base that has scripts of
+ *   its own and sends no hello within `FRAME_HELLO_TIMEOUT_MS` gets a
+ *   dismissible note over it (the iframe stays; a late hello still connects
+ *   and clears it). It says only that the page has not connected — a page
+ *   that does not use the bridge may ignore it — and names the likely cause
+ *   when it should have: an authenticating proxy in front of Codeg that
+ *   refuses the iframe's resource requests (an opaque-origin document's
+ *   module scripts, their imports and `fetch` never carry cookies), so
+ *   `GET /api/extensions/frame/*` must be let through. A document without
+ *   scripts is never flagged, nor is a desktop window (its resources come
+ *   through the desktop itself).
  */
 
 import {
@@ -49,7 +50,7 @@ import {
   type ReactNode,
 } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { AlertCircle, Globe, Loader2 } from "lucide-react"
+import { AlertCircle, Globe, Info, Loader2 } from "lucide-react"
 
 import {
   clampFrameHeight,
@@ -95,21 +96,24 @@ const FRAME_SANDBOX = "allow-scripts allow-forms"
  */
 export const FRAME_HELLO_TIMEOUT_MS = 10_000
 
-/** A `<script>` element that loads a file (`src`), as opposed to an inline
- *  one. */
-const SCRIPT_FILE = /<script\b[^>]*\ssrc\s*=/i
+/** A `<script>` element that runs code: any but a JSON data block (such as
+ *  the bootstrap Codeg injects). Inline module scripts count: their imports
+ *  are files too. */
+const CODE_SCRIPT =
+  /<script\b(?![^>]*\btype\s*=\s*["']?application\/json)[^>]*>/i
 
 /**
- * Whether a document that never says hello is worth a notice: in a browser,
- * opened with a resource base, its scripts are files it loads (the requests
- * a sign-in proxy refuses). Its own inline scripts would have run.
+ * Whether a document that never says hello gets the note: in a browser,
+ * opened with a resource base (whose requests a sign-in proxy can refuse),
+ * with scripts of its own. A page without scripts cannot connect and needs
+ * no note.
  */
 export function watchesFrameStart(
   html: string,
   resourceBase: string | null,
   desktop: boolean
 ): boolean {
-  return !desktop && resourceBase !== null && SCRIPT_FILE.test(html)
+  return !desktop && resourceBase !== null && CODE_SCRIPT.test(html)
 }
 
 /**
@@ -421,7 +425,7 @@ function FramePanel({
           className="absolute inset-x-0 top-0 flex flex-col gap-1.5 border-b border-border bg-background/95 p-3 text-xs text-muted-foreground"
         >
           <span className="flex items-center gap-1.5 font-medium text-foreground">
-            <AlertCircle className="size-4 shrink-0" aria-hidden />
+            <Info className="size-4 shrink-0" aria-hidden />
             {t("stalled.title")}
           </span>
           <span>

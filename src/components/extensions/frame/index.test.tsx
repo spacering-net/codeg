@@ -719,8 +719,8 @@ describe("iframe panel that does not start", () => {
     expect(screen.queryByText(stalled.title)).toBeNull()
   })
 
-  it("does not flag a page without script files, a desktop window, or a frame that said hello", async () => {
-    // A page that needs no bridge (no scripts, or inline ones only).
+  it("does not flag a page without scripts, a desktop window, or a frame that said hello", async () => {
+    // A page without scripts: it cannot connect, and needs no note.
     await renderStarted("web", DOC)
     await advance(FRAME_HELLO_TIMEOUT_MS * 2)
     expect(screen.queryByText(stalled.title)).toBeNull()
@@ -740,14 +740,31 @@ describe("iframe panel that does not start", () => {
     expect(screen.queryByText(stalled.title)).toBeNull()
   })
 
-  it("watches only browser documents with a resource base and script files", () => {
+  it("watches browser documents with a resource base and scripts of their own", () => {
     const base = "http://127.0.0.1:3080/api/extensions/frame/"
+    // The E2E-C timeline card: an inline module importing the bridge from a
+    // file of its own (the import a sign-in proxy refused).
+    const card =
+      '<!doctype html><html><head><script type="application/json" ' +
+      'id="codeg-frame-bootstrap">{}</script></head><body>' +
+      '<div id="card">frame card loading…</div><script type="module">' +
+      'import { connect } from "../sdk/frame/index.js"</script></body></html>'
+    expect(watchesFrameStart(card, base, false)).toBe(true)
     expect(watchesFrameStart(SCRIPTED.html, base, false)).toBe(true)
-    expect(watchesFrameStart(SCRIPTED.html, null, false)).toBe(false)
-    expect(watchesFrameStart(SCRIPTED.html, base, true)).toBe(false)
     expect(watchesFrameStart("<script>connect()</script>", base, false)).toBe(
-      false
+      true
     )
+    // No resource base, a desktop window, or nothing but data blocks (the
+    // injected bootstrap): never.
+    expect(watchesFrameStart(card, null, false)).toBe(false)
+    expect(watchesFrameStart(card, base, true)).toBe(false)
+    expect(
+      watchesFrameStart(
+        '<script type="application/json" id="codeg-frame-bootstrap">{}</script>',
+        base,
+        false
+      )
+    ).toBe(false)
     expect(watchesFrameStart(DOC.html, base, false)).toBe(false)
   })
 })
