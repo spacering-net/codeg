@@ -145,6 +145,11 @@ describe("harness discover sources", () => {
     // stays for the indexes (the page remembered it).
     localStorage.setItem("workspace:harness-section", "discover")
     backend.answer("extensions_index_entries", listing)
+    // Asked on every visit (the only Harness command the page sends).
+    backend.answer("harness_status", {
+      enabled: false,
+      origin: "https://spacering.net",
+    })
     render(
       <Providers discoverEnabled={false}>
         <HarnessChromeActions buttonClassName="" iconClassName="" />
@@ -172,7 +177,12 @@ describe("harness discover sources", () => {
     ).toBeInTheDocument()
     // Nothing was asked of the catalog.
     expect(
-      backend.commands().filter((command) => command.startsWith("harness_"))
+      backend
+        .commands()
+        .filter(
+          (command) =>
+            command.startsWith("harness_") && command !== "harness_status"
+        )
     ).toEqual([])
   })
 

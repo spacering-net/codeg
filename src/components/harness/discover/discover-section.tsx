@@ -103,6 +103,12 @@ function pendingDetail(itemRef: string): DiscoverDetailState {
  */
 export function DiscoverSection() {
   const { discoverEnabled } = useHarnessView()
+  // Asked again on every visit: it costs one local call, and it is how a
+  // catalog switched off (or back on, or a backend updated) since the window
+  // opened is noticed — also from the index-only page below.
+  useEffect(() => {
+    void refreshHarnessStatus()
+  }, [])
   // `CODEG_HARNESS=off` with extensions on: Discover is here for their
   // indexes only (D39). Nothing of the catalog — an item's detail, a target,
   // the installed items' marks — is read or shown.
@@ -149,13 +155,6 @@ function CatalogDiscoverSection() {
   const shownInstalled = shownKnown
     ? (installed?.get(shownKnown.id) ?? null)
     : null
-
-  // Asked again on every visit: it costs one local call, and it is how a
-  // catalog switched off (or a backend updated) since the window opened is
-  // noticed.
-  useEffect(() => {
-    void refreshHarnessStatus()
-  }, [])
 
   const close = useCallback(() => closeDiscoverItem(slots), [slots])
   const closeAll = useCallback(() => closeDiscoverToList(slots), [slots])
