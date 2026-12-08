@@ -399,6 +399,7 @@ pub fn protocol_schema() -> Value {
             "payload": payload,
         }));
     }
+    let contrib_kinds = contrib_kinds(&mut generator);
     document(
         &mut generator,
         "Codeg extension process protocol",
@@ -416,7 +417,7 @@ pub fn protocol_schema() -> Value {
             ("x-codeg-methods", Value::Array(methods)),
             ("x-codeg-hooks", Value::Array(hooks)),
             ("x-codeg-events", Value::Array(events)),
-            ("x-codeg-contrib-kinds", contrib_kinds(&mut generator)),
+            ("x-codeg-contrib-kinds", contrib_kinds),
         ],
     )
 }
@@ -462,6 +463,7 @@ pub fn frame_schema() -> Value {
             "params": named::<FrameResizeParams>(&mut generator),
         }),
     ];
+    let file_viewer = file_viewer_calls(&mut generator);
     document(
         &mut generator,
         "Codeg extension iframe bridge",
@@ -482,7 +484,7 @@ pub fn frame_schema() -> Value {
             ),
             ("x-codeg-methods", Value::Array(methods)),
             ("x-codeg-host-methods", json!(frame_methods())),
-            ("x-codeg-file-viewer", file_viewer_calls(&mut generator)),
+            ("x-codeg-file-viewer", file_viewer),
         ],
     )
 }
