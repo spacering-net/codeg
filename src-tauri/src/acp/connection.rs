@@ -55937,6 +55937,20 @@ mod tests {
                     },
                 ).collect();
                 assert_eq!(cards, vec![(CONTEXT_COMPACTION_TITLE, Some(&live_meta))]);
+                // The stored card answers the `/compact` prompt — also when it
+                // lands after Stop — and adds no turn of its own.
+                let roles: Vec<_> = history.turns.iter().map(|turn| turn.role.clone()).collect();
+                assert!(
+                    matches!(
+                        roles.as_slice(),
+                        [crate::models::message::TurnRole::User, crate::models::message::TurnRole::Assistant]
+                    ),
+                    "{terminal}: {roles:?}"
+                );
+                assert!(history.turns[1].blocks.iter().any(|block| matches!(
+                    block,
+                    Block::ToolUse { tool_use_id: Some(id), .. } if id == "compact-1"
+                )));
                 assert_eq!(
                     live_meta["contextCompaction"]["cancelled"].as_bool(),
                     (terminal == "cancelled").then_some(true),
