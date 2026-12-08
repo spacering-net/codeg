@@ -5697,6 +5697,8 @@ export type UsageSource =
   | "gemini"
   | "opencode"
   | "pi"
+  /** An extension's usage source; `UsageReport.extension` says which. */
+  | "extension"
 
 export type UsageWindowKind = "session" | "weekly" | "monthly" | "other"
 
@@ -5776,6 +5778,17 @@ export interface UsageReport {
     resets_at: string | null
     at: string
   }[]
+  /** The extension and the source an extension's report comes from;
+   *  absent for every built-in report. */
+  extension?: UsageReportExtension | null
+}
+
+/** Which extension's which `usageSources` entry a report comes from. */
+export interface UsageReportExtension {
+  /** The extension instance (`acme.usage`, `dev:acme.usage`). */
+  instance: string
+  /** The source's id in the manifest. */
+  source: string
 }
 
 export type UsageNotApplicable =

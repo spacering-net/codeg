@@ -3,25 +3,31 @@
 //! for the usage limits service in `codeg-acp` (`usage_limits/service.rs`
 //! asks it for the active sources and their reports).
 //!
-//! Owner after K2: B7.
-//!
 //! `sources()` lists every active instance's `contributes.usageSources`
-//! (empty while the switch is off); `report()` is
+//! (empty while the switch is off, or once the host is gone); `report()` is
 //! `contrib_request::contrib_request(…, ContribKind::UsageReport, …)` read
 //! as `UsageReportResult`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
-use codeg_extension::mounts::{ExtensionUsageSourceRef, ExtensionUsageSources, UsageReportResult};
+use codeg_extension::cli_wire::CallOutcome;
+use codeg_extension::mounts::{
+    validate_contrib_result, ContribKind, ContribResult, ExtensionUsageSourceRef,
+    ExtensionUsageSources, UsageReportResult,
+};
+use codeg_extension::runtime::{ActivationSet, ActivationSource};
 use codeg_extension::{ExtError, ExtResult};
+use serde_json::json;
 
+use super::contrib_request::contrib_request;
 use super::ExtensionHost;
+use crate::commands::experimental::ExtensionsSwitch;
 
 /// The usage sources of the extensions `host` runs. Holds the host weakly:
 /// it is installed process-wide and must not keep a stopped host alive.
 pub struct ExtensionUsageReports {
-    host: std::sync::Weak<ExtensionHost>,
+    host: Weak<ExtensionHost>,
 }
 
 impl ExtensionUsageReports {
@@ -36,31 +42,211 @@ impl ExtensionUsageReports {
 #[async_trait]
 impl ExtensionUsageSources for ExtensionUsageReports {
     fn sources(&self) -> Vec<ExtensionUsageSourceRef> {
-        let _ = &self.host;
-        // NOT_IMPLEMENTED(B7)
-        Vec::new()
+        let Some(host) = self.host.upgrade() else {
+            return Vec::new();
+        };
+        let activations = host.activations();
+        listed_sources(host.switch(), activations.as_ref())
     }
 
     async fn report(&self, source: &ExtensionUsageSourceRef) -> ExtResult<UsageReportResult> {
-        let _ = (&self.host, source);
-        // NOT_IMPLEMENTED(B7)
-        Err(ExtError::not_implemented("B7"))
+        // An `Arc`, not a lock: held across the request so the host outlives
+        // it.
+        let host = self
+            .host
+            .upgrade()
+            .ok_or_else(|| ExtError::unavailable("extensions are not running"))?;
+        if !host.is_enabled() {
+            return Err(ExtError::unavailable("extensions are switched off"));
+        }
+        let outcome = contrib_request(
+            &host,
+            &source.instance,
+            ContribKind::UsageReport,
+            source.id.clone(),
+            Some(json!({})),
+        )
+        .await?;
+        usage_result_of(outcome)
+    }
+}
+
+/// The sources while `switch` is on: those of the activation set now.
+fn listed_sources(
+    switch: &ExtensionsSwitch,
+    activations: &dyn ActivationSource,
+) -> Vec<ExtensionUsageSourceRef> {
+    if !switch.is_on() {
+        return Vec::new();
+    }
+    usage_source_refs(&activations.current())
+}
+
+/// Every `usageSources` declaration of the extensions in `set`, in chain
+/// order and declaration order. A revoked activation is not in the set, so
+/// its sources are not either.
+fn usage_source_refs(set: &ActivationSet) -> Vec<ExtensionUsageSourceRef> {
+    let mut refs = Vec::new();
+    for active in set.in_chain_order() {
+        for declared in &active.manifest.contributes.usage_sources {
+            refs.push(ExtensionUsageSourceRef {
+                instance: active.instance().clone(),
+                id: declared.id.as_str().to_owned(),
+                title: declared.title.clone(),
+            });
+        }
+    }
+    refs
+}
+
+/// A `usageReport` request's outcome as the report: the answer read and
+/// checked again against the kind's type and limits (`contrib_request`
+/// checked it already; this is the one place the service's data comes
+/// from), or the extension's error.
+fn usage_result_of(outcome: CallOutcome) -> ExtResult<UsageReportResult> {
+    match outcome {
+        CallOutcome::Ok { value } => {
+            match validate_contrib_result(ContribKind::UsageReport, value)? {
+                ContribResult::UsageReport(result) => Ok(result),
+                _ => Err(ExtError::internal(
+                    "the extension's usageReport answer is not a usage report",
+                )),
+            }
+        }
+        CallOutcome::Error { error } => Err(error),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "B7: pending"]
-    fn usage_sources_list_active_declarations_only_while_enabled() {
-        // Two active instances, one with `usageSources`: one source; the
-        // switch off: none; a revoked activation's source disappears.
+    use super::*;
+    use codeg_extension::manifest::Manifest;
+    use codeg_extension::mounts::ExtensionUsageAccount;
+    use codeg_extension::testing::{
+        activation, active_extension, instance, minimal_manifest, FakeActivationSource,
+    };
+    use codeg_extension::ExtErrorCode;
+
+    /// `acme.usage` declaring the usage sources "acme" and "acme-eu".
+    fn manifest_with_usage_sources() -> Arc<Manifest> {
+        let value = json!({
+            "format": 1,
+            "id": "acme.usage",
+            "version": "1.0.0",
+            "codeg": ">=0.0.0",
+            "api": 1,
+            "title": { "en": "Acme" },
+            "contributes": {
+                "usageSources": [
+                    { "id": "acme", "title": { "en": "Acme AI", "zh-CN": "Acme 智能" }, "icon": "gauge" },
+                    { "id": "acme-eu", "title": { "en": "Acme AI (EU)" } }
+                ]
+            }
+        });
+        Arc::new(serde_json::from_value(value).expect("manifest with usage sources"))
     }
 
     #[test]
-    #[ignore = "B7: pending"]
+    fn usage_sources_list_active_declarations_only_while_enabled() {
+        let source = FakeActivationSource::new();
+        let usage = activation("acme.usage", "a1");
+        source.activate(active_extension(
+            usage.clone(),
+            manifest_with_usage_sources(),
+        ));
+        // Another active extension without `usageSources` lists nothing.
+        source.activate(active_extension(
+            activation("acme.board", "b1"),
+            minimal_manifest("acme.board"),
+        ));
+
+        let on = ExtensionsSwitch::new(true);
+        let listed = listed_sources(&on, &*source);
+        let ids: Vec<(String, &str)> = listed
+            .iter()
+            .map(|s| (s.instance.to_string(), s.id.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("acme.usage".to_owned(), "acme"),
+                ("acme.usage".to_owned(), "acme-eu")
+            ]
+        );
+        assert_eq!(listed[0].instance, instance("acme.usage"));
+        assert_eq!(listed[0].title.resolve("zh-CN"), "Acme 智能");
+        assert_eq!(listed[1].title.resolve("en"), "Acme AI (EU)");
+
+        // The switch off: none, whatever is active.
+        let off = ExtensionsSwitch::new(false);
+        assert!(listed_sources(&off, &*source).is_empty());
+
+        // Revoked: its sources go with the activation.
+        assert!(source.deactivate(&usage.instance).is_some());
+        assert!(listed_sources(&on, &*source).is_empty());
+    }
+
+    #[test]
     fn usage_sources_report_asks_the_process_and_validates() {
-        // FakeRuntime answers a `usageReport` with one account: returned as
-        // `UsageReportResult`; an out-of-range `usedPercent` is an error.
+        // The answer the process gave (as `contrib_request` returns it):
+        // read as the report.
+        let answer = json!({
+            "accounts": [{
+                "id": "team",
+                "label": "team@acme.test",
+                "plan": "Team",
+                "windows": [{ "id": "weekly", "label": "Weekly", "usedPercent": 42.5, "resetsAt": 1_800_000_000_000_i64 }],
+                "balances": [{ "id": "credits", "label": "Credits", "unit": "credits", "remaining": 120 }]
+            }]
+        });
+        let report = usage_result_of(CallOutcome::Ok { value: answer }).expect("a report");
+        assert_eq!(
+            report.accounts,
+            vec![ExtensionUsageAccount {
+                id: "team".into(),
+                label: "team@acme.test".into(),
+                plan: Some("Team".into()),
+                windows: vec![codeg_extension::mounts::ExtensionUsageWindow {
+                    id: "weekly".into(),
+                    label: "Weekly".into(),
+                    used_percent: 42.5,
+                    resets_at: Some(1_800_000_000_000),
+                    duration_mins: None,
+                }],
+                balances: vec![codeg_extension::mounts::ExtensionUsageBalance {
+                    id: "credits".into(),
+                    label: "Credits".into(),
+                    unit: "credits".into(),
+                    used: None,
+                    remaining: Some(120.0),
+                    limit: None,
+                }],
+            }]
+        );
+
+        // Out of range: the answer is invalid (`internal`).
+        let over = json!({
+            "accounts": [{
+                "id": "team",
+                "label": "team",
+                "windows": [{ "id": "weekly", "label": "Weekly", "usedPercent": 140 }]
+            }]
+        });
+        let error = usage_result_of(CallOutcome::Ok { value: over }).expect_err("invalid");
+        assert_eq!(error.code, ExtErrorCode::InternalError);
+        // Not a report at all.
+        let error = usage_result_of(CallOutcome::Ok {
+            value: json!({ "kind": "insertText", "text": "x" }),
+        })
+        .expect_err("invalid");
+        assert_eq!(error.code, ExtErrorCode::InternalError);
+
+        // The extension's own error comes back as it is.
+        let error = usage_result_of(CallOutcome::Error {
+            error: ExtError::unavailable("acme is down"),
+        })
+        .expect_err("the extension's error");
+        assert_eq!(error.code, ExtErrorCode::Unavailable);
+        assert_eq!(error.message, "acme is down");
     }
 }
