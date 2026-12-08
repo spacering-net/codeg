@@ -27,6 +27,15 @@ pub const HARNESS_MANIFEST: &str = ".manifest.harness.json";
 /// The UI pack's mark on its copies (`commands::generative_ui`).
 pub const UI_MARKER: &str = ".codeg-managed";
 pub const UI_IDS: [&str; 2] = ["ui-render", "json-render"];
+/// The UI pack's second skill, `codeg-extension-authoring`
+/// (`commands::generative_ui`): it teaches agents to write Codeg extensions.
+/// Marked like `ui-render`; unlike it, it has no old name to move from, so it
+/// stays out of [`UI_IDS`] (whose two entries `skills::apply` reads as the
+/// current and the old name).
+pub const AUTHORING_ID: &str = "codeg-extension-authoring";
+/// Every id the UI pack's marker claims: its skills and `ui-render`'s old
+/// name.
+pub const UI_MARKED_IDS: [&str; 3] = [UI_IDS[0], UI_IDS[1], AUTHORING_ID];
 /// Where backups of skills go: dot-prefixed, so never listed as a skill;
 /// not `.codeg-`, so still in Codeg's backup.
 pub const USER_BACKUPS_DIR: &str = ".user-backups";
@@ -147,7 +156,7 @@ impl Provenance {
     pub fn load(store: &Path) -> Self {
         let mut out = Self::default();
         // The UI pack's mark is the most specific claim; it goes first.
-        for id in UI_IDS {
+        for id in UI_MARKED_IDS {
             if store.join(id).join(UI_MARKER).is_file() {
                 out.claims.insert(id.to_string(), SkillOrigin::Ui);
             }
