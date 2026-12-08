@@ -773,11 +773,17 @@ describe("ExtensionFileViewer", () => {
     expect(backend.callsTo("extensions_frame_open")).toHaveLength(0)
   })
 
-  it("does not start the frame on a buffer that holds a load error", async () => {
+  it("does not start the frame on a buffer in the error state", async () => {
     // A failed load (no etag), and a clean tab the watcher could not read.
     for (const tab of [
       fileTab({ content: "Unable to load: too large", etag: null }),
       fileTab({ content: "Unable to load: gone", saveState: "error" }),
+      // A retry after a failed save emptied the dirty buffer, then failed.
+      fileTab({
+        content: "Unable to load: locked",
+        isDirty: true,
+        saveState: "error",
+      }),
     ]) {
       installWorkspace([tab])
       setExtensions(true, extension("acme.csv", [tableViewer]))

@@ -665,18 +665,21 @@ export interface FileTabBuffer {
 
 /**
  * Whether a file tab's text is the file's, as of its last read: it was read
- * from disk at least once (an etag); a clean tab is not `stale` (the memory
- * guardrail empties stale hidden tabs, and activation refetches them); and
- * it is not a load error put in its place (a failed load or `rejectFileTab`
- * writes the message as `content` of a clean tab).
+ * from disk at least once (an etag); it is not in the error state (a failed
+ * load or `rejectFileTab` writes the message as `content`, and a retry after
+ * a failed save empties a dirty buffer before reading, so a load error can
+ * sit in a dirty tab too; load and save failures share the flag, so both
+ * count); and a clean tab is not `stale` (the memory guardrail empties
+ * stale hidden tabs, and activation refetches them) nor holding other text
+ * than it last read.
  */
 export function isFileTabLoaded(
   tab: Pick<
     FileLikeWorkspaceTab,
-    "etag" | "isDirty" | "stale" | "content" | "savedContent"
+    "etag" | "saveState" | "isDirty" | "stale" | "content" | "savedContent"
   >
 ): boolean {
-  if (tab.etag == null) return false
+  if (tab.etag == null || tab.saveState === "error") return false
   if (tab.isDirty) return true
   return !tab.stale && tab.content === (tab.savedContent ?? "")
 }
@@ -786,7 +789,8 @@ export function createFileTabBuffers(deps: {
 /**
  * An extension viewer's edit queued on the tab state: what its updater did
  * the last time React ran it (`created`: the tab object it produced), and
- * how it settles.
+ * how it settles. `cancelled` (the workspace unmounted) makes a later run
+ * refuse.
  */
 interface PendingViewerEdit {
   tabId: string
@@ -817,9 +821,6 @@ function viewerEditOutcome(
   if (tab.content !== edit.baseContent) return false
   return null
 }
-
-/** How long a viewer's edit may wait for its commit before it is dropped. */
-const VIEWER_EDIT_COMMIT_TIMEOUT_MS = 5_000
 
 /** Listeners of the open file tabs (see {@link subscribeOpenFileTabs}). */
 const openFileTabListeners = new Set<
@@ -3327,8 +3328,10 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   // during render). A viewer's edit follows `updateFileTabContent`'s rules,
   // applies only over the text it was checked against (in the state React
   // holds when it runs, so a reload queued before it wins), and settles from
-  // its own committed outcome; one that does not commit in time, or whose
-  // workspace goes away, is dropped.
+  // its own committed outcome, never before (no deadline: React may commit
+  // an updater's result computed at dispatch without running it again, so
+  // an edit cannot be called off once queued). One whose workspace goes
+  // away settles as not applied.
   const pendingViewerEditsRef = useRef(new Set<PendingViewerEdit>())
   useEffect(() => {
     for (const edit of [...pendingViewerEditsRef.current]) {
@@ -3352,7 +3355,6 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         tabs: () => fileTabsRef.current,
         write: (tabId, baseContent, content) =>
           new Promise<boolean>((resolve) => {
-            let timer: ReturnType<typeof setTimeout> | null = null
             const edit: PendingViewerEdit = {
               tabId,
               baseContent,
@@ -3362,20 +3364,10 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
               cancelled: false,
               settle: (applied) => {
                 if (!pendingViewerEditsRef.current.delete(edit)) return
-                if (timer !== null) clearTimeout(timer)
                 resolve(applied)
               },
             }
             pendingViewerEditsRef.current.add(edit)
-            timer = setTimeout(() => {
-              // Too late: make sure it never goes in, and answer by what
-              // is committed now.
-              edit.cancelled = true
-              const tab = fileTabsRef.current.find(
-                (candidate) => candidate.id === tabId
-              )
-              edit.settle(tab !== undefined && tab === edit.created)
-            }, VIEWER_EDIT_COMMIT_TIMEOUT_MS)
             setFileTabs((prev) => {
               let found = false
               const next = prev.map((tab): FileWorkspaceTab => {

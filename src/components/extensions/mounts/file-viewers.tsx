@@ -881,12 +881,11 @@ export function ExtensionFileViewer({
     </ViewerNote>
   )
   if (!isFileTabLoaded(tab)) {
-    // A load failed (its message is in the buffer, not the file's text), or
-    // the text is on its way (a first load, or a refetch of an emptied or
-    // outdated buffer).
+    // A load or save failed (a load failure's message is in the buffer, not
+    // the file's text; Codeg's editor shows which), or the text is on its
+    // way (a first load, or a refetch of an emptied or outdated buffer).
     const failed =
-      !tab.loading &&
-      (tab.etag == null || (!tab.isDirty && tab.saveState === "error"))
+      !tab.loading && (tab.etag == null || tab.saveState === "error")
     if (!failed) return loadingNote
     return (
       <ViewerNote icon={<AlertCircle className="size-4" aria-hidden />}>
