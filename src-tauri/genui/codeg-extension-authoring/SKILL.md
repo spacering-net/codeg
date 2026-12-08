@@ -239,8 +239,10 @@ in turn (by extension id); a `deny` stops the chain.
 - **`permission.request` uses the Agent Client Protocol's words**:
   `decision` is `allow_once`, `allow_always`, `reject_once`, `reject_always`
   or `ask`. There is no `deny`; `{ decision: "deny" }` makes the hook fail.
-  Codeg applies an allow or reject only when the request's `options` hold
-  **exactly one** option of that kind; otherwise the user is asked. The hook
+  Codeg takes your allow or reject only when the request's `options` hold
+  **exactly one** option of that kind; otherwise your answer is dropped and
+  the request goes on as if you had not answered (another extension may
+  still decide it, else the user is asked). The hook
   does not run for an extension whose **Answer permissions automatically**
   switch (its settings in Harness › Extensions, on by default) is off.
 - `prompt.before`: `append` blocks with `visible: false` reach the agent as
@@ -427,8 +429,8 @@ void main()
 ```
 
 The template's `build.mjs` does not build frames. Add this to it **before**
-the step that writes `dist/package.json` (whose `files` lists what is in
-`dist/` at that point), keeping `src/ui/<name>.html` as the page (with a
+the line `const files = readdirSync(OUT)` (the `dist/package.json` step lists
+what is in `dist/` at that point, and npm publishes only that), keeping `src/ui/<name>.html` as the page (with a
 `<div id="root"></div>` and a `</body>`) and `src/ui/<name>.ts` as its script:
 
 ```js
