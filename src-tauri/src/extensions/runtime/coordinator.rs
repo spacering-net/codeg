@@ -261,11 +261,15 @@ struct Instance {
     /// token), at most [`FAILED_STARTS_KEPT`]: a hook chain that saw one
     /// starting applies its `onError` ([`Coordinator::start_failed`]).
     failed_starts: Vec<ActivationRef>,
-    /// The latest resident starts of this instance given up, before they
-    /// published, because a stop took their switch over (the token was
-    /// revoked), at most [`FAILED_STARTS_KEPT`]: a hook chain that took one
-    /// in leaves it out ([`Coordinator::start_withdrawn`], E2Efix5).
-    withdrawn_starts: Vec<ActivationRef>,
+    /// The latest activations of this instance a stop ended (revoked for a
+    /// disable, uninstall, unlink, pause, suspension or withdrawn approval,
+    /// or a resident start given up before it published because a stop
+    /// took its switch over), at most [`FAILED_STARTS_KEPT`]: a hook chain
+    /// that took one in leaves it out ([`Coordinator::stopped`], E2Efix5).
+    stopped: Vec<ActivationRef>,
+    /// The switch token of the start in `starting` (set and cleared with
+    /// it): once revoked, a stop took that start's switch over.
+    starting_token: Option<SwitchToken>,
     /// The activation last published for this instance (set in the same
     /// step as `current`, kept after a revocation): a start whose activation
     /// is this one published, whatever became of its launch afterwards.
@@ -320,7 +324,8 @@ impl Default for Instance {
             current: None,
             starting: None,
             failed_starts: Vec::new(),
-            withdrawn_starts: Vec::new(),
+            stopped: Vec::new(),
+            starting_token: None,
             last_published: None,
             switching: None,
             failed_switches: Vec::new(),
@@ -359,14 +364,12 @@ impl Drop for StartingMark<'_> {
                 .is_some_and(|active| active.activation == self.activation)
             {
                 entry.starting = None;
+                entry.starting_token = None;
                 let published =
                     self.published || entry.last_published.as_ref() == Some(&self.activation);
                 let withdrawn = !self.token.is_valid();
                 if withdrawn && !published {
-                    if entry.withdrawn_starts.len() >= FAILED_STARTS_KEPT {
-                        entry.withdrawn_starts.remove(0);
-                    }
-                    entry.withdrawn_starts.push(self.activation.clone());
+                    remember_stopped(entry, &self.activation);
                 } else if self.failed || !published {
                     if entry.failed_starts.len() >= FAILED_STARTS_KEPT {
                         entry.failed_starts.remove(0);
@@ -740,15 +743,25 @@ impl Coordinator {
         })
     }
 
-    /// Whether `activation` was a resident start given up, before it
-    /// published, because a stop took its switch over (see
-    /// [`Coordinator::starting`]): a hook chain that took it in leaves it
-    /// out (E2Efix5). One short lock.
-    pub fn start_withdrawn(&self, activation: &ActivationRef) -> bool {
+    /// Whether a stop ended `activation` (revoked for a stop reason), or is
+    /// ending it (a resident start whose switch a stop took over, given up
+    /// or about to give up): a hook chain that took it in leaves it out
+    /// instead of applying its `onError` (E2Efix5). One short lock.
+    pub fn stopped(&self, activation: &ActivationRef) -> bool {
         self.state()
             .instances
             .get(&activation.instance)
-            .is_some_and(|entry| entry.withdrawn_starts.contains(activation))
+            .is_some_and(|entry| {
+                entry.stopped.contains(activation)
+                    || (entry
+                        .starting
+                        .as_ref()
+                        .is_some_and(|active| active.activation == *activation)
+                        && entry
+                            .starting_token
+                            .as_ref()
+                            .is_some_and(|token| !token.is_valid()))
+            })
     }
 
     /// Whether `activation` is a resident start in progress (see
@@ -770,11 +783,15 @@ impl Coordinator {
         activation: &ActivationRef,
         token: &SwitchToken,
     ) -> StartingMark<'_> {
-        self.state()
-            .instances
-            .entry(activation.instance.clone())
-            .or_default()
-            .starting = Some(Arc::new(active_from(spec, activation)));
+        {
+            let mut state = self.state();
+            let entry = state
+                .instances
+                .entry(activation.instance.clone())
+                .or_default();
+            entry.starting = Some(Arc::new(active_from(spec, activation)));
+            entry.starting_token = Some(token.clone());
+        }
         StartingMark {
             coordinator: self,
             activation: activation.clone(),
@@ -1951,6 +1968,9 @@ impl Coordinator {
             if entry.current.is_none() {
                 entry.runtime = RuntimeState::Stopping;
             }
+            if is_stop(reason) {
+                remember_stopped(entry, &activation);
+            }
             had_process
         };
         // Here, not after the drain: this half always runs (a drop runs only
@@ -2074,6 +2094,10 @@ impl Coordinator {
                     launched
                 }
                 Err(error) => {
+                    // Failed, even if it published before it did (its
+                    // transport broke after the publish): recorded as a
+                    // failed start (unless a stop took its switch over).
+                    starting_mark.failed = true;
                     self.set_runtime(&instance, failure_state(&error));
                     self.host_line(
                         &instance,
@@ -2535,29 +2559,29 @@ impl ExtensionLifecycle for Coordinator {
     }
 
     // E2Efix2 (E2E-A L1): the installer's reasons reach the same log.
-    fn switch_began(&self, instance: &InstanceId, switch: u64) {
+    fn switch_began(&self, instance: &InstanceId, switch: u64, coming: Option<&ActivationSpec>) {
+        // What stands in for the coming activation: the one current now;
+        // else what the installer says is coming (under an activation id of
+        // its own that is never published); else, once the current one was
+        // revoked, what an earlier note of the same switch had.
+        let coming = coming.map(|spec| {
+            Arc::new(active_from(
+                spec,
+                &ActivationRef::new(instance.clone(), ActivationId::generate()),
+            ))
+        });
         let mut state = self.state();
         let entry = state.instances.entry(instance.clone()).or_default();
-        // The activation current now stands in for the coming one; once it
-        // was revoked, a note of the same switch keeps the stand-in it had
-        // (also across a failed attempt, before a rollback).
         let stand_in = entry
             .current
             .as_ref()
             .map(|current| Arc::new(active_from(&current.spec, &current.activation)))
+            .or(coming)
             .or_else(|| {
                 entry
                     .switching
                     .as_ref()
                     .filter(|noted| noted.serial == switch)
-                    .and_then(|noted| noted.stand_in.clone())
-            })
-            .or_else(|| {
-                entry
-                    .failed_switches
-                    .iter()
-                    .rev()
-                    .find(|noted| noted.serial == switch)
                     .and_then(|noted| noted.stand_in.clone())
             });
         entry.switching = Some(NotedSwitch {
@@ -2637,6 +2661,31 @@ fn exit_outcome(entry: &mut Instance, closing: bool, exit: &ProcessExit) -> Exit
             ExitNext::GaveUp { message }
         }
     }
+}
+
+/// Whether `reason` ends the instance (a stop), rather than replacing its
+/// activation.
+fn is_stop(reason: RevokeReason) -> bool {
+    matches!(
+        reason,
+        RevokeReason::Disabled
+            | RevokeReason::Uninstalled
+            | RevokeReason::Unlinked
+            | RevokeReason::Paused
+            | RevokeReason::Suspended
+            | RevokeReason::ApprovalWithdrawn
+    )
+}
+
+/// Remembers that a stop ended `activation` ([`Coordinator::stopped`]).
+fn remember_stopped(entry: &mut Instance, activation: &ActivationRef) {
+    if entry.stopped.contains(activation) {
+        return;
+    }
+    if entry.stopped.len() >= FAILED_STARTS_KEPT {
+        entry.stopped.remove(0);
+    }
+    entry.stopped.push(activation.clone());
 }
 
 /// The published form of `spec` as `activation`.
@@ -3279,7 +3328,7 @@ mod tests {
         // revoked): not a failed start, so a chain that saw it starting
         // leaves it out instead of applying its `onError` (E2Efix5).
         assert!(!h.coordinator.start_failed(&pending));
-        assert!(h.coordinator.start_withdrawn(&pending));
+        assert!(h.coordinator.stopped(&pending));
     }
 
     #[tokio::test]
@@ -3287,11 +3336,11 @@ mod tests {
         let h = harness(FakeTransport::new());
         let spec = activation_spec("acme.board", on_demand("acme.board"));
         let instance = spec.instance.clone();
-        let first = start(&h, spec).await;
+        let first = start(&h, spec.clone()).await;
         assert!(h.coordinator.switching().is_empty());
 
         // Noted while the old activation is current: it stands in.
-        h.coordinator.switch_began(&instance, 7);
+        h.coordinator.switch_began(&instance, 7, None);
         let noted = h.coordinator.switching();
         assert_eq!(noted.len(), 1);
         assert_eq!(noted[0].instance, instance);
@@ -3304,8 +3353,8 @@ mod tests {
             Some(first.clone())
         );
 
-        // Revoked; noted again by the same switch (its activation step): the
-        // stand-in stays.
+        // Revoked (a reload, not a stop); noted again by the same switch:
+        // the stand-in stays.
         h.coordinator
             .revoke_and_drain(
                 &instance,
@@ -3314,7 +3363,8 @@ mod tests {
             )
             .await
             .expect("revoke");
-        h.coordinator.switch_began(&instance, 7);
+        assert!(!h.coordinator.stopped(&first));
+        h.coordinator.switch_began(&instance, 7, None);
         assert_eq!(
             h.coordinator.switching()[0]
                 .stand_in
@@ -3329,28 +3379,45 @@ mod tests {
         assert!(!h.coordinator.switch_failed(&instance, 8));
 
         // Failed: no longer in progress, remembered as failed; a second end
-        // (the lease dropped) changes nothing.
+        // changes nothing.
         h.coordinator.switch_ended(&instance, 7, SwitchEnd::Failed);
         h.coordinator.switch_ended(&instance, 7, SwitchEnd::Done);
         assert!(h.coordinator.switching().is_empty());
         assert!(h.coordinator.switch_failed(&instance, 7));
 
-        // A rollback of the same switch keeps the stand-in of its failed
-        // attempt; one that ends `Done` is not a failure.
-        h.coordinator.switch_began(&instance, 7);
-        assert_eq!(
-            h.coordinator.switching()[0]
-                .stand_in
-                .as_ref()
-                .map(|active| active.activation.clone()),
-            Some(first)
-        );
-        h.coordinator.switch_ended(&instance, 7, SwitchEnd::Done);
-        h.coordinator.switch_began(&instance, 9);
-        assert!(h.coordinator.switching()[0].stand_in.is_none());
+        // Nothing current: what is coming stands in, under an activation id
+        // that is never published; `Done` is not a failure.
+        h.coordinator.switch_began(&instance, 9, Some(&spec));
+        let noted = h.coordinator.switching();
+        let stand_in = noted[0].stand_in.as_ref().expect("a stand-in");
+        assert_eq!(*stand_in.instance(), instance);
+        assert_ne!(stand_in.activation, first);
+        assert!(!h.gate.is_valid(&stand_in.activation));
         h.coordinator.switch_ended(&instance, 9, SwitchEnd::Done);
         assert!(h.coordinator.switching().is_empty());
         assert!(!h.coordinator.switch_failed(&instance, 9));
+
+        // Nothing current and nothing said: no stand-in.
+        h.coordinator.switch_began(&instance, 10, None);
+        assert!(h.coordinator.switching()[0].stand_in.is_none());
+        h.coordinator.switch_ended(&instance, 10, SwitchEnd::Done);
+    }
+
+    #[tokio::test]
+    async fn runtime_coordinator_a_stop_marks_its_activation_stopped() {
+        let h = harness(FakeTransport::new());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let instance = spec.instance.clone();
+        let first = start(&h, spec).await;
+        h.coordinator
+            .revoke_and_drain(
+                &instance,
+                ExpectedActivation::Current,
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("revoke");
+        assert!(h.coordinator.stopped(&first));
     }
 
     #[tokio::test]

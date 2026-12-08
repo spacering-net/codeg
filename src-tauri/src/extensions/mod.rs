@@ -423,10 +423,10 @@ impl ExtensionHost {
                 coordinator.start_failed(activation)
             })
         };
-        let start_withdrawn: StartFailedLookup = {
+        let stopped: StartFailedLookup = {
             let coordinator = Arc::clone(&coordinator);
             Arc::new(move |activation: &codeg_extension::ActivationRef| {
-                coordinator.start_withdrawn(activation)
+                coordinator.stopped(activation)
             })
         };
         let switching: SwitchingLookup = {
@@ -450,7 +450,7 @@ impl ExtensionHost {
             handlers,
             starting,
             start_failed,
-            start_withdrawn,
+            stopped,
             switching,
             switch_failed,
             booting: booting_now,

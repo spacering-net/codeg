@@ -108,9 +108,11 @@ pub struct HookChainDeps {
     /// Which of the starts a chain saw in progress failed: they still take
     /// part (their failure counts by `onError`).
     pub start_failed: StartFailedLookup,
-    /// Which of the starts a chain took in were given up because a stop took
-    /// their switch over: they take no part (`Coordinator::start_withdrawn`).
-    pub start_withdrawn: StartFailedLookup,
+    /// Which activations a stop ended or is ending (revoked for a stop, or
+    /// a start whose switch a stop took over): a start the chain took in
+    /// that never got its process to it takes no part
+    /// (`Coordinator::stopped`).
+    pub stopped: StartFailedLookup,
     /// The state switches on their way to a new activation: a chain waits
     /// for those that may take part (at most [`chain::STARTUP_WAIT`]).
     pub switching: SwitchingLookup,
@@ -166,11 +168,6 @@ impl ExtensionHooks for HookChain {
         if *self.deps.booting.borrow() {
             return true;
         }
-        // Likewise while an extension that may take part is between its old
-        // and its new activation (E2Efix5).
-        if !chain::waiting_switches(&self.deps, event).is_empty() {
-            return true;
-        }
         let (set, _starting) = chain::snapshot(&self.deps);
         let mut participants = chain::participants(&set, event, &self.deps.handlers);
         if event == HookEvent::PermissionRequest {
@@ -178,7 +175,10 @@ impl ExtensionHooks for HookChain {
             // off is not asked (see `permission::run`).
             participants.retain(|participant| self.auto_answers(participant.active.instance()));
         }
-        !participants.is_empty()
+        // Likewise while an extension that may take part is between its old
+        // and its new activation (E2Efix5); read after the snapshot, so one
+        // that left it meanwhile is found.
+        !participants.is_empty() || !chain::missing_switches(&self.deps, event, &set).is_empty()
     }
 
     fn auto_answer_permissions(&self, instance: &InstanceId) -> bool {
@@ -356,7 +356,7 @@ mod tests {
         auto_answer_off: Arc<Mutex<BTreeSet<InstanceId>>>,
         starting: Arc<Mutex<Vec<Arc<ActiveExtension>>>>,
         failed_starts: Arc<Mutex<Vec<ActivationRef>>>,
-        withdrawn_starts: Arc<Mutex<Vec<ActivationRef>>>,
+        stopped: Arc<Mutex<Vec<ActivationRef>>>,
         switching: Arc<Mutex<Vec<SwitchInProgress>>>,
         failed_switches: Arc<Mutex<Vec<(InstanceId, u64)>>>,
         last_switch: Mutex<u64>,
@@ -382,8 +382,8 @@ mod tests {
             let lookup_starting = Arc::clone(&starting);
             let failed_starts: Arc<Mutex<Vec<ActivationRef>>> = Arc::default();
             let lookup_failed = Arc::clone(&failed_starts);
-            let withdrawn_starts: Arc<Mutex<Vec<ActivationRef>>> = Arc::default();
-            let lookup_withdrawn = Arc::clone(&withdrawn_starts);
+            let stopped: Arc<Mutex<Vec<ActivationRef>>> = Arc::default();
+            let lookup_stopped = Arc::clone(&stopped);
             let switching: Arc<Mutex<Vec<SwitchInProgress>>> = Arc::default();
             let lookup_switching = Arc::clone(&switching);
             let failed_switches: Arc<Mutex<Vec<(InstanceId, u64)>>> = Arc::default();
@@ -401,8 +401,8 @@ mod tests {
                 start_failed: Arc::new(move |activation: &ActivationRef| -> bool {
                     lock(&lookup_failed).contains(activation)
                 }),
-                start_withdrawn: Arc::new(move |activation: &ActivationRef| -> bool {
-                    lock(&lookup_withdrawn).contains(activation)
+                stopped: Arc::new(move |activation: &ActivationRef| -> bool {
+                    lock(&lookup_stopped).contains(activation)
                 }),
                 switching: Arc::new(move || lock(&lookup_switching).clone()),
                 switch_failed: Arc::new(move |instance: &InstanceId, serial: u64| -> bool {
@@ -426,7 +426,7 @@ mod tests {
                 auto_answer_off,
                 starting,
                 failed_starts,
-                withdrawn_starts,
+                stopped,
                 switching,
                 failed_switches,
                 last_switch: Mutex::new(0),
@@ -467,10 +467,10 @@ mod tests {
         }
 
         /// The start of `activation` was given up because a stop took its
-        /// switch over: no longer listed, recorded as withdrawn.
-        pub(super) fn withdraw_starting(&self, activation: &ActivationRef) {
+        /// switch over: no longer listed, recorded as stopped.
+        pub(super) fn stop_starting(&self, activation: &ActivationRef) {
             lock(&self.starting).retain(|active| active.activation != *activation);
-            lock(&self.withdrawn_starts).push(activation.clone());
+            lock(&self.stopped).push(activation.clone());
         }
 
         /// Notes a state switch of `instance` on its way to a new activation,
@@ -1494,12 +1494,79 @@ mod tests {
         let chain = Arc::clone(&fx.chain);
         let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
         tokio::time::sleep(Duration::from_millis(500)).await;
-        fx.withdraw_starting(&next);
+        fx.stop_starting(&next);
         fx.end_switch(&instance, serial, false);
         let result = running.await.expect("the chain task");
         assert!(result.deny.is_none(), "{:?}", result.deny);
         assert!(result.trace.is_empty(), "{:?}", result.trace);
         assert!(!result.deps.contains(&next));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_switch_stopped_after_the_wait_no_longer_denies() {
+        let fx = Fixture::new();
+        // Asked first, answers a second after the wait is over.
+        let a = fx.add(prompt_ext("acme.a"));
+        fx.runtime(&a)
+            .reply_after(HOOK_RUN, Duration::from_secs(1), json!({}));
+        let old = extension("acme.b", vec![denying(HookEvent::PromptBefore)], Vec::new());
+        let instance = old.activation.instance.clone();
+        let serial = fx.begin_switch(&instance, Some(old.clone()));
+
+        let chain = Arc::clone(&fx.chain);
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        // Not through in five seconds: its stand-in would deny at its turn;
+        // a disable ends the switch while acme.a still works.
+        tokio::time::sleep(Duration::from_millis(5500)).await;
+        fx.end_switch(&instance, serial, false);
+        let result = running.await.expect("the chain task");
+
+        assert!(result.deny.is_none(), "{:?}", result.deny);
+        assert!(
+            result.trace.iter().all(|entry| entry.instance != instance),
+            "{:?}",
+            result.trace
+        );
+        assert_eq!(result.deps.iter().cloned().collect::<Vec<_>>(), vec![a]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_switch_missing_from_the_snapshot_is_still_waited_for() {
+        let fx = Fixture::new();
+        let old = extension("acme.b", vec![denying(HookEvent::PromptBefore)], Vec::new());
+        let instance = old.activation.instance.clone();
+        // The gate still has the old activation, the board no longer lists
+        // it: what a chain sees when the revocation lands between its look
+        // at the gate and its read of the board.
+        assert!(fx
+            .gate
+            .publish(old.activation.clone(), || Ok::<(), ()>(()))
+            .is_ok());
+        let serial = fx.begin_switch(&instance, Some(old.clone()));
+        assert!(fx.chain.handles(HookEvent::PromptBefore));
+
+        let chain = Arc::clone(&fx.chain);
+        let started = Instant::now();
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!running.is_finished());
+        drop(
+            fx.gate
+                .revoke(&instance, &ExpectedActivation::Current)
+                .expect("revoked"),
+        );
+        let next = fx.add_starting(next_of(&old));
+        fx.runtime(&next)
+            .reply(HOOK_RUN, json!({ "deny": { "reason": "blocked" } }));
+        let result = running.await.expect("the chain task");
+        fx.end_switch(&instance, serial, false);
+
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&instance)
+        );
+        assert!(result.deps.contains(&next));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1525,7 +1592,7 @@ mod tests {
                 failure: HookFailure::NotRunning,
                 message,
                 denied: true,
-            } => assert!(message.contains("failed"), "{message}"),
+            } => assert!(message.contains("did not come back"), "{message}"),
             other => panic!("expected a failure, got {other:?}"),
         }
         assert!(result.deps.is_empty());

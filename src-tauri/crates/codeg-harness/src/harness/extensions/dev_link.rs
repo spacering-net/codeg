@@ -667,10 +667,10 @@ pub async fn handle_reload(
     let package = match inspected {
         Ok(package) if package.manifest.id == id => package,
         Ok(package) => {
+            // The reload failed: the drain settled the switch as failed, so
+            // a hook chain that waited for the new start applies the
+            // extension's `onError` (E2Efix5).
             transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
-            // The reload failed: a hook chain that waited for the new start
-            // applies the extension's `onError` (E2Efix5).
-            transition::end_switch(ctx, &lease, SwitchEnd::Failed);
             let message = format!(
                 "the linked folder now holds {}, not {id}",
                 package.manifest.id
@@ -681,7 +681,6 @@ pub async fn handle_reload(
         }
         Err(error) => {
             transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
-            transition::end_switch(ctx, &lease, SwitchEnd::Failed);
             let message = error.to_string();
             tell(&format!(
                 "stopped: the linked folder cannot be loaded: {message}"
@@ -693,6 +692,9 @@ pub async fn handle_reload(
     let grants = package.manifest.grants();
     if let Some(changes) = eligibility::dev_grant_change(link.confirmed_grants.as_ref(), &grants) {
         transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
+        // Waiting for the user's confirmation, like a refused eligibility
+        // check: not a failure (E2Efix5).
+        transition::settle_switch(&lease, SwitchEnd::Done);
         require_consent(ctx, &id, request.generation);
         tell(&format!(
             "stopped: the grants in the manifest changed; run `codeg-cli extension dev {}` again to confirm them",

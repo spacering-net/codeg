@@ -43,7 +43,8 @@ use codeg_extension::install::{
     StopIntent, Suspension,
 };
 use codeg_extension::runtime::{
-    LifecycleError, RevokeOutcome, RevokeReason, RunMode, StartOutcome, SwitchEnd, SwitchToken,
+    ActivationSpec, LaunchSettings, LifecycleError, Revision, RevokeOutcome, RevokeReason, RunMode,
+    StartOutcome, SwitchEnd, SwitchToken,
 };
 use codeg_extension::settings::SettingsSnapshot;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryTrait};
@@ -164,25 +165,36 @@ pub struct SwitchLease {
     pub token: SwitchToken,
     /// This lease's serial (see [`SwitchEntry::serial`]).
     pub serial: u64,
+    /// How the switch ends for the hook chain when the lease is released
+    /// (E2Efix5, [`settle_switch`]): `Done` until a non-stop drain took the
+    /// extension down (`Failed`), then whatever the last activation
+    /// attempt came to. A lease taken over ends `Done` whatever this says.
+    pub switch_end: Mutex<SwitchEnd>,
 }
 
 impl Drop for SwitchLease {
     fn drop(&mut self) {
-        {
-            let mut entries = hold(&self.ctx.switches.entries);
-            if entries
-                .get(&self.instance)
-                .is_some_and(|entry| entry.serial == self.serial)
-            {
-                entries.remove(&self.instance);
-            }
+        let mut entries = hold(&self.ctx.switches.entries);
+        let owns = entries
+            .get(&self.instance)
+            .is_some_and(|entry| entry.serial == self.serial);
+        if owns {
+            entries.remove(&self.instance);
         }
-        // Whatever this switch noted for the hook chain is over (E2Efix5);
-        // a failure was already said by `activate`, and an end of a switch
-        // that noted nothing, or already ended, changes nothing.
+        // What this switch noted for the hook chain ends here, once, with
+        // its outcome (E2Efix5). Under the table's mutex, like the notes and
+        // a take-over's end, so the lifecycle gets them in order; a lease
+        // taken over was already ended `Done` by the take-over (this end
+        // then changes nothing), and one that noted nothing has nothing to
+        // end.
+        let end = if owns && self.token.is_valid() {
+            *hold(&self.switch_end)
+        } else {
+            SwitchEnd::Done
+        };
         self.ctx
             .lifecycle
-            .switch_ended(&self.instance, self.serial, SwitchEnd::Done);
+            .switch_ended(&self.instance, self.serial, end);
     }
 }
 
@@ -260,6 +272,7 @@ fn new_lease(
         op,
         token,
         serial,
+        switch_end: Mutex::new(SwitchEnd::Done),
     }
 }
 
@@ -320,7 +333,7 @@ pub async fn acquire(
 pub fn take_over(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, op: SwitchOp) -> SwitchLease {
     let token = SwitchToken::new(instance.clone());
     let serial = next_serial(ctx);
-    let taken = {
+    {
         let mut entries = hold(&ctx.switches.entries);
         let previous = entries.insert(
             instance.clone(),
@@ -333,36 +346,96 @@ pub fn take_over(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, op: SwitchOp) 
         );
         // Synchronous (it only cancels the token and wakes its waiters):
         // safe under the table's mutex.
-        previous.map(|previous| {
+        if let Some(previous) = previous {
             previous.token.revoke();
-            previous.serial
-        })
-    };
-    // The switch taken over will not start anything (E2Efix5): a hook chain
-    // waiting for it stops waiting now, not when that switch notices.
-    if let Some(taken) = taken {
-        ctx.lifecycle.switch_ended(instance, taken, SwitchEnd::Done);
+            // The switch taken over will not start anything (E2Efix5): a
+            // hook chain waiting for it stops waiting now, not when that
+            // switch notices. In the same critical section as the
+            // revocation, so no note of that switch can follow it.
+            ctx.lifecycle
+                .switch_ended(instance, previous.serial, SwitchEnd::Done);
+        }
     }
     new_lease(ctx, instance, op, token, serial)
 }
 
 /// Notes `lease`'s switch as on its way to a new activation
-/// (`ExtensionLifecycle::switch_began`, E2Efix5): from here until it ends,
-/// the hook chain waits for the instance (at most 5 s, plan §7.1) instead of
-/// skipping it while no activation of it is current. Called by [`drain`]
-/// before a non-stop revocation and by [`activate`]; nothing once the lease
-/// was taken over.
-pub(super) fn note_switch(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
-    if lease.token.is_valid() {
-        ctx.lifecycle.switch_began(&lease.instance, lease.serial);
-    }
+/// (`ExtensionLifecycle::switch_began`, E2Efix5): until the lease is
+/// released, the hook chain waits for the instance (at most 5 s, plan §7.1)
+/// whenever no activation of it is current and no start of it is in
+/// progress, instead of skipping it. `coming` is what the switch is about to
+/// start, when known ([`coming_spec`]). Called by [`set_enabled`] before the
+/// record says enabled, by [`drain`] before a non-stop revocation and by
+/// [`activate`]. Under the switch table's mutex and only while the lease
+/// owns the instance ([`while_owning`]): a take-over ends the switch in its
+/// own critical section, so no note can follow that end.
+pub(super) fn note_switch(
+    ctx: &Arc<ExtensionsCtx>,
+    lease: &SwitchLease,
+    coming: Option<&ActivationSpec>,
+) {
+    while_owning(ctx, lease, || {
+        ctx.lifecycle
+            .switch_began(&lease.instance, lease.serial, coming)
+    });
 }
 
-/// Ends what [`note_switch`] noted for `lease` (`end` says how; see
-/// `SwitchEnd`). Dropping the lease ends it as `Done` too.
-pub(super) fn end_switch(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease, end: SwitchEnd) {
-    ctx.lifecycle
-        .switch_ended(&lease.instance, lease.serial, end);
+/// Sets how `lease`'s switch ends when the lease is released (see
+/// [`SwitchLease::switch_end`]).
+pub(super) fn settle_switch(lease: &SwitchLease, end: SwitchEnd) {
+    *hold(&lease.switch_end) = end;
+}
+
+/// What `instance` would start with, as far as its record (or link) and its
+/// manifest on disk say, before any check: the hook chain's stand-in for an
+/// instance that has no current activation while its switch runs
+/// (E2Efix5). `None` when it cannot be read; nothing here is trusted for
+/// anything but which hooks to wait for and their `onError`.
+pub(super) async fn coming_spec(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+) -> Option<ActivationSpec> {
+    let (package_dir, revision, granted) = match instance {
+        InstanceId::Installed(id) => {
+            let record = store::load_records(ctx).await.ok()?.get(id).cloned()?;
+            (
+                ctx.layout.revision_dir(&record.id, &record.content_sha256),
+                Revision::Installed {
+                    content_sha256: record.content_sha256.clone(),
+                },
+                record.grants.capabilities.clone(),
+            )
+        }
+        InstanceId::Dev(id) => {
+            let link = dev_link::link_record(ctx, id)?;
+            let granted = link
+                .confirmed_grants
+                .as_ref()
+                .map(|grants| grants.capabilities.clone())
+                .unwrap_or_default();
+            (
+                link.path.clone(),
+                Revision::Dev {
+                    link_generation: link.generation,
+                },
+                granted,
+            )
+        }
+    };
+    let dir = package_dir.clone();
+    let manifest = store::off_thread(move || store::read_manifest(&dir))
+        .await
+        .ok()?;
+    Some(ActivationSpec {
+        instance: instance.clone(),
+        revision,
+        package_dir,
+        data_dir: ctx.layout.data_dir(instance),
+        manifest: Arc::new(manifest),
+        granted,
+        settings: LaunchSettings::default(),
+        mode: RunMode::Normal,
+    })
 }
 
 /// Whether `lease` still owns its instance: the table still names it (by
@@ -518,10 +591,11 @@ pub(super) fn announce(ctx: &Arc<ExtensionsCtx>, instance: Option<&InstanceId>) 
 /// A start the coordinator refuses (no Node.js, the process failed) is an
 /// error ([`InstallError::Lifecycle`]); the runtime state shows it.
 ///
-/// The switch is noted for the hook chain from the start of the check until
-/// the start returns ([`note_switch`]): a failure (while the lease still
-/// owns the instance) ends it as `SwitchEnd::Failed`, anything else as
-/// `Done` (E2Efix5).
+/// The switch is noted for the hook chain before the check
+/// ([`note_switch`], with what is coming); its outcome is settled by the
+/// result ([`settle_switch`]: an error `Failed`, anything else `Done`) and
+/// given when the lease is released, so a rollback that follows a failed
+/// attempt stays covered (E2Efix5).
 pub async fn activate(
     ctx: &Arc<ExtensionsCtx>,
     lease: &SwitchLease,
@@ -530,15 +604,17 @@ pub async fn activate(
     if !lease.token.is_valid() {
         return Ok(ActivationResult::Superseded);
     }
-    note_switch(ctx, lease);
+    let coming = coming_spec(ctx, &lease.instance).await;
+    note_switch(ctx, lease, coming.as_ref());
     let result = activate_noted(ctx, lease, cause).await;
-    // A stop that took the switch over meanwhile is not a failure of it:
-    // the extension is going away.
-    let end = match &result {
-        Err(_) if lease.token.is_valid() => SwitchEnd::Failed,
-        _ => SwitchEnd::Done,
-    };
-    end_switch(ctx, lease, end);
+    settle_switch(
+        lease,
+        if result.is_err() {
+            SwitchEnd::Failed
+        } else {
+            SwitchEnd::Done
+        },
+    );
     result
 }
 
@@ -698,8 +774,10 @@ pub(super) async fn drain(
     if !is_stop_reason(reason) {
         // A reload, restart, update or settings drain is followed by a new
         // start (or ends the switch): noted before the revocation, so the
-        // hook chain never finds the instance missing in between (E2Efix5).
-        note_switch(ctx, lease);
+        // hook chain never finds the instance missing in between, and a
+        // failure until something runs again (E2Efix5).
+        note_switch(ctx, lease, None);
+        settle_switch(lease, SwitchEnd::Failed);
     }
     let expected = match current_activation(ctx, instance) {
         Some(activation) => ExpectedActivation::Exactly(activation.activation),
@@ -805,6 +883,10 @@ pub async fn set_enabled(
     }
     if enabled {
         let lease = acquire(ctx, &instance, SwitchOp::Enable).await?;
+        // Before the record says enabled (E2Efix5): from here on the hook
+        // chain waits for it.
+        let coming = coming_spec(ctx, &instance).await;
+        note_switch(ctx, &lease, coming.as_ref());
         store::modify_record(ctx, id, |record| {
             record.enabled = true;
             if is_disable_intent(&record.stop_intent) {
@@ -1851,8 +1933,13 @@ pub(super) mod test_kit {
             self.fake.host_log(instance, level, message);
         }
 
-        fn switch_began(&self, instance: &InstanceId, switch: u64) {
-            self.fake.switch_began(instance, switch);
+        fn switch_began(
+            &self,
+            instance: &InstanceId,
+            switch: u64,
+            coming: Option<&ActivationSpec>,
+        ) {
+            self.fake.switch_began(instance, switch, coming);
         }
 
         fn switch_ended(&self, instance: &InstanceId, switch: u64, end: SwitchEnd) {
@@ -2720,6 +2807,7 @@ mod tests {
         let Some(SwitchNote::Began {
             instance: noted,
             switch,
+            ..
         }) = seen[before..].first().cloned()
         else {
             panic!("not noted before the revoke: {seen:?}");
@@ -2732,6 +2820,7 @@ mod tests {
                 SwitchNote::Began {
                     instance,
                     switch: at,
+                    ..
                 }
                 | SwitchNote::Ended {
                     instance,
@@ -2806,7 +2895,7 @@ mod tests {
         let update = acquire(&kit.ctx, &board, SwitchOp::Update)
             .await
             .expect("update owns it");
-        note_switch(&kit.ctx, &update);
+        note_switch(&kit.ctx, &update, None);
         let disable = take_over(&kit.ctx, &board, SwitchOp::Disable);
 
         // Ended at the take-over, before the update notices: a hook chain
@@ -2821,7 +2910,7 @@ mod tests {
         );
         // Taken over, the update notes nothing any more.
         let count = kit.fake().switch_notes().len();
-        note_switch(&kit.ctx, &update);
+        note_switch(&kit.ctx, &update, None);
         assert_eq!(kit.fake().switch_notes().len(), count);
         drop(update);
         drop(disable);

@@ -443,12 +443,14 @@ struct FakeLifecycleState {
 /// [`ExtensionLifecycle::switch_ended`] ([`FakeLifecycle::switch_notes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SwitchNote {
-    /// `switch_began(instance, switch)`.
+    /// `switch_began(instance, switch, coming)`.
     Began {
         /// The instance.
         instance: InstanceId,
         /// The switch.
         switch: u64,
+        /// Whether it was told what is coming.
+        coming: bool,
     },
     /// `switch_ended(instance, switch, end)`.
     Ended {
@@ -808,10 +810,11 @@ impl ExtensionLifecycle for FakeLifecycle {
     }
 
     // Not recorded in `calls()` either: see `FakeLifecycle::switch_notes`.
-    fn switch_began(&self, instance: &InstanceId, switch: u64) {
+    fn switch_began(&self, instance: &InstanceId, switch: u64, coming: Option<&ActivationSpec>) {
         lock(&self.state).switch_notes.push(SwitchNote::Began {
             instance: instance.clone(),
             switch,
+            coming: coming.is_some(),
         });
     }
 

@@ -36,7 +36,7 @@ use codeg_extension::manifest::{Manifest, SettingsSchema};
 use codeg_extension::protocol::SETTINGS_CHANGED;
 use codeg_extension::runtime::{
     ActivationSpec, LaunchSettings, LifecycleError, MigrationRequest, Revision, RevokeReason,
-    RunMode, RuntimeHandle, SettingsDelivery, SwitchToken,
+    RunMode, RuntimeHandle, SettingsDelivery, SwitchEnd, SwitchToken,
 };
 use codeg_extension::settings::{
     missing_required_secrets, validate_form_values, validate_values, with_defaults,
@@ -986,6 +986,8 @@ async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
                 Err(_) => None,
             };
             let Some(record) = record else {
+                // Uninstalled meanwhile: nothing comes back (E2Efix5).
+                transition::settle_switch(lease, SwitchEnd::Done);
                 return;
             };
             let runs =
@@ -998,6 +1000,9 @@ async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
         InstanceId::Dev(id) => dev_link::may_run(ctx, id),
     };
     if !should_run {
+        // Not meant to run (disabled, stopping, suspended): a drain above
+        // took nothing down that should come back (E2Efix5).
+        transition::settle_switch(lease, SwitchEnd::Done);
         return;
     }
     if let Err(error) = transition::activate(ctx, lease, ActivationCause::SettingsRepaired).await {
