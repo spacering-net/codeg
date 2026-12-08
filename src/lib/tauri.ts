@@ -733,9 +733,9 @@ export async function gitWorktreeAdd(
   path: string,
   branchName: string,
   worktreePath: string
-): Promise<string> {
+): Promise<string | null> {
   // The path the worktree was created at (extensions plan §7.6).
-  return invoke<string>("git_worktree_add", {
+  return invoke<string | null>("git_worktree_add", {
     path,
     branchName,
     worktreePath,

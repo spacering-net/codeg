@@ -412,13 +412,18 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
     if (!name || !wtPath) return
     setWorktreeOpen(false)
     await runGitTask(t("tasks.newWorktree", { name }), async () => {
-      await gitWorktreeAdd(folderPath, name, wtPath)
+      // The path the worktree was created at: an extension's
+      // `worktree.create.before` may have chosen another (extensions plan
+      // §7.6); `wtPath` itself while extensions are off, or from a server
+      // that predates it (no answer).
+      const createdPath =
+        (await gitWorktreeAdd(folderPath, name, wtPath)) ?? wtPath
       // Register the worktree as a folder parented to this repo (flattened to
       // the root), then open a draft conversation in it. Once child folders are
       // merged under their parent in the sidebar, a worktree with no
       // conversations would otherwise be unreachable; this also lands the new
       // session with its cwd set to the worktree directory (detail.path).
-      const detail = await openWorktreeFolder(wtPath, folderId)
+      const detail = await openWorktreeFolder(createdPath, folderId)
       // Return to the conversation workspace if a route (e.g. Automations)
       // was covering the content region, else the new tab opens unseen.
       openConversations()
