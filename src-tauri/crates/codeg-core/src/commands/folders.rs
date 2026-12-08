@@ -2209,8 +2209,18 @@ pub async fn git_worktree_add(
             origin: codeg_extension::hooks::Origin::User,
         })
         .await?;
-    git_worktree_add_at(path, branch_name, admitted.path.clone(), base).await?;
-    Ok(admitted.path)
+    // The add runs in a task that owns the admitted result (and its
+    // in-flight guard), so a caller that goes away (a dropped HTTP request)
+    // cannot release the guard while git is still adding the worktree.
+    let created = admitted.path.clone();
+    tokio::spawn(async move {
+        let result = git_worktree_add_at(path, branch_name, admitted.path.clone(), base).await;
+        drop(admitted);
+        result
+    })
+    .await
+    .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))??;
+    Ok(created)
 }
 
 /// `git worktree add -b <branch> <worktree_path> [<base>]` without asking the
