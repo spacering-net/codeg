@@ -4474,6 +4474,7 @@
         "compacted": "Contexte compacté",
         "compactedTokens": "Contexte compacté · {before} → {after} tokens",
         "failed": "Échec de la compaction du contexte",
+        "cancelled": "Compression du contexte annulée",
         "summary": "Résumé",
         "triggerManual": "Déclenchée manuellement",
         "triggerAutomatic": "Déclenchée automatiquement",

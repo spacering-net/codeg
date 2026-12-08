@@ -7831,6 +7831,8 @@ fn build_client_capabilities(
                 .compaction(CompactionCapabilities::new()),
         );
     }
+    // ZCode's ACP V1 bridge emits the same lifecycle when opted in. Leave
+    // notices alone so ZCode's existing turn-failure detection keeps its text.
     // OpenCode 2 implements `compaction` alone. Without it, a compaction —
     // `/compact` or the automatic one — reaches a client only as a
     // `session_info_update` carrying `_meta["opencode/compaction"]`, which no
@@ -7840,7 +7842,7 @@ fn build_client_capabilities(
     // into the compaction card (`packages/cli/src/acp/compaction.ts`, 2.2.0).
     // A sub-agent's own compaction rides `opencode/session/child_update` and is
     // dropped (`opencode_child_update_as_session_update`).
-    if agent_type == AgentType::OpenCode {
+    if matches!(agent_type, AgentType::OpenCode | AgentType::ZCode) {
         client_capabilities = client_capabilities.session(
             ClientSessionCapabilities::new().compaction(CompactionCapabilities::new()),
         );
@@ -16156,7 +16158,8 @@ async fn run_conversation_loop(
                         // between prompts).
                         emit_session_notice(&st, &h, agent_type, notice).await;
                     } else if let Some(event) = session_compaction_event(&dispatch) {
-                        emit_with_state(&st, &h, event).await;
+                        emit_session_compaction(&st, &h, agent_type, &agent_turn_session_id, event)
+                            .await;
                     } else if codebuddy_compact_internal(&dispatch) {
                         // The compaction's own work, not the conversation's
                         // (see `codebuddy_compaction_divider`).
@@ -16794,7 +16797,8 @@ async fn run_conversation_loop(
                                 // `/compact` turn produces nothing else
                                 // at all.
                                 probe.saw_agent_output = true;
-                                emit_with_state(&st, &h, event).await;
+                                emit_session_compaction(&st, &h, agent_type, sid.0.as_ref(), event)
+                                    .await;
                             } else if codebuddy_compact_internal(&dispatch) {
                                 // The compaction's own work, not this
                                 // turn's output; its divider above is
@@ -27261,8 +27265,16 @@ fn session_compaction_event(dispatch: &Dispatch) -> Option<AcpEvent> {
             {
                 meta.entry("contextCompaction").or_insert(air);
             }
-            meta.entry("contextCompaction")
+            let payload = meta
+                .entry("contextCompaction")
                 .or_insert_with(|| serde_json::json!({"version": 1}));
+            if status == "cancelled" {
+                // The tool-call protocol has no cancelled status. Preserve
+                // the compaction's outcome on the card through history too.
+                if let Some(payload) = payload.as_object_mut() {
+                    payload.insert("cancelled".into(), serde_json::Value::Bool(true));
+                }
+            }
             meta.insert(
                 COMPACTION_SUMMARY_META_KEY.to_string(),
                 serde_json::Value::Bool(true),
@@ -27314,6 +27326,57 @@ fn session_compaction_event(dispatch: &Dispatch) -> Option<AcpEvent> {
         }),
         _ => None,
     }
+}
+
+async fn emit_session_compaction(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    agent_type: AgentType,
+    session_id: &str,
+    event: AcpEvent,
+) {
+    if let (
+        AgentType::ZCode,
+        AcpEvent::ToolCallUpdate {
+            tool_call_id,
+            title,
+            status: Some(status),
+            raw_output,
+            meta,
+            ..
+        },
+    ) = (agent_type, &event)
+    {
+        use agent_client_protocol::schema::v1::{
+            ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+        };
+
+        let status = match status.as_str() {
+            "completed" | "cancelled" => Some(ToolCallStatus::Completed),
+            "failed" => Some(ToolCallStatus::Failed),
+            _ => None,
+        };
+        if let Some(status) = status {
+            // ZCode's history is Codeg's transcript, and the bridge does not
+            // replay this lifecycle. Store only the terminal card so a lost
+            // connection cannot leave a permanent "compacting" card behind.
+            let mut fields = ToolCallUpdateFields::new().status(status);
+            fields.title = title.clone();
+            fields.raw_output = raw_output.clone().map(serde_json::Value::String);
+            let mut update = ToolCallUpdate::new(tool_call_id.clone(), fields);
+            update.meta = meta.as_ref().and_then(|meta| meta.as_object()).cloned();
+            if let Some(ack) = queue_transcript_update(
+                agent_type,
+                session_id,
+                &SessionUpdate::ToolCallUpdate(update),
+            ) {
+                // A cancellation may arrive after TurnComplete, on the idle
+                // loop. Make it readable before publishing the card there too.
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(2000), ack).await;
+            }
+        }
+    }
+    emit_with_state(state, emitter, event).await;
 }
 
 /// Title the synthetic compaction call carries, matching the one the grok
@@ -55286,6 +55349,116 @@ mod tests {
                 lp.shutdown().await;
             }
         }).await;
+    }
+
+    #[test]
+    fn zcode_compaction_is_advertised_without_notices() {
+        let capabilities = build_client_capabilities(AgentType::ZCode, HostToolsPolicy::Default);
+        let wire = serde_json::to_value(capabilities).unwrap();
+        assert!(wire["session"]["compaction"].is_object());
+        assert!(wire["session"].get("notices").is_none());
+    }
+
+    #[tokio::test]
+    async fn zcode_compaction_outcomes_are_delivered_and_survive_reopen() {
+        use crate::models::message::ContentBlock as Block;
+        use crate::parsers::AgentParser as _;
+
+        for terminal in ["completed", "failed", "cancelled"] {
+            let home = tempfile::tempdir().unwrap();
+            let home_str = home.path().to_string_lossy();
+            temp_env::async_with_vars([("CODEG_HOME", Some(home_str.as_ref()))], async {
+                let update = |status: &str| {
+                    let mut update = serde_json::json!({
+                        "sessionUpdate": "compaction_update",
+                        "compactionId": "compact-1",
+                        "status": status,
+                    });
+                    if status == "failed" {
+                        update["error"] = serde_json::json!("context was not compressed");
+                    }
+                    custom_update(update)
+                };
+                let mut session = CustomLoop::start_for(
+                    AgentType::ZCode,
+                    vec![vec![update("in_progress"), custom_text("Compacting context…")]],
+                )
+                .await;
+                session.open_turn("/compact", "Compacting context…").await;
+                assert!(session.seen.iter().any(|event| matches!(
+                    event,
+                    AcpEvent::ToolCallUpdate { tool_call_id, status: Some(status), .. }
+                        if tool_call_id == "compact-1" && status == "in_progress"
+                )));
+
+                if terminal == "cancelled" {
+                    session.cmd_tx.send(ConnectionCommand::Cancel).await.unwrap();
+                    session.until("cancelled turn", |event| matches!(
+                        event, AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled"
+                    )).await;
+                }
+                // The bridge can report the terminal card after Codeg's Stop
+                // has already ended the visible turn.
+                session.agent_sends(vec![update(terminal)]);
+                let index = session.until("terminal compaction card", |event| matches!(
+                    event,
+                    AcpEvent::ToolCallUpdate { tool_call_id, status: Some(status), .. }
+                        if tool_call_id == "compact-1" && status == terminal
+                )).await;
+                let AcpEvent::ToolCallUpdate { meta: Some(live_meta), .. } = &session.seen[index] else {
+                    panic!("expected compaction metadata");
+                };
+                let live_meta = live_meta.clone();
+                if terminal != "cancelled" {
+                    session.close_turn().await;
+                }
+                session.shutdown().await;
+
+                let parser = crate::parsers::acp_native::AcpNativeParser::new_in(
+                    AgentType::ZCode,
+                    crate::paths::codeg_acp_transcripts_root(),
+                );
+                let history = parser.get_conversation("s1").unwrap();
+                let cards: Vec<_> = history.turns.iter().flat_map(|turn| &turn.blocks).filter_map(
+                    |block| match block {
+                        Block::ToolUse { tool_use_id: Some(id), tool_name, meta, .. }
+                            if id == "compact-1" => Some((tool_name.as_str(), meta.as_ref())),
+                        _ => None,
+                    },
+                ).collect();
+                assert_eq!(cards, vec![(CONTEXT_COMPACTION_TITLE, Some(&live_meta))]);
+                // The stored card answers the `/compact` prompt — also when it
+                // lands after Stop — and adds no turn of its own.
+                let roles: Vec<_> = history.turns.iter().map(|turn| turn.role.clone()).collect();
+                assert!(
+                    matches!(
+                        roles.as_slice(),
+                        [crate::models::message::TurnRole::User, crate::models::message::TurnRole::Assistant]
+                    ),
+                    "{terminal}: {roles:?}"
+                );
+                assert!(history.turns[1].blocks.iter().any(|block| matches!(
+                    block,
+                    Block::ToolUse { tool_use_id: Some(id), .. } if id == "compact-1"
+                )));
+                assert_eq!(
+                    live_meta["contextCompaction"]["cancelled"].as_bool(),
+                    (terminal == "cancelled").then_some(true),
+                );
+                assert_eq!(
+                    live_meta["contextCompaction"]["error"].as_str(),
+                    (terminal == "failed").then_some("context was not compressed"),
+                );
+                assert_eq!(
+                    history.turns.iter().flat_map(|turn| &turn.blocks).any(|block| matches!(
+                        block,
+                        Block::ToolResult { tool_use_id: Some(id), is_error: true, .. }
+                            if id == "compact-1"
+                    )),
+                    terminal == "failed",
+                );
+            }).await;
+        }
     }
 
     #[tokio::test]

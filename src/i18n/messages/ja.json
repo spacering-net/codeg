@@ -4474,6 +4474,7 @@
         "compacted": "コンテキストを圧縮しました",
         "compactedTokens": "コンテキストを圧縮 · {before} → {after} トークン",
         "failed": "コンテキストの圧縮に失敗しました",
+        "cancelled": "コンテキスト圧縮をキャンセルしました",
         "summary": "要約",
         "triggerManual": "手動で実行",
         "triggerAutomatic": "自動で実行",
