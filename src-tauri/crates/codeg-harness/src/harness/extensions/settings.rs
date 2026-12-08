@@ -822,64 +822,74 @@ async fn write_secret_value(
     let token = lease.token.clone();
     let target = *expected;
     let links = Arc::clone(ctx);
-    store::locked(&guard, move || {
-        let guard: &StoreGuard = &held;
-        if !token.is_valid() {
-            return Err(InstallError::NotFound {
-                instance: owner.to_string(),
-            });
-        }
-        // Checked again under the lock: another Codeg on this data
-        // directory may have uninstalled or replaced it meanwhile.
-        let now = match &owner {
-            InstanceId::Installed(id) => {
-                store::load_records_blocking(&layout)?
-                    .get(id)
-                    .map(|record| SettingsTarget::Installed {
-                        record: record.generation,
-                    })
-            }
-            InstanceId::Dev(id) => {
-                dev_link::link_record(&links, id).map(|link| SettingsTarget::Dev {
-                    link: link.generation,
-                })
-            }
-        };
-        match now {
-            None => {
+    // The commit and what follows it in one task that owns the lock guard
+    // and the lease: the secret commits on the blocking pool whether or not
+    // the request still waits, so a request dropped mid-write must not stop
+    // the revision from moving.
+    let commit = async move {
+        let written = store::locked(&guard, move || {
+            let guard: &StoreGuard = &held;
+            if !token.is_valid() {
                 return Err(InstallError::NotFound {
                     instance: owner.to_string(),
-                })
+                });
             }
-            Some(now) if now != target => {
-                return Err(InstallError::from(SettingsError::Stale {
-                    expected: target,
-                    current: now,
-                }))
-            }
-            Some(_) => {}
-        }
-        match value {
-            Some(value) => {
-                secrets_index::record_key(&layout, guard, &owner, SecretStore::Settings, &field)?;
-                secrets.set(&owner, SecretStore::Settings, &field, &value)?;
-            }
-            None => {
-                if secrets_index::is_pending_cleanup(&layout, &owner)? {
-                    return Err(InstallError::PendingCleanup {
-                        id: owner.extension_id().clone(),
-                    });
+            // Checked again under the lock: another Codeg on this data
+            // directory may have uninstalled or replaced it meanwhile.
+            let now =
+                match &owner {
+                    InstanceId::Installed(id) => store::load_records_blocking(&layout)?
+                        .get(id)
+                        .map(|record| SettingsTarget::Installed {
+                            record: record.generation,
+                        }),
+                    InstanceId::Dev(id) => {
+                        dev_link::link_record(&links, id).map(|link| SettingsTarget::Dev {
+                            link: link.generation,
+                        })
+                    }
+                };
+            match now {
+                None => {
+                    return Err(InstallError::NotFound {
+                        instance: owner.to_string(),
+                    })
                 }
-                secrets.delete(&owner, SecretStore::Settings, &field)?;
+                Some(now) if now != target => {
+                    return Err(InstallError::from(SettingsError::Stale {
+                        expected: target,
+                        current: now,
+                    }))
+                }
+                Some(_) => {}
             }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| to_settings_error(instance, error))?;
-    drop(guard);
-    transition::announce(ctx, Some(instance));
-    hand_over_written(ctx, instance, lease).await;
+            match value {
+                Some(value) => {
+                    secrets_index::record_key(
+                        &layout,
+                        guard,
+                        &owner,
+                        SecretStore::Settings,
+                        &field,
+                    )?;
+                    secrets.set(&owner, SecretStore::Settings, &field, &value)?;
+                }
+                None => {
+                    if secrets_index::is_pending_cleanup(&layout, &owner)? {
+                        return Err(InstallError::PendingCleanup {
+                            id: owner.extension_id().clone(),
+                        });
+                    }
+                    secrets.delete(&owner, SecretStore::Settings, &field)?;
+                }
+            }
+            Ok(())
+        })
+        .await;
+        drop(guard);
+        written
+    };
+    commit_and_hand_over(ctx, instance, lease, commit).await?;
     view_now(ctx, instance).await
 }
 
@@ -906,6 +916,43 @@ async fn hand_over_written(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, leas
             %instance,
             "[extensions] the settings were saved, but handing them over did not finish: {error}"
         );
+    }
+}
+
+/// [`hand_over_written`] for a write that still has to commit, in one task
+/// that owns the lease from the commit on: a dropped request stops neither
+/// the commit nor what follows it, so a committed write always moves the
+/// revision. The error is the commit's.
+async fn commit_and_hand_over<F>(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    lease: SwitchLease,
+    commit: F,
+) -> Result<(), SettingsError>
+where
+    F: std::future::Future<Output = Result<(), InstallError>> + Send + 'static,
+{
+    let owner = Arc::clone(ctx);
+    let written = instance.clone();
+    let task = tokio::spawn(async move {
+        let committed = commit.await;
+        if committed.is_ok() {
+            transition::announce(&owner, Some(&written));
+            after_write(&owner, &lease).await;
+            advance_settings_revision(&written);
+            transition::announce(&owner, Some(&written));
+        }
+        drop(lease);
+        committed
+    });
+    match task.await {
+        Ok(committed) => committed.map_err(|error| to_settings_error(instance, error)),
+        Err(error) => Err(to_settings_error(
+            instance,
+            InstallError::Storage {
+                message: format!("the settings write did not finish: {error}"),
+            },
+        )),
     }
 }
 
