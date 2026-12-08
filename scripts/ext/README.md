@@ -72,7 +72,7 @@ cp-prepare.sh <n> [--step 步骤,…] [--with-deps] [--with-sdk]
 | `i18n` * | `merge-i18n.py`；语言文件有变化就提交 `chore(extensions): merge i18n fragments for CP-<n>` | 集成分支上一个提交 |
 | `deps` | （`--with-deps`）`cargo update --workspace`、`pnpm install`，lockfile 有变化就提交 | 同上 |
 | `sdk` | （`--with-sdk`）SDK 仓库：`pnpm install`，`pnpm run sync-schema --repo $CODEG --ref <codeg HEAD>`，提交 `schema/`、`src/generated/`、lockfile（`EXT_SDK_SYNC_PATHS`）；有 `build` 脚本就构建；`pnpm pack` 成 `.pack/codeg-extension-cp<n>.tgz`（已存在就拒绝） | `prepare/sdk-pack.sha256` |
-| `examples` | （`--with-sdk`）示例仓库：核对包的 sha256，`@codeg/extension` 改成 `file:…/codeg-extension-cp<n>.tgz`（根和一级子目录的 package.json），`pnpm install`，提交 package.json 和 lockfile；构建；把 `*/dist` 强制加进一个临时索引，提交成 `fixtures/cp-<n>`（不切分支、不动工作区）；`--fixture-tag` 另打标签 | 两个提交 |
+| `examples` | （`--with-sdk`）示例仓库：核对包的 sha256，`@codeg/extension` 改成 `file:…/codeg-extension-cp<n>.tgz`（根和一级子目录的 package.json），`pnpm install`，提交 package.json 和 lockfile；构建；把 `*/dist` 强制加进一个临时索引，根目录 `index.json` 里的 `#fixtures/cp-<k>` 改成 `#fixtures/cp-<n>`（`cp_tool.py fixture-index`，只改这些字节，只进测试分支的提交，源分支那份不动；`--dry-run` 也列出要改的来源），提交成 `fixtures/cp-<n>`（不切分支、不动工作区）；`--fixture-tag` 另打标签 | 两个提交 |
 | `record` * | 写 `$COORD/checkpoints/CP-<n>.md` 和同内容的 `CP-<n>.json`：各仓库的确切提交、SDK 包 sha256、协调仓库的提交（`ownership.tsv`、`tests.tsv` 的版本）、合进来的开发流、余量表、要跑的命令。任何仓库有未提交的改动（协调仓库只看那两张表，未跟踪也算）就不写，`--allow-dirty` 可放行 | 记录 |
 | `tag` * | 在记录的提交上打本机标签 `cp/<n>`（codeg、SDK、SRN、文档、协调仓库；示例打 `cp/<n>/src` 和 `cp/<n>/fixture`）。已存在且指向别的提交就报错，指向同一提交就跳过 | 标签 |
 

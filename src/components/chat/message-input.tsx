@@ -1398,9 +1398,12 @@ export function MessageInput({
   // An extension slash command (plan §8.5): remove the live `/…` token and the
   // rest of its line (the command's `args`) first, close the menu, then ask
   // the extension with the draft as it was. Its answer comes back through
-  // `applyExtensionSlashResult`; nothing is sent to the agent. Only with a
-  // live `/` token right before a collapsed caret: a menu left open while the
-  // caret moved elsewhere just closes, deleting nothing.
+  // `applyExtensionSlashResult`; nothing is sent to the agent. When the
+  // extension fails the request, the removed `/name args` text goes back
+  // where it was (the caret when the draft changed meanwhile), so the user's
+  // input is never lost. Only with a live `/` token right before a collapsed
+  // caret: a menu left open while the caret moved elsewhere just closes,
+  // deleting nothing.
   const handleExtensionSlashSelect = useCallback(
     (row: ExtensionSlashCommandRow) => {
       const editor = editorRef.current?.getEditor()
@@ -1438,6 +1441,8 @@ export function MessageInput({
       const argsText = lineEnd === -1 ? rest : rest.slice(0, lineEnd)
       const from = tokenFrom
       const to = $from.pos + argsText.length
+      // Plain text only: the token and its args stop at the first leaf.
+      const removed = editor.state.doc.textBetween(from, to)
       editor.chain().focus().deleteRange({ from, to }).run()
       const spot = { doc: editor.state.doc, pos: from }
       setComposerEmpty(isComposerEmpty(editor))
@@ -1446,6 +1451,13 @@ export function MessageInput({
         args: argsText.trim(),
         draft,
         onResult: (result) => applyExtensionSlashResult(result, spot),
+        // Same placement as an `insertText` answer: back at its spot while
+        // the draft is unchanged, else at the caret.
+        onError: () =>
+          applyExtensionSlashResult(
+            { kind: "insertText", text: removed },
+            spot
+          ),
       })
     },
     [

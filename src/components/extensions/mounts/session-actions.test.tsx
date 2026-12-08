@@ -37,12 +37,13 @@ vi.mock("@/contexts/aux-panel-context", () => ({
     openTab: (tab: string) => h.calls.push(`aux:${tab}`),
   }),
 }))
-vi.mock("@/contexts/sidebar-context", () => ({
-  useSidebarContext: () => ({
+vi.mock("@/contexts/sidebar-context", () => {
+  const value = () => ({
     isOpen: h.drawerOpen,
     toggle: () => h.calls.push("toggle-sidebar"),
-  }),
-}))
+  })
+  return { useSidebarContext: value, useOptionalSidebarContext: value }
+})
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => h.mobile }))
 
 import b3 from "@/i18n/extensions/B3.json"

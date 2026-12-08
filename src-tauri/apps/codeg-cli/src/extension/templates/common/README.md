@@ -18,6 +18,11 @@ the manifest is a path inside `dist/` (`runtime.main` `dist/index.js` is
 `dist/dist/index.js` here). Codeg never runs `npm install` for an extension,
 so the build bundles every dependency in.
 
+An iframe panel (`"ui": "frame"`, `"entry": "ui/board.html"`) is built too:
+write the page as `src/ui/board.html` (with a `</body>`) and its script as
+`src/ui/board.ts`; the build bundles the script for the browser and inlines
+it into `dist/ui/board.html`.
+
 ## Check and pack
 
 ```sh

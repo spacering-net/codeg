@@ -346,6 +346,48 @@ class CpToolTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
 
 
+    def test_fixture_index_points_the_refs_at_this_checkpoint(self):
+        d = scratch("fixture-index")
+        ex = os.path.join(d, "codeg-extensions")
+        index = ('{\n  "format": 1,\n  "extensions": [\n'
+                 '    {"id": "codeg.jira", "versions": [\n'
+                 '      {"version": "0.1.0", "source": {"github": "o/r/jira/dist#fixtures/cp-1"}},\n'
+                 '      {"version": "0.1.1", "source": {"github": "o/r/jira/dist#fixtures/cp-1-next"}}\n'
+                 '    ]},\n'
+                 '    {"id": "codeg.dusk", "versions": [\n'
+                 '      {"version": "0.1.0", "source": {"github": "o/r/dusk/dist#fixtures/cp-2.0"}},\n'
+                 '      {"version": "0.0.9", "source": {"npm": "@codeg/extension-dusk@0.0.9"}}\n'
+                 '    ]}\n  ]\n}\n')
+        write(os.path.join(ex, "index.json"), index)
+        out = os.path.join(d, "out.json")
+        # --dry-run lists the changes and writes nothing.
+        r = run([PY, self.TOOL, "fixture-index", "--examples", ex, "--cp", "3", "--out", out, "--dry-run"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [
+            "codeg.jira 0.1.0：o/r/jira/dist#fixtures/cp-1 → o/r/jira/dist#fixtures/cp-3",
+            "codeg.dusk 0.1.0：o/r/dusk/dist#fixtures/cp-2.0 → o/r/dusk/dist#fixtures/cp-3",
+        ])
+        self.assertFalse(os.path.exists(out))
+        # Only those refs change; the source file is left alone.
+        r = run([PY, self.TOOL, "fixture-index", "--examples", ex, "--cp", "3", "--out", out])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(read(out), index.replace("#fixtures/cp-1\"", "#fixtures/cp-3\"")
+                         .replace("#fixtures/cp-2.0\"", "#fixtures/cp-3\""))
+        self.assertEqual(read(os.path.join(ex, "index.json")), index)
+        # Already this checkpoint's: nothing to say, nothing written.
+        os.remove(out)
+        write(os.path.join(ex, "index.json"), read(os.path.join(ex, "index.json")).replace("cp-1\"", "cp-3\"")
+              .replace("cp-2.0\"", "cp-3\""))
+        r = run([PY, self.TOOL, "fixture-index", "--examples", ex, "--cp", "3", "--out", out])
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertFalse(os.path.exists(out))
+        # No index.json: nothing to do; a bad checkpoint id: refused.
+        r = run([PY, self.TOOL, "fixture-index", "--examples", d, "--cp", "3", "--out", out])
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        r = run([PY, self.TOOL, "fixture-index", "--examples", ex, "--cp", "3x", "--out", out])
+        self.assertEqual(r.returncode, 2)
+
+
 # ── route-errors.py on the sample checkpoint ───────────────────────────────
 
 
@@ -727,6 +769,27 @@ class ShellTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         r = self.sh(self.PREPARE, "x1")
         self.assertEqual(r.returncode, 2)
+
+
+    def test_prepare_examples_dry_run_prints_the_index_rewrite(self):
+        d = scratch("shell-examples")
+        ex = os.path.join(d, "codeg-extensions")
+        os.makedirs(ex)
+        git(ex, "init", "-q")
+        write(os.path.join(ex, "package.json"),
+              '{"name": "x", "private": true, "devDependencies": {"@codeg/extension": "0.1.0"}}\n')
+        write(os.path.join(ex, "index.json"),
+              '{"format": 1, "extensions": [{"id": "codeg.jira", "versions": '
+              '[{"version": "0.1.0", "source": {"github": "o/r/jira/dist#fixtures/cp-1"}}]}]}\n')
+        commit_all(ex, "examples")
+        env = dict(self.env, EXAMPLES=ex, SDK=os.path.join(d, "sdk"))
+        r = run([BASH, self.PREPARE, "4", "--dry-run", "--step", "examples"], env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("index.json 改指 #fixtures/cp-4", r.stdout)
+        self.assertIn("codeg.jira 0.1.0：o/r/jira/dist#fixtures/cp-1 → o/r/jira/dist#fixtures/cp-4", r.stdout)
+        # Nothing changed: no branch, the file as it was.
+        self.assertEqual(git(ex, "branch", "--list", "fixtures/*"), "")
+        self.assertIn("#fixtures/cp-1", read(os.path.join(ex, "index.json")))
 
 
 FAKE_CARGO = r'''#!/usr/bin/env python3

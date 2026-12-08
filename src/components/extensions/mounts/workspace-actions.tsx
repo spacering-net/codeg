@@ -20,15 +20,18 @@
  *   rest go into one "more" menu button. Below {@link NARROW_DESKTOP} two or
  *   more actions fold into one menu button. While the aux panel is open the
  *   cluster sits over it, so only the slots that fit inside the panel's
- *   minimum width are used (none when not even one does). The width hook counts exactly the
- *   slots drawn, so the cluster and the columns' reserve grow together and
- *   the cluster's drag head keeps its width.
+ *   minimum width are used; when not even one does (Windows/Linux, whose
+ *   minimum just clears the built-in cluster and caption strip), every
+ *   action still folds into one menu button rather than going away (the
+ *   panel is not widened for it). The width hook counts exactly the slots
+ *   drawn, so the cluster and the columns' reserve grow together and the
+ *   cluster's drag head keeps its width.
  * - A chat-mode folder counts as no folder (its folder chrome is hidden).
  * - `compact` (mobile title bar): one menu button with every action.
  */
 
 import { Ellipsis, Puzzle } from "lucide-react"
-import { useMemo } from "react"
+import { createContext, useContext, useMemo } from "react"
 import { useTranslations } from "next-intl"
 
 import {
@@ -110,9 +113,11 @@ function countWorkspaceActions(
 
 /**
  * How the desktop cluster draws `count` actions in at most `slots` slots
- * (capped at {@link DESKTOP_SLOTS}): nothing without a slot; one action, its
- * button; a narrow window or a single slot, one menu; else a button each
- * while they fit, then `slots - 1` buttons and a "more" menu.
+ * (capped at {@link DESKTOP_SLOTS}): nothing without an action; no slot
+ * (an open aux panel too narrow for one), still one menu with every action
+ * so they stay reachable; one action, its button; a narrow window or a
+ * single slot, one menu; else a button each while they fit, then
+ * `slots - 1` buttons and a "more" menu.
  */
 export function desktopActionLayout(
   count: number,
@@ -120,7 +125,8 @@ export function desktopActionLayout(
   slots: number = DESKTOP_SLOTS
 ): { buttons: number; menu: boolean } {
   const budget = Math.max(0, Math.min(slots, DESKTOP_SLOTS))
-  if (count <= 0 || budget === 0) return { buttons: 0, menu: false }
+  if (count <= 0) return { buttons: 0, menu: false }
+  if (budget === 0) return { buttons: 0, menu: true }
   if (count === 1) return { buttons: 1, menu: false }
   if (narrow || budget === 1) return { buttons: 0, menu: true }
   if (count <= budget) return { buttons: count, menu: false }
@@ -133,8 +139,9 @@ export function desktopActionLayout(
  * the panel. The panel is drawn narrower than its stored width when the
  * window is short of room, but never below its minimum: only the slots that
  * fit inside that minimum, so the overlay never spills over the middle
- * column (on Windows/Linux, whose minimum just clears the built-in cluster
- * and caption strip, none).
+ * column. On Windows/Linux, whose minimum just clears the built-in cluster
+ * and caption strip, that is none; `desktopActionLayout` then still keeps
+ * one menu button, which may reach past a panel drawn at its minimum.
  */
 function useDesktopSlotBudget(): number {
   const aux = useOptionalAuxPanelContext()
@@ -222,6 +229,45 @@ export function useExtensionWorkspaceActionsWidth(): number {
   }
   const layout = desktopActionLayout(count, narrow, slots)
   return (layout.buttons + (layout.menu ? 1 : 0)) * SLOT_WIDTH
+}
+
+/**
+ * How far (px) the extensions' buttons push the right edge overlay past the
+ * left edge of the aux panel drawn `auxDrawnWidth` px wide (`null`: closed).
+ * With no slot to spare over the aux panel (Windows/Linux, whose minimum
+ * just clears the built-in overlay) the one menu button still shows, and the
+ * panel may be drawn that narrow. Only what the extensions add counts: the
+ * built-in overlay already fits. Computed once by the workspace shell, which
+ * knows the drawn width, and handed down with
+ * {@link ExtensionAuxOverhangProvider}.
+ */
+export function useExtensionWorkspaceActionsAuxOverhangFor(
+  auxDrawnWidth: number | null
+): number {
+  const extra = useExtensionWorkspaceActionsWidth()
+  const { isWindows, isLinux } = usePlatform()
+  const { zoomLevel } = useZoomLevel()
+  if (extra === 0 || auxDrawnWidth == null) return 0
+  const winLinux = isDesktop() && (isWindows || isLinux)
+  const floor = Math.max(auxDrawnWidth, rightChromeReserve(winLinux, zoomLevel))
+  return Math.max(0, rightChromeReserve(winLinux, zoomLevel, extra) - floor)
+}
+
+const AuxOverhangContext = createContext(0)
+
+/** Hands the shell's {@link useExtensionWorkspaceActionsAuxOverhangFor} to
+ *  the middle column's corner reserves. */
+export const ExtensionAuxOverhangProvider = AuxOverhangContext.Provider
+
+/**
+ * What the middle column's right corner reserves while the aux panel is
+ * open: the overlay's reach past the panel as drawn (0 outside the shell, or
+ * while nothing reaches past it), so the overlay's drag region never sits
+ * over that column's controls. Changes only when that reach does, not on
+ * every aux resize step.
+ */
+export function useExtensionWorkspaceActionsAuxOverhang(): number {
+  return useContext(AuxOverhangContext)
 }
 
 /** The extensions' workspace header buttons for the current folder. */

@@ -119,7 +119,12 @@ import {
   leftChromeReserve,
   rightChromeReserve,
 } from "@/lib/window-chrome"
-import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
+import {
+  ExtensionAuxOverhangProvider,
+  useExtensionWorkspaceActionsAuxOverhang,
+  useExtensionWorkspaceActionsAuxOverhangFor,
+  useExtensionWorkspaceActionsWidth,
+} from "@/components/extensions/mounts/workspace-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
@@ -355,6 +360,8 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   const { zoomLevel } = useZoomLevel()
   // Extension workspace buttons widen the right chrome (extensions plan §8.5).
   const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
+  // What of them reaches past an open aux panel's left edge.
+  const extensionAuxOverhang = useExtensionWorkspaceActionsAuxOverhang()
   const hasConvTabs = useVisibleConversationTabs().length > 0
   // Tabs following the folder keep the strip (and its "+") for an empty one.
   const tabsFollowFolder = useFolderTabsStore((s) => s.enabled)
@@ -375,7 +382,7 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   // A corner needs reserving only while no side panel covers it, and that
   // width slides in and out with the panel's own toggle (ChromeReserve).
   const leftCornerWidth = sidebarOpen ? 0 : leftReserve
-  const rightCornerWidth = auxOpen ? 0 : rightReserve
+  const rightCornerWidth = auxOpen ? extensionAuxOverhang : rightReserve
   // The conversation column covers the whole middle area, the file column
   // hidden under it: there is no file column (conversation mode), or the
   // conversation is maximized over it.
@@ -1006,6 +1013,11 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
     () => ({ flexGrow: 0, flexShrink: 0, flexBasis: `${shellSides.right}px` }),
     [shellSides.right]
   )
+  // How far the extensions' workspace buttons reach past the aux panel as
+  // drawn: the middle column's right corner reserves it (extensions §8.5).
+  const extensionAuxOverhang = useExtensionWorkspaceActionsAuxOverhangFor(
+    auxOpen ? shellSides.right : null
+  )
 
   // The terminal's height in px: the requested height, capped so the workspace
   // above keeps MIN_WORKSPACE_HEIGHT_PX — but, like the side columns, never
@@ -1334,7 +1346,9 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
                 defaultSize={Math.max(15, 100 - terminalStart)}
                 minSize={15}
               >
-                {workspaceElement}
+                <ExtensionAuxOverhangProvider value={extensionAuxOverhang}>
+                  {workspaceElement}
+                </ExtensionAuxOverhangProvider>
               </ResizablePanel>
 
               {/* Closed, the handle gives up its BOX, not just its paint — and

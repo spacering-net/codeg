@@ -102,7 +102,10 @@ import { useZoomLevel } from "@/hooks/use-appearance"
 import { isDesktop } from "@/lib/platform"
 import { ChromeReserve } from "@/components/layout/chrome-reserve"
 import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
-import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
+import {
+  useExtensionWorkspaceActionsAuxOverhang,
+  useExtensionWorkspaceActionsWidth,
+} from "@/components/extensions/mounts/workspace-actions"
 import {
   acpFork,
   acpStopAsyncTask,
@@ -3408,6 +3411,8 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
   const { zoomLevel } = useZoomLevel()
   // Extension workspace buttons widen the right chrome (extensions plan §8.5).
   const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
+  // What of them reaches past an open aux panel's left edge.
+  const extensionAuxOverhang = useExtensionWorkspaceActionsAuxOverhang()
   if (isMobile) return null
   const holdsRight = mode === "conversation" || conversationMaximized
   if (side === "right" && !holdsRight) return null
@@ -3417,7 +3422,7 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
         ? 0
         : leftChromeReserve(isMac && isDesktop(), zoomLevel)
       : auxOpen
-        ? 0
+        ? extensionAuxOverhang
         : rightChromeReserve(
             isDesktop() && (isWindows || isLinux),
             zoomLevel,

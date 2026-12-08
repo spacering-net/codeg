@@ -6,10 +6,17 @@
 //   panels/, media/, locales/   -> copied as they are
 //   src/index.ts                -> dist/dist/index.js  (runtime.main "dist/index.js")
 //   src/mcp/<name>.ts           -> dist/mcp/<name>.js  (an MCP server's args)
+//   src/<entry>.html + .ts      -> dist/<entry>.html   (each "ui": "frame" panel)
 //   package.json                -> dist/package.json   (name and version only)
 //
-// Every path in the manifest is a path inside dist/. The bundles are
+// Every path in the manifest is a path inside dist/. The Node bundles are
 // CommonJS, and dist/package.json has no "type": "module".
+//
+// An iframe panel ("ui": "frame", "entry": "ui/board.html") is one
+// self-contained HTML file: src/ui/board.ts is bundled for the browser (an
+// IIFE, so no top-level await) and inlined before </body> of
+// src/ui/board.html (a bare page with <div id="root"></div> when there is
+// none). A page without a script is copied as it is.
 //
 // dist/package.json is there to publish to npm: `npm publish ./dist` makes a
 // tarball whose package/ is exactly this package. Its `files` lists every
@@ -24,7 +31,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { join } from "node:path"
+import { dirname, isAbsolute, join, normalize } from "node:path"
 
 const OUT = "dist"
 const STATIC_FILES = ["codeg-extension.json", "README.md"]
@@ -67,6 +74,59 @@ if (existsSync(mcpSources)) {
   }
 }
 
+const BARE_PAGE =
+  '<!doctype html>\n<html>\n<head><meta charset="utf-8"></head>\n<body>\n<div id="root"></div>\n</body>\n</html>\n'
+
+async function buildFrame(entry) {
+  const inside = normalize(entry)
+  if (
+    isAbsolute(inside) ||
+    inside.startsWith("..") ||
+    !inside.endsWith(".html")
+  ) {
+    throw new Error(
+      `build: frame entry ${entry} is not an .html path inside the package`
+    )
+  }
+  const page = join("src", inside)
+  const script = page.replace(/\.html$/, ".ts")
+  const target = join(OUT, inside)
+  mkdirSync(dirname(target), { recursive: true })
+  if (!existsSync(script)) {
+    if (!existsSync(page)) {
+      throw new Error(`build: frame entry ${entry} needs ${script} or ${page}`)
+    }
+    cpSync(page, target)
+    return
+  }
+  const result = await build({
+    entryPoints: [script],
+    bundle: true,
+    write: false,
+    platform: "browser",
+    format: "iife",
+    target: "es2020",
+    minify: true,
+    logLevel: "warning",
+  })
+  // A literal "</script" in the bundle would end the inline tag early.
+  const code = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script")
+  const html = existsSync(page) ? readFileSync(page, "utf8") : BARE_PAGE
+  const tag = `<script>${code}</script>`
+  const out = html.includes("</body>")
+    ? html.replace("</body>", () => `${tag}\n</body>`)
+    : `${html}\n${tag}\n`
+  writeFileSync(target, out)
+}
+
+const manifest = JSON.parse(readFileSync("codeg-extension.json", "utf8"))
+for (const panel of manifest.contributes?.panels ?? []) {
+  if (panel.ui === "frame" && typeof panel.entry === "string") {
+    await buildFrame(panel.entry)
+  }
+}
+
+// Last: dist/package.json lists what is in dist/ now (npm publishes only that).
 const project = JSON.parse(readFileSync("package.json", "utf8"))
 const files = readdirSync(OUT)
   .filter((name) => name !== "package.json")

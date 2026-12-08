@@ -61,6 +61,12 @@ export function useSidebarContext() {
   return ctx
 }
 
+/** The sidebar context, or `null` outside a `SidebarProvider` (a mount point
+ *  that also renders outside the workbench shell). */
+export function useOptionalSidebarContext(): SidebarContextValue | null {
+  return useContext(SidebarContext)
+}
+
 function clampWidth(width: number, minWidth: number) {
   return Math.max(minWidth, Math.min(MAX_WIDTH, width))
 }
