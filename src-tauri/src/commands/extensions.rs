@@ -889,7 +889,18 @@ pub async fn extensions_dev_unlink(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use codeg_extension::ids::RecordGeneration;
+    use codeg_extension::install::overrides::NPM_REGISTRY_ENV;
+    use codeg_extension::layout::ExtensionsLayout;
+    use codeg_extension::testing::{ext_id, instance};
+    use codeg_harness::harness::extensions::sources::index::INDEXES_SETTINGS_KEY;
+    use codeg_harness::harness::extensions::sources::npm::NPM_SETTINGS_KEY;
+
     use super::*;
+    use crate::app_state::AppState;
+    use crate::db::service::app_metadata_service;
 
     #[test]
     fn extensions_disabled_error_carries_the_ext_error() {
@@ -918,11 +929,217 @@ mod tests {
         }
     }
 
+    /// The refusal every command gives while the switch is off:
+    /// `configuration_missing` carrying the `unavailable` `ExtError` with
+    /// `extensionsDisabled`.
+    fn assert_refused<T>(command: &str, result: Result<T, AppCommandError>) {
+        let Err(error) = result else {
+            panic!("{command} answered while Experimental: Extensions is off");
+        };
+        assert!(
+            matches!(error.code, AppErrorCode::ConfigurationMissing),
+            "{command}: {:?}",
+            error.code
+        );
+        let detail: Value = serde_json::from_str(
+            error
+                .detail
+                .as_deref()
+                .unwrap_or_else(|| panic!("{command}: no detail")),
+        )
+        .unwrap_or_else(|parse| panic!("{command}: detail is not JSON: {parse}"));
+        assert_eq!(detail["code"], json!(-32004), "{command}");
+        assert_eq!(
+            detail["data"]["extensionsDisabled"],
+            json!(true),
+            "{command}"
+        );
+    }
+
+    /// The `_core` functions this file defines, read from its own source, so
+    /// a command added later without being called below fails the test.
+    fn core_functions_in_this_file() -> BTreeSet<String> {
+        include_str!("extensions.rs")
+            .lines()
+            .filter_map(|line| line.strip_prefix("pub async fn "))
+            .filter_map(|rest| rest.split('(').next())
+            .filter(|name| name.starts_with("extensions_") && name.ends_with("_core"))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The `_core` functions whose body does not start with
+    /// `require_enabled(host)?;`: a refusal that comes after some work would
+    /// still answer "disabled" while having done it, which the calls below
+    /// cannot always see.
+    fn core_functions_not_guarded_first() -> Vec<String> {
+        let lines: Vec<&str> = include_str!("extensions.rs").lines().collect();
+        let mut unguarded = Vec::new();
+        for (at, line) in lines.iter().enumerate() {
+            let Some(name) = line
+                .strip_prefix("pub async fn ")
+                .and_then(|rest| rest.split('(').next())
+            else {
+                continue;
+            };
+            if !(name.starts_with("extensions_") && name.ends_with("_core")) {
+                continue;
+            }
+            // The first line of the body: the one after the line that ends
+            // the signature with `{`.
+            let first = lines[at..]
+                .iter()
+                .position(|line| line.trim_end().ends_with('{'))
+                .and_then(|open| lines.get(at + open + 1))
+                .map(|line| line.trim());
+            if first != Some("require_enabled(host)?;") {
+                unguarded.push(name.to_owned());
+            }
+        }
+        unguarded
+    }
+
+    /// The stored npm registry and index list.
+    async fn stored_source_settings(
+        conn: &sea_orm::DatabaseConnection,
+    ) -> Vec<(&'static str, Option<String>)> {
+        let mut values = Vec::new();
+        for key in [NPM_SETTINGS_KEY, INDEXES_SETTINGS_KEY] {
+            let value = app_metadata_service::get_value(conn, key)
+                .await
+                .expect("read the source settings");
+            values.push((key, value));
+        }
+        values
+    }
+
     #[tokio::test]
-    #[ignore = "INT: pending"]
     async fn extensions_every_command_refuses_while_switch_off() {
-        // A host built over new_for_test's AppState (switch off): each of the
-        // 33 `_core` functions returns configuration_missing with
-        // extensionsDisabled, and nothing reached the installer.
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The installer captures the source overrides when it is built. An
+        // npm registry override that fails validation (it has a query) makes
+        // the npm commands stop before Codeg's secret store, should a refusal
+        // ever go missing: the npm token store is the real keyring or
+        // `tokens.json` outside the harness crate's own tests.
+        let state = temp_env::with_vars(
+            [(NPM_REGISTRY_ENV, Some("http://127.0.0.1:9/?refused"))],
+            || AppState::new_for_test(db, dir.path().to_path_buf()),
+        );
+        let host: &ExtensionHost = &state.extensions;
+        assert_eq!(core_functions_not_guarded_first(), Vec::<String>::new());
+        let settings_before = stored_source_settings(&state.db.conn).await;
+        assert!(
+            !host.is_enabled(),
+            "new_for_test starts with the switch off"
+        );
+        let layout = host.layout().clone();
+        let untouched = |layout: &ExtensionsLayout| {
+            !layout.root().exists()
+                && !layout.lock_file().exists()
+                && !layout.secret_key_index_file().exists()
+        };
+        assert!(untouched(&layout), "building the host touched no file");
+
+        let inst = || instance("acme.board");
+        let id = || ext_id("acme.board");
+        let panel = || PanelKey::new(inst(), "main");
+        let target = SettingsTarget::Installed {
+            record: RecordGeneration::new(1),
+        };
+        // Only ever reached if a refusal is missing; nothing listens there.
+        let index_url = || "http://127.0.0.1:9/index.json".to_owned();
+        let dev_folder = dir.path().join("dev-link").to_string_lossy().into_owned();
+
+        let mut called: BTreeSet<String> = BTreeSet::new();
+        macro_rules! refused {
+            ($core:ident($($arg:expr),* $(,)?)) => {{
+                assert_refused(stringify!($core), $core(host, $($arg),*).await);
+                assert!(
+                    called.insert(stringify!($core).to_owned()),
+                    "{} called twice",
+                    stringify!($core)
+                );
+            }};
+        }
+
+        refused!(extensions_contributions_core());
+        refused!(extensions_contribution_deltas_core("g1".to_owned(), 0));
+        refused!(extensions_panel_request_core(
+            panel(),
+            "refresh".to_owned(),
+            None,
+            None
+        ));
+        refused!(extensions_command_invoke_core(
+            inst(),
+            "open".to_owned(),
+            None
+        ));
+        refused!(extensions_frame_open_core(panel()));
+        refused!(extensions_frame_call_core(
+            "frame-1".to_owned(),
+            "ping".to_owned(),
+            None,
+            None
+        ));
+        refused!(extensions_frame_close_core("frame-1".to_owned()));
+        refused!(extensions_list_core());
+        refused!(extensions_get_core(inst()));
+        refused!(extensions_parse_source_core("npm:@acme/board".to_owned()));
+        refused!(extensions_preview_install_core(SourceSpec::Dir {
+            path: dev_folder.clone(),
+        }));
+        refused!(extensions_preview_update_core(id()));
+        refused!(extensions_confirm_install_core(
+            "preview-1".to_owned(),
+            ConsentSha256::from_bytes([0x11; 32])
+        ));
+        refused!(extensions_discard_preview_core("preview-1".to_owned()));
+        refused!(extensions_set_enabled_core(id(), true));
+        refused!(extensions_uninstall_core(id()));
+        refused!(extensions_restart_core(inst()));
+        refused!(extensions_check_updates_core(None));
+        refused!(extensions_logs_core(inst(), 0, None));
+        refused!(extensions_settings_get_core(inst()));
+        refused!(extensions_settings_save_core(inst(), target, Map::new()));
+        refused!(extensions_settings_reset_core(inst(), target));
+        refused!(extensions_settings_set_secret_core(
+            inst(),
+            target,
+            SettingKey::new("token").expect("setting key"),
+            Some("s3cret".to_owned())
+        ));
+        refused!(extensions_set_auto_answer_permissions_core(inst(), true));
+        refused!(extensions_sources_get_core());
+        refused!(extensions_index_add_core(index_url()));
+        refused!(extensions_index_remove_core(index_url()));
+        refused!(extensions_index_refresh_core(None));
+        refused!(extensions_index_entries_core(index_url()));
+        // Invalid (a query) so that even a missing refusal stores nothing.
+        refused!(extensions_npm_set_registry_core(Some(
+            "http://127.0.0.1:9/?refused".to_owned()
+        )));
+        refused!(extensions_npm_set_token_core(Some("npm_token".to_owned())));
+        refused!(extensions_dev_link_core(dev_folder.clone(), None));
+        refused!(extensions_dev_unlink_core(id()));
+
+        assert_eq!(called, core_functions_in_this_file());
+        assert_eq!(called.len(), 33);
+
+        // Nothing reached the installer: no records, lock, secret index,
+        // development link or update status appeared.
+        assert!(
+            untouched(&layout),
+            "a refused command touched the extensions root"
+        );
+        assert!(host.installer().dev_links().is_empty());
+        assert!(host.installer().update_statuses().is_empty());
+        assert!(!dir.path().join("dev-link").exists());
+        // Nor were the npm registry or the index list stored.
+        assert_eq!(
+            stored_source_settings(&state.db.conn).await,
+            settings_before
+        );
     }
 }
