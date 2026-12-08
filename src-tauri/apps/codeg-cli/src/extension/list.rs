@@ -11,6 +11,7 @@ use crate::connect::Env;
 use crate::Failure;
 
 use super::client::{text_line, HostClient};
+use super::install::escape_controls;
 use super::ListArgs;
 
 /// Runs the command; `Ok` carries the exit code.
@@ -77,9 +78,15 @@ fn table(extensions: &[ListedExtension]) -> String {
     }
     for extension in extensions {
         if let Some(reason) = &extension.status_message {
-            // One line per row, whatever the reason holds.
+            // One line per row, whatever the reason holds; the reason can
+            // come from the extension, so no control character reaches the
+            // terminal as one.
             let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-            text.push_str(&format!("{}: {reason}\n", extension.instance));
+            text.push_str(&format!(
+                "{}: {}\n",
+                extension.instance,
+                escape_controls(&reason)
+            ));
         }
     }
     text
@@ -213,5 +220,28 @@ mod tests {
             "not running: settings storage failed:\n  the secret store is unavailable"
         );
         assert!(json[1].get("statusMessage").is_none(), "{json}");
+    }
+
+    #[test]
+    fn list_escapes_control_characters_in_a_reason() {
+        let mut broken = listed("acme.secret", "0.1.0", "errored", "/work/secret");
+        broken.status_message = Some("boom \u{1b}[2J\u{202e}gone".to_string());
+        let mut out: Vec<u8> = Vec::new();
+        write_list(
+            &ListExtensionsResponse {
+                extensions: vec![broken],
+            },
+            false,
+            &mut out,
+        );
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+        assert!(
+            text.lines()
+                .last()
+                .is_some_and(|line| line.starts_with("acme.secret: boom \\u{1b}[2J")),
+            "{text:?}"
+        );
     }
 }

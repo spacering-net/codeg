@@ -3856,6 +3856,10 @@ export interface AcpActionsValue {
       /** A held prompt (plan §7.3): the backend sends what it holds for this
        *  handle; `blocks` are not sent. Never with `rewind`. */
       promptHandle?: PromptHandle | null
+      /** Called right before the prompt goes to the backend (after the
+       *  selector changes it waits for): from then on a stop reaches its
+       *  admission. Not called when nothing is sent. */
+      onDispatch?: () => void
     }
   ): Promise<boolean>
   setMode(contextKey: string, modeId: string): Promise<void>
@@ -8880,6 +8884,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         clientMessageId?: string | null
         rewind?: PromptRewindTarget | null
         promptHandle?: PromptHandle | null
+        onDispatch?: () => void
       }
     ) => {
       // Cut-off taken synchronously: only the setters already in flight.
@@ -8903,6 +8908,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // `acpPrompt`'s contract (rejections included), plus the held prompt
         // a rerouted send carries (`heldPromptOf`) and a handle to send.
         const send = promptSendArgs(blocks, opts)
+        opts?.onDispatch?.()
         admittedOrThrow(
           await acpPromptOutcome(conn.connectionId, send.blocks, send.options)
         )

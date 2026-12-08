@@ -559,10 +559,10 @@ export function useConnectionLifecycle({
           ? (publishedConnectError.detail ?? publishedConnectError.title)
           : null
 
-  // How many of this surface's sends are still waiting for the backend's
-  // answer (`acp_prompt` returns once the prompt is admitted and sent, or
-  // refused). Counted rather than flagged: a second send can overlap the
-  // first's answer.
+  // How many of this surface's sends went to the backend and are still
+  // waiting for its answer (`acp_prompt` returns once the prompt is admitted
+  // and sent, or refused). Counted rather than flagged: a second send can
+  // overlap the first's answer.
   const [sendsInFlight, setSendsInFlight] = useState(0)
   const admitting = sendsInFlight > 0 && status === "connected"
 
@@ -589,7 +589,13 @@ export function useConnectionLifecycle({
       touchActivity(contextKey)
       const onTurnInProgress = opts?.onTurnInProgress
       const onSendFailed = opts?.onSendFailed
-      setSendsInFlight((count) => count + 1)
+      // Counted from when the prompt goes to the backend, not while it waits
+      // for a mode or option change: a stop before then would not reach it.
+      let dispatched = false
+      const onDispatch = () => {
+        dispatched = true
+        setSendsInFlight((count) => count + 1)
+      }
       // Returned (handled: it never rejects) so a draft's first send can hold
       // its selector lock until the prompt was acknowledged or failed.
       return (async () => {
@@ -601,10 +607,12 @@ export function useConnectionLifecycle({
             // calls before CurrentModeUpdate arrives from the agent.
             modeIdRef.current = modeId
           }
-          if (!(await sendPrompt(draft.blocks, opts))) opts?.onNotSent?.()
+          if (!(await sendPrompt(draft.blocks, { ...opts, onDispatch }))) {
+            opts?.onNotSent?.()
+          }
         } finally {
           // Answered (sent, held, refused or failed): no longer admitting.
-          setSendsInFlight((count) => Math.max(0, count - 1))
+          if (dispatched) setSendsInFlight((count) => Math.max(0, count - 1))
         }
       })().catch((e: unknown) => {
         if (e instanceof RewindRefusedError && opts?.onRewindRefused) {

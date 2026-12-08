@@ -5486,6 +5486,11 @@ impl ConnectionManager {
                 extensions: rewrite.extensions.clone(),
                 original: rewrite.original_text.clone(),
             });
+        // Its persisted copy keeps the send id on a history load, so the mark
+        // a client holds for it live stays once the turn ends (E2E-R-mac N1).
+        if let Some(rewrite) = rewrite.as_ref() {
+            prompt_admission::remember_note_rewrite(&rewrite.send_id);
+        }
         // Admitted: the note goes as what the extensions approved — its text
         // is the display copy (what the note records and every viewer sees),
         // its blocks the approved visible blocks whenever a draft carried

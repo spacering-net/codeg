@@ -1313,15 +1313,7 @@ const ConversationTabView = memo(function ConversationTabView({
         if (envelope.type === "feedback_submitted") {
           const { item } = envelope
           if (item.status === "delivered" && item.rewrite) {
-            // What went out, as the live `steering` block shows it: the
-            // turn's end swaps that copy for the persisted one, found by it.
-            noteSteerRewrite(effectiveConversationId, item.id, item.rewrite, {
-              text: item.text,
-              blocks: item.blocks
-                ? contentBlocksFromUserMessage(item.blocks)
-                : null,
-              createdAt: item.created_at,
-            })
+            noteSteerRewrite(effectiveConversationId, item.id, item.rewrite)
           }
         }
       },

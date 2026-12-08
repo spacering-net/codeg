@@ -72,7 +72,7 @@
 //!   prompt by its origin ([`PromptSource::event_origin`]); every other send's
 //!   events are unchanged.
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -518,6 +518,38 @@ static NOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// installed; one short id per ended connection (like the spawn locks, for
 /// the life of the process).
 static GONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The send ids of the rewritten notes (native steers, pulled notes) this
+/// process sent, oldest first, at most [`MAX_NOTE_REWRITES`]. A note keeps no
+/// `prompt_rewrites` row (plan deltas D84), so without this a history load
+/// cleared the send id its persisted copy carries, and the mark the client
+/// holds for it live vanished when the turn ended (E2E-R-mac N1). A restart
+/// forgets them, as a reload forgets the live mark.
+static NOTE_REWRITES: LazyLock<Mutex<VecDeque<String>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+/// How many note send ids [`NOTE_REWRITES`] keeps.
+const MAX_NOTE_REWRITES: usize = 1024;
+
+/// Records that this process sent a note an extension rewrote, under
+/// `send_id` (its `send-ref v1` frame): a history load keeps that send id on
+/// the turn carrying it ([`pair_prompt_rewrites_with`]). Never blocks on
+/// anything but its own short lock.
+pub fn remember_note_rewrite(send_id: &str) {
+    let mut kept = lock(&NOTE_REWRITES);
+    if kept.iter().any(|id| id == send_id) {
+        return;
+    }
+    if kept.len() >= MAX_NOTE_REWRITES {
+        kept.pop_front();
+    }
+    kept.push_back(send_id.to_owned());
+}
+
+/// Whether `send_id` is a rewritten note this process sent.
+fn is_note_rewrite(send_id: &str) -> bool {
+    lock(&NOTE_REWRITES).iter().any(|id| id == send_id)
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Plain maps every critical section leaves consistent: a poisoned lock
@@ -2191,17 +2223,21 @@ pub async fn load_prompt_rewrite(
 /// A reloaded conversation's user turns against its rewrites (plan §7.3): a
 /// turn keeps the `send_id` its parser read off its `send-ref v1` frame only
 /// when that id has a row here AND the row's hash matches the turn's visible
-/// text (its text blocks joined with a blank line); otherwise the id is
-/// cleared and the turn shows no rewrite marker. Never pairs by text alone.
+/// text (its text blocks joined with a blank line), or when it names a
+/// rewritten note this process sent ([`remember_note_rewrite`]: a note has no
+/// row, and its original lives only in the client that saw it go out);
+/// otherwise the id is cleared and the turn shows no rewrite marker. Never
+/// pairs by text alone.
 pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRewriteRecord]) {
     for turn in turns.iter_mut() {
         let Some(send_id) = turn.send_id.as_deref() else {
             continue;
         };
         let paired = matches!(turn.role, TurnRole::User)
-            && records
+            && (records
                 .iter()
-                .any(|record| record.send_id == send_id && rewrite_matches_turn(record, turn));
+                .any(|record| record.send_id == send_id && rewrite_matches_turn(record, turn))
+                || is_note_rewrite(send_id));
         if !paired {
             turn.send_id = None;
         }
@@ -2877,6 +2913,32 @@ mod tests {
         pair_prompt_rewrites_with(&mut turns, std::slice::from_ref(&record));
         let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
         assert_eq!(ids, vec![Some("sr-1"), None, None, None]);
+    }
+
+    // E2Efix7 (E2E-R-mac N1): a rewritten steer has no row (D84); the send id
+    // its persisted copy carries is kept when this process sent it, so the
+    // client's live mark stays on that copy once the turn ends.
+    #[test]
+    fn admission_reload_keeps_the_send_id_of_a_rewritten_note_sent_here() {
+        let sent = "sr-e2efix7-note-sent-here";
+        remember_note_rewrite(sent);
+        remember_note_rewrite(sent);
+        let mut turns = [
+            user_turn("API-STEER4-REWRITTEN", Some(sent)),
+            // A send id this process never sent a note under, and no row.
+            user_turn("API-STEER4-REWRITTEN", Some("sr-e2efix7-never-sent")),
+        ];
+        pair_prompt_rewrites_with(&mut turns, &[]);
+        let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
+        assert_eq!(ids, vec![Some(sent), None]);
+        // Remembered once.
+        assert_eq!(
+            lock(&NOTE_REWRITES)
+                .iter()
+                .filter(|id| id.as_str() == sent)
+                .count(),
+            1
+        );
     }
 
     #[test]
