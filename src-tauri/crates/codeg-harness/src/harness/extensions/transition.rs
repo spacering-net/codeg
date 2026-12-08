@@ -532,7 +532,7 @@ pub async fn activate(
                 })?;
             let verdict = eligibility::check_installed(ctx, &record)
                 .await
-                .map_err(|error| start_failed(ctx, &instance, cause, error))?;
+                .map_err(|error| start_failed(ctx, lease, cause, error))?;
             (verdict, record.settings, record.settings_repair.is_some())
         }
         InstanceId::Dev(id) => {
@@ -542,7 +542,7 @@ pub async fn activate(
             (
                 eligibility::check_dev(ctx, &link)
                     .await
-                    .map_err(|error| start_failed(ctx, &instance, cause, error))?,
+                    .map_err(|error| start_failed(ctx, lease, cause, error))?,
                 link.settings,
                 false,
             )
@@ -584,7 +584,7 @@ pub async fn activate(
     .await
     {
         Ok(settings) => settings,
-        Err(error) => return Err(start_failed(ctx, &instance, cause, error.into())),
+        Err(error) => return Err(start_failed(ctx, lease, cause, error.into())),
     };
     if !lease.token.is_valid() {
         return Ok(ActivationResult::Superseded);
@@ -632,13 +632,16 @@ pub async fn activate(
 /// e.g. the system keychain its secret settings live in is not available):
 /// not the runtime's to report, so the list ([`start_failure`]), the
 /// extension's log and the installer's answer say it here (E2E-D:
-/// "installed, but not running"). Returns `error`.
+/// "installed, but not running"). Noted only while `lease` still owns the
+/// instance: a superseded attempt does not overwrite what a newer one
+/// decided. Returns `error`.
 fn start_failed(
     ctx: &Arc<ExtensionsCtx>,
-    instance: &InstanceId,
+    lease: &SwitchLease,
     cause: ActivationCause,
     error: InstallError,
 ) -> InstallError {
+    let instance = &lease.instance;
     let message = format!("not running: {error}");
     tracing::warn!(
         target: "codeg_lib::harness::extensions::transition",
@@ -646,9 +649,13 @@ fn start_failed(
         ?cause,
         "[extensions] {message}"
     );
-    ctx.lifecycle.host_log(instance, LogLevel::Warn, &message);
-    set_start_failure(ctx, instance, Some(message));
-    announce(ctx, Some(instance));
+    let noted = while_owning(ctx, lease, || {
+        set_start_failure(ctx, instance, Some(message.clone()));
+    });
+    if noted.is_some() {
+        ctx.lifecycle.host_log(instance, LogLevel::Warn, &message);
+        announce(ctx, Some(instance));
+    }
     error
 }
 
@@ -908,7 +915,15 @@ pub async fn uninstall(
             return Err(error);
         }
     }
+    // Removed only when the record is gone: an intent another operation
+    // took back meanwhile (a blocked uninstall resuming) leaves it.
+    let still_there = store::load_records(ctx).await?.get(id).is_some();
     drop(lease);
+    if still_there {
+        return Err(InstallError::Busy {
+            instance: InstanceId::installed(id.clone()).to_string(),
+        });
+    }
     Ok(UninstallResponse { removed: true })
 }
 
@@ -919,6 +934,12 @@ pub async fn uninstall(
 /// an enabled one runs again under `lease`. The user closes what holds the
 /// files and uninstalls again. A failure here keeps the intent, which the
 /// next uninstall or startup finishes.
+///
+/// Only while `lease` still owns the instance, checked under
+/// `extensions.lock`: an uninstall that took over meanwhile shares the same
+/// intent (a second uninstall keeps the first one's), and must still find it
+/// to carry it out. A take-over after the check writes its intent after this
+/// write (it needs the lock), so it finds the record as this leaves it.
 async fn resume_after_blocked_uninstall(
     ctx: &Arc<ExtensionsCtx>,
     lease: &SwitchLease,
@@ -927,7 +948,17 @@ async fn resume_after_blocked_uninstall(
 ) {
     let instance = InstanceId::installed(id.clone());
     let target = id.clone();
+    let owner = Arc::clone(ctx);
+    let token = lease.token.clone();
+    let serial = lease.serial;
     let resumed = store::update_records(ctx, move |_layout, _guard, records| {
+        let owns = token.is_valid()
+            && hold(&owner.switches.entries)
+                .get(&InstanceId::installed(target.clone()))
+                .is_some_and(|entry| entry.serial == serial);
+        if !owns {
+            return Ok(None);
+        }
         let Some(record) = records
             .extensions
             .get_mut(&target)
@@ -1074,7 +1105,9 @@ async fn finish_uninstall_owned(
         let finished = match cleaned {
             Ok(finished) => finished,
             Err(error) => {
-                aside.restore();
+                // The intent stays either way: the next uninstall or
+                // startup finishes it.
+                let _ = aside.restore();
                 return Err(error);
             }
         };
@@ -2801,6 +2834,35 @@ mod tests {
         assert!(!kit.layout().install_dir(&id("acme.board")).exists());
         assert!(!data.exists());
         assert!(kit.secrets.is_empty());
+    }
+
+    // E2Efix6 (Codex round 1): a blocked uninstall that was taken over does
+    // not take back the intent the newer uninstall shares and still has to
+    // carry out; the owner's own resume does.
+    #[tokio::test]
+    async fn transition_blocked_uninstall_resume_needs_the_lease_to_still_own_it() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        let first = take_over(&kit.ctx, &board, SwitchOp::Uninstall);
+        let intent = StopIntent::Uninstall { requested_at_ms: 1 };
+        write_stop_intent(&kit.ctx, &id("acme.board"), intent.clone())
+            .await
+            .expect("intent");
+        let second = take_over(&kit.ctx, &board, SwitchOp::Uninstall);
+
+        resume_after_blocked_uninstall(&kit.ctx, &first, &id("acme.board"), intent.clone()).await;
+        assert_eq!(
+            kit.record("acme.board").stop_intent,
+            Some(intent.clone()),
+            "the newer uninstall still finds its intent"
+        );
+
+        resume_after_blocked_uninstall(&kit.ctx, &second, &id("acme.board"), intent).await;
+        assert_eq!(kit.record("acme.board").stop_intent, None);
+        drop(second);
+        drop(first);
     }
 
     #[tokio::test]

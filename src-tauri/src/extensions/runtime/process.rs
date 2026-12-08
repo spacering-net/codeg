@@ -348,9 +348,19 @@ pub fn node_launch_problem(path: &Path) -> Option<String> {
 fn windows_launch_problem(program: &Path) -> Option<String> {
     let text = program.to_string_lossy();
     let name = text.trim_end_matches(['.', ' ']).to_ascii_lowercase();
-    if (name.ends_with(".cmd") || name.ends_with(".bat")) && text.contains('%') {
+    let batch = name.ends_with(".cmd") || name.ends_with(".bat");
+    if batch && text.contains('%') {
         return Some(format!(
             "{} is a batch file whose path contains `%`, which cmd.exe would expand",
+            program.display()
+        ));
+    }
+    // A verbatim (`\\?\`) spelling: Rust's own launcher simplifies it, but an
+    // agent started in a UNC folder is launched through `cmd.exe /c pushd …`
+    // with the path as it is, which cmd.exe cannot run.
+    if batch && (text.starts_with(r"\\?\") || text.starts_with("//?/")) {
+        return Some(format!(
+            "{} is a batch file named by a verbatim (`\\\\?\\`) path, which cmd.exe cannot run",
             program.display()
         ));
     }
@@ -1016,15 +1026,17 @@ impl ProcessSupervisor {
     }
 }
 
-/// Why the system refused to start `program`, as the user reads it: the
-/// program, the system's own reason (its error number included), and for a
-/// file that exists but may not be executed, what to look at.
-fn spawn_failure(program: &Path, error: &std::io::Error) -> String {
+/// Why `program` could not be started, as the user reads it: the program,
+/// then the reason (`spawn_owned`'s, the system's error number included), and
+/// for a file the system refused to execute, what to look at.
+fn spawn_failure(program: &Path, error: &crate::process_tree::SpawnOwnedError) -> String {
     let mut message = format!("{}: {error}", program.display());
-    if error.kind() == std::io::ErrorKind::PermissionDenied && program.is_file() {
-        message.push_str(
-            " (the file is not executable: the package must keep its execute permission)",
-        );
+    if let crate::process_tree::SpawnOwnedError::Spawn(source) = error {
+        if source.kind() == std::io::ErrorKind::PermissionDenied && program.is_file() {
+            message.push_str(
+                " (the file is not executable: the package must keep its execute permission)",
+            );
+        }
     }
     message
 }
@@ -2021,6 +2033,10 @@ mod tests {
         let expanded = windows_launch_problem(Path::new("C:/%NODE_HOME%/node.cmd"))
             .expect("a `%` in a batch file's path is refused");
         assert!(expanded.contains('%'), "{expanded}");
+        assert!(
+            windows_launch_problem(Path::new(r"\\?\C:\mise\shims\node.cmd")).is_some(),
+            "a verbatim batch path is refused"
+        );
         // A `%` in the path of an executable is not cmd.exe's business.
         assert_eq!(windows_launch_problem(Path::new("C:/100%/node.exe")), None);
 

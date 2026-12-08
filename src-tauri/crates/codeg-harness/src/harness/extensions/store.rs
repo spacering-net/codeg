@@ -532,9 +532,14 @@ pub struct SetAside {
 
 impl SetAside {
     /// Puts every directory back where it was (the uninstall did not go
-    /// ahead), the last moved first. A failure is logged: the directory
-    /// stays in `.trash/` and the next startup deletes it.
-    pub fn restore(self) {
+    /// ahead), the last moved first. Returns whether all of them are back.
+    /// One that could not be put back is logged and stays in `.trash/`: the
+    /// extension is then incomplete, so its uninstall must go through (the
+    /// caller keeps the uninstall intent, which the next uninstall or startup
+    /// finishes; the startup empties `.trash/` first).
+    #[must_use = "an incomplete restore must keep the uninstall intent"]
+    pub fn restore(self) -> bool {
+        let mut complete = true;
         for (original, aside) in self.moved.into_iter().rev() {
             match atomic::rename(&aside, &original) {
                 Ok(()) => {
@@ -542,14 +547,18 @@ impl SetAside {
                         let _ = atomic::sync_dir(parent);
                     }
                 }
-                Err(error) => tracing::warn!(
-                    target: "codeg_lib::harness::extensions::store",
-                    "[extensions] {} could not be put back from {}: {error}",
-                    original.display(),
-                    aside.display()
-                ),
+                Err(error) => {
+                    complete = false;
+                    tracing::warn!(
+                        target: "codeg_lib::harness::extensions::store",
+                        "[extensions] {} could not be put back from {}: {error}",
+                        original.display(),
+                        aside.display()
+                    );
+                }
             }
         }
+        complete
     }
 
     /// Deletes what was set aside. Out of sight already: a delete that fails
@@ -578,7 +587,9 @@ impl SetAside {
 /// whatever was moved goes back and the error is
 /// [`InstallError::UninstallBlocked`], naming the directory: nothing of the
 /// extension is gone, and the uninstall can be asked again once the program
-/// let go (E2E-E W-1).
+/// let go (E2E-E W-1). When something moved cannot be put back either, the
+/// error is [`InstallError::Io`] instead: the extension is incomplete and
+/// its uninstall must still go through (the caller keeps the intent).
 pub fn set_aside_extension_files(
     layout: &ExtensionsLayout,
     guard: &StoreGuard,
@@ -611,7 +622,9 @@ pub fn set_aside_extension_files(
                 set_aside.moved.push((dir, aside));
             }
             Err(error) => {
-                set_aside.restore();
+                if !set_aside.restore() {
+                    return Err(InstallError::Io { path: dir, error });
+                }
                 return Err(InstallError::UninstallBlocked {
                     instance: instance.to_string(),
                     path: dir,
