@@ -27,6 +27,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use codeg_extension::api::logging::LogLevel;
 use codeg_extension::api::storage::SettingsValues;
 use codeg_extension::ids::{ActivationRef, ContentSha256, InstanceId};
 use codeg_extension::install::{now_ms, SettingsBinding, SettingsRepair};
@@ -1320,10 +1321,36 @@ async fn migrate(
                 .filter(|key| schema.field(key).is_some_and(|field| field.secret))
                 .map(|key| SettingsIssue::at(key.as_str(), SettingsProblem::SecretInValues))
                 .collect();
-            if !secret.is_empty() {
-                return Ok(Err(secret));
+            let checked = if secret.is_empty() {
+                validate_form_values(schema, &result, set_keys).map(|()| result)
+            } else {
+                Err(secret)
+            };
+            if let Err(issues) = &checked {
+                // E2E-A L3: the migration ran, but what it returned does not
+                // fit; the switch goes on needing repair. Say why, in the
+                // server's log and the extension's (keys and problems only,
+                // never values).
+                let listed = issues
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::settings",
+                    %instance,
+                    "[extensions] the settings migration returned settings the new version refuses: {listed}"
+                );
+                ctx.lifecycle.host_log(
+                    instance,
+                    LogLevel::Warn,
+                    &format!(
+                        "the settings migration returned settings this version refuses \
+                         ({listed}); the old settings are kept and need repair"
+                    ),
+                );
             }
-            Ok(validate_form_values(schema, &result, set_keys).map(|()| result))
+            Ok(checked)
         }
         Err(revoked @ LifecycleError::SwitchRevoked { .. }) => Err(InstallError::from(revoked)),
         Err(error) => {
@@ -1768,6 +1795,36 @@ mod tests {
             Some(2)
         );
         assert_eq!(kit.starts("acme.board"), starts + 1);
+    }
+
+    #[tokio::test]
+    async fn settings_invalid_migration_result_is_logged() {
+        // E2E-A L3: a migration that returns values the new schema refuses
+        // ends like a failed one (repair, old values kept) and says why in
+        // the extension's log, naming the key, never the value.
+        let kit = Kit::new().await;
+        let (spec, dir) = installed_with(
+            &kit,
+            json!({ "version": 1, "fields": [field("limit", "integer")] }),
+            json!({ "limit": 5 }),
+        )
+        .await;
+        next_version(
+            &dir,
+            json!({ "version": 2, "migrate": true, "fields": [field("limit", "string")] }),
+        );
+        kit.fake()
+            .set_migration_result(Ok(values(json!({ "limit": 6543 }))));
+        let done = kit.install(spec).await;
+        assert!(done.settings_need_repair);
+        assert_eq!(stored(&kit), values(json!({ "limit": 5 })));
+        let logged = kit.fake().host_logs();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let (logged_instance, level, message) = &logged[0];
+        assert_eq!(*logged_instance, instance("acme.board"));
+        assert_eq!(*level, LogLevel::Warn);
+        assert!(message.contains("limit"), "{message}");
+        assert!(!message.contains("6543"), "{message}");
     }
 
     #[tokio::test]

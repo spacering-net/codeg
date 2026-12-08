@@ -43,7 +43,7 @@ scripts/ext-fixtures/advance.sh                      # 「发布」下一版；-
 scripts/ext-fixtures/stop.sh                         # --sweep：连残留的扩展、MCP、agent 进程一起结束
 ```
 
-**codeg-cli**：`env.sh` 只导出 `CODEG_DATA_DIR`、清掉 `CODEG_URL`。扩展子命令（`extension install|dev|logs|…`）只在本机通道上（CLI 访问开关控制，`--enable` 已打开），`CODEG_URL` 会把 CLI 指到 Web API，那里没有扩展路由。Web API 用 `FX_CODEG_URL` + `Authorization: Bearer $FX_CODEG_TOKEN`。
+**codeg-cli**：`env.sh` 先清掉当前 shell 里**所有** `CODEG_*` 变量，再只导出 `CODEG_DATA_DIR`（和打好 SDK 包时的 `CODEG_EXT_SDK_SPEC`）。扩展子命令（`extension install|dev|logs|…`）只在本机通道上（CLI 访问开关控制，`--enable` 已打开），`CODEG_URL` 会把 CLI 指到 Web API，那里没有扩展路由；在真 Codeg 的会话里跑时环境里还有 `CODEG_CLI_ENDPOINT_FILE`、`CODEG_CLI_CALLER` 等，`codeg-cli` 会优先用它们、连到那个 Codeg（桌面应用）而不是这次起的服务。自己写驱动脚本、不 `source env.sh` 时也一样：调 CLI 前清掉全部 `CODEG_*`，再设 `CODEG_DATA_DIR`。Web API 用 `FX_CODEG_URL` + `Authorization: Bearer $FX_CODEG_TOKEN`。
 
 **重启**：不带 `--fresh` 时 Codeg 的数据和本机 SRN 的种子都保留（重新种子会给条目换 id，Codeg 会当成下架）；换检查点（`--cp`）必须 `--fresh`，两边一起重来。
 

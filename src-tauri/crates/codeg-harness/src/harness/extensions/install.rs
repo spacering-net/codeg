@@ -55,7 +55,7 @@ use super::eligibility::Ineligible;
 use super::secrets_index::{self, SecretBackend};
 use super::store::{self, StoreGuard};
 use super::transition::{self, hold, ActivationCause, ActivationResult, SwitchOp};
-use super::{view, ExtensionsCtx, InstallError};
+use super::{sources, view, ExtensionsCtx, InstallError};
 
 /// How often the sweeper looks for expired previews.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
@@ -99,6 +99,12 @@ pub struct PendingPreview {
     pub created_at_ms: u64,
     /// Cancels a confirm in progress when the preview is discarded.
     pub cancel: CancellationToken,
+    /// An index entry that follows the entry (plan §3.3: a moving
+    /// selector): any index spec except the one the installed record already
+    /// holds, i.e. a pick in the discovery page or an update (both the
+    /// entry's newest version), not a reinstall of the recorded version. A
+    /// newer version the index lists at confirm moves it.
+    pub follows_index_entry: bool,
 }
 
 impl PendingPreview {
@@ -283,6 +289,12 @@ async fn stage(
     let change = existing
         .as_ref()
         .map(|record| existing_change(record, spec, &staged));
+    // Decided by what was asked for, not by what the index says now: a
+    // version published while this one staged still moves a pick (E2E-A S1).
+    let follows_index_entry = matches!(spec, SourceSpec::Index { .. })
+        && existing
+            .as_ref()
+            .is_none_or(|record| record.source.spec != *spec);
     let source = source_view(spec, Some(&staged.resolved), index_name(ctx, spec));
     let preview = build_preview(&staged, source, existing.as_ref(), change);
     let preview_id = uuid::Uuid::new_v4().simple().to_string();
@@ -297,6 +309,7 @@ async fn stage(
         preview: preview.clone(),
         created_at_ms: now_ms(),
         cancel,
+        follows_index_entry,
     };
     hold(&ctx.previews.entries).insert(preview_id.clone(), pending);
     Ok(InstallPreviewResponse {
@@ -467,6 +480,34 @@ async fn commit(
                     pending.staged.resolved.label()
                 ),
             });
+        }
+    }
+    // An index entry that follows the entry: a newer version the index
+    // lists now moved it (E2E-A S1). Index metadata only: the newer
+    // version's own source is not asked.
+    if pending.follows_index_entry {
+        if let SourceSpec::Index {
+            index_url,
+            inner,
+            expect,
+        } = &pending.spec
+        {
+            // Also refuses an entry the index no longer lists as previewed.
+            let newest =
+                sources::index::newest_listed(index_url, inner, expect, &pending.cancel).await?;
+            let moved = newest.filter(|newest| {
+                newest.cmp_precedence(&expect.version) == std::cmp::Ordering::Greater
+            });
+            if let Some(newest) = moved {
+                return Err(InstallError::SelectorMoved {
+                    message: format!(
+                        "{} now offers {} {newest} (previewed: {})",
+                        pending.spec,
+                        expect.id,
+                        pending.staged.resolved.label()
+                    ),
+                });
+            }
         }
     }
     if pending.spec.channel() == InstallChannel::Official {
@@ -1147,6 +1188,125 @@ mod tests {
         assert_eq!(fetches(&kit), 1, "nothing downloaded again");
         assert_eq!(staging_left(&kit), 0);
         assert!(kit.records().get(&id("acme.board")).is_none());
+    }
+
+    /// An index entry `acme.board` 1.0.0 of the index at `index_url`, its
+    /// package served from `dir` (it comes from npm, as [`board_index`]
+    /// lists it: `@acme/board@1.0.0`).
+    fn serve_index_entry(kit: &Kit, dir: &std::path::Path, index_url: &str) -> SourceSpec {
+        let spec = SourceSpec::Index {
+            index_url: index_url.to_owned(),
+            inner: Box::new(SourceSpec::Npm {
+                package: "@acme/board".to_owned(),
+                selector: NpmSelector::Exact {
+                    version: PackageVersion::new(1, 0, 0),
+                },
+            }),
+            expect: IndexExpectation {
+                id: id("acme.board"),
+                version: PackageVersion::new(1, 0, 0),
+            },
+        };
+        let resolved = ResolvedSource::Index {
+            index_url: index_url.to_owned(),
+            id: id("acme.board"),
+            version: PackageVersion::new(1, 0, 0),
+            inner: Box::new(npm_resolved("1.0.0")),
+        };
+        kit.sources
+            .serve(FakePackage::new(spec.clone(), resolved, dir));
+        spec
+    }
+
+    /// An index listing `acme.board` at `versions` (newest first).
+    fn board_index(versions: &[&str]) -> Value {
+        json!({
+            "format": 1,
+            "extensions": [{
+                "id": "acme.board",
+                "title": { "en": "Board" },
+                "versions": versions
+                    .iter()
+                    .map(|at| json!({ "version": at, "source": { "npm": format!("@acme/board@{at}") } }))
+                    .collect::<Vec<_>>(),
+            }]
+        })
+    }
+
+    /// A local server answering every request with the current `index`.
+    async fn index_server(
+        index: Arc<Mutex<Value>>,
+    ) -> super::super::sources::fetch::test_server::TestServer {
+        use super::super::sources::fetch::test_server::{bytes_reply, TestServer};
+        TestServer::start(move |_| {
+            let value = index.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            bytes_reply(value.to_string().into_bytes())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn install_index_entry_refused_when_a_newer_version_is_published() {
+        // E2E-A S1 (plan §3.3): an index entry picked at its newest version
+        // is a moving selector; the index publishing a newer one (and
+        // keeping this one) before the confirm moves it.
+        super::super::sources::fetch::test_server::on_loopback(async {
+            let index = Arc::new(Mutex::new(board_index(&["1.0.0"])));
+            let server = index_server(index.clone()).await;
+            let kit = Kit::new().await;
+            let dir = kit.package("board", &minimal_manifest_json("acme.board"), &[]);
+            let spec = serve_index_entry(&kit, &dir, &server.url("/index.json"));
+            let preview = kit.preview(spec.clone()).await;
+            *index.lock().expect("index") = board_index(&["1.1.0", "1.0.0"]);
+            let refused = kit
+                .installer
+                .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+                .await;
+            match &refused {
+                Err(InstallError::SelectorMoved { message }) => {
+                    assert!(message.contains("1.1.0"), "{message}")
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(kit.records().get(&id("acme.board")).is_none());
+
+            // The index dropped the extension after the preview: moved too.
+            let preview = kit.preview(spec.clone()).await;
+            *index.lock().expect("index") = json!({ "format": 1, "extensions": [] });
+            let refused = kit
+                .installer
+                .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+                .await
+                .expect_err("dropped");
+            assert_eq!(refused.code(), "selectorMoved", "{refused}");
+
+            // The index unchanged since the preview: the entry installs.
+            *index.lock().expect("index") = board_index(&["1.0.0"]);
+            kit.install(spec).await;
+            assert_eq!(kit.record("acme.board").version.to_string(), "1.0.0");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn install_index_reinstall_of_the_recorded_version_is_not_moved() {
+        // Installing again exactly what the record holds (the repair of a
+        // changed install) asks for that version by name: a newer one in
+        // the index is no drift, and the index is not asked about it.
+        super::super::sources::fetch::test_server::on_loopback(async {
+            let index = Arc::new(Mutex::new(board_index(&["1.0.0"])));
+            let server = index_server(index.clone()).await;
+            let kit = Kit::new().await;
+            let dir = kit.package("board", &minimal_manifest_json("acme.board"), &[]);
+            let spec = serve_index_entry(&kit, &dir, &server.url("/index.json"));
+            kit.install(spec.clone()).await;
+            *index.lock().expect("index") = board_index(&["1.1.0", "1.0.0"]);
+            let asked = server.seen().len();
+            kit.install(spec).await;
+            assert_eq!(server.seen().len(), asked);
+            assert_eq!(kit.record("acme.board").version.to_string(), "1.0.0");
+        })
+        .await;
     }
 
     #[tokio::test]

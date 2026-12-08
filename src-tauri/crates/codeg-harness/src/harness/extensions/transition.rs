@@ -444,7 +444,9 @@ fn set_record_auto_answer(record: &mut InstallRecord, enabled: bool) {
 }
 
 /// Refreshes what the installer keeps in memory from the records: the
-/// auto-answer switches. Called after every committed write
+/// auto-answer switches, and the update checks still about what is
+/// installed (`update::forget_stale`: an update, a change of source or an
+/// uninstall drops the id's check). Called after every committed write
 /// (`store::update_records`) and at startup.
 pub(super) fn remember_records(ctx: &Arc<ExtensionsCtx>, records: &InstallRecords) {
     let switches: BTreeMap<ExtensionId, bool> = records
@@ -456,6 +458,7 @@ pub(super) fn remember_records(ctx: &Arc<ExtensionsCtx>, records: &InstallRecord
         .auto_answer
         .write()
         .unwrap_or_else(PoisonError::into_inner) = switches;
+    super::update::forget_stale(ctx, records);
 }
 
 /// Tells the interface the records (or one instance's state) changed, and
@@ -1567,6 +1570,7 @@ pub(super) mod test_kit {
     use std::time::Duration;
 
     use async_trait::async_trait;
+    use codeg_extension::api::logging::LogLevel;
     use codeg_extension::cli_wire::{InstallConfirmResponse, InstallPreviewResponse};
     use codeg_extension::gate::ExpectedActivation;
     use codeg_extension::grants::consent_sha256;
@@ -1779,6 +1783,10 @@ pub(super) mod test_kit {
 
         fn runtime_state(&self, instance: &InstanceId) -> RuntimeState {
             self.fake.runtime_state(instance)
+        }
+
+        fn host_log(&self, instance: &InstanceId, level: LogLevel, message: &str) {
+            self.fake.host_log(instance, level, message);
         }
     }
 

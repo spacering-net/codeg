@@ -6,7 +6,10 @@
 //!   sources (resolve, fetch), then requires the package to be the entry
 //!   (`IndexExpectation::matches`, else `SourceError::index_mismatch`). An
 //!   index entry is movable: confirm resolves it again. check_update
-//!   refetches the index and compares versions.
+//!   refetches the index and compares versions. An entry picked at its
+//!   newest version (not a recorded version installed again) follows the
+//!   entry: at confirm the installer asks [`newest_listed`] whether the
+//!   index has published a newer one since (plan §3.3, E2E-A S1).
 //! - The subscribed indexes (`IndexSubscription`) are a system setting in
 //!   the database (key [`INDEXES_SETTINGS_KEY`], D41: they go into backups
 //!   with the database, not with the extensions root). The last fetch of
@@ -477,6 +480,26 @@ pub async fn save_subscriptions(
         .map_err(|error| InstallError::Storage {
             message: format!("cannot store the index list: {error}"),
         })
+}
+
+/// Fetches the index at `index_url` again, requires it to still list
+/// `expect` with `inner` as its source ([`check_entry`]: else
+/// `SourceError::Drift`, read as `selectorMoved`), and returns the newest
+/// usable version it lists for the entry (what the discovery page and the
+/// update check offer). From the index metadata alone: nothing of a
+/// version's own source is asked.
+pub async fn newest_listed(
+    index_url: &str,
+    inner: &SourceSpec,
+    expect: &IndexExpectation,
+    cancel: &CancellationToken,
+) -> Result<Option<PackageVersion>, SourceError> {
+    let index = fetch_index(index_url, cancel).await?;
+    check_entry(&index, index_url, inner, expect)?;
+    Ok(index
+        .entry(&expect.id)
+        .and_then(|entry| newest_usable(index_url, entry))
+        .map(|(version, _)| version.version.clone()))
 }
 
 /// Fetches and parses one index file (also with `CODEG_HARNESS=off`: an

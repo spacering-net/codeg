@@ -212,6 +212,25 @@ fn not_found(registry: &str, message: String) -> SourceError {
     }
 }
 
+/// A registry's 401/403, pointing at where its token is set (E2E-A L2):
+/// "Extension sources" → npm. `has_token`: one was sent and refused.
+fn auth_required(error: SourceError, registry: &str, has_token: bool) -> SourceError {
+    match error {
+        SourceError::AuthRequired { host, .. } => SourceError::AuthRequired {
+            host,
+            hint: Some(if has_token {
+                format!(
+                    "the token set for the npm registry {registry} was refused; \
+                     check it in \"Extension sources\""
+                )
+            } else {
+                format!("set a token for the npm registry {registry} in \"Extension sources\"")
+            }),
+        },
+        other => other,
+    }
+}
+
 /// The packument's URL: `<registry>/<name>`, a scope's `/` written `%2F`.
 fn packument_url(registry: &str, package: &str) -> String {
     format!(
@@ -244,7 +263,7 @@ async fn get_packument(
             &config.url,
             format!("the npm package {package} is not on {}", config.url),
         ),
-        other => other,
+        other => auth_required(other, &config.url, config.token.is_some()),
     })
 }
 
@@ -420,6 +439,10 @@ async fn stage(
             registry,
             format!("the tarball of {} is not on {registry}", resolved.label()),
         ),
+        // Only the registry's own origin is the registry's token's business.
+        other if same_origin(tarball, &config.url) => {
+            auth_required(other, &config.url, bearer.is_some())
+        }
         other => other,
     })?;
     fetch::check_sri(integrity, &downloaded)?;
@@ -1298,6 +1321,43 @@ mod tests {
                 "{outcome:?}"
             );
             assert!(listing(&staging).is_empty(), "{:?}", listing(&staging));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn npm_auth_errors_point_to_the_token_setting() {
+        // E2E-A L2: a private registry's 401 says where the token is set
+        // ("Extension sources"), and a refused token says it was refused.
+        on_loopback(async {
+            let token = "npm_private_token_51ab0e";
+            let registry = FakeRegistry::start(Some(token)).await;
+            let package = "@acme/board";
+            registry.publish(
+                package,
+                "1.0.0",
+                package_tgz("acme.board", "1.0.0"),
+                &["latest"],
+            );
+            let spec = spec(package, NpmSelector::default());
+
+            let missing = source_for(registry.origin(), None)
+                .resolve(&spec, &ctx())
+                .await
+                .expect_err("no token");
+            assert_eq!(missing.code(), "authRequired");
+            let shown = missing.to_string();
+            assert!(shown.contains("needs an account"), "{shown}");
+            assert!(shown.contains("set a token"), "{shown}");
+            assert!(shown.contains("\"Extension sources\""), "{shown}");
+
+            let refused = source_for(registry.origin(), Some("npm_wrong_token_0b9e"))
+                .resolve(&spec, &ctx())
+                .await
+                .expect_err("wrong token");
+            let shown = refused.to_string();
+            assert!(shown.contains("was refused"), "{shown}");
+            assert!(!shown.contains("npm_wrong_token_0b9e"), "{shown}");
         })
         .await;
     }

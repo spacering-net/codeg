@@ -393,30 +393,33 @@ describe("harness extensions section", () => {
     expect(within(marks).getAllByRole("listitem")).toHaveLength(4)
   })
 
+  const available = {
+    kind: "available",
+    version: "1.1.0",
+    resolved: {
+      kind: "npm",
+      registry: "https://registry.npmjs.org",
+      package: "@acme/board",
+      version: "1.1.0",
+      tarball: "https://registry.npmjs.org/x.tgz",
+      integrity: "sha512-x",
+    },
+  } as const
+
   it("checks for updates now and shows the result", async () => {
     backend.answer("extensions_list", [listItem()])
     backend.answer("extensions_get", detailOf(listItem()))
+    const checkedAtMs = Date.now()
     backend.answer("extensions_check_updates", [
-      {
-        id: "acme.board",
-        check: {
-          kind: "available",
-          version: "1.1.0",
-          resolved: {
-            kind: "npm",
-            registry: "https://registry.npmjs.org",
-            package: "@acme/board",
-            version: "1.1.0",
-            tarball: "https://registry.npmjs.org/x.tgz",
-            integrity: "sha512-x",
-          },
-        },
-        checkedAtMs: Date.now(),
-      },
+      { id: "acme.board", check: available, checkedAtMs },
     ])
     renderSection()
     const user = await openDetail("Board")
 
+    // The backend keeps the result: the list read after the check has it.
+    backend.answer("extensions_list", [
+      listItem({ update: available, updateCheckedAtMs: checkedAtMs }),
+    ])
     await user.click(
       await screen.findByRole("button", { name: m.detail.updates.checkNow })
     )
@@ -428,6 +431,33 @@ describe("harness extensions section", () => {
     expect(backend.lastCall("extensions_check_updates")?.args).toEqual({
       id: "acme.board",
     })
+  })
+
+  it("follows the list row, not an earlier check, once the install changed", async () => {
+    // E2E-A F1: "Check now" found 1.1.0; the update installed it, and the
+    // backend dropped that check. The detail must not offer 1.1.0 again.
+    backend.answer("extensions_list", [listItem()])
+    backend.answer("extensions_get", detailOf(listItem()))
+    backend.answer("extensions_check_updates", [
+      { id: "acme.board", check: available, checkedAtMs: Date.now() },
+    ])
+    renderSection()
+    const user = await openDetail("Board")
+
+    backend.answer("extensions_list", [listItem({ version: "1.1.0" })])
+    await user.click(
+      await screen.findByRole("button", { name: m.detail.updates.checkNow })
+    )
+    // Settled (no longer "checking"): what the row says, which is nothing.
+    expect(await screen.findByText(m.detail.updates.never)).toBeInTheDocument()
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_list").length).toBeGreaterThan(1)
+    )
+    expect(
+      screen.queryByText(
+        fill(m.detail.updates.availableVersion, { version: "1.1.0" })
+      )
+    ).not.toBeInTheDocument()
   })
 
   it("restarts an errored extension", async () => {

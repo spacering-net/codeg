@@ -393,8 +393,12 @@ export function ExtensionDetailPane({
     item.status.kind !== "pendingCleanup" &&
     item.status.kind !== "switching" &&
     item.status.kind !== "stopping"
-  const checkedAt = check?.status?.checkedAtMs ?? item.updateCheckedAtMs
-  const latestCheck = check?.status?.check ?? item.update ?? null
+  // The settled result is the list row's: the backend drops a check of an
+  // install since updated or moved to another source (E2E-A F1), and the
+  // list is read again after every "Check now". The check's own state only
+  // says that it is running or why it failed.
+  const checkedAt = item.updateCheckedAtMs
+  const latestCheck = item.update ?? null
   const fields = detail?.manifest.contributes?.settings?.fields ?? []
   const secrets = fields.filter((field) => field.secret === true).length
 

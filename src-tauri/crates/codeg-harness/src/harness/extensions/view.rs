@@ -37,8 +37,8 @@ use codeg_extension::LocalizedText;
 use super::dev_link::{self, DevLinkState};
 use super::eligibility::{self, Ineligible};
 use super::guard;
-use super::transition::{self, hold};
-use super::{install, secrets_index, store, ExtensionsCtx, InstallError};
+use super::transition;
+use super::{install, secrets_index, store, update, ExtensionsCtx, InstallError};
 
 /// Icons larger than this are not inlined into a row.
 const MAX_ICON_BYTES: usize = 512 * 1024;
@@ -151,7 +151,7 @@ fn item_for_record(
     let blocked = blocked.or(remembered.as_ref());
     let status = status_of(record, blocked, &runtime, pending, switching);
     let manifest = package.manifest.as_ref();
-    let update = hold(&ctx.updates.results).get(&record.id).cloned();
+    let update = update::current(ctx, record);
     let official = record.channel() == InstallChannel::Official;
     let withdrawn = matches!(
         &record.suspension,

@@ -23,11 +23,11 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use codeg_extension::cli_wire::UpdatePreviewResponse;
-use codeg_extension::ids::ExtensionId;
+use codeg_extension::ids::{ContentSha256, ExtensionId};
 // CCR(K0b-rt-1): `ExtensionUpdateStatus` is in `codeg_extension::install::view`.
 use codeg_extension::install::{
-    now_ms, ExtensionUpdateStatus, GitRefResolution, InstallChannel, InstallRecord, NpmSelector,
-    ResolvedSource, SourceKind, SourceSpec, UpdateCheck,
+    now_ms, ExtensionUpdateStatus, GitRefResolution, InstallChannel, InstallRecord, InstallRecords,
+    NpmSelector, ResolvedSource, SourceKind, SourceProvenance, SourceSpec, UpdateCheck,
 };
 
 use crate::harness::types::Installed;
@@ -49,19 +49,70 @@ const RETRY_MS: u64 = 60 * 60 * 1000;
 /// store keeps the official answers on disk).
 #[derive(Debug, Default)]
 pub struct UpdateCache {
-    /// By extension id.
-    pub results: Mutex<BTreeMap<ExtensionId, ExtensionUpdateStatus>>,
+    /// By extension id: the last check and the install it was about.
+    pub results: Mutex<BTreeMap<ExtensionId, CheckedUpdate>>,
     /// The extension each official SRN item id was last reported for
     /// (`guard::official_items`): a late answer about an item whose install
     /// was replaced is still told apart.
     pub official: Mutex<BTreeMap<String, ExtensionId>>,
 }
 
-fn remember(ctx: &Arc<ExtensionsCtx>, rows: &[ExtensionUpdateStatus]) {
-    let mut results = hold(&ctx.updates.results);
-    for row in rows {
-        results.insert(row.id.clone(), row.clone());
+/// One remembered check, with the install it was made about: the installed
+/// revision and where it came from. An update, a change of source or an
+/// uninstall makes it stale (E2E-A F1): what it found is no longer news
+/// about what is installed, so it is neither shown nor counted as a recent
+/// check.
+#[derive(Debug, Clone)]
+pub struct CheckedUpdate {
+    /// The row as the check returned it.
+    pub row: ExtensionUpdateStatus,
+    content_sha256: ContentSha256,
+    source: SourceProvenance,
+}
+
+impl CheckedUpdate {
+    fn of(record: &InstallRecord, row: ExtensionUpdateStatus) -> Self {
+        Self {
+            row,
+            content_sha256: record.content_sha256.clone(),
+            source: record.source.clone(),
+        }
     }
+
+    /// Whether this check was about `record` as it is installed now.
+    pub fn is_about(&self, record: &InstallRecord) -> bool {
+        self.row.id == record.id
+            && self.content_sha256 == record.content_sha256
+            && self.source == record.source
+    }
+}
+
+fn remember(ctx: &Arc<ExtensionsCtx>, checked: Vec<CheckedUpdate>) {
+    let mut results = hold(&ctx.updates.results);
+    for entry in checked {
+        results.insert(entry.row.id.clone(), entry);
+    }
+}
+
+/// The remembered check of `record`, when it was about the install `record`
+/// describes (`None` after an update, a change of source, or before any
+/// check).
+pub fn current(ctx: &Arc<ExtensionsCtx>, record: &InstallRecord) -> Option<ExtensionUpdateStatus> {
+    hold(&ctx.updates.results)
+        .get(&record.id)
+        .filter(|entry| entry.is_about(record))
+        .map(|entry| entry.row.clone())
+}
+
+/// Drops the remembered checks that no longer describe an install in
+/// `records`: the id was uninstalled, or its revision or source was
+/// switched (E2E-A F1). Called with every committed write of the records
+/// and at startup (`transition::remember_records`); the scheduler, kicked
+/// by the same commit (`transition::announce`), checks the new install at
+/// its next look because nothing is known of it. Synchronous, no I/O.
+pub(super) fn forget_stale(ctx: &Arc<ExtensionsCtx>, records: &InstallRecords) {
+    hold(&ctx.updates.results)
+        .retain(|id, entry| records.get(id).is_some_and(|record| entry.is_about(record)));
 }
 
 /// Whether `record`'s source is never checked (a directory, an archive URL).
@@ -108,18 +159,21 @@ pub async fn check(
             })?],
         None => records.extensions.values().cloned().collect(),
     };
-    let mut rows = Vec::with_capacity(selected.len());
+    let mut checked = Vec::with_capacity(selected.len());
     for record in &selected {
-        rows.push(check_one(ctx, record).await);
+        checked.push(CheckedUpdate::of(record, check_one(ctx, record).await));
     }
-    remember(ctx, &rows);
+    let rows = checked.iter().map(|entry| entry.row.clone()).collect();
+    remember(ctx, checked);
     Ok(rows)
 }
 
 /// The scheduler's share (D30): the self-installed extensions whose last
 /// check is a day old (a failed one, an hour), or that were never checked
-/// (installed since), are checked now. Official installs are asked about by
-/// the Harness check itself. Never fails: rows carry the errors.
+/// (installed, updated or moved to another source since: a check of the
+/// install before does not count), are checked now. Official installs are
+/// asked about by the Harness check itself. Never fails: rows carry the
+/// errors.
 pub(super) async fn check_self_installed(ctx: &Arc<ExtensionsCtx>) {
     let records = match store::load_records(ctx).await {
         Ok(records) => records,
@@ -139,26 +193,34 @@ pub(super) async fn check_self_installed(ctx: &Arc<ExtensionsCtx>) {
             .values()
             .filter(|record| record.channel() == InstallChannel::SelfInstalled)
             .filter(|record| !never_checked(record))
-            .filter(|record| match results.get(&record.id) {
-                None => true,
-                Some(last) => {
-                    let age = now.saturating_sub(last.checked_at_ms);
-                    age >= DAILY_MS || (last.error.is_some() && age >= RETRY_MS)
+            .filter(|record| {
+                match results
+                    .get(&record.id)
+                    .filter(|entry| entry.is_about(record))
+                {
+                    None => true,
+                    Some(last) => {
+                        let age = now.saturating_sub(last.row.checked_at_ms);
+                        age >= DAILY_MS || (last.row.error.is_some() && age >= RETRY_MS)
+                    }
                 }
             })
             .cloned()
             .collect()
     };
-    let mut rows = Vec::with_capacity(due.len());
+    let mut checked = Vec::with_capacity(due.len());
     for record in &due {
-        rows.push(check_one(ctx, record).await);
+        checked.push(CheckedUpdate::of(record, check_one(ctx, record).await));
     }
-    remember(ctx, &rows);
+    remember(ctx, checked);
 }
 
 /// The remembered results, without checking.
 pub fn last_results(ctx: &Arc<ExtensionsCtx>) -> Vec<ExtensionUpdateStatus> {
-    hold(&ctx.updates.results).values().cloned().collect()
+    hold(&ctx.updates.results)
+        .values()
+        .map(|entry| entry.row.clone())
+        .collect()
 }
 
 /// The spec that installs what `found` reports for `record` (the recorded
@@ -228,12 +290,15 @@ pub async fn preview_update(
     let found = ctx.sources.check_update(&record.source, &sources).await;
     remember(
         ctx,
-        &[ExtensionUpdateStatus {
-            id: id.clone(),
-            check: found.as_ref().ok().cloned(),
-            error: found.as_ref().err().map(ToString::to_string),
-            checked_at_ms: now_ms(),
-        }],
+        vec![CheckedUpdate::of(
+            &record,
+            ExtensionUpdateStatus {
+                id: id.clone(),
+                check: found.as_ref().ok().cloned(),
+                error: found.as_ref().err().map(ToString::to_string),
+                checked_at_ms: now_ms(),
+            },
+        )],
     );
     let found = found?;
     let spec = match (&record.source.spec, &found) {
@@ -551,6 +616,145 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         assert_eq!(after, installs);
+    }
+
+    /// The list row's update of `raw`.
+    async fn listed_update(kit: &Kit, raw: &str) -> Option<UpdateCheck> {
+        kit.installer
+            .list()
+            .await
+            .expect("list")
+            .into_iter()
+            .find(|item| item.instance == codeg_extension::ids::InstanceId::installed(id(raw)))
+            .expect("listed")
+            .update
+    }
+
+    #[tokio::test]
+    async fn update_installed_update_clears_the_available_row() {
+        // E2E-A F1: once the offered version is installed, the row stops
+        // offering it, and the scheduler checks the new install at once.
+        let kit = Kit::new().await;
+        let tag = npm_spec("@acme/board", NpmSelector::default());
+        let dir = package(&kit, "board", "acme.board", "1.2.0");
+        npm_install(&kit, &dir, &tag, "1.2.0").await;
+        let newer = package(&kit, "board-next", "acme.board", "1.3.0");
+        kit.sources.serve(FakePackage::new(
+            tag.clone(),
+            npm_resolved("@acme/board", "1.3.0"),
+            &newer,
+        ));
+        kit.sources.set_update(
+            &tag,
+            UpdateCheck::Available {
+                version: Some(PackageVersion::new(1, 3, 0)),
+                resolved: Box::new(npm_resolved("@acme/board", "1.3.0")),
+            },
+        );
+        check(&kit.ctx, None).await.expect("check");
+        assert!(matches!(
+            listed_update(&kit, "acme.board").await,
+            Some(UpdateCheck::Available { .. })
+        ));
+        let staged = match preview_update(&kit.ctx, &id("acme.board"))
+            .await
+            .expect("preview update")
+        {
+            UpdatePreviewResponse::Available { staged } => staged,
+            other => panic!("an update: {other:?}"),
+        };
+        kit.installer
+            .confirm_install(&staged.preview_id, &staged.preview.consent_sha256)
+            .await
+            .expect("confirm");
+        assert_eq!(kit.record("acme.board").version.to_string(), "1.3.0");
+        assert_eq!(listed_update(&kit, "acme.board").await, None);
+        assert!(last_results(&kit.ctx).is_empty());
+
+        kit.sources.set_update(&tag, UpdateCheck::UpToDate);
+        let before = update_checks(&kit.sources);
+        check_self_installed(&kit.ctx).await;
+        assert_eq!(update_checks(&kit.sources), before + 1, "checked at once");
+        assert_eq!(
+            listed_update(&kit, "acme.board").await,
+            Some(UpdateCheck::UpToDate)
+        );
+    }
+
+    #[tokio::test]
+    async fn update_source_change_and_uninstall_drop_the_old_row() {
+        let kit = Kit::new().await;
+        let tag = npm_spec("@acme/board", NpmSelector::default());
+        let dir = package(&kit, "board", "acme.board", "1.2.0");
+        npm_install(&kit, &dir, &tag, "1.2.0").await;
+        kit.sources.set_update(
+            &tag,
+            UpdateCheck::Available {
+                version: Some(PackageVersion::new(1, 3, 0)),
+                resolved: Box::new(npm_resolved("@acme/board", "1.3.0")),
+            },
+        );
+        check(&kit.ctx, None).await.expect("check");
+        assert_eq!(last_results(&kit.ctx).len(), 1);
+
+        // The same id from a directory: the npm check is not about it.
+        let local = package(&kit, "board-local", "acme.board", "1.2.1");
+        let spec = kit.serve(&local);
+        kit.install(spec).await;
+        assert_eq!(kit.record("acme.board").source.kind(), SourceKind::Dir);
+        assert_eq!(listed_update(&kit, "acme.board").await, None);
+        assert!(last_results(&kit.ctx).is_empty());
+
+        let rows = check(&kit.ctx, None).await.expect("check");
+        assert_eq!(rows[0].check, Some(UpdateCheck::NotChecked));
+        kit.installer
+            .uninstall(&id("acme.board"))
+            .await
+            .expect("uninstall");
+        assert!(last_results(&kit.ctx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn update_late_check_of_a_replaced_install_is_not_shown() {
+        // A check that started before an update and answered after it is
+        // about the old install: neither shown nor counted as a check of
+        // the new one.
+        let kit = Kit::new().await;
+        let tag = npm_spec("@acme/board", NpmSelector::default());
+        let dir = package(&kit, "board", "acme.board", "1.2.0");
+        npm_install(&kit, &dir, &tag, "1.2.0").await;
+        let old = kit.record("acme.board");
+        let newer = package(&kit, "board-next", "acme.board", "1.3.0");
+        kit.sources.serve(FakePackage::new(
+            tag.clone(),
+            npm_resolved("@acme/board", "1.3.0"),
+            &newer,
+        ));
+        kit.install(tag.clone()).await;
+        assert_eq!(kit.record("acme.board").version.to_string(), "1.3.0");
+        remember(
+            &kit.ctx,
+            vec![CheckedUpdate::of(
+                &old,
+                ExtensionUpdateStatus {
+                    id: id("acme.board"),
+                    check: Some(UpdateCheck::Available {
+                        version: Some(PackageVersion::new(1, 3, 0)),
+                        resolved: Box::new(npm_resolved("@acme/board", "1.3.0")),
+                    }),
+                    error: None,
+                    checked_at_ms: now_ms(),
+                },
+            )],
+        );
+        assert_eq!(listed_update(&kit, "acme.board").await, None);
+        let before = update_checks(&kit.sources);
+        check_self_installed(&kit.ctx).await;
+        assert_eq!(update_checks(&kit.sources), before + 1);
+        assert_eq!(
+            listed_update(&kit, "acme.board").await,
+            Some(UpdateCheck::UpToDate)
+        );
     }
 
     #[tokio::test]

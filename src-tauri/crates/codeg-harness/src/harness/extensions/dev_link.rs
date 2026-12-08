@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use codeg_extension::api::logging::LogLevel;
 use codeg_extension::cli_wire::{DevLinkResponse, DevUnlinkResponse, ExtensionPreview, SourceView};
 use codeg_extension::grants::{diff_grants, grants_sha256, GrantDiff, GrantSet};
 use codeg_extension::ids::{ActivationRef, ConsentSha256, ExtensionId, InstanceId, LinkGeneration};
@@ -660,26 +661,39 @@ pub async fn handle_reload(
         return Ok(ReloadOutcome::Stale);
     }
     let stopped = |message: String| ReloadOutcome::Stopped { message };
+    // Why the link stays stopped goes into its log too (E2E-A L1): `dev`
+    // follows that log, and the runtime only saw a reload's stop.
+    let tell = |message: &str| ctx.lifecycle.host_log(&instance, LogLevel::Warn, message);
     let package = match inspected {
         Ok(package) if package.manifest.id == id => package,
         Ok(package) => {
             transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
-            transition::announce(ctx, Some(&instance));
-            return Ok(stopped(format!(
+            let message = format!(
                 "the linked folder now holds {}, not {id}",
                 package.manifest.id
-            )));
+            );
+            tell(&format!("stopped: {message}"));
+            transition::announce(ctx, Some(&instance));
+            return Ok(stopped(message));
         }
         Err(error) => {
             transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
+            let message = error.to_string();
+            tell(&format!(
+                "stopped: the linked folder cannot be loaded: {message}"
+            ));
             transition::announce(ctx, Some(&instance));
-            return Ok(stopped(error.to_string()));
+            return Ok(stopped(message));
         }
     };
     let grants = package.manifest.grants();
     if let Some(changes) = eligibility::dev_grant_change(link.confirmed_grants.as_ref(), &grants) {
         transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
         require_consent(ctx, &id, request.generation);
+        tell(&format!(
+            "stopped: the grants in the manifest changed; run `codeg-cli extension dev {}` again to confirm them",
+            link.path.display()
+        ));
         transition::announce(ctx, Some(&instance));
         return Ok(ReloadOutcome::ConsentRequired { changes });
     }
@@ -842,6 +856,43 @@ mod tests {
         assert!(row.dev.expect("dev").consent_required);
         linked(&kit, &dir).await;
         assert_eq!(kit.starts("dev:acme.board"), 2, "confirmed and started");
+    }
+
+    #[tokio::test]
+    async fn dev_link_stop_reasons_reach_the_instance_log() {
+        // E2E-A L1: `extension dev` follows the instance's log; a reload
+        // that leaves the link stopped says why there, not only in the
+        // list's status.
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        let generation = linked(&kit, &dir).await;
+        let mut changed = code_manifest_json("acme.board");
+        changed["capabilities"] = json!(["notify"]);
+        write_package(&dir, &changed, &[]).expect("grant change");
+        handle_reload(&kit.ctx, reload(generation))
+            .await
+            .expect("reload");
+        let logged = kit.fake().host_logs();
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let (logged_instance, level, message) = &logged[0];
+        assert_eq!(*logged_instance, instance("dev:acme.board"));
+        assert_eq!(*level, LogLevel::Warn);
+        assert!(message.contains("grants"), "{message}");
+        assert!(message.contains("codeg-cli extension dev"), "{message}");
+
+        // Confirmed again, then the folder stops being a package.
+        let generation = linked(&kit, &dir).await;
+        fs::write(dir.join("codeg-extension.json"), b"{ not json").expect("break");
+        let outcome = handle_reload(&kit.ctx, reload(generation))
+            .await
+            .expect("reload");
+        assert!(
+            matches!(outcome, ReloadOutcome::Stopped { .. }),
+            "{outcome:?}"
+        );
+        let logged = kit.fake().host_logs();
+        assert_eq!(logged.len(), 2, "{logged:?}");
+        assert!(logged[1].2.starts_with("stopped: "), "{:?}", logged[1]);
     }
 
     #[tokio::test]
