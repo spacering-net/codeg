@@ -182,7 +182,17 @@ export interface ExtensionSlashCommandRequest {
   args: string
   /** The whole draft, as it was when the command was chosen. */
   draft: string
+  /** Applies this request's draft result instead of the hook's `onResult`
+   *  (each request carries its own insertion spot). */
+  onResult?: (result: SlashCommandResult) => void
 }
+
+/**
+ * Captures the host's context when a request is sent; the returned check
+ * says whether the host is still there (same tab, same workspace, still
+ * mounted). A late answer is dropped when it says no.
+ */
+export type CaptureMountContext = () => () => boolean
 
 export interface UseExtensionSlashCommandRowsOptions {
   /** What follows `/` in the draft so far. */
@@ -197,6 +207,9 @@ export interface UseExtensionSlashCommandRowsOptions {
   /** Applies a chosen command's `clear`, `insertText` or `replaceDraft`
    *  result to the draft. `runCommand` and `openPanel` are handled here. */
   onResult?: (result: SlashCommandResult) => void
+  /** The host's own context check, on top of the conversation, folder,
+   *  activation and mount checks made here. */
+  captureContext?: CaptureMountContext
 }
 
 export interface ExtensionSlashCommands {
@@ -239,6 +252,7 @@ export function useExtensionSlashCommandRows({
   folderPath,
   active = true,
   onResult,
+  captureContext,
 }: UseExtensionSlashCommandRowsOptions): ExtensionSlashCommands {
   const extensions = useEnabledExtensions()
   const text = useExtensionText()
@@ -295,9 +309,14 @@ export function useExtensionSlashCommandRows({
   }, [active, offered, filter, text, nameOf])
 
   // What an answer is checked against when it arrives.
-  const latestRef = useRef({ conversationId, onResult })
+  const latestRef = useRef({
+    conversationId,
+    folderPath,
+    onResult,
+    captureContext,
+  })
   useEffect(() => {
-    latestRef.current = { conversationId, onResult }
+    latestRef.current = { conversationId, folderPath, onResult, captureContext }
   })
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -310,11 +329,15 @@ export function useExtensionSlashCommandRows({
   const choose = useCallback(
     (row: ExtensionSlashCommandRow, request: ExtensionSlashCommandRequest) => {
       const { instance, activation } = row.extension
-      const sentFor = latestRef.current.conversationId
+      const sentFor = latestRef.current
+      const hostStillThere = sentFor.captureContext?.() ?? (() => true)
+      const applyDraft = request.onResult ?? sentFor.onResult
       const extensionName = nameOf(row.extension)
       const current = () =>
         mountedRef.current &&
-        latestRef.current.conversationId === sentFor &&
+        latestRef.current.conversationId === sentFor.conversationId &&
+        latestRef.current.folderPath === sentFor.folderPath &&
+        hostStillThere() &&
         useExtensionsStore.getState().extensions.get(instance)?.activation ===
           activation
       const input: SlashCommandInput = {
@@ -338,7 +361,7 @@ export function useExtensionSlashCommandRows({
           case "clear":
           case "insertText":
           case "replaceDraft":
-            latestRef.current.onResult?.(result)
+            applyDraft?.(result)
             return
         }
       }

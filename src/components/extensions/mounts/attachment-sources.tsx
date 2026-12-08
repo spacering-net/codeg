@@ -38,6 +38,7 @@ import {
 import {
   mountsOf,
   useMountContext,
+  type CaptureMountContext,
   type MountContext,
 } from "@/components/extensions/mounts/slash-commands"
 import { contribRequest } from "@/lib/extensions/api"
@@ -77,6 +78,11 @@ export interface ExtensionAttachmentSourceItemsProps {
   folderPath: string | null
   /** Attaches a resolved item's text snapshot. */
   onAttach?: (attachment: AttachmentResolveResult) => void
+  /** The host's context check (same tab, same workspace, still mounted),
+   *  captured when an item is chosen: a snapshot, or its error, arriving
+   *  after the host moved on is dropped. The menu itself closes on
+   *  choosing, so this is the host's to say. */
+  captureContext?: CaptureMountContext
 }
 
 /** The menu items of the extensions' attachment sources. */
@@ -84,6 +90,7 @@ export function ExtensionAttachmentSourceItems({
   conversationId,
   folderPath,
   onAttach,
+  captureContext,
 }: ExtensionAttachmentSourceItemsProps) {
   const extensions = useEnabledExtensions()
   const context = useMountContext(conversationId, folderPath)
@@ -120,16 +127,35 @@ export function ExtensionAttachmentSourceItems({
           source={source}
           context={context}
           onAttach={onAttach}
+          captureContext={captureContext}
         />
       ))}
     </>
   )
 }
 
+/** A search's state; `key` names the query, context and activation its
+ *  items answer (`searchKey`): items are shown and chosen only while it is
+ *  the current one. */
 type SearchState =
-  | { status: "idle" | "loading"; items: AttachmentItem[] }
-  | { status: "ready"; items: AttachmentItem[] }
-  | { status: "error"; items: AttachmentItem[]; message: string }
+  | { status: "idle" | "loading"; key: string; items: AttachmentItem[] }
+  | { status: "ready"; key: string; items: AttachmentItem[] }
+  | { status: "error"; key: string; items: AttachmentItem[]; message: string }
+
+const IDLE_SEARCH: SearchState = { status: "idle", key: "", items: [] }
+
+function searchKey(
+  query: string,
+  context: MountContext,
+  activation: string
+): string {
+  return JSON.stringify([
+    query,
+    context.conversationId ?? null,
+    context.folderId ?? null,
+    activation,
+  ])
+}
 
 function AttachmentSourceMenu({
   sourceKey,
@@ -137,22 +163,21 @@ function AttachmentSourceMenu({
   source,
   context,
   onAttach,
+  captureContext,
 }: {
   sourceKey: string
   extension: ExtensionContributions
   source: AttachmentSourceContribution
   context: MountContext
   onAttach?: (attachment: AttachmentResolveResult) => void
+  captureContext?: CaptureMountContext
 }) {
   const t = useTranslations("extensions.B1")
   const text = useExtensionText()
   const nameOf = useExtensionName()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
-  const [search, setSearch] = useState<SearchState>({
-    status: "idle",
-    items: [],
-  })
+  const [search, setSearch] = useState<SearchState>(IDLE_SEARCH)
   const inputRef = useRef<HTMLInputElement>(null)
   // Bumped by every search and every cleanup: an answer whose number is not
   // the latest is for an older query, a closed menu, or another context.
@@ -162,6 +187,10 @@ function AttachmentSourceMenu({
   const sourceId = source.id
   const title = text(source.title)
   const extensionName = nameOf(extension)
+  const currentKey = searchKey(query, context, activation)
+  // Items of another query, context or activation are never shown (nor
+  // chosen, by click or by Enter): the list waits for the current answer.
+  const items = search.key === currentKey ? search.items : []
   const isActivation = useCallback(
     () =>
       useExtensionsStore.getState().extensions.get(instance)?.activation ===
@@ -176,7 +205,12 @@ function AttachmentSourceMenu({
     const delay = query === "" ? 0 : ATTACHMENT_SEARCH_DEBOUNCE_MS
     const timer = setTimeout(() => {
       if (seq !== searchSeqRef.current) return
-      setSearch((previous) => ({ status: "loading", items: previous.items }))
+      const key = searchKey(query, context, activation)
+      setSearch((previous) => ({
+        status: "loading",
+        key,
+        items: previous.key === key ? previous.items : [],
+      }))
       const input: AttachmentSearchInput = { query, ...context }
       contribRequest({
         instance,
@@ -189,6 +223,7 @@ function AttachmentSourceMenu({
           const result = unwrapCallOutcome(outcome) as AttachmentSearchResult
           setSearch({
             status: "ready",
+            key,
             items: result.items.slice(0, MAX_RESULTS),
           })
         })
@@ -196,6 +231,7 @@ function AttachmentSourceMenu({
           if (seq !== searchSeqRef.current || !isActivation()) return
           setSearch({
             status: "error",
+            key,
             items: [],
             message: extensionCommandErrorMessage(error),
           })
@@ -205,7 +241,7 @@ function AttachmentSourceMenu({
       clearTimeout(timer)
       searchSeqRef.current += 1
     }
-  }, [open, query, context, instance, sourceId, isActivation])
+  }, [open, query, context, instance, activation, sourceId, isActivation])
 
   useEffect(() => {
     if (!open) return
@@ -219,15 +255,17 @@ function AttachmentSourceMenu({
     setOpen(next)
     if (!next) {
       setQuery("")
-      setSearch({ status: "idle", items: [] })
+      setSearch(IDLE_SEARCH)
     }
   }, [])
 
   const resolve = useCallback(
     (item: AttachmentItem) => {
-      // The callback the item was chosen with: the host compares it with
-      // where its input is when the snapshot arrives.
+      // The callback and the host context the item was chosen with; the
+      // menu (and this component) is gone by the time the answer comes.
       const attach = onAttach
+      const hostStillThere = captureContext?.() ?? (() => true)
+      const current = () => isActivation() && hostStillThere()
       const input: AttachmentResolveInput = { itemId: item.id, ...context }
       contribRequest({
         instance,
@@ -236,19 +274,28 @@ function AttachmentSourceMenu({
         input,
       })
         .then((outcome) => {
-          if (!isActivation()) return
+          if (!current()) return
           const result = unwrapCallOutcome(outcome) as AttachmentResolveResult
           attach?.(result)
         })
         .catch((error: unknown) => {
-          if (!isActivation()) return
+          if (!current()) return
           console.error("[Extensions] attachment failed:", error)
           toast.error(t("attachFailed", { extension: extensionName }), {
             description: extensionCommandErrorMessage(error),
           })
         })
     },
-    [onAttach, context, instance, sourceId, isActivation, t, extensionName]
+    [
+      onAttach,
+      captureContext,
+      context,
+      instance,
+      sourceId,
+      isActivation,
+      t,
+      extensionName,
+    ]
   )
 
   const placeholder = text(source.placeholder) || t("searchPlaceholder")
@@ -311,7 +358,7 @@ function AttachmentSourceMenu({
           />
         </div>
         <div className="flex-1 overflow-y-auto p-1">
-          {search.status === "error" ? (
+          {search.key === currentKey && search.status === "error" ? (
             <div
               role="alert"
               className="px-3 py-4 text-center text-xs text-destructive"
@@ -321,15 +368,17 @@ function AttachmentSourceMenu({
                 {search.message}
               </div>
             </div>
-          ) : search.items.length === 0 ? (
+          ) : items.length === 0 ? (
             <div
               role="status"
               className="px-3 py-6 text-center text-xs text-muted-foreground"
             >
-              {search.status === "ready" ? t("searchEmpty") : t("searching")}
+              {search.key === currentKey && search.status === "ready"
+                ? t("searchEmpty")
+                : t("searching")}
             </div>
           ) : (
-            search.items.map((item) => (
+            items.map((item) => (
               <DropdownMenuItem
                 key={item.id}
                 onClick={() => resolve(item)}

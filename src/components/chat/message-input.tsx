@@ -531,23 +531,35 @@ export function MessageInput({
     appendTextSnapshotAttachment,
   } = attach
 
-  // Extension mount points' edits to the draft (plan §8.5). An attachment
-  // source's snapshot arrives after the "+" menu closed: it is attached only
-  // while the input is still on the conversation it was chosen in (the
-  // callback below is the one the item was chosen with). A button's text goes
-  // in at the caret. Neither sends anything.
-  const latestConversationIdRef = useRef(conversationId)
+  // Extension mount points' edits to the draft (plan §8.5). Their answers
+  // come late (a slash command's result, an attachment source's snapshot
+  // after the "+" menu closed), so each request captures this composer's
+  // context: a generation that moves on whenever the conversation, the
+  // workspace folder or the active tab changes, and when the composer
+  // unmounts. An answer for a generation that has passed is dropped (plan
+  // §8.5: switching workspace or conversation drops late results). A
+  // button's text goes in at the caret. Nothing is sent.
+  const extensionContextGenerationRef = useRef(0)
   useEffect(() => {
-    latestConversationIdRef.current = conversationId
-  })
+    extensionContextGenerationRef.current += 1
+  }, [conversationId, defaultPath, isActive])
+  useEffect(
+    () => () => {
+      extensionContextGenerationRef.current += 1
+    },
+    []
+  )
+  const captureExtensionContext = useCallback(() => {
+    const generation = extensionContextGenerationRef.current
+    return () => extensionContextGenerationRef.current === generation
+  }, [])
   const handleExtensionAttach = useCallback(
     (attachment: AttachmentResolveResult) => {
-      if (latestConversationIdRef.current !== conversationId) return
       appendTextSnapshotAttachment(attachment)
       const editor = editorRef.current?.getEditor()
       if (editor) setComposerEmpty(isComposerEmpty(editor))
     },
-    [appendTextSnapshotAttachment, conversationId]
+    [appendTextSnapshotAttachment]
   )
   const handleExtensionInsertText = useCallback((text: string) => {
     const handle = editorRef.current
@@ -1135,27 +1147,27 @@ export function MessageInput({
   // `/name args` text and asks the extension, whose answer edits the draft
   // here (or runs a command / opens a panel there). Nothing is sent. While
   // extensions are off there are none and the menu behaves as before.
-  // Where an `insertText` answer goes: the spot the `/name args` text was
-  // removed from, while the document is still the one it was removed from
-  // (else the caret).
-  const extensionSlashSpotRef = useRef<{
-    doc: Editor["state"]["doc"]
-    pos: number
-  } | null>(null)
+  // `spot` is where that request's `insertText` answer goes: the place its
+  // `/name args` text was removed from, while the document is still the one
+  // it was removed from; else the caret (collapsed, so a selection made
+  // meanwhile is never replaced). Each request carries its own spot.
   const applyExtensionSlashResult = useCallback(
-    (result: SlashCommandResult) => {
+    (
+      result: SlashCommandResult,
+      spot: { doc: Editor["state"]["doc"]; pos: number } | null
+    ) => {
       const handle = editorRef.current
       const editor = handle?.getEditor()
-      const spot = extensionSlashSpotRef.current
-      extensionSlashSpotRef.current = null
       if (!handle || !editor) return
       if (result.kind === "replaceDraft") {
         handle.setText(result.text)
         handle.focus()
       } else if (result.kind === "insertText") {
-        if (spot && spot.doc === editor.state.doc) {
-          editor.chain().setTextSelection(spot.pos).run()
-        }
+        const pos =
+          spot && spot.doc === editor.state.doc
+            ? spot.pos
+            : editor.state.selection.to
+        editor.chain().setTextSelection(pos).run()
         // `\n` → hard breaks, as a paste or a quick message inserts.
         handle.insertTextAtCursor(result.text)
       } else {
@@ -1175,7 +1187,7 @@ export function MessageInput({
     conversationId: conversationId ?? null,
     folderPath: defaultPath ?? null,
     active: slashMenuOpen && slashTriggerChar === "/",
-    onResult: applyExtensionSlashResult,
+    captureContext: captureExtensionContext,
   })
   const slashAutocompleteCount =
     filteredSlashCommands.length +
@@ -1379,20 +1391,24 @@ export function MessageInput({
   // An extension slash command (plan §8.5): remove the live `/…` token and the
   // rest of its line (the command's `args`) first, close the menu, then ask
   // the extension with the draft as it was. Its answer comes back through
-  // `applyExtensionSlashResult`; nothing is sent to the agent.
+  // `applyExtensionSlashResult`; nothing is sent to the agent. Only with a
+  // live `/` token right before a collapsed caret: a menu left open while the
+  // caret moved elsewhere just closes, deleting nothing.
   const handleExtensionSlashSelect = useCallback(
     (row: ExtensionSlashCommandRow) => {
       const editor = editorRef.current?.getEditor()
       if (!editor) return
+      const { selection } = editor.state
+      const { $from } = selection
+      const before = selection.empty
+        ? $from.parent.textBetween(0, $from.parentOffset, undefined, " ")
+        : ""
+      const match = before.match(/(^|\s)(\/)(\S*)$/)
+      if (!match) {
+        closeSlashMenu()
+        return
+      }
       const draft = serializeDocToText(editor.state.doc)
-      const { $from } = editor.state.selection
-      const before = $from.parent.textBetween(
-        0,
-        $from.parentOffset,
-        undefined,
-        " "
-      )
-      const match = before.match(/(^|\s)([/$])(\S*)$/)
       // One character per inline leaf (a badge, a hard break), so string
       // offsets are document offsets; the line ends at the first leaf.
       const rest = $from.parent.textBetween(
@@ -1403,19 +1419,19 @@ export function MessageInput({
       )
       const lineEnd = rest.indexOf("\n")
       const argsText = lineEnd === -1 ? rest : rest.slice(0, lineEnd)
-      const from = match
-        ? $from.pos - (match[2].length + match[3].length)
-        : $from.pos
+      const from = $from.pos - (match[2].length + match[3].length)
       const to = $from.pos + argsText.length
-      if (to > from) {
-        editor.chain().focus().deleteRange({ from, to }).run()
-      }
-      extensionSlashSpotRef.current = { doc: editor.state.doc, pos: from }
+      editor.chain().focus().deleteRange({ from, to }).run()
+      const spot = { doc: editor.state.doc, pos: from }
       setComposerEmpty(isComposerEmpty(editor))
       closeSlashMenu()
-      chooseExtensionSlash(row, { args: argsText.trim(), draft })
+      chooseExtensionSlash(row, {
+        args: argsText.trim(),
+        draft,
+        onResult: (result) => applyExtensionSlashResult(result, spot),
+      })
     },
-    [closeSlashMenu, chooseExtensionSlash]
+    [closeSlashMenu, chooseExtensionSlash, applyExtensionSlashResult]
   )
 
   // Plain-text rendering of the editor's current selection, for the right-click
@@ -2481,6 +2497,7 @@ export function MessageInput({
                         conversationId={conversationId ?? null}
                         folderPath={defaultPath ?? null}
                         onAttach={handleExtensionAttach}
+                        captureContext={captureExtensionContext}
                       />
                     }
                   />

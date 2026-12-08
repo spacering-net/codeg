@@ -1457,11 +1457,14 @@ export function useComposerAttachments({
   // uri only names the snapshot (`codeg://attachment/<name>`); nothing reads
   // it back. An agent that does not take embedded context gets the text as
   // LITERAL prose instead (node by node, never parsed as HTML or as
-  // serialized references), headed by the name.
+  // serialized references), headed by the name. Either goes in at the caret.
   const appendTextSnapshotAttachment = useCallback(
     (snapshot: { name: string; text: string; mimeType?: string | null }) => {
       const editor = editorRef.current?.getEditor()
       if (!editor) return
+      // At the caret, never over a selection: the editor keeps its selection
+      // while the "+" menu is open and while the snapshot is on its way.
+      editor.chain().setTextSelection(editor.state.selection.to).run()
       if (promptCapabilities.embedded_context) {
         insertFileReferences(
           [
