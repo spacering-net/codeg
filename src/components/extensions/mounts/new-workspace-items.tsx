@@ -176,10 +176,17 @@ export function isAcceptablePath(path: string): boolean {
   })
 }
 
-function trimmedString(value: unknown): string | null {
-  if (typeof value !== "string") return null
+/** A patch path: surrounding spaces dropped, but a control character
+ *  anywhere (a tab or newline at the ends included) refuses it. */
+function patchPath(value: unknown): string | null {
+  if (typeof value !== "string" || hasControlChar(value)) return null
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : null
+}
+
+/** A patch ref, checked exactly as the extension wrote it. */
+function patchRef(value: unknown): string | null {
+  return typeof value === "string" && isValidGitRefName(value) ? value : null
 }
 
 /** Checks a patch an extension proposed: absolute path, valid branch name,
@@ -194,18 +201,14 @@ export function checkNewWorkspacePatch(
       ? (patch as Record<string, unknown>)
       : {}
   const checked: NewWorkspacePatch = {}
-  const path = trimmedString(raw.path)
+  const path = patchPath(raw.path)
   if (path !== null && isAcceptablePath(path)) checked.path = path
   // The new-workspace form has no branch or starting point.
   if (target === "worktree") {
-    const branch = trimmedString(raw.branch)
-    if (branch !== null && branch !== "HEAD" && isValidGitRefName(branch)) {
-      checked.branch = branch
-    }
-    const baseRef = trimmedString(raw.baseRef)
-    if (baseRef !== null && isValidGitRefName(baseRef)) {
-      checked.baseRef = baseRef
-    }
+    const branch = patchRef(raw.branch)
+    if (branch !== null && branch !== "HEAD") checked.branch = branch
+    const baseRef = patchRef(raw.baseRef)
+    if (baseRef !== null) checked.baseRef = baseRef
   }
   return Object.keys(checked).length > 0 ? checked : null
 }
@@ -360,6 +363,8 @@ interface ItemContext extends RevisionAccess {
   currentValues: () => Record<string, unknown>
   /** Records an item's value; returns all of this extension's values. */
   rememberValue: (itemId: string, value: unknown) => Record<string, unknown>
+  /** Drops an item's value (its choice did not stick). */
+  forgetValue: (itemId: string) => void
   onApplyPatch: (patch: NewWorkspacePatch) => void
 }
 
@@ -388,12 +393,18 @@ function ItemGroup({
     valuesRef.current = { ...valuesRef.current, [itemId]: value }
     return valuesRef.current
   }, [])
+  const forgetValue = useCallback((itemId: string) => {
+    const next = { ...valuesRef.current }
+    delete next[itemId]
+    valuesRef.current = next
+  }, [])
   const context: ItemContext = {
     instance: extension.instance,
     target,
     draftKey,
     currentValues,
     rememberValue,
+    forgetValue,
     currentRevision,
     advanceRevision,
     onApplyPatch,
@@ -435,6 +446,13 @@ function useAlive(): RefObject<boolean> {
 }
 
 /**
+ * How a choice ended: its patch `applied` (or it had nothing to apply), it
+ * `failed`, or it was `dropped` because the form moved on (`stale`: a newer
+ * choice of the same item, or the item is gone — nothing to do).
+ */
+type ApplyResult = "applied" | "failed" | "dropped" | "stale"
+
+/**
  * Choosing a value: remember it, ask the extension for a patch, apply the
  * checked part. `busy` while the item's latest request is out; `error` is
  * the line to show under the item.
@@ -445,6 +463,7 @@ function useApply({
   target,
   draftKey,
   rememberValue,
+  forgetValue,
   currentRevision,
   advanceRevision,
   onApplyPatch,
@@ -456,7 +475,7 @@ function useApply({
   const [error, setError] = useState<string | null>(null)
 
   const apply = useCallback(
-    async (value: unknown) => {
+    async (value: unknown): Promise<ApplyResult> => {
       const values = rememberValue(item.id, value)
       seqRef.current += 1
       const seq = seqRef.current
@@ -476,25 +495,31 @@ function useApply({
           input,
         })
       } catch (err) {
-        if (!aliveRef.current || seq !== seqRef.current) return
-        setBusy(false)
-        setError(t("applyFailed", { message: failureText(err) }))
-        return
+        outcome = {
+          kind: "error",
+          error: { code: 0, message: failureText(err) },
+        }
       }
-      if (!aliveRef.current || seq !== seqRef.current) return
+      if (!aliveRef.current || seq !== seqRef.current) return "stale"
       setBusy(false)
-      if (outcome.kind === "error") {
-        setError(t("applyFailed", { message: outcome.error.message }))
-        return
+      // The form moved on while the extension thought: the answer (patch or
+      // error) was for a draft that is gone.
+      if (currentRevision() !== revision) {
+        forgetValue(item.id)
+        return "dropped"
       }
-      // The form moved on while the extension thought: the patch was made
-      // for a draft that is gone.
-      if (currentRevision() !== revision) return
+      if (outcome.kind === "error") {
+        forgetValue(item.id)
+        setError(t("applyFailed", { message: outcome.error.message }))
+        return "failed"
+      }
       const result = outcome.value as NewWorkspaceApplyResult | null
       const checked = checkNewWorkspacePatch(result?.patch ?? {}, target)
-      if (!checked) return
-      advanceRevision()
-      onApplyPatch(checked)
+      if (checked) {
+        advanceRevision()
+        onApplyPatch(checked)
+      }
+      return "applied"
     },
     [
       item.id,
@@ -502,6 +527,7 @@ function useApply({
       target,
       draftKey,
       rememberValue,
+      forgetValue,
       currentRevision,
       advanceRevision,
       onApplyPatch,
@@ -582,6 +608,12 @@ function SelectItemField(props: ItemFieldProps) {
   const { apply, busy, error: applyError } = useApply(props)
   const seqRef = useRef(0)
   const askedRef = useRef(false)
+  // The form's fields as of the last commit: an answer for other fields is
+  // stale even before the effect below has issued the newer request.
+  const draftKeyRef = useRef(draftKey)
+  useLayoutEffect(() => {
+    draftKeyRef.current = draftKey
+  }, [draftKey])
   const [answer, setAnswer] = useState<{
     draftKey: string
     options: NewWorkspaceOption[]
@@ -600,7 +632,10 @@ function SelectItemField(props: ItemFieldProps) {
       const input: NewWorkspaceOptionsInput = {
         draft: draftFor(draftKey, currentValues()),
       }
-      const keep = () => aliveRef.current && seq === seqRef.current
+      const keep = () =>
+        aliveRef.current &&
+        seq === seqRef.current &&
+        draftKey === draftKeyRef.current
       contribRequest({
         instance,
         kind: "newWorkspaceOptions",
@@ -665,9 +700,15 @@ function SelectItemField(props: ItemFieldProps) {
           const option = options[Number(index)]
           if (!option) return
           setChosen({ value: option.value })
-          void apply(option.value)
+          void apply(option.value).then((result) => {
+            // The choice did not stick: clear it so choosing the same
+            // option again asks again (Radix reports only changes).
+            if (result === "dropped" || result === "failed") setChosen(null)
+          })
         }}
-        disabled={options.length === 0}
+        // The list shown is for the form as it was while a newer one loads:
+        // nothing in it may be chosen until then.
+        disabled={loading || options.length === 0}
       >
         <SelectTrigger
           id={controlId}
@@ -739,6 +780,7 @@ function SearchItemField(props: ItemFieldProps) {
   const { apply, busy, error: applyError } = useApply(props)
   const [query, setQuery] = useState("")
   const [results, setResults] = useState<{
+    draftKey: string
     options: NewWorkspaceOption[]
     error: string | null
   } | null>(null)
@@ -747,6 +789,8 @@ function SearchItemField(props: ItemFieldProps) {
   const seqRef = useRef(0)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const composingRef = useRef(false)
+  /** What the last search was (or will be) for. */
+  const lastQueryRef = useRef("")
   // The form's fields at the time the debounce fires, not when typing began.
   const draftKeyRef = useRef(draftKey)
   useLayoutEffect(() => {
@@ -762,11 +806,15 @@ function SearchItemField(props: ItemFieldProps) {
 
   const search = useCallback(
     (seq: number, typed: string) => {
+      const requestKey = draftKeyRef.current
       const input: NewWorkspaceOptionsInput = {
-        draft: draftFor(draftKeyRef.current, currentValues()),
+        draft: draftFor(requestKey, currentValues()),
         query: typed,
       }
-      const keep = () => aliveRef.current && seq === seqRef.current
+      // An answer counts only for the item's latest search and the form's
+      // fields it was asked with (when those changed, the effect below has
+      // already asked again).
+      const latest = () => aliveRef.current && seq === seqRef.current
       setSearching(true)
       contribRequest({
         instance,
@@ -775,31 +823,51 @@ function SearchItemField(props: ItemFieldProps) {
         input,
       }).then(
         (outcome) => {
-          if (!keep()) return
+          if (!latest()) return
           setSearching(false)
+          if (requestKey !== draftKeyRef.current) return
           if (outcome.kind === "error") {
-            setResults({ options: [], error: outcome.error.message })
+            setResults({
+              draftKey: requestKey,
+              options: [],
+              error: outcome.error.message,
+            })
             return
           }
           const result = outcome.value as NewWorkspaceOptionsResult | null
-          setResults({ options: result?.options ?? [], error: null })
+          setResults({
+            draftKey: requestKey,
+            options: result?.options ?? [],
+            error: null,
+          })
         },
         (err: unknown) => {
-          if (!keep()) return
+          if (!latest()) return
           setSearching(false)
-          setResults({ options: [], error: failureText(err) })
+          if (requestKey !== draftKeyRef.current) return
+          setResults({
+            draftKey: requestKey,
+            options: [],
+            error: failureText(err),
+          })
         }
       )
     },
     [instance, item.id, currentValues, aliveRef]
   )
 
+  /** Stops a search that is waiting or on its way. */
+  const cancelSearch = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = null
+    seqRef.current += 1
+  }, [])
+
   /** Search for `typed` once typing stops; an empty box clears the list. */
   const schedule = useCallback(
     (typed: string) => {
-      if (timerRef.current) clearTimeout(timerRef.current)
-      timerRef.current = null
-      seqRef.current += 1
+      cancelSearch()
+      lastQueryRef.current = typed
       const seq = seqRef.current
       if (typed.trim().length === 0) {
         setSearching(false)
@@ -811,25 +879,41 @@ function SearchItemField(props: ItemFieldProps) {
         search(seq, typed)
       }, NEW_WORKSPACE_DEBOUNCE_MS)
     },
-    [search]
+    [cancelSearch, search]
   )
+
+  // The form's fields changed: results for the old fields are not shown
+  // (see `current` below); search the same text again for the new ones.
+  const searchedKeyRef = useRef(draftKey)
+  useEffect(() => {
+    if (searchedKeyRef.current === draftKey) return
+    searchedKeyRef.current = draftKey
+    const typed = lastQueryRef.current
+    if (composingRef.current || typed.trim().length === 0) return
+    cancelSearch()
+    const seq = seqRef.current
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      search(seq, typed)
+    }, NEW_WORKSPACE_DEBOUNCE_MS)
+  }, [draftKey, cancelSearch, search])
 
   const choose = (option: NewWorkspaceOption) => {
     // Close the list; a search still on its way is no longer wanted.
-    if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = null
-    seqRef.current += 1
+    cancelSearch()
     setSearching(false)
     setResults(null)
     setChosen(option.title)
     void apply(option.value)
   }
 
-  const options = results?.options ?? []
+  // Results for the form's fields now; older ones wait for the new search.
+  const current = results && results.draftKey === draftKey ? results : null
+  const options = current?.options ?? []
   const error = applyError
     ? applyError
-    : results?.error
-      ? t("optionsFailed", { message: results.error })
+    : current?.error
+      ? t("optionsFailed", { message: current.error })
       : null
 
   return (
@@ -846,7 +930,7 @@ function SearchItemField(props: ItemFieldProps) {
         value={query}
         placeholder={t("searchPlaceholder")}
         autoComplete="off"
-        aria-controls={results ? listId : undefined}
+        aria-controls={current ? listId : undefined}
         aria-describedby={text(item.description) ? descriptionId : undefined}
         onChange={(event) => {
           const next = event.target.value
@@ -856,6 +940,9 @@ function SearchItemField(props: ItemFieldProps) {
         onCompositionStart={(event) => {
           ime.props.onCompositionStart(event)
           composingRef.current = true
+          // A search still waiting for the last keystroke would go out
+          // mid-composition.
+          cancelSearch()
         }}
         onCompositionEnd={(event) => {
           ime.props.onCompositionEnd()
@@ -872,13 +959,13 @@ function SearchItemField(props: ItemFieldProps) {
           }
         }}
       />
-      {chosen && !results ? (
+      {chosen && !current ? (
         <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <Check className="size-3 shrink-0" aria-hidden />
           <span className="truncate">{t("chosen", { title: chosen })}</span>
         </p>
       ) : null}
-      {results && !results.error ? (
+      {current && !current.error ? (
         options.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t("noResults")}</p>
         ) : (

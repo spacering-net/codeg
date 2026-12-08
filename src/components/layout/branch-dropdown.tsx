@@ -71,6 +71,7 @@ import { useTabActions } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useGitCredential } from "@/contexts/git-credential-context"
 import { ExtensionNewWorkspaceItems } from "@/components/extensions/mounts/new-workspace-items"
+import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 import type {
   NewWorkspaceDraft,
   NewWorkspacePatch,
@@ -204,10 +205,12 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   // What the new worktree's branch starts from: only ever a starting point an
   // extension's field proposed and `checkNewWorkspacePatch` let through
   // (extensions plan §8.5 `newWorkspaceItems`). `null` = git's default, HEAD
-  // when the worktree is created — exactly as without extensions; it is
-  // never pieced together from the cached branch name or a short sha.
+  // when the worktree is created — exactly as without extensions (also once
+  // the switch is turned off with the dialog open); it is never pieced
+  // together from the cached branch name or a short sha.
   const [worktreeBaseRef, setWorktreeBaseRef] = useState<string | null>(null)
-  const effectiveBase: string | null = worktreeBaseRef
+  const extensionsUi = useExtensionUiEnabled()
+  const effectiveBase: string | null = extensionsUi ? worktreeBaseRef : null
   const tExtensionItems = useTranslations("extensions.B6")
   // The form as extension fields see it. `baseRef: null` tells them "Codeg's
   // default: HEAD at creation".

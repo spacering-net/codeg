@@ -479,6 +479,110 @@ describe("ExtensionNewWorkspaceItems", () => {
     expect(backend.callsTo(COMMAND)).toHaveLength(1)
     expect(input(backend.lastCall(COMMAND))?.query).toBe("修")
   })
+
+  it("drops a search still waiting when a composition starts", async () => {
+    vi.useFakeTimers()
+    backend.answer(COMMAND, ok({ options: [] }))
+    show([
+      extension("acme.issues", "Issues", [field("issue", "Issue", "search")]),
+    ])
+    render(<Items />)
+    const box = screen.getByRole("searchbox", { name: "Issue" })
+
+    fireEvent.change(box, { target: { value: "a" } })
+    await advance(100)
+    fireEvent.compositionStart(box)
+    fireEvent.change(box, { target: { value: "ab" } })
+    await advance(NEW_WORKSPACE_DEBOUNCE_MS * 3)
+    expect(backend.callsTo(COMMAND)).toHaveLength(0)
+  })
+
+  it("searches the same text again when the form changes", async () => {
+    vi.useFakeTimers()
+    backend.answer(COMMAND, (args: Record<string, unknown>) => {
+      const draft = (args.input as { draft: NewWorkspaceDraft }).draft
+      return ok({
+        options: [{ value: draft.path, title: `Result for ${draft.path}` }],
+      })
+    })
+    show([
+      extension("acme.issues", "Issues", [field("issue", "Issue", "search")]),
+    ])
+    const draft: NewWorkspaceDraft = { target: "worktree", path: "/work/a" }
+    const view = render(<Items draft={draft} />)
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "Issue" }), {
+      target: { value: "fix" },
+    })
+    await advance(NEW_WORKSPACE_DEBOUNCE_MS)
+    await settle()
+    expect(
+      screen.getByRole("button", { name: "Result for /work/a" })
+    ).toBeInTheDocument()
+
+    view.rerender(<Items draft={{ ...draft, path: "/work/b" }} />)
+    // The old results are for the old form: hidden at once.
+    expect(
+      screen.queryByRole("button", { name: "Result for /work/a" })
+    ).toBeNull()
+    await advance(NEW_WORKSPACE_DEBOUNCE_MS)
+    await settle()
+    expect(backend.callsTo(COMMAND)).toHaveLength(2)
+    expect(input(backend.lastCall(COMMAND))).toMatchObject({
+      query: "fix",
+      draft: { path: "/work/b" },
+    })
+    expect(
+      screen.getByRole("button", { name: "Result for /work/b" })
+    ).toBeInTheDocument()
+  })
+
+  it("lets a choice whose patch was dropped be chosen again", async () => {
+    vi.useFakeTimers()
+    let releasePick: (value: unknown) => void = () => {}
+    let picks = 0
+    backend.answer(COMMAND, (args: Record<string, unknown>) => {
+      if (args.kind === "newWorkspaceOptions") {
+        return ok({ options: [{ value: "only", title: "The only one" }] })
+      }
+      if (args.id === "first") return ok({ patch: { branch: "from-one" } })
+      picks += 1
+      if (picks === 1) {
+        return new Promise((resolve) => {
+          releasePick = resolve
+        })
+      }
+      return ok({ patch: {} })
+    })
+    show([
+      extension("acme.one", "One", [field("first", "First", "toggle")]),
+      extension("acme.two", "Two", [field("pick", "Pick", "select")]),
+    ])
+    const onApplyPatch = vi.fn()
+    render(<Items onApplyPatch={onApplyPatch} />)
+    await advance(0)
+    await settle()
+
+    const pick = () => {
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Pick" }), {
+        key: "Enter",
+      })
+      fireEvent.click(screen.getByRole("option", { name: "The only one" }))
+    }
+    pick()
+    fireEvent.click(screen.getByRole("switch", { name: "First" }))
+    await settle()
+    expect(onApplyPatch).toHaveBeenCalledWith({ branch: "from-one" })
+
+    // The pick's patch was made for the draft before "First" changed it.
+    releasePick(ok({ patch: { path: "/work/two" } }))
+    await settle()
+    expect(onApplyPatch).toHaveBeenCalledTimes(1)
+
+    pick()
+    await settle()
+    expect(picks).toBe(2)
+  })
 })
 
 describe("checkNewWorkspacePatch", () => {
@@ -553,6 +657,11 @@ describe("checkNewWorkspacePatch", () => {
     ]) {
       expect(checkNewWorkspacePatch({ branch: name }, "worktree")).toBeNull()
     }
+    // Refs are checked as written; a path with a control character at its
+    // end is refused rather than trimmed into shape.
+    expect(checkNewWorkspacePatch({ baseRef: "\nmain" }, "worktree")).toBeNull()
+    expect(checkNewWorkspacePatch({ branch: " main" }, "worktree")).toBeNull()
+    expect(checkNewWorkspacePatch({ path: "/work/a\t" }, "worktree")).toBeNull()
     // Fields that are not strings, and fields the patch does not have.
     expect(
       checkNewWorkspacePatch(
