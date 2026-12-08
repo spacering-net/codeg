@@ -89,9 +89,19 @@ jobs:
           shared-key: deb-x64
 
       - name: Install Linux build dependencies
+        # Non-interactive and time-boxed. On a runner `apt-get` can sit waiting
+        # on a dpkg lock or a `needrestart` prompt and never print anything, so
+        # a hang looks exactly like a slow build — one run burned 45 minutes
+        # here. A step-level timeout turns that into a fast, visible failure.
+        timeout-minutes: 20
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          NEEDRESTART_MODE: a
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
+          sudo -E apt-get update -o Acquire::Retries=5
+          sudo -E apt-get install -y \
+            -o Dpkg::Options::=--force-confdef \
+            -o Dpkg::Options::=--force-confold \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
