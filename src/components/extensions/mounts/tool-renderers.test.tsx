@@ -296,20 +296,20 @@ describe("useExtensionToolRender", () => {
         />
       </Intl>
     )
-    const spec = screen.getByTestId("spec-ext:acme.alpha:toolRender-replace")
+    const spec = screen.getByTestId("spec-ext:acme.alpha:toolRender:replace")
     expect(JSON.parse(spec.getAttribute("data-spec") ?? "")).toEqual(SPEC)
     expect(screen.getByText("Shown by the extension Alpha")).toBeTruthy()
     expect(screen.queryByTestId("original")).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Show original" }))
     expect(screen.getByTestId("original")).toBeTruthy()
     expect(
-      screen.queryByTestId("spec-ext:acme.alpha:toolRender-replace")
+      screen.queryByTestId("spec-ext:acme.alpha:toolRender:replace")
     ).toBeNull()
     fireEvent.click(
       screen.getByRole("button", { name: "Show the extension's view" })
     )
     expect(
-      screen.getByTestId("spec-ext:acme.alpha:toolRender-replace")
+      screen.getByTestId("spec-ext:acme.alpha:toolRender:replace")
     ).toBeTruthy()
 
     // An extension error is `keep`, without a toast.
@@ -342,11 +342,14 @@ describe("useExtensionToolRender", () => {
       },
     })
     let values: Record<string, unknown> = { project: "CODEG" }
-    backend.answer("extensions_settings_get", (args) => ({
-      instance: args.instance,
-      target: { kind: "installed", record: 1 },
-      values,
-    }))
+    backend.answer(
+      "extensions_settings_get",
+      (args: Record<string, unknown>) => ({
+        instance: args.instance,
+        target: { kind: "installed", record: 1 },
+        values,
+      })
+    )
     const settingsReads = () => backend.callsTo("extensions_settings_get")
 
     const { result, rerender } = renderHook(() =>

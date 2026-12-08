@@ -133,6 +133,10 @@ export function mountsOf(
  * minimal declarative panel titled `title`, `state` as its state (the spec's
  * own initial state when `null`). Build it once per spec and state (memo):
  * the panel reloads its store when the view's spec or state changes.
+ *
+ * `id` holds a `:` (`timeline:<kind>`, `toolRender:<call>`), which no
+ * contribution id has: the key is never a real panel's, so no aux tab of
+ * the extension ever counts as this view being on screen.
  */
 export function displayPanelView(args: {
   instance: InstanceId
@@ -251,6 +255,28 @@ function useTimelineItems(
     : NO_ITEMS
 }
 
+/** The share of the transcript's scrollport the block may take: the thread
+ *  follows its end, and the newest turn above the block stays in sight. */
+const BLOCK_SHARE = 0.4
+
+/** `BLOCK_SHARE` of the height of the transcript's scrollport around
+ *  `element` (the virtualized thread's `.chat-scroll-port`), kept up to date;
+ *  `null` until measured or where there is none (the class's 40vh then). */
+function useScrollPortShare(element: HTMLElement | null): number | null {
+  const [height, setHeight] = useState<number | null>(null)
+  useEffect(() => {
+    const port = element?.closest<HTMLElement>(".chat-scroll-port") ?? null
+    if (!port || typeof ResizeObserver === "undefined") return
+    // Called once as observing starts, then on every resize.
+    const observer = new ResizeObserver(() => {
+      setHeight(Math.max(0, Math.round(port.clientHeight * BLOCK_SHARE)))
+    })
+    observer.observe(port)
+    return () => observer.disconnect()
+  }, [element])
+  return height
+}
+
 /** A conversation's extension timeline items. */
 export function ExtensionTimelineItems({
   conversationId,
@@ -258,14 +284,18 @@ export function ExtensionTimelineItems({
   const enabled = useExtensionUiEnabled()
   const items = useTimelineItems(conversationId, enabled)
   const t = useTranslations("extensions.B2")
+  const [block, setBlock] = useState<HTMLDivElement | null>(null)
+  const maxHeight = useScrollPortShare(block)
   if (!enabled || conversationId <= 0 || items.length === 0) return null
   return (
     <div
+      ref={setBlock}
       role="list"
       aria-label={t("timeline.label")}
       data-ext-timeline=""
-      // At most part of the view: the thread follows its end, and the newest
-      // turn above this block stays in sight.
+      // Scrolls on its own past its share of the transcript; its items keep
+      // their height (`shrink-0`) and scroll within it.
+      style={maxHeight !== null ? { maxHeight } : undefined}
       className="flex max-h-[40vh] min-w-0 flex-col gap-4 overflow-y-auto px-1 pt-4"
     >
       {items.map((item) => (
@@ -341,7 +371,7 @@ function ItemCard({
       spec
         ? displayPanelView({
             instance: item.instance,
-            id: item.kind,
+            id: `timeline:${item.kind}`,
             title: declaration.title,
             spec,
             state: stateOf(item.data),
@@ -393,7 +423,7 @@ function ItemCard({
       data-ext-timeline-item={item.kind}
       data-item-id={item.id}
       data-instance={item.instance}
-      className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
+      className="min-w-0 shrink-0 overflow-hidden rounded-lg border border-border bg-card"
     >
       <header className="flex min-w-0 items-center gap-1.5 border-b border-border px-3 py-1.5 text-xs">
         <span className="truncate font-medium">
@@ -425,7 +455,7 @@ function ItemNote({
       data-ext-timeline-item={item.kind}
       data-item-id={item.id}
       data-ext-timeline-placeholder={reason}
-      className="px-3 text-xs text-muted-foreground"
+      className="shrink-0 px-3 text-xs text-muted-foreground"
     >
       {reason === "unavailable"
         ? t("timeline.unavailable", { name })

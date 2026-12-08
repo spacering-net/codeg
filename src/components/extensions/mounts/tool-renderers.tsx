@@ -253,28 +253,39 @@ export interface ExtensionToolCallShape {
 }
 
 /**
- * Whether any enabled extension has a renderer for any of `calls`, in
- * either phase: a group of calls drawn as one row hands such calls to their
- * own rows, so each can be asked. Decided by the declarations alone (not by
- * an answer, not by the phase), so the grouping does not change as answers
- * come in or the calls finish. `false` while extensions are off.
+ * Whether an enabled extension has a renderer that could take a call, in
+ * either phase, or `null` when no enabled extension declares a renderer
+ * (or extensions are off). A list of activity rows draws a group of calls
+ * as one row; a group with such a call is drawn as its calls' own rows, so
+ * each can be asked. Decided by the declarations alone (not by an answer,
+ * not by the phase), so the grouping does not change as answers come in or
+ * the calls finish. Stable while the contributions are.
  */
-export function useHasExtensionToolRenderer(
-  calls: readonly ExtensionToolCallShape[]
-): boolean {
+export function useExtensionToolRendererTakes():
+  | ((call: ExtensionToolCallShape) => boolean)
+  | null {
   const extensions = useEnabledExtensions()
   return useMemo(() => {
-    if (!extensions) return false
+    if (!extensions) return null
     const list = selectExtensionList(extensions).filter(
       (extension) => (mountsOf(extension)?.toolRenderers?.length ?? 0) > 0
     )
-    if (list.length === 0) return false
-    return calls.some(
-      (call) =>
-        matchingRenderers(list, call.name, call.kind, "running").length > 0 ||
-        matchingRenderers(list, call.name, call.kind, "completed").length > 0
-    )
-  }, [extensions, calls])
+    if (list.length === 0) return null
+    return (call: ExtensionToolCallShape) =>
+      matchingRenderers(list, call.name, call.kind, "running").length > 0 ||
+      matchingRenderers(list, call.name, call.kind, "completed").length > 0
+  }, [extensions])
+}
+
+/** Whether {@link useExtensionToolRendererTakes} takes any of `calls`. */
+export function useHasExtensionToolRenderer(
+  calls: readonly ExtensionToolCallShape[]
+): boolean {
+  const takes = useExtensionToolRendererTakes()
+  return useMemo(
+    () => (takes ? calls.some((call) => takes(call)) : false),
+    [takes, calls]
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +322,9 @@ async function readSettingsPrint(instance: InstanceId): Promise<string> {
       view.target,
       view.values ?? null,
       [...(view.setSecretKeys ?? [])].sort(),
+      // CCR(B2-2): a revision that also moves on secret writes, once the
+      // settings view carries one.
+      (view as typeof view & { revision?: unknown }).revision ?? null,
     ])
   } catch {
     return "!unreadable"
@@ -470,13 +484,29 @@ function answerKey(
   ].join("\u0000")
 }
 
+/** The answers mounted rows use now (by count): never evicted. */
+const inUse = new Map<string, number>()
+
+function holdAnswers(keys: readonly string[]): () => void {
+  for (const key of keys) inUse.set(key, (inUse.get(key) ?? 0) + 1)
+  return () => {
+    for (const key of keys) {
+      const rows = (inUse.get(key) ?? 1) - 1
+      if (rows > 0) inUse.set(key, rows)
+      else inUse.delete(key)
+    }
+  }
+}
+
+/** Keeps `answer`; past the cap, the oldest answers no row uses go. */
 function remember(key: string, answer: Promise<ToolRenderResult>): void {
   asked.set(key, answer)
-  while (asked.size > MAX_CACHED_ANSWERS) {
-    const oldest = asked.keys().next().value
-    if (oldest === undefined) break
-    asked.delete(oldest)
-    settled.delete(oldest)
+  if (asked.size <= MAX_CACHED_ANSWERS) return
+  for (const candidate of [...asked.keys()]) {
+    if (asked.size <= MAX_CACHED_ANSWERS) break
+    if (candidate === key || inUse.has(candidate)) continue
+    asked.delete(candidate)
+    settled.delete(candidate)
   }
 }
 
@@ -713,16 +743,25 @@ export function useExtensionToolRenderAnswer(
     return holdSettingsWatch(instancesKey.split("\n"))
   }, [instancesKey])
 
+  // The answers this row shows stay cached while it is mounted. Before the
+  // question below, so they are held when it asks.
+  useEffect(() => holdAnswers(keys), [keys])
+
   useEffect(() => {
     if (requestKey === null || phase === null) return
     if (phase === "completed") forgetRunning(conversationId, toolCallId)
     if (settledAnswer(renderers, keys) !== undefined) return
     let cancelled = false
     // One snapshot of the call for every renderer this question reaches,
-    // taken now: the row as it is in this phase.
-    let input: ToolRenderInput | null = null
-    const inputOnce = () => (input ??= toolRenderInput(callRef.current, phase))
-    void decide(renderers, keys, inputOnce, () => cancelled)
+    // taken now, when the row decided to ask: the row as it is in this
+    // phase, whatever streams in while the renderers answer.
+    const input = toolRenderInput(callRef.current, phase)
+    void decide(
+      renderers,
+      keys,
+      () => input,
+      () => cancelled
+    )
     return () => {
       cancelled = true
     }
@@ -770,7 +809,7 @@ export function ExtensionToolReplacement({
       spec
         ? displayPanelView({
             instance: answer.instance,
-            id: `toolRender-${toolCallId}`,
+            id: `toolRender:${toolCallId}`,
             title: { en: toolCallId },
             spec,
             state: null,
@@ -817,5 +856,6 @@ export function resetToolRenderCache(): void {
   settled.clear()
   prints.clear()
   printReads.clear()
+  inUse.clear()
   ticks = new Map()
 }

@@ -270,9 +270,10 @@ pub(crate) async fn list(
 }
 
 /// Removes the rows of `instance` last written at or before `until`, in
-/// one `DELETE … RETURNING` statement (atomic, no read before the write).
-/// Emits nothing. (SeaORM's own `exec_with_returning` needs a feature for
-/// SQLite that this build leaves off, as `srn_web_service` notes.)
+/// one `DELETE … RETURNING conversation_id` statement (atomic, no read
+/// before the write, and only the conversation ids come back, never the
+/// data). Emits nothing. (SeaORM's own `exec_with_returning` needs a feature
+/// for SQLite that this build leaves off, as `srn_web_service` notes.)
 ///
 /// Errors: `internal` (database).
 pub(crate) async fn delete_for_instance(
@@ -284,14 +285,16 @@ pub(crate) async fn delete_for_instance(
         .filter(extension_timeline_items::Column::InstanceId.eq(instance.to_string()))
         .filter(extension_timeline_items::Column::UpdatedAt.lte(until))
         .into_query();
-    query.returning_all();
+    query.returning_col(extension_timeline_items::Column::ConversationId);
     let statement = conn.get_database_backend().build(&query);
-    let rows = extension_timeline_items::Entity::find()
-        .from_raw_sql(statement)
-        .all(conn)
-        .await
-        .map_err(db_error)?;
-    let mut conversations: Vec<i32> = rows.iter().map(|row| row.conversation_id).collect();
+    let rows = conn.query_all(statement).await.map_err(db_error)?;
+    let mut conversations = Vec::with_capacity(rows.len());
+    for row in &rows {
+        conversations.push(
+            row.try_get::<i32>("", "conversation_id")
+                .map_err(db_error)?,
+        );
+    }
     conversations.sort_unstable();
     conversations.dedup();
     Ok(RemovedItems {

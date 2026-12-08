@@ -16,7 +16,7 @@ import {
   contractToolStatus,
   ExtensionToolReplacement,
   useExtensionToolRenderAnswer,
-  useHasExtensionToolRenderer,
+  useExtensionToolRendererTakes,
   type ExtensionToolCallShape,
 } from "@/components/extensions/mounts/tool-renderers"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
@@ -215,7 +215,13 @@ export const ActivityTimeline = memo(function ActivityTimeline({
     }),
     [renderPart, isStreaming, model.summary.recoveredKeys, pinnedOnly, nested]
   )
-  const items = model.items
+  // Decided by the extensions' declarations, never by their answers: the
+  // grouping holds while answers come in.
+  const extensionTakes = useExtensionToolRendererTakes()
+  const items = useMemo(
+    () => splitExtensionRenderedGroups(model.items, extensionTakes),
+    [model.items, extensionTakes]
+  )
   const listRef = useRef<HTMLOListElement>(null)
   // Under the header, the list is there from the start: with no step yet,
   // it is the rail down to its turning foot (see `headed`).
@@ -340,7 +346,40 @@ function canOutliveTurn(item: ActivityItem): boolean {
   )
 }
 
-const NO_GROUP_CALLS: readonly ExtensionToolCallShape[] = []
+/**
+ * The list's items with each group that holds a call an extension could
+ * render (`takes`) split into its calls' own steps, so each is asked on its
+ * own (plan §8.5 `toolRenderers`); before windowing and reveal, which then
+ * see one row per item as always. The items as they are when nothing is
+ * split.
+ */
+function splitExtensionRenderedGroups(
+  items: ActivityItem[],
+  takes: ((call: ExtensionToolCallShape) => boolean) | null
+): ActivityItem[] {
+  if (!takes) return items
+  let split = false
+  const out: ActivityItem[] = []
+  for (const item of items) {
+    if (
+      item.type === "group" &&
+      item.steps.some((step) =>
+        takes({
+          name: step.part.toolName || null,
+          kind: contractToolKind(step.tool.kind),
+        })
+      )
+    ) {
+      split = true
+      for (const step of item.steps) {
+        out.push({ type: "step", key: step.key, step })
+      }
+    } else {
+      out.push(item)
+    }
+  }
+  return split ? out : items
+}
 
 const ActivityItemView = memo(function ActivityItemView({
   item,
@@ -354,33 +393,7 @@ const ActivityItemView = memo(function ActivityItemView({
   tail: boolean
 }) {
   const { pinnedOnly } = useActivityRender()
-  // A group whose calls an extension could render is drawn as its calls'
-  // own rows, each asked on its own (plan §8.5 `toolRenderers`). Decided by
-  // the declarations, not the answers or the phase: the grouping holds
-  // while answers come and the calls finish.
-  const groupCalls = useMemo(
-    () =>
-      item.type === "group"
-        ? item.steps.map(
-            (step): ExtensionToolCallShape => ({
-              name: step.part.toolName || null,
-              kind: contractToolKind(step.tool.kind),
-            })
-          )
-        : NO_GROUP_CALLS,
-    [item]
-  )
-  const ungrouped = useHasExtensionToolRenderer(groupCalls)
   if (pinnedOnly && !canOutliveTurn(item)) return null
-  if (item.type === "group" && ungrouped) {
-    return (
-      <>
-        {item.steps.map((step) => (
-          <StepView key={rowIdentity(step.key)} step={step} tail={false} />
-        ))}
-      </>
-    )
-  }
   if (item.type === "group") {
     return item.kind === "explore" ? (
       <ExploreGroupRow
