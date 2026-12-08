@@ -519,56 +519,64 @@ static NOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// the life of the process).
 static GONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
-/// The rewrites of the steered notes this process delivered, oldest first,
-/// at most [`MAX_NOTE_REWRITES`]. A note keeps no `prompt_rewrites` row (plan
-/// deltas D84), so without these a history load cleared the send id its
-/// persisted copy carries, and the mark the client holds for it live vanished
-/// when the turn ended (E2E-R-mac N1). Checked like a stored row (its
-/// conversation, its send id, its text's hash), and only where no stored row
+/// What a delivered steer an extension rewrote leaves for a history load to
+/// pair its persisted copy with: only what the check needs, never its
+/// original (that stays with the clients that saw it go out, plan deltas
+/// D84).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteRewrite {
+    send_id: String,
+    rewritten_text_sha256: String,
+    /// The text its attachments may come back as in the agent's history
+    /// ([`attachment_markers`]).
+    markers: Vec<String>,
+}
+
+impl NoteRewrite {
+    /// `rewrite`, sent with the approved `visible` blocks.
+    pub fn of(rewrite: &PromptRewrite, visible: &[PromptInputBlock]) -> Self {
+        Self {
+            send_id: rewrite.send_id.clone(),
+            rewritten_text_sha256: rewrite.rewritten_text_sha256.clone(),
+            markers: attachment_markers(visible),
+        }
+    }
+}
+
+/// The rewritten steers this process delivered, by conversation, oldest
+/// first, at most [`MAX_NOTE_REWRITES`]. A note keeps no `prompt_rewrites`
+/// row (plan deltas D84), so without these a history load cleared the send
+/// id its persisted copy carries, and the mark the client holds for it live
+/// vanished when the turn ended (E2E-R-mac N1). Checked like a stored row
+/// (its conversation, its send id, its text), and only where no stored row
 /// names that send id. A restart forgets them, as a reload forgets the mark.
-static NOTE_REWRITES: LazyLock<Mutex<VecDeque<PromptRewriteRecord>>> =
+static NOTE_REWRITES: LazyLock<Mutex<VecDeque<(i32, NoteRewrite)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 /// How many note rewrites [`NOTE_REWRITES`] keeps.
 const MAX_NOTE_REWRITES: usize = 1024;
 
-/// Records that this process delivered a steered note an extension
-/// rewrote, in `conversation_id`: a history load of that conversation pairs
-/// the turn carrying its send id like one with a stored row
-/// ([`pair_prompt_rewrites`]). Call it only once the note was delivered: a
+/// Records that this process delivered a steer an extension rewrote, in
+/// `conversation_id`: a history load of that conversation pairs the turn
+/// carrying its send id as it would one with a stored row
+/// ([`pair_prompt_rewrites`]). Call it only once the agent took the steer: a
 /// note not taken is sent as a prompt, which stores its own row. Never blocks
 /// on anything but its own short lock.
-pub fn remember_delivered_note_rewrite(conversation_id: i32, rewrite: &PromptRewrite) {
-    let record = PromptRewriteRecord {
-        conversation_id,
-        send_id: rewrite.send_id.clone(),
-        rewritten_text_sha256: rewrite.rewritten_text_sha256.clone(),
-        original_text: rewrite.original_text.clone(),
-        original_blocks: None,
-        extensions: rewrite.extensions.clone(),
-        created_at: chrono::Utc::now(),
-    };
+pub fn remember_delivered_note_rewrite(conversation_id: i32, note: NoteRewrite) {
     let mut kept = lock(&NOTE_REWRITES);
-    kept.retain(|known| known.send_id != record.send_id);
+    kept.retain(|(_, known)| known.send_id != note.send_id);
     if kept.len() >= MAX_NOTE_REWRITES {
         kept.pop_front();
     }
-    kept.push_back(record);
+    kept.push_back((conversation_id, note));
 }
 
-/// The delivered note rewrites of `conversation_id` whose send id no stored
-/// row in `stored` names.
-fn note_rewrites_for(
-    conversation_id: i32,
-    stored: &[PromptRewriteRecord],
-) -> Vec<PromptRewriteRecord> {
+/// The delivered note rewrites of `conversation_id`.
+fn note_rewrites_for(conversation_id: i32) -> Vec<NoteRewrite> {
     lock(&NOTE_REWRITES)
         .iter()
-        .filter(|note| {
-            note.conversation_id == conversation_id
-                && !stored.iter().any(|row| row.send_id == note.send_id)
-        })
-        .cloned()
+        .filter(|(conversation, _)| *conversation == conversation_id)
+        .map(|(_, note)| note.clone())
         .collect()
 }
 
@@ -2247,14 +2255,34 @@ pub async fn load_prompt_rewrite(
 /// text (its text blocks joined with a blank line); otherwise the id is
 /// cleared and the turn shows no rewrite marker. Never pairs by text alone.
 pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRewriteRecord]) {
+    pair_with_notes(turns, records, &[]);
+}
+
+/// [`pair_prompt_rewrites_with`], also keeping a send id no stored row in
+/// `records` names when a delivered steer in `notes` has it and its text
+/// matches the turn ([`remember_delivered_note_rewrite`]).
+fn pair_with_notes(
+    turns: &mut [MessageTurn],
+    records: &[PromptRewriteRecord],
+    notes: &[NoteRewrite],
+) {
     for turn in turns.iter_mut() {
         let Some(send_id) = turn.send_id.as_deref() else {
             continue;
         };
+        // A stored row is what counts for its own send id.
+        let stored = records.iter().any(|record| record.send_id == send_id);
         let paired = matches!(turn.role, TurnRole::User)
-            && records
-                .iter()
-                .any(|record| record.send_id == send_id && rewrite_matches_turn(record, turn));
+            && if stored {
+                records
+                    .iter()
+                    .any(|record| record.send_id == send_id && rewrite_matches_turn(record, turn))
+            } else {
+                notes.iter().any(|note| {
+                    note.send_id == send_id
+                        && text_matches_turn(&note.rewritten_text_sha256, &note.markers, turn)
+                })
+            };
         if !paired {
             turn.send_id = None;
         }
@@ -2276,12 +2304,8 @@ pub async fn pair_prompt_rewrites(
     if !turns.iter().any(|turn| turn.send_id.is_some()) {
         return;
     }
-    let records = match load_prompt_rewrites(db, conversation_id).await {
-        Ok(mut records) => {
-            let notes = note_rewrites_for(conversation_id, &records);
-            records.extend(notes);
-            records
-        }
+    let (records, notes) = match load_prompt_rewrites(db, conversation_id).await {
+        Ok(records) => (records, note_rewrites_for(conversation_id)),
         Err(error) => {
             tracing::warn!(
                 target: "codeg_lib::extensions::hooks",
@@ -2289,10 +2313,10 @@ pub async fn pair_prompt_rewrites(
                 error = %error,
                 "[extensions] could not read the conversation's prompt rewrites"
             );
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     };
-    pair_prompt_rewrites_with(turns, &records);
+    pair_with_notes(turns, &records, &notes);
 }
 
 fn turn_texts(turn: &MessageTurn) -> Vec<&str> {
@@ -2349,24 +2373,40 @@ fn joined_without(texts: &[&str], skip: &[String], from_end: bool) -> String {
 /// record's own attachments, are left out for a second look before the turn
 /// is declared not to match.
 fn rewrite_matches_turn(record: &PromptRewriteRecord, turn: &MessageTurn) -> bool {
-    if record.rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn)) {
-        return true;
-    }
-    let Some(original) = record.original_blocks.as_ref() else {
-        return false;
-    };
-    let attachments: Vec<PromptInputBlock> = original
+    let markers = record
+        .original_blocks
+        .as_deref()
+        .map(attachment_markers)
+        .unwrap_or_default();
+    text_matches_turn(&record.rewritten_text_sha256, &markers, turn)
+}
+
+/// The text the attachments among `blocks` are projected as
+/// (`user_blocks_from_prompt`), which an agent's history may keep as text.
+fn attachment_markers(blocks: &[PromptInputBlock]) -> Vec<String> {
+    let attachments: Vec<PromptInputBlock> = blocks
         .iter()
         .filter(|block| !matches!(block, PromptInputBlock::Text { .. }))
         .cloned()
         .collect();
-    let markers: Vec<String> = crate::acp::user_blocks_from_prompt(&attachments)
+    if attachments.is_empty() {
+        return Vec::new();
+    }
+    crate::acp::user_blocks_from_prompt(&attachments)
         .into_iter()
         .filter_map(|block| match block {
             UserMessageBlock::Text { text } => Some(text),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Whether `turn`'s visible text hashes to `rewritten_text_sha256`, also
+/// with the attachment `markers` left out of it.
+fn text_matches_turn(rewritten_text_sha256: &str, markers: &[String], turn: &MessageTurn) -> bool {
+    if rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn)) {
+        return true;
+    }
     if markers.is_empty() {
         return false;
     }
@@ -2375,7 +2415,7 @@ fn rewrite_matches_turn(record: &PromptRewriteRecord, turn: &MessageTurn) -> boo
     // text they came with or before it; both ends are tried.
     let texts = turn_texts(turn);
     [false, true].into_iter().any(|from_end| {
-        record.rewritten_text_sha256 == sha256_hex(&joined_without(&texts, &markers, from_end))
+        rewritten_text_sha256 == sha256_hex(&joined_without(&texts, markers, from_end))
     })
 }
 
@@ -2944,19 +2984,20 @@ mod tests {
     // authoritative for its own send id.
     #[test]
     fn admission_reload_pairs_a_delivered_note_like_a_stored_row() {
-        let note = PromptRewrite {
+        let rewrite = PromptRewrite {
             send_id: "sr-e2efix7-note".into(),
             extensions: vec![activation("acme.tone", "a1").instance],
             rewritten_text_sha256: sha256_hex("API-STEER4-REWRITTEN"),
             original_text: "steer original".into(),
         };
-        remember_delivered_note_rewrite(7_007, &note);
-        remember_delivered_note_rewrite(7_007, &note);
-        let notes = note_rewrites_for(7_007, &[]);
-        assert_eq!(notes.len(), 1, "remembered once");
-        assert_eq!(notes[0].send_id, note.send_id);
+        let note = NoteRewrite::of(&rewrite, &[text("API-STEER4-REWRITTEN")]);
+        assert!(note.markers.is_empty());
+        remember_delivered_note_rewrite(7_007, note.clone());
+        remember_delivered_note_rewrite(7_007, note.clone());
+        let notes = note_rewrites_for(7_007);
+        assert_eq!(notes, vec![note.clone()], "remembered once");
         // Another conversation has none.
-        assert!(note_rewrites_for(7_008, &[]).is_empty());
+        assert!(note_rewrites_for(7_008).is_empty());
 
         let mut turns = [
             user_turn("API-STEER4-REWRITTEN", Some("sr-e2efix7-note")),
@@ -2965,7 +3006,7 @@ mod tests {
             // A send id nothing was delivered under.
             user_turn("API-STEER4-REWRITTEN", Some("sr-e2efix7-never-sent")),
         ];
-        pair_prompt_rewrites_with(&mut turns, &notes);
+        pair_with_notes(&mut turns, &[], &notes);
         let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
         assert_eq!(ids, vec![Some("sr-e2efix7-note"), None, None]);
 
@@ -2979,7 +3020,9 @@ mod tests {
             extensions: Vec::new(),
             created_at: chrono::Utc::now(),
         };
-        assert!(note_rewrites_for(7_007, std::slice::from_ref(&stored)).is_empty());
+        let mut turns = [user_turn("API-STEER4-REWRITTEN", Some("sr-e2efix7-note"))];
+        pair_with_notes(&mut turns, std::slice::from_ref(&stored), &notes);
+        assert_eq!(turns[0].send_id, None);
     }
 
     #[test]
