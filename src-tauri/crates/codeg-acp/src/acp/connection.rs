@@ -2903,6 +2903,13 @@ pub async fn spawn_agent_connection(
             ),
         );
     }
+    if agent_type == AgentType::KimiCode {
+        initial_state.kimi_code_home_dir = Some(
+            crate::parsers::kimi_code::resolve_kimi_code_home_dir_for_env(
+                &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
+            ),
+        );
+    }
     // A `codeg-cli` run's root: marked before anything can look, the codeg-mcp
     // injection below included.
     if let Some(root) = seed.cli_root {
@@ -16182,6 +16189,15 @@ async fn run_conversation_loop(
     };
     let mut agy_poll = tokio::time::interval(std::time::Duration::from_secs(1));
     agy_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let kimi_home = state.read().await.kimi_code_home_dir.clone();
+    let kimi_watch = match kimi_home {
+        Some(dir) => {
+            crate::acp::kimi_background::Watch::start(dir, agent_turn_session_id.clone()).await
+        }
+        None => None,
+    };
+    let mut kimi_poll = tokio::time::interval(std::time::Duration::from_secs(1));
+    kimi_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Whether a prompt has run on this session in this loop — from then on the
     // idle loop records a custom agent's frames as the turn loop does (see the
     // `record_transcript_update` below). Before it, nothing the idle loop reads
@@ -16220,6 +16236,11 @@ async fn run_conversation_loop(
                 _ = agy_poll.tick(), if agy_watch.is_some() && prompted => {
                     if let Some(watch) = &agy_watch {
                         watch.refresh(state, emitter, false).await;
+                    }
+                }
+                _ = kimi_poll.tick(), if kimi_watch.is_some() && prompted => {
+                    if let Some(watch) = &kimi_watch {
+                        watch.refresh(state, emitter).await;
                     }
                 }
                 update = session.read_update() => {
@@ -16362,6 +16383,9 @@ async fn run_conversation_loop(
                     if kimi_frame == Some(KimiIdleFrame::TurnEnd) {
                         kimi_turn_tail = false;
                         if std::mem::take(&mut kimi_agent_turn) {
+                            if let Some(watch) = &kimi_watch {
+                                watch.before_turn_complete(&st, &h).await;
+                            }
                             emit_agent_initiated_turn_end(
                                 &st, &h, perms, agent_type, &agent_turn_session_id, "end_turn",
                                 TurnCompletionOrigin::AgentInitiated,
@@ -16594,6 +16618,9 @@ async fn run_conversation_loop(
                 if let Some(watch) = &agy_watch {
                     watch.refresh(state, emitter, false).await;
                 }
+                if let Some(watch) = &kimi_watch {
+                    watch.refresh(state, emitter).await;
+                }
                 prompted = true;
                 // claude-agent-acp answers a `/remote-control` prompt itself;
                 // its reply says whether Remote Control is on.
@@ -16782,6 +16809,11 @@ async fn run_conversation_loop(
                         _ = agy_poll.tick(), if agy_watch.is_some() => {
                             if let Some(watch) = &agy_watch {
                                 watch.refresh(state, emitter, true).await;
+                            }
+                        }
+                        _ = kimi_poll.tick(), if kimi_watch.is_some() => {
+                            if let Some(watch) = &kimi_watch {
+                                watch.refresh(state, emitter).await;
                             }
                         }
                         update = session.read_update() => {
@@ -17355,6 +17387,9 @@ async fn run_conversation_loop(
                             if let Some(watch) = &agy_watch {
                                 watch.before_turn_complete(state, emitter).await;
                             }
+                            if let Some(watch) = &kimi_watch {
+                                watch.before_turn_complete(state, emitter).await;
+                            }
                             // The turn is over, so any card still parked here
                             // is moot — `TurnComplete` clears
                             // `pending_permission` from the snapshot
@@ -17701,6 +17736,9 @@ async fn run_conversation_loop(
                                     // What Kimi Code streams until the turn
                                     // is over is not a turn of its own.
                                     kimi_turn_tail = agent_type == AgentType::KimiCode;
+                                    if let Some(watch) = &kimi_watch {
+                                        watch.suppress_current_turn(state, emitter).await;
+                                    }
                                     // Also terminate any command runtimes created for this
                                     // session so cancellation does not hang on long-running
                                     // terminal tools.
@@ -18081,7 +18119,12 @@ async fn run_conversation_loop(
                 }
                 // Kimi Code ignores `session/cancel` for a turn of its own and
                 // runs it to the end, so the Stop ends only what is on screen;
-                // the rest of that turn opens no new one.
+                // the rest of that turn opens no new one. Always suppress the
+                // watcher's active or steered autonomous turn even if Stop arrived
+                // during the steered grace window before an ACP chunk opened it.
+                if let Some(watch) = &kimi_watch {
+                    watch.suppress_current_turn(state, emitter).await;
+                }
                 let closed_kimi_turn = std::mem::take(&mut kimi_agent_turn);
                 if closed_kimi_turn {
                     kimi_turn_tail = true;

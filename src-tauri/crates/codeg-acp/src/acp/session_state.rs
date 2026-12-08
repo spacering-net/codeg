@@ -694,6 +694,10 @@ pub struct SessionState {
     /// A transiently unreadable task DB at the foreground boundary. Passive
     /// releases wait for the next successful read (bounded if the DB is lost).
     pub antigravity_reconcile_at: Option<DateTime<Utc>>,
+    /// Kimi Code's data home (`$KIMI_CODE_HOME`, else `~/.kimi-code`) resolved
+    /// from the launch environment so the background watcher locates this
+    /// connection's `agents/main/wire.jsonl`. Backend-internal; not serialized.
+    pub kimi_code_home_dir: Option<std::path::PathBuf>,
 
     /// Native input protocol negotiated at initialize. Exposed to clients as a
     /// single capability. An extension that returns `startedNewTurn` loses it.
@@ -964,6 +968,10 @@ pub struct SessionState {
     /// Which writer owns the conversation-status write of a `TurnComplete`,
     /// keyed by that event's envelope `seq`. See [`Self::claim_turn_status`].
     pub turn_status_claim: Option<(u64, TurnStatusWriter)>,
+    /// Task ID of the most recently `stopped` autonomous turn task whose terminal
+    /// status transition wrote `Cancelled`, so a delayed `completed` delta can
+    /// revise it back to `PendingReview`.
+    pub last_stopped_autonomous_turn: Option<String>,
 }
 
 /// The two writers of a `TurnComplete`'s conversation status.
@@ -1090,6 +1098,7 @@ impl SessionState {
             antigravity_skip_cancels_turn: false,
             antigravity_sessions_dir: None,
             antigravity_reconcile_at: None,
+            kimi_code_home_dir: None,
             native_steering: None,
             codex_user_input_shape: None,
             agent_info: None,
@@ -1121,6 +1130,7 @@ impl SessionState {
             personal_agent: false,
             reply_turns: Default::default(),
             turn_status_claim: None,
+            last_stopped_autonomous_turn: None,
         }
     }
 
@@ -2264,6 +2274,21 @@ impl SessionState {
         }
         self.latest_async_task_output()
             .is_some_and(|at| now.signed_duration_since(at) < max_age)
+    }
+
+    /// Whether any autonomous-turn async task (`task_type == "turn"`) is
+    /// currently non-terminal and within the keep-alive age bound.
+    pub fn has_live_autonomous_turn_task(&self, now: DateTime<Utc>) -> bool {
+        if !self.async_tasks.values().any(|t| {
+            t.task_type == crate::acp::types::AUTONOMOUS_TURN_TASK_TYPE
+                && !crate::acp::types::async_task_state_is_terminal(&t.state)
+        }) {
+            return false;
+        }
+        match self.async_task_activity_at {
+            Some(at) => now.signed_duration_since(at) < background_keepalive_max_age(),
+            None => false,
+        }
     }
 
     /// When a running async-task row's output file last changed — the newest
