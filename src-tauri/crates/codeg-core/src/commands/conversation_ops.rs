@@ -855,7 +855,8 @@ pub async fn create_check_conversation_core(
         None => None,
     };
     // Extensions' `conversation.create.before`, as for any conversation of
-    // its own (plan §7.6): no lock is held here.
+    // its own (plan §7.6): no lock a host API call could need is held here
+    // (the assistant's dispatch calls it under its own `dispatch_lock`).
     let ext_title =
         super::ext_workspace::new_conversation_title(agent_type, Some(folder_id), title.as_deref())
             .await;

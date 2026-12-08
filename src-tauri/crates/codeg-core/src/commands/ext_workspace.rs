@@ -454,7 +454,9 @@ pub(crate) async fn conversation_title_with(
 }
 
 /// `conversation.create.before` for a conversation of its own that a caller
-/// holding no lock is about to save (plan §7.6): the title an extension
+/// is about to save (plan §7.6), holding no lock an extension's host API
+/// call could need (never `prompt_lock`; the personal agent's own pump and
+/// dispatch locks, which no host method takes, are fine): the title an extension
 /// chose, committed, if any. Keep it alive until the row is written, then
 /// drop it; take the title to write with [`title_to_write`] right before
 /// the insert, so a revocation that started meanwhile leaves `title` (one
