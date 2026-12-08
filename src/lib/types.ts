@@ -6160,6 +6160,10 @@ export type AcpEvent =
       attempt?: number
       max_retries?: number
       retry_delay_ms?: number
+      // `message` also streamed as reply text, which the reducers cut out of
+      // the live message (Antigravity, before codeg asks it to continue past
+      // a transient failure — same rule as `SessionFailureRecord.echoed_in_reply`).
+      echoed_in_reply?: boolean
     }
   | {
       // JetBrains AIR typed session failure upsert

@@ -54,6 +54,64 @@ pub fn failure_category(raw: &str) -> &'static str {
     }
 }
 
+/// A failure a fresh executor run gets past: Google flaking on one model call,
+/// not refusing the account or the request. codeg asks the still-live session
+/// to continue after one (see `acp::connection::AntigravityRetry`), a bounded
+/// number of times, so a permanent fault still ends the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransientFailure {
+    /// The model API answered `NOT_FOUND (code 404)` ("Requested entity was
+    /// not found."). agy 1.5.25, 2026-12-07: the session's very next model
+    /// call went through.
+    NotFound,
+    /// The executor lost its model's placeholder key (`unknown model key
+    /// MODEL_PLACEHOLDER_M535: model not found`). agy 1.5.25, 2026-12-07,
+    /// twice: seconds after the server's periodic model-list refresh, once a
+    /// generation under the old key had already gone through.
+    UnknownModelKey,
+}
+
+impl TransientFailure {
+    /// The HTTP status upstream answered with, when it answered one.
+    pub fn http_status(self) -> Option<u16> {
+        match self {
+            TransientFailure::NotFound => Some(404),
+            TransientFailure::UnknownModelKey => None,
+        }
+    }
+}
+
+/// The transport error's own status marker (`… transport error (NotFound,
+/// HTTP 404): …: NOT_FOUND (code 404): Requested entity was not found.`; the
+/// stored `short_error` keeps only its tail).
+const NOT_FOUND_MARKER: &str = "NOT_FOUND (code 404)";
+const UNKNOWN_MODEL_KEY_MARKER: &str = "unknown model key MODEL_PLACEHOLDER_";
+
+/// Whether the raw executor error is one of the [`TransientFailure`]s.
+///
+/// Anything the server words specially (browser, MCP, quota) never is, and a
+/// Go API error is judged by its own status alone: only `Error 404 … Status:
+/// NOT_FOUND`.
+pub fn transient_failure(raw: &str) -> Option<TransientFailure> {
+    if browser_failure_message(raw).is_some()
+        || mcp_load_failed_message(raw).is_some()
+        || quota_reason(raw).as_deref() == Some(QUOTA_EXHAUSTED_REASON)
+    {
+        return None;
+    }
+    if let Some(caps) = api_error_re().captures(raw) {
+        return (&caps["code"] == "404" && &caps["status"] == "NOT_FOUND")
+            .then_some(TransientFailure::NotFound);
+    }
+    if raw.contains(NOT_FOUND_MARKER) {
+        Some(TransientFailure::NotFound)
+    } else if raw.contains(UNKNOWN_MODEL_KEY_MARKER) {
+        Some(TransientFailure::UnknownModelKey)
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // browser_subagent.execution_error_message
 // ---------------------------------------------------------------------------
@@ -498,6 +556,75 @@ mod tests {
             "Agent execution error: boom"
         );
         assert_eq!(failure_category("boom"), "unknown");
+    }
+
+    // Verbatim from agy 1.5.25, 2026-12-07: the stored `short_error` of the two
+    // `error_message` steps, and the executor's log line for the first.
+    const STORED_404: &str = "NOT_FOUND (code 404): Requested entity was not found.";
+    const LOGGED_404: &str = "agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.: NOT_FOUND (code 404): Requested entity was not found.";
+    const STORED_MODEL_KEY: &str = "agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found";
+
+    #[test]
+    fn an_upstream_not_found_is_transient() {
+        for raw in [STORED_404, LOGGED_404] {
+            assert_eq!(
+                transient_failure(raw),
+                Some(TransientFailure::NotFound),
+                "{raw}"
+            );
+        }
+        assert_eq!(TransientFailure::NotFound.http_status(), Some(404));
+        // Still worded and filed as before: the retry changes when the
+        // failure ends the turn, not what it says.
+        assert_eq!(
+            turn_failure_text(STORED_404),
+            "Agent execution error: NOT_FOUND (code 404): Requested entity was not found."
+        );
+        assert_eq!(failure_category(STORED_404), "unknown");
+        // The Go API error's shape of the same answer.
+        let go = "agent executor error: Error 404, Message: Requested entity was not found., Status: NOT_FOUND";
+        assert_eq!(transient_failure(go), Some(TransientFailure::NotFound));
+    }
+
+    #[test]
+    fn a_lost_model_placeholder_key_is_transient() {
+        assert_eq!(
+            transient_failure(STORED_MODEL_KEY),
+            Some(TransientFailure::UnknownModelKey)
+        );
+        assert_eq!(TransientFailure::UnknownModelKey.http_status(), None);
+        assert_eq!(
+            turn_failure_text(STORED_MODEL_KEY),
+            format!("Agent execution error: {STORED_MODEL_KEY}")
+        );
+    }
+
+    #[test]
+    fn refusals_and_local_faults_are_not_transient() {
+        // The account, the quota, a request upstream rejected.
+        assert_eq!(transient_failure(RAW_403), None);
+        assert_eq!(transient_failure(RAW_429), None);
+        let invalid = "Error 400, Message: Bad model, Status: INVALID_ARGUMENT";
+        assert_eq!(transient_failure(invalid), None);
+        // A Go API error is judged by its status, whatever its body quotes.
+        let mixed = format!("Error 403, Message: denied, Status: PERMISSION_DENIED: {STORED_404}");
+        assert_eq!(transient_failure(&mixed), None);
+        // An MCP server or the browser that would not start.
+        assert_eq!(
+            transient_failure("MCP load failed for broken: NOT_FOUND (code 404)"),
+            None
+        );
+        assert_eq!(
+            transient_failure("MCP load failed for chrome_devtools: x"),
+            None
+        );
+        // A model key that is not a placeholder, or no marker at all.
+        assert_eq!(
+            transient_failure("unknown model key gemini-9-ultra: model not found"),
+            None
+        );
+        assert_eq!(transient_failure("boom"), None);
+        assert_eq!(transient_failure(""), None);
     }
 
     #[test]
