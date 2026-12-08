@@ -101,6 +101,14 @@ const DEFAULT_COMPLETED_CACHE_CAP_BYTES: usize = 512 * 1024 * 1024;
 /// never the eviction victim in `insert_completed`.
 const COMPLETED_TEXT_CAP: usize = 256 * 1024;
 
+/// How long the completed results of a conversation whose parent connection
+/// tore down stay readable by a reconnect of that same conversation.
+const ORPHAN_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Most torn-down ("orphaned") conversations whose completed results are kept
+/// at once; past it the one orphaned longest ago is dropped first.
+const MAX_ORPHANED_CONVERSATIONS: usize = 32;
+
 /// Cap on the `task_preview` carried by the `DelegationStarted` event and the
 /// parent-card meta writes. The full task text lives in the MCP call (and, on
 /// most hosts, in the parent tool call's own `raw_input`); the preview only
@@ -281,6 +289,9 @@ struct RunningTask {
     child_connection_id: String,
     child_conversation_id: i32,
     parent_connection_id: String,
+    /// The parent's conversation when the task started. A later connection in
+    /// the same conversation owns the task too (see [`is_owner`]).
+    parent_conversation_id: Option<i32>,
     parent_tool_use_id: String,
     /// Target agent — surfaced in status reports.
     agent_type: AgentType,
@@ -328,12 +339,18 @@ struct SurfacedBlock {
 
 /// A terminal delegation result retained so `get_delegation_status` /
 /// `cancel_delegation` can answer after the lifecycle resolved the task.
-/// Parent-scoped, FIFO-evicted once the parent's retained result text exceeds
-/// `PendingInner::completed_cap_bytes`, and dropped wholesale when the parent
-/// connection tears down.
+/// Owner-scoped ([`OwnerKey`]), FIFO-evicted once the owner's retained result
+/// text exceeds `PendingInner::completed_cap_bytes`. On parent connection
+/// teardown a connection-scoped entry is dropped; a conversation-scoped one
+/// is kept for a reconnect of that conversation (bounded by [`ORPHAN_TTL`]
+/// and [`MAX_ORPHANED_CONVERSATIONS`]).
 #[derive(Clone)]
 struct CompletedTask {
+    /// The connection currently owning the entry: the one that ran the task,
+    /// or a later connection of the same conversation that adopted it after
+    /// the owner tore down.
     parent_connection_id: String,
+    parent_conversation_id: Option<i32>,
     child_conversation_id: i32,
     agent_type: AgentType,
     assistant: Option<AssistantRef>,
@@ -349,6 +366,45 @@ struct CompletedTask {
     /// byte valve like `message`). `None` when the child called no tool or
     /// finished on a path that never saw its session.
     progress: Option<DelegationProgress>,
+}
+
+impl CompletedTask {
+    fn owner_key(&self) -> OwnerKey {
+        OwnerKey::of(&self.parent_connection_id, self.parent_conversation_id)
+    }
+}
+
+/// Owner of completed results for the byte valve and teardown: the parent
+/// conversation when known (it survives a reconnect), else the connection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OwnerKey {
+    Conversation(i32),
+    Connection(String),
+}
+
+impl OwnerKey {
+    fn of(parent_connection_id: &str, parent_conversation_id: Option<i32>) -> Self {
+        match parent_conversation_id {
+            Some(id) => Self::Conversation(id),
+            None => Self::Connection(parent_connection_id.to_string()),
+        }
+    }
+}
+
+/// Whether a caller owns a running or completed task: the same parent
+/// connection, or the same parent conversation (a reconnect). Both caller ids
+/// come from the caller's token (the listener resolves the conversation from
+/// the token's connection), never from tool arguments, so a conversation
+/// match cannot be forged. A caller with no conversation matches only by
+/// connection.
+fn is_owner(
+    owner_connection_id: &str,
+    owner_conversation_id: Option<i32>,
+    caller_connection_id: &str,
+    caller_conversation_id: Option<i32>,
+) -> bool {
+    owner_connection_id == caller_connection_id
+        || (owner_conversation_id.is_some() && owner_conversation_id == caller_conversation_id)
 }
 
 #[derive(Default)]
@@ -396,20 +452,28 @@ struct PendingInner {
     /// task as neither running nor completed.
     running: HashMap<String, RunningTask>,
     /// Terminal results retained for `get_delegation_status` / `cancel_delegation`,
-    /// keyed by `task_id`. Bounded by the per-parent byte valve
+    /// keyed by `task_id`. Bounded by the per-owner byte valve
     /// (`completed_cap_bytes` over `completed_bytes`, FIFO-evicted via
-    /// `completed_order`) and dropped per-parent on connection teardown.
+    /// `completed_order`); on connection teardown connection-scoped entries
+    /// are dropped and conversation-scoped ones become `orphaned`.
     /// Evicted/unknown tasks fall back to the DB status lookup.
     completed: HashMap<String, CompletedTask>,
-    /// Per-parent FIFO index over `completed` for byte-valve eviction and
-    /// per-parent teardown. Keyed by `parent_connection_id`; each deque holds
-    /// that parent's completed `task_id`s oldest-first.
-    completed_order: HashMap<String, VecDeque<String>>,
-    /// Per-parent running total of retained completed result-text bytes (the
+    /// Per-owner FIFO index over `completed` for byte-valve eviction and
+    /// teardown. Each deque holds that owner's completed `task_id`s
+    /// oldest-first.
+    completed_order: HashMap<OwnerKey, VecDeque<String>>,
+    /// Per-owner running total of retained completed result-text bytes (the
     /// `CompletedTask::text` lengths). Drives the `completed_cap_bytes` valve in
-    /// `insert_completed`; kept in sync on insert/evict and cleared per-parent
-    /// on teardown.
-    completed_bytes: HashMap<String, usize>,
+    /// `insert_completed`; kept in sync on insert/evict and cleared with the
+    /// owner's entries.
+    completed_bytes: HashMap<OwnerKey, usize>,
+    /// Parent connections that tore down, with the moment they did. A
+    /// completed result owned by one of them is ORPHANED: still readable by a
+    /// later connection of the same conversation (which adopts it) until
+    /// [`ORPHAN_TTL`] passes or more than [`MAX_ORPHANED_CONVERSATIONS`]
+    /// conversations hold orphans. A torn-down connection never adopts.
+    /// Pruned lazily on teardown, insert and conversation-scoped access.
+    dead_connections: HashMap<String, Instant>,
     /// Per-parent byte budget for retained completed result text. `0` =
     /// unlimited (no eviction). Seeded by `set_config` from the live
     /// `DelegationConfig` (default until then: `0`, but `set_config` always runs
@@ -636,15 +700,30 @@ impl PendingInner {
     /// this insert under one lock, then notifies long-poll waiters AFTER
     /// releasing the lock.
     fn insert_completed(&mut self, call_id: &str, task: CompletedTask) {
-        let parent = task.parent_connection_id.clone();
+        self.insert_completed_at(call_id, task, Instant::now());
+    }
+
+    /// [`Self::insert_completed`] with an explicit clock. Expired orphans are
+    /// pruned first so they cannot be revived; a live owner then adopts its
+    /// conversation's orphans. An insert from a torn-down connection (a setup
+    /// that was in flight at teardown) lands as an orphan stamped with that
+    /// teardown, so the TTL and the orphan cap apply to it. The setup already
+    /// left `inflight` when it records, so the prune is told to remember the
+    /// inserting connection: forgetting it here would make it look live.
+    fn insert_completed_at(&mut self, call_id: &str, task: CompletedTask, now: Instant) {
+        self.prune_orphans(now, Some(&task.parent_connection_id));
+        if let Some(conversation) = task.parent_conversation_id {
+            self.adopt_orphans(conversation, &task.parent_connection_id);
+        }
+        let owner = task.owner_key();
         let task_bytes = task.text.as_ref().map_or(0, |t| t.len());
         self.completed.insert(call_id.to_string(), task);
-        *self.completed_bytes.entry(parent.clone()).or_insert(0) += task_bytes;
+        *self.completed_bytes.entry(owner.clone()).or_insert(0) += task_bytes;
         self.completed_order
-            .entry(parent.clone())
+            .entry(owner.clone())
             .or_default()
             .push_back(call_id.to_string());
-        self.evict_completed_over_cap(&parent);
+        self.evict_completed_over_cap(&owner);
     }
 
     /// Evict `parent`'s OLDEST completed results until its retained result-text
@@ -653,44 +732,41 @@ impl PendingInner {
     /// session). The newest entry is never evicted: a single result is capped at
     /// [`COMPLETED_TEXT_CAP`] (256 KiB), far below any MB-scale budget, so the
     /// LLM's immediate `get_delegation_status` always hits.
-    fn evict_completed_over_cap(&mut self, parent: &str) {
+    fn evict_completed_over_cap(&mut self, parent: &OwnerKey) {
         let cap = self.completed_cap_bytes;
         if cap == 0 {
             return;
         }
-        loop {
-            if self.completed_bytes.get(parent).copied().unwrap_or(0) <= cap {
-                break;
-            }
-            let evicted = match self.completed_order.get_mut(parent) {
-                Some(order) if order.len() > 1 => order.pop_front(),
+        while self.completed_bytes.get(parent).copied().unwrap_or(0) > cap {
+            let victim = match self.completed_order.get(parent) {
+                Some(order) if order.len() > 1 => order.front().cloned(),
                 _ => None,
             };
-            let Some(evicted) = evicted else {
+            let Some(victim) = victim else {
                 break;
             };
-            if let Some(removed) = self.completed.remove(&evicted) {
-                let freed = removed.text.as_ref().map_or(0, |t| t.len());
-                if let Some(slot) = self.completed_bytes.get_mut(parent) {
-                    *slot = slot.saturating_sub(freed);
-                }
-            }
+            self.remove_completed(&victim);
         }
     }
 
-    /// Remove one completed entry WITH its byte / FIFO-order bookkeeping.
-    /// Used by `resume_delegation` when it re-registers a canceled task as
+    /// Remove one completed entry WITH its byte / FIFO-order bookkeeping,
+    /// forgetting the owner key once it holds nothing. Used by eviction, orphan
+    /// pruning and `resume_delegation` (which re-registers a canceled task as
     /// running again: a plain `completed.remove` would leave the id in
-    /// `completed_order` (a later re-terminal would then double-push it) and
-    /// leave its bytes counted against the parent's cap forever.
+    /// `completed_order` and its bytes counted against the owner's cap).
     fn remove_completed(&mut self, call_id: &str) -> Option<CompletedTask> {
         let removed = self.completed.remove(call_id)?;
         let freed = removed.text.as_ref().map_or(0, |t| t.len());
-        if let Some(slot) = self.completed_bytes.get_mut(&removed.parent_connection_id) {
+        let owner = removed.owner_key();
+        if let Some(slot) = self.completed_bytes.get_mut(&owner) {
             *slot = slot.saturating_sub(freed);
         }
-        if let Some(order) = self.completed_order.get_mut(&removed.parent_connection_id) {
+        if let Some(order) = self.completed_order.get_mut(&owner) {
             order.retain(|id| id != call_id);
+            if order.is_empty() {
+                self.completed_order.remove(&owner);
+                self.completed_bytes.remove(&owner);
+            }
         }
         Some(removed)
     }
@@ -704,23 +780,141 @@ impl PendingInner {
         if self.completed_cap_bytes == 0 {
             return;
         }
-        let parents: Vec<String> = self.completed_bytes.keys().cloned().collect();
+        let parents: Vec<OwnerKey> = self.completed_bytes.keys().cloned().collect();
         for parent in parents {
             self.evict_completed_over_cap(&parent);
         }
     }
 
-    /// Forget every completed result for a parent. Called on connection
-    /// teardown (the parent is gone — nothing left to query). A turn cancel
+    /// Parent connection teardown. Results with no conversation are dropped
+    /// (nothing could ever claim them again). The connection is remembered as
+    /// torn down, which orphans the conversation results it owned: a reconnect
+    /// of the same conversation still reads them, until [`ORPHAN_TTL`] or the
+    /// [`MAX_ORPHANED_CONVERSATIONS`] cap drops them. A turn cancel
     /// deliberately does NOT call this: the connection stays alive and the LLM
     /// may still query its just-canceled tasks.
-    fn drop_completed_for_parent(&mut self, parent_connection_id: &str) {
-        self.completed_bytes.remove(parent_connection_id);
-        if let Some(ids) = self.completed_order.remove(parent_connection_id) {
+    fn drop_completed_for_parent(&mut self, parent_connection_id: &str, now: Instant) {
+        let owner = OwnerKey::Connection(parent_connection_id.to_string());
+        self.completed_bytes.remove(&owner);
+        if let Some(ids) = self.completed_order.remove(&owner) {
             for id in ids {
                 self.completed.remove(&id);
             }
         }
+        self.dead_connections
+            .entry(parent_connection_id.to_string())
+            .or_insert(now);
+        self.prune_orphans(now, None);
+    }
+
+    /// A caller of `conversation` (resolved from its token) touched the
+    /// completed-cache: drop expired orphans first so they cannot be revived,
+    /// then hand the conversation's orphans to the caller if it is live.
+    fn claim_conversation(
+        &mut self,
+        caller_connection_id: &str,
+        conversation: Option<i32>,
+        now: Instant,
+    ) {
+        self.prune_orphans(now, None);
+        if let Some(conversation) = conversation {
+            self.adopt_orphans(conversation, caller_connection_id);
+        }
+    }
+
+    /// Make the live `connection_id` the owner of `conversation`'s ORPHANED
+    /// results (owned by a torn-down connection), so its own teardown orphans
+    /// them again. Results owned by another live connection stay with it, and
+    /// a torn-down connection adopts nothing.
+    fn adopt_orphans(&mut self, conversation: i32, connection_id: &str) {
+        if self.dead_connections.contains_key(connection_id) {
+            return;
+        }
+        let Some(ids) = self
+            .completed_order
+            .get(&OwnerKey::Conversation(conversation))
+        else {
+            return;
+        };
+        for id in ids {
+            if let Some(task) = self.completed.get_mut(id) {
+                if self
+                    .dead_connections
+                    .contains_key(&task.parent_connection_id)
+                {
+                    task.parent_connection_id = connection_id.to_string();
+                }
+            }
+        }
+    }
+
+    /// Conversations holding orphaned results, each with its most recent
+    /// orphaning (the teardown of the connection owning the result).
+    fn orphaned_conversations(&self) -> HashMap<i32, Instant> {
+        let mut out: HashMap<i32, Instant> = HashMap::new();
+        for task in self.completed.values() {
+            let (Some(conversation), Some(at)) = (
+                task.parent_conversation_id,
+                self.dead_connections.get(&task.parent_connection_id),
+            ) else {
+                continue;
+            };
+            let slot = out.entry(conversation).or_insert(*at);
+            *slot = (*slot).max(*at);
+        }
+        out
+    }
+
+    /// Drop orphaned results past [`ORPHAN_TTL`], then the orphans of the
+    /// conversations orphaned longest ago while more than
+    /// [`MAX_ORPHANED_CONVERSATIONS`] hold any, then forget torn-down
+    /// connections past the TTL with no setup left in flight (nothing of
+    /// theirs can be inserted any more), except `keep`. Linear in the
+    /// completed-cache; a no-op while no connection has torn down.
+    fn prune_orphans(&mut self, now: Instant, keep: Option<&str>) {
+        if self.dead_connections.is_empty() {
+            return;
+        }
+        let expired = |at: &Instant| now.saturating_duration_since(*at) >= ORPHAN_TTL;
+        let mut victims: Vec<String> = self
+            .completed
+            .iter()
+            .filter(|(_, task)| {
+                self.dead_connections
+                    .get(&task.parent_connection_id)
+                    .is_some_and(expired)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut orphaned: Vec<(i32, Instant)> = self.orphaned_conversations().into_iter().collect();
+        if orphaned.len() > MAX_ORPHANED_CONVERSATIONS {
+            orphaned.sort_by_key(|(conversation, at)| (*at, *conversation));
+            let excess = orphaned.len() - MAX_ORPHANED_CONVERSATIONS;
+            let evicted: HashSet<i32> = orphaned[..excess].iter().map(|(c, _)| *c).collect();
+            victims.extend(
+                self.completed
+                    .iter()
+                    .filter(|(_, task)| {
+                        self.dead_connections
+                            .contains_key(&task.parent_connection_id)
+                            && task
+                                .parent_conversation_id
+                                .is_some_and(|c| evicted.contains(&c))
+                    })
+                    .map(|(id, _)| id.clone()),
+            );
+        }
+        for id in victims {
+            self.remove_completed(&id);
+        }
+        let in_flight: HashSet<&str> = self
+            .inflight
+            .values()
+            .map(|setup| setup.parent_connection_id.as_str())
+            .collect();
+        self.dead_connections.retain(|conn, at| {
+            !expired(at) || in_flight.contains(conn.as_str()) || keep == Some(conn.as_str())
+        });
     }
 }
 
@@ -784,6 +978,7 @@ fn terminal_fields(
 /// Build a [`CompletedTask`] from a resolved outcome for the completed-cache.
 fn build_completed(
     parent_connection_id: &str,
+    parent_conversation_id: Option<i32>,
     child_conversation_id: i32,
     agent_type: AgentType,
     assistant: Option<&AssistantRef>,
@@ -793,6 +988,7 @@ fn build_completed(
     let (status, text, error_code, message) = terminal_fields(outcome);
     CompletedTask {
         parent_connection_id: parent_connection_id.to_string(),
+        parent_conversation_id,
         child_conversation_id,
         agent_type,
         assistant: assistant.cloned(),
@@ -843,6 +1039,7 @@ fn drain_and_record_canceled(
             &k,
             build_completed(
                 &task.parent_connection_id,
+                task.parent_conversation_id,
                 task.child_conversation_id,
                 task.agent_type,
                 task.assistant.as_ref(),
@@ -1404,18 +1601,38 @@ enum StatusClass {
 /// held. Mirrors the single-task resolution order — completed cache (parent
 /// scoped) → running set (parent scoped) → not-in-memory — and yields a
 /// cross-parent hit as `unknown` so a task owned by another parent never leaks.
-fn classify_locked(inner: &PendingInner, parent_connection_id: &str, task_id: &str) -> StatusClass {
+/// Ownership is [`is_owner`]: same connection, or same parent conversation.
+fn classify_locked(
+    inner: &PendingInner,
+    parent_connection_id: &str,
+    parent_conversation_id: Option<i32>,
+    task_id: &str,
+) -> StatusClass {
     if let Some(c) = inner.completed.get(task_id) {
-        if c.parent_connection_id == parent_connection_id {
+        if is_owner(
+            &c.parent_connection_id,
+            c.parent_conversation_id,
+            parent_connection_id,
+            parent_conversation_id,
+        ) {
             return StatusClass::Settled(completed_report(task_id, c));
         }
         return StatusClass::Settled(unknown_report(task_id));
     }
     match inner.running.get(task_id) {
-        Some(r) if r.parent_connection_id == parent_connection_id => StatusClass::Running {
-            report: running_report(task_id, r),
-            child_connection_id: r.child_connection_id.clone(),
-        },
+        Some(r)
+            if is_owner(
+                &r.parent_connection_id,
+                r.parent_conversation_id,
+                parent_connection_id,
+                parent_conversation_id,
+            ) =>
+        {
+            StatusClass::Running {
+                report: running_report(task_id, r),
+                child_connection_id: r.child_connection_id.clone(),
+            }
+        }
         Some(_) => StatusClass::Settled(unknown_report(task_id)),
         None => StatusClass::NotInMemory,
     }
@@ -3121,6 +3338,7 @@ impl DelegationBroker {
                     &call_id,
                     build_completed(
                         &req.parent_connection_id,
+                        Some(req.parent_conversation_id),
                         child_conversation_id,
                         req.agent_type,
                         identity.as_ref(),
@@ -3170,6 +3388,7 @@ impl DelegationBroker {
                             child_connection_id: child_connection_id.clone(),
                             child_conversation_id,
                             parent_connection_id: req.parent_connection_id.clone(),
+                            parent_conversation_id: Some(req.parent_conversation_id),
                             parent_tool_use_id: req.parent_tool_use_id.clone(),
                             agent_type: req.agent_type,
                             assistant: identity.clone(),
@@ -3282,6 +3501,7 @@ impl DelegationBroker {
                             &call_id,
                             build_completed(
                                 &req.parent_connection_id,
+                                Some(req.parent_conversation_id),
                                 child_conversation_id,
                                 req.agent_type,
                                 identity.as_ref(),
@@ -3401,6 +3621,7 @@ impl DelegationBroker {
             let duration_ms = task.started_at.elapsed().as_millis() as u64;
             let mut completed = build_completed(
                 &task.parent_connection_id,
+                task.parent_conversation_id,
                 task.child_conversation_id,
                 task.agent_type,
                 task.assistant.as_ref(),
@@ -3801,8 +4022,9 @@ impl DelegationBroker {
     /// `keep_consumed` also governs the completed-cache: a **live-parent** cancel
     /// (`true`) records each drained task as `Canceled` so the still-alive
     /// connection's LLM can still query it; a **connection teardown** (`false`)
-    /// drops the parent's whole completed-cache instead — the parent is gone, so
-    /// nothing will query it.
+    /// records nothing and releases the parent's completed-cache instead: results
+    /// with no conversation are dropped, results of a conversation are kept for
+    /// a reconnect of that conversation (see `drop_completed_for_parent`).
     async fn drain_for_parent_cancel(
         &self,
         parent_connection_id: &str,
@@ -3839,10 +4061,12 @@ impl DelegationBroker {
                     },
                 )
             } else {
-                // Connection teardown: just remove the running tasks and drop the
-                // whole completed-cache for this parent. No completed entry to
-                // match, but still capture the elapsed once (at drain time) so
-                // the teardown meta doesn't recompute it later.
+                // Connection teardown: just remove the running tasks and release
+                // this parent's completed-cache (connection-scoped results are
+                // dropped, conversation-scoped ones are orphaned for a
+                // reconnect). No completed entry to match, but still capture
+                // the elapsed once (at drain time) so the teardown meta doesn't
+                // recompute it later.
                 let drained: Vec<(RunningTask, u64)> = keys
                     .into_iter()
                     .map(|k| {
@@ -3851,7 +4075,7 @@ impl DelegationBroker {
                         (task, duration_ms)
                     })
                     .collect();
-                inner.drop_completed_for_parent(parent_connection_id);
+                inner.drop_completed_for_parent(parent_connection_id, Instant::now());
                 drained
             }
         };
@@ -4012,10 +4236,17 @@ impl DelegationBroker {
             // resolution of running (live reply) / not-in-memory (DB) ids is
             // deferred to `assemble_reports`, OUTSIDE this lock.
             let classes: Vec<StatusClass> = {
-                let inner = self.pending.inner.lock().await;
+                let mut inner = self.pending.inner.lock().await;
+                inner.claim_conversation(
+                    parent_connection_id,
+                    parent_conversation_id,
+                    Instant::now(),
+                );
                 task_ids
                     .iter()
-                    .map(|id| classify_locked(&inner, parent_connection_id, id))
+                    .map(|id| {
+                        classify_locked(&inner, parent_connection_id, parent_conversation_id, id)
+                    })
                     .collect()
             };
             let running_count = classes
@@ -4257,14 +4488,27 @@ impl DelegationBroker {
     ) -> DelegationTaskReport {
         let drained = {
             let mut inner = self.pending.inner.lock().await;
+            inner.claim_conversation(parent_connection_id, parent_conversation_id, Instant::now());
             if let Some(c) = inner.completed.get(task_id) {
-                if c.parent_connection_id == parent_connection_id {
+                if is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    parent_connection_id,
+                    parent_conversation_id,
+                ) {
                     return completed_report(task_id, c);
                 }
                 return unknown_report(task_id);
             }
             match inner.running.get(task_id) {
-                Some(r) if r.parent_connection_id == parent_connection_id => {
+                Some(r)
+                    if is_owner(
+                        &r.parent_connection_id,
+                        r.parent_conversation_id,
+                        parent_connection_id,
+                        parent_conversation_id,
+                    ) =>
+                {
                     drain_and_record_canceled(
                         &mut inner,
                         vec![task_id.to_string()],
@@ -4482,8 +4726,19 @@ impl DelegationBroker {
         }
         let gate = {
             let mut inner = self.pending.inner.lock().await;
+            let caller_conversation = Some(req.parent_conversation_id);
+            inner.claim_conversation(
+                &req.parent_connection_id,
+                caller_conversation,
+                Instant::now(),
+            );
             if let Some(c) = inner.completed.get(&req.task_id) {
-                if c.parent_connection_id != req.parent_connection_id {
+                if !is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     MemGate::Refuse(Box::new(unknown_report(&req.task_id)))
                 } else {
                     // Copy the report fields out so the `completed` borrow ends
@@ -4531,7 +4786,12 @@ impl DelegationBroker {
                     }
                 }
             } else if let Some(r) = inner.running.get(&req.task_id) {
-                if r.parent_connection_id != req.parent_connection_id {
+                if !is_owner(
+                    &r.parent_connection_id,
+                    r.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     MemGate::Refuse(Box::new(unknown_report(&req.task_id)))
                 } else {
                     MemGate::Refuse(Box::new(not_resumable_report(
@@ -4582,15 +4842,26 @@ impl DelegationBroker {
     ) -> (Option<AgentType>, Option<AssistantRef>) {
         {
             let inner = self.pending.inner.lock().await;
+            let caller_conversation = Some(req.parent_conversation_id);
             if let Some(c) = inner.completed.get(&req.task_id) {
-                return if c.parent_connection_id == req.parent_connection_id {
+                return if is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     (Some(c.agent_type), c.assistant.clone())
                 } else {
                     (None, None)
                 };
             }
             if let Some(r) = inner.running.get(&req.task_id) {
-                return if r.parent_connection_id == req.parent_connection_id {
+                return if is_owner(
+                    &r.parent_connection_id,
+                    r.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     (Some(r.agent_type), r.assistant.clone())
                 } else {
                     (None, None)
@@ -4979,6 +5250,7 @@ impl DelegationBroker {
                     &call_id,
                     build_completed(
                         &req.parent_connection_id,
+                        Some(req.parent_conversation_id),
                         ctx.child_conversation_id,
                         ctx.agent_type,
                         identity.as_ref(),
@@ -5021,6 +5293,7 @@ impl DelegationBroker {
                             child_connection_id: child_connection_id.clone(),
                             child_conversation_id: ctx.child_conversation_id,
                             parent_connection_id: req.parent_connection_id.clone(),
+                            parent_conversation_id: Some(req.parent_conversation_id),
                             parent_tool_use_id: parent_tool_use_id.clone(),
                             agent_type: ctx.agent_type,
                             assistant: identity.clone(),
@@ -5119,6 +5392,7 @@ impl DelegationBroker {
                             &call_id,
                             build_completed(
                                 &req.parent_connection_id,
+                                Some(req.parent_conversation_id),
                                 ctx.child_conversation_id,
                                 ctx.agent_type,
                                 identity.as_ref(),
@@ -10481,6 +10755,7 @@ mod tests {
     fn completed_with_text(parent: &str, text_len: usize) -> CompletedTask {
         CompletedTask {
             parent_connection_id: parent.to_string(),
+            parent_conversation_id: None,
             child_conversation_id: 1,
             agent_type: AgentType::ClaudeCode,
             status: TaskStatus::Completed,
@@ -10507,8 +10782,14 @@ mod tests {
         assert!(inner.completed.contains_key("b"));
         assert!(inner.completed.contains_key("c"), "newest must be retained");
         // Counter + order reflect only the two retained entries.
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(800));
-        assert_eq!(inner.completed_order.get("p1").map(|o| o.len()), Some(2));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(800)
+        );
+        assert_eq!(
+            inner.completed_order.get(&conn_key("p1")).map(|o| o.len()),
+            Some(2)
+        );
         // Survivors keep their FULL text — the valve drops whole entries, it
         // never truncates a survivor.
         assert_eq!(
@@ -10535,7 +10816,10 @@ mod tests {
         };
         inner.insert_completed("solo", completed_with_text("p1", 500));
         assert!(inner.completed.contains_key("solo"));
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(500));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(500)
+        );
     }
 
     #[test]
@@ -10545,7 +10829,10 @@ mod tests {
             inner.insert_completed(&format!("t{i}"), completed_with_text("p1", 10_000));
         }
         assert_eq!(inner.completed.len(), 50, "cap 0 disables eviction");
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(500_000));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(500_000)
+        );
     }
 
     #[test]
@@ -10564,8 +10851,14 @@ mod tests {
             inner.completed.contains_key("b1"),
             "p2 must be untouched by p1 overflow"
         );
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(600));
-        assert_eq!(inner.completed_bytes.get("p2").copied(), Some(600));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(600)
+        );
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p2")).copied(),
+            Some(600)
+        );
     }
 
     #[test]
@@ -10573,15 +10866,386 @@ mod tests {
         let mut inner = PendingInner::default(); // unlimited; teardown still clears
         inner.insert_completed("a", completed_with_text("p1", 100));
         inner.insert_completed("b", completed_with_text("p2", 100));
-        inner.drop_completed_for_parent("p1");
+        inner.drop_completed_for_parent("p1", Instant::now());
         assert!(!inner.completed.contains_key("a"));
         assert!(inner.completed.contains_key("b"));
         assert_eq!(
-            inner.completed_bytes.get("p1"),
+            inner.completed_bytes.get(&conn_key("p1")),
             None,
             "byte counter must be cleared on teardown"
         );
-        assert_eq!(inner.completed_bytes.get("p2").copied(), Some(100));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p2")).copied(),
+            Some(100)
+        );
+    }
+
+    fn conn_key(parent: &str) -> OwnerKey {
+        OwnerKey::Connection(parent.to_string())
+    }
+
+    fn completed_in(parent: &str, conversation: Option<i32>) -> CompletedTask {
+        CompletedTask {
+            parent_conversation_id: conversation,
+            ..completed_with_text(parent, 10)
+        }
+    }
+
+    #[test]
+    fn teardown_keeps_conversation_results_and_drops_connection_only_ones() {
+        let mut inner = PendingInner::default();
+        let now = Instant::now();
+        inner.insert_completed("loose", completed_in("p1", None));
+        inner.insert_completed("scoped", completed_in("p1", Some(7)));
+        inner.insert_completed("other", completed_in("p2", Some(8)));
+        inner.drop_completed_for_parent("p1", now);
+        assert!(
+            !inner.completed.contains_key("loose"),
+            "no conversation: dropped"
+        );
+        assert!(
+            inner.completed.contains_key("scoped"),
+            "conversation: orphaned"
+        );
+        assert!(inner.completed.contains_key("other"));
+        assert_eq!(
+            inner
+                .orphaned_conversations()
+                .into_keys()
+                .collect::<Vec<_>>(),
+            vec![7]
+        );
+        assert_eq!(inner.completed_bytes.get(&conn_key("p1")), None);
+        assert_eq!(
+            inner
+                .completed_bytes
+                .get(&OwnerKey::Conversation(7))
+                .copied(),
+            Some(10)
+        );
+
+        // A reconnect of conversation 7 adopts the orphan: no longer orphaned,
+        // owned by the new connection, and orphaned again when it tears down.
+        inner.claim_conversation("p3", Some(7), now);
+        assert!(inner.orphaned_conversations().is_empty());
+        assert_eq!(inner.completed["scoped"].parent_connection_id, "p3");
+        inner.drop_completed_for_parent("p3", now);
+        assert!(inner.orphaned_conversations().contains_key(&7));
+        assert!(inner.completed.contains_key("scoped"));
+    }
+
+    #[test]
+    fn orphaned_results_expire_after_ttl() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("scoped", completed_in("p1", Some(7)));
+        inner.drop_completed_for_parent("p1", t0);
+
+        // An unrelated conversation's access prunes lazily; not yet expired.
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL - Duration::from_secs(1));
+        assert!(inner.completed.contains_key("scoped"));
+
+        // Past the TTL the orphan is gone, and a late reconnect cannot revive it.
+        inner.claim_conversation("p2", Some(7), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("scoped"));
+        assert!(inner.orphaned_conversations().is_empty());
+        assert!(inner.dead_connections.is_empty(), "p1 forgotten after TTL");
+        assert_eq!(inner.completed_bytes.get(&OwnerKey::Conversation(7)), None);
+        assert_eq!(inner.completed_order.get(&OwnerKey::Conversation(7)), None);
+    }
+
+    #[test]
+    fn orphaned_conversations_are_capped_oldest_first() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        let total = MAX_ORPHANED_CONVERSATIONS as i32 + 1;
+        for i in 0..total {
+            let conn = format!("p{i}");
+            inner.insert_completed(&format!("t{i}"), completed_in(&conn, Some(i)));
+            inner.drop_completed_for_parent(&conn, t0 + Duration::from_secs(i as u64));
+        }
+        let orphaned = inner.orphaned_conversations();
+        assert_eq!(orphaned.len(), MAX_ORPHANED_CONVERSATIONS);
+        assert!(!inner.completed.contains_key("t0"), "oldest orphan evicted");
+        assert!(!orphaned.contains_key(&0));
+        assert!(inner.completed.contains_key("t1"));
+        assert!(inner.completed.contains_key(&format!("t{}", total - 1)));
+    }
+
+    /// Both ways a torn-down connection can still reach the cache — a status
+    /// long-poll parked across the teardown, and a setup in flight at the
+    /// teardown recording its result — leave the conversation orphaned, so
+    /// the TTL still drops it.
+    #[test]
+    fn torn_down_connection_never_adopts_and_its_late_insert_is_orphaned() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("done", completed_in("p1", Some(7)));
+        inner.drop_completed_for_parent("p1", t0);
+
+        inner.claim_conversation("p1", Some(7), t0);
+        inner.insert_completed_at("late", completed_in("p1", Some(7)), t0);
+        assert_eq!(
+            inner.orphaned_conversations().get(&7).copied(),
+            Some(t0),
+            "still orphaned, stamped with the teardown"
+        );
+
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("done"));
+        assert!(!inner.completed.contains_key("late"));
+        assert_eq!(inner.completed_order.get(&OwnerKey::Conversation(7)), None);
+    }
+
+    /// Two live connections in one conversation: each keeps its own results.
+    /// One polling and then tearing down neither moves nor orphans the
+    /// other's.
+    #[test]
+    fn a_live_connections_results_stay_with_it() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("l1", completed_in("L1", Some(7)));
+        inner.insert_completed("l2", completed_in("L2", Some(7)));
+        inner.claim_conversation("L2", Some(7), t0);
+        assert_eq!(inner.completed["l1"].parent_connection_id, "L1");
+
+        inner.drop_completed_for_parent("L2", t0);
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL);
+        assert!(inner.completed.contains_key("l1"), "L1's result kept");
+        assert_eq!(inner.completed["l1"].parent_connection_id, "L1");
+        assert!(!inner.completed.contains_key("l2"), "L2's orphan expired");
+        assert!(inner.orphaned_conversations().is_empty());
+    }
+
+    #[test]
+    fn insert_does_not_revive_expired_orphans() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("old", completed_in("p1", Some(7)));
+        inner.drop_completed_for_parent("p1", t0);
+        // Nothing pruned between the teardown and this insert, TTL later.
+        inner.insert_completed_at("new", completed_in("p2", Some(7)), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("old"));
+        assert_eq!(inner.completed["new"].parent_connection_id, "p2");
+        assert_eq!(
+            inner
+                .completed_bytes
+                .get(&OwnerKey::Conversation(7))
+                .copied(),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn empty_owner_keys_are_removed() {
+        let mut inner = PendingInner {
+            completed_cap_bytes: 15,
+            ..Default::default()
+        };
+        inner.insert_completed("x", completed_in("p1", Some(7)));
+        inner.remove_completed("x");
+        assert_eq!(inner.completed_order.get(&OwnerKey::Conversation(7)), None);
+        assert_eq!(inner.completed_bytes.get(&OwnerKey::Conversation(7)), None);
+
+        // Eviction keeps the survivor's key; teardown clears connection keys.
+        inner.insert_completed("a", completed_in("p1", None));
+        inner.insert_completed("b", completed_in("p1", None));
+        assert!(!inner.completed.contains_key("a"));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(10)
+        );
+        inner.drop_completed_for_parent("p1", Instant::now());
+        assert!(inner.completed_order.is_empty());
+        assert!(inner.completed_bytes.is_empty());
+    }
+
+    /// A setup in flight at its parent's teardown records its result after
+    /// leaving `inflight`, possibly past the TTL: its connection must still
+    /// count as torn down then, so it adopts nothing and its result expires.
+    #[test]
+    fn a_late_insert_past_the_ttl_stays_orphaned() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        let p0_down = t0 + Duration::from_secs(600);
+        inner.drop_completed_for_parent("P1", t0);
+        inner.insert_completed("p0", completed_in("P0", Some(7)));
+        inner.drop_completed_for_parent("P0", p0_down);
+
+        inner.insert_completed_at("late", completed_in("P1", Some(7)), t0 + ORPHAN_TTL);
+        assert_eq!(inner.completed["p0"].parent_connection_id, "P0");
+
+        inner.claim_conversation("p9", Some(9), p0_down + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("late"), "late result expired");
+        assert!(!inner.completed.contains_key("p0"), "P0's orphan expired");
+    }
+
+    /// A torn-down connection polling its conversation must not take other
+    /// orphans over: that would restamp them with its own later teardown.
+    #[test]
+    fn a_torn_down_caller_does_not_take_over_older_orphans() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        let p1_down = t0 + Duration::from_secs(600);
+        inner.insert_completed("p0", completed_in("P0", Some(7)));
+        inner.drop_completed_for_parent("P0", t0);
+        inner.drop_completed_for_parent("P1", p1_down);
+
+        inner.claim_conversation("P1", Some(7), p1_down);
+        assert_eq!(inner.completed["p0"].parent_connection_id, "P0");
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("p0"), "expires on P0's clock");
+    }
+
+    /// A status long-poll parked across its connection's teardown wakes up and
+    /// must not take the conversation's results back for the dead connection.
+    #[tokio::test]
+    async fn a_poll_parked_across_teardown_does_not_adopt() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-a".into())).await;
+        mock.queue_send(Ok(42)).await;
+        mock.queue_spawn(Ok("child-b".into())).await;
+        mock.queue_send(Ok(43)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        let done = broker
+            .start_delegation(request_on("P1", 7, "pt-a"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .complete_call(
+                &done,
+                DelegationOutcome::Ok(DelegationSuccess {
+                    text: "done".into(),
+                    child_conversation_id: 42,
+                    child_agent_type: AgentType::ClaudeCode,
+                    turn_count: 1,
+                    duration_ms: 5,
+                    token_usage: None,
+                }),
+            )
+            .await;
+        let running = broker
+            .start_delegation(request_on("P1", 7, "pt-b"))
+            .await
+            .task_id
+            .unwrap();
+        let poll = {
+            let broker = broker.clone();
+            tokio::spawn(async move {
+                broker
+                    .get_task_status("P1", Some(7), &running, StatusWait::Infinite)
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!poll.is_finished(), "poll parks while the task runs");
+
+        broker.cancel_by_parent("P1").await;
+        poll.await.unwrap();
+
+        let inner = broker.pending.inner.lock().await;
+        assert_eq!(inner.completed[&done].parent_connection_id, "P1");
+        assert!(inner.orphaned_conversations().contains_key(&7));
+    }
+
+    fn request_on(parent_conn: &str, parent_conv: i32, tool_use: &str) -> DelegationRequest {
+        DelegationRequest {
+            parent_connection_id: parent_conn.into(),
+            ..request(parent_conv, tool_use)
+        }
+    }
+
+    /// A result completed but not yet read survives its parent connection's
+    /// teardown for a reconnect of the same conversation, and only for it.
+    #[tokio::test]
+    async fn reconnect_in_same_conversation_reads_result_after_teardown() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        let task_id = broker
+            .start_delegation(request_on("P1", 7, "pt-1"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .complete_call(
+                &task_id,
+                DelegationOutcome::Ok(DelegationSuccess {
+                    text: "done".into(),
+                    child_conversation_id: 42,
+                    child_agent_type: AgentType::ClaudeCode,
+                    turn_count: 1,
+                    duration_ms: 5,
+                    token_usage: None,
+                }),
+            )
+            .await;
+        broker.cancel_by_parent("P1").await;
+
+        let foreign = broker
+            .get_task_status("P3", Some(8), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(foreign.status, TaskStatus::Unknown);
+        assert_eq!(foreign.text, None);
+        let no_conversation = broker
+            .get_task_status("P4", None, &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(no_conversation.status, TaskStatus::Unknown);
+
+        let report = broker
+            .get_task_status("P2", Some(7), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("done"));
+    }
+
+    /// Cancel and resume follow the same ownership: a later connection of the
+    /// task's conversation may act on it, another conversation may not.
+    #[tokio::test]
+    async fn cancel_and_resume_are_scoped_by_conversation() {
+        let mut ctx = resume_ctx(TaskStatus::Canceled);
+        ctx.parent_id = Some(7);
+        let (mock, _lookup, broker) = resume_harness(Some(ctx)).await;
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let task_id = broker
+            .start_delegation(request_on("P1", 7, "pt-orig"))
+            .await
+            .task_id
+            .unwrap();
+
+        let foreign = broker.cancel_task_by_id("P3", Some(8), &task_id).await;
+        assert_eq!(foreign.status, TaskStatus::Unknown);
+        assert_eq!(broker.pending_count().await, 1, "still running");
+        let canceled = broker.cancel_task_by_id("P2", Some(7), &task_id).await;
+        assert_eq!(canceled.status, TaskStatus::Canceled);
+
+        // The original connection goes away; the canceled record is orphaned.
+        broker.cancel_by_parent("P1").await;
+
+        let resume_as = |conn: &str, conv: i32| ResumeDelegationRequest {
+            parent_connection_id: conn.into(),
+            parent_conversation_id: conv,
+            ..resume_request(&task_id)
+        };
+        let report = broker.resume_delegation(resume_as("P3", 8)).await;
+        assert_eq!(report.status, TaskStatus::Unknown);
+        assert!(mock.resume_spawn_args.lock().await.is_empty());
+
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2")))
+            .await;
+        mock.queue_resume_send(Ok(())).await;
+        let ack = broker.resume_delegation(resume_as("P2", 7)).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        assert_eq!(broker.pending_count().await, 1);
     }
 
     #[tokio::test]
@@ -10603,7 +11267,10 @@ mod tests {
                 inner.insert_completed(&format!("t{i}"), completed_with_text("p1", 400));
             }
             assert_eq!(inner.completed.len(), 5);
-            assert_eq!(inner.completed_bytes.get("p1").copied(), Some(2000));
+            assert_eq!(
+                inner.completed_bytes.get(&conn_key("p1")).copied(),
+                Some(2000)
+            );
         }
         // Lower the cap to 1000 bytes — existing results must be pruned NOW,
         // not only on the next completion (which may never arrive).
@@ -10615,7 +11282,12 @@ mod tests {
             .await;
         let inner = broker.pending.inner.lock().await;
         assert!(
-            inner.completed_bytes.get("p1").copied().unwrap_or(0) <= 1000,
+            inner
+                .completed_bytes
+                .get(&conn_key("p1"))
+                .copied()
+                .unwrap_or(0)
+                <= 1000,
             "retained bytes must fit the lowered cap"
         );
         assert!(
@@ -11060,7 +11732,8 @@ mod tests {
         assert_eq!(report.status, TaskStatus::Unknown);
         assert!(mock.resume_spawn_args.lock().await.is_empty());
 
-        // Canceled cache entry owned by ANOTHER parent connection: opaque.
+        // Canceled cache entry owned by ANOTHER parent connection in ANOTHER
+        // conversation: opaque.
         let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
         mock.queue_spawn(Ok("child-conn-1".into())).await;
         mock.queue_send(Ok(42)).await;
@@ -11071,6 +11744,7 @@ mod tests {
             .await;
         let mut req = resume_request(&task_id);
         req.parent_connection_id = "other-parent".into();
+        req.parent_conversation_id = 2;
         let report = broker.resume_delegation(req).await;
         assert_eq!(report.status, TaskStatus::Unknown);
     }
@@ -11563,6 +12237,7 @@ mod tests {
 
         let mut foreign = resume_request(&task_id);
         foreign.parent_connection_id = "someone-else".into();
+        foreign.parent_conversation_id = 2;
         let refused = broker.resume_delegation(foreign).await;
         assert_eq!(refused.agent_type, None);
         assert_eq!(refused.assistant_id, None, "no identity for a foreign caller");
