@@ -11,6 +11,12 @@ import {
 } from "react"
 import { useTranslations } from "next-intl"
 
+import {
+  contractToolKind,
+  contractToolStatus,
+  ExtensionToolReplacement,
+  useExtensionToolRenderAnswer,
+} from "@/components/extensions/mounts/tool-renderers"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { hasVisibleAnswer, rowIdentity } from "@/lib/activity/build-activity"
 import type {
@@ -42,6 +48,7 @@ import { GenericRow, ToolResultRow } from "./rows/generic-row"
 import { HostedRow, NoteRow } from "./rows/hosted-row"
 import { McpRow } from "./rows/mcp-row"
 import { ThoughtRow } from "./rows/thought-row"
+import { useTurnAgent } from "../turn-agent-context"
 import { TimelineFoot, type ActivityFoot } from "./timeline-foot"
 import { useLiveToolStep } from "./use-live-step"
 import { useRailGrowth } from "./use-rail-growth"
@@ -444,10 +451,52 @@ type ToolStep = Extract<ActivityStep, { type: "tool" }>
 
 function ToolStepView({ step: given }: { step: ToolStep }) {
   const t = useTranslations("Folder.chat.activity")
-  const { renderPart } = useActivityRender()
   // A pending approval's call waits on the user, an answered one carries the
   // answer — whatever the transcript says.
   const step = useLiveToolStep(given)
+  const { tool, part } = step
+  // How an extension wants the call shown (plan §8.5 `toolRenderers`):
+  // display only, the call itself is untouched. `null` while extensions are
+  // off or none matches: the row as Codeg draws it.
+  const { conversationId } = useTurnAgent()
+  const extensionView = useExtensionToolRenderAnswer({
+    conversationId: conversationId ?? 0,
+    toolCallId: part.toolCallId,
+    name: part.toolName || null,
+    kind: contractToolKind(tool.kind),
+    title: part.displayTitle || tool.target?.text || tool.toolName,
+    status: contractToolStatus(tool.status),
+    rawInput: part.input ?? undefined,
+    output: part.output ?? part.errorText ?? null,
+  })
+  if (extensionView?.result.kind === "omit") return null
+  if (extensionView?.result.kind === "replace") {
+    return (
+      <HostedRow
+        stepKey={step.key}
+        icon={toolIcon(tool)}
+        status={tool.status}
+        kindLabel={t(hostedKindKey(tool.kind))}
+      >
+        <ExtensionToolReplacement
+          answer={extensionView}
+          toolCallId={part.toolCallId}
+          renderOriginal={() => (
+            // The row as Codeg draws it, in a list of its own under this one.
+            <ol role="list" className="activity-timeline">
+              <CodegToolStepView step={step} />
+            </ol>
+          )}
+        />
+      </HostedRow>
+    )
+  }
+  return <CodegToolStepView step={step} />
+}
+
+function CodegToolStepView({ step }: { step: ToolStep }) {
+  const t = useTranslations("Folder.chat.activity")
+  const { renderPart } = useActivityRender()
   const { tool, part } = step
   switch (tool.kind) {
     case "read":

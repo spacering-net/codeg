@@ -491,7 +491,18 @@ pub async fn extensions_uninstall_core(
     id: ExtensionId,
 ) -> Result<UninstallResponse, AppCommandError> {
     require_enabled(host)?;
-    host.installer().uninstall(&id).await.map_err(install_error)
+    let response = host
+        .installer()
+        .uninstall(&id)
+        .await
+        .map_err(install_error)?;
+    if let Err(error) =
+        crate::extensions::timeline::remove_for_instance(host, &InstanceId::installed(id.clone()))
+            .await
+    {
+        tracing::warn!(target: "codeg_lib::extensions::contributions", extension = %id, "could not remove the uninstalled extension's timeline items: {error}");
+    }
+    Ok(response)
 }
 
 #[cfg(feature = "tauri-runtime")]
