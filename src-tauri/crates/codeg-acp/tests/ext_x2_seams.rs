@@ -532,6 +532,55 @@ async fn admission_stopped_while_admitting_a_steer_sends_nothing() {
 }
 
 #[tokio::test]
+async fn admission_steer_not_taken_after_a_stop_is_void() {
+    let (_serial, h) = setup().await;
+    let by = publish(h, "acme.jira", "j2");
+    h.hooks
+        .on_prompt(prompt_with_hidden_context(&by, "PROJ-2: Login fails"));
+    let conn = connection("x2-steer-stopped-late", false).await;
+    conn.set_channels(true, false).await;
+    conn.set_turn(true).await;
+    let Conn {
+        mgr,
+        db,
+        mut rx,
+        id,
+        ..
+    } = conn;
+    let answering = tokio::spawn({
+        let mgr = mgr.clone();
+        let db = db.clone();
+        let id = id.clone();
+        async move {
+            loop {
+                match rx.recv().await {
+                    Some(ConnectionCommand::Steer { reply, .. }) => {
+                        // The person stops while the steer is on its way, and
+                        // the turn ends before the agent takes it.
+                        mgr.cancel(&db.conn, &id).await.expect("stopped");
+                        let _ = reply.send(Ok(SteerOutcome::PromptRequired));
+                        return rx;
+                    }
+                    Some(_) => continue,
+                    None => panic!("the connection closed before a steer"),
+                }
+            }
+        }
+    });
+    let outcome = mgr
+        .submit_feedback(&id, "use the v2 API".into(), None)
+        .await
+        .expect("answered");
+    let _rx = answering.await.expect("answered the steer");
+    // Not a handle the composer would send as the next prompt.
+    match outcome {
+        FeedbackSubmitOutcome::Denied(denial) => assert!(denial.cancelled),
+        other => panic!("expected the steer to be void, got {other:?}"),
+    }
+    revoke(h, &by);
+}
+
+#[tokio::test]
 async fn admission_keeps_the_turn_in_flight_invariant() {
     let (_serial, h) = setup().await;
     let by = publish(h, "acme.jira", "j1");

@@ -1093,6 +1093,37 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn hooks_a_start_left_no_budget_is_no_dependency() {
+        let fx = Fixture::new();
+        // Spends the whole chain budget.
+        let a = fx.add(extension(
+            "acme.a",
+            vec![HookContribution {
+                timeout_ms: Some(10_000),
+                ..hook(HookEvent::PromptBefore)
+            }],
+            Vec::new(),
+        ));
+        fx.runtime(&a).hold(HOOK_RUN);
+        // Still starting, never published: its turn comes with no time left.
+        let b = fx.add_starting(extension(
+            "acme.b",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&b.instance)
+        );
+        assert!(result.deps.contains(&a));
+        // It never got a process: the denial must not hinge on it.
+        assert!(!result.deps.contains(&b));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn hooks_session_servers_of_a_start_in_progress_only_once_published() {
         let declares = || {
             extension(

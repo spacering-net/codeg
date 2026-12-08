@@ -1667,7 +1667,11 @@ impl ConnectionManager {
         let mut s = state_arc.write().await;
         // Stopped since the admission began: void, in the same critical
         // section as the enqueue below (a later stop ends the turn instead).
-        if admission.is_some_and(|admitted| prompt_admission::stopped_since_admitted(admitted, &s))
+        // Not for an edited message: its stop boundary was before the
+        // rewind, and once the history changed it has to go out.
+        if hold_token.is_none()
+            && admission
+                .is_some_and(|admitted| prompt_admission::stopped_since_admitted(admitted, &s))
         {
             tracing::debug!(target: "codeg_lib::acp::manager",
                 connection_id = %conn_id,
@@ -2559,6 +2563,26 @@ impl ConnectionManager {
                              reopen it and edit the message again"
                                 .to_string(),
                         ));
+                    }
+                }
+                // The edit's one stop boundary (plan §7.1, §7.3): stopped
+                // since its admission began, it is void before the history
+                // changes; once rewound, the edited message goes out.
+                if let Some(admitted) = admission.as_ref() {
+                    let stopped = prompt_admission::stopped_since_admitted(
+                        admitted,
+                        &*state_arc.read().await,
+                    );
+                    if stopped {
+                        let mut denial = prompt_admission::stopped_denial();
+                        if let Some(reservation) = reservation.as_mut() {
+                            if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                                denial.original =
+                                    Some(prompt_admission::denied_original(&original).await);
+                            }
+                            reservation.consume();
+                        }
+                        return Ok(PromptSendOutcome::Denied(denial));
                     }
                 }
                 admission_in_flight =
@@ -5475,6 +5499,8 @@ impl ConnectionManager {
             }
         }
 
+        // Read again when the note is not taken (below).
+        let stop_state = state.clone();
         let submitted = if native {
             Self::submit_feedback_native(
                 conn_id,
@@ -5543,6 +5569,20 @@ impl ConnectionManager {
                 Err(AcpError::NoActiveTurn)
             }
         };
+        // Not taken because the turn was stopped since its admission began
+        // (plan §7.1, §7.3): void — a handle would have the composer send it
+        // as the next prompt and start the turn the person just stopped.
+        if matches!(submitted, Err(AcpError::NoActiveTurn)) {
+            if let Some(admitted) = admission.as_ref() {
+                let stopped =
+                    prompt_admission::stopped_since_admitted(admitted, &*stop_state.read().await);
+                if stopped {
+                    return Ok(FeedbackSubmitOutcome::Denied(
+                        prompt_admission::stopped_denial(),
+                    ));
+                }
+            }
+        }
         match submitted {
             Ok(item) => Ok(FeedbackSubmitOutcome::Submitted { item }),
             // Not taken, nothing written: the caller sends it as a prompt

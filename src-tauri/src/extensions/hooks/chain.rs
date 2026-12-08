@@ -297,6 +297,7 @@ pub async fn run_participant(
     admit: &(dyn Fn() -> bool + Sync),
 ) -> StepOutcome {
     let startup_deadline = Instant::now() + STARTUP_WAIT;
+    let mut got_process = false;
     run_participant_within(
         lifecycle,
         handlers,
@@ -305,6 +306,7 @@ pub async fn run_participant(
         deadline,
         startup_deadline,
         admit,
+        &mut got_process,
     )
     .await
 }
@@ -313,6 +315,9 @@ pub async fn run_participant(
 /// `startup_deadline` (never past `deadline`) instead of [`STARTUP_WAIT`]
 /// from now: a resident start in progress when the chain began is waited
 /// for at most [`STARTUP_WAIT`] from then, whatever came before its turn.
+/// `got_process` is set once the lifecycle handed out the participant's
+/// process (its activation was current then).
+#[allow(clippy::too_many_arguments)]
 async fn run_participant_within(
     lifecycle: &dyn ExtensionLifecycle,
     handlers: &HandlerLookup,
@@ -321,6 +326,7 @@ async fn run_participant_within(
     deadline: Instant,
     startup_deadline: Instant,
     admit: &(dyn Fn() -> bool + Sync),
+    got_process: &mut bool,
 ) -> StepOutcome {
     let event = payload.event();
     let activation = &participant.active.activation;
@@ -343,7 +349,10 @@ async fn run_participant_within(
         return StepOutcome::Skipped;
     }
     let handle = match started {
-        Ok(Ok(handle)) => handle,
+        Ok(Ok(handle)) => {
+            *got_process = true;
+            handle
+        }
         Ok(Err(error)) => {
             return failed(
                 HookFailure::NotRunning,
@@ -610,6 +619,7 @@ impl ChainRun {
         } else {
             Instant::now() + STARTUP_WAIT
         };
+        let mut got_process = false;
         let outcome = run_participant_within(
             chain.deps().lifecycle.as_ref(),
             &chain.deps().handlers,
@@ -618,26 +628,23 @@ impl ChainRun {
             self.deadline,
             startup_deadline,
             &admit,
+            &mut got_process,
         )
         .await;
         if outcome == StepOutcome::Skipped {
             return Step::Skipped;
         }
         // A start that never got its process to the chain (it failed, was
-        // given up, or is still handshaking after the wait: `NotRunning`)
-        // and is not current now is no dependency: the result must not hinge
-        // on an activation that may never be current. Its failure still
-        // counts by its `onError`. Once its process was handed out it was
-        // published, and any later failure keeps it a dependency, so a
-        // revocation still voids the result.
-        let never_ran = matches!(
-            outcome,
-            StepOutcome::Failed {
-                failure: HookFailure::NotRunning,
-                ..
-            }
-        );
-        let independent = pending && never_ran && !chain.deps().gate.is_valid(activation);
+        // given up, is still handshaking after the wait, or the budget ran
+        // out before its turn) and is not current now is no dependency: the
+        // result must not hinge on an activation that may never be current.
+        // Its failure still counts by its `onError`. Once its process was
+        // handed out it was published, and any later failure keeps it a
+        // dependency, so a revocation still voids the result.
+        let independent = pending
+            && !got_process
+            && matches!(outcome, StepOutcome::Failed { .. })
+            && !chain.deps().gate.is_valid(activation);
         if !independent {
             deps.insert(activation.clone());
         }

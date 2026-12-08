@@ -2281,18 +2281,38 @@ pub async fn git_worktree_add(
 /// frontend to register its folder before it goes out without one.
 const WORKTREE_REGISTRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Branch-menu worktrees created but not registered as folders yet, by path:
-/// (ticket, branch). The ticket tells a re-creation at the same path apart.
-static PENDING_WORKTREES: LazyLock<std::sync::Mutex<HashMap<String, (u64, String)>>> =
+/// A branch-menu worktree whose `worktree.created` is held.
+struct HeldWorktree {
+    /// Tells a re-creation at the same place apart.
+    ticket: u64,
+    branch: String,
+    /// The path as it was created (what the event names).
+    path: String,
+}
+
+/// Branch-menu worktrees created but not registered as folders yet, by
+/// [`worktree_key`]. Claiming an entry and emitting its event happen under
+/// this lock, so the timer, the registration and the removal announce it
+/// once, and before any `worktree.archived` of it.
+static PENDING_WORKTREES: LazyLock<std::sync::Mutex<HashMap<String, HeldWorktree>>> =
     LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 static PENDING_WORKTREE_TICKETS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1);
 
-fn pending_worktrees() -> std::sync::MutexGuard<'static, HashMap<String, (u64, String)>> {
+fn pending_worktrees() -> std::sync::MutexGuard<'static, HashMap<String, HeldWorktree>> {
     PENDING_WORKTREES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The key a worktree's path is held under: its canonical form while it
+/// exists (creation, registration and removal may spell it differently), the
+/// path itself otherwise.
+fn worktree_key(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|canonical| canonical.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_owned())
 }
 
 /// Holds the `worktree.created` of the branch-menu worktree at `path` until
@@ -2300,19 +2320,22 @@ fn pending_worktrees() -> std::sync::MutexGuard<'static, HashMap<String, (u64, S
 /// without a folder after [`WORKTREE_REGISTRATION_WAIT`].
 fn defer_worktree_created(path: String, branch: String) {
     let ticket = PENDING_WORKTREE_TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    pending_worktrees().insert(path.clone(), (ticket, branch));
+    let key = worktree_key(&path);
+    pending_worktrees().insert(
+        key.clone(),
+        HeldWorktree {
+            ticket,
+            branch,
+            path,
+        },
+    );
     tokio::spawn(async move {
         tokio::time::sleep(WORKTREE_REGISTRATION_WAIT).await;
-        let unregistered = {
-            let mut pending = pending_worktrees();
-            if pending.get(&path).is_some_and(|(held, _)| *held == ticket) {
-                pending.remove(&path)
-            } else {
-                None
+        let mut pending = pending_worktrees();
+        if pending.get(&key).is_some_and(|held| held.ticket == ticket) {
+            if let Some(held) = pending.remove(&key) {
+                emit_user_worktree_created(held.path, None, None, held.branch);
             }
-        };
-        if let Some((_, branch)) = unregistered {
-            emit_user_worktree_created(path, None, None, branch);
         }
     });
 }
@@ -2321,24 +2344,26 @@ fn defer_worktree_created(path: String, branch: String) {
 /// `path`: when the branch menu created a worktree there and its
 /// `worktree.created` is still held, it goes out now, naming the folder.
 fn announce_registered_worktree(path: &str, folder_id: i32, repository_folder_id: Option<i32>) {
-    let held = pending_worktrees().remove(path);
-    if let Some((_, branch)) = held {
+    let key = worktree_key(path);
+    let mut pending = pending_worktrees();
+    if let Some(held) = pending.remove(&key) {
         emit_user_worktree_created(
-            path.to_owned(),
+            held.path,
             Some(folder_id),
             repository_folder_id,
-            branch,
+            held.branch,
         );
     }
 }
 
-/// The `worktree.created` still held for the branch-menu worktree at `path`,
-/// if any, emitted now without a folder (it is being removed before one was
-/// registered), so it never comes after its `worktree.archived`.
-fn flush_held_worktree_created(path: &str) {
-    let held = pending_worktrees().remove(path);
-    if let Some((_, branch)) = held {
-        emit_user_worktree_created(path.to_owned(), None, None, branch);
+/// The `worktree.created` still held for the branch-menu worktree under
+/// `key` ([`worktree_key`], taken while it still existed), if any, emitted
+/// now without a folder (it is being removed before one was registered), so
+/// it never comes after its `worktree.archived`.
+fn flush_held_worktree_created(key: &str) {
+    let mut pending = pending_worktrees();
+    if let Some(held) = pending.remove(key) {
+        emit_user_worktree_created(held.path, None, None, held.branch);
     }
 }
 
@@ -3726,13 +3751,9 @@ pub async fn git_remove_worktree_core(
         removal.worktree_path = Some(worktree_path.clone());
         // A `worktree.created` still held for this checkout (created from
         // the branch menu, its folder never registered) goes out first:
-        // subscribers see it created, then archived.
-        flush_held_worktree_created(&worktree_path);
-        if let Some(folder) = wt_folder.as_ref() {
-            if folder.path != worktree_path {
-                flush_held_worktree_created(&folder.path);
-            }
-        }
+        // subscribers see it created, then archived. Keyed by the canonical
+        // path taken while the directory still existed.
+        flush_held_worktree_created(&canonical.to_string_lossy());
         // `worktree.archived` (plan §6.4, §7.6): removed by a person from
         // the branch menu.
         if codeg_extension::events::backend_events_enabled() {
