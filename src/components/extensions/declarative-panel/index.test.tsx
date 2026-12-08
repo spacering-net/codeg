@@ -521,6 +521,20 @@ describe("json-render panel", () => {
     expect(
       mergeProcessState(current, before, { ...before, list: [9] }).list
     ).toEqual([9])
+    // The panel replaced an object with a string (a `resultPath`): a patch
+    // elsewhere keeps it, even though the process's state is a new copy.
+    const replaced = { ...current, nested: "mine" }
+    const copy = JSON.parse(JSON.stringify(before)) as typeof before
+    expect(mergeProcessState(replaced, before, { ...copy, a: 3 }).nested).toBe(
+      "mine"
+    )
+    // Changed under it by the process: the process's object wins.
+    expect(
+      mergeProcessState(replaced, before, {
+        ...copy,
+        nested: { x: 1, y: 9 },
+      }).nested
+    ).toEqual({ x: 1, y: 9 })
   })
 
   it("refuses a state patch that reaches into __proto__", async () => {

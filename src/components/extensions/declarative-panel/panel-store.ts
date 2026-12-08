@@ -264,9 +264,10 @@ function mergeValue(
 ): unknown {
   if (before === after) return current
   if (isRecord(before) && isRecord(after)) {
-    // The panel replaced the object with something else: what the process
-    // changed under it wins, as the process's object.
-    if (!isRecord(current)) return after
+    // The panel replaced the object with something else: it stays unless
+    // the process changed something under it, which then wins, as the
+    // process's object.
+    if (!isRecord(current)) return jsonEqual(before, after) ? current : after
     return mergeRecord(current, before, after)
   }
   return jsonEqual(before, after) ? current : after

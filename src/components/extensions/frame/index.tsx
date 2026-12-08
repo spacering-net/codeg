@@ -28,13 +28,16 @@
  * - A Windows desktop window of a remote workspace shows "open this
  *   workspace in a browser" instead: there the webview may hand the iframe
  *   the local IPC (plan §8.4 "Windows 桌面上的已知差异").
- * - No hello within `FRAME_HELLO_TIMEOUT_MS`: a notice over the panel says
- *   it did not start (the iframe stays; a late hello still connects and
- *   clears it). In a browser with a resource base it adds the likely cause:
- *   an authenticating proxy in front of Codeg that refuses the iframe's
+ * - In a browser, a document opened with a resource base whose scripts are
+ *   files of its own (`<script src>`) and that sends no hello within
+ *   `FRAME_HELLO_TIMEOUT_MS` gets a notice over it (the iframe stays; a late
+ *   hello still connects and clears it): the likely cause is an
+ *   authenticating proxy in front of Codeg that refuses the iframe's
  *   resource requests (an opaque-origin document's module scripts and
- *   `fetch` never carry cookies), and that `GET /api/extensions/frame/*`
- *   must be let through.
+ *   `fetch` never carry cookies), so `GET /api/extensions/frame/*` must be
+ *   let through. A document without script files (inline scripts only, or
+ *   none: a page that needs no bridge) is never flagged, nor is a desktop
+ *   window (its resources come through the desktop itself).
  */
 
 import {
@@ -91,6 +94,23 @@ const FRAME_SANDBOX = "allow-scripts allow-forms"
  * it did not start. The SDK's own `connect` waits as long for `frame/ready`.
  */
 export const FRAME_HELLO_TIMEOUT_MS = 10_000
+
+/** A `<script>` element that loads a file (`src`), as opposed to an inline
+ *  one. */
+const SCRIPT_FILE = /<script\b[^>]*\ssrc\s*=/i
+
+/**
+ * Whether a document that never says hello is worth a notice: in a browser,
+ * opened with a resource base, its scripts are files it loads (the requests
+ * a sign-in proxy refuses). Its own inline scripts would have run.
+ */
+export function watchesFrameStart(
+  html: string,
+  resourceBase: string | null,
+  desktop: boolean
+): boolean {
+  return !desktop && resourceBase !== null && SCRIPT_FILE.test(html)
+}
 
 /**
  * Whether this window must not show iframe panels: a Windows desktop window
@@ -232,9 +252,11 @@ function FramePanel({
     stalledDocument === frameDocument &&
     dismissedStall !== frameDocument &&
     !revoked
-  // A browser loading the panel's files from codeg-server's route: the case
-  // an authenticating proxy in front of Codeg can break.
-  const proxyMayBlock = !isDesktop() && !loading && loaded.resourceBase !== null
+  // Whether this document gets the start watch (a browser, a resource
+  // base, script files: what a sign-in proxy in front of Codeg can break).
+  const watchStart =
+    frameDocument !== null &&
+    watchesFrameStart(frameDocument.html, loaded.resourceBase, isDesktop())
   const height =
     requestedHeight === null
       ? null
@@ -308,10 +330,9 @@ function FramePanel({
     const doc = frameDocument
     let bridge: FrameBridge | null = null
     // No hello in time: say so (the listener stays; a late hello connects).
-    const stallTimer = window.setTimeout(
-      () => setStalledDocument(doc),
-      FRAME_HELLO_TIMEOUT_MS
-    )
+    const stallTimer = watchStart
+      ? window.setTimeout(() => setStalledDocument(doc), FRAME_HELLO_TIMEOUT_MS)
+      : undefined
     const onMessage = (event: MessageEvent) => {
       if (bridge) return
       const frameWindow = iframeRef.current?.contentWindow
@@ -368,7 +389,7 @@ function FramePanel({
         if (bridgeRef.current === bridge) bridgeRef.current = null
       }
     }
-  }, [frameDocument])
+  }, [frameDocument, watchStart])
 
   // The extension was disabled, updated or reloaded: the port is done.
   useEffect(() => {
@@ -408,13 +429,11 @@ function FramePanel({
               seconds: FRAME_HELLO_TIMEOUT_MS / 1000,
             })}
           </span>
-          {proxyMayBlock ? (
-            <span>
-              {t("stalled.proxyHint", {
-                path: `${SERVER_FRAME_RESOURCE_PATH}*`,
-              })}
-            </span>
-          ) : null}
+          <span>
+            {t("stalled.proxyHint", {
+              path: `${SERVER_FRAME_RESOURCE_PATH}*`,
+            })}
+          </span>
           <span className="flex flex-wrap gap-2 pt-1">
             <Button
               variant="outline"

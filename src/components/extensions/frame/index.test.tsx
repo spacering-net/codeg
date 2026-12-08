@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -41,6 +41,7 @@ import {
 import {
   ExtensionFramePanel,
   FRAME_HELLO_TIMEOUT_MS,
+  watchesFrameStart,
 } from "@/components/extensions/frame"
 import { FRAME_THEME_SETTLE_MS } from "@/components/extensions/frame/frame-context"
 import { MountFrameCallsProvider } from "@/components/extensions/mounts/frame-calls"
@@ -649,13 +650,25 @@ describe("iframe panel that does not start", () => {
     "{path}",
     "/api/extensions/frame/*"
   )
+  /** A document whose script is a file of its own (P7b). */
+  const SCRIPTED: FrameDocument = {
+    ...DOC,
+    html:
+      '<!doctype html><html><head><script type="module" src="./app.js">' +
+      "</script></head><body>board</body></html>",
+  }
 
   afterEach(() => {
     vi.useRealTimers()
   })
 
   /** Renders the panel under fake timers and waits for its iframe. */
-  async function renderStarted() {
+  async function renderStarted(
+    mode: MockTransportMode,
+    opened: FrameDocument = SCRIPTED
+  ) {
+    installBackend(mode)
+    backend.answer("extensions_frame_open", opened)
     vi.useFakeTimers()
     render(<Panel />)
     for (let i = 0; i < 5 && screen.queryByTitle("Board") === null; i += 1) {
@@ -671,8 +684,7 @@ describe("iframe panel that does not start", () => {
   }
 
   it("says the panel did not start, and that a proxy may block its files, when no hello comes in time", async () => {
-    installBackend("web")
-    await renderStarted()
+    await renderStarted("web")
 
     await advance(FRAME_HELLO_TIMEOUT_MS - 1)
     expect(screen.queryByText(stalled.title)).toBeNull()
@@ -694,12 +706,10 @@ describe("iframe panel that does not start", () => {
     expect(screen.queryByText(stalled.title)).toBeNull()
   })
 
-  it("reopens the panel from the notice, and leaves out the proxy hint in a desktop window", async () => {
-    await renderStarted()
+  it("reopens the panel from the notice", async () => {
+    await renderStarted("web")
     await advance(FRAME_HELLO_TIMEOUT_MS)
-
     expect(screen.getByText(stalled.title)).toBeInTheDocument()
-    expect(screen.queryByText(proxyHint)).toBeNull()
 
     act(() => {
       screen.getByRole("button", { name: fragment.en.retry }).click()
@@ -709,11 +719,36 @@ describe("iframe panel that does not start", () => {
     expect(screen.queryByText(stalled.title)).toBeNull()
   })
 
-  it("does not say so once the frame said hello", async () => {
-    await renderStarted()
+  it("does not flag a page without script files, a desktop window, or a frame that said hello", async () => {
+    // A page that needs no bridge (no scripts, or inline ones only).
+    await renderStarted("web", DOC)
+    await advance(FRAME_HELLO_TIMEOUT_MS * 2)
+    expect(screen.queryByText(stalled.title)).toBeNull()
+    cleanup()
+    vi.useRealTimers()
+
+    // A desktop window: its resources do not go through a sign-in proxy.
+    await renderStarted("tauri")
+    await advance(FRAME_HELLO_TIMEOUT_MS * 2)
+    expect(screen.queryByText(stalled.title)).toBeNull()
+    cleanup()
+    vi.useRealTimers()
+
+    await renderStarted("web")
     connect()
     await advance(FRAME_HELLO_TIMEOUT_MS * 2)
     expect(screen.queryByText(stalled.title)).toBeNull()
+  })
+
+  it("watches only browser documents with a resource base and script files", () => {
+    const base = "http://127.0.0.1:3080/api/extensions/frame/"
+    expect(watchesFrameStart(SCRIPTED.html, base, false)).toBe(true)
+    expect(watchesFrameStart(SCRIPTED.html, null, false)).toBe(false)
+    expect(watchesFrameStart(SCRIPTED.html, base, true)).toBe(false)
+    expect(watchesFrameStart("<script>connect()</script>", base, false)).toBe(
+      false
+    )
+    expect(watchesFrameStart(DOC.html, base, false)).toBe(false)
   })
 })
 
