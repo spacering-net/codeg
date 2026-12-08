@@ -526,8 +526,9 @@ pub struct SessionState {
     pub prompt_suggestion: Option<String>,
     /// Whether this connection's sessions ask the agent to predict the next
     /// prompt, which costs one request after every turn: claude-agent-acp's
-    /// `promptSuggestions` (see `connection::claude_raw_sdk_session_meta`) and
-    /// codex-acp's (see `connection::apply_codex_prompt_suggestion_policy`).
+    /// `promptSuggestions` (see `connection::claude_raw_sdk_session_meta`), and
+    /// codex-acp's and deepseek-acp's (see
+    /// `connection::apply_prompt_suggestion_env_policy`).
     /// Fixed at creation by [`owner_composes_prompts`]. Backend-internal — not
     /// serialized, not carried on `to_snapshot()`.
     pub wants_prompt_suggestions: bool,

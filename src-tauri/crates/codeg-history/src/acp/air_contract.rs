@@ -44,7 +44,10 @@ use serde_json::{Map, Value};
 use codeg_protocol::models::agent::AgentType;
 
 /// Whether codeg reads this agent's tool calls through the AIR contract — the
-/// two agents `build_client_capabilities` declares `_meta.jetbrains.air` to.
+/// two agents (claude ≥0.82, codex ≥2.0) whose tool-call `_meta` moves once
+/// `build_client_capabilities` declares `_meta.jetbrains.air` to them.
+/// deepseek-acp ≥0.14.0 is declared AIR too, but its tool calls do not change,
+/// so it is not one of them.
 pub fn speaks_air_contract(agent_type: AgentType) -> bool {
     matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex)
 }

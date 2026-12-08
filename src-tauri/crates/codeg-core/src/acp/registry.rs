@@ -578,6 +578,30 @@ pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'s
         // stay on the pull channel. An open approval needs one more rule,
         // see [`steering_waits_out_open_permission`].
         AgentType::Codex => Some("2.4.0"),
+        // 0.14.0 adds `_session/steering` (advertised as
+        // `_meta.steering.supported` to every client) together with the
+        // opt-in: on an idle session `{idleBehavior: "promptRequired"}` answers
+        // `{outcome:"promptRequired", reason:"noRunningTurn"}` and starts
+        // nothing (measured live with codeg's exact params, no model call). A
+        // steer that lands while images are still being admitted for a turn
+        // that has meanwhile ended is answered `promptRequired` too, opt-in or
+        // not. The ACTIVE path is `agent.steer` → the inbox's `next-step`
+        // lane: the note is consumed at the next step boundary of the SAME
+        // turn, and `session/prompt` settles only on whole-agent idle plus the
+        // persistence flush (`driver.whenIdle`; upstream
+        // `tests/steering.spec.ts` asserts one turn across both messages).
+        //
+        // One narrow window remains (read from source, not measured):
+        // `handleSteering` routes on `record.inflight`, which stays set while
+        // `whenIdle` awaits the flush AFTER the agent went idle, so a steer in
+        // those milliseconds wakes the idle agent into a turn no prompt owns.
+        // The note is still consumed and logged, and codeg's out-of-turn guard
+        // takes that turn; the window is the flush, not a whole continuation
+        // as in claude's #934. A release that answers `promptRequired` once
+        // the agent itself is idle closes it, and can raise this floor.
+        // Earlier versions advertise no steering at all and stay on the pull
+        // channel.
+        AgentType::DeepSeek => Some("0.14.0"),
         _ => None,
     }
 }
@@ -600,6 +624,9 @@ pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'s
 /// note outlives its turn and offers to be resent.
 ///
 /// Only codex is known to drop an injected note this way, so only codex waits.
+/// deepseek-acp 0.14.0's approval cards offer only allow / reject once, and a
+/// rejection does not end the turn, so a note injected under one is consumed
+/// at the next step like any other.
 pub fn steering_waits_out_open_permission(agent_type: AgentType) -> bool {
     matches!(agent_type, AgentType::Codex)
 }
@@ -5273,7 +5300,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // it once per turn. `CODEX_ACP_PROMPT_SUGGESTIONS=false` turns it
             // off, with no request at all. codeg sets it for the connections
             // nobody types into
-            // (`connection::apply_codex_prompt_suggestion_policy`), which is
+            // (`connection::apply_prompt_suggestion_env_policy`), which is
             // also why a Claude session of theirs asks for none.
             //
             // (vv) #704 aligns errors with the protocol text of SDK 2.1. A
@@ -5374,7 +5401,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `thread/sample` on the session's own thread (the session's model,
             // effort `high`), none in plan mode or after a turn that did not
             // complete; `CODEX_ACP_PROMPT_SUGGESTIONS=false` still turns it off
-            // (`apply_codex_prompt_suggestion_policy`). #735 titles a command
+            // (`apply_prompt_suggestion_env_policy`). #735 titles a command
             // approval with the command, which codeg already got for an
             // approval after the command started (measured the same on 2.5.0);
             // its card heading is `_meta.jetbrains.air.permission.title` ("Run
@@ -9774,9 +9801,12 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `session_compaction_event` reads the variants back). It stays off
             // because `build_client_capabilities` only advertises it to the two
             // agents that BUILT these — the same "advertise nothing an agent
-            // hasn't implemented" rule every other opt-in follows. Nothing here
-            // reports deepseek-acp implementing the RFD; if a release does, it
-            // joins that match arm and needs no other change.
+            // hasn't implemented" rule every other opt-in follows. (Correction,
+            // recorded at 0.14.0: deepseek-acp HAS implemented the RFD since
+            // this very release — `clientSupportsCompaction` gates
+            // `compaction_update` / `compaction_summary_chunk`. Joining that
+            // arm would add a live compaction card; it has not been verified
+            // against `session_compaction_event` yet, so it stays out.)
             // Meanwhile compaction still HAPPENS (auto at the window limit, or
             // `/compact`) and still lands in the log, so `parsers::deepseek`
             // renders it from there — see its `compaction/*` arm.
@@ -9956,13 +9986,56 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // 记录类型与字段形状与 0.12.0 逐条相同。超时结果走 `parsers::deepseek` 现有的
             // `isError` 分支与实时的失败工具卡，代码不用动。
             //
+            // 0.14.0 从 claude-agent-acp / codex-acp 移植了一批按客户端声明门控的特性，
+            // `dsh-*` 仍是 0.2.2-rc.5（三个被镜像的布局不变），`engines.node` 不变，
+            // `@agentclientprotocol/sdk` 1.4.0 → 2.12.1（线上仍是 ACP v1）。codeg 的落点：
+            //
+            // * **AIR**：`connection::air_capabilities_for` 给 DeepSeek 声明
+            //   `sessionFailure` + `recommendedValue` + `sessionRewind`（上游
+            //   `AIR_CAPABILITIES` 正好这三项，握手应答回声交集）。`loadReplayEnd` 同 claude
+            //   (dddd) 不声明。效果：模型请求重试不再以 `（模型请求失败：…）` 拼进实时回答，
+            //   改发 `session_info_update._meta.jetbrains.air.sessionFailure`（重试横条）；
+            //   失败的一轮以 `end_turn` + 同一条记录应答（`response_session_failure`），
+            //   不再是 `-32603`；拒答变成记录。模型 / 推理档位下拉带推荐值，模型条目带
+            //   `reasoningEfforts`，提问表单多一个 `<id>_custom`「其他」字段（
+            //   `is_custom_answer_property` 照旧跳过，卡片自己的「其他」答在主字段上，
+            //   上游仍按自定义答案解码）。这些读取端都按形状、不按 agent，代码不用动。
+            //   DeepSeek 的工具调用 `_meta` 不随 AIR 变化，所以**不进**
+            //   `air_contract::speaks_air_contract`。
+            // * **预测下一条输入**：AIR 块本身就会打开它（每个正常结束的回合多一次模型
+            //   请求）。`prompt_suggestion_update` 改按「声明了 AIR」读；没人输入的连接
+            //   （自动化、个人助理、codeg-cli、一次性生成、聊天渠道）由
+            //   `connection::apply_prompt_suggestion_env_policy` 强制
+            //   `DEEPSEEK_ACP_PROMPT_SUGGESTIONS=false`，同 codex。
+            // * **编辑重发**（`_session/rewind`，游标 `before:<user/message 的 data.id>`）：
+            //   `supports_rewind` 加上 DeepSeek，握手回声就是版本门。`parsers::deepseek`
+            //   给开启日志回合的那条用户消息记 `agent_message_id`（中途引导进去的消息上游
+            //   拒绝回退，不给 id），并按回退落下的 tombstone（下一轮第一步写的空
+            //   `system/message` + 顶层 `surfaceOp.replace`，遮住的源里有非 system 事件）
+            //   隐藏被撤回的回合，费用照计。tombstone 没落盘（下一次 prompt 前进程退出、
+            //   或那条消息先被压缩）时两支都保留，与上游一致。`session.cursors` /
+            //   `cursor_update` 与 fork 的 `cursorId` 同 claude/codex 不接。
+            // * **回合中途引导**（`_session/steering`）：见
+            //   `steering_prompt_required_min_version` 的 DeepSeek 分支（下限 0.14.0）。
+            //   引导进去的消息在日志里落在同一回合的两步之间，`parsers::deepseek` 在那里
+            //   把回答拆成两段，否则它会排在整段回答之后。
+            // * 不接的：`session.notices`（DeepSeek 只拿它发实时重试提示，而 AIR 失败记录
+            //   优先，声明了也无效）；`PromptResponse.usage` / `_meta.quota`（内置 agent
+            //   的用量以日志为准，再读会重复计）；`session/set_title`（codeg 对谁都不发，
+            //   改名留在 codeg 的库里；上游改名写的仍是 `session/title`，解析器已按
+            //   last-wins 读）。
+            // * MCP：起不来的 server 不再让 `session/new` 失败，而是一张
+            //   `mcp__<name>__startup` 的失败工具卡（id 前缀 `mcp_startup.`，与 codex 同形，
+            //   前端按前缀通用处理）并在后台重连；`/mcp` 只在挂了 MCP 的会话里出现、不进
+            //   日志。SSE 实测仍整条 `-32602`，两道过滤保留。
+            //
             // Keep `version` and `package` moving together: `version` is what
             // the agents list shows as the upgrade target beside the installed
             // version, so a drift leaves the Upgrade button installing one
             // version while the row keeps calling it stale.
             distribution: AgentDistribution::Npx {
-                version: "0.13.0",
-                package: "deepseek-acp@0.13.0",
+                version: "0.14.0",
+                package: "deepseek-acp@0.14.0",
                 cmd: "deepseek-acp",
                 args: &[],
                 env: &[],
@@ -11747,7 +11820,7 @@ mod tests {
     }
 
     #[test]
-    fn steering_prompt_required_min_version_gates_claude_and_codex_only() {
+    fn steering_prompt_required_min_version_gates_claude_codex_and_deepseek() {
         // The native-steering policy bit: only an adapter that honors the
         // `promptRequired` opt-in AND keeps the owning prompt in flight across
         // a steered turn gets a minimum version. The floor is the release that
@@ -11765,6 +11838,11 @@ mod tests {
         assert_eq!(
             steering_prompt_required_min_version(AgentType::Codex),
             Some("2.4.0")
+        );
+        // deepseek-acp shipped `_session/steering` and the opt-in together.
+        assert_eq!(
+            steering_prompt_required_min_version(AgentType::DeepSeek),
+            Some("0.14.0")
         );
         for agent in [
             AgentType::Gemini,
@@ -11785,6 +11863,7 @@ mod tests {
         assert!(steering_waits_out_open_permission(AgentType::Codex));
         for agent in [
             AgentType::ClaudeCode,
+            AgentType::DeepSeek,
             AgentType::Gemini,
             AgentType::Grok,
             AgentType::Custom("acme"),
@@ -11907,8 +11986,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::DeepSeek,
-            "0.13.0",
-            "deepseek-acp@0.13.0",
+            "0.14.0",
+            "deepseek-acp@0.14.0",
             Some("22.19.0"),
         );
         assert_npx_version(

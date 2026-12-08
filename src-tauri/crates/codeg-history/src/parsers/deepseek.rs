@@ -837,6 +837,11 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
     // `SeedCut`. Each copied step's usage is the parent's spend, which the
     // parent's own conversation counts.
     let seed = SeedCut::of(text);
+    // What an "edit and resend" withdrew: see `rewound_seq_ranges`.
+    let rewound = rewound_seq_ranges(text);
+    // Whether the current log turn has already seen a user-source message. Only
+    // the FIRST one opened the turn; a later one was steered into it.
+    let mut user_seen_in_turn = false;
 
     for (line_idx, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -867,6 +872,29 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
         }
         let data = value.get("data");
 
+        // A withdrawn turn is gone from the conversation (upstream's own
+        // `session/load` replay drops it too), but its model calls were made
+        // and billed, so their spend still counts. Session-level metadata —
+        // the title, the model, the context window — is "latest value" state
+        // that a rewind does not roll back.
+        if !rewound.is_empty()
+            && value
+                .get("seq")
+                .and_then(Value::as_u64)
+                .is_some_and(|seq| rewound.iter().any(|(from, to)| seq >= *from && seq < *to))
+        {
+            if matches!(event_type, "assistant/message" | "compaction/summary")
+                && !seed.inherits(line_idx, &value, sp.created_at)
+            {
+                if let Some(usage) = data.and_then(|d| usage_from_step(d.get("usage"))) {
+                    sp.spend_elsewhere.push((ts, usage));
+                }
+            }
+            if !matches!(event_type, "session/title" | "request/header" | "request/context") {
+                continue;
+            }
+        }
+
         match event_type {
             "session" => {
                 sp.cwd = value
@@ -896,6 +924,7 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                     &mut sp.spend_elsewhere,
                 );
                 turn_started_at = ts;
+                user_seen_in_turn = false;
             }
             "turn/end" => {
                 finalize_assistant(
@@ -920,6 +949,18 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                 if kind != "user" {
                     continue;
                 }
+                // The message that opened the log turn is its rewind point
+                // (`_session/rewind` cursor `before:<data.id>`, deepseek-acp
+                // 0.14.0). One steered into a running turn (`_session/steering`)
+                // is not: upstream refuses it, so it gets no id and no "edit
+                // and resend" button.
+                let opens_turn = !std::mem::replace(&mut user_seen_in_turn, true);
+                let rewind_point = data
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| opens_turn && !id.is_empty())
+                    .map(String::from);
                 let text = collect_text_parts(data.get("content"));
                 // Since 0.6.0 a prompt may be images only ("what is wrong with
                 // this screenshot?"), so empty text no longer means an empty
@@ -935,6 +976,21 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                 sp.content_events += 1;
                 sp.message_count += 1;
                 let ts = ts.or(sp.last_ts).unwrap_or_else(Utc::now);
+                // A message steered into the running turn lands between two of
+                // its steps. Close the reply so far at the steer, so the steps
+                // it steered render after it instead of before it; the rest of
+                // the turn opens a new bubble clocked from the steer.
+                if open_assistant.is_some() {
+                    finalize_assistant(
+                        &mut sp.turns,
+                        &mut open_assistant,
+                        &mut pending_usage,
+                        Some(ts),
+                        turn_started_at,
+                        &mut sp.spend_elsewhere,
+                    );
+                    turn_started_at = Some(ts);
+                }
                 // Text first, then the images: upstream keeps the two
                 // interleaved in wire order for the model, but a history turn
                 // renders attachments as a strip beside the prose, so the
@@ -953,7 +1009,7 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                     duration_ms: None,
                     model: None,
                     completed_at: Some(ts),
-                    agent_message_id: None,
+                    agent_message_id: rewind_point,
                 });
             }
             "request/header" => {
@@ -1387,6 +1443,111 @@ fn finalize_assistant(
     }
 }
 
+/// The `[from, to)` seq ranges an "edit and resend" withdrew
+/// (`_session/rewind`, deepseek-acp 0.14.0, upstream `src/session/rewind.ts`
+/// `rewoundRanges`).
+///
+/// The log stays append-only: the rewind itself writes nothing, and the next
+/// turn's first step appends a TOMBSTONE — an empty `system/message` whose
+/// top-level `surfaceOp` is a `replace` over the withdrawn span and whose
+/// `sourceEventSeqs` name the shadowed events. Each tombstone hides from the
+/// `turn/start` at or before its `startSeq` up to (not including) the
+/// `turn/start` at or before the tombstone itself, i.e. everything from the
+/// edited message's turn to the turn that resent it. Ranges may nest.
+///
+/// The agent loop writes the same empty replacement to retire superseded
+/// system-prompt nodes; a tombstone is told apart by shadowing at least one
+/// event that is NOT a `system/message`. A compaction is a replacement with
+/// content. A rewind whose tombstone never landed (the process exited before
+/// the next prompt, or the edited message was compacted in between) hides
+/// nothing — upstream keeps both branches in that case too.
+fn rewound_seq_ranges(text: &str) -> Vec<(u64, u64)> {
+    // Every tombstone is a replace op, and most logs contain none.
+    if !text.contains("\"replace\"") {
+        return Vec::new();
+    }
+    #[derive(serde::Deserialize)]
+    struct Event<'a> {
+        #[serde(rename = "type", borrow, default)]
+        kind: std::borrow::Cow<'a, str>,
+        seq: Option<u64>,
+        #[serde(rename = "surfaceOp")]
+        surface_op: Option<Value>,
+        #[serde(rename = "sourceEventSeqs")]
+        source_event_seqs: Option<Value>,
+        data: Option<Value>,
+    }
+    let mut is_system: HashMap<u64, bool> = HashMap::new();
+    let mut turn_starts: Vec<u64> = Vec::new();
+    let mut candidates: Vec<(u64, u64, Value)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Event>(line) else {
+            continue;
+        };
+        let Some(seq) = event.seq else { continue };
+        let system = event.kind == "system/message";
+        is_system.insert(seq, system);
+        if event.kind == "turn/start" {
+            turn_starts.push(seq);
+        }
+        if !system {
+            continue;
+        }
+        let Some(op) = event.surface_op.as_ref().filter(|op| {
+            op.get("op").and_then(Value::as_str) == Some("replace")
+        }) else {
+            continue;
+        };
+        let empty = event
+            .data
+            .as_ref()
+            .and_then(|d| d.pointer("/message/content"))
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+        let Some(start) = op.get("startSeq").and_then(Value::as_u64) else {
+            continue;
+        };
+        if empty {
+            candidates.push((seq, start, event.source_event_seqs.unwrap_or(Value::Null)));
+        }
+    }
+    turn_starts.sort_unstable();
+    let turn_start_at_or_before =
+        |seq: u64| turn_starts.iter().rev().copied().find(|start| *start <= seq);
+    // Sources are plain seqs in v3+ logs; a `[from, to]` pair is the older
+    // range encoding, read inclusively.
+    let max_seq = is_system.keys().copied().max().unwrap_or(0);
+    let is_content = |seq: u64| is_system.get(&seq) == Some(&false);
+    let shadows_content = |sources: &Value| {
+        sources.as_array().is_some_and(|sources| {
+            sources.iter().any(|source| match source {
+                Value::Number(n) => n.as_u64().is_some_and(is_content),
+                Value::Array(pair) => match (
+                    pair.first().and_then(Value::as_u64),
+                    pair.get(1).and_then(Value::as_u64),
+                ) {
+                    (Some(from), Some(to)) => (from..=to.min(max_seq)).any(is_content),
+                    _ => false,
+                },
+                _ => false,
+            })
+        })
+    };
+    candidates
+        .into_iter()
+        .filter(|(_, _, sources)| shadows_content(sources))
+        .filter_map(|(seq, start, _)| {
+            let from = turn_start_at_or_before(start)?;
+            let to = turn_start_at_or_before(seq)?;
+            (from < to).then_some((from, to))
+        })
+        .collect()
+}
+
 /// Where a seeded session's copy of its parent's history ends.
 ///
 /// A fork's log opens with a SEED — the parent's events copied up to the fork
@@ -1783,8 +1944,9 @@ mod tests {
         // the prose. Both resolve to the same log turn upstream, and naming the
         // first is what `parsers::claude` does too.
         assert_eq!(assistant.agent_message_id.as_deref(), Some("a-1"));
-        // A user turn names nothing the adapter would look up.
-        assert_eq!(sp.turns[0].agent_message_id, None);
+        // The user turn names its rewind point: the `user/message` id that
+        // opened the log turn (`_session/rewind` cursor `before:u-1`).
+        assert_eq!(sp.turns[0].agent_message_id.as_deref(), Some("u-1"));
 
         // user prompt + assistant text message.
         assert_eq!(sp.message_count, 2);
@@ -3338,5 +3500,216 @@ mod tests {
                 .join("attachments")
                 .join("v1")
         );
+    }
+
+    // --- deepseek-acp 0.14.0: rewind tombstones and steered messages -------
+
+    fn user_msg(seq: u64, time: i64, id: &str, text: &str) -> String {
+        event(
+            "user/message",
+            seq,
+            time,
+            json!({
+                "content": [{"type": "text", "text": text}],
+                "source": {"kind": "user"},
+                "role": "user",
+                "id": id
+            }),
+        )
+    }
+
+    fn assistant_msg(seq: u64, time: i64, turn: u64, step: u64, id: &str, text: &str, input: u64) -> String {
+        event(
+            "assistant/message",
+            seq,
+            time,
+            json!({
+                "turn": turn, "step": step,
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": text}],
+                    "source": {"kind": "model", "provider": "deepseek-official", "model": "deepseek-flash"},
+                    "id": id
+                },
+                "usage": {"inputTokens": input, "outputTokens": 1, "cacheReadTokens": 0, "reasoningTokens": 0}
+            }),
+        )
+    }
+
+    /// The shape upstream appends on the resent turn's first step
+    /// (`port/in-process.ts::materializeRewind`): `surfaceOp` and
+    /// `sourceEventSeqs` are TOP-LEVEL event fields.
+    fn tombstone(seq: u64, time: i64, turn: u64, start: u64, end: u64, sources: Value) -> String {
+        json!({
+            "type": "system/message", "seq": seq, "time": time,
+            "data": {"turn": turn, "step": 1, "message": {"role": "system", "content": [], "source": {"kind": "system-prompt"}}},
+            "surfaceOp": {"op": "replace", "startSeq": start, "endSeq": end},
+            "sourceEventSeqs": sources
+        })
+        .to_string()
+    }
+
+    /// Two closed turns, then a third that resent turn 2's prompt edited. The
+    /// lines after `header` are seqs 0..=9; `extra` follows from seq 10.
+    fn rewind_log(extra: &[String]) -> String {
+        let mut lines = vec![
+            header_line("/p"),
+            event("turn/start", 0, 1_000, json!({"turn": 1})),
+            event("step/start", 1, 1_001, json!({"turn": 1, "step": 1})),
+            user_msg(2, 1_002, "u-1", "first"),
+            assistant_msg(3, 1_003, 1, 1, "a-1", "one", 10),
+            event("turn/end", 4, 1_004, json!({"turn": 1, "reason": {"kind": "completed"}})),
+            event("turn/start", 5, 2_000, json!({"turn": 2})),
+            event("step/start", 6, 2_001, json!({"turn": 2, "step": 1})),
+            user_msg(7, 2_002, "u-2", "second"),
+            assistant_msg(8, 2_003, 2, 1, "a-2", "two", 20),
+            event("turn/end", 9, 2_004, json!({"turn": 2, "reason": {"kind": "completed"}})),
+        ];
+        lines.extend(extra.iter().cloned());
+        lines.join("\n")
+    }
+
+    fn resent_turn(tombstone_line: String) -> Vec<String> {
+        vec![
+            event("turn/start", 10, 3_000, json!({"turn": 3})),
+            event("step/start", 11, 3_001, json!({"turn": 3, "step": 1})),
+            tombstone_line,
+            user_msg(13, 3_002, "u-2b", "second, edited"),
+            assistant_msg(14, 3_003, 3, 1, "a-3", "three", 30),
+            event("turn/end", 15, 3_004, json!({"turn": 3, "reason": {"kind": "completed"}})),
+        ]
+    }
+
+    fn texts(sp: &SessionParse) -> Vec<String> {
+        sp.turns
+            .iter()
+            .map(|turn| {
+                turn.blocks
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rewind_hides_the_withdrawn_turns_and_keeps_the_resent_one() {
+        let log = rewind_log(&resent_turn(tombstone(12, 3_001, 3, 7, 8, json!([7, 8]))));
+        let sp = parse_session_events(&log, None);
+
+        assert_eq!(texts(&sp), ["first", "one", "second, edited", "three"]);
+        let ids: Vec<Option<&str>> = sp.turns.iter().map(|t| t.agent_message_id.as_deref()).collect();
+        assert_eq!(ids, [Some("u-1"), Some("a-1"), Some("u-2b"), Some("a-3")]);
+        // The withdrawn prompt and reply are not conversation any more…
+        assert_eq!(sp.message_count, 4);
+        // …but their model call was billed, so it is set aside, not dropped.
+        let set_aside: u64 = sp.spend_elsewhere.iter().map(|(_, u)| u.input_tokens).sum();
+        assert_eq!(set_aside, 20);
+        let shown: u64 = sp
+            .turns
+            .iter()
+            .filter_map(|t| t.usage.as_ref())
+            .map(|u| u.input_tokens)
+            .sum();
+        assert_eq!(shown, 10 + 30);
+    }
+
+    #[test]
+    fn nested_rewinds_hide_the_union() {
+        // Turn 4 rewinds again, this time to turn 2's ORIGINAL prompt range —
+        // which already contained the first rewind's window.
+        let mut extra = resent_turn(tombstone(12, 3_001, 3, 7, 8, json!([7, 8])));
+        extra.extend([
+            event("turn/start", 16, 4_000, json!({"turn": 4})),
+            event("step/start", 17, 4_001, json!({"turn": 4, "step": 1})),
+            tombstone(18, 4_001, 4, 13, 14, json!([13, 14])),
+            user_msg(19, 4_002, "u-2c", "second, again"),
+            assistant_msg(20, 4_003, 4, 1, "a-4", "four", 40),
+            event("turn/end", 21, 4_004, json!({"turn": 4, "reason": {"kind": "completed"}})),
+        ]);
+        let sp = parse_session_events(&rewind_log(&extra), None);
+        assert_eq!(texts(&sp), ["first", "one", "second, again", "four"]);
+    }
+
+    #[test]
+    fn an_empty_replacement_of_system_nodes_is_not_a_rewind() {
+        // The agent loop retires superseded system-prompt nodes with the same
+        // empty `replace`; it shadows only `system/message` events.
+        let mut extra = vec![
+            event("turn/start", 10, 3_000, json!({"turn": 3})),
+            event("step/start", 11, 3_001, json!({"turn": 3, "step": 1})),
+            event("system/message", 12, 3_001, json!({"turn": 3, "step": 1, "message": {"role": "system", "content": [{"type": "text", "text": "sys"}]}})),
+        ];
+        extra.push(tombstone(13, 3_002, 3, 12, 12, json!([12])));
+        let sp = parse_session_events(&rewind_log(&extra), None);
+        assert_eq!(texts(&sp), ["first", "one", "second", "two"]);
+    }
+
+    #[test]
+    fn a_compaction_replacement_is_not_a_rewind() {
+        let summary = json!({
+            "type": "system/message", "seq": 12, "time": 3_001,
+            "data": {"turn": 3, "step": 1, "message": {"role": "system", "content": [{"type": "text", "text": "summary"}]}},
+            "surfaceOp": {"op": "replace", "startSeq": 2, "endSeq": 8},
+            "sourceEventSeqs": [2, 3, 7, 8]
+        })
+        .to_string();
+        let extra = vec![
+            event("turn/start", 10, 3_000, json!({"turn": 3})),
+            event("step/start", 11, 3_001, json!({"turn": 3, "step": 1})),
+            summary,
+        ];
+        let sp = parse_session_events(&rewind_log(&extra), None);
+        assert_eq!(texts(&sp), ["first", "one", "second", "two"]);
+    }
+
+    #[test]
+    fn a_rewind_whose_tombstone_never_landed_hides_nothing() {
+        // The cut is held in memory until the next turn's first step; a
+        // process that exits before then leaves the log untouched, and the
+        // history shows what upstream's own replay does: everything.
+        let sp = parse_session_events(&rewind_log(&[]), None);
+        assert_eq!(texts(&sp), ["first", "one", "second", "two"]);
+    }
+
+    #[test]
+    fn range_encoded_sources_are_read_inclusively() {
+        let log = rewind_log(&resent_turn(tombstone(12, 3_001, 3, 7, 8, json!([[7, 8]]))));
+        let sp = parse_session_events(&log, None);
+        assert_eq!(texts(&sp), ["first", "one", "second, edited", "three"]);
+    }
+
+    #[test]
+    fn a_steered_message_splits_the_reply_and_is_no_rewind_point() {
+        let log = [
+            header_line("/p"),
+            event("turn/start", 0, 1_000, json!({"turn": 1})),
+            event("step/start", 1, 1_001, json!({"turn": 1, "step": 1})),
+            user_msg(2, 1_002, "u-1", "build it"),
+            assistant_msg(3, 1_100, 1, 1, "a-1", "starting", 10),
+            event("step/end", 4, 1_101, json!({"turn": 1, "step": 1})),
+            event("agent/inbox/spliced", 5, 1_200, json!({})),
+            event("step/start", 6, 1_201, json!({"turn": 1, "step": 2})),
+            user_msg(7, 1_300, "u-steer", "use rust"),
+            assistant_msg(8, 1_500, 1, 2, "a-2", "switching to rust", 20),
+            event("turn/end", 9, 1_600, json!({"turn": 1, "reason": {"kind": "completed"}})),
+        ]
+        .join("\n");
+        let sp = parse_session_events(&log, None);
+
+        assert_eq!(texts(&sp), ["build it", "starting", "use rust", "switching to rust"]);
+        // Upstream refuses to rewind to a steered message.
+        assert_eq!(sp.turns[0].agent_message_id.as_deref(), Some("u-1"));
+        assert_eq!(sp.turns[2].agent_message_id, None);
+        // Each half keeps its own steps' spend, and the clocks tile.
+        assert_eq!(sp.turns[1].usage.as_ref().map(|u| u.input_tokens), Some(10));
+        assert_eq!(sp.turns[3].usage.as_ref().map(|u| u.input_tokens), Some(20));
+        assert_eq!(sp.turns[1].duration_ms, Some(300));
+        assert_eq!(sp.turns[3].duration_ms, Some(300));
+        assert_eq!(sp.turns[1].completed_at, DateTime::from_timestamp_millis(1_300));
+        assert_eq!(sp.turns[3].completed_at, DateTime::from_timestamp_millis(1_600));
     }
 }

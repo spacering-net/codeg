@@ -964,36 +964,54 @@ fn apply_codex_env_policy(
 /// adapter predicts unless it reads `false` here.
 const CODEX_PROMPT_SUGGESTIONS_ENV: &str = "CODEX_ACP_PROMPT_SUGGESTIONS";
 
-/// Codex-only: turn codex-acp's predicted follow-up prompt off for a
-/// connection nobody types into. `prompt_suggestions` is
-/// `SessionState.wants_prompt_suggestions`.
+/// deepseek-acp's switch for the same prediction (0.14.0,
+/// `protocol/prompt-suggestions.ts::promptSuggestionsEnabled`, read once at
+/// boot): only a case-insensitive `false` turns it off.
+const DEEPSEEK_PROMPT_SUGGESTIONS_ENV: &str = "DEEPSEEK_ACP_PROMPT_SUGGESTIONS";
+
+/// The process-wide variable an adapter reads to stop predicting the next
+/// prompt, for the adapters that have one and no per-session switch.
+fn prompt_suggestions_env_key(agent_type: AgentType) -> Option<&'static str> {
+    match agent_type {
+        AgentType::Codex => Some(CODEX_PROMPT_SUGGESTIONS_ENV),
+        AgentType::DeepSeek => Some(DEEPSEEK_PROMPT_SUGGESTIONS_ENV),
+        _ => None,
+    }
+}
+
+/// Turn an adapter's predicted follow-up prompt off for a connection nobody
+/// types into. `prompt_suggestions` is `SessionState.wants_prompt_suggestions`.
 ///
 /// codex-acp 2.5.0 (#703) predicts the user's next prompt after every turn
 /// that ends normally, for AIR clients such as codeg. Each prediction is one
 /// more model call: an ephemeral thread on the title model (`gpt-5.6-luna`)
-/// that reads the turn's prompt and final answer. codeg offers it in the empty
-/// composer (`AcpEvent::PromptSuggestion`). An automation run, a chat-channel
-/// bot, a `codeg-cli` run and a one-shot generation have no composer, so a
-/// Claude session of theirs asks for no prediction
-/// ([`claude_raw_sdk_session_meta`]). codex-acp has no per-session switch,
-/// only this variable, so it is set for their whole process. It is forced
-/// after the user's environment, like `DISABLE_MCP_CONFIG_FILTERING`, so a
-/// user's `true` cannot bring back a call whose answer nothing shows. A
-/// connection that composes leaves the variable as the user set it, and a
-/// user's `false` keeps the prediction off everywhere.
-fn apply_codex_prompt_suggestion_policy(
+/// that reads the turn's prompt and final answer. deepseek-acp 0.14.0 does the
+/// same for any client that declares `_meta.jetbrains.air` (one more request
+/// that replays the main request's route, effort, tools and history, plus an
+/// instruction). codeg offers it in the empty composer
+/// (`AcpEvent::PromptSuggestion`). An automation run, a chat-channel bot, a
+/// `codeg-cli` run and a one-shot generation have no composer, so a Claude
+/// session of theirs asks for no prediction ([`claude_raw_sdk_session_meta`]).
+/// codex-acp and deepseek-acp have no per-session switch, only a variable
+/// ([`prompt_suggestions_env_key`]), so it is set for their whole process. It
+/// is forced after the user's environment, like
+/// `DISABLE_MCP_CONFIG_FILTERING`, so a user's `true` cannot bring back a call
+/// whose answer nothing shows. A connection that composes leaves the variable
+/// as the user set it, and a user's `false` keeps the prediction off
+/// everywhere.
+fn apply_prompt_suggestion_env_policy(
     agent_type: AgentType,
     merged: &mut Vec<(String, String)>,
     prompt_suggestions: bool,
 ) {
-    if agent_type != AgentType::Codex || prompt_suggestions {
+    let Some(key) = prompt_suggestions_env_key(agent_type) else {
+        return;
+    };
+    if prompt_suggestions {
         return;
     }
-    merged.retain(|(k, _)| k != CODEX_PROMPT_SUGGESTIONS_ENV);
-    merged.push((
-        CODEX_PROMPT_SUGGESTIONS_ENV.to_string(),
-        "false".to_string(),
-    ));
+    merged.retain(|(k, _)| k != key);
+    merged.push((key.to_string(), "false".to_string()));
 }
 
 /// Prepend `dir` to the PATH entry of `env`, seeding from `fallback_path` when
@@ -2290,7 +2308,7 @@ async fn build_agent(
                 codex_initial_mode.as_deref(),
                 inherited_codex_config.as_deref(),
             );
-            apply_codex_prompt_suggestion_policy(agent_type, &mut merged_env, prompt_suggestions);
+            apply_prompt_suggestion_env_policy(agent_type, &mut merged_env, prompt_suggestions);
             // codex-acp 1.0.0 honors APP_SERVER_LOGS as a directory for its
             // adapter-side logs. Surface it only under CODEG_ACP_DEBUG so
             // default runs are unchanged; a directory-creation failure silently
@@ -2899,7 +2917,7 @@ pub async fn spawn_agent_connection(
             crate::commands::acp::pi_enabled_model_patterns_for_env(&runtime_env, &launch_cwd);
     }
     // Fixed by the owner at creation; codex reads it from its launch
-    // environment (`apply_codex_prompt_suggestion_policy`).
+    // environment (`apply_prompt_suggestion_env_policy`).
     let wants_prompt_suggestions = initial_state.wants_prompt_suggestions;
 
     let session_state = Arc::new(RwLock::new(initial_state));
@@ -7404,6 +7422,35 @@ pub fn claude_raw_sdk_session_meta(
     Some(meta)
 }
 
+/// The JetBrains AIR capabilities codeg declares to `agent_type` under
+/// `clientCapabilities._meta.jetbrains.air`, or `None` for an agent that gets
+/// no AIR block at all. The block's mere presence makes an adapter treat codeg
+/// as an AIR client (see `build_client_capabilities`), so an agent is listed
+/// here only once it implements every capability it is given — the rule every
+/// other opt-in follows.
+///
+/// deepseek-acp 0.14.0 implements `sessionRewind`, `sessionFailure` and
+/// `recommendedValue` and nothing else; `loadReplayEnd` (client-only, like
+/// claude's) stays undeclared for the reason in the claude entry's (dddd).
+/// Being an AIR client also turns its predicted follow-up prompt on, which
+/// [`prompt_suggestion_update`] reads and [`apply_prompt_suggestion_env_policy`]
+/// switches off where nobody composes.
+fn air_capabilities_for(agent_type: AgentType) -> Option<&'static [&'static str]> {
+    use crate::acp::rewind::SESSION_REWIND_CAPABILITY as REWIND;
+    match agent_type {
+        AgentType::Codex => Some(&[
+            "sessionFailure",
+            "asyncTasks",
+            "recommendedValue",
+            "diffPatch",
+            REWIND,
+        ]),
+        AgentType::ClaudeCode => Some(&["sessionFailure", "asyncTasks", "recommendedValue", REWIND]),
+        AgentType::DeepSeek => Some(&["sessionFailure", "recommendedValue", REWIND]),
+        _ => None,
+    }
+}
+
 /// The client capabilities codeg advertises on Initialize, with per-agent
 /// gates. Extracted for testability — each gate is a documented product
 /// decision:
@@ -7517,8 +7564,13 @@ fn build_client_capabilities(
     // surfaces for the connection (`_meta.codex.error` → TurnRetrying,
     // warning/config-warning text chunks), so this ships together with the
     // `SessionFailure` consumer (`air_session_failure` + the frontend
-    // banner). Only the two known AIR speakers get it: the capability-gate
-    // convention is to advertise nothing an agent hasn't implemented.
+    // banner). Only the known AIR speakers get it (claude, codex, and
+    // deepseek-acp ≥0.14.0 — [`air_capabilities_for`]): the capability-gate
+    // convention is to advertise nothing an agent hasn't implemented. For
+    // DeepSeek it also replaces two surfaces: a model-request retry stops
+    // being spliced into the live reply text (`（模型请求失败：…）`), and a
+    // failed turn answers `end_turn` plus the record
+    // (`response_session_failure`) instead of a `-32603` JSON-RPC error.
     let mut meta = serde_json::Map::new();
     if agent_type == AgentType::ClaudeCode {
         meta.insert("subagent-transcript".to_string(), serde_json::Value::Bool(true));
@@ -7751,23 +7803,16 @@ fn build_client_capabilities(
     // companion `clientCapabilities.session.cursors` stays out: it would make
     // both adapters send `cursor_update`, which the schema crate cannot read,
     // and codeg builds the cursor from the transcript instead.
-    if matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex) {
-        let capabilities: &[&str] = if agent_type == AgentType::Codex {
-            &[
-                "sessionFailure",
-                "asyncTasks",
-                "recommendedValue",
-                "diffPatch",
-                crate::acp::rewind::SESSION_REWIND_CAPABILITY,
-            ]
-        } else {
-            &[
-                "sessionFailure",
-                "asyncTasks",
-                "recommendedValue",
-                crate::acp::rewind::SESSION_REWIND_CAPABILITY,
-            ]
-        };
+    //
+    // deepseek-acp 0.14.0 implements three of them — `sessionRewind`,
+    // `sessionFailure`, `recommendedValue` (its `protocol/air.ts`
+    // `AIR_CAPABILITIES`) — and echoes the intersection, so it is declared
+    // exactly those ([`air_capabilities_for`]). Unlike claude/codex, the block
+    // does NOT move its tool-call `_meta` (nothing under `presentation/` reads
+    // it), which is why DeepSeek stays out of
+    // `air_contract::speaks_air_contract`. See the DeepSeek entry in
+    // `registry.rs` for what each one changes on its wire.
+    if let Some(capabilities) = air_capabilities_for(agent_type) {
         meta.insert(
             "jetbrains".to_string(),
             serde_json::json!({
@@ -9689,8 +9734,10 @@ async fn run_connection(
                 .is_some();
             // Echoed back only to a client that declared it (see
             // `build_client_capabilities`), so it is the version gate too.
-            let supports_rewind = matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex)
-                && crate::acp::rewind::agent_offers_rewind(init_resp.meta.as_ref());
+            let supports_rewind = matches!(
+                agent_type,
+                AgentType::ClaudeCode | AgentType::Codex | AgentType::DeepSeek
+            ) && crate::acp::rewind::agent_offers_rewind(init_resp.meta.as_ref());
             tracing::info!(target: "codeg_lib::acp::connection", 
                 "[ACP] Agent capabilities: load_session={}, fork={}, resume={}, close={}, rewind={}",
                 init_resp.agent_capabilities.load_session,
@@ -21138,17 +21185,16 @@ fn session_info_goal_value(
 /// on an ephemeral thread, and the answer lands about one model call after
 /// the turn's response. A prediction still in flight when the next prompt
 /// starts is dropped. The first non-blank `text` is the one offered, as AIR
-/// offers it. The key names no vendor, but it is read only from the two
-/// adapters codeg declares AIR to
-/// ([`crate::acp::air_contract::speaks_air_contract`]), the only agents that
-/// send it.
+/// offers it. deepseek-acp 0.14.0 sends the same key to any AIR client after a
+/// turn that ended normally (one more model request), and `suggestions: []`
+/// when the next prompt or a rewind spends it. The key names no vendor, but it
+/// is read only from the adapters codeg declares AIR to
+/// ([`air_capabilities_for`]), the only agents that send it.
 fn prompt_suggestion_update(
     agent_type: AgentType,
     meta: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Option<Option<String>> {
-    if !crate::acp::air_contract::speaks_air_contract(agent_type) {
-        return None;
-    }
+    air_capabilities_for(agent_type)?;
     let suggestions = meta?
         .get("promptSuggestions")?
         .get("suggestions")?
@@ -32122,7 +32168,7 @@ mod tests {
         assert_eq!(prompt_suggestion_update(AgentType::ClaudeCode, None), None);
     }
 
-    /// Read only from the two adapters codeg declares AIR to, the only ones the
+    /// Read only from the adapters codeg declares AIR to, the only ones the
     /// key is sent to: an unnamespaced key from anyone else is not taken on trust.
     #[test]
     fn prompt_suggestion_update_is_read_from_the_air_adapters_only() {
@@ -32130,6 +32176,17 @@ mod tests {
             "promptSuggestions": {"suggestions": [{"text": "Run the tests"}]}
         }));
         assert!(prompt_suggestion_update(AgentType::Codex, Some(&offer)).is_some());
+        // deepseek-acp 0.14.0 predicts for any AIR client; it is DECLARED AIR
+        // without speaking the AIR tool-call contract, and the reader must
+        // follow the declaration — otherwise the prediction is paid for and
+        // dropped.
+        assert!(!crate::acp::air_contract::speaks_air_contract(
+            AgentType::DeepSeek
+        ));
+        assert_eq!(
+            prompt_suggestion_update(AgentType::DeepSeek, Some(&offer)),
+            Some(Some("Run the tests".to_string()))
+        );
         for agent_type in [AgentType::CodeBuddy, AgentType::Grok, AgentType::OpenCode] {
             assert_eq!(
                 prompt_suggestion_update(agent_type, Some(&offer)),
@@ -33303,7 +33360,7 @@ mod tests {
     }
 
     #[test]
-    fn client_capabilities_advertise_air_for_claude_and_codex_only() {
+    fn client_capabilities_advertise_air_to_its_speakers_only() {
         // Both AIR speakers must send EXACTLY the shape the adapters gate on:
         // integer version >= 1 plus "sessionFailure" in the capabilities
         // array (`clientSupportsTypedSessionFailures` in codex,
@@ -33394,8 +33451,29 @@ mod tests {
                 .and_then(|v| v.as_bool()),
             Some(true)
         );
+        // deepseek-acp 0.14.0 implements exactly three (`protocol/air.ts`
+        // `AIR_CAPABILITIES`): no "asyncTasks", no "diffPatch". "loadReplayEnd"
+        // it would honor but codeg does not want (claude entry (dddd)).
+        let deepseek = serde_json::to_value(build_client_capabilities(
+            AgentType::DeepSeek,
+            HostToolsPolicy::Default,
+        ))
+        .unwrap();
+        assert_eq!(
+            deepseek["_meta"]["jetbrains"]["air"],
+            serde_json::json!({
+                "version": 1,
+                "capabilities": ["sessionFailure", "recommendedValue", "sessionRewind"],
+            })
+        );
         // Non-AIR agents advertise nothing under jetbrains.
-        for agent in [AgentType::Gemini, AgentType::Grok, AgentType::OpenCode] {
+        for agent in [
+            AgentType::Gemini,
+            AgentType::Grok,
+            AgentType::OpenCode,
+            AgentType::Qoder,
+            AgentType::KimiCode,
+        ] {
             let caps =
                 serde_json::to_value(build_client_capabilities(agent, HostToolsPolicy::Default))
                     .unwrap();
@@ -33692,6 +33770,29 @@ mod tests {
         }
         assert!(!synthesize_native_steering(
             AgentType::Codex,
+            Some(&advertised),
+            None
+        ));
+        // deepseek-acp shipped steering and the opt-in together in 0.14.0; a
+        // 0.13.0 advertises no steering, but a prerelease could.
+        for (version, native) in [
+            ("0.14.0", true),
+            ("0.14.3", true),
+            ("0.13.0", false),
+            ("0.14.0-rc.1", false),
+        ] {
+            assert_eq!(
+                synthesize_native_steering(
+                    AgentType::DeepSeek,
+                    Some(&advertised),
+                    Some(&Implementation::new("deepseek-acp", version)),
+                ),
+                native,
+                "deepseek-acp {version}"
+            );
+        }
+        assert!(!synthesize_native_steering(
+            AgentType::DeepSeek,
             Some(&advertised),
             None
         ));
@@ -35907,11 +36008,12 @@ mod tests {
         }
     }
 
-    /// codex-acp 2.5.0 predicts the next prompt after every turn, one model
-    /// call each. A connection nobody types into turns that off for its
-    /// process; one that composes leaves the user's own setting alone.
+    /// codex-acp 2.5.0 (and deepseek-acp 0.14.0) predict the next prompt
+    /// after every turn, one model call each. A connection nobody types into
+    /// turns that off for its process; one that composes leaves the user's own
+    /// setting alone.
     #[test]
-    fn codex_prompt_suggestion_policy_turns_the_prediction_off_where_nobody_composes() {
+    fn prompt_suggestion_env_policy_turns_the_prediction_off_where_nobody_composes() {
         let key = "CODEX_ACP_PROMPT_SUGGESTIONS";
         let values = |env: &[(String, String)]| -> Vec<String> {
             env.iter()
@@ -35920,26 +36022,39 @@ mod tests {
                 .collect()
         };
 
+        // DeepSeek reads its own variable, under the same rules; neither
+        // adapter's key is ever written for the other.
+        let deepseek_key = "DEEPSEEK_ACP_PROMPT_SUGGESTIONS";
+        let mut env = vec![(deepseek_key.to_string(), "true".to_string())];
+        apply_prompt_suggestion_env_policy(AgentType::DeepSeek, &mut env, false);
+        assert_eq!(env, [(deepseek_key.to_string(), "false".to_string())]);
+        let mut env = Vec::new();
+        apply_prompt_suggestion_env_policy(AgentType::DeepSeek, &mut env, true);
+        assert!(env.is_empty());
+        let mut env = Vec::new();
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, false);
+        assert!(env.iter().all(|(k, _)| k != deepseek_key));
+
         // No composer: off, and a user's `true` is replaced, not duplicated.
         let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut env, false);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, false);
         assert_eq!(values(&env), ["false"]);
         let mut user_on = vec![(key.to_string(), "true".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut user_on, false);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut user_on, false);
         assert_eq!(values(&user_on), ["false"]);
 
         // A composer: nothing added, and a user's `false` stands.
         let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut env, true);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, true);
         assert!(values(&env).is_empty());
         let mut user_off = vec![(key.to_string(), "false".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut user_off, true);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut user_off, true);
         assert_eq!(values(&user_off), ["false"]);
 
-        // Codex only: a Claude session asks for none through its `_meta`.
+        // Not the others: a Claude session asks for none through its `_meta`.
         for agent in [AgentType::ClaudeCode, AgentType::Grok, AgentType::OpenCode] {
             let mut env = Vec::new();
-            apply_codex_prompt_suggestion_policy(agent, &mut env, false);
+            apply_prompt_suggestion_env_policy(agent, &mut env, false);
             assert!(env.is_empty(), "{agent:?}");
         }
     }
@@ -36625,9 +36740,19 @@ mod tests {
         // DeepSeek: form elicitation too — deepseek-acp routes its
         // ask_user_question + plan review through `elicitation/create` forms
         // when the bit is advertised (button fallback otherwise).
+        // Since 0.14.0 its `_meta` carries ONLY the AIR advertisement
+        // (`client_capabilities_advertise_air_to_its_speakers_only`), and it
+        // gets no `session` member: its one notice, a retry, is outranked by
+        // the AIR failure record.
         let deepseek = caps_of(AgentType::DeepSeek);
         assert!(deepseek.get("elicitation").is_some());
-        assert!(deepseek.get("_meta").is_none());
+        let deepseek_meta = deepseek["_meta"].as_object().expect("deepseek _meta");
+        assert_eq!(
+            deepseek_meta.keys().collect::<Vec<_>>(),
+            ["jetbrains"],
+            "{deepseek}"
+        );
+        assert!(deepseek.get("session").is_none(), "{deepseek}");
 
         // Qoder: form elicitation since qodercli 1.1.67's native
         // `AskUserQuestion` rides `elicitation/create` (verified on the real
