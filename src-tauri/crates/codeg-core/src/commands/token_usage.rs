@@ -2159,7 +2159,7 @@ mod tests {
         // write back to the epoch marker). Fail only the write forward from
         // there — the settle of its missing source.
         db.conn
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 r#"CREATE TRIGGER fail_current_token_usage_stamp
                    BEFORE UPDATE OF source_updated_at ON token_usage_sync
@@ -2189,7 +2189,7 @@ mod tests {
         // With the fault gone, the next incremental pass revisits the row and
         // settles it normally.
         db.conn
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "DROP TRIGGER fail_current_token_usage_stamp".to_owned(),
             ))

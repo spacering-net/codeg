@@ -78,7 +78,7 @@ impl MigrationTrait for Migration {
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
         let existing = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 backend,
                 "SELECT COUNT(*) AS n FROM canvas_node".to_owned(),
             ))
@@ -89,7 +89,7 @@ impl MigrationTrait for Migration {
         if existing > 0 {
             let now = chrono::Utc::now();
             let inserted = db
-                .execute(
+                .execute_raw(
                     backend.build(
                         Query::insert()
                             .into_table(CanvasBoard::Table)
@@ -203,7 +203,7 @@ mod tests {
     }
 
     async fn insert_legacy_node(conn: &sea_orm::DatabaseConnection, id: i32, kind: &str) {
-        conn.execute(sql(&format!(
+        conn.execute_raw(sql(&format!(
             "INSERT INTO canvas_node (id, kind, collapsed, grid_columns, grid_rows, \
              x, y, width, height, created_at, updated_at, content) VALUES \
              ({id}, '{kind}', 0, 0, 0, 10.0, 20.0, 200.0, 140.0, \
@@ -251,7 +251,7 @@ mod tests {
         let conn = legacy_db().await;
         Migrator::up(&conn, None).await.expect("board migration");
         let row = conn
-            .query_one(sql("SELECT COUNT(*) AS n FROM canvas_board"))
+            .query_one_raw(sql("SELECT COUNT(*) AS n FROM canvas_board"))
             .await
             .expect("count")
             .expect("row");

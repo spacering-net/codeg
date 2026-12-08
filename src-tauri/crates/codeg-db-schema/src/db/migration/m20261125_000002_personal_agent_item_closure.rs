@@ -77,7 +77,7 @@ mod tests {
             .await
             .expect("second run");
         let cols = conn
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT name FROM pragma_table_info('personal_agent_item') \
                  WHERE name IN ('closed_at','closed_by','closed_how','answer_row_id','answer_state')"

@@ -3,6 +3,7 @@
 //! to learn the owner's usual hours, kept [`KEEP_DAYS`] days.
 
 use chrono::{DateTime, NaiveDate, Utc};
+use sea_orm::ExprTrait;
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
     ActiveValue::{NotSet, Set},

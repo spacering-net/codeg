@@ -94,7 +94,7 @@ pub async fn update_app_version(
             .do_nothing()
             .to_owned(),
     )
-    .do_nothing()
+    .try_insert()
     .exec(conn)
     .await?;
 

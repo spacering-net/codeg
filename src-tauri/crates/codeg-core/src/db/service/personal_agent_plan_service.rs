@@ -8,6 +8,7 @@
 //! start it, and an owner's stop is not undone by a late completion.
 
 use chrono::{DateTime, Utc};
+use sea_orm::ExprTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait,

@@ -89,7 +89,7 @@ impl OpenCodeParser {
             .sqlx_logging(false);
 
         let conn = Database::connect(opts).await?;
-        conn.execute(Statement::from_string(
+        conn.execute_raw(Statement::from_string(
             DbBackend::Sqlite,
             "PRAGMA busy_timeout=3000;".to_owned(),
         ))
@@ -157,7 +157,7 @@ impl OpenCodeParser {
         let mut copies = Vec::new();
         for store in session_stores(&conn).await? {
             let rows = conn
-                .query_all(Statement::from_string(
+                .query_all_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     summary_sql(store, "ORDER BY s.time_created DESC"),
                 ))
@@ -196,7 +196,7 @@ impl OpenCodeParser {
         let mut copies = Vec::with_capacity(2);
         for store in session_stores(conn).await? {
             let row = conn
-                .query_one(Statement::from_sql_and_values(
+                .query_one_raw(Statement::from_sql_and_values(
                     DbBackend::Sqlite,
                     summary_sql(store, "WHERE s.id = ? LIMIT 1"),
                     [conversation_id.into()],
@@ -355,7 +355,7 @@ impl OpenCodeParser {
         conversation_id: &str,
     ) -> Result<LoadedMessages, ParseError> {
         let rows = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT id, time_created, data
@@ -513,7 +513,7 @@ impl OpenCodeParser {
         conversation_id: &str,
     ) -> Vec<String> {
         let rows = match conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT DISTINCT json_extract(p.data, '$.state.metadata.sessionId') AS sid
@@ -545,7 +545,7 @@ impl OpenCodeParser {
         subagent_tools: &HashMap<String, Vec<AgentToolCall>>,
     ) -> Result<(Vec<ContentBlock>, Option<TurnUsage>), ParseError> {
         let rows = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT id, data
@@ -864,7 +864,7 @@ impl OpenCodeParser {
         conversation_id: &str,
     ) -> Result<LoadedMessages, ParseError> {
         let rows = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT id, type, time_created, data
@@ -1159,7 +1159,7 @@ struct StoredSummary {
 /// instead of failing every read with `no such table`.
 async fn session_stores(conn: &DatabaseConnection) -> Result<Vec<SessionStore>, ParseError> {
     let rows = conn
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DbBackend::Sqlite,
             r#"
             SELECT name
@@ -1263,7 +1263,7 @@ fn reconcile_session_copies(
 /// `time_updated` by that write. `None` for a database it never migrated —
 /// one without the `kv` table, as 1.x left it — or is still migrating.
 async fn v1_migration_completed_at(conn: &DatabaseConnection) -> Option<i64> {
-    conn.query_one(Statement::from_string(
+    conn.query_one_raw(Statement::from_string(
         DbBackend::Sqlite,
         "SELECT time_updated FROM kv \
          WHERE key = 'migration.v1-v2' \
@@ -2356,7 +2356,7 @@ async fn session_created_ms(
         SessionStore::Legacy => "session",
         SessionStore::V2 => "session_v2",
     };
-    conn.query_one(Statement::from_sql_and_values(
+    conn.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Sqlite,
         format!("SELECT time_created FROM {table} WHERE id = ? LIMIT 1"),
         [session_id.into()],
@@ -2420,7 +2420,7 @@ async fn stored_rows(
         ),
     };
     let Ok(rows) = conn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             sql,
             [session_id.into()],
@@ -2486,7 +2486,7 @@ async fn descendant_session_ids(conn: &DatabaseConnection, session_id: &str) -> 
     let mut found: Vec<String> = Vec::new();
     for table in ["session", "session_v2"] {
         let Ok(rows) = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 format!(
                     "WITH RECURSIVE descendants(id) AS ( \
@@ -2646,7 +2646,7 @@ async fn batch_load_subagent_tool_calls(
     let values: Vec<sea_orm::Value> = session_ids.iter().map(|s| s.as_str().into()).collect();
 
     let rows = match conn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             &sql,
             values,
@@ -2868,7 +2868,7 @@ async fn load_media_blobs(conn: &DatabaseConnection, hashes: &[String]) -> Media
         );
         let values: Vec<sea_orm::Value> = batch.iter().map(|hash| (*hash).into()).collect();
         let Ok(rows) = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 &sql,
                 values,
@@ -2922,7 +2922,7 @@ async fn load_v2_session_parts(
         );
         let values: Vec<sea_orm::Value> = batch.iter().map(|id| (*id).into()).collect();
         let Ok(rows) = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 &sql,
                 values,
@@ -3544,7 +3544,7 @@ async fn batch_load_v2_subagent_tool_calls(
     let values: Vec<sea_orm::Value> = session_ids.iter().map(|s| s.as_str().into()).collect();
 
     let rows = match conn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             &sql,
             values,
@@ -4696,7 +4696,7 @@ mod tests {
                         .await
                         .expect("open sqlite");
                 for statement in self.statements {
-                    conn.execute(statement).await.expect("fixture statement");
+                    conn.execute_raw(statement).await.expect("fixture statement");
                 }
                 conn.close().await.expect("close sqlite");
             });
@@ -7031,7 +7031,7 @@ mod tests {
             let conn = sea_orm::Database::connect(format!("sqlite:{}?mode=rwc", db_path.display()))
                 .await
                 .expect("open sqlite");
-            conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
+            conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
                 .await
                 .expect("statement");
             conn.close().await.expect("close sqlite");

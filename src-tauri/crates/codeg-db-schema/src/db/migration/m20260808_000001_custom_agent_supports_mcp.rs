@@ -75,7 +75,7 @@ mod tests {
             .expect("run migration up");
 
         let rows = conn
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT supports_mcp FROM custom_agent".to_owned(),
             ))

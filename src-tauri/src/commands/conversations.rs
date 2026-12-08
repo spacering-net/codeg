@@ -3838,7 +3838,7 @@ mod tests {
             .await
             .expect("set external id");
         db.conn
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 format!(
                     r#"CREATE TRIGGER fail_codex_title_sync
