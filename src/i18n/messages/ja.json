@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "作業タスクを作成中",
         "resumeDelegation": "タスク {task} を再開中",
         "resumeDelegationNoId": "委任タスクを再開中",
+        "steerDelegation": "委任タスクをステアリング：{message}",
+        "steerDelegationNoMessage": "委任タスクをステアリング中",
         "promptLabel": "プロンプト",
         "attachmentsLabel": "添付ファイル",
         "ackRecorded": "作業タスクに記録しました",

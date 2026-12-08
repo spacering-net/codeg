@@ -183,3 +183,39 @@ describe("parseCodegMcpToolCall: create_work_task attachments", () => {
     ).toEqual([])
   })
 })
+
+describe("parseCodegMcpToolCall: steer_delegation", () => {
+  it("states the message sent and the broker's answer", () => {
+    const model = parseCodegMcpToolCall({
+      tool: "steer_delegation",
+      input: JSON.stringify({ task_id: "t-1", message: "use the v2 API" }),
+      output: JSON.stringify({
+        content: [
+          {
+            type: "text",
+            text: "Delivered into the sub-agent's running turn.",
+          },
+        ],
+        isError: false,
+        structuredContent: { task_id: "t-1", status: "running" },
+      }),
+      state: "output-available",
+    })
+    expect(model.detail).toBe("use the v2 API")
+    expect(model.resultText).toBe(
+      "Delivered into the sub-agent's running turn."
+    )
+    expect(model.status).toBe("ok")
+  })
+
+  it("marks a refused message as failed", () => {
+    const model = parseCodegMcpToolCall({
+      tool: "steer_delegation",
+      input: JSON.stringify({ task_id: "t-1", message: "carry on" }),
+      errorText: "Not delivered: the task was canceled.",
+      state: "output-error",
+    })
+    expect(model.status).toBe("err")
+    expect(model.resultText).toBe("Not delivered: the task was canceled.")
+  })
+})

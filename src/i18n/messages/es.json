@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "Creando una tarea de trabajo",
         "resumeDelegation": "Reanudando la tarea {task}",
         "resumeDelegationNoId": "Reanudando una tarea delegada",
+        "steerDelegation": "Redirigiendo la tarea delegada: {message}",
+        "steerDelegationNoMessage": "Redirigiendo una tarea delegada",
         "promptLabel": "Instrucción",
         "attachmentsLabel": "Adjuntos",
         "ackRecorded": "Registrado en la tarea de trabajo",

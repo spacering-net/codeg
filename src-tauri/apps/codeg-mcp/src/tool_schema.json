@@ -1,7 +1,7 @@
 [
   {
     "name": "delegate_to_agent",
-    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Asynchronous: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out several when the work splits. Children keep running after your turn ends or is interrupted: poll the task_ids you have, and continue interrupted ones with resume_delegation instead of re-delegating. The sub-agent cannot see this conversation, so `task` must carry everything. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` is an explicit request to delegate to that agent — one call per agent named.",
+    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Asynchronous: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out several when the work splits. Children keep running after your turn ends or is interrupted: poll the task_ids you have, and continue interrupted ones with resume_delegation instead of re-delegating. Where steer_delegation is offered, correct a still-running task with it rather than canceling. The sub-agent cannot see this conversation, so `task` must carry everything. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` is an explicit request to delegate to that agent — one call per agent named.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -107,8 +107,28 @@
     }
   },
   {
+    "name": "steer_delegation",
+    "description": "Send a message into a delegated task that is still running — a correction or new information, e.g. from the user — so it adjusts without starting over. One-way: it cannot answer. The reply says whether it reached the running turn or was queued for its next check; a task no longer running is refused.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "message"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string",
+          "description": "Self-contained: the sub-agent cannot see this conversation."
+        }
+      }
+    }
+  },
+  {
     "name": "check_user_feedback",
-    "description": "Read messages the user typed while you work — corrections or new requirements you otherwise never see. Instant and non-blocking. Call at checkpoints: before implementing, before a significant decision, after finishing a sub-task. Treat returned messages as high-priority steering. If the result is empty (no feedback), carry on, and do not call again until the next checkpoint.",
+    "description": "Read messages sent while you work — by the user, or by the agent that delegated your task — corrections or new requirements you otherwise never see. Instant and non-blocking. Call at checkpoints: before implementing, before a significant decision, after finishing a sub-task. Treat returned messages as high-priority steering. If the result is empty (no feedback), carry on, and do not call again until the next checkpoint.",
     "inputSchema": {
       "type": "object",
       "properties": {}

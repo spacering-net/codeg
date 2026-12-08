@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "إنشاء مهمة عمل",
         "resumeDelegation": "استئناف المهمة {task}",
         "resumeDelegationNoId": "استئناف مهمة مفوضة",
+        "steerDelegation": "توجيه المهمة المفوضة: {message}",
+        "steerDelegationNoMessage": "توجيه مهمة مفوضة",
         "promptLabel": "التعليمات",
         "attachmentsLabel": "المرفقات",
         "ackRecorded": "سُجِّل في مهمة العمل",

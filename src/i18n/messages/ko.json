@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "작업 항목 생성 중",
         "resumeDelegation": "작업 {task} 재개 중",
         "resumeDelegationNoId": "위임 작업 재개 중",
+        "steerDelegation": "위임 작업 스티어링: {message}",
+        "steerDelegationNoMessage": "위임 작업 스티어링 중",
         "promptLabel": "프롬프트",
         "attachmentsLabel": "첨부 파일",
         "ackRecorded": "작업 항목에 기록됨",

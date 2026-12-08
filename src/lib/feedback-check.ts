@@ -115,9 +115,12 @@ export function parseFeedbackCheckOutcome(
   // Fallback: the companion's human-readable text, for any CLI that keeps
   // `content` instead of `structuredContent`.
   //   "No new feedback from the user. Continue with your current plan."
-  //   "The user sent N message(s) … \n1. <text>\n2. <text>\n"
+  //   "N message(s) arrived while you were working … \n1. <text>\n2. <text>\n"
+  //   (older companions: "The user sent N message(s) … ")
   if (/no new feedback/i.test(output)) return { entries: [] }
-  if (/the user sent\b/i.test(output)) {
+  if (
+    /the user sent\b|message\(s\) arrived while you were working/i.test(output)
+  ) {
     const entries = [...output.matchAll(NUMBERED_LINE_RE)].map((m) => ({
       createdAt: null,
       text: m[1],

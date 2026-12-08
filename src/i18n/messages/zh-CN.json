@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "创建待办任务",
         "resumeDelegation": "恢复任务 {task}",
         "resumeDelegationNoId": "恢复委派任务",
+        "steerDelegation": "引导委派任务：{message}",
+        "steerDelegationNoMessage": "引导委派任务",
         "promptLabel": "指令",
         "attachmentsLabel": "附件",
         "ackRecorded": "已记录到待办任务",

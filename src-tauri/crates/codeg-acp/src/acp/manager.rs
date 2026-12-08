@@ -6086,6 +6086,16 @@ impl SessionFeedbackAccess for ConnectionManagerFeedbackLookup {
             .commit_feedback_delivered(parent_connection_id, ids)
             .await
     }
+
+    async fn steer_delegated_child(
+        &self,
+        child_connection_id: &str,
+        text: String,
+    ) -> Result<FeedbackItem, AcpError> {
+        self.manager
+            .submit_feedback(child_connection_id, text, None)
+            .await
+    }
 }
 
 /// Production impl of `SessionQuestionAccess` for the delegation listener's

@@ -142,6 +142,7 @@ const EXACT_TOOL_NAME_ALIASES: Record<string, string> = {
   get_delegation_status: "get_delegation_status",
   cancel_delegation: "cancel_delegation",
   resume_delegation: "resume_delegation",
+  steer_delegation: "steer_delegation",
   // codeg-mcp workbench companions (session lookup, work-task reporting, chat
   // authoring). Listed explicitly because the freeform `^task(\b|[_\s:-])` rule
   // below would otherwise collapse `task_progress` / `task_complete` into the
@@ -708,6 +709,7 @@ function normalizeUncached(toolName: string): string {
     return "get_delegation_status"
   if (/[^a-z0-9]cancel_delegation$/.test(canonical)) return "cancel_delegation"
   if (/[^a-z0-9]resume_delegation$/.test(canonical)) return "resume_delegation"
+  if (/[^a-z0-9]steer_delegation$/.test(canonical)) return "steer_delegation"
   if (/[^a-z0-9]create_goal$/.test(canonical)) return "create_goal"
   if (/[^a-z0-9]update_goal$/.test(canonical)) return "update_goal"
 
@@ -747,14 +749,16 @@ function normalizeUncached(toolName: string): string {
 // Canonical names of the codeg-mcp delegation companion tools. Their identity
 // must win over input-shape heuristics during live streaming (see
 // `inferLiveToolName`): most have a dedicated card renderer, and
-// `resume_delegation`'s `{task_id, reason}` input would otherwise be
-// misclassified by `inferFromInput` exactly like `cancel_delegation`'s
-// `{task_id}` (generic "task" tool).
+// `resume_delegation`'s `{task_id, reason}` and `steer_delegation`'s
+// `{task_id, message}` inputs would otherwise be misclassified by
+// `inferFromInput` exactly like `cancel_delegation`'s `{task_id}` (generic
+// "task" tool).
 const DELEGATION_COMPANION_TOOLS: ReadonlySet<string> = new Set([
   "delegate_to_agent",
   "get_delegation_status",
   "cancel_delegation",
   "resume_delegation",
+  "steer_delegation",
 ])
 
 // Built-in tools whose meta name outranks their input shape, for the same

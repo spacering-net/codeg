@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "Arbeitsaufgabe wird erstellt",
         "resumeDelegation": "Aufgabe {task} wird fortgesetzt",
         "resumeDelegationNoId": "Delegierte Aufgabe wird fortgesetzt",
+        "steerDelegation": "Delegierte Aufgabe steuern: {message}",
+        "steerDelegationNoMessage": "Delegierte Aufgabe wird gesteuert",
         "promptLabel": "Anweisung",
         "attachmentsLabel": "Anhänge",
         "ackRecorded": "In der Arbeitsaufgabe erfasst",

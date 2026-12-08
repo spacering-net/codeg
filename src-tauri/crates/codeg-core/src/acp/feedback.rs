@@ -258,6 +258,24 @@ pub trait SessionFeedbackAccess: Send + Sync {
     /// the listener ONLY after the tool response was written to the companion.
     /// Idempotent: ids already delivered (or gone) are skipped.
     async fn commit_feedback_delivered(&self, parent_connection_id: &str, ids: Vec<String>);
+
+    /// Hand a delegated child's running session a message from the agent that
+    /// delegated it (`steer_delegation`). Goes the way a person's live
+    /// feedback to that session would: pushed into the running turn where the
+    /// child's agent takes that, otherwise left `Pending` for its next
+    /// `check_user_feedback`. The returned note's status says which. Errors
+    /// are `submit_feedback`'s: `NoActiveTurn` with no turn to take it,
+    /// `FeedbackDisabled` with neither channel, `InvalidFeedback` for an empty
+    /// or oversized text, `ConnectionNotFound` once the child is gone.
+    ///
+    /// The default has no channel to any child (`FeedbackDisabled`), for stubs.
+    async fn steer_delegated_child(
+        &self,
+        _child_connection_id: &str,
+        _text: String,
+    ) -> Result<FeedbackItem, crate::acp::error::AcpError> {
+        Err(crate::acp::error::AcpError::FeedbackDisabled)
+    }
 }
 
 /// The hot-swappable feature config read at MCP injection time. Kept tiny and

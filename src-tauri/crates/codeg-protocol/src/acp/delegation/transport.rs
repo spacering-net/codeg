@@ -32,6 +32,9 @@
 //!   * `resume_task` — [`BrokerResumeTaskRequest`] for `resume_delegation`;
 //!     returns a task report (a `Running` ack under the unchanged task id, or
 //!     a refusal).
+//!   * `steer_task` — [`BrokerSteerTaskRequest`] for `steer_delegation`;
+//!     returns a task report saying how the message reached the running
+//!     child (or why it did not).
 //!   * `cancel` — fire-and-forget [`BrokerCancelRequest`] from MCP
 //!     `notifications/cancelled`, targeting an in-flight `delegate_to_agent`
 //!     or `resume_delegation` call by `external_handle`; gets a `Value::Null`
@@ -152,6 +155,21 @@ pub struct BrokerResumeTaskRequest {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_handle: Option<String>,
+}
+
+/// Send a message into a running delegated task. Backs the `steer_delegation`
+/// MCP tool: the delegating agent's counterpart of the live feedback a person
+/// types into a running session. It rides the child's own live-feedback
+/// channel — pushed into the running turn where the child's agent takes that,
+/// otherwise left for the child's next `check_user_feedback` — and is refused
+/// for a task that is not running. Scoped like `cancel_delegation`: only the
+/// task's own parent can reach it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerSteerTaskRequest {
+    pub token: String,
+    pub task_id: String,
+    /// What the delegating agent wants the child to know, as it wrote it.
+    pub message: String,
 }
 
 /// Pull the pending live-feedback notes for the parent session. Backs the
@@ -472,6 +490,7 @@ pub enum BrokerMessage {
     Status(BrokerStatusRequest),
     CancelTask(BrokerCancelTaskRequest),
     ResumeTask(BrokerResumeTaskRequest),
+    SteerTask(BrokerSteerTaskRequest),
     Feedback(BrokerFeedbackRequest),
     CommitFeedback(BrokerCommitFeedbackRequest),
     Ask(BrokerAskRequest),
@@ -724,6 +743,14 @@ pub async fn client_resume_task_round_trip(
     req: &BrokerResumeTaskRequest,
 ) -> io::Result<BrokerResponse> {
     message_round_trip(socket_path, &BrokerMessage::ResumeTask(req.clone())).await
+}
+
+/// Dispatch a `steer_delegation` request and read back the task report.
+pub async fn client_steer_task_round_trip(
+    socket_path: &str,
+    req: &BrokerSteerTaskRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::SteerTask(req.clone())).await
 }
 
 /// Dispatch a `check_user_feedback` query and read back the
@@ -1127,6 +1154,26 @@ mod tests {
                 assert_eq!(req.external_handle.as_deref(), Some("h1"));
             }
             other => panic!("expected ResumeTask variant, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn steer_task_message_round_trip_in_memory() {
+        let (mut a, mut b) = duplex(8 * 1024);
+        let msg = BrokerMessage::SteerTask(BrokerSteerTaskRequest {
+            token: "tok".into(),
+            task_id: "task-1".into(),
+            message: "use the v2 endpoint\nnot v1".into(),
+        });
+        write_frame(&mut a, &msg).await.unwrap();
+        let got: BrokerMessage = read_frame(&mut b).await.unwrap();
+        match got {
+            BrokerMessage::SteerTask(req) => {
+                assert_eq!(req.token, "tok");
+                assert_eq!(req.task_id, "task-1");
+                assert_eq!(req.message, "use the v2 endpoint\nnot v1");
+            }
+            other => panic!("expected SteerTask variant, got {other:?}"),
         }
     }
 

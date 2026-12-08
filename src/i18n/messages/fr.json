@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "Création d’une tâche",
         "resumeDelegation": "Reprise de la tâche {task}",
         "resumeDelegationNoId": "Reprise d'une tâche déléguée",
+        "steerDelegation": "Pilotage de la tâche déléguée : {message}",
+        "steerDelegationNoMessage": "Pilotage d'une tâche déléguée",
         "promptLabel": "Instruction",
         "attachmentsLabel": "Pièces jointes",
         "ackRecorded": "Enregistré dans la tâche",

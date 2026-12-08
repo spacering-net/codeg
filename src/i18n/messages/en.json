@@ -4402,6 +4402,8 @@
         "createWorkTaskNoTitle": "Creating a work task",
         "resumeDelegation": "Resuming task {task}",
         "resumeDelegationNoId": "Resuming a delegated task",
+        "steerDelegation": "Steering the delegated task: {message}",
+        "steerDelegationNoMessage": "Steering a delegated task",
         "promptLabel": "Prompt",
         "attachmentsLabel": "Attachments",
         "ackRecorded": "Recorded on the work task",
