@@ -487,11 +487,14 @@ async fn commit(
     // version's own source is not asked.
     if pending.follows_index_entry {
         if let SourceSpec::Index {
-            index_url, expect, ..
+            index_url,
+            inner,
+            expect,
         } = &pending.spec
         {
+            // Also refuses an entry the index no longer lists as previewed.
             let newest =
-                sources::index::newest_listed(index_url, &expect.id, &pending.cancel).await?;
+                sources::index::newest_listed(index_url, inner, expect, &pending.cancel).await?;
             let moved = newest.filter(|newest| {
                 newest.cmp_precedence(&expect.version) == std::cmp::Ordering::Greater
             });
@@ -1188,11 +1191,17 @@ mod tests {
     }
 
     /// An index entry `acme.board` 1.0.0 of the index at `index_url`, its
-    /// package served from `dir` (it comes from npm).
+    /// package served from `dir` (it comes from npm, as [`board_index`]
+    /// lists it: `@acme/board@1.0.0`).
     fn serve_index_entry(kit: &Kit, dir: &std::path::Path, index_url: &str) -> SourceSpec {
         let spec = SourceSpec::Index {
             index_url: index_url.to_owned(),
-            inner: Box::new(npm_spec()),
+            inner: Box::new(SourceSpec::Npm {
+                package: "@acme/board".to_owned(),
+                selector: NpmSelector::Exact {
+                    version: PackageVersion::new(1, 0, 0),
+                },
+            }),
             expect: IndexExpectation {
                 id: id("acme.board"),
                 version: PackageVersion::new(1, 0, 0),
@@ -1260,6 +1269,16 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             assert!(kit.records().get(&id("acme.board")).is_none());
+
+            // The index dropped the extension after the preview: moved too.
+            let preview = kit.preview(spec.clone()).await;
+            *index.lock().expect("index") = json!({ "format": 1, "extensions": [] });
+            let refused = kit
+                .installer
+                .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+                .await
+                .expect_err("dropped");
+            assert_eq!(refused.code(), "selectorMoved", "{refused}");
 
             // The index unchanged since the preview: the entry installs.
             *index.lock().expect("index") = board_index(&["1.0.0"]);

@@ -482,18 +482,22 @@ pub async fn save_subscriptions(
         })
 }
 
-/// The newest usable version the index at `index_url` lists for `id`
-/// (what the discovery page and the update check offer), from the index
-/// metadata alone: nothing of the version's own source is asked. `None`
-/// when the index no longer lists a usable version of it.
+/// Fetches the index at `index_url` again, requires it to still list
+/// `expect` with `inner` as its source ([`check_entry`]: else
+/// `SourceError::Drift`, read as `selectorMoved`), and returns the newest
+/// usable version it lists for the entry (what the discovery page and the
+/// update check offer). From the index metadata alone: nothing of a
+/// version's own source is asked.
 pub async fn newest_listed(
     index_url: &str,
-    id: &ExtensionId,
+    inner: &SourceSpec,
+    expect: &IndexExpectation,
     cancel: &CancellationToken,
 ) -> Result<Option<PackageVersion>, SourceError> {
     let index = fetch_index(index_url, cancel).await?;
+    check_entry(&index, index_url, inner, expect)?;
     Ok(index
-        .entry(id)
+        .entry(&expect.id)
         .and_then(|entry| newest_usable(index_url, entry))
         .map(|(version, _)| version.version.clone()))
 }
