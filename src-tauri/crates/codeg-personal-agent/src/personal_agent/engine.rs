@@ -5440,7 +5440,7 @@ impl PersonalAgentEngine {
             }
             return row;
         }
-        match self.fold_into_turn(&row, blocks, &conn_id, turns_completed).await {
+        match self.hand_to_turn(&row, blocks, &conn_id, turns_completed).await {
             Ok(()) => {
                 // It is the running turn's now, marked as folded in for
                 // the page — and a question it answers settles as the turn
@@ -5478,6 +5478,40 @@ impl PersonalAgentEngine {
         };
         self.emit_rows(vec![shown.clone()]);
         shown
+    }
+
+    /// Hand `row` to the turn in flight on `conn_id`, folded in as steered
+    /// input — and, when the turn is parked on the brain's own question,
+    /// that question skipped: the turn reads nothing else until it is
+    /// settled, so the message would otherwise wait on it for ever. Folded
+    /// in first, so the agent reads the message with the skip; not taken,
+    /// it goes next, after the turn the skip lets end.
+    async fn hand_to_turn(
+        &self,
+        row: &TimelineRow,
+        blocks: &[PromptInputBlock],
+        conn_id: &str,
+        turns_completed: u64,
+    ) -> Result<(), String> {
+        // The question up when the message came: a later one is not skipped.
+        let pending = match self.manager.get_state(conn_id).await {
+            Some(state) => state.read().await.pending_question.as_ref().map(|q| q.question_id.clone()),
+            None => None,
+        };
+        let folded = self.fold_into_turn(row, blocks, conn_id, turns_completed).await;
+        if let Some(question_id) = pending {
+            let outcome = self
+                .manager
+                .answer_question_from(
+                    conn_id,
+                    &question_id,
+                    crate::acp::question::QuestionAnswer { answers: Vec::new(), declined: true },
+                    crate::acp::types::AnswerOrigin::User,
+                )
+                .await;
+            self.settle_question_row(&question_id, Settled::by(&outcome)).await;
+        }
+        folded
     }
 
     /// Hand `row` to the turn in flight on `conn_id` as steered input, when

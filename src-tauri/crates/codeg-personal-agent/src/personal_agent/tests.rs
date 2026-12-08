@@ -4801,6 +4801,53 @@ fn only_adapters_that_answer_a_folded_prompt_take_one() {
     assert!(steering_answers_folded_input(None));
 }
 
+/// The owner writes while the brain's turn is parked on its own question.
+/// The turn reads nothing else until that is settled, so the question is
+/// skipped: the turn can end, and the message — not taken into it here (no
+/// native steering) — goes next, instead of waiting behind it for ever.
+#[tokio::test]
+async fn a_message_sent_while_the_brain_waits_on_its_question_skips_it() {
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let batch = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
+        .await
+        .unwrap()
+        .id;
+    let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+    svc::move_owner_rows(
+        &engine.db.conn,
+        &[first.id],
+        &[OwnerStatus::Queued],
+        OwnerStatus::Delivered,
+        Some(batch),
+        Some(seg),
+        svc::ReadMark::Read,
+    )
+    .await
+    .unwrap();
+    let (mut rx, state) = live_connection(&engine, seg, "pa-q").await;
+    state.write().await.turn_in_flight = true;
+    engine.begin_turn_for_test("pa-q", seg, batch, BatchKind::Delivery, false, false).await;
+    engine.set_turn_owner_rows_for_test(vec![first.id]).await;
+    let spec = ask_spec("q1", "Scope", &["A", "B"]);
+    let mut reg = engine.manager.register_question("pa-q", vec![spec.clone()]).await.unwrap();
+    let mut qrow = NewRow::new(TimelineKind::Question, spec.question.clone());
+    qrow.ref_id = Some(reg.question_id.clone());
+    qrow.data = Some(json!({ "kind": "ask", "state": "pending", "questions": [spec] }));
+    let qrow = svc::insert_row(&engine.db.conn, engine.bot().await, qrow).await.unwrap();
+    let second = engine
+        .send_owner_message("only the parser, not the UI".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    let outcome = reg.answer_rx.try_recv().expect("the question was settled at once");
+    assert!(outcome.declined, "{outcome:?}");
+    let kept = data_of(&svc::get_row(&engine.db.conn, qrow.id).await.unwrap().unwrap());
+    assert_eq!(kept["state"], "skipped", "{kept}");
+    assert!(state.read().await.pending_question.is_none());
+    assert!(rx.try_recv().is_err(), "nothing was steered");
+    assert_eq!(second.status, Some(OwnerStatus::Queued), "it goes after the turn");
+}
+
 /// With attachments, the blocks are the whole of what goes over the wire:
 /// the message's text leads them.
 #[tokio::test]
