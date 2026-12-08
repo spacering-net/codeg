@@ -24,7 +24,7 @@ use codeg_extension::mounts::{
     usage_sources, ExtensionUsageAccount, ExtensionUsageBalance, ExtensionUsageSourceRef,
     ExtensionUsageSources, ExtensionUsageWindow, UsageReportResult,
 };
-use codeg_extension::ExtResult;
+use codeg_extension::{ExtErrorCode, ExtResult};
 
 use super::{clamp_percent, Attempt, Failure, Fetched};
 use crate::usage_limits::model::{
@@ -125,12 +125,18 @@ pub struct ExtensionAccount {
 /// [`account_reports`] shows each. Its fingerprint is the source's report
 /// id, stable for as long as the source is, so a failure keeps the last
 /// accounts' figures (shown as last known) rather than dropping them.
+///
+/// `None`: the answer is stale and is dropped, neither figures nor a
+/// failure (extensions plan §8.5). The root crate's `report()` says so with
+/// `conflict` when the extension was disabled, reloaded or updated, or the
+/// switch went off, while it answered; an extension's own `conflict` never
+/// reaches here as one (the root crate reports it as `internal`).
 pub fn read_of(
     source: &ExtensionUsageSourceRef,
     result: ExtResult<UsageReportResult>,
-) -> (Attempt, Option<Vec<ExtensionAccount>>) {
+) -> Option<(Attempt, Option<Vec<ExtensionAccount>>)> {
     let fingerprint = Some(source_report_id(&source.instance, &source.id));
-    match result {
+    Some(match result {
         Ok(report) => (
             Attempt {
                 fingerprint,
@@ -142,6 +148,7 @@ pub fn read_of(
             },
             Some(accounts_of(report)),
         ),
+        Err(error) if error.code == ExtErrorCode::Conflict => return None,
         // The extension's text, shown as plain text; no wait of its own.
         Err(error) => (
             Attempt {
@@ -150,7 +157,16 @@ pub fn read_of(
             },
             None,
         ),
-    }
+    })
+}
+
+/// Whether `source` is still one of `offered` (the injection point's list
+/// now): a read of a source that is no longer offered — its extension
+/// disabled, extensions switched off — is dropped.
+pub fn is_offered(source: &ExtensionUsageSourceRef, offered: &[ExtensionUsageSourceRef]) -> bool {
+    offered
+        .iter()
+        .any(|other| other.instance == source.instance && other.id == source.id)
 }
 
 /// Every account of `report`, in its order. An account id listed again is
@@ -320,7 +336,7 @@ mod tests {
         now: DateTime<Utc>,
     ) {
         let result = fetch_from(sources, source).await;
-        let (attempt, accounts) = read_of(source, result);
+        let (attempt, accounts) = read_of(source, result).expect("not stale");
         let id = source_report_id(&source.instance, &source.id);
         let entry = state.entries.get_mut(&id).expect("listed");
         apply_read(
@@ -605,5 +621,27 @@ mod tests {
         assert_eq!(snap.reports.len(), 1);
         assert_eq!(snap.reports[0].id, "ext:dev:acme.usage:acme");
         assert!(matches!(snap.reports[0].state, UsageState::Available(_)));
+    }
+
+    #[test]
+    fn extension_usage_stale_answers_and_sources_no_longer_offered_are_dropped() {
+        let acme = source("acme.usage", "acme", "Acme AI");
+        assert!(read_of(
+            &acme,
+            Err(ExtError::conflict(
+                "the extension changed while it answered"
+            ))
+        )
+        .is_none());
+        // Any other error is the source's failure.
+        assert!(read_of(&acme, Err(ExtError::timeout("slow"))).is_some());
+
+        let renamed = source("acme.usage", "acme", "Acme");
+        assert!(is_offered(&acme, &[renamed]));
+        assert!(!is_offered(&acme, &[]));
+        assert!(!is_offered(
+            &acme,
+            &[source("dev:acme.usage", "acme", "Acme AI")]
+        ));
     }
 }

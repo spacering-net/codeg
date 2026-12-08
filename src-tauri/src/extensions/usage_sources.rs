@@ -12,12 +12,13 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use codeg_extension::cli_wire::CallOutcome;
+use codeg_extension::ids::ActivationRef;
 use codeg_extension::mounts::{
     validate_contrib_result, ContribKind, ContribResult, ExtensionUsageSourceRef,
     ExtensionUsageSources, UsageReportResult,
 };
 use codeg_extension::runtime::{ActivationSet, ActivationSource};
-use codeg_extension::{ExtError, ExtResult};
+use codeg_extension::{ExtError, ExtErrorCode, ExtResult};
 use serde_json::json;
 
 use super::contrib_request::contrib_request;
@@ -59,6 +60,14 @@ impl ExtensionUsageSources for ExtensionUsageReports {
         if !host.is_enabled() {
             return Err(ExtError::unavailable("extensions are switched off"));
         }
+        let asked = host
+            .activations()
+            .current()
+            .get(&source.instance)
+            .map(|active| active.activation.clone())
+            .ok_or_else(|| {
+                ExtError::not_found(format!("extension {} is not active", source.instance))
+            })?;
         let outcome = contrib_request(
             &host,
             &source.instance,
@@ -67,6 +76,15 @@ impl ExtensionUsageSources for ExtensionUsageReports {
             Some(json!({})),
         )
         .await?;
+        // An answer from an activation that was revoked meanwhile (disabled,
+        // reloaded, updated), or that came after the switch went off, is
+        // stale: the service drops it (plan §8.5).
+        let activations = host.activations();
+        if !still_current(host.switch(), activations.as_ref(), &asked) {
+            return Err(ExtError::conflict(
+                "the extension changed while it answered",
+            ));
+        }
         usage_result_of(outcome)
     }
 }
@@ -80,6 +98,16 @@ fn listed_sources(
         return Vec::new();
     }
     usage_source_refs(&activations.current())
+}
+
+/// Whether `asked` is still the published activation of its instance, with
+/// the switch on.
+fn still_current(
+    switch: &ExtensionsSwitch,
+    activations: &dyn ActivationSource,
+    asked: &ActivationRef,
+) -> bool {
+    switch.is_on() && activations.current().is_current(asked)
 }
 
 /// Every `usageSources` declaration of the extensions in `set`, in chain
@@ -102,7 +130,9 @@ fn usage_source_refs(set: &ActivationSet) -> Vec<ExtensionUsageSourceRef> {
 /// A `usageReport` request's outcome as the report: the answer read and
 /// checked again against the kind's type and limits (`contrib_request`
 /// checked it already; this is the one place the service's data comes
-/// from), or the extension's error.
+/// from), or the extension's error — its `conflict` as `internal`, since
+/// `conflict` from [`ExtensionUsageSources::report`] means "stale, drop it"
+/// to the service.
 fn usage_result_of(outcome: CallOutcome) -> ExtResult<UsageReportResult> {
     match outcome {
         CallOutcome::Ok { value } => {
@@ -112,6 +142,9 @@ fn usage_result_of(outcome: CallOutcome) -> ExtResult<UsageReportResult> {
                     "the extension's usageReport answer is not a usage report",
                 )),
             }
+        }
+        CallOutcome::Error { error } if error.code == ExtErrorCode::Conflict => {
+            Err(ExtError::internal(error.message))
         }
         CallOutcome::Error { error } => Err(error),
     }
@@ -125,7 +158,6 @@ mod tests {
     use codeg_extension::testing::{
         activation, active_extension, instance, minimal_manifest, FakeActivationSource,
     };
-    use codeg_extension::ExtErrorCode;
 
     /// `acme.usage` declaring the usage sources "acme" and "acme-eu".
     fn manifest_with_usage_sources() -> Arc<Manifest> {
@@ -248,5 +280,32 @@ mod tests {
         .expect_err("the extension's error");
         assert_eq!(error.code, ExtErrorCode::Unavailable);
         assert_eq!(error.message, "acme is down");
+    }
+
+    #[test]
+    fn usage_sources_report_drops_an_answer_from_a_revoked_activation() {
+        let source = FakeActivationSource::new();
+        let a1 = activation("acme.usage", "a1");
+        source.activate(active_extension(a1.clone(), manifest_with_usage_sources()));
+        let on = ExtensionsSwitch::new(true);
+        assert!(still_current(&on, &*source, &a1));
+        assert!(!still_current(&ExtensionsSwitch::new(false), &*source, &a1));
+        // Reloaded while it answered: another activation now.
+        source.activate(active_extension(
+            activation("acme.usage", "a2"),
+            manifest_with_usage_sources(),
+        ));
+        assert!(!still_current(&on, &*source, &a1));
+        // Disabled while it answered.
+        source.deactivate(&a1.instance);
+        assert!(!still_current(&on, &*source, &a1));
+
+        // The extension's own `conflict` is not "stale".
+        let error = usage_result_of(CallOutcome::Error {
+            error: ExtError::conflict("busy"),
+        })
+        .expect_err("the extension's error");
+        assert_eq!(error.code, ExtErrorCode::InternalError);
+        assert_eq!(error.message, "busy");
     }
 }

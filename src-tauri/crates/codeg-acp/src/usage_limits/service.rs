@@ -868,21 +868,19 @@ pub async fn refresh(
         let emitter = emitter.clone();
         let settings = settings.clone();
         tokio::spawn(async move {
-            let (attempt, accounts) = read(&target).await;
+            let outcome = read(&target).await;
+            // Asked before the lock: it calls into the extensions host.
+            let offered = still_offered(&target);
             {
                 let mut state = lock();
                 // A location whose target changed while it was read (another
                 // provider key) keeps nothing of the read.
                 if let Some(entry) = state.entries.get_mut(&id) {
-                    if entry.target == target && entry.listed && entry.listing == listing {
-                        apply_read(entry, attempt, accounts, &settings, Utc::now());
-                    } else {
-                        // Not this listing's to show — but a wait the
-                        // endpoint asked for still holds for the location.
-                        entry.report.fetching = false;
-                        entry.fetch_started = None;
-                        keep_wait(entry, &attempt, &settings, Utc::now());
-                    }
+                    let current = offered
+                        && entry.target == target
+                        && entry.listed
+                        && entry.listing == listing;
+                    finish_read(entry, outcome, current, &settings, Utc::now());
                 }
             }
             emit(&emitter);
@@ -894,9 +892,48 @@ pub async fn refresh(
     snapshot_of(&mut lock())
 }
 
+/// Whether an extension's source is still offered now (its extension not
+/// disabled, extensions not switched off): a read of one that is not is
+/// dropped (extensions plan §8.5). Every built-in location is.
+fn still_offered(target: &Target) -> bool {
+    match target {
+        Target::Extension(ExtensionTarget(source)) => {
+            sources::extensions::is_offered(source, &sources::extensions::extension_sources())
+        }
+        _ => true,
+    }
+}
+
+/// Fold a finished read into its entry. `current`: the entry is still the
+/// one the read was for (same target, listed, same listing, still offered).
+/// Otherwise nothing of the read is shown — but a wait the endpoint asked
+/// for still holds for the location. A stale answer (`None`) only ends the
+/// read.
+fn finish_read(
+    entry: &mut Entry,
+    outcome: Option<(Attempt, Option<Vec<ExtensionAccount>>)>,
+    current: bool,
+    settings: &UsageLimitsSettings,
+    now: DateTime<Utc>,
+) {
+    match outcome {
+        Some((attempt, accounts)) if current => apply_read(entry, attempt, accounts, settings, now),
+        Some((attempt, _)) => {
+            entry.report.fetching = false;
+            entry.fetch_started = None;
+            keep_wait(entry, &attempt, settings, now);
+        }
+        None => {
+            entry.report.fetching = false;
+            entry.fetch_started = None;
+        }
+    }
+}
+
 /// One read of `target`, and — for an extension's source — the accounts
-/// its answer listed.
-async fn read(target: &Target) -> (Attempt, Option<Vec<ExtensionAccount>>) {
+/// its answer listed; `None` for an extension's answer that came back stale
+/// (`sources::extensions::read_of`).
+async fn read(target: &Target) -> Option<(Attempt, Option<Vec<ExtensionAccount>>)> {
     let now = Utc::now();
     let attempt = match target {
         Target::Claude(location) => sources::claude::fetch(location, now).await,
@@ -914,7 +951,7 @@ async fn read(target: &Target) -> (Attempt, Option<Vec<ExtensionAccount>>) {
             return sources::extensions::read_of(source, result);
         }
     };
-    (attempt, None)
+    Some((attempt, None))
 }
 
 /// Load the saved settings at startup, so a switch saved Off holds from the
@@ -1591,7 +1628,8 @@ mod tests {
                     balances: Vec::new(),
                 }],
             }),
-        );
+        )
+        .expect("not stale");
         apply_read(entry, attempt, accounts, &settings, at(0));
         sync_entries(
             &mut state,
@@ -1610,5 +1648,37 @@ mod tests {
         let entry = &state.entries["ext:acme.usage:acme"];
         assert_eq!(entry.report.state, UsageState::NotFetched);
         assert!(entry.extension_accounts.is_empty());
+    }
+
+    #[test]
+    fn a_stale_or_unoffered_extension_answer_changes_nothing_but_the_read() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme AI")]),
+        );
+        let entry = state.entries.get_mut("ext:acme.usage:acme").unwrap();
+        let answer = || {
+            sources::extensions::read_of(
+                &extension_source("Acme AI"),
+                Ok(codeg_extension::mounts::UsageReportResult::default()),
+            )
+        };
+        // Stale: the read ends, nothing else.
+        entry.report.fetching = true;
+        finish_read(entry, None, true, &settings, at(0));
+        assert!(!entry.report.fetching);
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        assert_eq!(entry.report.checked_at, None);
+        // No longer offered: dropped the same way.
+        entry.report.fetching = true;
+        finish_read(entry, answer(), false, &settings, at(10));
+        assert!(!entry.report.fetching);
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        // Offered and current: applied.
+        finish_read(entry, answer(), true, &settings, at(20));
+        assert!(matches!(entry.report.state, UsageState::Available(_)));
+        assert_eq!(entry.report.succeeded_at, Some(at(20)));
     }
 }
