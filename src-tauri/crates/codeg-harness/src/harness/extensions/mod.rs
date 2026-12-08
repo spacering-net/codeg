@@ -344,8 +344,8 @@ impl ExtensionInstaller {
     /// staging directory are touched). On failure the staging directory is
     /// removed; nothing else changed.
     ///
-    /// Errors: [`InstallError::NetworkDisabled`] (`CODEG_HARNESS=off` and a
-    /// network source, D39), [`InstallError::PendingCleanup`],
+    /// Errors: [`InstallError::NetworkDisabled`] (`CODEG_HARNESS=off` and an
+    /// SRN source, D39), [`InstallError::PendingCleanup`],
     /// [`InstallError::Source`].
     #[codeg_macros::boxed_async]
     pub async fn preview_install(
@@ -701,11 +701,12 @@ impl DevLinkReload for ExtensionInstaller {
 /// Why an install-side operation failed.
 #[derive(Debug, thiserror::Error)]
 pub enum InstallError {
-    /// `CODEG_HARNESS=off`: network sources are refused (D39); directories
-    /// and development links still work.
-    #[error("Harness is switched off on this Codeg (CODEG_HARNESS=off): {kind} sources need the network")]
+    /// `CODEG_HARNESS=off`: the official extension center (SRN) is refused
+    /// (D39 as revised); npm, GitHub, archive URLs, indexes, directories and
+    /// development links still work.
+    #[error("The official extension center is switched off on this Codeg (CODEG_HARNESS=off), so {kind} sources are refused; npm, GitHub, archive, index and directory sources still work")]
     NetworkDisabled {
-        /// The source kind refused.
+        /// The source kind refused (`srn`).
         kind: String,
     },
     /// No such extension, instance or development link.
@@ -1018,7 +1019,7 @@ mod tests {
         let passed = ExtError::from(InstallError::from(ExtError::not_implemented("I1")));
         assert_eq!(passed.not_implemented_stream(), Some("I1"));
         let disabled = ExtError::from(InstallError::NetworkDisabled {
-            kind: "npm".to_owned(),
+            kind: "srn".to_owned(),
         });
         assert!(disabled.is(ExtErrorCode::Unavailable));
         assert_eq!(reason(&disabled), Some("networkDisabled"));

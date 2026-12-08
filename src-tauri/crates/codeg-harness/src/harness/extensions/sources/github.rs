@@ -33,8 +33,8 @@
 //! - check_update: tag or SHA → `Pinned` (no request); branch, default
 //!   branch, latest release → resolve the spec again and compare.
 //!
-//! `CODEG_HARNESS=off` is refused by the installer
-//! (`install::ensure_network_allowed`, D39), not here.
+//! `CODEG_HARNESS=off` does not touch this source (D39 as revised: only
+//! SRN is refused, by the installer's `install::ensure_network_allowed`).
 
 use std::collections::BTreeSet;
 use std::path::Path;

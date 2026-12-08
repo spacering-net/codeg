@@ -21,6 +21,8 @@ import {
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
 import type { IndexListing, SourceSpec } from "@/lib/extensions/types.gen"
+import { DiscoverSection } from "../discover/discover-section"
+import { HarnessChromeActions } from "../harness-chrome-actions"
 import { DiscoverIndexEntries } from "./discover-index-entries"
 import {
   DiscoverSourceSwitch,
@@ -136,6 +138,52 @@ describe("harness discover sources", () => {
 
     await user.click(official)
     expect(onChange).toHaveBeenLastCalledWith("official")
+  })
+
+  it("lists an index with the catalog switched off, and says only the catalog is closed", async () => {
+    // D39: `CODEG_HARNESS=off` closes the official center only; Discover
+    // stays for the indexes (the page remembered it).
+    localStorage.setItem("workspace:harness-section", "discover")
+    backend.answer("extensions_index_entries", listing)
+    // Asked on every visit (the only Harness command the page sends).
+    backend.answer("harness_status", {
+      enabled: false,
+      origin: "https://spacering.net",
+    })
+    render(
+      <Providers discoverEnabled={false}>
+        <HarnessChromeActions buttonClassName="" iconClassName="" />
+        <DiscoverSection />
+      </Providers>
+    )
+    const user = userEvent.setup()
+
+    const closed = await screen.findByRole("alert")
+    expect(closed).toHaveTextContent(m.discover.catalogOff)
+    // No catalog search box: there is no catalog to search.
+    expect(screen.queryByRole("textbox")).toBeNull()
+    // Refreshing the closed catalog reads nothing.
+    await user.click(
+      screen.getByRole("button", { name: "Load the catalog again" })
+    )
+
+    await user.click(
+      await screen.findByRole("radio", { name: "ACME internal" })
+    )
+    expect(
+      await screen.findByRole("list", {
+        name: fill(m.discover.entries, { name: "ACME internal" }),
+      })
+    ).toBeInTheDocument()
+    // Nothing was asked of the catalog.
+    expect(
+      backend
+        .commands()
+        .filter(
+          (command) =>
+            command.startsWith("harness_") && command !== "harness_status"
+        )
+    ).toEqual([])
   })
 
   it("lists an index's entries with the index name", async () => {

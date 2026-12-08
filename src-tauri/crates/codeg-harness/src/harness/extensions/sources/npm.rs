@@ -24,9 +24,9 @@
 //!
 //! Inside the staging directory the tarball is downloaded to
 //! `download.tgz` (removed once unpacked, or on failure) and the package is
-//! unpacked into `pkg`, the package root. `CODEG_HARNESS=off` refuses this
-//! source in the installer (`install::ensure_network_allowed`, D39), not
-//! here.
+//! unpacked into `pkg`, the package root. `CODEG_HARNESS=off` does not
+//! touch this source (D39 as revised: only SRN is refused, by the installer's
+//! `install::ensure_network_allowed`).
 
 use std::cmp::Ordering;
 use std::path::Path;

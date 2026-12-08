@@ -34,12 +34,14 @@ import type {
   HarnessInstalledMark,
   HarnessItemSummary,
 } from "@/lib/harness/types"
+import type { HarnessFailure } from "@/lib/harness/errors"
 import { cn } from "@/lib/utils"
 import {
   DiscoverIndexEntries,
   IndexSearchBox,
 } from "../extensions/discover-index-entries"
 import {
+  CatalogOffNote,
   DiscoverSourceSwitch,
   useDiscoverExtensionSource,
 } from "../extensions/discover-source-switch"
@@ -58,6 +60,9 @@ import {
 /** How far before the end of the list the next page is asked for: about two
  *  rows of cards, so it is usually there by the time the end is reached. */
 const LOAD_MORE_MARGIN = "320px"
+
+/** The catalog, where the operator switched it off. */
+const CATALOG_OFF: HarnessFailure = { kind: "disabled", detail: "" }
 
 const GRID_CLASS =
   "grid grid-cols-1 gap-4 @2xl/discover:grid-cols-2 @5xl/discover:grid-cols-3"
@@ -133,7 +138,10 @@ interface DiscoverBrowseProps {
  */
 export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
   const t = useTranslations("Harness.discover")
-  const { slots } = useHarnessView()
+  const { slots, discoverEnabled } = useHarnessView()
+  // `CODEG_HARNESS=off` with extensions on: the page is here for their
+  // indexes only (D39), and the catalog is asked nothing.
+  const catalogOff = !discoverEnabled
   const [filters] = useHarnessSlot(DISCOVER_FILTERS)
   const [list] = useHarnessSlot(DISCOVER_LIST)
   const [config] = useHarnessSlot(DISCOVER_CONFIG)
@@ -150,12 +158,13 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
   const indexShown = extSource.index !== null
 
   useEffect(() => {
+    if (catalogOff) return
     ensureDiscoverConfig(slots)
     ensureDiscoverKindTotals(slots)
     // Also applies a search that was typed just before the page was left,
     // and asks again for a list that had failed.
     ensureDiscoverList(slots, { retry: true })
-  }, [slots])
+  }, [slots, catalogOff])
 
   // "/" takes the focus to the search box from anywhere on the page that is
   // not taking text itself — the box may have scrolled away with the
@@ -213,7 +222,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
     if (scroller.scrollTop > head) scroller.scrollTop = head
   }, [list.request])
 
-  const hasMore = list.phase === "ready" && list.next !== null
+  const hasMore = !catalogOff && list.phase === "ready" && list.next !== null
   useEffect(() => {
     const sentinel = sentinelRef.current
     if (!hasMore || !sentinel || typeof IntersectionObserver === "undefined") {
@@ -257,6 +266,12 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
   let body: ReactNode
   if (extSource.index !== null) {
     body = <DiscoverIndexEntries url={extSource.index} />
+  } else if (catalogOff) {
+    body = (
+      <DiscoverFailure failure={CATALOG_OFF} className="min-h-64">
+        <CatalogOffNote />
+      </DiscoverFailure>
+    )
   } else if (list.phase === "error" && list.error) {
     body = (
       <DiscoverFailure
@@ -382,7 +397,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
                   search it never goes to the official catalog. */}
               {indexShown ? (
                 <IndexSearchBox inputRef={searchRef} />
-              ) : (
+              ) : catalogOff ? null : (
                 <DiscoverSearchBox apply={apply} inputRef={searchRef} />
               )}
               {extSource.enabled && (
@@ -391,8 +406,9 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
                   onChange={(next) => {
                     if (next === "official") {
                       // Back on the catalog: what its box holds is what it
-                      // lists, even if that search had not gone out yet.
-                      apply.now()
+                      // lists, even if that search had not gone out yet
+                      // (nothing, where the catalog is switched off).
+                      if (!catalogOff) apply.now()
                     } else {
                       // A catalog search still waiting to go is dropped.
                       apply.cancel()
@@ -401,7 +417,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
                   }}
                 />
               )}
-              {!indexShown && (
+              {!indexShown && !catalogOff && (
                 <DiscoverKindSwitch apply={apply} totals={totals.value} />
               )}
             </div>
@@ -422,7 +438,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
                   })}
               </p>
               <div
-                hidden={indexShown}
+                hidden={indexShown || catalogOff}
                 className="flex min-w-0 flex-wrap items-center justify-end gap-2"
               >
                 <DiscoverFilters

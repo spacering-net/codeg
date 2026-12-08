@@ -37,14 +37,23 @@ export function fill(text: string, values: Record<string, string>): string {
   )
 }
 
-export function Providers({ children }: { children: ReactNode }) {
+export function Providers({
+  children,
+  discoverEnabled,
+}: {
+  children: ReactNode
+  /** `false`: the catalog switched off (`CODEG_HARNESS=off`). */
+  discoverEnabled?: boolean
+}) {
   return (
     <NextIntlClientProvider
       locale="en"
       messages={messages as never}
       onError={() => {}}
     >
-      <HarnessViewProvider>{children}</HarnessViewProvider>
+      <HarnessViewProvider discoverEnabled={discoverEnabled}>
+        {children}
+      </HarnessViewProvider>
     </NextIntlClientProvider>
   )
 }

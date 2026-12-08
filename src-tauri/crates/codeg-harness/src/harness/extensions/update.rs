@@ -13,6 +13,9 @@
 //! The frequency is the Harness one (`harness::updates`): the scheduler
 //! there calls [`check`] for the self-installed sources when it runs its own
 //! check; an explicit check (`extensions_check_updates`) runs at once.
+//! `CODEG_HARNESS=off` closes SRN only (D39 as revised): official installs
+//! are not asked about (their rows say why), self-installed ones are
+//! checked as usual, by the scheduler too.
 //! Development links are never checked.
 
 use std::collections::BTreeMap;
@@ -548,5 +551,39 @@ mod tests {
             .map(|entry| entry.expect("entry").file_name())
             .collect();
         assert_eq!(after, installs);
+    }
+
+    #[tokio::test]
+    async fn update_self_installed_checked_when_harness_is_off() {
+        // D39 as revised: the switch closes SRN only; a self-installed
+        // source is checked, by the scheduler and on request, as usual.
+        let kit = Kit::with(Options {
+            harness_off: true,
+            ..Options::default()
+        })
+        .await;
+        let tag = npm_spec("@acme/board", NpmSelector::default());
+        let dir = package(&kit, "board", "acme.board", "1.0.0");
+        npm_install(&kit, &dir, &tag, "1.0.0").await;
+
+        check_self_installed(&kit.ctx).await;
+        assert_eq!(update_checks(&kit.sources), 1);
+        let kept = last_results(&kit.ctx);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].check, Some(UpdateCheck::UpToDate));
+        assert_eq!(kept[0].error, None);
+
+        let rows = check(&kit.ctx, None).await.expect("check");
+        assert_eq!(rows[0].check, Some(UpdateCheck::UpToDate));
+        assert_eq!(update_checks(&kit.sources), 2);
+        let preview = preview_update(&kit.ctx, &id("acme.board"))
+            .await
+            .expect("preview update");
+        assert_eq!(
+            preview,
+            UpdatePreviewResponse::UpToDate {
+                version: "1.0.0".to_owned()
+            }
+        );
     }
 }

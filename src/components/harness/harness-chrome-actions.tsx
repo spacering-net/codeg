@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils"
 
 /** Whether the section on show is reading, and how to make it read again. */
 function useSectionRefresh() {
-  const { slots, section } = useHarnessView()
+  const { slots, section, discoverEnabled } = useHarnessView()
   const [list] = useHarnessSlot(DISCOVER_LIST)
   const [detail] = useHarnessSlot(DISCOVER_DETAIL)
   const [mcp] = useHarnessSlot(MCP_INVENTORY)
@@ -51,12 +51,15 @@ function useSectionRefresh() {
       // An extension index listed in place of the catalog reads that
       // index again instead (it only exists with extensions on).
       const index = discoverIndex
-      if (index !== null && !detail) {
+      if (index !== null && (!detail || !discoverEnabled)) {
         return {
           busy: indexEntries.url === index && indexEntries.phase === "loading",
           run: () => void refreshIndexEntries(slots, index),
         }
       }
+      // The catalog switched off (Discover is there for the extensions'
+      // indexes only): nothing to read again.
+      if (!discoverEnabled) return { busy: false, run: () => {} }
       return {
         busy: detail ? detail.phase === "loading" : list.phase === "loading",
         run: () => refreshDiscover(slots),

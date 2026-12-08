@@ -63,8 +63,9 @@ impl SourceKind {
         }
     }
 
-    /// Whether installing from it needs the network (refused when
-    /// `CODEG_HARNESS=off`, `plan/deltas.md` D39).
+    /// Whether installing from it needs the network. (`CODEG_HARNESS=off`
+    /// refuses only `Srn`, `plan/deltas.md` D39 as revised; the installer
+    /// decides that, not this.)
     pub const fn uses_network(self) -> bool {
         !matches!(self, SourceKind::Dir)
     }

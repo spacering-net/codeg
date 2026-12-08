@@ -279,8 +279,9 @@ impl From<&HarnessError> for CheckError {
 /// What `harness_updates` and `harness_check_updates` answer.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HarnessUpdates {
-    /// `false` under `CODEG_HARNESS=off`: nothing is checked, and nothing
-    /// else here is filled.
+    /// `false` under `CODEG_HARNESS=off`: nothing installed from SRN is
+    /// checked, and nothing else here is filled (self-installed extensions
+    /// are still checked, by the extension installer, D39).
     pub enabled: bool,
     /// A check is running in this process now.
     pub checking: bool,

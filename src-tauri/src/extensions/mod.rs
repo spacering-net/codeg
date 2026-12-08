@@ -823,7 +823,10 @@ impl ExtensionHost {
                 // runs the self-installed ones' checks. Only the first call
                 // counts (a later run's start changes nothing).
                 let updates: Arc<dyn crate::harness::updates::ExtensionUpdates> =
-                    self.installer.clone();
+                    Arc::new(SwitchedExtensionUpdates {
+                        inner: self.installer.clone(),
+                        switch: self.switch.clone(),
+                    });
                 crate::harness::updates::install_extension_updates(updates);
                 Ok(())
             }
@@ -961,6 +964,33 @@ fn build_installer(
     })
 }
 
+/// The extension side of the Harness update check (D30), following the
+/// experimental switch: the hook stays installed for the process once a run
+/// started, so with "Experimental: Extensions" switched off later the
+/// scheduler's looks ask no registry about self-installed extensions. (The
+/// official installs are still asked about with SRN, and guarded, as before.)
+struct SwitchedExtensionUpdates {
+    inner: Arc<dyn crate::harness::updates::ExtensionUpdates>,
+    switch: ExtensionsSwitch,
+}
+
+#[async_trait::async_trait]
+impl crate::harness::updates::ExtensionUpdates for SwitchedExtensionUpdates {
+    async fn official_installs(&self) -> Vec<codeg_harness::harness::types::Installed> {
+        self.inner.official_installs().await
+    }
+
+    async fn apply_answers(&self, answers: Vec<codeg_harness::harness::extensions::SrnAnswer>) {
+        self.inner.apply_answers(answers).await;
+    }
+
+    async fn check_self_installed(&self) {
+        if self.switch.is_on() {
+            self.inner.check_self_installed().await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1018,5 +1048,47 @@ mod tests {
         drop(host);
         drop(state);
         assert!(weak.upgrade().is_none());
+    }
+
+    /// The scheduler's self-installed checks follow the experimental switch.
+    #[tokio::test]
+    async fn extensions_update_hook_follows_the_switch() {
+        use std::sync::Mutex;
+
+        use crate::harness::updates::ExtensionUpdates;
+
+        #[derive(Default)]
+        struct Counting {
+            self_checks: Mutex<usize>,
+        }
+
+        #[async_trait::async_trait]
+        impl ExtensionUpdates for Counting {
+            async fn official_installs(&self) -> Vec<codeg_harness::harness::types::Installed> {
+                Vec::new()
+            }
+
+            async fn apply_answers(
+                &self,
+                _answers: Vec<codeg_harness::harness::extensions::SrnAnswer>,
+            ) {
+            }
+
+            async fn check_self_installed(&self) {
+                *self.self_checks.lock().unwrap() += 1;
+            }
+        }
+
+        let counting = Arc::new(Counting::default());
+        let switch = crate::commands::experimental::ExtensionsSwitch::new(true);
+        let hook = super::SwitchedExtensionUpdates {
+            inner: counting.clone(),
+            switch: switch.clone(),
+        };
+        hook.check_self_installed().await;
+        assert_eq!(*counting.self_checks.lock().unwrap(), 1);
+        assert!(switch.set(false));
+        hook.check_self_installed().await;
+        assert_eq!(*counting.self_checks.lock().unwrap(), 1, "switched off");
     }
 }

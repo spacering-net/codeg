@@ -30,8 +30,6 @@ const SECTIONS_WITH_EXTENSIONS: readonly HarnessSectionId[] =
   HARNESS_SECTION_IDS
 const SECTIONS_WITHOUT_EXTENSIONS: readonly HarnessSectionId[] =
   HARNESS_SECTION_IDS.filter((id) => id !== "extensions")
-const SECTIONS_WITHOUT_DISCOVER: readonly HarnessSectionId[] =
-  HARNESS_SECTION_IDS.filter((id) => id !== "discover")
 const SECTIONS_WITHOUT_DISCOVER_OR_EXTENSIONS: readonly HarnessSectionId[] =
   HARNESS_SECTION_IDS.filter((id) => id !== "discover" && id !== "extensions")
 
@@ -43,8 +41,10 @@ export function isHarnessSectionId(value: unknown): value is HarnessSectionId {
  * The sections a window offers. Two are optional. Discover: an operator whose
  * deployment may not reach spacering.net switches the catalog off
  * (`CODEG_HARNESS=off`), and the page keeps the sections that only read and
- * write files on the host. Extensions: only while "Experimental: Extensions"
- * is on for this window's backend.
+ * write files on the host — unless extensions are on: their indexes are
+ * browsed on Discover too, and the switch closes only the official catalog
+ * (D39), which Discover then says is closed. Extensions: only while
+ * "Experimental: Extensions" is on for this window's backend.
  *
  * Every answer is a module constant, so the list's identity only changes when
  * a switch does.
@@ -53,13 +53,9 @@ export function harnessSectionsFor(
   discoverEnabled: boolean,
   extensionsEnabled: boolean
 ): readonly HarnessSectionId[] {
-  if (discoverEnabled) {
-    return extensionsEnabled
-      ? SECTIONS_WITH_EXTENSIONS
-      : SECTIONS_WITHOUT_EXTENSIONS
-  }
-  return extensionsEnabled
-    ? SECTIONS_WITHOUT_DISCOVER
+  if (extensionsEnabled) return SECTIONS_WITH_EXTENSIONS
+  return discoverEnabled
+    ? SECTIONS_WITHOUT_EXTENSIONS
     : SECTIONS_WITHOUT_DISCOVER_OR_EXTENSIONS
 }
 
