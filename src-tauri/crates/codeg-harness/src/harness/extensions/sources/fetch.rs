@@ -814,7 +814,7 @@ pub fn check_sha256(expected: &str, downloaded: &Downloaded) -> Result<(), Sourc
 /// A local HTTP server for the sources' tests (`127.0.0.1:0`): answers each
 /// request with a script and records what it was sent.
 #[cfg(test)]
-pub(super) mod test_server {
+pub(crate) mod test_server {
     use std::future::Future;
     use std::sync::{Arc, Mutex};
 
