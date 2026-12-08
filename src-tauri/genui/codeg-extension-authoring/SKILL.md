@@ -240,9 +240,10 @@ in turn (by extension id); a `deny` stops the chain.
   `decision` is `allow_once`, `allow_always`, `reject_once`, `reject_always`
   or `ask`. There is no `deny`; `{ decision: "deny" }` makes the hook fail.
   Codeg takes your allow or reject only when the request's `options` hold
-  **exactly one** option of that kind; otherwise your answer is dropped and
-  the request goes on as if you had not answered (another extension may
-  still decide it, else the user is asked). The hook
+  **exactly one** option of that kind; otherwise Codeg drops your decision
+  and goes on with the chain (another extension may still decide it), and if
+  the user ends up deciding, the session shows a warning naming your
+  extension and the decision it could not apply. The hook
   does not run for an extension whose **Answer permissions automatically**
   switch (its settings in Harness › Extensions, on by default) is off.
 - `prompt.before`: `append` blocks with `visible: false` reach the agent as
