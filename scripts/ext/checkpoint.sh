@@ -6,6 +6,8 @@
 #
 #   quick: check-desktop check-server clippy-desktop clippy-server boundaries
 #          tracing tsc lint sdk-typecheck examples-typecheck srn-typecheck
+#          fixtures (node --test of the end-to-end fixture services; skipped
+#          when scripts/ext-fixtures/test is not in the worktree)
 #   full:  quick + test-desktop test-server test-server-integration test-crates
 #          vitest sdk-test examples-test srn-test schema-check
 #   only with --only: schema (export the four schemas, regenerate types.gen.ts)
@@ -50,7 +52,7 @@ SCHEMA_DIR="src-tauri/crates/codeg-extension/schema"
 TYPES_GEN="src/lib/extensions/types.gen.ts"
 GEN_TYPES="scripts/ext/gen-extension-types.mjs"
 
-QUICK_STEPS="check-desktop check-server clippy-desktop clippy-server boundaries tracing tsc lint sdk-typecheck examples-typecheck srn-typecheck"
+QUICK_STEPS="check-desktop check-server clippy-desktop clippy-server boundaries tracing tsc lint sdk-typecheck examples-typecheck srn-typecheck fixtures"
 FULL_STEPS="$QUICK_STEPS test-desktop test-server test-server-integration test-crates vitest sdk-test examples-test srn-test schema-check"
 ALL_STEPS="$FULL_STEPS schema"
 
@@ -85,7 +87,7 @@ step_kind() {
     sdk-test | examples-test | srn-test) echo js-test ;;
     tsc) echo tsc ;;
     lint) echo eslint ;;
-    *) echo "$1" ;; # vitest boundaries tracing schema schema-check
+    *) echo "$1" ;; # vitest boundaries tracing fixtures schema schema-check
   esac
 }
 
@@ -439,6 +441,19 @@ run_tracing() {
   run_logged tracing "$CODEG/src-tauri" "$PYTHON" scripts/check_tracing_targets.py
 }
 
+# The end-to-end fixture services' own tests (scripts/ext-fixtures, stream FX):
+# Node only, a throwaway git repository, random loopback ports.
+FIXTURES_TEST="scripts/ext-fixtures/test/fixtures.test.mjs"
+run_fixtures() {
+  local step="fixtures"
+  if [ ! -f "$CODEG/$FIXTURES_TEST" ]; then
+    STEP_NOTE="没有 $FIXTURES_TEST"
+    return 3
+  fi
+  [ "$DRY_RUN" = 1 ] || log_header "$LOG_DIR/$step.log" "node --test $FIXTURES_TEST"
+  run_logged "$step" "$CODEG" node --test "$FIXTURES_TEST"
+}
+
 run_schema_check() {
   local step="schema-check" rc=0 ran=0 part head
   [ "$DRY_RUN" = 1 ] || log_header "$LOG_DIR/$step.log" "schema consistency"
@@ -537,6 +552,7 @@ run_step() {
     tsc | eslint | vitest) run_frontend "$step" "$kind" ;;
     boundaries) run_boundaries ;;
     tracing) run_tracing ;;
+    fixtures) run_fixtures ;;
     schema-check) run_schema_check ;;
     schema)
       ensure_frontend_dist
