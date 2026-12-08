@@ -16,7 +16,9 @@ import {
   contractToolStatus,
   ExtensionToolReplacement,
   useExtensionToolRenderAnswer,
+  useExtensionOmittedToolCalls,
   useExtensionToolRendererTakes,
+  type ExtensionToolCallInfo,
   type ExtensionToolCallShape,
 } from "@/components/extensions/mounts/tool-renderers"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
@@ -218,9 +220,33 @@ export const ActivityTimeline = memo(function ActivityTimeline({
   // Decided by the extensions' declarations, never by their answers: the
   // grouping holds while answers come in.
   const extensionTakes = useExtensionToolRendererTakes()
-  const items = useMemo(
+  const splitItems = useMemo(
     () => splitExtensionRenderedGroups(model.items, extensionTakes),
     [model.items, extensionTakes]
+  )
+  // Calls an extension hides take no row, so no room in a windowed list.
+  const { conversationId } = useTurnAgent()
+  const extensionCalls = useMemo(
+    () =>
+      extensionTakes
+        ? extensionToolCallsOf(splitItems, conversationId)
+        : NO_EXTENSION_CALLS,
+    [extensionTakes, splitItems, conversationId]
+  )
+  const omittedCalls = useExtensionOmittedToolCalls(extensionCalls)
+  const items = useMemo(
+    () =>
+      omittedCalls.size === 0
+        ? splitItems
+        : splitItems.filter(
+            (item) =>
+              !(
+                item.type === "step" &&
+                item.step.type === "tool" &&
+                omittedCalls.has(item.step.part.toolCallId)
+              )
+          ),
+    [splitItems, omittedCalls]
   )
   const listRef = useRef<HTMLOListElement>(null)
   // Under the header, the list is there from the start: with no step yet,
@@ -353,6 +379,40 @@ function canOutliveTurn(item: ActivityItem): boolean {
  * see one row per item as always. The items as they are when nothing is
  * split.
  */
+const NO_EXTENSION_CALLS: readonly ExtensionToolCallInfo[] = []
+
+/** What an extension's tool renderer is told about a step's call. */
+function extensionToolCall(
+  step: ToolStep,
+  conversationId: number | null
+): ExtensionToolCallInfo {
+  const { tool, part } = step
+  return {
+    conversationId: conversationId ?? 0,
+    toolCallId: part.toolCallId,
+    name: part.toolName || null,
+    kind: contractToolKind(tool.kind),
+    title: part.displayTitle || tool.target?.text || tool.toolName,
+    status: contractToolStatus(tool.status),
+    rawInput: part.input ?? undefined,
+    output: part.output ?? part.errorText ?? null,
+  }
+}
+
+/** The calls of a list's own (ungrouped) tool steps. */
+function extensionToolCallsOf(
+  items: readonly ActivityItem[],
+  conversationId: number | null
+): readonly ExtensionToolCallInfo[] {
+  const calls: ExtensionToolCallInfo[] = []
+  for (const item of items) {
+    if (item.type === "step" && item.step.type === "tool") {
+      calls.push(extensionToolCall(item.step, conversationId))
+    }
+  }
+  return calls
+}
+
 function splitExtensionRenderedGroups(
   items: ActivityItem[],
   takes: ((call: ExtensionToolCallShape) => boolean) | null
@@ -502,16 +562,9 @@ function ToolStepView({ step: given }: { step: ToolStep }) {
   // display only, the call itself is untouched. `null` while extensions are
   // off or none matches: the row as Codeg draws it.
   const { conversationId } = useTurnAgent()
-  const extensionView = useExtensionToolRenderAnswer({
-    conversationId: conversationId ?? 0,
-    toolCallId: part.toolCallId,
-    name: part.toolName || null,
-    kind: contractToolKind(tool.kind),
-    title: part.displayTitle || tool.target?.text || tool.toolName,
-    status: contractToolStatus(tool.status),
-    rawInput: part.input ?? undefined,
-    output: part.output ?? part.errorText ?? null,
-  })
+  const extensionView = useExtensionToolRenderAnswer(
+    extensionToolCall(step, conversationId)
+  )
   if (extensionView?.result.kind === "omit") return null
   if (extensionView?.result.kind === "replace") {
     return (

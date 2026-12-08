@@ -773,6 +773,122 @@ export function useExtensionToolRenderAnswer(
   return settledAnswer(renderers, keys) ?? null
 }
 
+const NO_OMITTED: ReadonlySet<string> = new Set()
+
+interface ListEntry {
+  call: ExtensionToolCallInfo
+  phase: ToolRenderPhase
+  renderers: readonly MatchedRenderer[]
+  keys: readonly string[]
+}
+
+/**
+ * The tool calls of a list (by `toolCallId`) the extensions hide (`omit`):
+ * a list of rows leaves them out before it lays its rows out, so a hidden
+ * call takes no room (a windowed list would keep its height). Asks for
+ * every call of the list a renderer matches, like each row does (the same
+ * cached questions), and holds their answers and the settings watch while
+ * the list is mounted, rows left out included. Empty while extensions are
+ * off or no renderer matches; stable while the hidden calls are the same.
+ */
+export function useExtensionOmittedToolCalls(
+  calls: readonly ExtensionToolCallInfo[]
+): ReadonlySet<string> {
+  const extensions = useEnabledExtensions()
+  const currentTicks = useSyncExternalStore(subscribeTicks, getTicks, getTicks)
+  const entries = useMemo((): readonly ListEntry[] => {
+    if (!extensions || calls.length === 0) return []
+    const list = selectExtensionList(extensions)
+    const out: ListEntry[] = []
+    for (const call of calls) {
+      const phase = toolRenderPhase(call.status)
+      if (!phase || call.conversationId <= 0 || !call.toolCallId) continue
+      const renderers = matchingRenderers(list, call.name, call.kind, phase)
+      if (renderers.length === 0) continue
+      out.push({
+        call,
+        phase,
+        renderers,
+        keys: renderers.map((renderer) =>
+          answerKey(
+            call.conversationId,
+            call.toolCallId,
+            phase,
+            renderer,
+            String(currentTicks.get(renderer.instance) ?? 0)
+          )
+        ),
+      })
+    }
+    return out
+  }, [extensions, calls, currentTicks])
+  const watching = entries.length > 0
+  // Re-rendered as answers come in.
+  useSyncExternalStore(
+    watching ? subscribeAnswers : subscribeNothing,
+    watching ? getAnswersVersion : getNothing,
+    getNothing
+  )
+
+  // What the effects below depend on, as text: a new `calls` array with the
+  // same questions (the list re-rendering as a reply streams) is no change.
+  const signature = entries
+    .map((entry) => entry.keys.join("\u0001"))
+    .join("\u0002")
+  const instancesKey = [
+    ...new Set(
+      entries.flatMap((entry) =>
+        entry.renderers.map((renderer) => renderer.instance)
+      )
+    ),
+  ].join("\n")
+  const entriesRef = useRef(entries)
+  useLayoutEffect(() => {
+    entriesRef.current = entries
+  })
+
+  useEffect(() => {
+    if (!instancesKey) return
+    return holdSettingsWatch(instancesKey.split("\n"))
+  }, [instancesKey])
+
+  useEffect(() => {
+    if (!signature) return
+    const current = entriesRef.current
+    const release = holdAnswers(current.flatMap((entry) => entry.keys))
+    let cancelled = false
+    for (const entry of current) {
+      if (entry.phase === "completed") {
+        forgetRunning(entry.call.conversationId, entry.call.toolCallId)
+      }
+      if (settledAnswer(entry.renderers, entry.keys) !== undefined) continue
+      const input = toolRenderInput(entry.call, entry.phase)
+      void decide(
+        entry.renderers,
+        entry.keys,
+        () => input,
+        () => cancelled
+      )
+    }
+    return () => {
+      cancelled = true
+      release()
+    }
+  }, [signature])
+
+  const omittedKey = entries
+    .filter(
+      (entry) =>
+        settledAnswer(entry.renderers, entry.keys)?.result.kind === "omit"
+    )
+    .map((entry) => entry.call.toolCallId)
+    .join("\u0000")
+  return useMemo(
+    () => (omittedKey ? new Set(omittedKey.split("\u0000")) : NO_OMITTED),
+    [omittedKey]
+  )
+}
+
 /** How the extensions want this call shown; `null` = as Codeg shows it. */
 export function useExtensionToolRender(
   call: ExtensionToolCallInfo

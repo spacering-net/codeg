@@ -491,18 +491,21 @@ pub async fn extensions_uninstall_core(
     id: ExtensionId,
 ) -> Result<UninstallResponse, AppCommandError> {
     require_enabled(host)?;
+    // Taken before the uninstall starts: only items last written before it
+    // are this uninstall's to remove. Anything written after — by a
+    // reinstall of the same id, here or by another Codeg on this data
+    // directory finishing a shared uninstall first — stays (CCR B2-1 moves
+    // this under the installer's lock).
+    let started_at = chrono::Utc::now();
     let response = host
         .installer()
         .uninstall(&id)
         .await
         .map_err(install_error)?;
-    // Only what was written before the uninstall returned: a reinstall of
-    // the same id may already be writing its own items.
-    let uninstalled_at = chrono::Utc::now();
     if let Err(error) = crate::extensions::timeline::remove_for_instance_until(
         host,
         &InstanceId::installed(id.clone()),
-        uninstalled_at,
+        started_at,
     )
     .await
     {

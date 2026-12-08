@@ -56,6 +56,7 @@ import {
   ExtensionToolReplacement,
   resetToolRenderCache,
   toolRenderPhase,
+  useExtensionOmittedToolCalls,
   useExtensionToolRender,
   useExtensionToolRenderAnswer,
   useHasExtensionToolRenderer,
@@ -418,6 +419,34 @@ describe("useExtensionToolRender", () => {
     await waitFor(() =>
       expect(backend.callsTo("extensions_contrib_request")).toHaveLength(5)
     )
+  })
+
+  it("leaves out of a list the calls an extension hides", async () => {
+    show([extension("acme.alpha", "Alpha", [{ id: "jira", kinds: ["mcp"] }])])
+    answerBy({
+      "acme.alpha": (args: Record<string, unknown>) =>
+        (args.input as { toolCallId: string }).toolCallId === "hidden"
+          ? { kind: "omit" }
+          : { kind: "keep" },
+    })
+    const calls = [
+      call({ toolCallId: "hidden" }),
+      call({ toolCallId: "shown" }),
+      call({ toolCallId: "edit", name: "Edit", kind: "edit" }),
+    ]
+    const { result, rerender } = renderHook(
+      ({ list }) => useExtensionOmittedToolCalls(list),
+      { initialProps: { list: calls } }
+    )
+    await waitFor(() => expect([...result.current]).toEqual(["hidden"]))
+    expect(backend.callsTo("extensions_contrib_request")).toHaveLength(2)
+
+    // The list re-rendering with the same calls (a new array) asks nothing
+    // and keeps the same set.
+    const before = result.current
+    rerender({ list: [...calls] })
+    expect(result.current).toBe(before)
+    expect(backend.callsTo("extensions_contrib_request")).toHaveLength(2)
   })
 
   it("never changes what the agent got", async () => {

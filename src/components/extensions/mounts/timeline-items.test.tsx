@@ -256,9 +256,7 @@ describe("ExtensionTimelineItems", () => {
     ])
     renderItems()
 
-    const specs = await screen.findAllByTestId(
-      "spec-ext:acme.board:timeline:report"
-    )
+    const specs = await screen.findAllByTestId("spec-ext:acme.board:report")
     expect(specs).toHaveLength(2)
     expect(JSON.parse(specs[0].getAttribute("data-state") ?? "")).toEqual({
       passed: 3,
@@ -326,9 +324,7 @@ describe("ExtensionTimelineItems", () => {
       screen.getByText("The extension Board cannot show this item now.")
     ).toBeTruthy()
     expect(shownIds(container)).toEqual(["gone", "old", "ok"])
-    expect(
-      screen.getAllByTestId("spec-ext:acme.board:timeline:report")
-    ).toHaveLength(1)
+    expect(screen.getAllByTestId("spec-ext:acme.board:report")).toHaveLength(1)
 
     // The handler on its own: the item as it is when asked.
     let current = item({ id: "x", data: 1 })

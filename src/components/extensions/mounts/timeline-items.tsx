@@ -134,9 +134,9 @@ export function mountsOf(
  * own initial state when `null`). Build it once per spec and state (memo):
  * the panel reloads its store when the view's spec or state changes.
  *
- * `id` holds a `:` (`timeline:<kind>`, `toolRender:<call>`), which no
- * contribution id has: the key is never a real panel's, so no aux tab of
- * the extension ever counts as this view being on screen.
+ * An `id` with a `:` (`timeline:<kind>`, `toolRender:<call>`) has a key
+ * that is never a real panel's (no contribution id has a `:`), so no aux
+ * tab of the extension ever counts as this view being on screen.
  */
 export function displayPanelView(args: {
   instance: InstanceId
@@ -371,13 +371,16 @@ function ItemCard({
       spec
         ? displayPanelView({
             instance: item.instance,
-            id: `timeline:${item.kind}`,
+            // On screen, the kind: `codeg.request` reaches the extension's
+            // handler for that name (best effort, as the panel key
+            // `ext:<instance>:<kind>`). Off screen, a key no aux tab has.
+            id: visible ? item.kind : `timeline:${item.kind}`,
             title: declaration.title,
             spec,
             state: stateOf(item.data),
           })
         : null,
-    [spec, item.instance, item.kind, item.data, declaration.title]
+    [spec, item.instance, item.kind, item.data, declaration.title, visible]
   )
   // The frame reads the item as it is when it asks.
   const itemRef = useRef(item)
