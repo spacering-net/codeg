@@ -3107,21 +3107,16 @@ fn collect_claude_adapter_dirs(
     dirs
 }
 
-/// Whether `env_json` — an agent's saved environment — sets
+/// Whether `launch_env` — the environment a session's launch hands the
+/// adapter ([`build_runtime_env_from_setting`]: the agent's saved `env_json`
+/// merged with the `env` of `~/.claude/settings.json`) — sets
 /// `CLAUDE_CODE_EXECUTABLE` to a non-blank value.
 ///
-/// Only the value's own shape is read: an agent setting spelled in any case
-/// counts (Windows env names are case-insensitive and the spawn resolves them
-/// that way) and a blank one does not, because the launch drops it.
-fn env_json_has_claude_executable(env_json: Option<&str>) -> bool {
-    let Some(env) = env_json.and_then(|raw| {
-        serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw).ok()
-    }) else {
-        return false;
-    };
-    env.iter().any(|(key, value)| {
-        key.eq_ignore_ascii_case(CLAUDE_CODE_EXECUTABLE_VAR)
-            && value.as_str().is_some_and(|value| !value.trim().is_empty())
+/// A name spelled in any case counts (Windows env names are case-insensitive
+/// and the spawn resolves them that way) and a blank value does not.
+fn launch_env_has_claude_executable(launch_env: &BTreeMap<String, String>) -> bool {
+    launch_env.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case(CLAUDE_CODE_EXECUTABLE_VAR) && !value.trim().is_empty()
     })
 }
 
@@ -3129,11 +3124,11 @@ fn env_json_has_claude_executable(env_json: Option<&str>) -> bool {
 /// SDK never loads a native binary from `optionalDependencies` and there is
 /// nothing for codeg to verify or repair.
 ///
-/// Both places the launch reads are checked: the agent's saved `env_json`
-/// ([`env_json_has_claude_executable`]) and codeg's own environment, which a
+/// Both places the launch reads are checked: the launch env
+/// ([`launch_env_has_claude_executable`]) and codeg's own environment, which a
 /// docker `-e` or a shell `export` puts there.
-fn has_explicit_claude_executable(env_json: Option<&str>) -> bool {
-    env_json_has_claude_executable(env_json)
+fn has_explicit_claude_executable(launch_env: &BTreeMap<String, String>) -> bool {
+    launch_env_has_claude_executable(launch_env)
         || std::env::var_os(CLAUDE_CODE_EXECUTABLE_VAR).is_some_and(|value| !value.is_empty())
 }
 
@@ -3188,7 +3183,9 @@ fn claude_native_binary_repair_args(package_name: &str, version: &str) -> Vec<St
 /// A missing binary earns exactly one targeted repair, then a re-check:
 /// * repaired — the install is good and the log says so;
 /// * still missing — an error, so `acp_prepare_npx_agent_core` fails the
-///   install and its `clean_first` path resyncs the DB with what is on disk.
+///   install before recording the new version. (A later version detection
+///   reads npm's metadata and can still see the adapter, as it would for any
+///   install that failed after npm wrote it.)
 ///
 /// A failing `npm` in the repair is not the verdict: the re-check on disk
 /// decides, so a repair that errored after writing the binary still counts.
@@ -3199,11 +3196,11 @@ fn claude_native_binary_repair_args(package_name: &str, version: &str) -> Vec<St
 /// ([`has_explicit_claude_executable`]).
 async fn verify_or_repair_claude_native_binary(
     cmd: &str,
-    env_json: Option<&str>,
+    launch_env: &BTreeMap<String, String>,
     task_id: &str,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
-    if has_explicit_claude_executable(env_json) {
+    if has_explicit_claude_executable(launch_env) {
         tracing::info!(
             task_id = %task_id,
             "[acp] CLAUDE_CODE_EXECUTABLE is set; skipping the Claude Code native binary check"
@@ -15871,7 +15868,13 @@ pub(crate) async fn acp_prepare_npx_agent_core(
                 .await
                 .ok()
                 .flatten();
-            let existing_env_json = existing_setting.as_ref().and_then(|m| m.env_json.clone());
+            // The launch's own env (saved `env_json` plus `~/.claude/settings.json`'s
+            // `env`), read for a `CLAUDE_CODE_EXECUTABLE` override below.
+            let launch_env = build_runtime_env_from_setting(
+                agent_type,
+                existing_setting.as_ref(),
+                load_agent_local_config_json(agent_type).as_deref(),
+            );
             let existing = existing_setting.and_then(|m| m.installed_version);
 
             // Best-effort uninstall before reinstall. Forces npm to re-resolve
@@ -15923,13 +15926,7 @@ pub(crate) async fn acp_prepare_npx_agent_core(
                     AgentInstallEventKind::Log,
                     "Verifying the Claude Code native binary...",
                 );
-                verify_or_repair_claude_native_binary(
-                    cmd,
-                    existing_env_json.as_deref(),
-                    &task_id,
-                    emitter,
-                )
-                .await?;
+                verify_or_repair_claude_native_binary(cmd, &launch_env, &task_id, emitter).await?;
             }
 
             // For a bootstrap-wrapper package (hermes-agent), npm metadata
@@ -27043,39 +27040,56 @@ model = "gpt"
         assert_eq!(parse_node_platform("a/b/c/d"), None);
     }
 
-    /// `CLAUDE_CODE_EXECUTABLE` in an agent's `env_json` means the SDK runs the
-    /// user's own CLI, so there is no native binary to verify. A blank value is
-    /// not one — the launch drops it — and unparseable JSON is not either.
+    /// `CLAUDE_CODE_EXECUTABLE` in the launch env means the SDK runs the user's
+    /// own CLI, so there is no native binary to verify — whether it came from
+    /// the agent's saved `env_json` or from `~/.claude/settings.json`'s `env`.
+    /// A blank value is not one.
     #[test]
-    fn env_json_has_claude_executable_detects_non_empty_override() {
-        assert!(env_json_has_claude_executable(Some(
-            r#"{"CLAUDE_CODE_EXECUTABLE":"/opt/claude/bin/claude"}"#
-        )));
+    fn launch_env_has_claude_executable_reads_saved_env_and_settings_file() {
+        let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert!(launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CODE_EXECUTABLE",
+            "/opt/claude/bin/claude"
+        )])));
         // Case-insensitive, as the spawn resolves env names on Windows.
-        assert!(env_json_has_claude_executable(Some(
-            r#"{"claude_code_executable":"/opt/claude/bin/claude"}"#
-        )));
+        assert!(launch_env_has_claude_executable(&env(&[(
+            "claude_code_executable",
+            "/opt/claude/bin/claude"
+        )])));
         // A blank or whitespace-only value is no override.
-        assert!(!env_json_has_claude_executable(Some(
-            r#"{"CLAUDE_CODE_EXECUTABLE":""}"#
-        )));
-        assert!(!env_json_has_claude_executable(Some(
-            r#"{"CLAUDE_CODE_EXECUTABLE":"   "}"#
-        )));
-        // Other keys, a non-string value, no settings, and bad JSON.
-        assert!(!env_json_has_claude_executable(Some(
-            r#"{"CLAUDE_CONFIG_DIR":"/tmp/c"}"#
-        )));
-        assert!(!env_json_has_claude_executable(Some(
-            r#"{"CLAUDE_CODE_EXECUTABLE":42}"#
-        )));
-        assert!(!env_json_has_claude_executable(Some(
-            r#"{"CLAUDE_CODE_EXECUTABLE":null}"#
-        )));
-        assert!(!env_json_has_claude_executable(Some("{}")));
-        assert!(!env_json_has_claude_executable(Some("not json")));
-        assert!(!env_json_has_claude_executable(Some("")));
-        assert!(!env_json_has_claude_executable(None));
+        assert!(!launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CODE_EXECUTABLE",
+            ""
+        )])));
+        assert!(!launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CODE_EXECUTABLE",
+            "   "
+        )])));
+        assert!(!launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CONFIG_DIR",
+            "/tmp/c"
+        )])));
+        assert!(!launch_env_has_claude_executable(&BTreeMap::new()));
+
+        // From `~/.claude/settings.json`'s `env`, through the launch's own
+        // env builder.
+        let from_settings_file = build_runtime_env_from_setting(
+            AgentType::ClaudeCode,
+            None,
+            Some(r#"{"env":{"CLAUDE_CODE_EXECUTABLE":"/opt/claude/bin/claude"}}"#),
+        );
+        assert!(launch_env_has_claude_executable(&from_settings_file));
+        let without = build_runtime_env_from_setting(
+            AgentType::ClaudeCode,
+            None,
+            Some(r#"{"env":{"CLAUDE_CONFIG_DIR":"/tmp/c"}}"#),
+        );
+        assert!(!launch_env_has_claude_executable(&without));
     }
 
     /// The tracing summary is the only trace a silent optional-dependency skip
