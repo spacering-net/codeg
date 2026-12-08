@@ -334,9 +334,11 @@ pub fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 .and_then(|host| host.frames().resource_port());
             match port {
                 Some(port) if is_frame_resource_url(url, port) => {
+                    // The path holds a capability: only the origin is logged.
                     tracing::warn!(
                         target: "codeg_lib::extensions::frame",
-                        "[extensions] refused a navigation to an iframe panel resource: {url}"
+                        "[extensions] refused a navigation to the iframe panel resources at {}",
+                        url.origin().ascii_serialization()
                     );
                     false
                 }
