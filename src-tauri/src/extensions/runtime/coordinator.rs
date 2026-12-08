@@ -78,7 +78,7 @@ use codeg_extension::runtime::{
     ActivationSet, ActivationSource, ActivationSpec, ActiveExtension, AttachedRuntime,
     BeforeInitialized, ExtensionLifecycle, LaunchSettings, LifecycleError, MigrationRequest,
     ProcessExit, RequestOptions, Revision, RevokeOutcome, RevokeReason, RunMode, RuntimeHandle,
-    RuntimeState, SettingsDelivery, StartOutcome, SwitchToken, TransportLifecycle,
+    RuntimeState, SettingsDelivery, StartOutcome, SwitchEnd, SwitchToken, TransportLifecycle,
 };
 use codeg_extension::ExtError;
 use serde_json::{Map, Value};
@@ -261,10 +261,59 @@ struct Instance {
     /// token), at most [`FAILED_STARTS_KEPT`]: a hook chain that saw one
     /// starting applies its `onError` ([`Coordinator::start_failed`]).
     failed_starts: Vec<ActivationRef>,
+    /// The latest activations of this instance a stop ended (revoked for a
+    /// disable, uninstall, unlink, pause, suspension or withdrawn approval,
+    /// or a resident start given up before it published because a stop
+    /// took its switch over), at most [`FAILED_STARTS_KEPT`]: a hook chain
+    /// that took one in leaves it out ([`Coordinator::stopped`], E2Efix5).
+    stopped: Vec<ActivationRef>,
+    /// The switch token of the start in `starting` (set and cleared with
+    /// it): once revoked, a stop took that start's switch over.
+    starting_token: Option<SwitchToken>,
     /// The activation last published for this instance (set in the same
     /// step as `current`, kept after a revocation): a start whose activation
     /// is this one published, whatever became of its launch afterwards.
     last_published: Option<ActivationRef>,
+    /// The state switch the installer noted as on its way to a new
+    /// activation (`ExtensionLifecycle::switch_began`) and has not ended:
+    /// the hook chain waits for the instance meanwhile (E2Efix5).
+    switching: Option<NotedSwitch>,
+    /// The latest noted switches of this instance that ended, with how, at
+    /// most [`FAILED_STARTS_KEPT`]: a hook chain that waited for one that
+    /// failed, or that came back only after the chain's wait, applies its
+    /// `onError` ([`Coordinator::switch_failed`],
+    /// [`Coordinator::switch_came_back`]).
+    ended_switches: Vec<(NotedSwitch, SwitchEnd)>,
+}
+
+/// A state switch the installer noted (`ExtensionLifecycle::switch_began`).
+#[derive(Debug, Clone)]
+struct NotedSwitch {
+    /// The installer's lease serial.
+    serial: u64,
+    /// The activation published while it was noted (its start), if any,
+    /// with the board's version once it was on the board.
+    published: Option<(ActivationRef, u64)>,
+    /// The activation current when it was noted, as published: it stands in
+    /// for the coming one (which hooks it declares, its `onError`) until a
+    /// start of the instance is in progress.
+    stand_in: Option<Arc<ActiveExtension>>,
+}
+
+/// A state switch of one instance on its way to a new activation, as the
+/// hook chain sees it ([`Coordinator::switching`], E2Efix5).
+#[derive(Debug, Clone)]
+pub struct SwitchInProgress {
+    /// The instance.
+    pub instance: InstanceId,
+    /// The installer's lease serial ([`Coordinator::switch_failed`] takes
+    /// it).
+    pub serial: u64,
+    /// The activation that was current when the switch was noted (already
+    /// revoked, or about to be): which hooks the instance takes part in and
+    /// its `onError` until the new start is listed. `None` when nothing was
+    /// current (an enable, a fresh install or link).
+    pub stand_in: Option<Arc<ActiveExtension>>,
 }
 
 /// How many failed starts each instance remembers (a chain only asks about
@@ -279,7 +328,11 @@ impl Default for Instance {
             current: None,
             starting: None,
             failed_starts: Vec::new(),
+            stopped: Vec::new(),
+            starting_token: None,
             last_published: None,
+            switching: None,
+            ended_switches: Vec::new(),
         }
     }
 }
@@ -295,6 +348,14 @@ struct StartingMark<'a> {
     /// The start published its activation (set once its handshake hook
     /// did); otherwise the drop records it as failed.
     published: bool,
+    /// Published, but the start failed after that (its process never took
+    /// its settings): recorded as failed all the same.
+    failed: bool,
+    /// The start's switch token: a start given up because a stop took its
+    /// switch over (the token is revoked) is not recorded as failed: the
+    /// extension is going away, and a hook chain that saw it starting
+    /// leaves it out (E2Efix5).
+    token: SwitchToken,
 }
 
 impl Drop for StartingMark<'_> {
@@ -307,9 +368,16 @@ impl Drop for StartingMark<'_> {
                 .is_some_and(|active| active.activation == self.activation)
             {
                 entry.starting = None;
+                entry.starting_token = None;
                 let published =
                     self.published || entry.last_published.as_ref() == Some(&self.activation);
-                if !published {
+                // A stop that took the switch over wins over a failure (the
+                // transport's cleanup may have revoked an early publication
+                // before the stop's drain got to it).
+                let withdrawn = !self.token.is_valid();
+                if withdrawn {
+                    remember_stopped(entry, &self.activation);
+                } else if self.failed || !published {
                     if entry.failed_starts.len() >= FAILED_STARTS_KEPT {
                         entry.failed_starts.remove(0);
                     }
@@ -648,6 +716,83 @@ impl Coordinator {
             .is_some_and(|entry| entry.failed_starts.contains(activation))
     }
 
+    /// The state switches the installer noted as on their way to a new
+    /// activation (`ExtensionLifecycle::switch_began`) and has not ended,
+    /// whatever they are at: the old activation may still be current, the
+    /// new start may be in progress ([`Coordinator::starting`]) or
+    /// published. The hook chain waits for those with neither a current
+    /// activation nor a start in progress (E2Efix5). One short lock; never
+    /// waits.
+    pub fn switching(&self) -> Vec<SwitchInProgress> {
+        self.state()
+            .instances
+            .iter()
+            .filter_map(|(instance, entry)| {
+                let noted = entry.switching.as_ref()?;
+                Some(SwitchInProgress {
+                    instance: instance.clone(),
+                    serial: noted.serial,
+                    stand_in: noted.stand_in.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether the noted switch `serial` of `instance` ended
+    /// `SwitchEnd::Failed` (see [`Coordinator::switching`]). One short
+    /// lock.
+    pub fn switch_failed(&self, instance: &InstanceId, serial: u64) -> bool {
+        self.state().instances.get(instance).is_some_and(|entry| {
+            entry
+                .ended_switches
+                .iter()
+                .any(|(noted, end)| noted.serial == serial && *end == SwitchEnd::Failed)
+        })
+    }
+
+    /// Whether the noted switch `serial` of `instance` (still noted, or
+    /// ended) published an activation after the board's version `after`
+    /// (a chain's snapshot) that no stop has ended since: it came back, but
+    /// later than that chain could wait. One that published before is the
+    /// snapshot's business (it had it, or something revoked it before).
+    /// One short lock.
+    pub fn switch_came_back(&self, instance: &InstanceId, serial: u64, after: u64) -> bool {
+        let state = self.state();
+        let Some(entry) = state.instances.get(instance) else {
+            return false;
+        };
+        let published = entry
+            .switching
+            .iter()
+            .chain(entry.ended_switches.iter().map(|(noted, _)| noted))
+            .filter(|noted| noted.serial == serial)
+            .find_map(|noted| noted.published.as_ref());
+        published.is_some_and(|(activation, version)| {
+            *version > after && !entry.stopped.contains(activation)
+        })
+    }
+
+    /// Whether a stop ended `activation` (revoked for a stop reason), or is
+    /// ending it (a resident start whose switch a stop took over, given up
+    /// or about to give up): a hook chain that took it in leaves it out
+    /// instead of applying its `onError` (E2Efix5). One short lock.
+    pub fn stopped(&self, activation: &ActivationRef) -> bool {
+        self.state()
+            .instances
+            .get(&activation.instance)
+            .is_some_and(|entry| {
+                entry.stopped.contains(activation)
+                    || (entry
+                        .starting
+                        .as_ref()
+                        .is_some_and(|active| active.activation == *activation)
+                        && entry
+                            .starting_token
+                            .as_ref()
+                            .is_some_and(|token| !token.is_valid()))
+            })
+    }
+
     /// Whether `activation` is a resident start in progress (see
     /// [`Coordinator::starting`]).
     fn is_starting(&self, activation: &ActivationRef) -> bool {
@@ -661,16 +806,27 @@ impl Coordinator {
     /// Lists `activation` as a resident start in progress until the returned
     /// mark is dropped. The caller holds the instance's turn and keeps it
     /// until after the mark is gone.
-    fn mark_starting(&self, spec: &ActivationSpec, activation: &ActivationRef) -> StartingMark<'_> {
-        self.state()
-            .instances
-            .entry(activation.instance.clone())
-            .or_default()
-            .starting = Some(Arc::new(active_from(spec, activation)));
+    fn mark_starting(
+        &self,
+        spec: &ActivationSpec,
+        activation: &ActivationRef,
+        token: &SwitchToken,
+    ) -> StartingMark<'_> {
+        {
+            let mut state = self.state();
+            let entry = state
+                .instances
+                .entry(activation.instance.clone())
+                .or_default();
+            entry.starting = Some(Arc::new(active_from(spec, activation)));
+            entry.starting_token = Some(token.clone());
+        }
         StartingMark {
             coordinator: self,
             activation: activation.clone(),
             published: false,
+            failed: false,
+            token: token.clone(),
         }
     }
 
@@ -1096,6 +1252,12 @@ impl Coordinator {
             .entry(activation.instance.clone())
             .or_default();
         entry.last_published = Some(activation.clone());
+        // The switch on its way to a new activation (E2Efix5) got there. The
+        // board already has it (it is published first): its version now is
+        // at least the one that added it.
+        if let Some(noted) = entry.switching.as_mut() {
+            noted.published = Some((activation.clone(), self.deps.board.current().version));
+        }
         entry.current = Some(Current {
             activation: activation.clone(),
             spec: Arc::clone(spec),
@@ -1841,6 +2003,9 @@ impl Coordinator {
             if entry.current.is_none() {
                 entry.runtime = RuntimeState::Stopping;
             }
+            if is_stop(reason) {
+                remember_stopped(entry, &activation);
+            }
             had_process
         };
         // Here, not after the drain: this half always runs (a drop runs only
@@ -1945,7 +2110,7 @@ impl Coordinator {
             // Until this start returns (published or not): the hook chain
             // takes it in and waits for it (plan §7.1). Dropped before
             // `_turn`, so a waiter that saw it gets the turn only after it.
-            let mut starting_mark = self.mark_starting(&spec, &activation);
+            let mut starting_mark = self.mark_starting(&spec, &activation, &token);
             self.set_runtime(&instance, RuntimeState::Starting);
             let launched = self
                 .launch(Launch {
@@ -1964,6 +2129,10 @@ impl Coordinator {
                     launched
                 }
                 Err(error) => {
+                    // Failed, even if it published before it did (its
+                    // transport broke after the publish): recorded as a
+                    // failed start (unless a stop took its switch over).
+                    starting_mark.failed = true;
                     self.set_runtime(&instance, failure_state(&error));
                     self.host_line(
                         &instance,
@@ -1987,6 +2156,7 @@ impl Coordinator {
                 // Published, but the process never took its settings (it was
                 // ended): the activation goes too.
                 Err(error @ LifecycleError::StartFailed { .. }) => {
+                    starting_mark.failed = true;
                     let _ = self
                         .revoke_inner(
                             &instance,
@@ -2424,6 +2594,65 @@ impl ExtensionLifecycle for Coordinator {
     }
 
     // E2Efix2 (E2E-A L1): the installer's reasons reach the same log.
+    fn switch_began(&self, instance: &InstanceId, switch: u64, coming: Option<&ActivationSpec>) {
+        // What stands in for the coming activation: the one current now;
+        // else what the installer says is coming (under an activation id of
+        // its own that is never published); else, once the current one was
+        // revoked, what an earlier note of the same switch had.
+        let coming = coming.map(|spec| {
+            Arc::new(active_from(
+                spec,
+                &ActivationRef::new(instance.clone(), ActivationId::generate()),
+            ))
+        });
+        let mut state = self.state();
+        let entry = state.instances.entry(instance.clone()).or_default();
+        let stand_in = entry
+            .current
+            .as_ref()
+            .map(|current| Arc::new(active_from(&current.spec, &current.activation)))
+            .or(coming)
+            .or_else(|| {
+                entry
+                    .switching
+                    .as_ref()
+                    .filter(|noted| noted.serial == switch)
+                    .and_then(|noted| noted.stand_in.clone())
+            });
+        // A note of the same switch keeps what it published.
+        let published = entry
+            .switching
+            .as_ref()
+            .filter(|noted| noted.serial == switch)
+            .and_then(|noted| noted.published.clone());
+        entry.switching = Some(NotedSwitch {
+            serial: switch,
+            published,
+            stand_in,
+        });
+    }
+
+    fn switch_ended(&self, instance: &InstanceId, switch: u64, end: SwitchEnd) {
+        let mut state = self.state();
+        let Some(entry) = state.instances.get_mut(instance) else {
+            return;
+        };
+        if !entry
+            .switching
+            .as_ref()
+            .is_some_and(|noted| noted.serial == switch)
+        {
+            return;
+        }
+        let Some(noted) = entry.switching.take() else {
+            return;
+        };
+        if entry.ended_switches.len() >= FAILED_STARTS_KEPT {
+            entry.ended_switches.remove(0);
+        }
+        entry.ended_switches.push((noted, end));
+    }
+
     fn host_log(&self, instance: &InstanceId, level: LogLevel, message: &str) {
         self.host_line(instance, level, message);
     }
@@ -2472,6 +2701,31 @@ fn exit_outcome(entry: &mut Instance, closing: bool, exit: &ProcessExit) -> Exit
             ExitNext::GaveUp { message }
         }
     }
+}
+
+/// Whether `reason` ends the instance (a stop), rather than replacing its
+/// activation.
+fn is_stop(reason: RevokeReason) -> bool {
+    matches!(
+        reason,
+        RevokeReason::Disabled
+            | RevokeReason::Uninstalled
+            | RevokeReason::Unlinked
+            | RevokeReason::Paused
+            | RevokeReason::Suspended
+            | RevokeReason::ApprovalWithdrawn
+    )
+}
+
+/// Remembers that a stop ended `activation` ([`Coordinator::stopped`]).
+fn remember_stopped(entry: &mut Instance, activation: &ActivationRef) {
+    if entry.stopped.contains(activation) {
+        return;
+    }
+    if entry.stopped.len() >= FAILED_STARTS_KEPT {
+        entry.stopped.remove(0);
+    }
+    entry.stopped.push(activation.clone());
 }
 
 /// The published form of `spec` as `activation`.
@@ -3110,9 +3364,122 @@ mod tests {
             "{refused:?}"
         );
         assert!(h.coordinator.starting().is_empty());
-        // Ended without publishing: a chain that saw it starting applies its
-        // `onError`.
-        assert!(h.coordinator.start_failed(&pending));
+        // Given up because a stop took its switch over (the token was
+        // revoked): not a failed start, so a chain that saw it starting
+        // leaves it out instead of applying its `onError` (E2Efix5).
+        assert!(!h.coordinator.start_failed(&pending));
+        assert!(h.coordinator.stopped(&pending));
+    }
+
+    #[tokio::test]
+    async fn runtime_coordinator_switch_notes_keep_their_stand_in_until_they_end() {
+        let h = harness(FakeTransport::new());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let instance = spec.instance.clone();
+        let first = start(&h, spec.clone()).await;
+        assert!(h.coordinator.switching().is_empty());
+
+        // Noted while the old activation is current: it stands in.
+        h.coordinator.switch_began(&instance, 7, None);
+        let noted = h.coordinator.switching();
+        assert_eq!(noted.len(), 1);
+        assert_eq!(noted[0].instance, instance);
+        assert_eq!(noted[0].serial, 7);
+        assert_eq!(
+            noted[0]
+                .stand_in
+                .as_ref()
+                .map(|active| active.activation.clone()),
+            Some(first.clone())
+        );
+
+        // Revoked (a reload, not a stop); noted again by the same switch:
+        // the stand-in stays.
+        h.coordinator
+            .revoke_and_drain(
+                &instance,
+                ExpectedActivation::Current,
+                RevokeReason::Reloaded,
+            )
+            .await
+            .expect("revoke");
+        assert!(!h.coordinator.stopped(&first));
+        h.coordinator.switch_began(&instance, 7, None);
+        assert_eq!(
+            h.coordinator.switching()[0]
+                .stand_in
+                .as_ref()
+                .map(|active| active.activation.clone()),
+            Some(first.clone())
+        );
+
+        // Another switch's end changes nothing.
+        h.coordinator.switch_ended(&instance, 8, SwitchEnd::Failed);
+        assert_eq!(h.coordinator.switching().len(), 1);
+        assert!(!h.coordinator.switch_failed(&instance, 8));
+
+        // Failed: no longer in progress, remembered as failed; a second end
+        // changes nothing.
+        h.coordinator.switch_ended(&instance, 7, SwitchEnd::Failed);
+        h.coordinator.switch_ended(&instance, 7, SwitchEnd::Done);
+        assert!(h.coordinator.switching().is_empty());
+        assert!(h.coordinator.switch_failed(&instance, 7));
+
+        // Nothing current: what is coming stands in, under an activation id
+        // that is never published; `Done` is not a failure.
+        h.coordinator.switch_began(&instance, 9, Some(&spec));
+        let noted = h.coordinator.switching();
+        let stand_in = noted[0].stand_in.as_ref().expect("a stand-in");
+        assert_eq!(*stand_in.instance(), instance);
+        assert_ne!(stand_in.activation, first);
+        assert!(!h.gate.is_valid(&stand_in.activation));
+        h.coordinator.switch_ended(&instance, 9, SwitchEnd::Done);
+        assert!(h.coordinator.switching().is_empty());
+        assert!(!h.coordinator.switch_failed(&instance, 9));
+
+        // Nothing current and nothing said: no stand-in.
+        h.coordinator.switch_began(&instance, 10, None);
+        assert!(h.coordinator.switching()[0].stand_in.is_none());
+        h.coordinator.switch_ended(&instance, 10, SwitchEnd::Done);
+        assert!(!h.coordinator.switch_came_back(&instance, 10, 0));
+
+        // A switch whose start published after a snapshot came back for it
+        // (not for a later one), until a stop ends that activation.
+        h.coordinator.switch_began(&instance, 11, None);
+        let before = h.board.current().version;
+        let second = start(&h, spec.clone()).await;
+        let after = h.board.current().version;
+        assert!(h.coordinator.switch_came_back(&instance, 11, before));
+        assert!(!h.coordinator.switch_came_back(&instance, 11, after));
+        h.coordinator.switch_ended(&instance, 11, SwitchEnd::Done);
+        assert!(h.coordinator.switch_came_back(&instance, 11, before));
+        assert!(!h.coordinator.switch_failed(&instance, 11));
+        h.coordinator
+            .revoke_and_drain(
+                &instance,
+                ExpectedActivation::Exactly(second.activation.clone()),
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("revoke");
+        assert!(!h.coordinator.switch_came_back(&instance, 11, before));
+    }
+
+    #[tokio::test]
+    async fn runtime_coordinator_a_stop_marks_its_activation_stopped() {
+        let h = harness(FakeTransport::new());
+        let spec = activation_spec("acme.board", on_demand("acme.board"));
+        let instance = spec.instance.clone();
+        let first = start(&h, spec).await;
+        h.coordinator
+            .revoke_and_drain(
+                &instance,
+                ExpectedActivation::Current,
+                RevokeReason::Disabled,
+            )
+            .await
+            .expect("revoke");
+        assert!(h.coordinator.stopped(&first));
     }
 
     #[tokio::test]

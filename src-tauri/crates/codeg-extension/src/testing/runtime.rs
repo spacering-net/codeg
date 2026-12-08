@@ -20,7 +20,8 @@ use crate::runtime::{
     BeforeInitialized, CallContext, CallSurface, DevLinkReload, DevLinkReloadRequest,
     ExtensionLifecycle, InboundDispatcher, LaunchSettings, LifecycleError, MigrationRequest,
     PendingCall, ProcessAttachment, RequestOptions, RevokeOutcome, RevokeReason, RunMode,
-    RuntimeHandle, RuntimeState, SettingsDelivery, StartOutcome, SwitchToken, TransportLifecycle,
+    RuntimeHandle, RuntimeState, SettingsDelivery, StartOutcome, SwitchEnd, SwitchToken,
+    TransportLifecycle,
 };
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -433,6 +434,33 @@ struct FakeLifecycleState {
     launch: HashMap<ActivationRef, LaunchSettings>,
     /// Every `host_log` line, in order.
     host_logs: Vec<(InstanceId, LogLevel, String)>,
+    /// Every `switch_began` / `switch_ended`, in order.
+    switch_notes: Vec<SwitchNote>,
+}
+
+/// What [`FakeLifecycle`] was told through
+/// [`ExtensionLifecycle::switch_began`] and
+/// [`ExtensionLifecycle::switch_ended`] ([`FakeLifecycle::switch_notes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchNote {
+    /// `switch_began(instance, switch, coming)`.
+    Began {
+        /// The instance.
+        instance: InstanceId,
+        /// The switch.
+        switch: u64,
+        /// Whether it was told what is coming.
+        coming: bool,
+    },
+    /// `switch_ended(instance, switch, end)`.
+    Ended {
+        /// The instance.
+        instance: InstanceId,
+        /// The switch.
+        switch: u64,
+        /// How it ended.
+        end: SwitchEnd,
+    },
 }
 
 /// An [`ExtensionLifecycle`] double.
@@ -571,6 +599,12 @@ impl FakeLifecycle {
     /// message).
     pub fn host_logs(&self) -> Vec<(InstanceId, LogLevel, String)> {
         lock(&self.state).host_logs.clone()
+    }
+
+    /// Every `switch_began` / `switch_ended` so far, in order (not in
+    /// `calls()`, like `host_log`).
+    pub fn switch_notes(&self) -> Vec<SwitchNote> {
+        lock(&self.state).switch_notes.clone()
     }
 }
 
@@ -773,6 +807,23 @@ impl ExtensionLifecycle for FakeLifecycle {
         lock(&self.state)
             .host_logs
             .push((instance.clone(), level, message.to_owned()));
+    }
+
+    // Not recorded in `calls()` either: see `FakeLifecycle::switch_notes`.
+    fn switch_began(&self, instance: &InstanceId, switch: u64, coming: Option<&ActivationSpec>) {
+        lock(&self.state).switch_notes.push(SwitchNote::Began {
+            instance: instance.clone(),
+            switch,
+            coming: coming.is_some(),
+        });
+    }
+
+    fn switch_ended(&self, instance: &InstanceId, switch: u64, end: SwitchEnd) {
+        lock(&self.state).switch_notes.push(SwitchNote::Ended {
+            instance: instance.clone(),
+            switch,
+            end,
+        });
     }
 }
 

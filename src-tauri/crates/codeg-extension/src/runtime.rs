@@ -359,6 +359,23 @@ pub struct RevokeOutcome {
     pub forced: bool,
 }
 
+/// How a state switch noted with [`ExtensionLifecycle::switch_began`] ended
+/// (E2Efix5; CCR E2Efix5-1). One terminal outcome per switch, given when the
+/// installer releases it (a failed attempt followed by a rollback that
+/// started ends `Done`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SwitchEnd {
+    /// Nothing is left to wait for: the switch published a new activation,
+    /// or none is coming (a stop took the switch over, the eligibility check
+    /// refused it, or it did not start anything). A hook chain that waited
+    /// for it leaves it out unless a new activation is current.
+    Done,
+    /// The switch took the extension down and did not bring it back (a start
+    /// failed, or the switch failed after the old activation was revoked).
+    /// A hook chain that waited for it applies the extension's `onError`.
+    Failed,
+}
+
 /// What [`ExtensionLifecycle::replace_settings`] found (plan deltas D91).
 #[derive(Clone)]
 pub enum SettingsDelivery {
@@ -641,6 +658,38 @@ pub trait ExtensionLifecycle: Send + Sync {
     /// installer's locks and switch ownership. The default keeps nothing.
     fn host_log(&self, instance: &InstanceId, level: LogLevel, message: &str) {
         let _ = (instance, level, message);
+    }
+
+    /// Notes that the state switch `switch` (the installer's lease serial,
+    /// unique per installer) of `instance` is on its way to a new
+    /// activation: a reload, restart, update, source replacement, enable,
+    /// settings repair or rollback revokes the old activation (if any) and
+    /// then starts a new one (E2Efix5, plan §7.1: an extension still starting
+    /// is waited for at most 5 s, then its `onError` applies). Called before
+    /// the old activation is revoked, and again before each start of the
+    /// switch (harmless). Until [`ExtensionLifecycle::switch_ended`], while
+    /// neither an activation of the instance is current nor a start of it
+    /// is in progress, the hook chain waits for the instance; what stands in
+    /// for it meanwhile (which hooks it declares, its `onError`) is the
+    /// activation current when the switch was noted, else `coming` (what
+    /// the switch is about to start, as far as the installer knows it
+    /// before its checks), else what an earlier note of the same switch
+    /// had.
+    ///
+    /// Cheap and synchronous: a brief lock, safe to call under the
+    /// installer's locks and switch ownership. The default keeps nothing.
+    fn switch_began(&self, instance: &InstanceId, switch: u64, coming: Option<&ActivationSpec>) {
+        let _ = (instance, switch, coming);
+    }
+
+    /// Ends what [`ExtensionLifecycle::switch_began`] noted for `switch`
+    /// (`end` says how). An end for another switch than the one noted, or
+    /// for one already ended, changes nothing.
+    ///
+    /// Cheap and synchronous: a brief lock, safe to call under the
+    /// installer's locks and switch ownership. The default keeps nothing.
+    fn switch_ended(&self, instance: &InstanceId, switch: u64, end: SwitchEnd) {
+        let _ = (instance, switch, end);
     }
 }
 
