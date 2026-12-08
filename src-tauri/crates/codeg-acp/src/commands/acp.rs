@@ -2878,6 +2878,7 @@ async fn node_platform() -> NodePlatform {
     probed.unwrap_or_else(|| {
         let fallback = build_target_node_platform();
         tracing::warn!(
+            target: "codeg_lib::commands::acp",
             ?fallback,
             "[acp] could not ask node for its platform; using codeg's build target"
         );
@@ -3201,6 +3202,7 @@ async fn verify_or_repair_claude_native_binary(
 ) -> Result<(), AcpError> {
     if has_explicit_claude_executable(launch_env) {
         tracing::info!(
+            target: "codeg_lib::commands::acp",
             task_id = %task_id,
             "[acp] CLAUDE_CODE_EXECUTABLE is set; skipping the Claude Code native binary check"
         );
@@ -3243,6 +3245,7 @@ async fn verify_or_repair_claude_native_binary(
                 // spending the download, so a user reading the log knows why
                 // there is a second install.
                 tracing::warn!(
+                    target: "codeg_lib::commands::acp",
                     task_id = %task_id,
                     adapter_dir = %adapter_dir.display(),
                     repair_dir = %repair_dir.display(),
@@ -3280,11 +3283,13 @@ async fn verify_or_repair_claude_native_binary(
                     // either way and let the re-check below decide.
                     Ok((true, _)) => {}
                     Ok((false, stderr)) => tracing::warn!(
+                        target: "codeg_lib::commands::acp",
                         task_id = %task_id,
                         summary = %summarize_npm_stderr(&stderr, true),
                         "[acp] the Claude Code native binary repair install failed; checking the disk anyway"
                     ),
                     Err(error) => tracing::warn!(
+                        target: "codeg_lib::commands::acp",
                         task_id = %task_id,
                         %error,
                         "[acp] the Claude Code native binary repair install could not run; checking the disk anyway"
@@ -3320,6 +3325,7 @@ async fn verify_or_repair_claude_native_binary(
     // way — a checkout, a wrapper script, a custom command — must not be failed
     // for it.
     tracing::debug!(
+        target: "codeg_lib::commands::acp",
         task_id = %task_id,
         candidates = ?adapter_dirs,
         "[acp] no npm-installed Claude Code adapter found; skipping the native binary check"
@@ -3431,6 +3437,7 @@ async fn run_npm_streaming_in_dir(
         .stderr(std::process::Stdio::piped());
 
     tracing::info!(
+        target: "codeg_lib::commands::acp",
         task_id = %task_id,
         cwd = ?cwd,
         args = ?args,
@@ -3499,12 +3506,14 @@ async fn run_npm_streaming_in_dir(
     if status.success() {
         if summary.is_empty() {
             tracing::info!(
+                target: "codeg_lib::commands::acp",
                 task_id = %task_id,
                 elapsed_ms = %elapsed_ms,
                 "[acp][npm] npm command finished"
             );
         } else {
             tracing::warn!(
+                target: "codeg_lib::commands::acp",
                 task_id = %task_id,
                 elapsed_ms = %elapsed_ms,
                 summary = %summary,
@@ -3513,6 +3522,7 @@ async fn run_npm_streaming_in_dir(
         }
     } else {
         tracing::warn!(
+            target: "codeg_lib::commands::acp",
             task_id = %task_id,
             exit_code = ?status.code(),
             elapsed_ms = %elapsed_ms,
