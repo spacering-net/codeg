@@ -40,7 +40,7 @@ use codeg_extension::grants::{consent_sha256, diff_grants};
 use codeg_extension::ids::{ConsentSha256, ContentSha256, InstanceId, RecordGeneration};
 use codeg_extension::install::{
     now_ms, official_consent_agrees, InstallChannel, InstallRecord, ResolvedSource, SourceContext,
-    SourceKind, SourceProvenance, SourceSpec, StagedPackage,
+    SourceKind, SourceProvenance, SourceSpec, StagedPackage, UpdateCheck,
 };
 use codeg_extension::layout::{new_op_id, ExtensionsLayout};
 use codeg_extension::manifest::{AgentDistribution, PackageRules};
@@ -99,6 +99,12 @@ pub struct PendingPreview {
     pub created_at_ms: u64,
     /// Cancels a confirm in progress when the preview is discarded.
     pub cancel: CancellationToken,
+    /// An index entry picked at its newest version (what the discovery page
+    /// and an update offer): it follows the entry, so a newer version
+    /// published before the confirm moves it ([`follows_index_entry`]). An
+    /// older version asked for by name (a reinstall of what is installed)
+    /// does not.
+    pub follows_index_entry: bool,
 }
 
 impl PendingPreview {
@@ -264,6 +270,7 @@ async fn stage(
     cancel: CancellationToken,
 ) -> Result<InstallPreviewResponse, InstallError> {
     let staged = ctx.sources.fetch(spec, resolved, staging, sources).await?;
+    let follows_index_entry = follows_index_entry(ctx, spec, &staged.resolved, sources).await?;
     let id = staged.manifest.id.clone();
     // A cleanup the id still waits for is replayed now; one that cannot
     // finish refuses the install (it would come back at confirm anyway).
@@ -297,6 +304,7 @@ async fn stage(
         preview: preview.clone(),
         created_at_ms: now_ms(),
         cancel,
+        follows_index_entry,
     };
     hold(&ctx.previews.entries).insert(preview_id.clone(), pending);
     Ok(InstallPreviewResponse {
@@ -304,6 +312,29 @@ async fn stage(
         expires_in_ms: PREVIEW_TTL_MS,
         preview,
     })
+}
+
+/// Whether `spec` is an index entry at the entry's newest version (plan
+/// §3.3: an index entry is a moving selector; E2E-A S1): the index's update
+/// check of what was resolved finds nothing newer. Asked through the source
+/// registry (`check_update` refetches the index). `false` for every other
+/// spec, and for an entry's older version asked for by name.
+async fn follows_index_entry(
+    ctx: &Arc<ExtensionsCtx>,
+    spec: &SourceSpec,
+    resolved: &ResolvedSource,
+    sources: &SourceContext,
+) -> Result<bool, InstallError> {
+    if !matches!(spec, SourceSpec::Index { .. }) {
+        return Ok(false);
+    }
+    let provenance = SourceProvenance {
+        spec: spec.clone(),
+        input: spec.to_string(),
+        resolved: resolved.clone(),
+    };
+    let check = ctx.sources.check_update(&provenance, sources).await?;
+    Ok(matches!(check, UpdateCheck::UpToDate))
 }
 
 /// The index's own name, from its last successful fetch, for an index
@@ -464,6 +495,25 @@ async fn commit(
                     "{} now resolves to {} (previewed: {})",
                     pending.spec,
                     now.label(),
+                    pending.staged.resolved.label()
+                ),
+            });
+        }
+    }
+    // An index entry picked at its newest version follows the entry: a
+    // newer version the index published since moved it (E2E-A S1).
+    if pending.follows_index_entry {
+        let sources = source_context(ctx, pending.cancel.clone());
+        let check = ctx
+            .sources
+            .check_update(&pending.provenance(), &sources)
+            .await?;
+        if let UpdateCheck::Available { version, .. } = check {
+            return Err(InstallError::SelectorMoved {
+                message: format!(
+                    "{} now offers {} (previewed: {})",
+                    pending.spec,
+                    version.map_or_else(|| "a newer version".to_owned(), |v| v.to_string()),
                     pending.staged.resolved.label()
                 ),
             });
@@ -1147,6 +1197,75 @@ mod tests {
         assert_eq!(fetches(&kit), 1, "nothing downloaded again");
         assert_eq!(staging_left(&kit), 0);
         assert!(kit.records().get(&id("acme.board")).is_none());
+    }
+
+    /// An index entry `acme.board` 1.0.0 served from `dir` (its package
+    /// comes from npm).
+    fn serve_index_entry(kit: &Kit, dir: &std::path::Path) -> SourceSpec {
+        let index_url = "https://ext.acme.dev/index.json";
+        let spec = SourceSpec::Index {
+            index_url: index_url.to_owned(),
+            inner: Box::new(npm_spec()),
+            expect: IndexExpectation {
+                id: id("acme.board"),
+                version: PackageVersion::new(1, 0, 0),
+            },
+        };
+        let resolved = ResolvedSource::Index {
+            index_url: index_url.to_owned(),
+            id: id("acme.board"),
+            version: PackageVersion::new(1, 0, 0),
+            inner: Box::new(npm_resolved("1.0.0")),
+        };
+        kit.sources
+            .serve(FakePackage::new(spec.clone(), resolved, dir));
+        spec
+    }
+
+    fn newer_entry() -> UpdateCheck {
+        UpdateCheck::Available {
+            version: Some(PackageVersion::new(1, 1, 0)),
+            resolved: Box::new(npm_resolved("1.1.0")),
+        }
+    }
+
+    #[tokio::test]
+    async fn install_index_entry_refused_when_a_newer_version_is_published() {
+        // E2E-A S1 (plan §3.3): an index entry picked at its newest version
+        // is a moving selector; the index publishing a newer one (and
+        // keeping this one) before the confirm moves it.
+        let kit = Kit::new().await;
+        let dir = kit.package("board", &minimal_manifest_json("acme.board"), &[]);
+        let spec = serve_index_entry(&kit, &dir);
+        let preview = kit.preview(spec.clone()).await;
+        kit.sources.set_update(&spec, newer_entry());
+        let refused = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await;
+        assert!(
+            matches!(refused, Err(InstallError::SelectorMoved { .. })),
+            "{refused:?}"
+        );
+        assert!(kit.records().get(&id("acme.board")).is_none());
+
+        // Unchanged index: the entry installs.
+        kit.sources.set_update(&spec, UpdateCheck::UpToDate);
+        kit.install(spec).await;
+        assert_eq!(kit.record("acme.board").version.to_string(), "1.0.0");
+    }
+
+    #[tokio::test]
+    async fn install_index_older_version_by_name_is_not_moved() {
+        // A version the index already had something newer than at preview
+        // (a reinstall of what is installed) was asked for by name: a
+        // newer version is no drift for it.
+        let kit = Kit::new().await;
+        let dir = kit.package("board", &minimal_manifest_json("acme.board"), &[]);
+        let spec = serve_index_entry(&kit, &dir);
+        kit.sources.set_update(&spec, newer_entry());
+        kit.install(spec).await;
+        assert_eq!(kit.record("acme.board").version.to_string(), "1.0.0");
     }
 
     #[tokio::test]

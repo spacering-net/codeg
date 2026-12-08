@@ -81,10 +81,12 @@ pub fn ext_error(error: ExtError) -> AppCommandError {
 /// sets (`InstallError` → `ExtError`):
 /// - `CODEG_HARNESS=off` closing SRN (`networkDisabled`): permission denied,
 ///   as `HarnessError::Disabled`;
-/// - a source that needs an account (`source: authRequired`):
-///   authentication failed;
+/// - a source that needs an account (`source: authRequired`): configuration
+///   missing (an account or token to add). Never `authentication_failed`:
+///   a remote desktop window reads that as its own Codeg session expired
+///   and disconnects (`remote-desktop-transport.ts`);
 /// - a source's rate limit (`source: rateLimited`): configuration missing
-///   (there is no 429 code; the answer is to add an account or wait).
+///   too (there is no 429 code; the answer is to add an account or wait).
 fn actionable_code(error: &ExtError) -> Option<AppErrorCode> {
     let data = error.data.as_ref()?;
     let reason = data.get("reason").and_then(Value::as_str)?;
@@ -92,7 +94,7 @@ fn actionable_code(error: &ExtError) -> Option<AppErrorCode> {
     match (&error.code, reason, source) {
         (ExtErrorCode::Unavailable, "networkDisabled", _) => Some(AppErrorCode::PermissionDenied),
         (ExtErrorCode::Unavailable, "source", Some("authRequired")) => {
-            Some(AppErrorCode::AuthenticationFailed)
+            Some(AppErrorCode::ConfigurationMissing)
         }
         (ExtErrorCode::RateLimited, "source", Some("rateLimited")) => {
             Some(AppErrorCode::ConfigurationMissing)
@@ -1055,7 +1057,7 @@ mod tests {
                     host: "github.com".to_owned(),
                     hint: None,
                 }),
-                "authentication_failed",
+                "configuration_missing",
             ),
             (
                 source(SourceError::RateLimited {
