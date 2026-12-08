@@ -2836,7 +2836,9 @@ impl PersonalAgentEngine {
             .map_err(|e| e.to_string())?;
         let conn_id = outcome.connection_id;
         let title = format!("Personal agent · {}", seg.seq);
-        let conversation = crate::db::service::conversation_service::create_personal(
+        // A new conversation for extensions too (`conversation.created`, from
+        // the assistant).
+        let conversation = crate::commands::conversation_ops::create_personal_conversation_core(
             &self.db.conn,
             folder_id,
             agent_type,

@@ -1050,4 +1050,37 @@ mod tests {
             ]
         );
     }
+
+    /// Two removals of the same folder from the history at once: one of them
+    /// takes the row, and only that one says the folder was archived.
+    #[tokio::test]
+    async fn ext_workspace_concurrent_history_removals_archive_once() {
+        let db = fresh_in_memory_db().await;
+        let path = "/tmp/codeg-int2a-archive-once".to_owned();
+        let opened = super::super::folders::open_folder_core(&db, path.clone())
+            .await
+            .expect("opened");
+        let (events, _capture) = capture::record();
+
+        let (first, second) = tokio::join!(
+            super::super::folders::remove_folder_from_history_core(&db, path.clone()),
+            super::super::folders::remove_folder_from_history_core(&db, path.clone()),
+        );
+        first.expect("removed");
+        second.expect("removed");
+
+        assert_eq!(
+            events.take(),
+            vec![BackendEvent::WorkspaceArchived {
+                folder_id: Some(opened.id),
+                path: path.clone(),
+            }]
+        );
+        assert_eq!(
+            crate::db::service::folder_service::remove_folder_reporting(&db.conn, &path)
+                .await
+                .expect("nothing left to remove"),
+            None
+        );
+    }
 }

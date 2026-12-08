@@ -407,6 +407,13 @@ export interface ConnectionState {
    * 0.113.0). The backend keeps the same value for the snapshot.
    */
   remoteControl: RemoteControlInfo | null
+  /**
+   * The usage-limits report this session's own login draws on (its passive
+   * binding; an extension's `session.open.before` may have moved it off the
+   * configured account). Set by `usage_limits_report`, once per connection;
+   * absent or `null` while there is none. The composer's limits follow it.
+   */
+  usageReportId?: string | null
   liveMessage: LiveMessage | null
   pendingPermission: PendingPermission | null
   /** In-flight user prompt for the current turn — set from a `user_message`
@@ -975,6 +982,11 @@ type Action =
       type: "REMOTE_CONTROL"
       contextKey: string
       remoteControl: RemoteControlInfo | null
+    }
+  | {
+      type: "USAGE_LIMITS_REPORT"
+      contextKey: string
+      reportId: string
     }
   | {
       type: "EVENT_APPLIED"
@@ -2323,6 +2335,10 @@ function connectionsReducer(
         action.patch.supportsFork || current.supportsFork
       const mergedSupportsRewind =
         action.patch.supportsRewind || current.supportsRewind
+      // Fill-null like `modes`: set once per connection, by an event a
+      // refresh may have missed.
+      const mergedUsageReportId =
+        current.usageReportId ?? action.patch.usageReportId ?? null
       const mergedModes = current.modes ?? action.patch.modes
       const mergedConfigOptions =
         current.configOptions ?? action.patch.configOptions
@@ -2393,6 +2409,7 @@ function connectionsReducer(
           mergedSelectorsReady === current.selectorsReady &&
           mergedSupportsFork === current.supportsFork &&
           mergedSupportsRewind === current.supportsRewind &&
+          mergedUsageReportId === (current.usageReportId ?? null) &&
           mergedModes === current.modes &&
           mergedConfigOptions === current.configOptions &&
           mergedAvailableCommands === current.availableCommands &&
@@ -2414,6 +2431,7 @@ function connectionsReducer(
           selectorsReady: mergedSelectorsReady,
           supportsFork: mergedSupportsFork,
           supportsRewind: mergedSupportsRewind,
+          usageReportId: mergedUsageReportId,
           hasPrompted: mergedHasPrompted,
           sessionFailures: mergedSessionFailures,
           toolApprovals: mergedToolApprovals,
@@ -2477,6 +2495,7 @@ function connectionsReducer(
         composerModeId: action.patch.composerModeId,
         supportsFork: mergedSupportsFork,
         supportsRewind: mergedSupportsRewind,
+        usageReportId: mergedUsageReportId,
         hasPrompted: mergedHasPrompted,
         // Staleness is a current-state field (like status): apply the snapshot's
         // value on the fresh path. `configStaleDismissed` is client-local and
@@ -3607,6 +3626,14 @@ function connectionsReducer(
       if (!conn || conn.promptSuggestion === action.text) return state
       const next = new Map(state)
       next.set(action.contextKey, { ...conn, promptSuggestion: action.text })
+      return next
+    }
+
+    case "USAGE_LIMITS_REPORT": {
+      const conn = state.get(action.contextKey)
+      if (!conn || conn.usageReportId === action.reportId) return state
+      const next = new Map(state)
+      next.set(action.contextKey, { ...conn, usageReportId: action.reportId })
       return next
     }
 
@@ -6363,6 +6390,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             type: "FORK_SUPPORTED",
             contextKey,
             supported: e.supported,
+          })
+          break
+        case "usage_limits_report":
+          flushStreamingQueue(contextKey)
+          dispatch({
+            type: "USAGE_LIMITS_REPORT",
+            contextKey,
+            reportId: e.report_id,
           })
           break
         case "rewind_supported":

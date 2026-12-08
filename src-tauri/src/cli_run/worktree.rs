@@ -346,20 +346,29 @@ async fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 /// Take away a worktree no run used: its checkout, then its branch. Best
-/// effort; what is left is logged.
-pub async fn remove(worktree: &RunWorktree) {
+/// effort; what is left is logged. Returns whether the checkout went (the
+/// worktree is gone, whatever became of its branch).
+pub async fn remove(worktree: &RunWorktree) -> bool {
     let root = worktree.root.to_string_lossy().into_owned();
-    for args in [
+    let mut checkout_removed = false;
+    for (step, args) in [
         vec!["worktree", "remove", "--force", root.as_str()],
         vec!["branch", "-D", worktree.branch.as_str()],
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let done = crate::process::tokio_command("git")
             .args(&args)
             .current_dir(&worktree.repository)
             .output()
             .await;
         match done {
-            Ok(out) if out.status.success() => {}
+            Ok(out) if out.status.success() => {
+                if step == 0 {
+                    checkout_removed = true;
+                }
+            }
             Ok(out) => tracing::warn!(
                 "[cli] could not undo the unused worktree {root} (git {}): {}",
                 args.join(" "),
@@ -368,6 +377,7 @@ pub async fn remove(worktree: &RunWorktree) {
             Err(e) => tracing::warn!("[cli] could not undo the unused worktree {root}: {e}"),
         }
     }
+    checkout_removed
 }
 
 /// The top of the repository `workspace` is in, and the workspace's path

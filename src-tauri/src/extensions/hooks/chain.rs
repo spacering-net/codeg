@@ -46,9 +46,12 @@ impl Participant {
         self.hook.timeout()
     }
 
-    /// Whether a failure denies the action.
+    /// Whether a failure denies the action: `onError: "deny"`, on a hook that
+    /// can deny. `conversation.create.before` cannot (manifest validation
+    /// refuses `onError: "deny"` on it; should one slip through, its failures
+    /// still carry on).
     pub fn denies_on_error(&self) -> bool {
-        self.hook.on_error == HookOnError::Deny
+        self.hook.on_error == HookOnError::Deny && hook_can_deny(self.hook.event)
     }
 }
 
@@ -378,6 +381,24 @@ pub fn failure_trace(
     )
 }
 
+/// Whether `event` can stop the action at all (a failure under
+/// `onError: "deny"` included). Only `conversation.create.before` cannot: it
+/// only suggests a title.
+fn hook_can_deny(event: HookEvent) -> bool {
+    event != HookEvent::ConversationCreateBefore
+}
+
+/// What a failure of `participant` did, for its extension's log.
+fn failure_effect(participant: &Participant) -> &'static str {
+    if participant.denies_on_error() {
+        "denied the action (onError: deny)"
+    } else if participant.hook.on_error == HookOnError::Deny {
+        "carried on (this hook cannot deny)"
+    } else {
+        "carried on (onError: pass)"
+    }
+}
+
 fn failure_name(failure: HookFailure) -> &'static str {
     match failure {
         HookFailure::Error => "error",
@@ -505,11 +526,7 @@ impl ChainRun {
                         "{} failed ({}): {message}; {}",
                         participant.hook.event.as_str(),
                         failure_name(failure),
-                        if denies {
-                            "denied the action (onError: deny)"
-                        } else {
-                            "carried on (onError: pass)"
-                        }
+                        failure_effect(participant)
                     ),
                 );
                 Step::Failed { message, denies }

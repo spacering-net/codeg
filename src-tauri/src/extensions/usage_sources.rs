@@ -63,18 +63,13 @@ impl UsageCommitGate for ExtensionUsageReports {
             return false;
         };
         // Under the gate's read lock: a revocation either comes before (the
-        // commit fails) or waits for `apply` to finish.
+        // commit fails) or waits for `apply` to finish. The switch the same
+        // way (`apply_while_on`).
         host.gate()
             .commit(
                 std::slice::from_ref(activation),
                 InFlightKind::Other("usage-report"),
-                |_| {
-                    if !host.is_enabled() {
-                        return Err(());
-                    }
-                    apply();
-                    Ok(())
-                },
+                |_| apply_while_on(host.switch(), apply),
             )
             .is_ok()
     }
@@ -127,6 +122,14 @@ impl ExtensionUsageSources for ExtensionUsageReports {
         }
         usage_result_of(outcome)
     }
+}
+
+/// Runs `apply` (folding an answer into the usage limits service) only while
+/// `switch` is on, holding it there until `apply` returns: turning extensions
+/// off either comes first (`Err`, nothing written) or waits for the write.
+/// `apply` only takes the service's own lock; it never asks the switch.
+fn apply_while_on(switch: &ExtensionsSwitch, apply: Box<dyn FnOnce() + '_>) -> Result<(), ()> {
+    switch.when_on(apply).ok_or(())
 }
 
 /// The sources while `switch` is on: those of the activation set now.
@@ -320,6 +323,19 @@ mod tests {
         .expect_err("the extension's error");
         assert_eq!(error.code, ExtErrorCode::Unavailable);
         assert_eq!(error.message, "acme is down");
+    }
+
+    #[test]
+    fn usage_sources_commit_writes_only_while_the_switch_is_on() {
+        let on = ExtensionsSwitch::new(true);
+        let mut written = false;
+        assert_eq!(apply_while_on(&on, Box::new(|| written = true)), Ok(()));
+        assert!(written);
+
+        let off = ExtensionsSwitch::new(false);
+        let mut written = false;
+        assert_eq!(apply_while_on(&off, Box::new(|| written = true)), Err(()));
+        assert!(!written, "nothing is written once extensions are off");
     }
 
     #[test]

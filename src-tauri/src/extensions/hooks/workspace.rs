@@ -293,22 +293,10 @@ async fn run_conversation_create(
             Step::Answered(_) | Step::Skipped => {}
             // The failure is traced and logged already. `onError: "deny"` is
             // refused on this hook by manifest validation; should one slip
-            // through, the failure still carries on, and its trace entry
-            // says so.
-            Step::Failed { denies, .. } => {
-                if denies {
-                    if let Some(HookAction::Failed { denied, .. }) =
-                        result.trace.last_mut().map(|entry| &mut entry.action)
-                    {
-                        *denied = false;
-                    }
-                    tracing::warn!(
-                        target: "codeg_lib::extensions::hooks",
-                        extension = %participant.active.instance(),
-                        "conversation.create.before cannot deny; the failure carried on"
-                    );
-                }
-            }
+            // through, the chain treats this hook as one that cannot deny
+            // (`Participant::denies_on_error`), so the failure carries on and
+            // its trace entry and log line say so.
+            Step::Failed { .. } => {}
         }
     }
     result
@@ -720,6 +708,43 @@ mod tests {
         let result = hooks.conversation_create_before(title_input(None)).await;
         assert_eq!(result.title, None);
         assert!(result.trace.is_empty());
+    }
+
+    /// The extension's log says what a title hook's failure did: it carried
+    /// on, whatever `onError` the declaration has; nothing was denied.
+    #[tokio::test]
+    async fn workspace_hooks_title_failure_is_logged_as_carried_on() {
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![denying(HookEvent::ConversationCreateBefore)],
+            Vec::new(),
+        ));
+        let b = fx.add(extension(
+            "acme.b",
+            vec![hook(HookEvent::ConversationCreateBefore)],
+            Vec::new(),
+        ));
+        fx.runtime(&a)
+            .fail(HOOK_RUN, ExtError::internal("title service down"));
+        fx.runtime(&b)
+            .fail(HOOK_RUN, ExtError::internal("also down"));
+        let hooks = WorkspaceHookChain::new(fx.chain.clone());
+
+        let result = hooks
+            .conversation_create_before(title_input(Some("hello")))
+            .await;
+
+        assert_eq!(result.title, None);
+        for (instance, effect) in [
+            (&a.instance, "carried on (this hook cannot deny)"),
+            (&b.instance, "carried on (onError: pass)"),
+        ] {
+            let logged = fx.logs.messages(instance);
+            assert_eq!(logged.len(), 1, "{logged:?}");
+            assert!(logged[0].contains(effect), "{logged:?}");
+            assert!(!logged[0].contains("denied"), "{logged:?}");
+        }
     }
 
     #[tokio::test]

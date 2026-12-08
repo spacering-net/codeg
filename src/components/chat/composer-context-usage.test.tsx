@@ -32,6 +32,20 @@ vi.mock("@/contexts/acp-connections-context", () => ({
   useConnectionStore: () => live.store,
 }))
 vi.mock("@/contexts/tab-context", () => ({ useTabStore: vi.fn() }))
+// The account limits at the popover's end have their own tests; here only
+// what they are asked to show.
+const limits = vi.hoisted(() => ({
+  props: [] as Array<{ agentType: string; reportId?: string | null }>,
+}))
+vi.mock("@/components/usage-limits/composer-usage-limits", () => ({
+  ComposerUsageLimits: (props: {
+    agentType: string
+    reportId?: string | null
+  }) => {
+    limits.props.push(props)
+    return null
+  },
+}))
 vi.mock("@/stores/conversation-runtime-store", () => ({
   useConversationRuntimeStore: vi.fn(),
 }))
@@ -301,5 +315,55 @@ describe("ComposerContextUsage live context window", () => {
     emit({ usage: { used: 100_000, size: 200_000 }, liveMessage: null })
     expect(draws).toBeGreaterThan(settled)
     expect(screen.getByRole("button").getAttribute("title")).toContain("50.0%")
+  })
+})
+
+describe("ComposerContextUsage account limits", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    live.state.listeners.clear()
+    limits.props.length = 0
+    mockTabs.mockImplementation((sel: (s: { tabs: unknown[] }) => unknown) =>
+      sel({ tabs: [{ id: "tab-1", kind: "conversation", conversationId: 7 }] })
+    )
+    mockRuntime.mockImplementation(
+      (sel: (s: { byConversationId: Map<number, unknown> }) => unknown) =>
+        sel({ byConversationId: new Map() })
+    )
+  })
+
+  function renderWithAgent() {
+    return render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ComposerContextUsage tabId="tab-1" agentType="claude_code" />
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("asks for the report the session's own login draws on", async () => {
+    live.state.conn = {
+      usage: { used: 50_000, size: 200_000 },
+      liveMessage: null,
+      usageReportId: "claude:work",
+    }
+    renderWithAgent()
+    await openPopover()
+    expect(limits.props[limits.props.length - 1]).toEqual({
+      agentType: "claude_code",
+      reportId: "claude:work",
+    })
+  })
+
+  it("leaves the agent's configured account while the session has none", async () => {
+    live.state.conn = {
+      usage: { used: 50_000, size: 200_000 },
+      liveMessage: null,
+    }
+    renderWithAgent()
+    await openPopover()
+    expect(limits.props[limits.props.length - 1]).toEqual({
+      agentType: "claude_code",
+      reportId: null,
+    })
   })
 })

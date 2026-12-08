@@ -3036,9 +3036,18 @@ pub async fn spawn_agent_connection(
         // The env the process actually got (extension env on top), so the
         // binding reads the login the agent itself uses.
         let env = crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch).into_owned();
+        let emitter = emitter.clone();
         tokio::spawn(async move {
             let binding = crate::usage_limits::claude_binding(agent_type, &env).await;
-            state.write().await.usage_limits_binding = binding;
+            // Kept and told in one step, so a snapshot taken meanwhile and
+            // the event agree: the composer shows the limits of the login
+            // this session actually runs on.
+            emit_with_state_built(&state, &emitter, move |s| {
+                let report_id = binding.as_ref().map(|b| b.report_id.clone());
+                s.usage_limits_binding = binding;
+                report_id.map(|report_id| AcpEvent::UsageLimitsReport { report_id })
+            })
+            .await;
         });
     }
     let agent = agent

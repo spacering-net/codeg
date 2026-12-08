@@ -579,6 +579,14 @@ pub enum AcpEvent {
     /// Whether the agent offers `_session/rewind` (the "edit and resend" of a
     /// user message; see `crate::acp::rewind`).
     RewindSupported { supported: bool },
+    /// The usage-limits report this session's own login draws on (the
+    /// session's passive binding, `usage_limits::claude_binding`): the
+    /// composer shows that report's limits rather than the agent's configured
+    /// account's — they differ when an extension's `session.open.before`
+    /// moved the agent to another login. Sent once, shortly after launch, and
+    /// only when there is one. Current state: kept for the snapshot
+    /// (`usage_report_id`), read from the session's binding.
+    UsageLimitsReport { report_id: String },
     /// Current session mode changed
     ModeChanged { mode_id: String },
     /// The composer's pending mode pick for this connection changed (see

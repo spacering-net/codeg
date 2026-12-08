@@ -34,7 +34,7 @@ const ICON_CIRCUMFERENCE = 2 * Math.PI * ICON_RADIUS
  * every loaded/tiled composer shows its own context, not the active one's.
  *
  * With `agentType`, the popover ends with the limits of the account that
- * agent draws on.
+ * agent draws on — the session's own login's, once the backend bound it.
  */
 export function ComposerContextUsage({
   tabId,
@@ -82,6 +82,18 @@ export function ComposerContextUsage({
     subscribeConn,
     getUsageSnapshot,
     getUsageSnapshot
+  )
+  // The usage report this session's own login draws on, when the backend
+  // bound one (a hook may have moved the agent off its configured account):
+  // the limits below are that login's.
+  const getUsageReportId = useCallback(
+    () => (tabId ? (store.getConnection(tabId)?.usageReportId ?? null) : null),
+    [store, tabId]
+  )
+  const usageReportId = useSyncExternalStore(
+    subscribeConn,
+    getUsageReportId,
+    getUsageReportId
   )
 
   const rawLiveUsed = liveUsage?.used ?? null
@@ -308,7 +320,9 @@ export function ComposerContextUsage({
             </div>
           </>
         ) : null}
-        {agentType ? <ComposerUsageLimits agentType={agentType} /> : null}
+        {agentType ? (
+          <ComposerUsageLimits agentType={agentType} reportId={usageReportId} />
+        ) : null}
       </PopoverContent>
     </Popover>
   )

@@ -1504,6 +1504,10 @@ impl SessionState {
             AcpEvent::RewindSupported { supported } => {
                 self.rewind_supported = *supported;
             }
+            // The binding it names is written with it, under the same lock
+            // (`connection::spawn_agent_connection`); the snapshot reads the
+            // report id from the binding.
+            AcpEvent::UsageLimitsReport { .. } => {}
             AcpEvent::AvailableCommands { commands } => {
                 self.available_commands = commands.clone();
             }
@@ -2922,6 +2926,10 @@ impl SessionState {
             remote_control: self.remote_control.clone(),
             fork_supported: self.fork_supported,
             rewind_supported: self.rewind_supported,
+            usage_report_id: self
+                .usage_limits_binding
+                .as_ref()
+                .map(|binding| binding.report_id.clone()),
             available_commands: self.available_commands.clone(),
             selectors_ready: self.selectors_ready,
             composer_mode_id: self.composer_mode_id.clone(),
@@ -3152,6 +3160,12 @@ pub struct LiveSessionSnapshot {
     /// shape; the frontend reads a missing key as false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rewind_supported: bool,
+    /// The usage-limits report this session's own login draws on (see
+    /// `SessionState.usage_limits_binding` and the `usage_limits_report`
+    /// event). Omitted when there is none, so the common snapshot keeps its
+    /// pre-feature wire shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_report_id: Option<String>,
     pub available_commands: Vec<AvailableCommandInfo>,
     pub selectors_ready: bool,
     /// The composer's pending mode pick (see `SessionState.composer_mode_id`).
@@ -4463,6 +4477,32 @@ mod tests {
     /// and it goes when the adapter turns it off, when the connection moves to
     /// another session (codeg closes the one a fork leaves, and its CLI with
     /// it), and when the connection dies.
+    /// The usage report of the session's own login reaches the snapshot from
+    /// its binding, and is left out while there is none.
+    #[test]
+    fn snapshot_carries_the_usage_report_the_sessions_login_draws_on() {
+        let mut s = fresh_state();
+        assert!(
+            !serde_json::to_string(&s.to_snapshot())
+                .expect("serialize")
+                .contains("usage_report_id"),
+            "no binding: the snapshot keeps its pre-feature wire shape"
+        );
+
+        s.usage_limits_binding = Some(crate::usage_limits::PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:work".into(),
+            fingerprint: None,
+        });
+        s.apply_event(&AcpEvent::UsageLimitsReport {
+            report_id: "claude:work".into(),
+        });
+        let back: LiveSessionSnapshot =
+            serde_json::from_str(&serde_json::to_string(&s.to_snapshot()).expect("serialize"))
+                .expect("deserialize");
+        assert_eq!(back.usage_report_id.as_deref(), Some("claude:work"));
+    }
+
     #[test]
     fn snapshot_carries_remote_control_while_its_cli_runs() {
         let on = || AcpEvent::RemoteControl {
