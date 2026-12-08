@@ -6,6 +6,8 @@
 #
 #   quick: check-desktop check-server clippy-desktop clippy-server boundaries
 #          tracing tsc lint sdk-typecheck examples-typecheck srn-typecheck
+#          fixtures (node --test of the end-to-end fixture services; skipped
+#          when scripts/ext-fixtures/test is not in the worktree)
 #   full:  quick + test-desktop test-server test-server-integration test-crates
 #          vitest sdk-test examples-test srn-test schema-check
 #   only with --only: schema (export the four schemas, regenerate types.gen.ts)
@@ -50,7 +52,7 @@ SCHEMA_DIR="src-tauri/crates/codeg-extension/schema"
 TYPES_GEN="src/lib/extensions/types.gen.ts"
 GEN_TYPES="scripts/ext/gen-extension-types.mjs"
 
-QUICK_STEPS="check-desktop check-server clippy-desktop clippy-server boundaries tracing tsc lint sdk-typecheck examples-typecheck srn-typecheck"
+QUICK_STEPS="check-desktop check-server clippy-desktop clippy-server boundaries tracing tsc lint sdk-typecheck examples-typecheck srn-typecheck fixtures"
 FULL_STEPS="$QUICK_STEPS test-desktop test-server test-server-integration test-crates vitest sdk-test examples-test srn-test schema-check"
 ALL_STEPS="$FULL_STEPS schema"
 
@@ -82,7 +84,8 @@ step_kind() {
     check-* | clippy-*) echo cargo ;;
     test-desktop | test-server | test-server-integration | test-crates) echo cargo-test ;;
     sdk-typecheck | examples-typecheck | srn-typecheck) echo js-typecheck ;;
-    sdk-test | examples-test | srn-test) echo js-test ;;
+    # fixtures: a Node test run, routed by route-errors.py like the other JS tests
+    sdk-test | examples-test | srn-test | fixtures) echo js-test ;;
     tsc) echo tsc ;;
     lint) echo eslint ;;
     *) echo "$1" ;; # vitest boundaries tracing schema schema-check
@@ -439,6 +442,20 @@ run_tracing() {
   run_logged tracing "$CODEG/src-tauri" "$PYTHON" scripts/check_tracing_targets.py
 }
 
+# The end-to-end fixture services' own tests (scripts/ext-fixtures, stream FX):
+# Node only, a throwaway git repository, random loopback ports.
+FIXTURES_TEST="scripts/ext-fixtures/test/fixtures.test.mjs"
+run_fixtures() {
+  local step="fixtures"
+  if [ ! -f "$CODEG/$FIXTURES_TEST" ]; then
+    STEP_NOTE="没有 $FIXTURES_TEST"
+    return 3
+  fi
+  # TAP: route-errors.py reads the failing test's name and file from it
+  [ "$DRY_RUN" = 1 ] || log_header "$LOG_DIR/$step.log" "node --test --test-reporter=tap $FIXTURES_TEST"
+  run_logged "$step" "$CODEG" node --test --test-reporter=tap "$FIXTURES_TEST"
+}
+
 run_schema_check() {
   local step="schema-check" rc=0 ran=0 part head
   [ "$DRY_RUN" = 1 ] || log_header "$LOG_DIR/$step.log" "schema consistency"
@@ -533,7 +550,13 @@ run_step() {
       run_cargo "$step"
       ;;
     js-typecheck) run_js "$step" "$(step_repo "$step")" "$TYPECHECK_SCRIPTS" ;;
-    js-test) run_js "$step" "$(step_repo "$step")" "$TEST_SCRIPTS" ;;
+    js-test)
+      if [ "$step" = fixtures ]; then
+        run_fixtures
+      else
+        run_js "$step" "$(step_repo "$step")" "$TEST_SCRIPTS"
+      fi
+      ;;
     tsc | eslint | vitest) run_frontend "$step" "$kind" ;;
     boundaries) run_boundaries ;;
     tracing) run_tracing ;;

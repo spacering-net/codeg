@@ -845,6 +845,7 @@ class CheckpointRunTest(unittest.TestCase):
             "sdk-typecheck": "skip", "examples-typecheck": "skip", "srn-typecheck": "pass",
             "sdk-test": "skip", "examples-test": "skip", "srn-test": "pass",
             "schema-check": "fail",  # codeg has no committed schema/ yet
+            "fixtures": "skip",  # no scripts/ext-fixtures in the sample worktree
         }
         self.assertEqual(s, expect)
         self.assertIn("下一步：python3", self.result.stdout)

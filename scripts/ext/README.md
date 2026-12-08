@@ -95,6 +95,7 @@ checkpoint.sh --list
 | `clippy-desktop`、`clippy-server` | 同上两条换成 `cargo clippy … -- -D warnings` |
 | `boundaries` | `cargo update --workspace`（让 `Cargo.lock` 跟上新包，边界脚本自己带 `--locked`），然后 `bash scripts/check-crate-boundaries.sh` |
 | `tracing` | `python3 scripts/check_tracing_targets.py` |
+| `fixtures` | `node --test --test-reporter=tap scripts/ext-fixtures/test/fixtures.test.mjs`（端到端测试环境的假服务，FX；工作树里没有这个文件就跳过；失败按 JS 测试分派） |
 | `tsc` | `node_modules/.bin/tsc --noEmit --pretty false -p tsconfig.json` |
 | `lint` | `pnpm lint .` |
 | `sdk-typecheck`、`examples-typecheck`、`srn-typecheck` | `pnpm run <脚本>`，脚本取 package.json 里第一个有的：`typecheck`、`check`（`EXT_CP_TYPECHECK_SCRIPTS`） |
@@ -107,7 +108,7 @@ checkpoint.sh --list
 | `schema-check` | SDK 的 `schema/*` 和 codeg HEAD 的 `src-tauri/crates/codeg-extension/schema/*` 逐字节比对；SDK 有 `sync-schema` 脚本就跑 `--check`；`gen-extension-types.mjs` 支持 `--check` 就跑 |
 | `schema`（只能 `--only`） | `cargo run -p codeg-extension --example export_schema`，再 `node scripts/ext/gen-extension-types.mjs`（存在的话），列出生成的文件等你提交 |
 
-`$APP` = `-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent`（CLAUDE.md）。quick 是前 11 步，full 再加 test-* 到 schema-check。`cargo test` 加了 `--no-fail-fast`，一次收集全部失败。
+`$APP` = `-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent`（CLAUDE.md）。quick 是前 12 步（到 `fixtures`），full 再加 test-* 到 schema-check。`cargo test` 加了 `--no-fail-fast`，一次收集全部失败。
 
 - **只有一个在跑**：整个脚本拿 `$CP_LOGS/.lock` 的 flock（macOS 没有 `flock` 命令，用 python 在继承下来的文件描述符上加锁）。脚本和它起的所有进程都退出了锁才释放，所以上次中断留下的 cargo/rustc 还在跑时，新的一次会被拒绝。
 - **日志**：`$CP_LOGS/CP-<n>/<步骤>.log`；cargo 的步骤另有 `<步骤>.json`（`--message-format=json` 的全部消息），`.log` 里是从 `rendered` 抽出来的诊断加上其余的输出（测试结果等），按原来的顺序。`-v` 同时打到终端，也可以 `tail -f` 日志。
