@@ -1197,7 +1197,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(launch.prepared(), [entry.id.clone()]);
+        assert_eq!(launch.prepared(), std::slice::from_ref(&entry.id));
     }
 
     #[tokio::test]

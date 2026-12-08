@@ -162,8 +162,7 @@ pub async fn extensions_frame_close(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<FrameCloseParams>,
 ) -> Result<Json<Value>, AppCommandError> {
-    let result = core::extensions_frame_close_core(&state.extensions, params.frame_id).await?;
-    let () = result;
+    core::extensions_frame_close_core(&state.extensions, params.frame_id).await?;
     Ok(Json(Value::Null))
 }
 
@@ -264,9 +263,7 @@ pub async fn extensions_discard_preview(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<DiscardPreviewParams>,
 ) -> Result<Json<Value>, AppCommandError> {
-    let result =
-        core::extensions_discard_preview_core(&state.extensions, params.preview_id).await?;
-    let () = result;
+    core::extensions_discard_preview_core(&state.extensions, params.preview_id).await?;
     Ok(Json(Value::Null))
 }
 
@@ -451,13 +448,12 @@ pub async fn extensions_set_auto_answer_permissions(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<SetAutoAnswerPermissionsParams>,
 ) -> Result<Json<Value>, AppCommandError> {
-    let result = core::extensions_set_auto_answer_permissions_core(
+    core::extensions_set_auto_answer_permissions_core(
         &state.extensions,
         params.instance,
         params.enabled,
     )
     .await?;
-    let () = result;
     Ok(Json(Value::Null))
 }
 
@@ -495,8 +491,7 @@ pub async fn extensions_index_remove(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<IndexRemoveParams>,
 ) -> Result<Json<Value>, AppCommandError> {
-    let result = core::extensions_index_remove_core(&state.extensions, params.url).await?;
-    let () = result;
+    core::extensions_index_remove_core(&state.extensions, params.url).await?;
     Ok(Json(Value::Null))
 }
 

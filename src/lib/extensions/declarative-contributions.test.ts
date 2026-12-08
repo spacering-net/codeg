@@ -421,11 +421,13 @@ describe("declarative contributions", () => {
 
     const onPick = vi.fn<(template: AutomationTemplate | null) => void>()
     const { container } = render(
-      createElement(
-        NextIntlClientProvider,
-        { locale: "en", messages: MESSAGES },
-        createElement(TemplateGallery, { onPick })
-      )
+      // The provider's props require `children` (a .ts file has no JSX).
+      // eslint-disable-next-line react/no-children-prop
+      createElement(NextIntlClientProvider, {
+        locale: "en",
+        messages: MESSAGES,
+        children: createElement(TemplateGallery, { onPick }),
+      })
     )
     expect(screen.getAllByRole("button")).toHaveLength(
       AUTOMATION_TEMPLATES.length + 1 + 2

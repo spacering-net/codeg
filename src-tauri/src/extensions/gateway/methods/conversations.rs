@@ -1347,7 +1347,7 @@ mod tests {
     }
 
     fn text_turn(index: usize) -> MessageTurn {
-        let role = if index % 2 == 0 {
+        let role = if index.is_multiple_of(2) {
             TurnRole::User
         } else {
             TurnRole::Assistant

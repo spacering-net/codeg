@@ -113,11 +113,13 @@ function show(list: ExtensionContributions[], enabled = true) {
 }
 
 function wrapper({ children }: { children: ReactNode }) {
-  return createElement(
-    NextIntlClientProvider,
-    { locale: "en", messages: {} },
-    children
-  )
+  // The provider's props require `children` (a .ts file has no JSX).
+  // eslint-disable-next-line react/no-children-prop
+  return createElement(NextIntlClientProvider, {
+    locale: "en",
+    messages: {},
+    children,
+  })
 }
 
 beforeEach(() => {

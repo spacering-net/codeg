@@ -994,7 +994,7 @@ async fn read_stderr(stderr: BoxedRead, instance: InstanceId, logs: Arc<dyn LogS
             Ok(0) | Err(_) => break,
             Ok(_) => {
                 let text = String::from_utf8_lossy(&line);
-                let text = text.trim_end_matches(|c: char| c == '\n' || c == '\r');
+                let text = text.trim_end_matches(['\n', '\r']);
                 logs.append(&instance, LogLevel::Info, LogSource::Stderr, text);
             }
         }

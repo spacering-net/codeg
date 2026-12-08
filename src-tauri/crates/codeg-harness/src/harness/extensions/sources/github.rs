@@ -964,7 +964,7 @@ fn wrapped_in_top_dir(names: &[String]) -> bool {
     match common_top_dir(slashed.iter().map(String::as_str)) {
         Some(top) => {
             let wanted = format!("{top}/{MANIFEST_FILE_NAME}");
-            normalized.iter().any(|name| *name == wanted)
+            normalized.contains(&wanted)
         }
         None => false,
     }

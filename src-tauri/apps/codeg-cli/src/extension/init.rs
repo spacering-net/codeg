@@ -358,10 +358,7 @@ fn render_with(contents: &str, id: &str, title: &str, sdk_spec: &str) -> String 
 /// matches its pre-releases as their release anyway).
 fn codeg_range() -> String {
     let version = env!("CARGO_PKG_VERSION");
-    let release = version
-        .split(|c: char| c == '-' || c == '+')
-        .next()
-        .unwrap_or(version);
+    let release = version.split(['-', '+']).next().unwrap_or(version);
     format!(">={release}")
 }
 

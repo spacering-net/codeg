@@ -1015,7 +1015,7 @@ fn apply_result(
     // Extension-produced text is scrubbed of the separator again (plan §7.3).
     let removed: HashSet<usize> = attachments_of(&original)
         .into_iter()
-        .filter(|(_, attachment)| removed_attachments.iter().any(|id| *id == attachment.id))
+        .filter(|(_, attachment)| removed_attachments.contains(&attachment.id))
         .map(|(index, _)| index)
         .collect();
     let replacement = replace_text.map(|text| scrubbed(&text));

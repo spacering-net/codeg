@@ -967,7 +967,7 @@ impl InstanceContributions {
             .map(|item| StatusBarItem::declared(item.id.as_str(), item.alignment))
             .collect();
         for item in declared {
-            let unchanged = self.view.status_bar.iter().any(|current| *current == item);
+            let unchanged = self.view.status_bar.contains(&item);
             if !unchanged {
                 changes.push(self.set_status_bar(item));
             }

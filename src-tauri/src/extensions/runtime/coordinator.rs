@@ -2803,7 +2803,7 @@ mod tests {
         ));
         assert_eq!(
             transport.attached_activations(),
-            [outcome.activation.clone()]
+            std::slice::from_ref(&outcome.activation)
         );
         assert_eq!(*lock(&transport.modes), [RunMode::Normal]);
 
@@ -3005,7 +3005,7 @@ mod tests {
         assert!(process.has_exited());
         assert_eq!(h.gate.in_flight(&current), 0);
         assert!(h.processes.running().is_empty());
-        assert_eq!(*lock(&h.observer.detached), [current.clone()]);
+        assert_eq!(*lock(&h.observer.detached), std::slice::from_ref(&current));
         assert_eq!(
             h.coordinator.runtime_state(&spec.instance),
             RuntimeState::NotRunning
@@ -3035,7 +3035,7 @@ mod tests {
             )
             .await
             .expect("revoke");
-        assert_eq!(*lock(&*seen), [current.clone()]);
+        assert_eq!(*lock(&*seen), std::slice::from_ref(&current));
 
         // Nothing is current any more: nothing more is told.
         let outcome = h

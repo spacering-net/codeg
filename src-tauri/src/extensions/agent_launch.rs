@@ -1547,7 +1547,7 @@ fn parse_node_shebang(line: &str) -> Result<NodeShebang, String> {
     let Some(body) = line.strip_prefix("#!") else {
         return Err("it has no shebang".to_owned());
     };
-    let body = body.trim_end_matches(|c: char| c == '\r' || c == '\n');
+    let body = body.trim_end_matches(['\r', '\n']);
     if let Some(bad) = body
         .chars()
         .find(|c| matches!(c, '"' | '\'' | '\\' | '$' | '#'))
@@ -1764,7 +1764,7 @@ fn read_head(path: &Path) -> std::io::Result<Vec<u8>> {
 fn join_relative(root: &Path, relative: &str) -> Option<PathBuf> {
     let mut out = root.to_path_buf();
     let mut named = false;
-    for part in relative.split(|c: char| c == '/' || c == '\\') {
+    for part in relative.split(['/', '\\']) {
         match part {
             "" | "." => {}
             ".." => return None,
@@ -1851,9 +1851,7 @@ fn runs_literally(program: &Path) -> bool {
 /// an entry may not start the file that was checked.
 fn is_batch_file(program: &Path) -> bool {
     let name = program.to_string_lossy();
-    let name = name
-        .trim_end_matches(|c: char| c == '.' || c == ' ')
-        .to_ascii_lowercase();
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
     name.ends_with(".bat") || name.ends_with(".cmd")
 }
 

@@ -766,7 +766,7 @@ mod tests {
         assert!(is_pending_cleanup(&layout, &board).expect("pending"));
         secrets.unreadable.store(false, Ordering::SeqCst);
         let replay = replay_all(&layout, &guard, &secrets).expect("replay");
-        assert_eq!(replay.cleaned, [board.clone()]);
+        assert_eq!(replay.cleaned, std::slice::from_ref(&board));
         assert!(replay.is_clean());
         assert!(secrets.is_empty());
         assert!(read_index(&layout).expect("index").instances.is_empty());

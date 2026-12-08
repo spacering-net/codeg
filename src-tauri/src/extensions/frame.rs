@@ -196,7 +196,7 @@ impl FrameRegistry {
         if method == FRAME_REQUEST {
             return Ok(self.panel_request(frame_id, &entry, params, context).await);
         }
-        if !frame_methods().iter().any(|name| *name == method) {
+        if !frame_methods().contains(&method) {
             return Ok(CallOutcome::Error {
                 error: ExtError::method_not_found(format!(
                     "`{method}` cannot be called from an iframe panel"
