@@ -19,7 +19,7 @@
 //!    routed from the companion drains the pending entry; emits
 //!    `Err{error_code: "canceled"}`.
 //! 3. `handle_request` completion-channel-dropped — emits `Err{error_code: "canceled"}`.
-//! 4. `cancel_by_child_connection` — emits `Err{error_code: "canceled"}` for
+//! 4. `cancel_by_child_connection` — emits `Err{error_code: "child_exited"}` for
 //!    every drained pending entry whose child matches.
 //! 5. `cancel_by_parent` — emits `Err{error_code: "canceled"}` for every
 //!    drained pending entry whose parent matches.

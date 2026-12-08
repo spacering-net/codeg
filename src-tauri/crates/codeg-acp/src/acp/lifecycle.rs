@@ -717,7 +717,7 @@ async fn handle_terminal_event(
 }
 
 /// On a non-TurnComplete terminal event (Disconnected / Error) for a
-/// delegation child, surface a `canceled` outcome to the broker. The
+/// delegation child, surface a `child_exited` outcome to the broker. The
 /// child's DB row may already be marked `Cancelled` by `handle_terminal_event`
 /// above; this separately wakes the parent's pending `delegate_to_agent`
 /// tool_use_id. Match-by-`child_connection_id` is O(pending), bounded by
@@ -725,7 +725,7 @@ async fn handle_terminal_event(
 ///
 /// `terminal_error` is the formatted `AcpEvent::Error` detail (when the
 /// caller arrived via `Error` rather than a bare `Disconnected`). It gets
-/// stitched into the broker's canceled reason so the parent's
+/// stitched into the broker's `child_exited` detail so the parent's
 /// `delegate_to_agent` tool-call result surfaces the real failure cause.
 async fn forward_disconnect_to_broker(
     broker: &DelegationBroker,
@@ -742,7 +742,7 @@ async fn forward_disconnect_to_broker(
 /// (so the parent agent sees both the machine-readable bucket and the
 /// human-readable text). Trims trailing whitespace; returns `message`
 /// verbatim when no code is provided.
-fn format_terminal_error(message: &str, code: Option<&str>) -> String {
+pub(crate) fn format_terminal_error(message: &str, code: Option<&str>) -> String {
     let trimmed = message.trim();
     match code {
         Some(c) if !c.trim().is_empty() => format!("[{c}] {trimmed}"),
@@ -5019,13 +5019,13 @@ mod tests {
             .unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
-                    message, "canceled: child session ended without TurnComplete: transport closed",
+                    message, "child session ended without TurnComplete: transport closed",
                     "terminal Error detail must reach the broker without waiting for Disconnected"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);
@@ -5061,7 +5061,7 @@ mod tests {
             payload: AcpEvent::Error {
                 message: "Authentication required".into(),
                 agent_type: "gemini".into(),
-                code: Some("auth_required".into()),
+                code: Some("agent_auth_required".into()),
                 details: None,
                 // Genuinely terminal: matches `connection.rs:493`, the only
                 // emit site where the run_connection task is unwinding.
@@ -5079,15 +5079,15 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete: \
-                     [auth_required] Authentication required",
-                    "the buffered Error detail must be stitched into the canceled reason"
+                    "child session ended without TurnComplete: \
+                     [agent_auth_required] Authentication required",
+                    "the buffered Error detail must be stitched into the child_exited detail"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);
@@ -5123,13 +5123,13 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete"
+                    "child session ended without TurnComplete"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);
@@ -5184,13 +5184,13 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
-                    message, "canceled: child session ended without TurnComplete",
+                    message, "child session ended without TurnComplete",
                     "non-terminal Error must NOT be buffered into the broker's cancel reason"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);

@@ -432,7 +432,7 @@ struct PendingInner {
     /// Cancel reasons captured by a child failure that beat registration (gated
     /// by `setups`), keyed by `child_connection_id`. The value pairs the `seq`
     /// arrival stamp (for the park's first-terminal-wins ordering against a
-    /// racing parent cancel) with the pre-computed `Canceled { reason }` text
+    /// racing parent cancel) with the pre-computed `ChildExited { detail }` text
     /// (same wording the parked `cancel_by_child_connection` path produces);
     /// `handle_request` rebuilds the full outcome at park with the real
     /// `child_conversation_id` (which the resolver, finding no entry, lacked).
@@ -757,8 +757,9 @@ fn truncate_on_char_boundary(s: &str, cap: usize) -> String {
 }
 
 /// Derive the completed-cache fields (status / text / error_code / message)
-/// from a resolved [`DelegationOutcome`]. `Canceled`-coded errors map to
-/// [`TaskStatus::Canceled`]; every other error maps to [`TaskStatus::Failed`].
+/// from a resolved [`DelegationOutcome`]. `canceled`- and `child_exited`-coded
+/// errors map to [`TaskStatus::Canceled`] (both are resumable); every other
+/// error maps to [`TaskStatus::Failed`].
 fn terminal_fields(
     outcome: &DelegationOutcome,
 ) -> (TaskStatus, Option<String>, Option<String>, Option<String>) {
@@ -770,7 +771,7 @@ fn terminal_fields(
             None,
         ),
         DelegationOutcome::Err { code, message, .. } => {
-            let status = if code == "canceled" {
+            let status = if code == "canceled" || code == "child_exited" {
                 TaskStatus::Canceled
             } else {
                 TaskStatus::Failed
@@ -815,6 +816,8 @@ fn canceled_outcome(child_conversation_id: i32, reason: &str) -> DelegationOutco
 }
 
 /// Remove `keys` from `running`, recording each as a `Canceled` completed entry
+/// carrying `err` ([`DelegationError::Canceled`], or
+/// [`DelegationError::ChildExited`] for a child that died)
 /// (so a `get_delegation_status` still answers) and returning the drained tasks
 /// — each paired with the `duration_ms` captured at this drain point — for I/O
 /// teardown. MUST be called with the pending lock held so the running →
@@ -828,12 +831,13 @@ fn canceled_outcome(child_conversation_id: i32, reason: &str) -> DelegationOutco
 fn drain_and_record_canceled(
     inner: &mut PendingInner,
     keys: Vec<String>,
-    reason: &str,
+    err: &DelegationError,
 ) -> Vec<(RunningTask, u64)> {
     let mut out = Vec::with_capacity(keys.len());
     for k in keys {
         let task = inner.running.remove(&k).expect("key just observed");
-        let outcome = canceled_outcome(task.child_conversation_id, reason);
+        let outcome =
+            DelegationOutcome::from_err(err.clone(), Some(task.child_conversation_id));
         let duration_ms = task.started_at.elapsed().as_millis() as u64;
         inner.insert_completed(
             &k,
@@ -874,7 +878,12 @@ fn report_from_outcome(
     outcome: &DelegationOutcome,
     duration_ms: Option<u64>,
 ) -> DelegationTaskReport {
-    let (status, text, error_code, message) = terminal_fields(outcome);
+    let (status, text, error_code, mut message) = terminal_fields(outcome);
+    // A child that died during setup answers the call right here, so it gets
+    // the same hint as its later status read.
+    if error_code.as_deref() == Some("child_exited") {
+        message = Some(with_child_exit_hint(message.as_deref()));
+    }
     let child_conversation_id = match outcome {
         DelegationOutcome::Ok(ok) => Some(ok.child_conversation_id),
         DelegationOutcome::Err {
@@ -1227,9 +1236,52 @@ fn with_resume_hint(message: Option<&str>) -> String {
     }
 }
 
+/// Child terminal-error codes (the `[code]` prefix the lifecycle's
+/// `format_terminal_error` puts on a child's error, `code` being
+/// `AcpError::code()`) that fail the same way on every retry, so a
+/// `child_exited` report carrying one gets no resume hint.
+const NON_TRANSIENT_EXIT_CODES: &[&str] = &["[agent_auth_required]", "[auth_required]"];
+
+/// Opens the hint of a `child_exited` report that may be resumed.
+const CHILD_EXIT_HINT_LEAD: &str = "The child process exited unexpectedly";
+
+/// The hint of a `child_exited` report whose cause will not go away by itself.
+const CHILD_EXIT_FATAL_HINT: &str =
+    "This failure repeats on retry: do not retry it. Report the error.";
+
+/// `message` (a `child_exited` reason, see [`child_canceled_reason`]) with a
+/// hint on its own line: a conditional resume pointer, or none at all when the
+/// terminal error is one of [`NON_TRANSIENT_EXIT_CODES`].
+fn with_child_exit_hint(message: Option<&str>) -> String {
+    let message = message.unwrap_or_default();
+    let detail = message
+        .strip_prefix(CHILD_ENDED)
+        .and_then(|r| r.strip_prefix(": "))
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    let non_transient =
+        detail.is_some_and(|d| NON_TRANSIENT_EXIT_CODES.iter().any(|c| d.starts_with(c)));
+    let hint = if non_transient {
+        CHILD_EXIT_FATAL_HINT.to_string()
+    } else {
+        format!(
+            "{CHILD_EXIT_HINT_LEAD}{}. resume_delegation may continue it if the cause was \
+             transient; if it fails the same way, do not retry. Report the error.",
+            detail.map(|d| format!(" ({d})")).unwrap_or_default()
+        )
+    };
+    if message.is_empty() {
+        hint
+    } else {
+        format!("{message}\n{hint}")
+    }
+}
+
 /// Status report from a cached completed result.
 fn completed_report(task_id: &str, c: &CompletedTask) -> DelegationTaskReport {
-    let message = if c.status == TaskStatus::Canceled {
+    let message = if c.error_code.as_deref() == Some("child_exited") {
+        Some(with_child_exit_hint(c.message.as_deref()))
+    } else if c.status == TaskStatus::Canceled {
         Some(with_resume_hint(c.message.as_deref()))
     } else {
         c.message.clone()
@@ -1391,12 +1443,21 @@ fn report_to_outcome(report: &DelegationTaskReport) -> DelegationOutcome {
                 .error_code
                 .clone()
                 .unwrap_or_else(|| "canceled".to_string()),
-            // The resume pointer is for the delegating agent, not part of
-            // the outcome this shim stands in for.
+            // The resume / child-exit hints are for the delegating agent, not
+            // part of the outcome this shim stands in for.
             message: report
                 .message
                 .as_deref()
-                .map(|m| m.strip_suffix(RESUME_HINT).map_or(m, |m| m.trim_end_matches('\n')))
+                .map(|m| {
+                    if let Some(head) = m.strip_suffix(RESUME_HINT) {
+                        head.trim_end_matches('\n')
+                    } else if let Some(head) = m.strip_suffix(CHILD_EXIT_FATAL_HINT) {
+                        head.trim_end_matches('\n')
+                    } else {
+                        m.rfind(&format!("\n{CHILD_EXIT_HINT_LEAD}"))
+                            .map_or(m, |i| &m[..i])
+                    }
+                })
                 .unwrap_or_default()
                 .to_string(),
             child_conversation_id: report.child_conversation_id,
@@ -1404,16 +1465,17 @@ fn report_to_outcome(report: &DelegationTaskReport) -> DelegationOutcome {
     }
 }
 
-/// Build the `Canceled { reason }` string for a child that ended without a
+/// Opens every [`child_canceled_reason`].
+const CHILD_ENDED: &str = "child session ended without TurnComplete";
+
+/// Build the `ChildExited { detail }` string for a child that ended without a
 /// clean `TurnComplete`, optionally stitching in the terminal `Error` detail.
 /// Shared by `cancel_by_child_connection` and `handle_request`'s early-terminal
 /// pickup so both surface the same wording.
 fn child_canceled_reason(terminal_error: Option<&str>) -> String {
     match terminal_error {
-        Some(detail) if !detail.trim().is_empty() => {
-            format!("child session ended without TurnComplete: {detail}")
-        }
-        _ => "child session ended without TurnComplete".to_string(),
+        Some(detail) if !detail.trim().is_empty() => format!("{CHILD_ENDED}: {detail}"),
+        _ => CHILD_ENDED.to_string(),
     }
 }
 
@@ -3041,7 +3103,7 @@ impl DelegationBroker {
                             (
                                 stamp,
                                 DelegationOutcome::from_err(
-                                    DelegationError::Canceled { reason },
+                                    DelegationError::ChildExited { detail: reason },
                                     Some(child_conversation_id),
                                 ),
                             )
@@ -3572,7 +3634,7 @@ impl DelegationBroker {
                 .filter(|(_, v)| v.external_handle.as_deref() == Some(external_handle))
                 .map(|(k, _)| k.clone())
                 .collect();
-            drain_and_record_canceled(&mut inner, keys, &reason)
+            drain_and_record_canceled(&mut inner, keys, &DelegationError::Canceled { reason })
         };
         if drained.is_empty() {
             // Race: the cancel beat the handle's `running` registration. Buffer
@@ -3584,13 +3646,15 @@ impl DelegationBroker {
         }
         for (task, duration_ms) in drained {
             // A turn is in flight, so cancel + disconnect.
-            self.teardown_canceled_child(&task, duration_ms, true).await;
+            self.teardown_canceled_child(&task, duration_ms, true, "canceled")
+                .await;
         }
         self.result_notify.notify_waiters();
     }
 
     /// Resolve the pending delegation whose child matches
-    /// `child_connection_id` with a `canceled` outcome. Used when a child
+    /// `child_connection_id` with a `child_exited` outcome (status `Canceled`,
+    /// so it stays resumable). Used when a child
     /// session disconnects or errors out without firing a clean
     /// TurnComplete — the parent's `tool_use_id` shouldn't dangle.
     /// No-op when no matching entry exists.
@@ -3598,7 +3662,7 @@ impl DelegationBroker {
     /// `terminal_error` carries the child connection's last `AcpEvent::Error`
     /// detail when the lifecycle worker is dispatching off an `Error` event
     /// (vs. a bare `Disconnected`). When present, it gets appended to the
-    /// `Canceled { reason }` string so the parent agent's tool-call result
+    /// `ChildExited { detail }` string so the parent agent's tool-call result
     /// surfaces the real cause (e.g. "Authentication required",
     /// "transport closed") instead of the opaque default. Falls back to
     /// the default reason when `None`.
@@ -3629,13 +3693,18 @@ impl DelegationBroker {
                 );
                 Vec::new()
             } else {
-                drain_and_record_canceled(&mut inner, keys, &reason)
+                drain_and_record_canceled(
+                    &mut inner,
+                    keys,
+                    &DelegationError::ChildExited { detail: reason },
+                )
             }
         };
         for (task, duration_ms) in drained {
             // The child already disconnected/errored — disconnect-only teardown
             // (no spawner `cancel`, there's no live turn to interrupt).
-            self.teardown_canceled_child(&task, duration_ms, false).await;
+            self.teardown_canceled_child(&task, duration_ms, false, "child_exited")
+                .await;
         }
         self.result_notify.notify_waiters();
     }
@@ -3762,7 +3831,13 @@ impl DelegationBroker {
             if keep_consumed {
                 // Live-parent cancel: connection stays alive → keep each
                 // canceled result queryable.
-                drain_and_record_canceled(&mut inner, keys, "parent canceled")
+                drain_and_record_canceled(
+                    &mut inner,
+                    keys,
+                    &DelegationError::Canceled {
+                        reason: "parent canceled".into(),
+                    },
+                )
             } else {
                 // Connection teardown: just remove the running tasks and drop the
                 // whole completed-cache for this parent. No completed entry to
@@ -3793,11 +3868,12 @@ impl DelegationBroker {
     async fn finalize_parent_cancel(&self, drained: Vec<(RunningTask, u64)>) {
         for (task, duration_ms) in drained {
             // A turn was in flight → cancel + disconnect.
-            self.teardown_canceled_child(&task, duration_ms, true).await;
+            self.teardown_canceled_child(&task, duration_ms, true, "canceled")
+                .await;
         }
     }
 
-    /// Shared canceled-child teardown: best-effort `failed`/`canceled` meta
+    /// Shared canceled-child teardown: best-effort `failed`/`<error_code>` meta
     /// patch (so a parent-side snapshot post-cancel shows the delegation as
     /// canceled rather than stuck on "running"), a `DelegationCompleted` err
     /// event, then child teardown. `cancel_turn` is `true` when a turn is in
@@ -3809,11 +3885,16 @@ impl DelegationBroker {
     /// drain time — reused here (not recomputed) so the parent-card meta matches
     /// the completed-cache duration the status/cancel cards report, even when
     /// this teardown is backgrounded.
+    ///
+    /// `error_code` is the code the drain recorded (`canceled`, or
+    /// `child_exited` for a child that died), so the card and the event agree
+    /// with the status report.
     async fn teardown_canceled_child(
         &self,
         task: &RunningTask,
         duration_ms: u64,
         cancel_turn: bool,
+        error_code: &str,
     ) {
         self.write_meta_if_real(
             &task.parent_connection_id,
@@ -3822,7 +3903,7 @@ impl DelegationBroker {
                 "failed",
                 Some(&task.child_connection_id),
                 Some(task.child_conversation_id),
-                Some("canceled"),
+                Some(error_code),
                 None,
                 Some(duration_ms),
                 Some(&task.task_preview),
@@ -3839,7 +3920,7 @@ impl DelegationBroker {
             task.agent_type,
             task.assistant.as_ref(),
             DelegationResultSummary::Err {
-                error_code: "canceled".to_string(),
+                error_code: error_code.to_string(),
             },
         )
         .await;
@@ -4187,7 +4268,9 @@ impl DelegationBroker {
                     drain_and_record_canceled(
                         &mut inner,
                         vec![task_id.to_string()],
-                        "canceled by request",
+                        &DelegationError::Canceled {
+                            reason: "canceled by request".into(),
+                        },
                     )
                     .pop()
                 }
@@ -4200,7 +4283,8 @@ impl DelegationBroker {
                 // A turn is in flight → cancel + disconnect. Reuse the duration
                 // captured at drain time for both the teardown meta and the
                 // report, so all three (completed-cache, meta, report) agree.
-                self.teardown_canceled_child(&task, duration_ms, true).await;
+                self.teardown_canceled_child(&task, duration_ms, true, "canceled")
+                    .await;
                 self.result_notify.notify_waiters();
                 report_from_outcome(
                     Some(task_id.to_string()),
@@ -4882,7 +4966,7 @@ impl DelegationBroker {
                             (
                                 stamp,
                                 DelegationOutcome::from_err(
-                                    DelegationError::Canceled { reason },
+                                    DelegationError::ChildExited { detail: reason },
                                     Some(ctx.child_conversation_id),
                                 ),
                             )
@@ -8265,7 +8349,7 @@ mod tests {
     /// it parked the pending entry must still resolve the parked request — not
     /// no-op and strand it on `rx.await` forever. The `send_gate` pins
     /// `handle_request` in exactly that window; we fire the failure, release the
-    /// gate, and assert the request resolves as canceled (carrying the
+    /// gate, and assert the request resolves as child_exited (carrying the
     /// terminal-error detail) with a single child disconnect and a clean
     /// running→failed meta trail.
     #[tokio::test]
@@ -8309,7 +8393,7 @@ mod tests {
                 message,
                 child_conversation_id,
             } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert!(
                     message.contains("Authentication required"),
                     "reason should carry the terminal-error detail, got: {message}"
@@ -8325,7 +8409,7 @@ mod tests {
         assert_eq!(broker.early_cancel_count().await, 0);
         assert_eq!(mock.disconnects.lock().await.as_slice(), &["c-fast-fail"]);
 
-        // Meta trail: running (written pre-park) then failed/canceled (pickup).
+        // Meta trail: running (written pre-park) then failed/child_exited (pickup).
         let calls = writer.snapshot().await;
         assert_eq!(calls.len(), 2);
         let running = calls[0]
@@ -8344,7 +8428,7 @@ mod tests {
         assert_eq!(failed.get("status").unwrap().as_str().unwrap(), "failed");
         assert_eq!(
             failed.get("error_code").unwrap().as_str().unwrap(),
-            "canceled"
+            "child_exited"
         );
     }
 
@@ -8877,7 +8961,7 @@ mod tests {
                 message,
                 child_conversation_id,
             } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert!(
                     message.contains("boom detail"),
                     "child failure detail must survive, got: {message}"
@@ -9578,7 +9662,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn emitter_records_canceled_on_cancel_by_child_connection() {
+    async fn emitter_records_child_exited_on_cancel_by_child_connection() {
         let mock = Arc::new(MockSpawner::new());
         mock.queue_spawn(Ok("c-dropped".into())).await;
         mock.queue_send(Ok(55)).await;
@@ -9597,23 +9681,23 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 // No terminal_error supplied → falls back to default reason.
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete"
+                    "child session ended without TurnComplete"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         let calls = emitter.snapshot().await;
         assert_eq!(calls.len(), 1);
         match &calls[0].result {
             DelegationResultSummary::Err { error_code } => {
-                assert_eq!(error_code, "canceled")
+                assert_eq!(error_code, "child_exited")
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
     }
 
@@ -9621,7 +9705,7 @@ mod tests {
     async fn cancel_by_child_connection_threads_terminal_error_into_reason() {
         // The lifecycle worker forwards the child's last AcpEvent::Error
         // detail through `cancel_by_child_connection`. The broker stitches it
-        // into the `Canceled { reason }` message so the parent's
+        // into the `ChildExited { detail }` message so the parent's
         // `delegate_to_agent` tool-call result surfaces the real failure
         // cause (e.g. Gemini OAuth expired) instead of the opaque default.
         let mock = Arc::new(MockSpawner::new());
@@ -9639,20 +9723,163 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         broker
-            .cancel_by_child_connection("c-auth", Some("[auth_required] Authentication required"))
+            .cancel_by_child_connection("c-auth", Some("[agent_auth_required] Authentication required"))
             .await;
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete: \
-                     [auth_required] Authentication required"
+                    "child session ended without TurnComplete: \
+                     [agent_auth_required] Authentication required"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
+        // The teardown writes the code the drain recorded, not a hard-coded
+        // `canceled`: the card meta and the DelegationCompleted event agree.
+        let metas = writer.snapshot().await;
+        let last = metas.last().expect("terminal meta written");
+        assert_eq!(
+            last.meta["codeg.delegation"]["error_code"].as_str(),
+            Some("child_exited")
+        );
+        let events = emitter.snapshot().await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        match &events[0].result {
+            DelegationResultSummary::Err { error_code } => assert_eq!(error_code, "child_exited"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
+        }
+    }
+
+    /// A child that died is reported as `child_exited` (still `Canceled`, so
+    /// resumable), never with the unconditional resume hint of a real cancel:
+    /// a transient exit gets a conditional pointer, a known non-transient one
+    /// (a sign-out) gets none. The sign-out detail is built by the real
+    /// producer, so the non-transient list cannot drift from it.
+    #[tokio::test]
+    async fn child_exit_report_hint_depends_on_the_terminal_error() {
+        let auth = crate::acp::error::AcpError::agent_auth_required("x");
+        let auth_detail =
+            crate::acp::lifecycle::format_terminal_error(&auth.to_string(), auth.code());
+        assert!(auth_detail.starts_with("[agent_auth_required]"), "{auth_detail}");
+        for (detail, transient) in [
+            (auth_detail.as_str(), false),
+            ("[auth_required] x", false),
+            ("transport closed", true),
+        ] {
+            let mock = Arc::new(MockSpawner::new());
+            mock.queue_spawn(Ok("c-exit".into())).await;
+            mock.queue_send(Ok(77)).await;
+            let broker =
+                DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+            enable_delegation(&broker).await;
+            let task_id = broker
+                .start_delegation(request(1, "pt-exit"))
+                .await
+                .task_id
+                .expect("running task carries an id");
+
+            broker.cancel_by_child_connection("c-exit", Some(detail)).await;
+            let report = broker
+                .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+                .await;
+            assert_eq!(report.status, TaskStatus::Canceled, "{detail}");
+            assert_eq!(report.error_code.as_deref(), Some("child_exited"), "{detail}");
+            let message = report.message.unwrap();
+            assert!(!message.contains(RESUME_HINT), "{message}");
+            if transient {
+                assert!(
+                    message.ends_with(
+                        "The child process exited unexpectedly (transport closed). \
+                         resume_delegation may continue it if the cause was transient; \
+                         if it fails the same way, do not retry. Report the error."
+                    ),
+                    "{message}"
+                );
+            } else {
+                assert!(!message.contains("resume_delegation"), "{message}");
+                assert!(message.ends_with(CHILD_EXIT_FATAL_HINT), "{message}");
+            }
+        }
+    }
+
+    /// A child that dies during setup answers `delegate_to_agent` right away;
+    /// that report carries the child-exit hint too.
+    #[tokio::test]
+    async fn child_exit_during_setup_report_carries_the_hint() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("c-setup-exit".into())).await;
+        mock.queue_send(Ok(55)).await;
+        let release = mock.install_send_gate().await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+        let driver = {
+            let broker = broker.clone();
+            tokio::spawn(async move { broker.start_delegation(request(1, "pt-setup")).await })
+        };
+        while broker.reserved_child_count().await != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        broker
+            .cancel_by_child_connection("c-setup-exit", Some("transport closed"))
+            .await;
+        let _ = release.send(());
+        let report = driver.await.unwrap();
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some("child_exited"));
+        let message = report.message.unwrap();
+        assert!(
+            message.contains("The child process exited unexpectedly (transport closed)."),
+            "{message}"
+        );
+        assert!(!message.contains(RESUME_HINT), "{message}");
+    }
+
+    /// `report_from_outcome` hints only `child_exited`; a plain cancel there
+    /// stays as it was, with no resume hint.
+    #[test]
+    fn report_from_outcome_hints_child_exit_only() {
+        let exited = report_from_outcome(
+            None,
+            None,
+            &DelegationOutcome::from_err(
+                DelegationError::ChildExited {
+                    detail: child_canceled_reason(Some("[agent_auth_required] x")),
+                },
+                Some(1),
+            ),
+            None,
+        );
+        assert!(exited.message.unwrap().ends_with(CHILD_EXIT_FATAL_HINT));
+        let canceled =
+            report_from_outcome(None, None, &canceled_outcome(1, "parent canceled"), None);
+        assert_eq!(canceled.message.as_deref(), Some("canceled: parent canceled"));
+    }
+
+    /// A real cancel keeps its `canceled` code and the unconditional hint.
+    #[tokio::test]
+    async fn requested_cancel_keeps_canceled_code_and_resume_hint() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("c-req".into())).await;
+        mock.queue_send(Ok(77)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+        let task_id = broker
+            .start_delegation(request(1, "pt-req"))
+            .await
+            .task_id
+            .expect("running task carries an id");
+        broker.cancel_children_of_parent("parent-conn").await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some("canceled"));
+        assert!(report.message.unwrap().ends_with(RESUME_HINT));
     }
 
     #[tokio::test]
@@ -9679,10 +9906,7 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { message, .. } => {
-                assert_eq!(
-                    message,
-                    "canceled: child session ended without TurnComplete"
-                );
+                assert_eq!(message, "child session ended without TurnComplete");
             }
             other => panic!("expected Err, got {other:?}"),
         }

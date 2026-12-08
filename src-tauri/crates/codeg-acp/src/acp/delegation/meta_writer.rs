@@ -11,7 +11,8 @@
 //! 2. In `complete_child_turn` — sets `status: "completed"` (ok branch) or
 //!    `status: "failed"` + `error_code` (err branch).
 //! 3. In `cancel_by_parent` / `cancel_by_child_connection` — sets
-//!    `status: "failed"` + `error_code: "canceled"`.
+//!    `status: "failed"` + `error_code: "canceled"` (`"child_exited"` for
+//!    `cancel_by_child_connection`).
 //!
 //! Writes are skipped in two cases, both of which mean "there is no live
 //! tool call to attach to":
