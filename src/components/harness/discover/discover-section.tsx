@@ -102,6 +102,22 @@ function pendingDetail(itemRef: string): DiscoverDetailState {
  * shown as text.
  */
 export function DiscoverSection() {
+  const { discoverEnabled } = useHarnessView()
+  // `CODEG_HARNESS=off` with extensions on: Discover is here for their
+  // indexes only (D39). Nothing of the catalog — an item's detail, a target,
+  // the installed items' marks — is read or shown.
+  if (!discoverEnabled) {
+    return (
+      <div className="@container/discover h-full min-h-0 min-w-0">
+        <DiscoverBrowse />
+      </div>
+    )
+  }
+  return <CatalogDiscoverSection />
+}
+
+/** {@link DiscoverSection} with the catalog on. */
+function CatalogDiscoverSection() {
   const { slots } = useHarnessView()
   const status = useHarnessStatus()
   const [detail] = useHarnessSlot(DISCOVER_DETAIL)

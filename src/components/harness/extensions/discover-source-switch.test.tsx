@@ -21,7 +21,8 @@ import {
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
 import type { IndexListing, SourceSpec } from "@/lib/extensions/types.gen"
-import { DiscoverBrowse } from "../discover/discover-browse"
+import { DiscoverSection } from "../discover/discover-section"
+import { HarnessChromeActions } from "../harness-chrome-actions"
 import { DiscoverIndexEntries } from "./discover-index-entries"
 import {
   DiscoverSourceSwitch,
@@ -140,11 +141,14 @@ describe("harness discover sources", () => {
   })
 
   it("lists an index with the catalog switched off, and says only the catalog is closed", async () => {
-    // D39: `CODEG_HARNESS=off` closes the official center only.
+    // D39: `CODEG_HARNESS=off` closes the official center only; Discover
+    // stays for the indexes (the page remembered it).
+    localStorage.setItem("workspace:harness-section", "discover")
     backend.answer("extensions_index_entries", listing)
     render(
       <Providers discoverEnabled={false}>
-        <DiscoverBrowse />
+        <HarnessChromeActions buttonClassName="" iconClassName="" />
+        <DiscoverSection />
       </Providers>
     )
     const user = userEvent.setup()
@@ -153,6 +157,10 @@ describe("harness discover sources", () => {
     expect(closed).toHaveTextContent(m.discover.catalogOff)
     // No catalog search box: there is no catalog to search.
     expect(screen.queryByRole("textbox")).toBeNull()
+    // Refreshing the closed catalog reads nothing.
+    await user.click(
+      screen.getByRole("button", { name: "Load the catalog again" })
+    )
 
     await user.click(
       await screen.findByRole("radio", { name: "ACME internal" })

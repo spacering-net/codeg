@@ -95,9 +95,10 @@ export function HarnessLinkBootstrap() {
       itemRef: ref,
       intent: "install",
     })
-    // With the catalog switched off there is no Discover to open it in; the
-    // page opens where it last was, and says why the item is not there.
-    if (opened.ok && opened.section !== "discover") {
+    // With the catalog switched off there is no Discover to open it in (with
+    // extensions on, only one for their indexes); the page opens where it
+    // last was, and says why the item is not there.
+    if (opened.ok && !opened.targeted) {
       toast.warning(t("discoverOff", { ref }), {
         id: "harness-link-discover-off",
       })

@@ -222,7 +222,7 @@ export function DiscoverBrowse({ installed }: DiscoverBrowseProps) {
     if (scroller.scrollTop > head) scroller.scrollTop = head
   }, [list.request])
 
-  const hasMore = list.phase === "ready" && list.next !== null
+  const hasMore = !catalogOff && list.phase === "ready" && list.next !== null
   useEffect(() => {
     const sentinel = sentinelRef.current
     if (!hasMore || !sentinel || typeof IntersectionObserver === "undefined") {
