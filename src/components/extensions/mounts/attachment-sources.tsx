@@ -323,7 +323,11 @@ function AttachmentSourceMenu({
             role="searchbox"
             aria-label={placeholder}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              // The rows were for the old query: none until the new answer.
+              setSearch(IDLE_SEARCH)
+            }}
             onKeyDown={(event) => {
               // Arrow/Enter belong to the IME while a candidate is up.
               if (isImeCompositionKey(event)) return

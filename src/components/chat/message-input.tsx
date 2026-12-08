@@ -539,11 +539,13 @@ export function MessageInput({
   // unmounts. An answer for a generation that has passed is dropped (plan
   // §8.5: switching workspace or conversation drops late results). A
   // button's text goes in at the caret. Nothing is sent.
+  // Moved on at commit (layout effects), so no answer slips in between a
+  // context change and passive effects running.
   const extensionContextGenerationRef = useRef(0)
-  useEffect(() => {
+  useLayoutEffect(() => {
     extensionContextGenerationRef.current += 1
   }, [conversationId, defaultPath, isActive])
-  useEffect(
+  useLayoutEffect(
     () => () => {
       extensionContextGenerationRef.current += 1
     },
@@ -1109,6 +1111,9 @@ export function MessageInput({
     null
   )
   const [slashFilter, setSlashFilter] = useState("")
+  // Where the live trigger token that opened the menu starts (document
+  // position), so an extension row only ever removes that token.
+  const slashTriggerFromRef = useRef<number | null>(null)
   const slashCommands = useMemo(
     () => availableCommands ?? [],
     [availableCommands]
@@ -1295,6 +1300,8 @@ export function MessageInput({
     ) {
       return close()
     }
+    slashTriggerFromRef.current =
+      $from.pos - (match[2].length + match[3].length)
     setSlashTriggerChar(trigger)
     setSlashFilter(match[3])
     setSlashSelectedIndex(0)
@@ -1404,7 +1411,17 @@ export function MessageInput({
         ? $from.parent.textBetween(0, $from.parentOffset, undefined, " ")
         : ""
       const match = before.match(/(^|\s)(\/)(\S*)$/)
-      if (!match) {
+      const tokenFrom = match
+        ? $from.pos - (match[2].length + match[3].length)
+        : null
+      // Only the token the menu's rows were listed for: a caret moved onto
+      // another `/…` text (a path, an earlier command) deletes nothing.
+      if (
+        !match ||
+        tokenFrom === null ||
+        tokenFrom !== slashTriggerFromRef.current ||
+        match[3] !== slashFilter
+      ) {
         closeSlashMenu()
         return
       }
@@ -1419,7 +1436,7 @@ export function MessageInput({
       )
       const lineEnd = rest.indexOf("\n")
       const argsText = lineEnd === -1 ? rest : rest.slice(0, lineEnd)
-      const from = $from.pos - (match[2].length + match[3].length)
+      const from = tokenFrom
       const to = $from.pos + argsText.length
       editor.chain().focus().deleteRange({ from, to }).run()
       const spot = { doc: editor.state.doc, pos: from }
@@ -1431,7 +1448,12 @@ export function MessageInput({
         onResult: (result) => applyExtensionSlashResult(result, spot),
       })
     },
-    [closeSlashMenu, chooseExtensionSlash, applyExtensionSlashResult]
+    [
+      closeSlashMenu,
+      chooseExtensionSlash,
+      applyExtensionSlashResult,
+      slashFilter,
+    ]
   )
 
   // Plain-text rendering of the editor's current selection, for the right-click

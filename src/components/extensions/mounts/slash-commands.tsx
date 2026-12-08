@@ -19,7 +19,7 @@
  * {@link useOpenExtensionPanel}.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { Puzzle } from "lucide-react"
 import { toast } from "sonner"
@@ -315,11 +315,12 @@ export function useExtensionSlashCommandRows({
     onResult,
     captureContext,
   })
-  useEffect(() => {
+  // Updated at commit, so an answer arriving right after a change sees it.
+  useLayoutEffect(() => {
     latestRef.current = { conversationId, folderPath, onResult, captureContext }
   })
   const mountedRef = useRef(true)
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
