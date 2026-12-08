@@ -37,7 +37,6 @@ import {
   ExtensionFileViewer,
   fileViewerKey,
   useFileTabViewers,
-  usePruneFileViewerChoices,
 } from "@/components/extensions/mounts/file-viewers"
 import { isHtmlPreviewable } from "@/lib/language-detect"
 import { DiffViewer } from "@/components/diff/diff-viewer"
@@ -819,9 +818,7 @@ function FileWorkspacePanelBody() {
   const previewRoot = owningFolder?.rootPath ?? activeIo?.rootPath ?? null
   // Extension file viewers (plan §8.5): the viewer this tab was switched to
   // in the header's "open with" menu, if any (never while extensions are
-  // off); choices of closed tabs are dropped.
-  const { allFileTabs } = useWorkspaceFileTabs()
-  usePruneFileViewerChoices(allFileTabs)
+  // off).
   const extensionViewer = useFileTabViewers(activeFileTab).chosen
   const activeScope = activeFileTab?.id ?? "__default__"
   const editorModelPath = buildMonacoModelPath(

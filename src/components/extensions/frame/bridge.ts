@@ -258,7 +258,12 @@ export class FrameBridge {
     try {
       if (mountCalls && isMountFrameMethod(method)) {
         // A mount call: answered by the window that shows the panel, never
-        // sent to the backend.
+        // sent to the backend. It may change the file, so a frame of an
+        // activation that moved on does not get to make it at all.
+        if (!this.options.isCurrent()) {
+          this.revoke("deactivated")
+          return
+        }
         const value = await mountCalls(method, params)
         answer = { jsonrpc: JSONRPC, id, result: value ?? null }
       } else {

@@ -23,11 +23,40 @@ vi.mock("@/hooks/use-platform", () => ({
   usePlatform: () => "macos",
 }))
 
+/** The Monaco models Codeg's editor kept, by model path (a fake Monaco). */
+const editorModels = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      {
+        value: string
+        edits: string[]
+        isDisposed: () => boolean
+        getValue: () => string
+        getFullModelRange: () => string
+        pushEditOperations: (
+          before: unknown,
+          edits: Array<{ text: string }>,
+          after: unknown
+        ) => null
+      }
+    >()
+)
+vi.mock("@monaco-editor/react", () => ({
+  loader: {
+    __getMonacoInstance: () => ({
+      Uri: { parse: (path: string) => path },
+      editor: { getModel: (uri: string) => editorModels.get(uri) ?? null },
+    }),
+  },
+}))
+
 /**
  * The workspace, in memory: the tabs, and the three buffer actions the
  * viewer uses. The revisions are the real `createFileTabBuffers` over these
- * tabs; `update` is `updateFileTabContent`'s rule (no change while loading
- * or read-only; dirty against the saved text).
+ * tabs; `edit` is the provider's rule (no change while loading or
+ * read-only, or once the text is not the one checked; dirty against the
+ * saved text), committed at once.
  */
 const ws = vi.hoisted(() => ({
   tabs: [] as FileWorkspaceTab[],
@@ -55,6 +84,7 @@ import frFragment from "@/i18n/extensions/FR.json"
 import b5Fragment from "@/i18n/extensions/B5.json"
 import u3Fragment from "@/i18n/extensions/U3.json"
 import { createFileTabBuffers } from "@/contexts/workspace-context"
+import { buildMonacoModelPath } from "@/lib/monaco-model-path"
 import {
   createMockTransport,
   type MockTransport,
@@ -114,6 +144,7 @@ function fileTab(over: Partial<FileLikeWorkspaceTab> = {}): FileWorkspaceTab {
     loading: false,
     isDirty: false,
     readonly: false,
+    etag: "e1",
     ...over,
   }
 }
@@ -233,10 +264,12 @@ function installWorkspace(
   ws.tabs = tabs
   const buffers = createFileTabBuffers({
     tabs: () => ws.tabs,
-    update: (tabId, content) => {
+    edit: (tabId, baseContent, content) => {
       ws.tabs = ws.tabs.map((tab) => {
         if (tab.id !== tabId || tab.kind !== "file") return tab
-        if (tab.loading || tab.readonly || tab.content === content) return tab
+        if (tab.loading || tab.readonly || tab.content !== baseContent) {
+          return tab
+        }
         return {
           ...tab,
           content,
@@ -244,6 +277,7 @@ function installWorkspace(
         }
       })
     },
+    committed: async () => {},
   })
   const saveFileTab = vi.fn((tabId: string) => save(tabId))
   ws.actions = {
@@ -279,10 +313,12 @@ function choiceOf(
   return { instance, viewer }
 }
 
+let lastView: ReturnType<typeof render> | null = null
+
 /** Renders the viewer, waits for its frame and connects the port. */
 async function openViewer(viewer: FileViewerContribution = tableViewer) {
   setExtensions(true, extension("acme.csv", [viewer]))
-  render(
+  lastView = render(
     <WithIntl>
       <ExtensionFileViewer
         tabId={TAB_ID}
@@ -330,6 +366,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  lastView = null
+  editorModels.clear()
   resetFileViewerChoices()
   resetExtensionsStore()
   resetAppWorkspaceStore()
@@ -460,8 +498,10 @@ describe("useExtensionFileViewers", () => {
     expect(globMatches("*.CSV", "a.csv")).toBe(false)
     // One expression per pattern.
     expect(compileGlob("**/*.csv")).toBe(compileGlob("**/*.csv"))
-    // Unmatched braces stay cheap (no backtracking over alternatives).
+    // Unmatched braces and runs of stars stay cheap (no backtracking).
     expect(globMatches("{".repeat(200), "{".repeat(200))).toBe(true)
+    expect(globMatches(`${"*a".repeat(120)}b`, "a".repeat(240))).toBe(false)
+    expect(globMatches(`${"**/a".repeat(60)}b`, "a/".repeat(80))).toBe(false)
   })
 
   it("falls back to Codeg's view when the chosen viewer's extension goes away or stops matching", () => {
@@ -674,7 +714,13 @@ describe("ExtensionFileViewer", () => {
     }
 
     // The watcher reloaded the clean tab from disk.
-    ws.tabs = [fileTab({ content: "from disk\n", savedContent: "from disk\n" })]
+    ws.tabs = [
+      fileTab({
+        content: "from disk\n",
+        savedContent: "from disk\n",
+        etag: "e2",
+      }),
+    ]
 
     const after = (await call(port, 2, "fileViewer/read", {})).result as {
       revision: number
@@ -702,7 +748,7 @@ describe("ExtensionFileViewer", () => {
   })
 
   it("shows the loading state, not the frame, while the file first loads", async () => {
-    installWorkspace([fileTab({ loading: true, content: "" })])
+    installWorkspace([fileTab({ loading: true, content: "", etag: null })])
     setExtensions(true, extension("acme.csv", [tableViewer]))
     render(
       <WithIntl>
@@ -716,62 +762,193 @@ describe("ExtensionFileViewer", () => {
     })
     expect(backend.callsTo("extensions_frame_open")).toHaveLength(0)
   })
+
+  it("does not start the frame on a buffer that holds a load error", async () => {
+    // A failed load (no etag), and a clean tab the watcher could not read.
+    for (const tab of [
+      fileTab({ content: "Unable to load: too large", etag: null }),
+      fileTab({ content: "Unable to load: gone", saveState: "error" }),
+    ]) {
+      installWorkspace([tab])
+      setExtensions(true, extension("acme.csv", [tableViewer]))
+      const view = render(
+        <WithIntl>
+          <ExtensionFileViewer tabId={TAB_ID} choice={choiceOf("acme.csv")} />
+        </WithIntl>
+      )
+      expect(screen.getByText(b5Fragment.en.loadFailed)).toBeInTheDocument()
+      expect(screen.queryByTitle("Table")).toBeNull()
+      view.unmount()
+    }
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(backend.callsTo("extensions_frame_open")).toHaveLength(0)
+  })
+
+  it("brings Codeg's kept editor model up to the viewer's edits when the viewer goes", async () => {
+    const model = {
+      value: TEXT,
+      edits: [] as string[],
+      isDisposed: () => false,
+      getValue: (): string => model.value,
+      getFullModelRange: () => "all",
+      pushEditOperations: (
+        _before: unknown,
+        edits: Array<{ text: string }>
+      ): null => {
+        model.value = edits[0].text
+        model.edits.push(edits[0].text)
+        return null
+      },
+    }
+    editorModels.set(
+      buildMonacoModelPath("/work/codeg/data/a.csv", TAB_ID),
+      model
+    )
+    const port = await openViewer()
+    const read = (await call(port, 1, "fileViewer/read", {})).result as {
+      revision: number
+    }
+    await call(port, 2, "fileViewer/write", {
+      content: "edited\n",
+      baseRevision: read.revision,
+    })
+    expect(model.edits).toEqual([])
+
+    lastView?.unmount()
+    expect(model.value).toBe("edited\n")
+    expect(model.edits).toEqual(["edited\n"])
+  })
 })
 
 describe("createFileTabBuffers", () => {
-  it("moves the revision with the text and writes only against the current one", () => {
-    let tabs: FileWorkspaceTab[] = [fileTab()]
-    const buffers = createFileTabBuffers({
-      tabs: () => tabs,
-      update: (tabId, content) => {
-        tabs = tabs.map((tab) =>
-          tab.id === tabId &&
-          tab.kind === "file" &&
-          !tab.loading &&
-          !tab.readonly
-            ? { ...tab, content }
-            : tab
-        )
+  /**
+   * The provider in small: `state` is what React committed, `ref` what the
+   * buffers read (ahead of it by the edits made in between); queued updates
+   * apply in order when `commit()` runs.
+   */
+  function scene(initial: FileWorkspaceTab[]) {
+    const world = {
+      state: initial,
+      ref: initial,
+      queue: [] as Array<(tabs: FileWorkspaceTab[]) => FileWorkspaceTab[]>,
+      waiters: [] as Array<() => void>,
+      commit(): void {
+        for (const update of world.queue.splice(0)) {
+          world.state = update(world.state)
+        }
+        world.ref = world.state
+        for (const resolve of world.waiters.splice(0)) resolve()
       },
+    }
+    const buffers = createFileTabBuffers({
+      tabs: () => world.ref,
+      edit: (tabId, baseContent, content) => {
+        const edit = (tabs: FileWorkspaceTab[]) =>
+          tabs.map((tab) =>
+            tab.id === tabId &&
+            tab.kind === "file" &&
+            !tab.loading &&
+            !tab.readonly &&
+            tab.content === baseContent
+              ? { ...tab, content, isDirty: true }
+              : tab
+          )
+        world.ref = edit(world.ref)
+        world.queue.push(edit)
+      },
+      committed: () =>
+        new Promise<void>((resolve) => {
+          world.waiters.push(resolve)
+        }),
     })
+    /** A write that settles at the next commit. */
+    const write = async (baseRevision: number, content: string) => {
+      const pending = buffers.tryUpdate(TAB_ID, baseRevision, content)
+      await Promise.resolve()
+      world.commit()
+      return pending
+    }
+    return { world, buffers, write }
+  }
+
+  it("moves the revision with the text and writes only against the current one", async () => {
+    const { world, buffers, write } = scene([fileTab()])
 
     const first = buffers.read(TAB_ID)
-    expect(first).toMatchObject({ content: TEXT, revision: 1, readonly: false })
+    expect(first).toMatchObject({
+      content: TEXT,
+      revision: 1,
+      readonly: false,
+      loaded: true,
+    })
 
     // A keystroke elsewhere moves it.
-    tabs = [fileTab({ content: "typed" })]
+    world.state = world.ref = [fileTab({ content: "typed", isDirty: true })]
     expect(buffers.read(TAB_ID)?.revision).toBe(2)
-    expect(buffers.tryUpdate(TAB_ID, 1, "x")).toEqual({
-      ok: false,
-      reason: "conflict",
+    expect(await write(1, "x")).toEqual({ ok: false, reason: "conflict" })
+    expect(await write(2, "x")).toEqual({ ok: true, revision: 3 })
+    expect(world.state[0]).toMatchObject({ content: "x" })
+
+    // Same text: no new revision, nothing queued.
+    expect(await buffers.tryUpdate(TAB_ID, 3, "x")).toEqual({
+      ok: true,
+      revision: 3,
     })
-    expect(buffers.tryUpdate(TAB_ID, 2, "x")).toEqual({ ok: true, revision: 3 })
-    expect(tabs[0]).toMatchObject({ content: "x" })
 
-    // Same text: no new revision.
-    expect(buffers.tryUpdate(TAB_ID, 3, "x")).toEqual({ ok: true, revision: 3 })
-
-    // Read-only, reloading, gone.
-    tabs = [fileTab({ content: "x", readonly: true })]
-    expect(buffers.tryUpdate(TAB_ID, 3, "y")).toEqual({
+    // Read-only, reloading, a load error, gone.
+    world.ref = [fileTab({ content: "x", isDirty: true, readonly: true })]
+    expect(await buffers.tryUpdate(TAB_ID, 3, "y")).toEqual({
       ok: false,
       reason: "readonly",
     })
-    tabs = [fileTab({ content: "x", loading: true })]
-    expect(buffers.tryUpdate(TAB_ID, 3, "y")).toEqual({
+    world.ref = [fileTab({ content: "x", isDirty: true, loading: true })]
+    expect(await buffers.tryUpdate(TAB_ID, 3, "y")).toEqual({
       ok: false,
       reason: "loading",
     })
-    tabs = []
+    world.ref = [fileTab({ content: "x", etag: null })]
+    expect(buffers.read(TAB_ID)?.loaded).toBe(false)
+    expect(await buffers.tryUpdate(TAB_ID, 3, "y")).toEqual({
+      ok: false,
+      reason: "unloaded",
+    })
+    world.ref = []
     expect(buffers.read(TAB_ID)).toBeNull()
-    expect(buffers.tryUpdate(TAB_ID, 3, "y")).toEqual({
+    expect(await buffers.tryUpdate(TAB_ID, 3, "y")).toEqual({
       ok: false,
       reason: "missing",
     })
 
     // Opened again: a revision it never had before.
-    tabs = [fileTab({ content: "x" })]
+    world.ref = [fileTab({ content: "x", isDirty: true })]
     expect(buffers.read(TAB_ID)?.revision).toBe(4)
+  })
+
+  it("lets a reload queued before the commit win over a viewer's write", async () => {
+    const { world, buffers } = scene([fileTab()])
+    const base = buffers.read(TAB_ID)?.revision ?? -1
+
+    // The watcher's reload is queued but not committed: the buffers still
+    // read the old text, so the write passes its revision check.
+    world.queue.push(() => [
+      fileTab({
+        content: "from disk\n",
+        savedContent: "from disk\n",
+        etag: "e2",
+      }),
+    ])
+    const pending = buffers.tryUpdate(TAB_ID, base, "mine\n")
+    await Promise.resolve()
+    world.commit()
+
+    expect(await pending).toEqual({ ok: false, reason: "conflict" })
+    expect(world.state[0]).toMatchObject({
+      content: "from disk\n",
+      isDirty: false,
+    })
+    expect(buffers.read(TAB_ID)?.revision).toBeGreaterThan(base)
   })
 })
 
@@ -781,7 +958,10 @@ describe("answerFileViewerCall", () => {
       tabId: TAB_ID,
       writable: true,
       buffer: () => null,
-      tryUpdate: () => ({ ok: false as const, reason: "missing" as const }),
+      tryUpdate: async () => ({
+        ok: false as const,
+        reason: "missing" as const,
+      }),
       save: async () => true,
       folders: () => [FOLDER],
     }

@@ -758,4 +758,43 @@ describe("iframe panel mount calls", () => {
     await flush()
     expect(port.sent).toHaveLength(sentBefore)
   })
+
+  it("never calls the mount point's handler for a frame whose activation moved on", async () => {
+    const handler = vi.fn(async () => ({ revision: 2 }))
+    render(
+      <NextIntlClientProvider
+        locale="en"
+        messages={{ extensions: { FR: fragment.en } }}
+      >
+        <MountFrameCallsProvider handler={handler}>
+          <ExtensionFramePanel
+            view={boardView}
+            extension={jira}
+            placement="page"
+            context={PANEL_CONTEXT}
+          />
+        </MountFrameCallsProvider>
+      </NextIntlClientProvider>
+    )
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    // The store moved on, and the call arrives before the panel re-rendered
+    // (so before its effect revoked the port).
+    useExtensionsStore.setState({
+      extensions: new Map([["acme.jira", { ...jira, activation: "a2" }]]),
+    })
+    port.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "fileViewer/write",
+      params: { content: "x", baseRevision: 1, save: true },
+    })
+    await flush()
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(port.sent.some((message) => message.id === 1)).toBe(false)
+    expect(port.notifications("frame/revoked")).toHaveLength(1)
+    expect(backend.callsTo("extensions_frame_call")).toHaveLength(0)
+  })
 })

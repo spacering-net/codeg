@@ -16,7 +16,7 @@
  *   ({@link setFileViewerChoice}); Codeg's own view is the default and a
  *   viewer never takes over by itself. A choice whose extension is gone or
  *   whose viewer no longer matches shows Codeg's view again. Choices of tabs
- *   that are closed are dropped ({@link usePruneFileViewerChoices}).
+ *   that are closed are dropped (`subscribeOpenFileTabs`).
  * - Showing: {@link ExtensionFileViewer} renders the viewer's frame panel and
  *   answers its two calls in this window ({@link answerFileViewerCall}).
  *
@@ -35,7 +35,8 @@ import {
 } from "react"
 import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { FileCode2, Loader2, Puzzle } from "lucide-react"
+import { AlertCircle, FileCode2, Loader2, Puzzle } from "lucide-react"
+import { loader } from "@monaco-editor/react"
 
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import {
@@ -58,6 +59,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import {
+  isFileTabLoaded,
+  subscribeOpenFileTabs,
   useWorkspaceActions,
   useWorkspaceFileTabs,
   type FileTabBuffer,
@@ -79,6 +82,7 @@ import type {
 } from "@/lib/extensions/types.gen"
 import { findOwningFolder } from "@/lib/file-open-target"
 import { isOfficePreviewable } from "@/lib/language-detect"
+import { buildMonacoModelPath } from "@/lib/monaco-model-path"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
@@ -90,12 +94,6 @@ export interface ExtensionFileViewerChoice {
 // ---------------------------------------------------------------------------
 // Globs
 // ---------------------------------------------------------------------------
-
-const REGEXP_SPECIAL = new Set("\\^$.*+?()[]{}|/-".split(""))
-
-function escapeRegExpChar(char: string): string {
-  return REGEXP_SPECIAL.has(char) ? `\\${char}` : char
-}
 
 /** Each `{` of `pattern` that has a matching `}`, and that `}`'s index. */
 function bracePairs(pattern: string): Map<number, number> {
@@ -112,100 +110,223 @@ function bracePairs(pattern: string): Map<number, number> {
   return pairs
 }
 
-/** The regular expression source of `pattern[start..end)`. */
-function globSource(
-  pattern: string,
-  start: number,
-  end: number,
-  pairs: ReadonlyMap<number, number>
-): string {
-  let source = ""
-  let i = start
-  while (i < end) {
-    const char = pattern[i]
-    if (char === "*") {
-      if (i + 1 < end && pattern[i + 1] === "*") {
-        i += 2
-        while (i < end && pattern[i] === "*") i += 1
-        if (i < end && pattern[i] === "/") {
-          // `**/`: any number of whole segments, none included.
-          source += "(?:.*/)?"
-          i += 1
-        } else {
-          source += ".*"
-        }
-        continue
-      }
-      source += "[^/]*"
-      i += 1
-      continue
+/** One piece of a glob, as read left to right. */
+type GlobToken =
+  | { kind: "char"; char: string }
+  /** `?`: one character other than `/`. */
+  | { kind: "segment" }
+  /** `*`: any run of characters other than `/`. */
+  | { kind: "segmentStar" }
+  /** `**`: any run of characters. */
+  | { kind: "anyStar" }
+  /** `**` + `/`: any number of whole segments, none included. */
+  | { kind: "dirs" }
+  /** `{a,b}`: the alternatives' ranges of the pattern. */
+  | { kind: "alt"; ranges: Array<[number, number]> }
+
+/**
+ * One state of a compiled glob: a Thompson automaton, simulated state set
+ * by state set, so matching costs (path length × states) whatever the
+ * pattern (no backtracking on `*a*a*a…`).
+ */
+type GlobState =
+  | { kind: "match" }
+  | { kind: "char"; char: string; next: number }
+  | { kind: "segment"; next: number }
+  | { kind: "any"; next: number }
+  | { kind: "split"; next: number[] }
+
+/** A compiled glob (see {@link compileGlob}). */
+export interface CompiledGlob {
+  readonly states: readonly GlobState[]
+  readonly start: number
+}
+
+/** The state that accepts. */
+const GLOB_MATCH = 0
+
+class GlobBuilder {
+  readonly states: GlobState[] = [{ kind: "match" }]
+
+  constructor(
+    private readonly pattern: string,
+    private readonly pairs: ReadonlyMap<number, number>
+  ) {}
+
+  /** The start of `pattern[start..end)` followed by state `next`. */
+  build(start: number, end: number, next: number): number {
+    const tokens = this.tokens(start, end)
+    let state = next
+    for (let k = tokens.length - 1; k >= 0; k -= 1) {
+      state = this.token(tokens[k], state)
     }
-    if (char === "?") {
-      source += "[^/]"
-      i += 1
-      continue
-    }
-    const close = char === "{" ? pairs.get(i) : undefined
-    if (close !== undefined) {
-      // `{a,b}`: one of the comma-separated alternatives (which may hold
-      // globs and braces of their own).
-      const options: string[] = []
-      let from = i + 1
-      let j = i + 1
-      while (j < close) {
-        const inner = pattern[j] === "{" ? pairs.get(j) : undefined
-        if (inner !== undefined) {
-          j = inner + 1
+    return state
+  }
+
+  private add(state: GlobState): number {
+    this.states.push(state)
+    return this.states.length - 1
+  }
+
+  private tokens(start: number, end: number): GlobToken[] {
+    const { pattern, pairs } = this
+    const tokens: GlobToken[] = []
+    let i = start
+    while (i < end) {
+      const char = pattern[i]
+      if (char === "*") {
+        if (i + 1 < end && pattern[i + 1] === "*") {
+          i += 2
+          while (i < end && pattern[i] === "*") i += 1
+          if (i < end && pattern[i] === "/") {
+            tokens.push({ kind: "dirs" })
+            i += 1
+          } else {
+            tokens.push({ kind: "anyStar" })
+          }
           continue
         }
-        if (pattern[j] === ",") {
-          options.push(globSource(pattern, from, j, pairs))
-          from = j + 1
-        }
-        j += 1
+        tokens.push({ kind: "segmentStar" })
+        i += 1
+        continue
       }
-      options.push(globSource(pattern, from, close, pairs))
-      source += `(?:${options.join("|")})`
-      i = close + 1
-      continue
+      if (char === "?") {
+        tokens.push({ kind: "segment" })
+        i += 1
+        continue
+      }
+      const close = char === "{" ? pairs.get(i) : undefined
+      if (close !== undefined) {
+        // The comma-separated alternatives (with braces of their own).
+        const ranges: Array<[number, number]> = []
+        let from = i + 1
+        let j = i + 1
+        while (j < close) {
+          const inner = pattern[j] === "{" ? pairs.get(j) : undefined
+          if (inner !== undefined) {
+            j = inner + 1
+            continue
+          }
+          if (pattern[j] === ",") {
+            ranges.push([from, j])
+            from = j + 1
+          }
+          j += 1
+        }
+        ranges.push([from, close])
+        tokens.push({ kind: "alt", ranges })
+        i = close + 1
+        continue
+      }
+      // Anything else, an unmatched `{` or `}` included, stands for itself.
+      tokens.push({ kind: "char", char })
+      i += 1
     }
-    // Anything else, an unmatched `{` or `}` included, stands for itself.
-    source += escapeRegExpChar(char)
-    i += 1
+    return tokens
   }
-  return source
+
+  private token(token: GlobToken, next: number): number {
+    switch (token.kind) {
+      case "char":
+        return this.add({ kind: "char", char: token.char, next })
+      case "segment":
+        return this.add({ kind: "segment", next })
+      case "segmentStar":
+      case "anyStar": {
+        const split = this.add({ kind: "split", next: [] })
+        const step = this.add(
+          token.kind === "segmentStar"
+            ? { kind: "segment", next: split }
+            : { kind: "any", next: split }
+        )
+        this.states[split] = { kind: "split", next: [step, next] }
+        return split
+      }
+      case "dirs": {
+        const slash = this.add({ kind: "char", char: "/", next })
+        const any = this.token({ kind: "anyStar" }, slash)
+        return this.add({ kind: "split", next: [any, next] })
+      }
+      default:
+        // `alt`, the one kind left.
+        return this.add({
+          kind: "split",
+          next: token.ranges.map(([from, to]) => this.build(from, to, next)),
+        })
+    }
+  }
+}
+
+/** Adds `start` and every state reachable from it without input. */
+function closeGlobStates(
+  states: readonly GlobState[],
+  set: Set<number>,
+  start: number
+): void {
+  const stack = [start]
+  for (let index = stack.pop(); index !== undefined; index = stack.pop()) {
+    if (set.has(index)) continue
+    set.add(index)
+    const state = states[index]
+    if (state.kind === "split") stack.push(...state.next)
+  }
 }
 
 const GLOB_CACHE_LIMIT = 1024
-const globCache = new Map<string, RegExp>()
+const globCache = new Map<string, CompiledGlob>()
 
 /**
- * `pattern` (a viewer's glob over the folder-relative path) as an anchored,
- * case-sensitive regular expression; cached per pattern.
+ * `pattern` (a viewer's glob over the folder-relative path), compiled;
+ * cached per pattern. Case-sensitive, over the whole path:
  *
  * - `**` crosses segments, and `**` + `/` also matches no segment at all
  *   (`**` + `/*.csv` matches `a.csv` and `x/y/a.csv`);
  * - `*` is anything within one segment, `?` one character of a segment;
  * - `{a,b}` is either alternative (nesting allowed);
- * - every other character, `[`, `]` and a `{` without its `}` included,
- *   matches itself;
+ * - every other character, `[`, `]`, `\` and a `{` without its `}`
+ *   included, matches itself;
  * - a leading `/` is dropped (the path is relative).
  */
-export function compileGlob(pattern: string): RegExp {
+export function compileGlob(pattern: string): CompiledGlob {
   const cached = globCache.get(pattern)
   if (cached) return cached
   const body = pattern.replace(/^\/+/, "")
-  const regex = new RegExp(
-    `^${globSource(body, 0, body.length, bracePairs(body))}$`
-  )
+  const builder = new GlobBuilder(body, bracePairs(body))
+  const start = builder.build(0, body.length, GLOB_MATCH)
+  const glob: CompiledGlob = { states: builder.states, start }
   if (globCache.size >= GLOB_CACHE_LIMIT) globCache.clear()
-  globCache.set(pattern, regex)
-  return regex
+  globCache.set(pattern, glob)
+  return glob
 }
 
 /** Whether the folder-relative `path` matches the glob `pattern`. */
 export function globMatches(pattern: string, path: string): boolean {
-  return compileGlob(pattern).test(path)
+  const { states, start } = compileGlob(pattern)
+  let current = new Set<number>()
+  closeGlobStates(states, current, start)
+  for (let i = 0; i < path.length; i += 1) {
+    const char = path[i]
+    const next = new Set<number>()
+    for (const index of current) {
+      const state = states[index]
+      switch (state.kind) {
+        case "char":
+          if (state.char === char) closeGlobStates(states, next, state.next)
+          break
+        case "segment":
+          if (char !== "/") closeGlobStates(states, next, state.next)
+          break
+        case "any":
+          closeGlobStates(states, next, state.next)
+          break
+        default:
+          break
+      }
+    }
+    if (next.size === 0) return false
+    current = next
+  }
+  return current.has(GLOB_MATCH)
 }
 
 // ---------------------------------------------------------------------------
@@ -315,9 +436,27 @@ function subscribeChoices(listener: () => void): () => void {
  */
 export function setFileViewerChoice(tabId: string, key: string | null): void {
   if ((choices.get(tabId) ?? null) === key) return
-  if (key === null) choices.delete(tabId)
-  else choices.set(tabId, key)
+  if (key === null) {
+    choices.delete(tabId)
+  } else {
+    choices.set(tabId, key)
+    watchOpenTabs()
+  }
   emitChoices()
+}
+
+let openTabsSubscription: (() => void) | null = null
+
+/**
+ * From the first choice on, the workspace tells this store which tabs are
+ * open, whatever panes are mounted: a closed tab's choice goes, so opening
+ * the file again shows Codeg's view.
+ */
+function watchOpenTabs(): void {
+  if (openTabsSubscription) return
+  openTabsSubscription = subscribeOpenFileTabs((openTabIds) =>
+    pruneFileViewerChoices(openTabIds)
+  )
 }
 
 /** The viewer key recorded for `tabId`, or `null` (Codeg's own view). */
@@ -353,16 +492,6 @@ export function useFileViewerChoice(tabId: string | null): string | null {
     () => (tabId === null ? null : getFileViewerChoice(tabId)),
     () => null
   )
-}
-
-/** Drops the choices of closed tabs whenever the open tabs change. */
-export function usePruneFileViewerChoices(
-  openTabs: readonly { id: string }[] | undefined
-): void {
-  useEffect(() => {
-    if (!openTabs) return
-    pruneFileViewerChoices(openTabs.map((tab) => tab.id))
-  }, [openTabs])
 }
 
 /** What the file header and the file panel know about a tab's viewers. */
@@ -533,7 +662,7 @@ export interface FileViewerCallTarget {
     tabId: string,
     baseRevision: number,
     content: string
-  ) => FileTabBufferUpdate
+  ) => Promise<FileTabBufferUpdate>
   /** `saveFileTab`, without `force`. */
   save: (tabId: string) => Promise<boolean>
   /** The workspace folders, for the folder-relative path. */
@@ -556,6 +685,7 @@ const WRITE_REFUSALS: Record<
   conflict: ["conflict", "The file changed since that revision; read it again"],
   readonly: ["invalidState", "The file is read-only"],
   loading: ["invalidState", "The file is being reloaded; read it again"],
+  unloaded: ["invalidState", "Codeg could not read the file"],
   missing: ["notFound", "The file is no longer open in this view"],
 }
 
@@ -609,6 +739,9 @@ export async function answerFileViewerCall(
     if (!buffer || path === null) {
       throw extError("notFound", "The file is no longer open in this view")
     }
+    if (!buffer.loaded) {
+      throw extError("invalidState", "Codeg could not read the file")
+    }
     return {
       path,
       content: buffer.content,
@@ -631,7 +764,7 @@ export async function answerFileViewerCall(
         "fileViewer/write takes { content: string, baseRevision: a non-negative integer, save?: boolean }"
       )
     }
-    const update = target.tryUpdate(
+    const update = await target.tryUpdate(
       target.tabId,
       write.baseRevision,
       write.content
@@ -703,6 +836,14 @@ export function ExtensionFileViewer({
   // The manifest check makes it a frame panel of the same extension.
   const view = extension?.panels.find((panel) => panel.key === panelKey) ?? null
 
+  // Codeg's editor keeps this tab's Monaco model while the viewer is shown
+  // and does not reload it when it comes back: bring it up to the buffer
+  // (the viewer's edits included) when the viewer goes.
+  useEffect(
+    () => () => syncRetainedEditorModel(tabId, fileTabBuffer(tabId)),
+    [tabId, fileTabBuffer]
+  )
+
   // Every call reads the buffer as it is then (see `answerFileViewerCall`).
   const handler = useCallback<MountFrameCallHandler>(
     (method, params) =>
@@ -727,14 +868,22 @@ export function ExtensionFileViewer({
     (allFileTabs ?? fileTabs).find((candidate) => candidate.id === tabId) ??
     null
   if (!tab || tab.kind !== "file") return null
-  // The first load: the frame starts once there is text to read. A reload
-  // keeps the frame (its reads see the text the buffer still has).
+  // The frame starts once the buffer holds the file's text. A reload keeps
+  // the frame (its reads see the text the buffer still has).
   const loadingNote = (
     <ViewerNote icon={<Loader2 className="size-4 animate-spin" aria-hidden />}>
       {t("loading")}
     </ViewerNote>
   )
-  if (tab.loading && tab.content === "") return loadingNote
+  if (!isFileTabLoaded(tab)) {
+    if (tab.loading) return loadingNote
+    // A load failed: its message is in the buffer, not the file's text.
+    return (
+      <ViewerNote icon={<AlertCircle className="size-4" aria-hidden />}>
+        {t("loadFailed")}
+      </ViewerNote>
+    )
+  }
   if (!extension || !view || view.panel.ui !== "frame") {
     return <ViewerNote>{t("unavailable")}</ViewerNote>
   }
@@ -749,6 +898,32 @@ export function ExtensionFileViewer({
         />
       </Suspense>
     </MountFrameCallsProvider>
+  )
+}
+
+/**
+ * Brings the Monaco model Codeg's editor kept for `tabId` (if Monaco is
+ * loaded and the model is still there) up to the buffer's text, as one
+ * undoable edit.
+ */
+function syncRetainedEditorModel(
+  tabId: string,
+  buffer: FileTabBuffer | null
+): void {
+  // A load error in the buffer is not the file's text.
+  if (!buffer || !buffer.loaded) return
+  const monaco = loader.__getMonacoInstance()
+  if (!monaco) return
+  const model = monaco.editor.getModel(
+    monaco.Uri.parse(buildMonacoModelPath(buffer.path, tabId))
+  )
+  if (!model || model.isDisposed() || model.getValue() === buffer.content) {
+    return
+  }
+  model.pushEditOperations(
+    [],
+    [{ range: model.getFullModelRange(), text: buffer.content }],
+    () => null
   )
 }
 
