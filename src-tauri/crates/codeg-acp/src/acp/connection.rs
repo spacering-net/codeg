@@ -17276,9 +17276,17 @@ async fn run_conversation_loop(
                                                 attempt: u32::try_from(attempt).ok(),
                                                 max_retries: u32::try_from(max).ok(),
                                                 retry_delay_ms: Some(delay_ms),
+                                                // The chunk that told it is no
+                                                // reply: the continued run's
+                                                // reply must not follow it.
+                                                echoed_in_reply: probe
+                                                    .streamed_whole(&round.failure.text),
                                             },
                                         )
                                         .await;
+                                        // The next failure's echo is the
+                                        // continued run's own chunk.
+                                        probe.antigravity_chunks.clear();
                                         prompt_response = continue_after_antigravity_failure(
                                             cx.clone(),
                                             sid.clone(),
@@ -17286,6 +17294,7 @@ async fn run_conversation_loop(
                                             round.position,
                                             delay_ms,
                                             retry_stop.clone(),
+                                            Arc::clone(&agy_retry.moved_on),
                                         );
                                         continue;
                                     }
@@ -19650,6 +19659,7 @@ fn opencode_retry_event(
         attempt,
         max_retries: None,
         retry_delay_ms,
+        echoed_in_reply: false,
     })
 }
 
@@ -19726,6 +19736,7 @@ fn kimi_retry_event(agent_type: AgentType, notice: &SessionNotice) -> Option<Acp
         attempt: Some(attempt.saturating_sub(1)),
         max_retries: None,
         retry_delay_ms,
+        echoed_in_reply: false,
     })
 }
 
@@ -19835,19 +19846,30 @@ const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &[400, 50, 50];
 struct AntigravityRetry {
     /// Continues sent so far in this turn.
     sent: usize,
+    /// Set by a [`continue_after_antigravity_failure`] that found the session
+    /// had moved on and sent nothing: the turn then ends on what the
+    /// trajectory holds, and a failure stored since (the woken run's, or a
+    /// round another client prompted) is not this turn's to continue.
+    moved_on: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AntigravityRetry {
     fn new() -> Self {
-        Self { sent: 0 }
+        Self {
+            sent: 0,
+            moved_on: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
     }
 
     /// How long to wait before asking the session to continue after `round`,
     /// or `None` when its failure is to end the turn: it is no flake, the
-    /// session has moved on from it already (something ran after it), or the
-    /// continues are spent.
+    /// session has moved on from it already (something ran after it, or a
+    /// continue found it had), or the continues are spent.
     fn next_delay_ms(&self, round: &crate::parsers::antigravity::RoundFailure) -> Option<u64> {
-        if round.failure.transient.is_none() || !round.last_step {
+        if round.failure.transient.is_none()
+            || !round.last_step
+            || self.moved_on.load(std::sync::atomic::Ordering::Acquire)
+        {
             return None;
         }
         ANTIGRAVITY_RETRY_SCHEDULE_MS.get(self.sent).copied()
@@ -19904,8 +19926,9 @@ impl AntigravityRounds {
 /// must not send it): the answer is then an error, as for a resend the turn
 /// dropped. Nor when the session has moved
 /// on from the failure at `position` meanwhile (a sub-agent's message woke it,
-/// and it is driving itself again): the answer is then a bare `end_turn`, and
-/// the turn ends on that failure as it would have without the retry. The
+/// and it is driving itself again): the answer is then a bare `end_turn`,
+/// `moved_on` is set so no failure read after it is continued, and the turn
+/// ends on that failure as it would have without the retry. The
 /// request is built only once both are ruled out, because a request goes on
 /// the wire the moment it is sent.
 fn continue_after_antigravity_failure(
@@ -19915,6 +19938,7 @@ fn continue_after_antigravity_failure(
     position: usize,
     delay_ms: u64,
     stop: CancellationToken,
+    moved_on: Arc<std::sync::atomic::AtomicBool>,
 ) -> PromptAnswer {
     Box::pin(async move {
         let stopped = || {
@@ -19937,6 +19961,7 @@ fn continue_after_antigravity_failure(
             return Err(stopped());
         }
         if !still_failed {
+            moved_on.store(true, std::sync::atomic::Ordering::Release);
             return Ok(agent_client_protocol::schema::v1::PromptResponse::new(
                 StopReason::EndTurn,
             ));
@@ -28000,6 +28025,7 @@ async fn emit_conversation_update(
                                 attempt,
                                 max_retries: max,
                                 retry_delay_ms: delay_ms,
+                                echoed_in_reply: false,
                             },
                         )
                         .await;
@@ -29502,6 +29528,7 @@ async fn emit_conversation_update(
                         attempt: None,
                         max_retries: None,
                         retry_delay_ms: None,
+                        echoed_in_reply: false,
                     },
                 )
                 .await;
@@ -45731,6 +45758,7 @@ mod tests {
                 attempt,
                 max_retries,
                 retry_delay_ms,
+                ..
             }) => (message, error_status, attempt, max_retries, retry_delay_ms),
             other => panic!("retry banner expected, got {other:?}"),
         };
@@ -56036,6 +56064,49 @@ mod tests {
                 crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT.to_string()
             ]
         );
+        // The chunk that told the failure is no reply: the retry cuts it, so
+        // the turn's answer (what `codeg-cli` hands back) is the continued
+        // run's alone.
+        match &agy.seen[retrying] {
+            AcpEvent::TurnRetrying {
+                echoed_in_reply, ..
+            } => assert!(echoed_in_reply),
+            other => panic!("expected the retry, got {other:?}"),
+        }
+        assert_eq!(
+            agy.state.read().await.last_assistant_text.as_deref(),
+            Some("done")
+        );
+        agy.shutdown().await;
+    }
+
+    // A continue that finds the session moved on sends nothing, and the turn
+    // ends on what the trajectory holds, even when what ran since (here a
+    // round another client prompted) failed transiently too: that failure is
+    // not this turn's to continue.
+    #[tokio::test]
+    async fn an_antigravity_turn_whose_session_moved_on_does_not_continue_a_later_failure() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        crate::parsers::antigravity::append_test_round(
+            agy.dir.path(),
+            AGY_RETRY_SESSION,
+            chrono::Utc::now(),
+            "from another client",
+            crate::parsers::antigravity::TestRoundEnd::NotFound,
+        );
+        let end = agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        assert_eq!(agy.retries().len(), 1);
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:3"));
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
         agy.shutdown().await;
     }
 
@@ -56062,6 +56133,16 @@ mod tests {
         assert_eq!(
             turn_completes(&agy.seen),
             vec![(end, "end_turn".to_string())]
+        );
+        // Each retried failure's chunk was cut as it was retried, and the
+        // last one by the terminal record: no account is left as reply text.
+        let answer = agy.state.read().await.last_assistant_text.clone();
+        assert!(
+            !answer
+                .as_deref()
+                .unwrap_or_default()
+                .contains(AGY_NOT_FOUND_TEXT),
+            "{answer:?}"
         );
         let prompts = agy.prompts();
         assert_eq!(prompts.len(), 4, "{prompts:?}");

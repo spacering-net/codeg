@@ -8900,6 +8900,70 @@ describe("AcpConnectionsProvider retry banner (turn_retrying)", () => {
 
     expect(h.store!.getConnection(TAB)?.claudeApiRetry?.attempt).toBe(1)
   })
+
+  // Antigravity tells a transient executor failure as an ordinary reply chunk
+  // before codeg asks it to continue: the retry cuts those words out of the
+  // reply, so the continued run's reply does not follow them.
+  it("cuts the account a retried failure streamed as reply text", async () => {
+    const handlers = await connectOwner()
+    const account =
+      "Agent execution error: NOT_FOUND (code 404): Requested entity was not found."
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: `Working on it.${account}`,
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "turn_retrying",
+      message: account,
+      error_status: 404,
+      attempt: 1,
+      max_retries: 3,
+      retry_delay_ms: 2000,
+      echoed_in_reply: true,
+    })
+
+    const conn = h.store!.getConnection(TAB)!
+    expect(conn.liveMessage!.content).toEqual([
+      { type: "text", text: "Working on it." },
+    ])
+    expect(conn.claudeApiRetry?.error).toBe(account)
+  })
+
+  it("leaves reply text alone for a retry that did not stream it", async () => {
+    const handlers = await connectOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: "Set the banner to: stream disconnected",
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "turn_retrying",
+      message: "stream disconnected",
+    })
+
+    expect(h.store!.getConnection(TAB)!.liveMessage!.content).toEqual([
+      { type: "text", text: "Set the banner to: stream disconnected" },
+    ])
+  })
 })
 
 // The idle sweep reclaims any connection that is neither the single `activeKey`

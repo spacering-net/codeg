@@ -2147,6 +2147,19 @@ impl SessionState {
                 // window asks.
                 self.async_task_activity_at = Some(Utc::now());
             }
+            AcpEvent::TurnRetrying {
+                message,
+                echoed_in_reply: true,
+                ..
+            } => {
+                // The banner itself stays out of the snapshot (below), but the
+                // reply chunk that told the failure is no reply: cut the same
+                // way as a terminal record's echo, and as the frontend reducer
+                // does for the clients already watching.
+                if let Some(live) = self.live_message.as_mut() {
+                    drop_echoed_failure_text(&mut live.content, message);
+                }
+            }
             AcpEvent::ClaudeSdkMessage { .. }
             | AcpEvent::ConfigOptionRejected { .. }
             | AcpEvent::SessionLoadFailed { .. }

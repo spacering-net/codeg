@@ -934,6 +934,9 @@ type Action =
       type: "CLAUDE_API_RETRY"
       contextKey: string
       retry: ClaudeApiRetryState | null
+      /** The retried failure's account, which also streamed as reply text
+       *  and is cut out of the live message (`turn_retrying.echoed_in_reply`). */
+      echoedText?: string
     }
   | {
       // A `session`-kind `error` event (see `routeAcpError`), localized.
@@ -3475,9 +3478,23 @@ function connectionsReducer(
     case "CLAUDE_API_RETRY": {
       const conn = state.get(action.contextKey)
       if (!conn) return state
+      // The failure the agent is about to be asked to continue past told
+      // itself as reply text (Antigravity): the continued run's reply must
+      // not follow it. Same cut as `TURN_FAILED`'s, and as the backend's.
+      let liveMessage = conn.liveMessage
+      if (action.echoedText && liveMessage) {
+        const content = dropEchoedFailureText(
+          liveMessage.content,
+          action.echoedText
+        )
+        if (content !== liveMessage.content) {
+          liveMessage = { ...liveMessage, content }
+        }
+      }
       const next = new Map(state)
       next.set(action.contextKey, {
         ...conn,
+        liveMessage,
         claudeApiRetry: action.retry,
       })
       return next
@@ -6599,6 +6616,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               retryDelayMs: e.retry_delay_ms ?? null,
               reportsError: e.message.trim().length > 0,
             },
+            echoedText: e.echoed_in_reply ? e.message : undefined,
           })
           break
         }
