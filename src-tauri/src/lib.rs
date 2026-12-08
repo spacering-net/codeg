@@ -78,6 +78,8 @@ pub use codeg_acp::terminal;
 pub use codeg_history::turn_timings;
 pub mod update;
 pub mod web;
+#[cfg(feature = "tauri-runtime")]
+mod webview_visibility;
 pub use codeg_work::work_task;
 pub mod workspace_state;
 pub use codeg_core::workspace_transfer;
@@ -302,9 +304,16 @@ mod tauri_app {
             let window = window.clone();
             let handle = app.clone();
             windows::with_macos_fullscreen_drained(&app, move || {
+                let label = window.label().to_string();
                 let _ = window.hide();
+                // Hiding sends no resize, so nothing else would tell WebView2
+                // this window is off screen. `window` here is the plain
+                // `Window`; the webview's handle is the other type.
+                if let Some(webview) = tauri::Manager::get_webview_window(&handle, &label) {
+                    crate::webview_visibility::sync(&webview);
+                }
                 // Closed as far as the next launch is concerned.
-                crate::commands::workspace_windows::note_hidden(&handle, window.label());
+                crate::commands::workspace_windows::note_hidden(&handle, &label);
             });
         };
 
@@ -1641,6 +1650,7 @@ mod tauri_app {
                         // list `restore` came from (it is only saved at exit).
                         if !restore.show_local() && w.is_visible().unwrap_or(false) {
                             let _ = w.hide();
+                            crate::webview_visibility::sync(&w);
                         }
                     }
                 }

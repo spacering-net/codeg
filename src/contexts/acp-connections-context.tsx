@@ -1049,6 +1049,12 @@ const STREAM_FLUSH_BLOCK_CHARS = 16
  * window it pre-empts.
  */
 const STREAM_QUEUE_CAP = 256
+/**
+ * Backstop for the frame `tool_call_update` batches wait for. A visible page's
+ * frame comes first; a hidden page runs none, and the browser stretches this
+ * timer to its own hidden-page cadence instead.
+ */
+const TOOL_CALL_UPDATE_FLUSH_FALLBACK_MS = 250
 
 /**
  * What the next batch will re-render, in prose-equivalent characters, read off
@@ -5465,33 +5471,48 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     }>
   >([])
   const toolCallUpdateRafId = useRef<number | null>(null)
+  // A hidden page runs no animation frames (a minimised or tray-hidden window,
+  // a background browser tab), so the frame alone would hold every update of a
+  // turn — and of the background work after it — until the window came back.
+  // The timer drains the batch anyway: the browser clamps it to about once a
+  // second while hidden, and a visible frame beats it.
+  const toolCallUpdateTimerId = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  )
 
-  const flushPendingToolCallUpdates = useCallback(() => {
-    if (pendingToolCallUpdates.current.length === 0) return
+  const cancelToolCallUpdateFlush = useCallback(() => {
     if (toolCallUpdateRafId.current !== null) {
       cancelAnimationFrame(toolCallUpdateRafId.current)
       toolCallUpdateRafId.current = null
     }
+    if (toolCallUpdateTimerId.current !== null) {
+      clearTimeout(toolCallUpdateTimerId.current)
+      toolCallUpdateTimerId.current = null
+    }
+  }, [])
+
+  const flushPendingToolCallUpdates = useCallback(() => {
+    if (pendingToolCallUpdates.current.length === 0) return
+    cancelToolCallUpdateFlush()
     const batch = pendingToolCallUpdates.current
     pendingToolCallUpdates.current = []
     dispatch({ type: "BATCH_TOOL_CALL_UPDATES", actions: batch })
-  }, [dispatch])
+  }, [cancelToolCallUpdateFlush, dispatch])
 
   const scheduleToolCallUpdateFlush = useCallback(() => {
     if (toolCallUpdateRafId.current !== null) return
-    toolCallUpdateRafId.current = requestAnimationFrame(() => {
-      toolCallUpdateRafId.current = null
+    const flush = () => {
+      cancelToolCallUpdateFlush()
       flushPendingToolCallUpdates()
-    })
-  }, [flushPendingToolCallUpdates])
-
-  useEffect(() => {
-    return () => {
-      if (toolCallUpdateRafId.current !== null) {
-        cancelAnimationFrame(toolCallUpdateRafId.current)
-      }
     }
-  }, [])
+    toolCallUpdateRafId.current = requestAnimationFrame(flush)
+    toolCallUpdateTimerId.current = setTimeout(
+      flush,
+      TOOL_CALL_UPDATE_FLUSH_FALLBACK_MS
+    )
+  }, [cancelToolCallUpdateFlush, flushPendingToolCallUpdates])
+
+  useEffect(() => cancelToolCallUpdateFlush, [cancelToolCallUpdateFlush])
 
   /**
    * Say so when the agent settled a config-option pick somewhere else.
@@ -5753,6 +5774,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       switch (e.type) {
         case "status_changed":
           flushStreamingQueue(contextKey)
+          // Updates still batched belong to the turn before this change — a
+          // late result of the last turn's tool must not open the next one.
+          flushPendingToolCallUpdates()
           if (e.status === "prompting") {
             // A new turn: the last one's failures are behind the user now,
             // and if this one fails, that is a new notification.
