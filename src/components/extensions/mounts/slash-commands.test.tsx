@@ -496,7 +496,10 @@ describe("ExtensionSlashCommandRows", () => {
     act(() => {
       opened = result.current("acme.jira", "board", {
         folderId: 7,
-        openConversation: () => order.push("open-conversation"),
+        openConversation: () => {
+          order.push("open-conversation")
+          return false
+        },
       })
     })
     expect(opened).toBe(true)
@@ -505,6 +508,32 @@ describe("ExtensionSlashCommandRows", () => {
       "conversations",
       "aux:ext:acme.jira:board",
     ])
+
+    // Making the conversation current switched tabs: the panel a task later.
+    order.length = 0
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        result.current("acme.jira", "board", {
+          folderId: 7,
+          openConversation: () => {
+            order.push("switch")
+            return true
+          },
+        })
+      })
+      expect(order).toEqual(["switch"])
+      act(() => {
+        vi.runAllTimers()
+      })
+      expect(order).toEqual([
+        "switch",
+        "conversations",
+        "aux:ext:acme.jira:board",
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
 
     // A chat-mode folder, no folder, or a panel not contributed now: a
     // workspace-only panel has nowhere to open.

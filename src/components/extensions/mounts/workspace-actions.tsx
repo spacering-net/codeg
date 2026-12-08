@@ -231,6 +231,27 @@ export function useExtensionWorkspaceActionsWidth(): number {
   return (layout.buttons + (layout.menu ? 1 : 0)) * SLOT_WIDTH
 }
 
+/**
+ * How far (px, as drawn) the extensions' buttons can push the right edge
+ * overlay past the left edge of an open aux panel: the aux panel may be
+ * drawn as narrow as its minimum, and with no slot to spare there (Windows/
+ * Linux) the one menu button still shows. The middle column's right corner
+ * reserves this much while the aux panel is open, so the overlay's drag
+ * region never sits over that column's controls. 0 while the aux panel is
+ * closed (the corner reserves the whole overlay then) or no button is drawn.
+ */
+export function useExtensionWorkspaceActionsAuxOverhang(): number {
+  const extra = useExtensionWorkspaceActionsWidth()
+  const aux = useOptionalAuxPanelContext()
+  const { isWindows, isLinux } = usePlatform()
+  const { zoomLevel } = useZoomLevel()
+  if (extra === 0 || !aux?.isOpen) return 0
+  const winLinux = isDesktop() && (isWindows || isLinux)
+  // Only what the extensions add: the built-in overlay already fits.
+  const floor = Math.max(aux.minWidth, rightChromeReserve(winLinux, zoomLevel))
+  return Math.max(0, rightChromeReserve(winLinux, zoomLevel, extra) - floor)
+}
+
 /** The extensions' workspace header buttons for the current folder. */
 export function ExtensionWorkspaceActions({
   compact = false,

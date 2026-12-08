@@ -54,6 +54,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
+import { useTabStore } from "@/contexts/tab-context"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
@@ -81,9 +82,31 @@ export type MountActionDeclaration = SessionActionDeclaration["action"]
  *  decimal strings. */
 export type MountActionContext = Readonly<Record<string, string | null>>
 
-/** Where an action runs, for opening its panel (the shared opener's
- *  target: the folder, and making the conversation current first). */
-export type MountActionTarget = OpenExtensionPanelTarget
+/** Where an action runs, for opening its panel. */
+export interface MountActionTarget {
+  /** The folder the conversation or workspace is in; `null` = none. */
+  folderId: number | null
+  /** Makes the conversation the action is for the current one (run before a
+   *  panel opens, so the panel's context is that conversation). */
+  openConversation?: () => void
+}
+
+/** The shared opener's target for `target`: `openConversation` also says
+ *  whether it made another tab active (read off the tab store here, so the
+ *  composer's copy of the opener needs no tab store). */
+function openerTarget(target: MountActionTarget): OpenExtensionPanelTarget {
+  const openConversation = target.openConversation
+  return {
+    folderId: target.folderId,
+    openConversation: openConversation
+      ? () => {
+          const before = useTabStore.getState().activeTabId
+          openConversation()
+          return useTabStore.getState().activeTabId !== before
+        }
+      : undefined,
+  }
+}
 
 /** One action ready to render: an entry of a session or workspace list. */
 export interface MountActionEntry {
@@ -179,7 +202,7 @@ export function useRunMountAction(): (
         return
       }
       if (!action.panel) return
-      if (!openPanel(extension.instance, action.panel, target)) {
+      if (!openPanel(extension.instance, action.panel, openerTarget(target))) {
         toast.error(t("panelUnavailable"))
       }
     },

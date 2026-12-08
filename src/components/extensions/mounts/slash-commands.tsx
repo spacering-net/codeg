@@ -56,7 +56,6 @@ import type {
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { selectPanel, useExtensionsStore } from "@/stores/extensions-store"
-import { useTabStore } from "@/stores/tab-store"
 
 /** The most slash commands one extension may declare (the contract's
  *  `MAX_SLASH_COMMANDS`); the menu lists no more. */
@@ -123,8 +122,10 @@ export interface OpenExtensionPanelTarget {
   /** The folder the conversation, input or workspace is in; `null` = none. */
   folderId: number | null
   /** Makes the conversation the action is for the current one (run before a
-   *  panel opens, so the panel's context is that conversation). */
-  openConversation?: () => void
+   *  panel opens, so the panel's context is that conversation). Returns
+   *  whether that made another tab active: the panel then opens a task
+   *  later. */
+  openConversation?: () => boolean
 }
 
 /**
@@ -152,8 +153,8 @@ function showsWorkspaceTabs(folderId: number | null): boolean {
  *
  * On a phone the sidebar drawer closes on the way out, as its own rows do.
  * `target.openConversation` runs first, so the panel's context is the
- * conversation the action was for; when that switches the active tab, the
- * panel opens a task later, once the switch has settled (the route sync
+ * conversation the action was for; when it says that switched the active
+ * tab, the panel opens a task later, once the switch has settled (the route sync
  * returns a newly active tab to the conversations, and the active folder
  * follows the tab in an effect: opened in the same turn, the page would be
  * left at once and an aux tab reset to Session Details while the previous
@@ -212,9 +213,7 @@ export function useOpenExtensionPanel(): (
         useExtensionsStore.getState().openPage(key)
         currentRoute.setRoute("extension")
       }
-      const before = useTabStore.getState().activeTabId
-      target.openConversation?.()
-      if (useTabStore.getState().activeTabId !== before) {
+      if (target.openConversation?.()) {
         window.setTimeout(open, 0)
       } else {
         open()

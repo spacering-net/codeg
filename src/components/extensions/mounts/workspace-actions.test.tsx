@@ -99,6 +99,7 @@ import {
   ExtensionWorkspaceActions,
   NARROW_DESKTOP,
   SLOT_WIDTH,
+  useExtensionWorkspaceActionsAuxOverhang,
   useExtensionWorkspaceActionsWidth,
 } from "./workspace-actions"
 
@@ -213,6 +214,11 @@ function shownKeys(root: ParentNode = document): (string | undefined)[] {
 
 function width(): number {
   return renderHook(() => useExtensionWorkspaceActionsWidth()).result.current
+}
+
+function overhang(): number {
+  return renderHook(() => useExtensionWorkspaceActionsAuxOverhang()).result
+    .current
 }
 
 beforeEach(() => {
@@ -563,6 +569,9 @@ describe("ExtensionWorkspaceActions", () => {
       </Intl>
     )
     expect(width()).toBe(SLOT_WIDTH)
+    // The one button reaches 116 + 28 - 130 = 14 px past the panel's edge
+    // at its minimum: the middle column's corner reserves that much.
+    expect(overhang()).toBe(14)
     expect(shownKeys()).toEqual([])
     await user.click(screen.getByRole("button", { name: m.actionsMenu }))
     const items = screen.getAllByRole("menuitem")
@@ -596,9 +605,15 @@ describe("ExtensionWorkspaceActions", () => {
     ).toBeInTheDocument()
     single.unmount()
 
-    // The panel closed: the buttons are back.
+    // Buttons that fit inside the minimum reach past nothing.
     show([sentry, jira])
+    h.aux = { isOpen: true, minWidth: 200 }
+    expect(overhang()).toBe(0)
+
+    // The panel closed: the buttons are back (the corner reserves the whole
+    // overlay then, not this).
     h.aux = { isOpen: false, minWidth: 130 }
+    expect(overhang()).toBe(0)
     expect(width()).toBe(3 * SLOT_WIDTH)
     render(
       <Intl>
