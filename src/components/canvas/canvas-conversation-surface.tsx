@@ -436,6 +436,7 @@ export function CanvasConversationSurface({
     handleSetConfigOption,
     handleCancel,
     handleRespondPermission,
+    admitting,
   } = useConnectionLifecycle({
     contextKey,
     agentType,
@@ -1092,6 +1093,7 @@ export function CanvasConversationSurface({
           onFocus={handleFocus}
           onSend={handleSend}
           onCancel={handleCancel}
+          admitting={admitting}
           onRespondPermission={handleRespondPermission}
           onAnswerQuestion={handleAnswerQuestion}
           onAnswerAskQuestion={handleAnswerAskQuestion}

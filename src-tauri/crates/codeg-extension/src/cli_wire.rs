@@ -574,6 +574,10 @@ pub struct ListedExtension {
     /// A short state for people: `active`, `disabled`, `paused`,
     /// `settings need repair`, `suspended`, `cleanup pending`, …
     pub status: String,
+    /// Why, for a state that has a reason: what went wrong (`errored`), or
+    /// the Node.js found (`needs Node.js …`). CCR E2Efix7-1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_message: Option<String>,
     /// What the runtime is doing.
     pub runtime: RuntimeState,
     /// A newer version the last update check found.

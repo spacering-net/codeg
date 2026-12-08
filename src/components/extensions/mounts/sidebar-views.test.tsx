@@ -238,15 +238,32 @@ describe("ExtensionSidebarViewItems", () => {
     )
 
     const name = within(radio(/^Errors/)).getByText("Sentry")
-    // The name may shrink (to at most half the row) and is cut with an
-    // ellipsis; the title keeps its share.
-    expect(name).toHaveClass("min-w-0", "max-w-[50%]", "truncate")
+    // The name takes what the title leaves and is cut with an ellipsis.
+    expect(name).toHaveClass("min-w-0", "flex-1", "truncate")
     expect(name).not.toHaveClass("shrink-0")
     expect(name).toHaveAttribute("title", "Sentry")
     expect(within(radio(/^Errors/)).getByText("Errors")).toHaveAttribute(
       "title",
       "Errors"
     )
+  })
+
+  // E2Efix7 (E2E-R-mac O4): a short title ("探针视图") was cut while the
+  // extension's name beside it kept room to spare.
+  it("keeps the view title whole ahead of the extension name", () => {
+    show([sentry, plain, linear])
+    render(
+      <Intl>
+        <Menu />
+      </Intl>
+    )
+
+    const title = within(radio(/^Errors/)).getByText("Errors")
+    // The title does not shrink below its own width; only a title longer
+    // than most of the row is cut.
+    expect(title).toHaveClass("shrink-0", "max-w-[70%]", "truncate")
+    const name = within(radio(/^Errors/)).getByText("Sentry")
+    expect(name).not.toHaveClass("max-w-[50%]")
   })
 
   it("remembers the chosen view per window and falls back when its extension goes", async () => {

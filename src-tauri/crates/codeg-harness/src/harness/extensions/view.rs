@@ -599,6 +599,18 @@ fn status_word(status: &ExtensionStatus) -> String {
     }
 }
 
+/// The reason the CLI prints beside a status that has one (E2E-R-vm N-2):
+/// what went wrong for `errored`, what was found for `needs Node.js`.
+fn status_message(status: &ExtensionStatus) -> Option<String> {
+    match status {
+        ExtensionStatus::Errored { message } => Some(message.clone()),
+        ExtensionStatus::NeedsNode {
+            found: Some(found), ..
+        } => Some(format!("found {found}")),
+        _ => None,
+    }
+}
+
 /// A row as the CLI's `list` prints it (`status` in words: `active`,
 /// `disabled`, `paused`, `settings need repair`, `suspended`,
 /// `cleanup pending`, …). For C3.
@@ -618,6 +630,7 @@ pub fn listed_for_cli(item: &ExtensionListItem) -> ListedExtension {
         source: item.source.clone(),
         enabled: item.enabled,
         status: status_word(&item.status),
+        status_message: status_message(&item.status),
         runtime: item.runtime.clone(),
         update_available,
     }
@@ -885,5 +898,42 @@ mod tests {
         let listed = listed_for_cli(&row(ExtensionStatus::Active, Some(update)));
         assert_eq!(listed.update_available.as_deref(), Some("1.3.0"));
         assert_eq!(listed.instance, instance("acme.board"));
+    }
+
+    // E2Efix7 (E2E-R-vm N-2): the CLI's row carries why an extension is in
+    // error, and what node was found when it needs another.
+    #[test]
+    fn view_cli_rows_carry_the_reason_of_a_status() {
+        let errored = listed_for_cli(&row(
+            ExtensionStatus::Errored {
+                message: "not running: settings storage failed".to_owned(),
+            },
+            None,
+        ));
+        assert_eq!(errored.status, "errored");
+        assert_eq!(
+            errored.status_message.as_deref(),
+            Some("not running: settings storage failed")
+        );
+        let wire = serde_json::to_value(&errored).expect("JSON");
+        assert_eq!(
+            wire["statusMessage"],
+            "not running: settings storage failed"
+        );
+
+        let needs_node = listed_for_cli(&row(
+            ExtensionStatus::NeedsNode {
+                required: ">=20".to_owned(),
+                found: Some("18.19.0".to_owned()),
+            },
+            None,
+        ));
+        assert_eq!(needs_node.status, "needs Node.js >=20");
+        assert_eq!(needs_node.status_message.as_deref(), Some("found 18.19.0"));
+
+        let active = listed_for_cli(&row(ExtensionStatus::Active, None));
+        assert_eq!(active.status_message, None);
+        let wire = serde_json::to_value(&active).expect("JSON");
+        assert!(wire.get("statusMessage").is_none(), "{wire}");
     }
 }

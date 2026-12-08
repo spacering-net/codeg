@@ -217,6 +217,10 @@ interface MessageInputProps {
   onFocus?: () => void
   className?: string
   isPrompting?: boolean
+  /** A prompt sent from here is still being admitted (extension hooks run
+   *  before the turn starts): the stop button stands in for send, and stops
+   *  it before it goes out. */
+  isAdmitting?: boolean
   onCancel?: () => void
   modes?: SessionModeInfo[]
   configOptions?: SessionConfigOptionInfo[]
@@ -365,6 +369,7 @@ export function MessageInput({
   onFocus,
   className,
   isPrompting = false,
+  isAdmitting = false,
   onCancel,
   modes,
   configOptions,
@@ -2275,6 +2280,20 @@ export function MessageInput({
         <Square className="size-4" />
       </Button>
     )
+  ) : isAdmitting && onCancel ? (
+    // The prompt is on screen but its turn has not started: extension hooks
+    // are still admitting it. Stopping now means it is never sent (the draft
+    // comes back to the composer).
+    <Button
+      onClick={onCancel}
+      variant="destructive"
+      size="icon"
+      className="h-8 w-8"
+      title={t("cancel")}
+      aria-label={t("cancel")}
+    >
+      <Square className="size-4" />
+    </Button>
   ) : (
     <div className="flex items-center gap-1">
       {/* The click twin of Tab for a keyboard without one (a phone reaching

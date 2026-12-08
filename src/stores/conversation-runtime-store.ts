@@ -314,6 +314,34 @@ export interface ConversationRuntimeSession {
   promptSendIds?: ReadonlyMap<string, string>
   /** What is known of each rewritten prompt, by send id. */
   promptRewrites?: ReadonlyMap<string, PromptRewriteRecord>
+  /** Each mid-turn message an extension rewrote that this client saw steered
+   *  in, by send id: what went out and when. A steer has no
+   *  `prompt_rewrites` row (plan deltas D84), so a history load clears the
+   *  send id its persisted copy carries; this is what pairs that copy back
+   *  with its mark once the live copy is gone. Live only. */
+  steerRewriteCopies?: ReadonlyMap<string, SteerRewriteCopy>
+  /** The persisted user turns `steerRewriteCopies` paired, turn id → send id
+   *  (`pairSteerRewriteCopies`); worked out again from every detail. */
+  steerHistorySendIds?: ReadonlyMap<string, string>
+}
+
+/** A steered message an extension rewrote, as it went out. */
+export interface SteerRewriteCopy {
+  /** Its content, keyed as `userTurnContentKey` keys a user turn. */
+  key: string
+  /** When it was sent (ms since the epoch, the note's `created_at`). */
+  at: number
+}
+
+/** What a steered note carried when it went out (`noteSteerRewrite`). */
+export interface SteerSent {
+  /** The approved display copy (`FeedbackItem.text`). */
+  text: string
+  /** What was sent when it was more than plain text (`FeedbackItem.blocks`,
+   *  widened as a `user_message` echo is). */
+  blocks?: ContentBlock[] | null
+  /** The note's `created_at`. */
+  createdAt: string
 }
 
 /** A prompt an extension rewrote, as this session knows it. */
@@ -559,6 +587,8 @@ type Action =
       conversationId: number
       noteId: string
       rewrite: FeedbackRewrite
+      /** What went out, to find its persisted copy by once the turn ends. */
+      sent?: SteerSent
     }
   | {
       type: "SET_LIVE_MESSAGE"
@@ -2468,10 +2498,11 @@ function withRewrittenUserTurn(
  *  field comes from the first copy that has it, persisted first. */
 export function userTurnExtensionFieldsOf(
   session:
-    | Pick<
+    | (Pick<
         ConversationRuntimeSession,
         "detail" | "localTurns" | "optimisticTurns"
-      >
+      > &
+        Partial<Pick<ConversationRuntimeSession, "steerHistorySendIds">>)
     | null
     | undefined,
   turnId: string
@@ -2495,7 +2526,55 @@ export function userTurnExtensionFieldsOf(
       appended = turn.extension_appended
     }
   }
+  // A steered message's persisted copy: its send id was cleared by the load
+  // (no stored rewrite, deltas D84), so it comes from the steer it was
+  // paired with.
+  sendId ??= session.steerHistorySendIds?.get(turnId) ?? null
   return { sendId, appended }
+}
+
+/** `sent` as a `SteerRewriteCopy`; `null` when its instant is unreadable,
+ *  which pairs nothing (no mark rather than a wrong one). */
+function steerRewriteCopyOf(sent: SteerSent): SteerRewriteCopy | null {
+  const at = Date.parse(sent.createdAt)
+  if (!Number.isFinite(at)) return null
+  return { key: steeredContentKey(sent.text, sent.blocks), at }
+}
+
+/**
+ * The persisted copies of the rewritten steers in `copies` among `turns`,
+ * turn id → send id; `undefined` when there are none.
+ *
+ * A steer's persisted copy is a user turn carrying exactly what went out,
+ * written by the agent after the note's `created_at` (the same bound
+ * `collectSteeredPersistedCopyIds` relies on). Each steer, oldest first,
+ * takes the earliest such turn not yet taken whose content is its own: a
+ * message repeated later is a different message, and one written before the
+ * steer cannot be its copy. A turn that kept a send id of its own is never
+ * taken. Anything unreadable pairs nothing.
+ */
+function pairSteerRewriteCopies(
+  copies: ReadonlyMap<string, SteerRewriteCopy> | undefined,
+  turns: readonly MessageTurn[] | undefined
+): ReadonlyMap<string, string> | undefined {
+  if (!copies?.size || !turns?.length) return undefined
+  const ordered = [...copies.entries()].sort((a, b) => a[1].at - b[1].at)
+  const paired = new Map<string, string>()
+  for (const [sendId, copy] of ordered) {
+    const match = turns.find((turn) => {
+      if (turn.role !== "user" || turn.send_id || paired.has(turn.id)) {
+        return false
+      }
+      const at = Date.parse(turn.timestamp)
+      return (
+        Number.isFinite(at) &&
+        at >= copy.at &&
+        userTurnContentKey(turn) === copy.key
+      )
+    })
+    if (match) paired.set(match.id, sendId)
+  }
+  return paired.size > 0 ? paired : undefined
 }
 
 /**
@@ -2811,6 +2890,12 @@ function reducer(
         externalId: nextExternalId ?? current.externalId,
         sessionStats: action.detail.session_stats ?? current.sessionStats,
         backgroundTurns: nextBackgroundTurns,
+        // The live copy of a rewritten steer goes with the buffers below;
+        // its persisted copy, if this detail holds it, keeps the mark.
+        steerHistorySendIds: pairSteerRewriteCopies(
+          current.steerRewriteCopies,
+          action.detail.turns
+        ),
         ...(isActivelyInteracting
           ? keepAllLiveBuffers
             ? {}
@@ -2960,6 +3045,10 @@ function reducer(
         ...s,
         detail: nextDetail,
         backgroundTurns: nextBackgroundTurns,
+        steerHistorySendIds: pairSteerRewriteCopies(
+          s.steerRewriteCopies,
+          nextDetail.turns
+        ),
         loadingOlderTurns: false,
         // Explicit prepend signal for the virtualized thread's `shift`
         // derivation — see the field doc.
@@ -3634,11 +3723,14 @@ function reducer(
       const turnId = steeredTurnId(action.conversationId, action.noteId)
       const { send_id: sendId, extensions, original } = action.rewrite
       const known = current.promptRewrites?.get(sendId)
+      const copy = action.sent ? steerRewriteCopyOf(action.sent) : null
+      const knownCopy = current.steerRewriteCopies?.get(sendId)
       if (
         current.promptSendIds?.get(turnId) === sendId &&
         known &&
         known.original === original &&
-        sameInstanceIds(known.extensions, extensions)
+        sameInstanceIds(known.extensions, extensions) &&
+        (!copy || (knownCopy?.key === copy.key && knownCopy.at === copy.at))
       ) {
         return state
       }
@@ -3648,10 +3740,19 @@ function reducer(
         current.promptRewrites ?? []
       )
       rewrites.set(sendId, { extensions, original })
+      let copies = current.steerRewriteCopies
+      if (copy) {
+        const next = new Map<string, SteerRewriteCopy>(copies ?? [])
+        next.set(sendId, copy)
+        copies = next
+      }
       return updateSessionInState(state, action.conversationId, (s) => ({
         ...s,
         promptSendIds: sendIds,
         promptRewrites: rewrites,
+        steerRewriteCopies: copies,
+        // A detail fetched mid-turn may already hold the persisted copy.
+        steerHistorySendIds: pairSteerRewriteCopies(copies, s.detail?.turns),
       }))
     }
 
@@ -4006,11 +4107,14 @@ export interface RuntimeActions {
   loadPromptOriginal: (conversationId: number, sendId: string) => Promise<void>
   /** A mid-turn note an extension rewrote (`feedback_submitted` with a
    *  `rewrite`), steered into the running turn: marks the user turn it shows
-   *  as, with the original the note carries (it has no stored one). */
+   *  as, with the original the note carries (it has no stored one). With
+   *  `sent`, the mark stays on the note's persisted copy once the turn ends
+   *  and the history replaces the live copy. */
   noteSteerRewrite: (
     conversationId: number,
     noteId: string,
-    rewrite: FeedbackRewrite
+    rewrite: FeedbackRewrite,
+    sent?: SteerSent
   ) => void
   applyBackgroundActivity: (
     conversationId: number,
@@ -5965,12 +6069,13 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
           : { type: "APPEND_VIEWER_USER_TURN", conversationId, turn }
       ),
     loadPromptOriginal,
-    noteSteerRewrite: (conversationId, noteId, rewrite) =>
+    noteSteerRewrite: (conversationId, noteId, rewrite, sent) =>
       dispatch({
         type: "SET_STEER_REWRITE",
         conversationId,
         noteId,
         rewrite,
+        sent,
       }),
     applyBackgroundActivity: (conversationId, turns, watermark) =>
       dispatch({

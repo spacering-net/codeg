@@ -375,4 +375,75 @@ describe("SET_STEER_REWRITE", () => {
     })
     expect(useConversationRuntimeStore.getState()).toBe(before)
   })
+
+  it("keeps a rewritten steer's mark on its persisted copy after the turn ends", async () => {
+    const steer = "please use the v2 API"
+    const userTurn = (id: string, timestamp: string): MessageTurn => ({
+      id,
+      role: "user",
+      blocks: [{ type: "text", text: steer }],
+      timestamp,
+    })
+    // The same words sent before the steer: never its copy.
+    const earlier = userTurn("turn-1", "2026-12-07T09:00:00.000Z")
+    backend.answer("get_folder_conversation", detailWith([earlier]))
+    await actions().refetchDetail(CID)
+
+    actions().noteSteerRewrite(
+      CID,
+      "note-1",
+      { send_id: "sr-steer", extensions: ["acme.tone"], original: "use v2" },
+      { text: steer, blocks: null, createdAt: "2026-12-07T09:00:05.000Z" }
+    )
+
+    // The turn ended; the history now holds the steer's persisted copy. The
+    // load cleared the send id its frame carried (a steer keeps no stored
+    // rewrite, deltas D84), and the same words come again later.
+    const copy = userTurn("turn-3", "2026-12-07T09:00:05.020Z")
+    const later = userTurn("turn-5", "2026-12-07T09:10:00.000Z")
+    backend.answer(
+      "get_folder_conversation",
+      detailWith([earlier, copy, later])
+    )
+    await actions().refetchDetail(CID)
+
+    const markOf = (id: string) =>
+      promptExtensionMarkOf(session(), {
+        id,
+        send_id: userTurnExtensionFieldsOf(session(), id).sendId,
+      })
+    expect(markOf("turn-3")).toEqual({
+      sentBy: null,
+      rewrittenBy: ["acme.tone"],
+      sendId: "sr-steer",
+      original: "use v2",
+    })
+    expect(markOf("turn-1")).toBeNull()
+    expect(markOf("turn-5")).toBeNull()
+    // The note carried its original: nothing is asked of the backend.
+    expect(backend.callsTo("acp_get_prompt_original")).toHaveLength(0)
+  })
+
+  it("pairs nothing for a steer whose send instant is unreadable", async () => {
+    backend.answer(
+      "get_folder_conversation",
+      detailWith([
+        {
+          id: "turn-1",
+          role: "user",
+          blocks: [{ type: "text", text: "stop" }],
+          timestamp: "2026-12-07T09:00:00.000Z",
+        },
+      ])
+    )
+    await actions().refetchDetail(CID)
+    actions().noteSteerRewrite(
+      CID,
+      "note-2",
+      { send_id: "sr-x", extensions: ["acme.tone"], original: "halt" },
+      { text: "stop", createdAt: "not a time" }
+    )
+    await actions().refetchDetail(CID)
+    expect(userTurnExtensionFieldsOf(session(), "turn-1").sendId).toBeNull()
+  })
 })

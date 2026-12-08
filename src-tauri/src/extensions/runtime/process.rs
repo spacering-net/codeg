@@ -165,12 +165,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Why a process could not be prepared or started.
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessError {
-    /// No `node` on `PATH`, or one that does not satisfy `runtime.node`.
+    /// No `node` on `PATH`, or one that does not satisfy `runtime.node`, or
+    /// one that cannot be used.
     #[error("Node.js {required} is needed (found: {})", .found.as_deref().unwrap_or("none"))]
     NodeUnavailable {
         /// The manifest's `runtime.node` range.
         required: String,
-        /// The version found, if any.
+        /// The version found; for a node found that cannot be used, its path
+        /// and why ([`node_unusable`]); `None` when there is none.
         found: Option<String>,
     },
     /// The manifest has no runtime, or none for this platform.
@@ -263,53 +265,44 @@ async fn check_node(
     let Some(path) = found else {
         return Err(unavailable(None));
     };
-    if let Some(problem) = node_launch_problem(&path) {
+    // A node found that cannot be used is named, with why, in the error the
+    // user sees (the extension's state, an MCP server's or an agent's start
+    // failure): "found: none" would send them to install the Node.js they
+    // have.
+    let unusable = |why: String| {
         tracing::warn!(
             target: "codeg_lib::extensions::runtime",
-            "[extensions] the node found cannot be used: {problem}"
+            "[extensions] the node found cannot be used: {}: {why}",
+            path.display()
         );
-        return Err(unavailable(None));
+        unavailable(Some(node_unusable(&path, &why)))
+    };
+    if let Some(problem) = node_launch_problem(&path) {
+        return Err(unusable(problem));
     }
     let mut command = crate::process::tokio_command(&path);
     command.arg("--version").kill_on_drop(true);
     let output = match tokio::time::timeout(NODE_VERSION_TIMEOUT, command.output()).await {
         Ok(Ok(output)) if output.status.success() => output,
         Ok(Ok(output)) => {
-            tracing::warn!(
-                target: "codeg_lib::extensions::runtime",
-                "[extensions] {} --version failed: {}",
-                path.display(),
-                output.status
-            );
-            return Err(unavailable(None));
+            return Err(unusable(format!("`--version` failed: {}", output.status)));
         }
         Ok(Err(error)) => {
-            tracing::warn!(
-                target: "codeg_lib::extensions::runtime",
-                "[extensions] running {} --version failed: {error}",
-                path.display()
-            );
-            return Err(unavailable(None));
+            return Err(unusable(format!("running `--version` failed: {error}")));
         }
         Err(_elapsed) => {
-            tracing::warn!(
-                target: "codeg_lib::extensions::runtime",
-                "[extensions] {} --version did not answer within {} s",
-                path.display(),
+            return Err(unusable(format!(
+                "`--version` did not answer within {} s",
                 NODE_VERSION_TIMEOUT.as_secs()
-            );
-            return Err(unavailable(None));
+            )));
         }
     };
     let printed = String::from_utf8_lossy(&output.stdout);
     let Some((major, minor, patch)) = crate::acp::preflight::parse_node_version(&printed) else {
-        tracing::warn!(
-            target: "codeg_lib::extensions::runtime",
-            "[extensions] {} printed an unknown version: {:?}",
-            path.display(),
+        return Err(unusable(format!(
+            "`--version` printed an unknown version: {:?}",
             printed.trim()
-        );
-        return Err(unavailable(None));
+        )));
     };
     let version = semver::Version::new(u64::from(major), u64::from(minor), u64::from(patch));
     if !required.matches(&version) {
@@ -318,8 +311,15 @@ async fn check_node(
     Ok(NodeRuntime { path, version })
 }
 
+/// What [`ProcessError::NodeUnavailable`] says was found for a node at
+/// `path` that cannot be used, `why` being the reason.
+fn node_unusable(path: &Path, why: &str) -> String {
+    format!("{}, which cannot be used: {why}", path.display())
+}
+
 /// Why the node at `path` (absolute) cannot be started as it is, if it
-/// cannot. Only Windows has such cases ([`windows_launch_problem`]).
+/// cannot (a reason about "it", without the path). Only Windows has such
+/// cases ([`windows_launch_problem`]).
 pub fn node_launch_problem(path: &Path) -> Option<String> {
     #[cfg(windows)]
     {
@@ -350,19 +350,18 @@ fn windows_launch_problem(program: &Path) -> Option<String> {
     let name = text.trim_end_matches(['.', ' ']).to_ascii_lowercase();
     let batch = name.ends_with(".cmd") || name.ends_with(".bat");
     if batch && text.contains('%') {
-        return Some(format!(
-            "{} is a batch file whose path contains `%`, which cmd.exe would expand",
-            program.display()
-        ));
+        return Some(
+            "it is a batch file whose path contains `%`, which cmd.exe would expand".to_owned(),
+        );
     }
     // A verbatim (`\\?\`) spelling: Rust's own launcher simplifies it, but an
     // agent started in a UNC folder is launched through `cmd.exe /c pushd …`
     // with the path as it is, which cmd.exe cannot run.
     if batch && (text.starts_with(r"\\?\") || text.starts_with("//?/")) {
-        return Some(format!(
-            "{} is a batch file named by a verbatim (`\\\\?\\`) path, which cmd.exe cannot run",
-            program.display()
-        ));
+        return Some(
+            "it is a batch file named by a verbatim (`\\\\?\\`) path, which cmd.exe cannot run"
+                .to_owned(),
+        );
     }
     if !name.ends_with(".exe") {
         let mut sibling = program.as_os_str().to_owned();
@@ -370,9 +369,8 @@ fn windows_launch_problem(program: &Path) -> Option<String> {
         let sibling = PathBuf::from(sibling);
         if sibling.exists() {
             return Some(format!(
-                "Windows would start {} in place of {}",
-                sibling.display(),
-                program.display()
+                "Windows would start {} in place of it",
+                sibling.display()
             ));
         }
     }
@@ -2014,6 +2012,50 @@ mod tests {
             "{error:?}"
         );
         assert!(ExtError::from(error).is(codeg_extension::ExtErrorCode::Unavailable));
+    }
+
+    // E2Efix7 (E2E-R-vm N-1): a node found that cannot be used is named in
+    // the error, with why, rather than reported as no node at all.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_process_find_node_unusable_names_the_node_and_why() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("node");
+        crate::process::write_test_script(&path, "#!/bin/sh\nexit 3\n");
+        let found = which::which_in("node", Some(dir.path()), dir.path()).ok();
+        let error = check_node(&range(">=20"), found)
+            .await
+            .expect_err("a node whose --version fails");
+        let message = error.to_string();
+        match &error {
+            ProcessError::NodeUnavailable { required, found } => {
+                assert_eq!(required, ">=20");
+                let found = found.as_deref().expect("what was found");
+                assert!(found.contains(&path.display().to_string()), "{found}");
+                assert!(found.contains("cannot be used"), "{found}");
+                assert!(found.contains("--version"), "{found}");
+            }
+            other => panic!("expected NodeUnavailable, got {other:?}"),
+        }
+        assert!(!message.contains("found: none"), "{message}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
+    }
+
+    #[test]
+    fn runtime_process_node_refused_by_path_says_which_node_and_why() {
+        let path = Path::new(r"C:\e2e\pct%x%dir\node.cmd");
+        let problem = windows_launch_problem(path).expect("refused");
+        let error = ProcessError::NodeUnavailable {
+            required: ">=20".to_owned(),
+            found: Some(node_unusable(path, &problem)),
+        };
+        // The MCP servers and the agents show this text; the extension's
+        // state carries the same `found`.
+        let message = error.to_string();
+        assert!(message.contains(r"C:\e2e\pct%x%dir\node.cmd"), "{message}");
+        assert!(message.contains("cannot be used"), "{message}");
+        assert!(message.contains("batch file"), "{message}");
+        assert!(!message.contains("found: none"), "{message}");
     }
 
     // E2Efix6 (E2E-E W-2): a `node.cmd` (mise's shim) is used like

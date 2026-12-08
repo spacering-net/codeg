@@ -778,7 +778,10 @@ pub fn discard_leftovers(
         // The revision directory is the placement's to replace or reuse.
         if kind != LeftoverKind::Install {
             let dir = kind.dir(layout, id);
-            put_away(layout, &dir).map_err(io_at(&dir))?;
+            put_away(layout, &dir).map_err(|error| InstallError::Io {
+                path: dir.clone(),
+                error: leftover_move_error(error, cfg!(windows)),
+            })?;
         }
         list.dirs.remove(&name);
         changed = true;
@@ -787,6 +790,28 @@ pub fn discard_leftovers(
         write_leftovers(layout, &list)?;
     }
     Ok(())
+}
+
+/// `error` from moving a leftover directory aside, saying what to do when
+/// it is the usual cause on Windows (E2E-R-vm N-3): a file in it that
+/// another program holds open, which Windows reports as "access denied" (or
+/// a sharing violation). Elsewhere, and for any other error, `error` as it
+/// is.
+fn leftover_move_error(error: io::Error, windows: bool) -> io::Error {
+    /// `ERROR_SHARING_VIOLATION`.
+    const SHARING_VIOLATION: i32 = 32;
+    let held_open = error.kind() == io::ErrorKind::PermissionDenied
+        || error.raw_os_error() == Some(SHARING_VIOLATION);
+    if !windows || !held_open {
+        return error;
+    }
+    io::Error::new(
+        error.kind(),
+        format!(
+            "{error} (a program may have a file in this directory open: close it, then install \
+             again)"
+        ),
+    )
 }
 
 /// The names of the entries of `dir` (none when it is missing).
@@ -1226,5 +1251,35 @@ mod tests {
             assert!(layout.staging_dir("op").is_dir());
             assert!(layout.trash_dir().join("x").is_dir());
         }
+    }
+
+    // E2Efix7 (E2E-R-vm N-3): a leftover directory a program still holds a
+    // file in says so on Windows, with its path, rather than only "access
+    // denied".
+    #[test]
+    fn store_leftover_held_open_says_to_close_the_program() {
+        let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+        let error = InstallError::Io {
+            path: PathBuf::from(r"C:\data\extensions\data\e2e.bin"),
+            error: leftover_move_error(denied(), true),
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains(r"C:\data\extensions\data\e2e.bin"),
+            "{message}"
+        );
+        assert!(
+            message.contains("close it, then install again"),
+            "{message}"
+        );
+        let held = leftover_move_error(denied(), true);
+        assert_eq!(held.kind(), io::ErrorKind::PermissionDenied);
+
+        // Elsewhere a refusal is a permission problem: left as it is.
+        let unix = leftover_move_error(denied(), false);
+        assert!(!unix.to_string().contains("install again"), "{unix}");
+        // Any other failure is left as it is.
+        let other = leftover_move_error(io::Error::from(io::ErrorKind::NotFound), true);
+        assert!(!other.to_string().contains("install again"), "{other}");
     }
 }

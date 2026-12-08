@@ -68,6 +68,8 @@ interface ConversationShellProps {
   onFocus: () => void
   onSend: (draft: PromptDraft, modeId?: string | null) => void
   onCancel: () => void
+  /** Pass-through: see `MessageInput.isAdmitting`. */
+  admitting?: boolean
   onRespondPermission: (requestId: string, optionId: string) => void
   onAnswerQuestion: (answer: string) => void
   onAnswerAskQuestion: (
@@ -186,6 +188,7 @@ export function ConversationShell({
   onFocus,
   onSend,
   onCancel,
+  admitting = false,
   onRespondPermission,
   onAnswerQuestion,
   onAnswerAskQuestion,
@@ -324,6 +327,7 @@ export function ConversationShell({
               onFocus={onFocus}
               onSend={onSend}
               onCancel={onCancel}
+              admitting={admitting}
               modes={modes}
               configOptions={configOptions}
               modeLoading={modeLoading}

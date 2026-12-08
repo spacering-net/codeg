@@ -196,4 +196,29 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     expect(sendPrompt).toHaveBeenCalledTimes(1)
     expect(toastError).not.toHaveBeenCalled()
   })
+  // E2Efix7 (E2E-R-mac O5): while the backend has not answered a send (the
+  // extensions are still admitting it), the composer offers its stop.
+  it("reports a sent prompt as admitting until the backend answers", async () => {
+    let answer: (sent: boolean) => void = () => {}
+    sendPrompt.mockReturnValue(
+      new Promise<boolean>((resolve) => {
+        answer = resolve
+      })
+    )
+
+    const { result } = renderLifecycle()
+    expect(result.current.admitting).toBe(false)
+    let sent: Promise<void> = Promise.resolve()
+    await act(async () => {
+      sent = result.current.handleSend(draft())
+      await flush()
+    })
+    expect(result.current.admitting).toBe(true)
+
+    await act(async () => {
+      answer(true)
+      await sent
+    })
+    expect(result.current.admitting).toBe(false)
+  })
 })

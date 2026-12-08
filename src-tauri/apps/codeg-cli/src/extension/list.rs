@@ -38,7 +38,8 @@ fn write_list(list: &ListExtensionsResponse, json: bool, out: &mut dyn Write) {
 }
 
 /// `ID  VERSION  STATUS  SOURCE`, an available update noted after the
-/// source.
+/// source; then, for each row whose status has a reason (an error, the
+/// Node.js found), `<id>: <reason>` on a line of its own.
 fn table(extensions: &[ListedExtension]) -> String {
     let rows: Vec<[String; 4]> = extensions
         .iter()
@@ -73,6 +74,13 @@ fn table(extensions: &[ListedExtension]) -> String {
             text.push_str(&format!("  (update available: {newer})"));
         }
         text.push('\n');
+    }
+    for extension in extensions {
+        if let Some(reason) = &extension.status_message {
+            // One line per row, whatever the reason holds.
+            let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            text.push_str(&format!("{}: {reason}\n", extension.instance));
+        }
     }
     text
 }
@@ -110,6 +118,7 @@ mod tests {
             },
             enabled: true,
             status: status.to_string(),
+            status_message: None,
             runtime: RuntimeState::NotRunning,
             update_available: None,
         }
@@ -169,5 +178,40 @@ mod tests {
             &mut out,
         );
         assert!(String::from_utf8_lossy(&out).starts_with("no extensions"));
+    }
+
+    // E2Efix7 (E2E-R-vm N-2): an extension in error says why, in the table
+    // and in the JSON.
+    #[test]
+    fn list_shows_why_an_extension_is_in_error() {
+        let mut broken = listed("acme.secret", "0.1.0", "errored", "/work/secret");
+        broken.status_message = Some(
+            "not running: settings storage failed:\n  the secret store is unavailable".to_string(),
+        );
+        let fine = listed("acme.board", "1.2.0", "active", "npm:@acme/board");
+        let list = ListExtensionsResponse {
+            extensions: vec![broken, fine],
+        };
+
+        let mut out: Vec<u8> = Vec::new();
+        write_list(&list, false, &mut out);
+        let text = String::from_utf8_lossy(&out);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        assert!(lines[1].starts_with("acme.secret "), "{text}");
+        assert!(lines[2].starts_with("acme.board "), "{text}");
+        assert_eq!(
+            lines[3],
+            "acme.secret: not running: settings storage failed: the secret store is unavailable"
+        );
+
+        let mut out: Vec<u8> = Vec::new();
+        write_list(&list, true, &mut out);
+        let json: serde_json::Value = serde_json::from_slice(&out).expect("JSON");
+        assert_eq!(
+            json[0]["statusMessage"],
+            "not running: settings storage failed:\n  the secret store is unavailable"
+        );
+        assert!(json[1].get("statusMessage").is_none(), "{json}");
     }
 }

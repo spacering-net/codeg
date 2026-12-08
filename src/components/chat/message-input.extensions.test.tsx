@@ -255,6 +255,23 @@ function pressEnter(editor: Editor) {
 }
 
 describe("MessageInput", () => {
+  it("offers stop while a sent prompt is being admitted", async () => {
+    // E2Efix7 (E2E-R-mac O5): a slow `prompt.before` keeps the turn from
+    // starting; the prompt is already on screen, so the composer offers the
+    // stop that takes it back (`acp_cancel` answers it `cancelled`).
+    const onCancel = vi.fn()
+    await mount({ isAdmitting: true, onCancel })
+    expect(screen.queryByTitle(MI.send)).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: MI.cancel }))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+
+    // Admitted (the turn runs) or answered: send again.
+    cleanup()
+    await mount({ isAdmitting: false, onCancel })
+    expect(screen.getByTitle(MI.send)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: MI.cancel })).toBeNull()
+  })
+
   it("queues the handle and display copy of a rerouted prompt", async () => {
     // Admitted by an extension, then a turn got in first: the send is
     // rejected as busy, holding the prompt the backend keeps.

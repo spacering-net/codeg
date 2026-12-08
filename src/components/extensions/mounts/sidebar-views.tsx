@@ -282,14 +282,22 @@ function SidebarViewItems({
                 fallback={Puzzle}
                 className="size-4 text-muted-foreground"
               />
-              {/* Both may be cut short: the extension's name takes at most
-                  half the row, so a long one cannot squeeze the title away. */}
-              <span className="min-w-0 truncate" title={title}>
+              {/* The title comes first: beside the extension's name it keeps
+                  its own width (up to most of the row) and the name takes
+                  what is left, cut short before the title is. */}
+              <span
+                className={
+                  name !== title
+                    ? "max-w-[70%] min-w-0 shrink-0 truncate"
+                    : "min-w-0 truncate"
+                }
+                title={title}
+              >
                 {title}
               </span>
               {name !== title ? (
                 <span
-                  className="ms-auto min-w-0 max-w-[50%] truncate ps-3 text-xs text-muted-foreground"
+                  className="min-w-0 flex-1 truncate ps-3 text-end text-xs text-muted-foreground"
                   title={name}
                 >
                   {name}

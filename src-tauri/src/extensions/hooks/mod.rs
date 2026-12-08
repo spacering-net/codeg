@@ -1409,6 +1409,43 @@ mod tests {
         assert!(!fx.chain.handles(HookEvent::PermissionRequest));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn hooks_start_not_done_while_codeg_starts_names_the_time_waited() {
+        let fx = Fixture::new();
+        // Codeg's start does not end within the wait; the extension's own
+        // start takes longer still.
+        fx.set_booting(true);
+        let a = fx.add_starting(extension(
+            "acme.a",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        fx.delay_start(&a, Duration::from_secs(9));
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&a.instance)
+        );
+        // The whole window went on Codeg's start, so nothing was left at its
+        // turn; the reason still names the five seconds it was waited for.
+        let HookAction::Failed {
+            failure, message, ..
+        } = &result.trace[0].action
+        else {
+            panic!("not a failure: {:?}", result.trace);
+        };
+        assert_eq!(*failure, HookFailure::NotRunning);
+        let waited_ms: u64 = message
+            .split("did not start within ")
+            .nth(1)
+            .and_then(|rest| rest.split(" ms").next())
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or_else(|| panic!("no wait in {message:?}"));
+        assert!((5000..5100).contains(&waited_ms), "{message}");
+    }
+
     /// `old` as the next activation (`a2`) of its instance.
     fn next_of(old: &ActiveExtension) -> ActiveExtension {
         let mut next = old.clone();

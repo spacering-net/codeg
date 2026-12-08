@@ -2143,11 +2143,7 @@ impl Coordinator {
                     // failed start (unless a stop took its switch over).
                     starting_mark.failed = true;
                     self.set_runtime(&instance, failure_state(&error));
-                    self.host_line(
-                        &instance,
-                        LogLevel::Warn,
-                        &format!("could not start: {error}"),
-                    );
+                    self.host_line(&instance, LogLevel::Warn, &start_failure_line(&error));
                     return Err(error);
                 }
             };
@@ -2174,11 +2170,7 @@ impl Coordinator {
                         )
                         .await;
                     self.set_runtime(&instance, failure_state(&error));
-                    self.host_line(
-                        &instance,
-                        LogLevel::Warn,
-                        &format!("could not start: {error}"),
-                    );
+                    self.host_line(&instance, LogLevel::Warn, &start_failure_line(&error));
                     return Err(error);
                 }
                 // Revoked right after it was published (a stop that took the
@@ -2822,6 +2814,18 @@ fn not_taken(activation: &ActivationRef) -> LifecycleError {
     LifecycleError::StartFailed {
         instance: activation.instance.clone(),
         message: "the process did not take its new settings".to_owned(),
+    }
+}
+
+/// The extension log's line for a start that failed: a node found that is
+/// too old or cannot be used is named, with why (E2E-R-vm N-1), as the
+/// extension's state names it.
+fn start_failure_line(error: &LifecycleError) -> String {
+    match error {
+        LifecycleError::NodeUnavailable {
+            found: Some(found), ..
+        } => format!("could not start: {error} (found: {found})"),
+        _ => format!("could not start: {error}"),
     }
 }
 
@@ -4658,5 +4662,37 @@ mod tests {
             .expect("shutting down");
         assert!(is_unavailable(error));
         assert_eq!(h.fakes.spawned().len(), 1);
+    }
+
+    // E2Efix7 (E2E-R-vm N-1): the extension's log says which node was found
+    // and why it cannot be used, not only that Node.js is needed.
+    #[test]
+    fn runtime_coordinator_start_failure_line_names_the_node_found() {
+        let instance = activation("acme.node", "a1").instance;
+        let unusable = LifecycleError::NodeUnavailable {
+            instance: instance.clone(),
+            required: ">=20".to_owned(),
+            found: Some(
+                r"C:\tools\%x%\node.cmd, which cannot be used: it is a batch file".to_owned(),
+            ),
+        };
+        let line = start_failure_line(&unusable);
+        assert!(line.starts_with("could not start: "), "{line}");
+        assert!(line.contains(r"C:\tools\%x%\node.cmd"), "{line}");
+        assert!(line.contains("cannot be used"), "{line}");
+        assert!(matches!(
+            failure_state(&unusable),
+            RuntimeState::NeedsNode { found: Some(found), .. } if found.contains("cannot be used")
+        ));
+
+        let none = LifecycleError::NodeUnavailable {
+            instance,
+            required: ">=20".to_owned(),
+            found: None,
+        };
+        assert_eq!(
+            start_failure_line(&none),
+            "could not start: extension acme.node needs Node.js >=20"
+        );
     }
 }

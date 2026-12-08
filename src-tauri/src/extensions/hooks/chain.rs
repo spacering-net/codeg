@@ -630,6 +630,11 @@ async fn run_participant_within(
     if remaining(deadline).is_zero() {
         return failed(HookFailure::Timeout, budget_spent());
     }
+    // The waiting began with the startup window, [`STARTUP_WAIT`] before its
+    // end — for a start in progress when the chain began, at the chain's
+    // start — not at this participant's turn: Codeg's own start may have used
+    // the whole window by then, leaving nothing to wait here.
+    let waiting_since = startup_deadline.checked_sub(STARTUP_WAIT);
     // A startup deadline that already passed still takes a process that is
     // up (`timeout_at` polls the start first); it only stops the waiting.
     let startup_deadline = startup_deadline.min(deadline);
@@ -653,11 +658,16 @@ async fn run_participant_within(
             );
         }
         Err(_elapsed) => {
+            // How long it was actually waited for, from when the waiting
+            // began; what was left of the window at this turn can be zero.
+            let waited = waiting_since.map_or(startup, |since| {
+                Instant::now().saturating_duration_since(since)
+            });
             return failed(
                 HookFailure::NotRunning,
                 format!(
                     "the extension's process did not start within {} ms",
-                    startup.as_millis()
+                    waited.as_millis()
                 ),
             );
         }

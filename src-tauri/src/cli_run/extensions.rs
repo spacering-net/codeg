@@ -647,6 +647,7 @@ mod tests {
             source: source_view(),
             enabled: true,
             status: "active".to_owned(),
+            status_message: None,
             runtime: RuntimeState::Running { pid: Some(42) },
             update_available: None,
         }

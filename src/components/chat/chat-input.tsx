@@ -30,6 +30,8 @@ interface ChatInputProps {
   onFocus?: () => void
   onSend: (draft: PromptDraft, modeId?: string | null) => void
   onCancel: () => void
+  /** Pass-through: see `MessageInput.isAdmitting`. */
+  admitting?: boolean
   modes?: SessionModeInfo[]
   configOptions?: SessionConfigOptionInfo[]
   modeLoading?: boolean
@@ -119,6 +121,7 @@ export const ChatInput = memo(function ChatInput({
   onFocus,
   onSend,
   onCancel,
+  admitting = false,
   modes,
   configOptions,
   modeLoading = false,
@@ -224,6 +227,7 @@ export const ChatInput = memo(function ChatInput({
             : (!isConnected && !isPrompting) || selectorsLoading
         }
         isPrompting={isPrompting}
+        isAdmitting={admitting}
         onCancel={onCancel}
         modes={modes}
         configOptions={configOptions}

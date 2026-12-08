@@ -881,6 +881,7 @@ const ConversationTabView = memo(function ConversationTabView({
     handleSetConfigOption,
     handleCancel,
     handleRespondPermission,
+    admitting,
   } = useConnectionLifecycle({
     contextKey: tabId,
     agentType: selectedAgent,
@@ -1312,7 +1313,15 @@ const ConversationTabView = memo(function ConversationTabView({
         if (envelope.type === "feedback_submitted") {
           const { item } = envelope
           if (item.status === "delivered" && item.rewrite) {
-            noteSteerRewrite(effectiveConversationId, item.id, item.rewrite)
+            // What went out, as the live `steering` block shows it: the
+            // turn's end swaps that copy for the persisted one, found by it.
+            noteSteerRewrite(effectiveConversationId, item.id, item.rewrite, {
+              text: item.text,
+              blocks: item.blocks
+                ? contentBlocksFromUserMessage(item.blocks)
+                : null,
+              createdAt: item.created_at,
+            })
           }
         }
       },
@@ -3158,6 +3167,7 @@ const ConversationTabView = memo(function ConversationTabView({
       onFocus={handleFocus}
       onSend={handleSend}
       onCancel={handleCancel}
+      admitting={admitting}
       onRespondPermission={handleRespondPermission}
       onAnswerQuestion={handleAnswerQuestion}
       onAnswerAskQuestion={handleAnswerAskQuestion}
@@ -3304,6 +3314,7 @@ const ConversationTabView = memo(function ConversationTabView({
                 onFocus={handleFocus}
                 onSend={handleSend}
                 onCancel={handleCancel}
+                admitting={admitting}
                 modes={connectionModes}
                 configOptions={connectionConfigOptions}
                 modeLoading={modeLoading}

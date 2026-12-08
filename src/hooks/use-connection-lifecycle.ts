@@ -136,6 +136,14 @@ export interface UseConnectionLifecycleReturn {
   ) => void
   handleCancel: () => void
   handleRespondPermission: (requestId: string, optionId: string) => void
+  /**
+   * A prompt this surface sent is still being admitted — the extensions'
+   * `prompt.before` hooks run before the agent's turn starts, so the
+   * connection does not read `prompting` yet — and a stop would take it back
+   * (`handleCancel` voids it: the backend answers `cancelled`). The composer
+   * offers its stop button meanwhile.
+   */
+  admitting: boolean
 }
 
 /**
@@ -551,6 +559,13 @@ export function useConnectionLifecycle({
           ? (publishedConnectError.detail ?? publishedConnectError.title)
           : null
 
+  // How many of this surface's sends are still waiting for the backend's
+  // answer (`acp_prompt` returns once the prompt is admitted and sent, or
+  // refused). Counted rather than flagged: a second send can overlap the
+  // first's answer.
+  const [sendsInFlight, setSendsInFlight] = useState(0)
+  const admitting = sendsInFlight > 0 && status === "connected"
+
   // sendPrompt, connCancel, connRespondPermission are stable (depend
   // only on actions + contextKey), so these callbacks are effectively stable.
   const handleSend = useCallback(
@@ -574,17 +589,23 @@ export function useConnectionLifecycle({
       touchActivity(contextKey)
       const onTurnInProgress = opts?.onTurnInProgress
       const onSendFailed = opts?.onSendFailed
+      setSendsInFlight((count) => count + 1)
       // Returned (handled: it never rejects) so a draft's first send can hold
       // its selector lock until the prompt was acknowledged or failed.
       return (async () => {
-        const currentModeId = modeIdRef.current
-        if (modeId && modeId !== currentModeId) {
-          await connSetMode(modeId)
-          // Optimistically track selected mode to avoid duplicate set_mode
-          // calls before CurrentModeUpdate arrives from the agent.
-          modeIdRef.current = modeId
+        try {
+          const currentModeId = modeIdRef.current
+          if (modeId && modeId !== currentModeId) {
+            await connSetMode(modeId)
+            // Optimistically track selected mode to avoid duplicate set_mode
+            // calls before CurrentModeUpdate arrives from the agent.
+            modeIdRef.current = modeId
+          }
+          if (!(await sendPrompt(draft.blocks, opts))) opts?.onNotSent?.()
+        } finally {
+          // Answered (sent, held, refused or failed): no longer admitting.
+          setSendsInFlight((count) => Math.max(0, count - 1))
         }
-        if (!(await sendPrompt(draft.blocks, opts))) opts?.onNotSent?.()
       })().catch((e: unknown) => {
         if (e instanceof RewindRefusedError && opts?.onRewindRefused) {
           opts.onRewindRefused(e.reason)
@@ -700,5 +721,6 @@ export function useConnectionLifecycle({
     handleSetConfigOption,
     handleCancel,
     handleRespondPermission,
+    admitting,
   }
 }
