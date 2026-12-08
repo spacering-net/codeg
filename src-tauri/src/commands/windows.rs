@@ -3081,18 +3081,8 @@ pub fn tray_open_bot(app: &AppHandle, bot: i32) {
     }
 }
 
-/// An assistant in the tray's menu (10.10).
 #[cfg(feature = "tauri-runtime")]
-#[derive(Debug, Clone)]
-pub struct TrayBotRow {
-    pub id: i32,
-    /// As the owner named it; empty: the default name.
-    pub name: String,
-    pub primary: bool,
-    pub unread: bool,
-    /// Its face, open-eyed.
-    pub icon: Option<crate::personal_agent::menubar::Rgba>,
-}
+pub use crate::personal_agent::menubar::TrayBotRow;
 
 /// What the tray's menu is built from: the locale, and the latest
 /// assistants (`None`: the menu bar's switch is off — the menu as it was).
@@ -3308,6 +3298,183 @@ pub fn set_dock_badge(app: &RetainedAppHandle, count: u32) {
             tracing::warn!("[Tray] badge not set: {e}");
         }
     });
+}
+
+// ── the personal agent's menu bar on the tray (10.10) ───────────────────────
+
+#[cfg(feature = "tauri-runtime")]
+pub use tray_sink::TraySink;
+
+/// Have the personal agent's engine host draw its menu bar and dock on this
+/// tray when it starts (10.10). Call once at desktop startup, before the
+/// host runs; without it the host draws nothing, as on the server.
+#[cfg(feature = "tauri-runtime")]
+pub fn install_tray_sink() {
+    crate::personal_agent::menubar::install_tray_sink(tray_sink::make);
+}
+
+/// The desktop's tray as the personal agent's menu bar sink. Moved here from
+/// `personal_agent::menubar` for the crate layering: it draws through this
+/// module's tray functions.
+#[cfg(feature = "tauri-runtime")]
+mod tray_sink {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use rand::SeedableRng;
+    use tokio::sync::watch;
+
+    use crate::commands::windows::{self, TrayBotRow};
+    use crate::personal_agent::menubar::{
+        idle_move, load_frames, scaled, Frame, MenuBarSink, Rgba, TrayView, FACE_FRAMES,
+    };
+    use crate::web::event_bridge::RetainedAppHandle;
+
+    /// The bar's frames are drawn this big (18 pt at 2×).
+    const BAR_PX: u32 = 36;
+    /// A menu row's picture: Windows draws it as it is; the others scale.
+    const ROW_PX: u32 = if cfg!(target_os = "windows") {
+        16
+    } else {
+        BAR_PX
+    };
+
+    type Frames = Arc<Vec<Rgba>>;
+
+    #[derive(Default)]
+    struct Drawn {
+        last: Option<TrayView>,
+        /// Each assistant's frames, as last read (cleared with each new
+        /// picture).
+        frames: HashMap<i32, Option<Frames>>,
+    }
+
+    /// The desktop's tray and dock.
+    pub struct TraySink {
+        // The process's one retained handle: this lives on worker threads,
+        // where a bare `AppHandle` must not be cloned or dropped.
+        app: RetainedAppHandle,
+        data_dir: PathBuf,
+        face: watch::Sender<Option<Frames>>,
+        drawn: Mutex<Drawn>,
+    }
+
+    impl TraySink {
+        /// The tray's sink, its face animated on its own task.
+        pub fn new(app: RetainedAppHandle, data_dir: PathBuf) -> Arc<Self> {
+            let (face, rx) = watch::channel(None);
+            tokio::spawn(animate(app.clone(), rx));
+            Arc::new(Self {
+                app,
+                data_dir,
+                face,
+                drawn: Mutex::new(Drawn::default()),
+            })
+        }
+
+        fn frames(&self, drawn: &mut Drawn, bot: i32) -> Option<Frames> {
+            drawn
+                .frames
+                .entry(bot)
+                .or_insert_with(|| load_frames(&self.data_dir, bot, BAR_PX).map(Arc::new))
+                .clone()
+        }
+    }
+
+    impl MenuBarSink for TraySink {
+        fn show(&self, view: &TrayView) {
+            let mut drawn = self.drawn.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = drawn.last.take().unwrap_or_default();
+            if prev.pictures != view.pictures {
+                drawn.frames.clear();
+            }
+            let pictures = prev.pictures != view.pictures;
+            if prev.face != view.face || prev.menubar != view.menubar || pictures {
+                let frames = view.face.and_then(|b| self.frames(&mut drawn, b));
+                self.face.send_replace(frames);
+            }
+            if prev.count != view.count || prev.menubar != view.menubar {
+                windows::set_tray_count(&self.app, view.count);
+            }
+            if prev.recent != view.recent || prev.menubar != view.menubar || pictures {
+                let rows = view.menubar.then(|| {
+                    view.recent
+                        .iter()
+                        .map(|r| TrayBotRow {
+                            id: r.id,
+                            name: r.name.clone(),
+                            primary: r.primary,
+                            unread: r.unread,
+                            icon: self
+                                .frames(&mut drawn, r.id)
+                                .and_then(|f| f.first().map(|open| scaled(open, ROW_PX))),
+                        })
+                        .collect()
+                });
+                windows::set_tray_bots(&self.app, rows);
+            }
+            if prev.badge != view.badge {
+                windows::set_dock_badge(&self.app, view.badge);
+            }
+            drawn.last = Some(view.clone());
+        }
+    }
+
+    /// The tray's face while one is shown: open, and now and then a blink
+    /// or a glance (a single picture stays as it is).
+    async fn animate(app: RetainedAppHandle, mut rx: watch::Receiver<Option<Frames>>) {
+        let mut rng = rand::rngs::StdRng::from_entropy();
+        loop {
+            let frames = rx.borrow_and_update().clone();
+            match &frames {
+                None => windows::set_tray_face(&app, None),
+                Some(f) => {
+                    let at = |frame: Frame| f.get(frame as usize).or_else(|| f.first());
+                    windows::set_tray_face(&app, at(Frame::Open));
+                    if f.len() >= FACE_FRAMES {
+                        'moves: loop {
+                            let (wait, steps) = idle_move(&mut rng);
+                            match changed_within(&mut rx, wait).await {
+                                Some(true) => break 'moves,
+                                None => return,
+                                Some(false) => {}
+                            }
+                            for (frame, hold) in steps {
+                                windows::set_tray_face(&app, at(frame));
+                                match changed_within(&mut rx, hold).await {
+                                    Some(true) => break 'moves,
+                                    None => return,
+                                    Some(false) => {}
+                                }
+                            }
+                            windows::set_tray_face(&app, at(Frame::Open));
+                        }
+                        continue;
+                    }
+                }
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Whether the face changes within `d` (`None`: the tray is gone).
+    async fn changed_within(
+        rx: &mut watch::Receiver<Option<Frames>>,
+        d: std::time::Duration,
+    ) -> Option<bool> {
+        tokio::select! {
+            r = rx.changed() => r.ok().map(|_| true),
+            _ = tokio::time::sleep(d) => Some(false),
+        }
+    }
+
+    /// The tray's sink, as the menu bar is handed it.
+    pub(super) fn make(app: RetainedAppHandle, data_dir: PathBuf) -> Arc<dyn MenuBarSink> {
+        TraySink::new(app, data_dir)
+    }
 }
 
 /// Push the current effective UI locale to the system tray. Called by

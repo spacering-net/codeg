@@ -1,13 +1,18 @@
 //! What `tauri build` puts in the desktop bundle besides codeg.
 //!
-//! The Tauri CLI bundles every binary target whose `required-features` are
-//! all among the features it builds with — its own `--features`,
-//! `tauri/custom-protocol` and the config's `build.features`, never the
-//! manifest's defaults — and then adds the `default-run` one. A target that
-//! requires no feature is bundled, compiled with the desktop's features: the
-//! standalone server would ride along whole, and the MCP companion's desktop
-//! build would replace the sidecar meant to ship in its place. So every binary
-//! target but codeg must require a feature `tauri build` is never given.
+//! The Tauri CLI bundles every binary target of this package (the workspace
+//! root, `codeg`) whose `required-features` are all among the features it
+//! builds with — its own `--features`, `tauri/custom-protocol` and the
+//! config's `build.features`, never the manifest's defaults — and then adds
+//! the `default-run` one. A target that requires no feature is bundled,
+//! compiled with the desktop's features: the standalone server would ride
+//! along whole. So every binary target but codeg must require a feature
+//! `tauri build` is never given.
+//!
+//! The sidecars (`codeg-mcp`, `codeg-computer-helper`, `codeg-cli`) are no
+//! targets of this package: each is the binary of a workspace package of its
+//! own under `apps/`, which `tauri build` never compiles, built by
+//! `scripts/prepare-sidecars.mjs` instead.
 
 use std::path::Path;
 
@@ -79,10 +84,59 @@ fn only_codeg_is_a_binary_target_tauri_build_bundles() {
              compiled with the desktop's features and put in the desktop bundle"
         );
     }
-    assert!(
-        others >= 4,
-        "codeg-server, codeg-mcp, the helper and codeg-cli"
-    );
+    assert!(others >= 1, "codeg-server");
+}
+
+/// The binary target names of the workspace package at `dir`: its `[[bin]]`
+/// entries, or the package's own name for an implicit `src/main.rs`.
+fn package_bins(dir: &Path) -> (String, Vec<String>) {
+    let manifest: toml::Table = std::fs::read_to_string(dir.join("Cargo.toml"))
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .parse()
+        .unwrap();
+    let package = manifest["package"]["name"].as_str().unwrap().to_string();
+    let mut bins: Vec<String> = manifest
+        .get("bin")
+        .and_then(toml::Value::as_array)
+        .map(|bins| {
+            bins.iter()
+                .map(|b| b["name"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    if bins.is_empty() && dir.join("src/main.rs").is_file() {
+        bins.push(package.clone());
+    }
+    (package, bins)
+}
+
+/// Each sidecar is the binary of the workspace package named like it, and
+/// none is a binary target of this package any more, where `tauri build`
+/// would compile it with the desktop's features.
+#[test]
+fn every_sidecar_is_a_workspace_package_of_its_own() {
+    let manifest: toml::Table = std::fs::read_to_string(root().join("Cargo.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let root_bins: Vec<&str> = manifest["bin"]
+        .as_array()
+        .expect("[[bin]] targets")
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    for sidecar in ["codeg-mcp", "codeg-computer-helper", "codeg-cli"] {
+        assert!(
+            !root_bins.contains(&sidecar),
+            "`{sidecar}` is a binary target of codeg again: {root_bins:?}"
+        );
+        let (package, bins) = package_bins(&root().join("apps").join(sidecar));
+        assert_eq!(package, sidecar);
+        assert!(
+            bins.iter().any(|b| b == sidecar),
+            "apps/{sidecar} builds no `{sidecar}` binary: {bins:?}"
+        );
+    }
 }
 
 /// The desktop bundle carries `codeg-cli` as a sidecar, so the desktop user
@@ -98,13 +152,17 @@ fn codeg_cli_is_a_sidecar_everywhere_the_desktop_build_looks() {
         .find(|l| l.starts_with("const BIN_NAMES"))
         .expect("BIN_NAMES");
     assert!(bin_names.contains("\"codeg-cli\""), "{bin_names}");
-    let features = prepare
-        .lines()
-        .find(|l| l.starts_with("const FEATURES"))
-        .expect("FEATURES");
-    for feature in ["mcp-bin", "computer-helper", "cli-bin"] {
-        assert!(features.contains(feature), "{features} lacks {feature}");
+    for sidecar in ["codeg-mcp", "codeg-computer-helper"] {
+        assert!(
+            bin_names.contains(&format!("\"{sidecar}\"")),
+            "{bin_names} lacks {sidecar}"
+        );
     }
+    // Each name is built as the package of that name (`-p <name>`).
+    assert!(
+        prepare.contains(r#"BIN_NAMES.flatMap((name) => ["-p", name])"#),
+        "prepare-sidecars builds the sidecars by package"
+    );
     for config in ["tauri.conf.json", "tauri.macos.conf.json"] {
         let json: serde_json::Value = serde_json::from_str(&read(config)).unwrap();
         let bins: Vec<&str> = json["bundle"]["externalBin"]

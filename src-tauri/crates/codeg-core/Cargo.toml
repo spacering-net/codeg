@@ -1,0 +1,75 @@
+[package]
+name = "codeg-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[features]
+default = []
+# The desktop runtime's code paths (Tauri commands, the tray, …); the root
+# package's `tauri-runtime` turns this on.
+tauri-runtime = ["dep:keyring", "dep:tauri", "dep:tauri-plugin-notification"]
+# Test scaffolding the crates above use in their tests.
+test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils"]
+
+[dependencies]
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+codeg-db-schema = { workspace = true }
+codeg-history = { workspace = true }
+codeg-macros = { workspace = true }
+agent-client-protocol = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+cron = { workspace = true }
+dirs = { workspace = true }
+futures = { workspace = true }
+http = { workspace = true }
+iana-time-zone = { workspace = true }
+ignore = { workspace = true }
+image = { workspace = true }
+keyring = { workspace = true, optional = true }
+kill_tree = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+sea-orm = { workspace = true }
+sea-orm-migration = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
+uuid = { workspace = true }
+walkdir = { workspace = true }
+which = { workspace = true }
+
+# Notifications go through the plugin except on macOS (mac-notification-sys).
+[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))'.dependencies]
+tauri-plugin-notification = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }
+codeg-mcp = { workspace = true }
+tempfile = { workspace = true }
+temp-env = { workspace = true }
+codeg-base = { workspace = true, features = ["test-utils"] }
+codeg-protocol = { workspace = true, features = ["test-utils"] }
+codeg-db-schema = { workspace = true, features = ["test-utils"] }
+codeg-history = { workspace = true, features = ["test-utils"] }

@@ -52,15 +52,15 @@
 // Everything below them touches a webview, and so is desktop-only: server mode
 // renders a "browser tab" as an iframe in the user's own browser, which this
 // process has no handle on at all.
-pub mod agent;
+pub use codeg_protocol::browser::{agent, console, eval};
+// The request and answer types live in `codeg_protocol`; the pipeline that
+// crops, scales and encodes a screenshot stays here.
 pub mod capture;
-pub mod console;
-pub mod eval;
 // The terminal that prints a dev server's address runs in both runtimes, so
 // the watch that notices it does too — `service_url` is pure text work and
 // `services` is a socket probe plus an event; neither touches a webview.
-pub mod service_url;
-pub mod services;
+pub use codeg_acp::browser::service_url;
+pub use codeg_acp::browser::services;
 pub mod types;
 
 #[cfg(feature = "tauri-runtime")]

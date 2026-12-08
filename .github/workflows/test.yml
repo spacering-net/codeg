@@ -78,46 +78,54 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, macos-latest, windows-latest]
-        mode: [desktop, server, cli]
-        # macOS only runs the desktop cell; server and cli are covered by
-        # the Linux and Windows cells.
+        mode: [desktop, server, crates]
+        # macOS runs no server cell; the server is covered by the Linux and
+        # Windows cells.
         exclude:
           - os: macos-latest
             mode: server
-          - os: macos-latest
-            mode: cli
         include:
           - mode: desktop
-            # `test-utils` exposes test scaffolding (AppState::new_for_test,
-            # EventEmitter::test_web_only, ConnectionManager::insert_test_connection,
-            # parser `with_base_dir`, `db::test_helpers`) for integration tests
-            # under `tests/`. Without the flag those items are physically
-            # uncompiled, so integration tests would fail to link.
-            cargo_args: "--features test-utils"
+            # The app's package and the crates split out of its middle layer
+            # (phase 3), tested together in desktop mode: `codeg`'s default
+            # `tauri-runtime` and its `test-utils` turn on the same features
+            # in each of them. `test-utils` exposes test scaffolding
+            # (AppState::new_for_test, EventEmitter::test_web_only,
+            # ConnectionManager::insert_test_connection, parser `with_base_dir`,
+            # `db::test_helpers`) for the integration tests under `tests/`.
+            # Without the flag those items are physically uncompiled, so
+            # integration tests would fail to link.
+            cargo_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --features codeg/test-utils"
             # Desktop clippy must lint integration tests too, so it picks up
             # `--all-targets`. test-utils is already on, so tests compile.
-            clippy_args: "--all-targets --features test-utils"
+            clippy_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --all-targets --features codeg/test-utils"
           - mode: server
-            # Server build is feature-gated off the Tauri runtime; no
-            # need for webkit/appindicator system libs. `--lib` skips
-            # integration tests for `cargo test`, so `test-utils` is not
-            # required here.
-            cargo_args: "--no-default-features --features server-bin --bin codeg-server --lib"
+            # Server build is feature-gated off the Tauri runtime; no need for
+            # webkit/appindicator system libs. The same packages as the
+            # desktop cell, without `tauri-runtime`: `--lib --bins` runs each
+            # library's unit tests and builds `codeg-server` (`--bins` skips
+            # the desktop `codeg` binary by its required feature; only the
+            # root package has binaries) and leaves out the integration
+            # tests, so `test-utils` is not required here.
+            cargo_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --no-default-features --features codeg/server-bin --lib --bins"
             # Server clippy intentionally skips `--all-targets`: integration
-            # tests are already linted in the desktop cells, and pulling
-            # them in here would force `test-utils` (a test-only feature)
-            # into the server build matrix. Lint scope here is lib + the
-            # codeg-server binary, which is exactly the cfg-gated surface
-            # that this cell exists to verify.
-            clippy_args: "--no-default-features --features server-bin --bin codeg-server --lib"
-          - mode: cli
-            # The `codeg-cli` client (`src/cli/`), which only `cli-bin`
-            # compiles: the server cells leave it out, and the Windows
-            # desktop cell only builds its tests (`--no-run`), so without
-            # this cell they would never run on Windows. The runtime side
-            # (`cli_run`) is in the lib, which the server cells test already.
-            cargo_args: "--no-default-features --features cli-bin --lib cli::"
-            clippy_args: "--no-default-features --features cli-bin --bin codeg-cli --lib"
+            # tests are already linted in the desktop cells, and pulling them
+            # in here would force `test-utils` (a test-only feature) into the
+            # server build matrix. Lint scope here is the libraries + the
+            # codeg-server binary, which is exactly the cfg-gated surface that
+            # this cell exists to verify.
+            clippy_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --no-default-features --features codeg/server-bin --lib --bins"
+          - mode: crates
+            # Every other workspace member: the crates split out below the
+            # app's middle layer (`crates/codeg-{base,protocol,db-schema,
+            # history}`) and the programs `codeg-mcp`, `codeg-cli` and
+            # `codeg-computer-helper` (`apps/`). None of them reaches the
+            # Tauri runtime, so no system libraries are needed, and the
+            # Windows cell runs these tests too. `codeg-history/test-utils`
+            # is the parser scaffolding (`with_base_dir`) its snapshot tests
+            # use.
+            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --features codeg-history/test-utils"
+            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --all-targets --features codeg-history/test-utils"
     steps:
       - uses: actions/checkout@v4
 
@@ -146,13 +154,16 @@ jobs:
         # allocation beyond it just fails. The desktop cell's rustc processes
         # for codeg_lib and its lib tests ran the 16 GB runner out of it
         # ("rustc-LLVM ERROR: out of memory" while compiling `codeg` (lib
-        # test)). A 16 GB pagefile on the temporary D: drive raises the limit
-        # without a reboot.
+        # test)). A 16 GB pagefile raises the limit without a reboot. On C:,
+        # not the temporary D: drive: on some runners D: refuses it (the
+        # action logs `SetPageFileSize ... "The operation completed
+        # successfully"`, al-cheb/configure-pagefile-action#18) and the step
+        # carries on without one. Success logs `PageFile: <size> / <size>`.
         if: runner.os == 'Windows'
         uses: al-cheb/configure-pagefile-action@v1.5
         with:
           minimum-size: 16GB
-          disk-root: "D:"
+          disk-root: "C:"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -201,6 +212,18 @@ jobs:
         # advisories are cleared.
         working-directory: src-tauri
         run: cargo clippy ${{ matrix.clippy_args }} -- -D warnings
+
+      - name: Workspace crate boundaries and tracing targets
+        # The workspace's dependency direction (see the script), the server
+        # build without tauri, and every tracing macro under `crates/` and
+        # `apps/` keeping the `codeg_lib::…` target it had before the split
+        # (saved log filters match on it). Resolution and text checks only,
+        # no per-OS variance: Linux only.
+        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'crates'
+        working-directory: src-tauri
+        run: |
+          bash scripts/check-crate-boundaries.sh
+          python3 scripts/check_tracing_targets.py
 
       - name: Web handlers must route through commands/*_core
         # Lock in the dedup from Phase 8: web/handlers/{folders,conversations}.rs
