@@ -922,7 +922,13 @@ pub fn recover(
             match fs::remove_file(&path) {
                 Ok(()) => report.snapshots_removed += 1,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(InstallError::Io { path, error }),
+                // Like a directory it cannot move: kept for the next
+                // startup, never a reason to start no extension at all.
+                Err(error) => tracing::warn!(
+                    target: "codeg_lib::harness::extensions::store",
+                    "[extensions] the old settings snapshot {} stays until the next startup: {error}",
+                    path.display()
+                ),
             }
         }
     }
