@@ -892,11 +892,15 @@ mod tests {
     use std::collections::BTreeSet;
 
     use codeg_extension::ids::RecordGeneration;
+    use codeg_extension::install::overrides::NPM_REGISTRY_ENV;
     use codeg_extension::layout::ExtensionsLayout;
     use codeg_extension::testing::{ext_id, instance};
+    use codeg_harness::harness::extensions::sources::index::INDEXES_SETTINGS_KEY;
+    use codeg_harness::harness::extensions::sources::npm::NPM_SETTINGS_KEY;
 
     use super::*;
     use crate::app_state::AppState;
+    use crate::db::service::app_metadata_service;
 
     #[test]
     fn extensions_disabled_error_carries_the_ext_error() {
@@ -964,12 +968,67 @@ mod tests {
             .collect()
     }
 
+    /// The `_core` functions whose body does not start with
+    /// `require_enabled(host)?;`: a refusal that comes after some work would
+    /// still answer "disabled" while having done it, which the calls below
+    /// cannot always see.
+    fn core_functions_not_guarded_first() -> Vec<String> {
+        let lines: Vec<&str> = include_str!("extensions.rs").lines().collect();
+        let mut unguarded = Vec::new();
+        for (at, line) in lines.iter().enumerate() {
+            let Some(name) = line
+                .strip_prefix("pub async fn ")
+                .and_then(|rest| rest.split('(').next())
+            else {
+                continue;
+            };
+            if !(name.starts_with("extensions_") && name.ends_with("_core")) {
+                continue;
+            }
+            // The first line of the body: the one after the line that ends
+            // the signature with `{`.
+            let first = lines[at..]
+                .iter()
+                .position(|line| line.trim_end().ends_with('{'))
+                .and_then(|open| lines.get(at + open + 1))
+                .map(|line| line.trim());
+            if first != Some("require_enabled(host)?;") {
+                unguarded.push(name.to_owned());
+            }
+        }
+        unguarded
+    }
+
+    /// The stored npm registry and index list.
+    async fn stored_source_settings(
+        conn: &sea_orm::DatabaseConnection,
+    ) -> Vec<(&'static str, Option<String>)> {
+        let mut values = Vec::new();
+        for key in [NPM_SETTINGS_KEY, INDEXES_SETTINGS_KEY] {
+            let value = app_metadata_service::get_value(conn, key)
+                .await
+                .expect("read the source settings");
+            values.push((key, value));
+        }
+        values
+    }
+
     #[tokio::test]
     async fn extensions_every_command_refuses_while_switch_off() {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let dir = tempfile::tempdir().expect("tempdir");
-        let state = AppState::new_for_test(db, dir.path().to_path_buf());
+        // The installer captures the source overrides when it is built. An
+        // npm registry override that fails validation (it has a query) makes
+        // the npm commands stop before Codeg's secret store, should a refusal
+        // ever go missing: the npm token store is the real keyring or
+        // `tokens.json` outside the harness crate's own tests.
+        let state = temp_env::with_vars(
+            [(NPM_REGISTRY_ENV, Some("http://127.0.0.1:9/?refused"))],
+            || AppState::new_for_test(db, dir.path().to_path_buf()),
+        );
         let host: &ExtensionHost = &state.extensions;
+        assert_eq!(core_functions_not_guarded_first(), Vec::<String>::new());
+        let settings_before = stored_source_settings(&state.db.conn).await;
         assert!(
             !host.is_enabled(),
             "new_for_test starts with the switch off"
@@ -1057,8 +1116,9 @@ mod tests {
         refused!(extensions_index_remove_core(index_url()));
         refused!(extensions_index_refresh_core(None));
         refused!(extensions_index_entries_core(index_url()));
+        // Invalid (a query) so that even a missing refusal stores nothing.
         refused!(extensions_npm_set_registry_core(Some(
-            "http://127.0.0.1:9/".to_owned()
+            "http://127.0.0.1:9/?refused".to_owned()
         )));
         refused!(extensions_npm_set_token_core(Some("npm_token".to_owned())));
         refused!(extensions_dev_link_core(dev_folder.clone(), None));
@@ -1076,5 +1136,10 @@ mod tests {
         assert!(host.installer().dev_links().is_empty());
         assert!(host.installer().update_statuses().is_empty());
         assert!(!dir.path().join("dev-link").exists());
+        // Nor were the npm registry or the index list stored.
+        assert_eq!(
+            stored_source_settings(&state.db.conn).await,
+            settings_before
+        );
     }
 }
