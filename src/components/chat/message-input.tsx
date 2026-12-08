@@ -159,7 +159,16 @@ import { useComposerMentionLabels } from "@/components/chat/composer/use-compose
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
 import { ExtensionAttachmentSourceItems } from "@/components/extensions/mounts/attachment-sources"
 import { ExtensionComposerActions } from "@/components/extensions/mounts/composer-actions"
-import { ExtensionSlashCommandRows } from "@/components/extensions/mounts/slash-commands"
+import {
+  ExtensionSlashCommandRows,
+  slashMenuEntryAt,
+  useExtensionSlashCommandRows,
+  type ExtensionSlashCommandRow,
+} from "@/components/extensions/mounts/slash-commands"
+import type {
+  AttachmentResolveResult,
+  SlashCommandResult,
+} from "@/lib/extensions/types.gen"
 import { ComposerImageThumbnails } from "@/components/chat/composer/composer-image-thumbnails"
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
@@ -519,7 +528,34 @@ export function MessageInput({
     hasUploadingImage,
     hydrateFromBlocks,
     imagePromptBlocks,
+    appendTextSnapshotAttachment,
   } = attach
+
+  // Extension mount points' edits to the draft (plan §8.5). An attachment
+  // source's snapshot arrives after the "+" menu closed: it is attached only
+  // while the input is still on the conversation it was chosen in (the
+  // callback below is the one the item was chosen with). A button's text goes
+  // in at the caret. Neither sends anything.
+  const latestConversationIdRef = useRef(conversationId)
+  useEffect(() => {
+    latestConversationIdRef.current = conversationId
+  })
+  const handleExtensionAttach = useCallback(
+    (attachment: AttachmentResolveResult) => {
+      if (latestConversationIdRef.current !== conversationId) return
+      appendTextSnapshotAttachment(attachment)
+      const editor = editorRef.current?.getEditor()
+      if (editor) setComposerEmpty(isComposerEmpty(editor))
+    },
+    [appendTextSnapshotAttachment, conversationId]
+  )
+  const handleExtensionInsertText = useCallback((text: string) => {
+    const handle = editorRef.current
+    const editor = handle?.getEditor()
+    if (!handle || !editor) return
+    handle.insertTextAtCursor(text)
+    setComposerEmpty(isComposerEmpty(editor))
+  }, [])
   const menuShortcuts = useComposerShortcuts({
     editorRef,
     agentType: agentType ?? null,
@@ -1094,8 +1130,57 @@ export function MessageInput({
     slashTriggerChar,
     slashFilter,
   ])
+  // Extension slash commands (plan §8.5), after the agent's commands and the
+  // disk skills; only on `/`. Handled in Codeg: choosing one removes its
+  // `/name args` text and asks the extension, whose answer edits the draft
+  // here (or runs a command / opens a panel there). Nothing is sent. While
+  // extensions are off there are none and the menu behaves as before.
+  // Where an `insertText` answer goes: the spot the `/name args` text was
+  // removed from, while the document is still the one it was removed from
+  // (else the caret).
+  const extensionSlashSpotRef = useRef<{
+    doc: Editor["state"]["doc"]
+    pos: number
+  } | null>(null)
+  const applyExtensionSlashResult = useCallback(
+    (result: SlashCommandResult) => {
+      const handle = editorRef.current
+      const editor = handle?.getEditor()
+      const spot = extensionSlashSpotRef.current
+      extensionSlashSpotRef.current = null
+      if (!handle || !editor) return
+      if (result.kind === "replaceDraft") {
+        handle.setText(result.text)
+        handle.focus()
+      } else if (result.kind === "insertText") {
+        if (spot && spot.doc === editor.state.doc) {
+          editor.chain().setTextSelection(spot.pos).run()
+        }
+        // `\n` → hard breaks, as a paste or a quick message inserts.
+        handle.insertTextAtCursor(result.text)
+      } else {
+        // `clear`: the `/name args` text is already gone.
+        editor.commands.focus()
+      }
+      setComposerEmpty(isComposerEmpty(editor))
+    },
+    []
+  )
+  const {
+    rows: extensionSlashRows,
+    available: extensionSlashAvailable,
+    choose: chooseExtensionSlash,
+  } = useExtensionSlashCommandRows({
+    filter: slashFilter,
+    conversationId: conversationId ?? null,
+    folderPath: defaultPath ?? null,
+    active: slashMenuOpen && slashTriggerChar === "/",
+    onResult: applyExtensionSlashResult,
+  })
   const slashAutocompleteCount =
-    filteredSlashCommands.length + filteredSlashSkills.length
+    filteredSlashCommands.length +
+    filteredSlashSkills.length +
+    extensionSlashRows.length
   // `/` is fed by the agent's own command list, which only exists once the
   // connection is up — so while it is being established the panel shows a
   // loading row rather than nothing at all. Disk skills (Codex's `$` list,
@@ -1187,11 +1272,14 @@ export function MessageInput({
     // closing on empty would strand a trigger typed before the scan lands. Left
     // open, the panel simply stays hidden until the skills arrive and then fills
     // itself in — no second keystroke needed.
+    // Extension commands (plan §8.5) keep it open as well: they exist
+    // without any connection.
     if (
       trigger === "/" &&
       skillTrigger !== "/" &&
       slashCommands.length === 0 &&
-      !commandsLoading
+      !commandsLoading &&
+      !extensionSlashAvailable
     ) {
       return close()
     }
@@ -1199,7 +1287,12 @@ export function MessageInput({
     setSlashFilter(match[3])
     setSlashSelectedIndex(0)
     setSlashMenuOpen(true)
-  }, [slashCommands.length, commandsLoading, skillTrigger])
+  }, [
+    slashCommands.length,
+    commandsLoading,
+    skillTrigger,
+    extensionSlashAvailable,
+  ])
 
   useEffect(() => {
     detectSlashTriggerRef.current = detectSlashTrigger
@@ -1281,6 +1374,48 @@ export function MessageInput({
       replaceTriggerWithReference(skillToReference(skill, skillPrefix))
     },
     [replaceTriggerWithReference, skillPrefix]
+  )
+
+  // An extension slash command (plan §8.5): remove the live `/…` token and the
+  // rest of its line (the command's `args`) first, close the menu, then ask
+  // the extension with the draft as it was. Its answer comes back through
+  // `applyExtensionSlashResult`; nothing is sent to the agent.
+  const handleExtensionSlashSelect = useCallback(
+    (row: ExtensionSlashCommandRow) => {
+      const editor = editorRef.current?.getEditor()
+      if (!editor) return
+      const draft = serializeDocToText(editor.state.doc)
+      const { $from } = editor.state.selection
+      const before = $from.parent.textBetween(
+        0,
+        $from.parentOffset,
+        undefined,
+        " "
+      )
+      const match = before.match(/(^|\s)([/$])(\S*)$/)
+      // One character per inline leaf (a badge, a hard break), so string
+      // offsets are document offsets; the line ends at the first leaf.
+      const rest = $from.parent.textBetween(
+        $from.parentOffset,
+        $from.parent.content.size,
+        undefined,
+        "\n"
+      )
+      const lineEnd = rest.indexOf("\n")
+      const argsText = lineEnd === -1 ? rest : rest.slice(0, lineEnd)
+      const from = match
+        ? $from.pos - (match[2].length + match[3].length)
+        : $from.pos
+      const to = $from.pos + argsText.length
+      if (to > from) {
+        editor.chain().focus().deleteRange({ from, to }).run()
+      }
+      extensionSlashSpotRef.current = { doc: editor.state.doc, pos: from }
+      setComposerEmpty(isComposerEmpty(editor))
+      closeSlashMenu()
+      chooseExtensionSlash(row, { args: argsText.trim(), draft })
+    },
+    [closeSlashMenu, chooseExtensionSlash]
   )
 
   // Plain-text rendering of the editor's current selection, for the right-click
@@ -1889,15 +2024,22 @@ export function MessageInput({
         return true
       }
       if (event.key === "Enter" || event.key === "Tab") {
-        // The merged list is [commands, skills].
-        if (slashSelectedIndex < filteredSlashCommands.length) {
-          handleSlashSelect(filteredSlashCommands[slashSelectedIndex])
-        } else {
-          const skill =
-            filteredSlashSkills[
-              slashSelectedIndex - filteredSlashCommands.length
-            ]
+        // The merged list is [commands, skills, extension commands].
+        const entry = slashMenuEntryAt(
+          slashSelectedIndex,
+          {
+            commands: filteredSlashCommands.length,
+            skills: filteredSlashSkills.length,
+          },
+          extensionSlashRows
+        )
+        if (entry?.kind === "command") {
+          handleSlashSelect(filteredSlashCommands[entry.index])
+        } else if (entry?.kind === "skill") {
+          const skill = filteredSlashSkills[entry.index]
           if (skill) handleSkillAutocompleteSelect(skill)
+        } else if (entry?.kind === "extension") {
+          handleExtensionSlashSelect(entry.row)
         }
         return true
       }
@@ -1909,8 +2051,10 @@ export function MessageInput({
       slashSelectedIndex,
       filteredSlashCommands,
       filteredSlashSkills,
+      extensionSlashRows,
       handleSlashSelect,
       handleSkillAutocompleteSelect,
+      handleExtensionSlashSelect,
       closeSlashMenu,
     ]
   )
@@ -2199,6 +2343,13 @@ export function MessageInput({
               filter={slashFilter}
               conversationId={conversationId ?? null}
               folderPath={defaultPath ?? null}
+              rows={extensionSlashRows}
+              selectedIndex={
+                slashSelectedIndex -
+                filteredSlashCommands.length -
+                filteredSlashSkills.length
+              }
+              onChoose={handleExtensionSlashSelect}
             />
           </div>
         </div>
@@ -2329,6 +2480,7 @@ export function MessageInput({
                       <ExtensionAttachmentSourceItems
                         conversationId={conversationId ?? null}
                         folderPath={defaultPath ?? null}
+                        onAttach={handleExtensionAttach}
                       />
                     }
                   />
@@ -2352,6 +2504,7 @@ export function MessageInput({
                     conversationId={conversationId ?? null}
                     folderPath={defaultPath ?? null}
                     disabled={disabled}
+                    onInsertText={handleExtensionInsertText}
                   />
                 </div>
                 <div className="shrink-0">{actionButtons}</div>
