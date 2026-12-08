@@ -76,6 +76,7 @@ my-board/                  project root
   build.mjs                esbuild: assembles dist/
   src/index.ts             the process        -> dist/dist/index.js
   src/mcp/<name>.ts        MCP server scripts -> dist/mcp/<name>.js
+  src/ui/<name>.html + .ts iframe panel pages -> dist/ui/<name>.html
   panels/ media/ locales/  copied as they are -> dist/panels/ …
   dist/                    THE PACKAGE: codeg-extension.json at its root
 ```
@@ -89,8 +90,8 @@ my-board/                  project root
   project's `package.json` — the bundles are CommonJS.
 - The template's `build.mjs` copies `codeg-extension.json`, `README.md`,
   `panels/`, `media/`, `locales/`, bundles `src/index.ts` and `src/mcp/*.ts`,
-  and writes `dist/package.json` (name, version, `files`). It does **not**
-  build iframe panels; add that step yourself (§8.2).
+  builds every iframe panel (§8.2), and writes `dist/package.json` (name,
+  version, `files`).
 
 ## 3. The manifest
 
@@ -430,28 +431,14 @@ async function main(): Promise<void> {
 void main()
 ```
 
-The template's `build.mjs` does not build frames. Add this to it **before**
-the line `const files = readdirSync(OUT)` (the `dist/package.json` step lists
-what is in `dist/` at that point, and npm publishes only that), keeping `src/ui/<name>.html` as the page (with a
-`<div id="root"></div>` and a `</body>`) and `src/ui/<name>.ts` as its script:
-
-```js
-for (const name of existsSync("src/ui") ? readdirSync("src/ui") : []) {
-  if (!name.endsWith(".html")) continue
-  const result = await build({
-    entryPoints: [join("src/ui", name.replace(/\.html$/, ".ts"))],
-    bundle: true, write: false, platform: "browser", format: "iife", target: "es2020", minify: true,
-  })
-  const code = result.outputFiles[0].text.replace(/<\/script/gi, "<\\/script")
-  const html = readFileSync(join("src/ui", name), "utf8")
-  mkdirSync(join(OUT, "ui"), { recursive: true })
-  writeFileSync(join(OUT, "ui", name), html.replace("</body>", `<script>${code}</script>\n</body>`))
-}
-```
-
-(`writeFileSync`, `readFileSync`, `readdirSync`, `mkdirSync`, `existsSync`
-and `join` are already imported there.) A frame panel makes the extension a
-code extension even without `runtime`; `request` needs `runtime`.
+The template's `build.mjs` builds every `"ui": "frame"` panel of the
+manifest: for `"entry": "ui/board.html"` it bundles `src/ui/board.ts` for the
+browser (an IIFE, minified) and inlines it before `</body>` of
+`src/ui/board.html` (keep a `<div id="root"></div>` and a `</body>` there; a
+bare page is used when the file is missing), writing `dist/ui/board.html`.
+A page without a `.ts` script is copied as it is. Nothing to add to the build.
+A frame panel makes the extension a code extension even without `runtime`;
+`request` needs `runtime`.
 
 ## 9. Model tools
 

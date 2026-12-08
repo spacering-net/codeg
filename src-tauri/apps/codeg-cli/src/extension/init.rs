@@ -17,7 +17,9 @@
 //! project root holds the sources and the manifest, and `npm run build`
 //! writes the whole installable package to `dist/` (the manifest, static
 //! folders, `src/index.ts` as `dist/dist/index.js`, `src/mcp/*.ts` as
-//! `dist/mcp/*.js`, CommonJS). `validate`, `pack` and `dev` take `dist`.
+//! `dist/mcp/*.js`, CommonJS; each `"ui": "frame"` panel's `src/<entry>`
+//! page with its `.ts` script bundled and inlined). `validate`, `pack` and
+//! `dev` take `dist`.
 
 use std::fs;
 use std::io;
@@ -620,5 +622,22 @@ mod tests {
         let rendered = render_with("\"{{sdk}}\"", "acme.board", "Board", "file:C:\\sdk\\a.tgz");
         let value: serde_json::Value = serde_json::from_str(&rendered).expect("JSON string");
         assert_eq!(value, "file:C:\\sdk\\a.tgz");
+    }
+
+    #[test]
+    fn init_build_script_builds_frame_panels() {
+        // The template's build turns every `"ui": "frame"` panel into one
+        // self-contained page, before `dist/package.json` lists `dist/`.
+        let script = include_str!("templates/common/build.mjs");
+        let frames = script
+            .find(r#"panel.ui === "frame""#)
+            .expect("the build reads the frame panels from the manifest");
+        let listing = script
+            .find("const files = readdirSync(OUT)")
+            .expect("dist/package.json lists dist/");
+        assert!(frames < listing, "frames are built before the listing");
+        assert!(script.contains(r#"platform: "browser""#));
+        assert!(script.contains(r#"format: "iife""#));
+        assert!(script.contains("</body>"));
     }
 }
