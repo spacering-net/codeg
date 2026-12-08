@@ -1,0 +1,23 @@
+[package]
+name = "codeg-db-schema"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg's database schema: the SeaORM entities and the migrations"
+
+[features]
+# Nothing yet; the root package's `test-utils` forwards here.
+test-utils = []
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+sea-orm = { workspace = true }
+sea-orm-migration = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

@@ -57,9 +57,9 @@ use super::wire::{
 };
 use super::worktree::RunWorktree;
 
-/// Owner label of every CLI connection: not a window, so closing one never
-/// takes a run with it (`disconnect_by_owner_window`).
-pub const CLI_OWNER_LABEL: &str = "cli";
+pub use codeg_protocol::cli_run::service::*;
+
+pub use super::CLI_OWNER_LABEL;
 
 /// How long a reservation waits for its `start` — room to upload a 10 MiB
 /// prompt over a slow link.
@@ -76,8 +76,6 @@ const MAX_EVENTS_PER_RUN: usize = 10_000;
 /// Longest a poll waits for something new.
 const MAX_POLL_WAIT: Duration = Duration::from_secs(25);
 
-/// Prompt text (prompt + stdin) a run accepts.
-pub const MAX_PROMPT_BYTES: usize = 10 * 1024 * 1024;
 
 /// How long the launch waits for the agent's initial selectors before it
 /// checks explicit selections against them.
@@ -106,9 +104,8 @@ const LOST_TURN_SEQ: u64 = 0;
 /// run from inside that one would be 2.
 const MAX_DEPTH: u8 = 1;
 
-/// The fewest characters of a run id `cli_run_find` takes, and the most runs
-/// it answers with.
-pub const MIN_RUN_PREFIX: usize = 8;
+/// The most runs `cli_run_find` answers with (the fewest characters of a run
+/// id it takes is [`MIN_RUN_PREFIX`]).
 const MAX_FOUND_RUNS: usize = 20;
 
 /// How the desktop runtime brings a conversation to the front (`--open`).
@@ -1821,7 +1818,7 @@ impl CliRunService {
                             .claim_turn_status(turn.seq, TurnStatusWriter::CliFallback);
                     }
                     // The connection was spawned with this emitter.
-                    crate::web::event_bridge::emit_with_state(
+                    crate::acp::emit::emit_with_state(
                         state,
                         &self.emitter,
                         AcpEvent::ConversationStatusChanged {
@@ -3173,7 +3170,8 @@ mod tests {
     use crate::acp::types::{SessionConfigSelectInfo, SessionConfigSelectOptionInfo};
     use crate::acp::EventBusMetrics;
     use crate::db::test_helpers;
-    use crate::web::event_bridge::{emit_with_state, WebEventBroadcaster};
+    use crate::acp::emit::emit_with_state;
+    use crate::web::event_bridge::WebEventBroadcaster;
 
     type SetterAnswer = dyn Fn(&ConnectionCommand) -> Result<SetterOutcome, String> + Send + Sync;
 

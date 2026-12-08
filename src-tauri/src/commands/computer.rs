@@ -61,7 +61,7 @@ use crate::acp::computer_tools::{
     stale_capture_note, stale_snapshot_note, ClipboardOp, ComputerActOutcome, ComputerAppsOutcome,
     ComputerCaptureOutcome, ComputerClipboardOutcome, ComputerLaunchOutcome,
     ComputerSnapshotOutcome, ComputerToolAccess, ComputerToolsConfig, ComputerToolsRuntimeConfig,
-    ComputerVerifyOutcome, ComputerWindowsOutcome, InputPolicy, SnapshotRequest, BAD_FRAME_NOTE,
+    ComputerVerifyOutcome, ComputerWindowsOutcome, SnapshotRequest, BAD_FRAME_NOTE,
     CLIPBOARD_NOT_YOURS_NOTE, CLIPBOARD_OFF_NOTE, CLIPBOARD_WRITTEN_NOTE, DEFAULT_MAX_DIMENSION,
     DEFAULT_SNAPSHOT_MAX_CHARS, DESKTOP_CHORD_NOTE, DOUBLE_CLICK_MODIFIERS_NOTE,
     DRAG_MODIFIERS_NOTE, ERROR_ACTION_FAILED, ERROR_BACKGROUND_UNAVAILABLE, ERROR_BLOCKED,
@@ -1370,7 +1370,7 @@ impl ComputerService {
                         target_id: SCREEN_TARGET_ID.to_string(),
                         level: screen.level,
                     }),
-                    input: Some(InputPolicy::of(&config)),
+                    input: Some(config.input_policy()),
                     error: None,
                     note: None,
                 }
