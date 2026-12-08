@@ -46,8 +46,7 @@ use codeg_extension::gate::{CommitError, InFlightGuard, InFlightKind, Revocation
 use codeg_extension::hooks::workspace::{
     check_open_target, check_redirect_target, workspace_hook_bridge,
     workspace_hook_bridge_installed, ConversationCreateHookResult, ConversationCreateInput,
-    RedirectPathError, WorkspaceHookBridge, WorkspaceHooks, WorkspaceOpenInput,
-    WorktreeCreateInput,
+    RedirectPathError, WorkspaceHookBridge, WorkspaceOpenInput, WorktreeCreateInput,
 };
 use codeg_extension::hooks::{
     ConversationCreateKind, HookAction, HookDenial, HookDeps, HookTraceEntry, Origin,
@@ -219,6 +218,11 @@ pub(crate) async fn worktree_create_before_with(
             }
             _ => None,
         };
+        // Switched off (or no longer handled) while the chain ran: the
+        // answer is not used; the revocations follow.
+        if !bridge.wants(HookEvent::WorktreeCreateBefore) {
+            return Ok(unchanged_worktree(candidate));
+        }
         let Some(guard) = commit(&bridge.gate, &result.deps) else {
             continue;
         };
@@ -294,6 +298,9 @@ pub(crate) async fn workspace_open_before_with(
             }
             _ => None,
         };
+        if !bridge.wants(HookEvent::WorkspaceOpenBefore) {
+            return Ok(path);
+        }
         let Some(guard) = commit(&bridge.gate, &result.deps) else {
             continue;
         };
@@ -372,19 +379,27 @@ pub fn use_conversation_title(
     admission: Option<ConversationTitleAdmission>,
 ) -> Option<CommittedTitle> {
     let admission = admission?;
-    use_conversation_title_with(&workspace_hook_bridge().gate, admission)
+    if !workspace_hook_bridge_installed() {
+        return None;
+    }
+    use_conversation_title_with(workspace_hook_bridge(), admission)
 }
 
-/// [`use_conversation_title`] through `gate`.
+/// [`use_conversation_title`] on `bridge`.
 pub(crate) fn use_conversation_title_with(
-    gate: &RevocationGate,
+    bridge: &WorkspaceHookBridge,
     admission: ConversationTitleAdmission,
 ) -> Option<CommittedTitle> {
+    // Switched off since the chain ran (the switch flips before the
+    // revocations): the default title.
+    if !bridge.wants(HookEvent::ConversationCreateBefore) {
+        return None;
+    }
     let ConversationCreateHookResult {
         title, deps, trace, ..
     } = admission.result;
     let title = title?;
-    let guard = commit(gate, &deps)?;
+    let guard = commit(&bridge.gate, &deps)?;
     log_title(&title, &trace);
     Some(CommittedTitle::new(title, held(guard, &deps)))
 }
@@ -419,6 +434,9 @@ pub(crate) async fn conversation_title_with(
             .await;
         // No extension chose a title: nothing to use, nothing to commit.
         let title = title?;
+        if !bridge.wants(HookEvent::ConversationCreateBefore) {
+            return None;
+        }
         let Some(guard) = commit(&bridge.gate, &deps) else {
             continue;
         };
@@ -849,7 +867,7 @@ mod tests {
             )]
         );
         let committed =
-            use_conversation_title_with(&bridge.gate, admission.clone().expect("an admission"))
+            use_conversation_title_with(&bridge, admission.clone().expect("an admission"))
                 .expect("the title is used");
         assert_eq!(committed.current(), Some("Sprint 12"));
         assert_eq!(
@@ -864,10 +882,39 @@ mod tests {
         drop(committed);
 
         // Disabled before the use: no title, and the chain is not run again.
-        assert!(
-            use_conversation_title_with(&bridge.gate, admission.expect("an admission")).is_none()
-        );
+        assert!(use_conversation_title_with(&bridge, admission.expect("an admission")).is_none());
         assert_eq!(hooks.calls().len(), 1);
+
+        // Switched off between the chain and the use: the default title,
+        // although the activation is still current (revocation comes after).
+        let a2 = published(&bridge.gate, "acme.a", "a2");
+        hooks.on_conversation_create(titled(&a2, "Sprint 13"));
+        let admission = conversation_create_before_with(&bridge, conversation()).await;
+        hooks.set_enabled(false);
+        assert!(use_conversation_title_with(&bridge, admission.expect("an admission")).is_none());
+        // The worktree and the folder the same way.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let asked = path_in(&dir, "asked");
+        hooks.on_worktree_create(vec![redirected(&a2, &path_in(&dir, "elsewhere"))]);
+        let admitted = worktree_create_before_with(&bridge, worktree(&asked))
+            .await
+            .expect("the candidate");
+        assert_eq!(admitted.path, asked);
+        assert!(!admitted.chosen_by_extension);
+        assert!(admitted.guard.is_none());
+        hooks.on_workspace_open(WorkspaceOpenHookResult {
+            deny: Some(HookDenial {
+                instance: a2.instance.clone(),
+                reason: "off".to_owned(),
+            }),
+            deps: deps_of(&a2),
+            ..WorkspaceOpenHookResult::default()
+        });
+        assert_eq!(
+            workspace_open_before_with(&bridge, asked.clone()).await,
+            Ok(asked)
+        );
+        hooks.set_enabled(true);
 
         // No extension chose a title: nothing to admit.
         hooks.on_conversation_create(ConversationCreateHookResult::default());

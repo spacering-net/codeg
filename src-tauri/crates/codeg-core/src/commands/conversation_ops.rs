@@ -721,6 +721,22 @@ pub async fn create_conversation_core(
     agent_type: AgentType,
     title: Option<String>,
 ) -> Result<i32, AppCommandError> {
+    create_conversation_core_from(conn, folder_id, agent_type, title, None).await
+}
+
+/// [`create_conversation_core`] for a caller that knows who creates the
+/// conversation (an automation run, `codeg-cli`, an extension): the
+/// extensions' `conversation.created` carries `origin` (plan §6.4, §7.6).
+/// Pass it here rather than relying on what the caller writes to the row
+/// afterwards (`source`, an extension's origin row): the event is projected
+/// asynchronously and may read the row before that write.
+pub async fn create_conversation_core_from(
+    conn: &sea_orm::DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    title: Option<String>,
+    origin: Option<codeg_extension::hooks::Origin>,
+) -> Result<i32, AppCommandError> {
     let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
@@ -752,19 +768,19 @@ pub async fn create_conversation_core(
         .await
         .map_err(AppCommandError::from)?;
     drop(ext_title);
-    emit_conversation_created(model.id);
+    emit_conversation_created(model.id, origin);
     Ok(model.id)
 }
 
-/// `conversation.created` (plan §6.4, §7.6) for a row just written. Who
-/// created it is not known here; the projection reads what the row says
-/// (its `source`, an extension's origin row).
-fn emit_conversation_created(conversation_id: i32) {
+/// `conversation.created` (plan §6.4, §7.6) for a row just written, with
+/// who created it when the caller said; otherwise the projection reads what
+/// the row says (its `source`, an extension's origin row).
+fn emit_conversation_created(conversation_id: i32, origin: Option<codeg_extension::hooks::Origin>) {
     if codeg_extension::events::backend_events_enabled() {
         codeg_extension::events::emit_backend_event(
             codeg_extension::events::BackendEvent::ConversationCreated {
                 conversation_id,
-                origin: None,
+                origin,
             },
         );
     }
@@ -797,7 +813,7 @@ pub async fn create_check_conversation_core(
     )
     .await
     .map_err(AppCommandError::from)?;
-    emit_conversation_created(model.id);
+    emit_conversation_created(model.id, None);
     Ok(model)
 }
 
@@ -924,7 +940,7 @@ async fn create_chat_conversation_inner(
                 return Err(AppCommandError::from(create_err));
             }
         };
-    emit_conversation_created(model.id);
+    emit_conversation_created(model.id, None);
 
     Ok(CreateChatConversationResult {
         conversation_id: model.id,

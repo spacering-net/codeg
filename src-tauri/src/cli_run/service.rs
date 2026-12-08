@@ -916,11 +916,14 @@ impl CliRunService {
             Some(w) => self.worktree_folder(folder.id, w).await?,
             None => folder.id,
         };
-        let conversation_id = crate::commands::conversations::create_conversation_core(
+        // Created by `codeg-cli`: said with the extensions' `conversation.created`
+        // (the `source` written below may come after the event is read).
+        let conversation_id = crate::commands::conversations::create_conversation_core_from(
             &self.db.conn,
             folder_id,
             agent_type,
             title,
+            Some(codeg_extension::hooks::Origin::Cli),
         )
         .await
         .map_err(|e| CliError::execution("conversation_create_failed", e.to_string()))?;
