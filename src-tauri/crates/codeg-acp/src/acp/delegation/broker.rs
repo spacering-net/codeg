@@ -974,6 +974,11 @@ const RESUME_REASON_CAP: usize = 2 * 1024;
 /// completed" (status) from "and that is why it was not resumed" (code).
 pub const NOT_RESUMABLE_CODE: &str = "not_resumable";
 
+/// Refusal reason when a canceled child session is open in the app: resuming
+/// would take over the user's connection.
+const CHILD_SESSION_OPEN: &str = "the child session is open and connected in the app; \
+                                  continue it there or close it, then resume.";
+
 /// Build the fixed continuation prompt a resumed child receives. Deliberately
 /// NOT caller-controlled beyond the bounded `reason`: `resume_delegation`
 /// continues the ORIGINAL task and must not be usable as a second
@@ -4287,7 +4292,9 @@ impl DelegationBroker {
     /// Resumable states — and nothing else:
     ///   * `Canceled` — explicit `cancel_delegation`, parent teardown, a child
     ///     process dying without `TurnComplete`, or app shutdown; the child row
-    ///     records `cancelled`.
+    ///     records `cancelled`. Refused with `not_resumable` all the same when
+    ///     the child session is open and connected in the app
+    ///     ([`CHILD_SESSION_OPEN`]): a person is driving it.
     ///   * A stale `in_progress` child row with NO live connection — the
     ///     leftover of a hard crash that never ran any cancel path.
     ///
@@ -4574,8 +4581,25 @@ impl DelegationBroker {
             );
         }
         match ctx.status {
-            // Recorded canceled — the canonical interrupted state.
-            TaskStatus::Canceled => {}
+            // Recorded canceled — the canonical interrupted state, unless the
+            // user has since opened the child session: a resume would drive
+            // their connection, and its teardown would disconnect it.
+            TaskStatus::Canceled => {
+                if self
+                    .spawner
+                    .has_live_connection_for_conversation(ctx.child_conversation_id)
+                    .await
+                {
+                    self.drop_inflight(inflight_id).await;
+                    return not_resumable_report(
+                        &req.task_id,
+                        TaskStatus::Canceled,
+                        Some(ctx.child_conversation_id),
+                        Some(ctx.agent_type),
+                        CHILD_SESSION_OPEN,
+                    );
+                }
+            }
             // `in_progress` row: a live connection means the child session is
             // genuinely active (either as somebody's running delegation or
             // driven by the user in a tab) — hands off. No live connection
@@ -4706,16 +4730,25 @@ impl DelegationBroker {
                 );
             }
         };
-        let child_connection_id = spawned.connection_id.clone();
+        // A DEDUP-REUSED connection means somebody opened the child session
+        // after the gate above. It is not ours: refuse before sending anything,
+        // so it is left exactly as found and the delegation only ever runs on,
+        // and tears down, a connection it spawned itself.
+        if spawned.reused {
+            self.drop_inflight(inflight_id).await;
+            return not_resumable_report(
+                &req.task_id,
+                ctx.status,
+                Some(ctx.child_conversation_id),
+                Some(ctx.agent_type),
+                CHILD_SESSION_OPEN,
+            );
+        }
+        let child_connection_id = spawned.connection_id;
         // Checkpoint #2: a parent cancel during spawn — the connection exists
-        // but no prompt went out; disconnect-only teardown. A DEDUP-REUSED
-        // connection (the user has the child session open — see
-        // `ResumedSpawn::reused`) is not ours to tear down: nothing was sent
-        // on it, so abandoning the resume leaves it exactly as found.
+        // but no prompt went out; disconnect-only teardown.
         if self.take_inflight_cancel(inflight_id).await {
-            if !spawned.reused {
-                let _ = self.spawner.disconnect(&child_connection_id).await;
-            }
+            let _ = self.spawner.disconnect(&child_connection_id).await;
             return report_from_outcome(
                 Some(req.task_id.clone()),
                 Some(ctx.agent_type),
@@ -4774,20 +4807,12 @@ impl DelegationBroker {
                 inner.unreserve(&call_id, &child_connection_id);
                 inner.deregister_inflight(inflight_id);
             }
-            // Tear the connection down iff WE spawned it. A fresh connection is
-            // ours to disconnect even when the failed send got far enough to
-            // bind it to the conversation (a post-link status-write / enqueue
-            // failure) — skipping it there would leak a live, bound connection
-            // that blocks every future resume behind the "currently active"
-            // gate. A DEDUP-REUSED connection is the opposite: it belonged to
-            // whoever was already driving it (the user's open tab, having
-            // raced past the live-connection gate), so it is left alone. The
-            // spawn-time `reused` fact is the only reliable discriminator — a
-            // post-hoc liveness probe can't tell our own just-bound connection
-            // from a foreign one.
-            if !spawned.reused {
-                let _ = self.spawner.disconnect(&child_connection_id).await;
-            }
+            // The connection is ours (a reused one was refused above), so it is
+            // disconnected even when the failed send got far enough to bind it
+            // to the conversation (a post-link status-write / enqueue failure)
+            // — skipping it there would leak a live, bound connection that
+            // blocks every future resume behind the live-connection gate.
+            let _ = self.spawner.disconnect(&child_connection_id).await;
             return report_from_outcome(
                 Some(call_id),
                 Some(ctx.agent_type),
@@ -10956,27 +10981,53 @@ mod tests {
         assert!(broker.pending.inner.lock().await.resuming.is_empty());
     }
 
-    /// A failed send on a DEDUP-REUSED connection must NOT disconnect it — it
-    /// belongs to whoever was already driving it (the user's open tab that
-    /// raced past the live-connection gate). Only broker-spawned connections
-    /// are torn down; bookkeeping still unwinds either way.
+    /// A canceled task whose child session the user has open in the app is
+    /// NOT resumable: nothing is spawned, sent, canceled or disconnected.
     #[tokio::test]
-    async fn resume_send_failure_on_reused_connection_skips_disconnect() {
+    async fn resume_refuses_canceled_task_whose_child_session_is_open() {
+        let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
+        mock.mark_conversation_live(42).await;
+        let report = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some(NOT_RESUMABLE_CODE));
+        assert!(report.message.unwrap().contains("open and connected"));
+        assert!(mock.resume_spawn_args.lock().await.is_empty());
+        assert!(mock.cancels.lock().await.is_empty());
+        assert!(mock.disconnects.lock().await.is_empty());
+        assert_eq!(broker.pending_count().await, 0);
+        assert_eq!(broker.inflight_count().await, 0);
+        assert!(broker.pending.inner.lock().await.resuming.is_empty());
+    }
+
+    /// The user opens the child session between the live-connection gate and
+    /// the spawn, so the spawn hands back their DEDUP-REUSED connection. The
+    /// resume is refused before anything is sent on it, and no later turn end
+    /// or cancel of the task can cancel or disconnect it.
+    #[tokio::test]
+    async fn resume_onto_reused_connection_is_refused_and_left_alone() {
         let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
         mock.queue_resume_spawn(Ok(ResumedSpawn::reused("user-conn")))
             .await;
-        mock.queue_resume_send(Err(SpawnerError::Send("turn in flight".into())))
-            .await;
+        mock.queue_resume_send(Ok(())).await;
         let report = broker.resume_delegation(resume_request("task-1")).await;
-        assert_eq!(report.status, TaskStatus::Failed);
-        assert_eq!(report.error_code.as_deref(), Some("spawn_failed"));
-        assert!(
-            mock.disconnects.lock().await.is_empty(),
-            "a reused connection must be left alone"
-        );
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some(NOT_RESUMABLE_CODE));
+        assert!(report.message.unwrap().contains("open and connected"));
+        assert!(mock.resume_send_args.lock().await.is_empty());
+        assert_eq!(broker.pending_count().await, 0);
         assert_eq!(broker.inflight_count().await, 0);
         assert_eq!(broker.reserved_call_count().await, 0);
         assert!(broker.pending.inner.lock().await.resuming.is_empty());
+
+        // The user's own turn end and a cancel of the task touch nothing.
+        broker
+            .complete_child_turn("user-conn", canceled_outcome(42, "user turn"))
+            .await;
+        broker
+            .cancel_task_by_id("parent-conn", Some(1), "task-1")
+            .await;
+        assert!(mock.cancels.lock().await.is_empty());
+        assert!(mock.disconnects.lock().await.is_empty());
     }
 
     /// A resumed task is cancelable again through the ordinary path — the

@@ -34,13 +34,11 @@ pub enum SpawnerError {
 /// hosting the resumed agent session, plus whether it was DEDUP-REUSED from an
 /// already-live connection rather than freshly spawned (the manager reuses a
 /// live connection for the same (agent, working_dir, session_id) — e.g. the
-/// user has the canceled child session open in a tab). The broker's failure
-/// teardown keys on `reused`: a fresh connection is always safe to disconnect
-/// — even after a failed send has bound it to the conversation — while a
-/// reused one belongs to whoever was already driving it and must be left
-/// alone. Deciding this at spawn time is what a post-hoc "is anything live for
-/// this conversation?" probe cannot do: after a partially-failed send, the
-/// broker's OWN fresh connection may be the live one.
+/// user has the canceled child session open in a tab). A reused connection
+/// belongs to whoever was already driving it, so the broker refuses the resume
+/// without touching it; only a fresh connection is driven and torn down.
+/// Deciding this at spawn time closes the race a pre-spawn "is anything live
+/// for this conversation?" probe leaves open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumedSpawn {
     pub connection_id: String,
@@ -123,7 +121,7 @@ pub trait ConnectionSpawner: Send + Sync {
     /// loaded rather than created, so the child keeps its full prior context.
     /// The returned [`ResumedSpawn::reused`] records whether the manager
     /// dedup-reused an already-live connection instead of spawning — the
-    /// broker's failure teardown must not disconnect a reused one.
+    /// broker refuses the resume rather than drive or tear down a reused one.
     async fn spawn_for_resume(
         &self,
         parent_connection_id: &str,
