@@ -20,11 +20,11 @@ import { UsageLimitCard } from "./usage-limit-card"
 import { UsageLimitsSettingsDialog } from "./usage-limits-settings-dialog"
 
 /**
- * The "Limits" tab of the Token usage page: one card per account the
+ * The Subscription limits page's body: one card per account the
  * enabled agents draw on, the agents that have none, and the page's own
  * toolbar (used / left, last update, refresh all, settings).
  *
- * Reads happen only while someone looks: this tab watches while on screen
+ * Reads happen only while someone looks: this page watches while on screen
  * (`useUsageLimitsStore.watch`), and the backend reads whatever is due.
  */
 export function UsageLimitsPanel() {

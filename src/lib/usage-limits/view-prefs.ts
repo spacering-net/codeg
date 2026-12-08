@@ -1,18 +1,13 @@
 import { create } from "zustand"
 
 /**
- * The Token usage page's two view choices: which tab shows ("Usage" /
- * "Limits", in the title strip) and how the limits read ("used" / "left", in
- * the limits toolbar). Only the readout is remembered, read synchronously from
- * localStorage when the module loads; the tab is set by whichever entry opens
- * the page (the status bar's usage or limits entry, the composer's link).
+ * How the limits read ("used" / "left", in the limits page's toolbar),
+ * remembered and read synchronously from localStorage when the module loads.
  *
- * A store rather than a context: the title strip and the page are drawn by
- * different hosts (the route's strip and its page), with no provider shared
- * by both.
+ * A store rather than a context: the limits page, the status-bar summary and
+ * the composer's popover all read it, with no provider shared by them.
  */
 
-export type TokenUsageTab = "usage" | "limits"
 export type LimitsReadout = "used" | "left"
 
 export const LIMITS_READOUT_KEY = "codeg.usageLimits.readout"
@@ -37,16 +32,12 @@ function save(key: string, value: string): void {
 }
 
 interface UsageViewPrefs {
-  tab: TokenUsageTab
   readout: LimitsReadout
-  setTab: (tab: TokenUsageTab) => void
   setReadout: (readout: LimitsReadout) => void
 }
 
 export const useUsageViewPrefs = create<UsageViewPrefs>((set) => ({
-  tab: "usage",
   readout: load(LIMITS_READOUT_KEY, ["used", "left"] as const) ?? "used",
-  setTab: (tab) => set((s) => (s.tab === tab ? s : { tab })),
   setReadout: (readout) => {
     save(LIMITS_READOUT_KEY, readout)
     set((s) => (s.readout === readout ? s : { readout }))

@@ -13650,8 +13650,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Token 用量视图",
-    "tabUsage": "用量",
     "tabLimits": "额度",
     "readoutLabel": "额度读法",
     "readoutUsed": "已用",

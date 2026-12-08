@@ -13650,8 +13650,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "طرق عرض استخدام الرموز",
-    "tabUsage": "الاستخدام",
     "tabLimits": "الحدود",
     "readoutLabel": "عرض الحدود كـ",
     "readoutUsed": "المستخدم",
@@ -13737,8 +13735,8 @@
     "relMinutes": "بعد {minutes} د",
     "viewLimits": "عرض الحدود",
     "summaryTitle": "حدود الاشتراك",
-    "summaryLabel": "حدود الاشتراك — افتح علامة تبويب الحدود",
-    "openLimitsPage": "افتح علامة تبويب الحدود",
+    "summaryLabel": "حدود الاشتراك — افتح صفحة الحدود",
+    "openLimitsPage": "افتح صفحة الحدود",
     "viewAllLimits": "عرض كل الحدود",
     "composerReset": "{window} · يُعاد التعيين في {time}",
     "statusBarTitle": "إظهار ملخص في شريط الحالة",

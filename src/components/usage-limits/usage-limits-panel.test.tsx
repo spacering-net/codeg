@@ -10,7 +10,6 @@ import {
   useUsageViewPrefs,
 } from "@/lib/usage-limits/view-prefs"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
-import { TokenUsageTabs } from "./token-usage-tabs"
 import { UsageLimitsPanel } from "./usage-limits-panel"
 
 const h = vi.hoisted(() => ({
@@ -110,7 +109,7 @@ describe("UsageLimitsPanel", () => {
     vi.clearAllMocks()
     localStorage.clear()
     useUsageLimitsStore.setState({ snapshot: null })
-    useUsageViewPrefs.setState({ tab: "usage", readout: "used" })
+    useUsageViewPrefs.setState({ readout: "used" })
     h.snapshot.mockResolvedValue(snapshot)
     h.refresh.mockResolvedValue(snapshot)
   })
@@ -152,18 +151,5 @@ describe("UsageLimitsPanel", () => {
     await waitFor(() =>
       expect(h.refresh).toHaveBeenCalledWith({ ids: ["codex:1"], manual: true })
     )
-  })
-})
-
-describe("TokenUsageTabs", () => {
-  it("switches the tab", async () => {
-    const user = userEvent.setup()
-    useUsageViewPrefs.setState({ tab: "usage", readout: "used" })
-    render(withIntl(<TokenUsageTabs />))
-    const limits = screen.getByRole("tab", { name: "Limits" })
-    expect(limits).toHaveAttribute("aria-selected", "false")
-    await user.click(limits)
-    expect(limits).toHaveAttribute("aria-selected", "true")
-    expect(useUsageViewPrefs.getState().tab).toBe("limits")
   })
 })

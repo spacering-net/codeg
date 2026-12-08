@@ -13650,8 +13650,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Vues de l’utilisation des tokens",
-    "tabUsage": "Utilisation",
     "tabLimits": "Limites",
     "readoutLabel": "Afficher les limites en",
     "readoutUsed": "Utilisé",
@@ -13737,8 +13735,8 @@
     "relMinutes": "dans {minutes} min",
     "viewLimits": "Voir les limites",
     "summaryTitle": "Limites de l’abonnement",
-    "summaryLabel": "Limites de l’abonnement — ouvrir l’onglet Limites",
-    "openLimitsPage": "Ouvrir l’onglet Limites",
+    "summaryLabel": "Limites de l’abonnement — ouvrir la page des limites",
+    "openLimitsPage": "Ouvrir la page des limites",
     "viewAllLimits": "Voir toutes les limites",
     "composerReset": "{window} · réinitialisation à {time}",
     "statusBarTitle": "Afficher un résumé dans la barre d’état",

@@ -13650,8 +13650,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "トークン使用量の表示",
-    "tabUsage": "使用量",
     "tabLimits": "上限",
     "readoutLabel": "上限の表示方法",
     "readoutUsed": "使用済み",
@@ -13737,8 +13735,8 @@
     "relMinutes": "{minutes} 分後",
     "viewLimits": "上限を表示",
     "summaryTitle": "サブスクリプションの利用枠",
-    "summaryLabel": "サブスクリプションの利用枠 — 利用枠タブを開く",
-    "openLimitsPage": "利用枠タブを開く",
+    "summaryLabel": "サブスクリプションの利用枠 — 利用枠ページを開く",
+    "openLimitsPage": "利用枠ページを開く",
     "viewAllLimits": "すべての利用枠を見る",
     "composerReset": "{window}・{time} にリセット",
     "statusBarTitle": "ステータスバーに概要を表示",

@@ -24,10 +24,16 @@ import {
 } from "@/components/harness/harness-page"
 import { TasksChromeActions } from "@/components/tasks/tasks-chrome-actions"
 import { TasksPage, TasksPageTitle } from "@/components/tasks/tasks-page"
+import { TokenUsageChromeActions } from "@/components/token-usage/token-usage-chrome-actions"
 import {
   TokenUsagePage,
   TokenUsagePageTitle,
 } from "@/components/token-usage/token-usage-page"
+import {
+  UsageLimitsChromeActions,
+  UsageLimitsPage,
+  UsageLimitsPageTitle,
+} from "@/components/usage-limits/usage-limits-page"
 
 /**
  * Registry of full-page routes that take over the main content region. The
@@ -42,6 +48,7 @@ const WORKBENCH_ROUTES: Partial<Record<WorkbenchRouteId, ComponentType>> = {
   tasks: TasksPage,
   forge: ForgePage,
   tokenUsage: TokenUsagePage,
+  usageLimits: UsageLimitsPage,
   canvas: CanvasPage,
   harness: HarnessPage,
 }
@@ -55,6 +62,7 @@ const WORKBENCH_ROUTE_STRIPS: Partial<Record<WorkbenchRouteId, ComponentType>> =
     tasks: TasksPageTitle,
     forge: ForgePageTitle,
     tokenUsage: TokenUsagePageTitle,
+    usageLimits: UsageLimitsPageTitle,
     canvas: CanvasPageTitle,
     harness: HarnessPageTitle,
   }
@@ -78,6 +86,8 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
   forge: ForgeChromeActions,
   tasks: TasksChromeActions,
   harness: HarnessChromeActions,
+  tokenUsage: TokenUsageChromeActions,
+  usageLimits: UsageLimitsChromeActions,
 }
 
 /**

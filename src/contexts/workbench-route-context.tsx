@@ -29,6 +29,7 @@ export type WorkbenchRouteId =
   | "tasks"
   | "forge"
   | "tokenUsage"
+  | "usageLimits"
   | "canvas"
   | "harness"
 

@@ -42,13 +42,6 @@ import {
 import { Progress } from "@/components/ui/progress"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
-import {
-  TokenUsageTabs,
-  tokenUsagePanelId,
-  tokenUsageTabId,
-} from "@/components/usage-limits/token-usage-tabs"
-import { UsageLimitsPanel } from "@/components/usage-limits/usage-limits-panel"
-import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { FolderAliasLabel } from "@/components/conversations/folder-alias-label"
 import { formatFolderLabelWithAlias } from "@/lib/folder-display"
 import {
@@ -203,40 +196,18 @@ const WEEKDAY_KEYS = [
 type BreakdownDim = "folder" | "agent" | "model"
 
 /** Page title in the window-chrome strip — the shared breadcrumb header, same
- *  as the Tasks and Automations routes — with the page's "Usage | Limits"
- *  tabs after it, as the Harness page carries its sections. */
+ *  as the Tasks and Automations routes. */
 export function TokenUsagePageTitle() {
   const t = useTranslations("TokenUsage")
-  return (
-    <WorkbenchPageTitle
-      title={t("title")}
-      className="shrink"
-      trail={
-        <>
-          <span
-            aria-hidden="true"
-            className="ms-2.5 h-4 w-px shrink-0 bg-border"
-          />
-          <TokenUsageTabs />
-        </>
-      }
-    />
-  )
+  return <WorkbenchPageTitle title={t("title")} />
 }
 
-/** The page: the remembered tab's panel — the usage dashboard below, or the
- *  subscription limits. */
+/** The page: the usage dashboard below. Subscription limits have a route of
+ *  their own (`usageLimits`). */
 export function TokenUsagePage() {
-  const tab = useUsageViewPrefs((s) => s.tab)
   return (
-    <div
-      key={tab}
-      id={tokenUsagePanelId(tab)}
-      role="tabpanel"
-      aria-labelledby={tokenUsageTabId(tab)}
-      className="h-full min-h-0"
-    >
-      {tab === "limits" ? <UsageLimitsPanel /> : <TokenUsageView />}
+    <div className="h-full min-h-0">
+      <TokenUsageView />
     </div>
   )
 }

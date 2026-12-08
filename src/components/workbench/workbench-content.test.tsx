@@ -25,6 +25,14 @@ vi.mock("@/components/token-usage/token-usage-page", () => ({
   TokenUsagePage: () => <div>PAGE tokenUsage</div>,
   TokenUsagePageTitle: () => <div>TITLE tokenUsage</div>,
 }))
+vi.mock("@/components/token-usage/token-usage-chrome-actions", () => ({
+  TokenUsageChromeActions: () => <div>ACTIONS tokenUsage</div>,
+}))
+vi.mock("@/components/usage-limits/usage-limits-page", () => ({
+  UsageLimitsPage: () => <div>PAGE usageLimits</div>,
+  UsageLimitsPageTitle: () => <div>TITLE usageLimits</div>,
+  UsageLimitsChromeActions: () => <div>ACTIONS usageLimits</div>,
+}))
 vi.mock("@/components/canvas/canvas-page", () => ({
   CanvasPage: () => <div>PAGE canvas</div>,
   CanvasPageTitle: () => <div>TITLE canvas</div>,
@@ -61,6 +69,7 @@ const FULL_PAGE_ROUTES: WorkbenchRouteId[] = [
   "tasks",
   "forge",
   "tokenUsage",
+  "usageLimits",
   "canvas",
   "harness",
 ]
@@ -136,10 +145,19 @@ describe("workbench route registry", () => {
   })
 
   it("puts Harness's refresh in the window chrome, as Tasks puts its own", () => {
-    renderWorkbench(["harness", "tasks", "canvas"])
+    renderWorkbench(["harness", "tasks", "tokenUsage", "usageLimits", "canvas"])
 
     fireEvent.click(screen.getByText("go harness"))
     expect(screen.getByTestId("actions").textContent).toBe("ACTIONS harness")
+
+    // Token usage keeps a way to the limits page that switches cannot hide.
+    fireEvent.click(screen.getByText("go tokenUsage"))
+    expect(screen.getByTestId("actions").textContent).toBe("ACTIONS tokenUsage")
+    // …and the limits page one back to the dashboard.
+    fireEvent.click(screen.getByText("go usageLimits"))
+    expect(screen.getByTestId("actions").textContent).toBe(
+      "ACTIONS usageLimits"
+    )
 
     fireEvent.click(screen.getByText("go tasks"))
     expect(screen.getByTestId("actions").textContent).toBe("ACTIONS tasks")

@@ -13650,8 +13650,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "토큰 사용량 보기",
-    "tabUsage": "사용량",
     "tabLimits": "한도",
     "readoutLabel": "한도 표시 방식",
     "readoutUsed": "사용",
@@ -13737,8 +13735,8 @@
     "relMinutes": "{minutes}분 후",
     "viewLimits": "한도 보기",
     "summaryTitle": "구독 한도",
-    "summaryLabel": "구독 한도 — 한도 탭 열기",
-    "openLimitsPage": "한도 탭 열기",
+    "summaryLabel": "구독 한도 — 한도 페이지 열기",
+    "openLimitsPage": "한도 페이지 열기",
     "viewAllLimits": "모든 한도 보기",
     "composerReset": "{window} · {time} 재설정",
     "statusBarTitle": "상태 표시줄에 요약 표시",

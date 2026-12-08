@@ -11,7 +11,6 @@ import { isDesktop, isRemoteDesktopMode } from "@/lib/transport"
 import { resetClock } from "@/lib/usage-limits/format"
 import { limitResetFor, looksLikeLimit } from "@/lib/usage-limits/limit-reset"
 import { recentTurnFailure } from "@/lib/usage-limits/turn-failures"
-import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 
 /**
@@ -40,7 +39,6 @@ function ResetLine({
   const { agentType: agent, conversationId } = useTurnAgent()
   const snapshot = useUsageLimitsStore((s) => s.snapshot)
   const ensure = useUsageLimitsStore((s) => s.ensure)
-  const setTab = useUsageViewPrefs((s) => s.setTab)
   const route = useOptionalWorkbenchRoute()
   const remote = useRemoteConnection()?.connection ?? null
   const [now, setNow] = useState(() => Date.now())
@@ -88,10 +86,7 @@ function ResetLine({
           <button
             type="button"
             className="text-primary hover:underline"
-            onClick={() => {
-              setTab("limits")
-              route.setRoute("tokenUsage")
-            }}
+            onClick={() => route.setRoute("usageLimits")}
           >
             {t("viewLimits")}
           </button>
