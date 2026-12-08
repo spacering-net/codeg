@@ -75,8 +75,14 @@ done
 
 # pgrep (it leaves out itself and, on macOS, its callers) with the root
 # escaped into a literal regular expression
-ROOT_RE="$(printf '%s' "$E2E_ROOT" | sed 's/[][\\.*^$+?(){}|]/\\&/g')"
-left="$(pgrep -f -- "$ROOT_RE/(data|home)/" 2>/dev/null | grep -v "^$$\$" || true)"
+# (bytes, LC_ALL=C: a path the locale cannot decode must not turn into an
+# empty pattern; with no pattern there is no sweep)
+ROOT_RE="$(printf '%s' "$E2E_ROOT" | LC_ALL=C sed 's/[][\\.*^$+?(){}|]/\\&/g')" || ROOT_RE=""
+left=""
+case "$ROOT_RE" in
+  /?*) left="$(LC_ALL=C pgrep -f -- "$ROOT_RE/(data|home)/" 2>/dev/null | grep -v "^$$\$" || true)" ;;
+  *) say "cannot make a pattern of $E2E_ROOT: no leftover check" ;;
+esac
 if [ -n "$left" ]; then
   if [ "$SWEEP" -eq 1 ]; then
     say "ending processes still mentioning $E2E_ROOT/data or /home:"
