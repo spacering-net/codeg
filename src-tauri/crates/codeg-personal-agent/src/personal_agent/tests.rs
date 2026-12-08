@@ -20791,8 +20791,12 @@ async fn a_plan_hands_each_step_out_once_the_steps_it_waits_for_are_done_and_end
     )
     .await;
     until_step(&primary, id, 3, StepState::Done).await;
+    // Wait on the card going acted: the plan is set done first, then the
+    // summary is asked for, and the card is refreshed last.
     for _ in 0..200 {
-        if plan_row(&primary, id).await.state == PlanState::Done {
+        if plan_card(&primary, id).await.0.state
+            == crate::db::entities::personal_agent_notice::NoticeState::Acted
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
