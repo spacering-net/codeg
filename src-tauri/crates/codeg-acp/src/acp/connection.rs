@@ -3025,8 +3025,12 @@ pub async fn spawn_agent_connection(
     // report their account's rate limits as they go: note which usage report
     // they belong to and the login they start on. Off the launch path — it
     // reads the keychain.
-    if agent_type == AgentType::ClaudeCode
-        || prompt_usage_mode != crate::acp::reported_usage::PromptUsageMode::Unsupported
+    // An extension's agent is left out: its declaration's own env (which can
+    // name another Claude login) is applied inside `ext_agent`, out of sight
+    // here, and the usage page lists no extension agents anyway.
+    if !agent_type.is_extension_agent()
+        && (agent_type == AgentType::ClaudeCode
+            || prompt_usage_mode != crate::acp::reported_usage::PromptUsageMode::Unsupported)
     {
         let state = Arc::clone(&session_state);
         // The env the process actually got (extension env on top), so the
