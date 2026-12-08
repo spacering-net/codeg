@@ -18,9 +18,12 @@
  *   ({@link SLOT_WIDTH} px at 100% zoom). Up to that many actions get a
  *   button each; past it the first `DESKTOP_SLOTS - 1` keep theirs and the
  *   rest go into one "more" menu button. Below {@link NARROW_DESKTOP} two or
- *   more actions fold into one menu button. The width hook counts exactly the
+ *   more actions fold into one menu button. While the aux panel is open the
+ *   cluster sits over it, so only the slots that still fit inside the panel
+ *   are used (none when not even one does). The width hook counts exactly the
  *   slots drawn, so the cluster and the columns' reserve grow together and
  *   the cluster's drag head keeps its width.
+ * - A chat-mode folder counts as no folder (its folder chrome is hidden).
  * - `compact` (mobile title bar): one menu button with every action.
  */
 
@@ -47,14 +50,20 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { useZoomLevel } from "@/hooks/use-appearance"
 import { useMediaQuery } from "@/hooks/use-media-query"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { usePlatform } from "@/hooks/use-platform"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
   ExtensionContributions,
   InstanceId,
 } from "@/lib/extensions/types.gen"
+import { isDesktop } from "@/lib/platform"
+import type { FolderDetail } from "@/lib/types"
+import { rightChromeReserve } from "@/lib/window-chrome"
 import { selectExtensionList } from "@/stores/extensions-store"
 
 /** The contract's cap per extension (`MAX_WORKSPACE_ACTIONS`), applied again
@@ -99,15 +108,52 @@ function countWorkspaceActions(
   return count
 }
 
-/** How the desktop cluster draws `count` actions. */
+/**
+ * How the desktop cluster draws `count` actions in at most `slots` slots
+ * (capped at {@link DESKTOP_SLOTS}): nothing without a slot; one action, its
+ * button; a narrow window or a single slot, one menu; else a button each
+ * while they fit, then `slots - 1` buttons and a "more" menu.
+ */
 export function desktopActionLayout(
   count: number,
-  narrow: boolean
+  narrow: boolean,
+  slots: number = DESKTOP_SLOTS
 ): { buttons: number; menu: boolean } {
-  if (count <= 0) return { buttons: 0, menu: false }
-  if (narrow && count > 1) return { buttons: 0, menu: true }
-  if (count <= DESKTOP_SLOTS) return { buttons: count, menu: false }
-  return { buttons: DESKTOP_SLOTS - 1, menu: true }
+  const budget = Math.max(0, Math.min(slots, DESKTOP_SLOTS))
+  if (count <= 0 || budget === 0) return { buttons: 0, menu: false }
+  if (count === 1) return { buttons: 1, menu: false }
+  if (narrow || budget === 1) return { buttons: 0, menu: true }
+  if (count <= budget) return { buttons: count, menu: false }
+  return { buttons: budget - 1, menu: true }
+}
+
+/**
+ * The desktop slots the cluster may use. With the aux panel open the
+ * cluster (and, on Windows/Linux, the caption strip beside it) floats over
+ * the panel, which can be as narrow as its minimum: only the slots that
+ * still fit inside it, so the overlay never spills over the middle column.
+ */
+function useDesktopSlotBudget(): number {
+  const aux = useOptionalAuxPanelContext()
+  const { isWindows, isLinux } = usePlatform()
+  const { zoomLevel } = useZoomLevel()
+  if (!aux?.isOpen) return DESKTOP_SLOTS
+  const base = rightChromeReserve(
+    isDesktop() && (isWindows || isLinux),
+    zoomLevel
+  )
+  const slot = (SLOT_WIDTH * zoomLevel) / 100
+  return Math.max(
+    0,
+    Math.min(DESKTOP_SLOTS, Math.floor((aux.width - base) / slot))
+  )
+}
+
+/** A folder the workspace actions act on: not a chat-mode folder. */
+function isWorkspaceFolder(
+  folder: FolderDetail | null | undefined
+): folder is FolderDetail {
+  return folder != null && folder.kind !== "chat"
 }
 
 const NO_ENTRIES: readonly MountActionEntry[] = []
@@ -158,14 +204,20 @@ export function useExtensionWorkspaceActionsWidth(): number {
   const { activeFolder } = useActiveFolder()
   const isMobile = useIsMobile()
   const narrow = useMediaQuery(NARROW_DESKTOP)
+  const slots = useDesktopSlotBudget()
   const count = useMemo(
     () => (extensions ? countWorkspaceActions(extensions) : 0),
     [extensions]
   )
-  if (!extensions || !route?.isConversations || !activeFolder || isMobile) {
+  if (
+    !extensions ||
+    !route?.isConversations ||
+    !isWorkspaceFolder(activeFolder) ||
+    isMobile
+  ) {
     return 0
   }
-  const layout = desktopActionLayout(count, narrow)
+  const layout = desktopActionLayout(count, narrow, slots)
   return (layout.buttons + (layout.menu ? 1 : 0)) * SLOT_WIDTH
 }
 
@@ -189,13 +241,15 @@ function WorkspaceActions({
   const { activeFolder } = useActiveFolder()
   const entries = useWorkspaceActionEntries(extensions)
   const narrow = useMediaQuery(NARROW_DESKTOP)
-  if (!activeFolder || entries.length === 0) return null
+  const slots = useDesktopSlotBudget()
+  if (!isWorkspaceFolder(activeFolder) || entries.length === 0) return null
   return (
     <WorkspaceActionButtons
       entries={entries}
-      context={{ folderId: String(activeFolder.id) }}
+      folderId={activeFolder.id}
       compact={compact}
       narrow={narrow}
+      slots={slots}
     />
   )
 }
@@ -209,23 +263,27 @@ const COMPACT_ICON_CLASS = "h-4 w-4"
 
 function WorkspaceActionButtons({
   entries,
-  context,
+  folderId,
   compact,
   narrow,
+  slots,
 }: {
   entries: readonly MountActionEntry[]
-  context: MountActionContext
+  folderId: number
   compact: boolean
   narrow: boolean
+  slots: number
 }) {
   const t = useTranslations("extensions.B3")
   const run = useRunMountAction()
   const buttonClass = compact ? COMPACT_BUTTON_CLASS : DESKTOP_BUTTON_CLASS
   const iconClass = compact ? COMPACT_ICON_CLASS : DESKTOP_ICON_CLASS
 
+  const context: MountActionContext = { folderId: String(folderId) }
+  const options = { folderId }
   const layout = compact
     ? { buttons: 0, menu: true }
-    : desktopActionLayout(entries.length, narrow)
+    : desktopActionLayout(entries.length, narrow, slots)
   const own = entries.slice(0, layout.buttons)
   const inMenu = entries.slice(layout.buttons)
   // Everything in the menu: the extensions' menu; the overflow: "more".
@@ -243,7 +301,7 @@ function WorkspaceActionButtons({
           className={buttonClass}
           aria-label={entry.title}
           title={entry.title}
-          onClick={() => run(entry, context)}
+          onClick={() => run(entry, context, options)}
         >
           <MountActionIcon entry={entry} className={iconClass} />
         </Button>
@@ -267,7 +325,7 @@ function WorkspaceActionButtons({
               <DropdownMenuItem
                 key={entry.key}
                 data-extension-workspace-action={entry.key}
-                onSelect={() => run(entry, context)}
+                onSelect={() => run(entry, context, options)}
               >
                 <MountActionIcon entry={entry} className="size-4" />
                 <MountActionLabel entry={entry} />

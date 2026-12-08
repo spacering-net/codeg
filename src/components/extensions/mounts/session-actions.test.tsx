@@ -65,6 +65,8 @@ import {
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
 import type { ExtensionContributions } from "@/lib/extensions/types.gen"
+import type { FolderDetail } from "@/lib/types"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   resetExtensionsStore,
   useExtensionsStore,
@@ -202,28 +204,32 @@ beforeEach(() => {
 
 afterEach(() => {
   resetExtensionsStore()
+  useAppWorkspaceStore.setState({ allFolders: [] })
 })
 
 describe("ExtensionSessionHeaderActions", () => {
-  it("shows the header placements of every active extension's session actions", () => {
+  it("shows the header placements of every active extension's session actions", async () => {
     show([sentry, jira])
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
     render(
       <Intl>
         <ExtensionSessionHeaderActions conversationId={42} folderId={7} />
       </Intl>
     )
     const group = wideButtons()
-    // `header` and unplaced ones, by extension id then manifest order.
-    expect(actionKeys(group)).toEqual([
-      "acme.jira:sync",
-      "acme.jira:board",
-      "acme.jira:report",
-      "acme.sentry:errors",
-    ])
+    // `header` and unplaced ones, by extension id then manifest order: four,
+    // so the first two as buttons and the rest in "more".
+    expect(actionKeys(group)).toEqual(["acme.jira:sync", "acme.jira:board"])
     // Icon buttons named by the action title.
     const sync = within(group).getByRole("button", { name: "Sync issue" })
     expect(sync).toHaveAttribute("title", "Sync issue")
-    // Wide: one button each; narrow: one menu (CSS picks).
+    await user.click(within(group).getByRole("button", { name: m.moreActions }))
+    expect(
+      screen
+        .getAllByRole("menuitem")
+        .map((item) => item.dataset.extensionSessionAction)
+    ).toEqual(["acme.jira:report", "acme.sentry:errors"])
+    // Wide: buttons; narrow: one menu (CSS picks).
     expect(group).toHaveClass("hidden", "@min-[32rem]:flex")
     expect(
       document.querySelector("[data-extension-session-collapsed]")
@@ -233,12 +239,23 @@ describe("ExtensionSessionHeaderActions", () => {
   it("runs the command with the conversation id, or opens the panel with it", async () => {
     show([sentry, jira])
     const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const focusTab = () => h.calls.push("focus-tab")
     render(
       <Intl>
-        <ExtensionSessionHeaderActions conversationId={42} folderId={7} />
+        <ExtensionSessionHeaderActions
+          conversationId={42}
+          folderId={7}
+          onOpenConversation={focusTab}
+        />
       </Intl>
     )
     const group = wideButtons()
+    const fromMore = async (name: RegExp) => {
+      await user.click(
+        within(group).getByRole("button", { name: m.moreActions })
+      )
+      await user.click(screen.getByRole("menuitem", { name }))
+    }
 
     // No `args`: the conversation and its folder, as decimal strings.
     await user.click(within(group).getByRole("button", { name: "Sync issue" }))
@@ -250,7 +267,7 @@ describe("ExtensionSessionHeaderActions", () => {
       })
     )
     // Its own `args` win.
-    await user.click(within(group).getByRole("button", { name: "Errors" }))
+    await fromMore(/^Errors/)
     await waitFor(() =>
       expect(backend.lastCall("extensions_command_invoke")?.args).toEqual({
         instance: "acme.sentry",
@@ -258,17 +275,43 @@ describe("ExtensionSessionHeaderActions", () => {
         args: { scope: "session" },
       })
     )
+    // A command opens nothing.
+    expect(h.calls).toEqual([])
 
-    // A panel offered in the workspace: an aux tab, on the conversations.
+    // A panel offered in the workspace: an aux tab, on the conversations,
+    // after the header's conversation is made the current one.
     await user.click(within(group).getByRole("button", { name: "Open board" }))
-    expect(h.calls).toEqual(["route:conversations", `aux:${BOARD}`])
+    expect(h.calls).toEqual([
+      "focus-tab",
+      "route:conversations",
+      `aux:${BOARD}`,
+    ])
 
     // A page-only panel: the extension page.
     h.calls = []
-    await user.click(within(group).getByRole("button", { name: "Report" }))
+    await fromMore(/^Report/)
     expect(useExtensionsStore.getState().pageTarget).toBe(REPORT)
-    expect(h.calls).toEqual(["route:extension"])
+    expect(h.calls).toEqual(["focus-tab", "route:extension"])
     expect(h.toastError).not.toHaveBeenCalled()
+  })
+
+  it("opens a workspace panel as the page for a chat-mode conversation", async () => {
+    // Chat mode shows only Session Details in the aux panel.
+    useAppWorkspaceStore.setState({
+      allFolders: [{ id: 9, kind: "chat" } as unknown as FolderDetail],
+    })
+    show([jira])
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    render(
+      <Intl>
+        <ExtensionSessionHeaderActions conversationId={42} folderId={9} />
+      </Intl>
+    )
+    await user.click(
+      within(wideButtons()).getByRole("button", { name: "Open board" })
+    )
+    expect(useExtensionsStore.getState().pageTarget).toBe(BOARD)
+    expect(h.calls).toEqual(["route:extension"])
   })
 
   it("shows nothing for a draft without a conversation", () => {
@@ -311,7 +354,7 @@ describe("ExtensionSessionHeaderActions", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it("keeps at most eight session actions per extension", () => {
+  it("keeps at most eight session actions per extension", async () => {
     const many = Array.from({ length: 10 }, (_, index) => ({
       id: `a${index}`,
       title: { en: `Action ${index}` },
@@ -319,12 +362,22 @@ describe("ExtensionSessionHeaderActions", () => {
       action: { command: `c${index}` },
     }))
     show([extension("acme.many", "Many", many), sentry])
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
     render(
       <Intl>
         <ExtensionSessionHeaderActions conversationId={42} folderId={7} />
       </Intl>
     )
-    const keys = actionKeys(wideButtons())
+    const collapsed = document.querySelector<HTMLElement>(
+      "[data-extension-session-collapsed]"
+    )
+    if (!collapsed) throw new Error("no collapsed menu")
+    await user.click(
+      within(collapsed).getByRole("button", { name: m.actionsMenu })
+    )
+    const keys = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.dataset.extensionSessionAction)
     expect(keys.filter((key) => key?.startsWith("acme.many:"))).toEqual(
       Array.from({ length: 8 }, (_, index) => `acme.many:a${index}`)
     )
@@ -430,7 +483,7 @@ describe("ExtensionSessionMenuItems", () => {
             <ExtensionSessionMenuItems
               variant="context"
               conversationId={43}
-              folderId={null}
+              folderId={8}
               onOpenConversation={openRow}
             />
           </ContextMenuContent>
@@ -448,7 +501,7 @@ describe("ExtensionSessionMenuItems", () => {
       expect(backend.lastCall("extensions_command_invoke")?.args).toEqual({
         instance: "acme.jira",
         command: "note",
-        args: { conversationId: "43", folderId: null },
+        args: { conversationId: "43", folderId: "8" },
       })
     )
     // A command needs no tab.

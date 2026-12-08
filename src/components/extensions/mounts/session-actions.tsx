@@ -17,11 +17,14 @@
  *   none listed means both.
  * - A command runs with the action's `args`, or else the mount point's
  *   context `{ conversationId, folderId }` (decimal strings). A panel opens
- *   as an aux tab when it may show there, else as the extension page; from
- *   the context menu the row's conversation is opened first, so the panel
- *   sees it as the current one.
- * - On a narrow header (container below 32rem, or a phone) two or more
- *   header buttons fold into one menu button.
+ *   as an aux tab when it may show there (the panel offers `workspace` and
+ *   the conversation is in a folder workspace, not chat mode, which shows
+ *   only Session Details in the aux panel), else as the extension page; the
+ *   conversation is made the current one first (the row's click from the
+ *   context menu, the header's tab from the header), so the panel sees it.
+ * - The header shows at most {@link HEADER_SLOTS} buttons: past that, the
+ *   first two and a "more" menu. On a narrow header (container below 32rem,
+ *   or a phone) two or more fold into one menu button.
  * - While extensions are off nothing renders and no shell hook runs.
  */
 
@@ -58,6 +61,7 @@ import type {
   ExtensionContributions,
   InstanceId,
 } from "@/lib/extensions/types.gen"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   selectExtensionList,
   selectPanel,
@@ -82,6 +86,28 @@ export type MountActionDeclaration = SessionActionDeclaration["action"]
 /** The context a mount point hands a command that names no `args`: ids as
  *  decimal strings. */
 export type MountActionContext = Readonly<Record<string, string | null>>
+
+/** Where an action runs, for opening its panel. */
+export interface MountActionTarget {
+  /** The folder the conversation or workspace is in; `null` = none. */
+  folderId: number | null
+  /** Makes the conversation the action is for the current one (run before a
+   *  panel opens, so the panel's context is that conversation). */
+  openConversation?: () => void
+}
+
+/**
+ * Whether the aux panel shows a workspace tab for `folderId`: a folder
+ * workspace, not chat mode (the aux panel's rule, `resolveAuxTabView`). A
+ * folder not loaded yet counts as a workspace.
+ */
+function showsWorkspaceTabs(folderId: number | null): boolean {
+  if (folderId == null) return false
+  const folder = useAppWorkspaceStore
+    .getState()
+    .allFolders.find((entry) => entry.id === folderId)
+  return folder?.kind !== "chat"
+}
 
 /** One action ready to render: an entry of a session or workspace list. */
 export interface MountActionEntry {
@@ -143,16 +169,17 @@ function useSessionActionEntries(
 
 /**
  * Runs a mount point's action: the command (with `args`, or else
- * `context`), or opens the panel, as an aux tab when it may show there,
- * else as the extension page. `openConversation` runs first when a panel
- * opens, so the panel's context is the conversation the action was for.
- * Needs the workspace shell (route, sidebar); render it only where actions
- * exist. Shared with `workspace-actions.tsx`.
+ * `context`), or opens the panel, as an aux tab when it may show there for
+ * `target.folderId`, else as the extension page.
+ * `target.openConversation` runs first when a panel opens, so the panel's
+ * context is the conversation the action was for. Needs the workspace shell
+ * (route, sidebar); render it only where actions exist. Shared with
+ * `workspace-actions.tsx`.
  */
 export function useRunMountAction(): (
   entry: MountActionEntry,
   context: MountActionContext,
-  openConversation?: () => void
+  target: MountActionTarget
 ) => void {
   const t = useTranslations("extensions.B3")
   const { setRoute, openConversations } = useWorkbenchRoute()
@@ -163,7 +190,7 @@ export function useRunMountAction(): (
     (
       entry: MountActionEntry,
       context: MountActionContext,
-      openConversation?: () => void
+      target: MountActionTarget
     ) => {
       const { extension, action } = entry
       if (action.command) {
@@ -191,6 +218,7 @@ export function useRunMountAction(): (
       const tab =
         aux != null &&
         placements.includes("workspace") &&
+        showsWorkspaceTabs(target.folderId) &&
         isExtensionAuxTab(key)
           ? key
           : null
@@ -201,7 +229,7 @@ export function useRunMountAction(): (
       // On a phone the sidebar is a drawer over the page: close it on the
       // way out, as its own rows do.
       if (isMobile && drawerOpen) toggleDrawer()
-      openConversation?.()
+      target.openConversation?.()
       if (tab != null && aux != null) {
         openConversations()
         aux.openTab(tab)
@@ -261,12 +289,19 @@ export interface ExtensionSessionActionsProps {
   conversationId: number | null
   /** Its workspace folder. */
   folderId: number | null
+  /**
+   * Makes this conversation the current one (the sidebar row's own click;
+   * the header's tab), run before an action opens a panel so the panel's
+   * context is this conversation.
+   */
+  onOpenConversation?: () => void
 }
 
 /** The extensions' buttons in a conversation's header. */
 export function ExtensionSessionHeaderActions({
   conversationId,
   folderId,
+  onOpenConversation,
 }: ExtensionSessionActionsProps) {
   // The one store read while extensions are off.
   const extensions = useEnabledExtensions()
@@ -276,6 +311,7 @@ export function ExtensionSessionHeaderActions({
       extensions={extensions}
       conversationId={conversationId}
       folderId={folderId}
+      onOpenConversation={onOpenConversation}
     />
   )
 }
@@ -284,20 +320,22 @@ interface SessionActionsBodyProps {
   extensions: ReadonlyMap<InstanceId, ExtensionContributions>
   conversationId: number
   folderId: number | null
+  onOpenConversation?: () => void
 }
 
 function SessionHeaderActions({
   extensions,
   conversationId,
   folderId,
+  onOpenConversation,
 }: SessionActionsBodyProps) {
   const entries = useSessionActionEntries(extensions, "header")
   if (entries.length === 0) return null
   return (
     <SessionHeaderButtons
       entries={entries}
-      conversationId={conversationId}
-      folderId={folderId}
+      context={sessionContext(conversationId, folderId)}
+      target={{ folderId, openConversation: onOpenConversation }}
     />
   )
 }
@@ -306,21 +344,23 @@ function SessionHeaderActions({
 const HEADER_BUTTON_CLASS =
   "flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground/60 transition-colors hover:text-foreground"
 
+/** Header buttons at most: past it, the first two and a "more" menu. */
+export const HEADER_SLOTS = 3
+
 function SessionHeaderButtons({
   entries,
-  conversationId,
-  folderId,
+  context,
+  target,
 }: {
   entries: readonly MountActionEntry[]
-  conversationId: number
-  folderId: number | null
+  context: MountActionContext
+  target: MountActionTarget
 }) {
   const t = useTranslations("extensions.B3")
   const run = useRunMountAction()
   const isMobile = useIsMobile()
-  const context = sessionContext(conversationId, folderId)
 
-  const buttons = entries.map((entry) => (
+  const button = (entry: MountActionEntry) => (
     <button
       key={entry.key}
       type="button"
@@ -328,33 +368,33 @@ function SessionHeaderButtons({
       className={HEADER_BUTTON_CLASS}
       aria-label={entry.title}
       title={entry.title}
-      onClick={() => run(entry, context)}
+      onClick={() => run(entry, context, target)}
     >
       <MountActionIcon entry={entry} className="size-4" />
     </button>
-  ))
+  )
   // One button takes no more room than the menu would.
-  if (entries.length === 1) return <>{buttons}</>
+  if (entries.length === 1) return button(entries[0])
 
-  const menu = (
+  const menu = (list: readonly MountActionEntry[], label: string) => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           data-extension-session-actions-menu=""
           className={HEADER_BUTTON_CLASS}
-          aria-label={t("actionsMenu")}
-          title={t("actionsMenu")}
+          aria-label={label}
+          title={label}
         >
           <Puzzle className="size-4" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {entries.map((entry) => (
+        {list.map((entry) => (
           <DropdownMenuItem
             key={entry.key}
             data-extension-session-action={entry.key}
-            onSelect={() => run(entry, context)}
+            onSelect={() => run(entry, context, target)}
           >
             <MountActionIcon entry={entry} className="size-4" />
             <MountActionLabel entry={entry} />
@@ -363,22 +403,28 @@ function SessionHeaderButtons({
       </DropdownMenuContent>
     </DropdownMenu>
   )
-  if (isMobile) return menu
-  // The header row is the `@container`: wide, one button each; narrow, one
-  // menu button. Both are in the DOM, one is `display: none`.
+  const collapsed = menu(entries, t("actionsMenu"))
+  if (isMobile) return collapsed
+  const fits = entries.length <= HEADER_SLOTS
+  const inline = fits ? entries : entries.slice(0, HEADER_SLOTS - 1)
+  const overflow = fits ? [] : entries.slice(HEADER_SLOTS - 1)
+  // The header row is the `@container`: wide, buttons (and "more" past
+  // three); narrow, one menu button. Both are in the DOM, one is
+  // `display: none`.
   return (
     <>
       <div
         data-extension-session-buttons=""
         className="hidden items-center @min-[32rem]:flex"
       >
-        {buttons}
+        {inline.map(button)}
+        {overflow.length > 0 ? menu(overflow, t("moreActions")) : null}
       </div>
       <div
         data-extension-session-collapsed=""
         className="flex items-center @min-[32rem]:hidden"
       >
-        {menu}
+        {collapsed}
       </div>
     </>
   )
@@ -388,12 +434,6 @@ export interface ExtensionSessionMenuItemsProps extends ExtensionSessionActionsP
   /** Which menu the items go into: the header's dropdown or a context menu
    *  (the two use different item components). */
   variant: "dropdown" | "context"
-  /**
-   * Opens this conversation (the sidebar row's own click), run before an
-   * action opens a panel so the panel's context is this conversation. Left
-   * out where it is already the current one (the header).
-   */
-  onOpenConversation?: () => void
 }
 
 /** The extensions' items in a conversation's menus, after a separator;
@@ -433,8 +473,8 @@ function SessionMenuItems({
     <SessionMenuItemList
       entries={entries}
       context={sessionContext(conversationId, folderId)}
+      target={{ folderId, openConversation: onOpenConversation }}
       variant={variant}
-      onOpenConversation={onOpenConversation}
     />
   )
 }
@@ -442,13 +482,13 @@ function SessionMenuItems({
 function SessionMenuItemList({
   entries,
   context,
+  target,
   variant,
-  onOpenConversation,
 }: {
   entries: readonly MountActionEntry[]
   context: MountActionContext
+  target: MountActionTarget
   variant: "dropdown" | "context"
-  onOpenConversation?: () => void
 }) {
   const run = useRunMountAction()
   if (variant === "dropdown") {
@@ -459,7 +499,7 @@ function SessionMenuItemList({
           <DropdownMenuItem
             key={entry.key}
             data-extension-session-action={entry.key}
-            onSelect={() => run(entry, context, onOpenConversation)}
+            onSelect={() => run(entry, context, target)}
           >
             <MountActionIcon entry={entry} className="size-4" />
             <MountActionLabel entry={entry} />
@@ -475,7 +515,7 @@ function SessionMenuItemList({
         <ContextMenuItem
           key={entry.key}
           data-extension-session-action={entry.key}
-          onSelect={() => run(entry, context, onOpenConversation)}
+          onSelect={() => run(entry, context, target)}
         >
           <MountActionIcon entry={entry} className="size-4" />
           <MountActionLabel entry={entry} />

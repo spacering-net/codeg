@@ -1,4 +1,5 @@
 import {
+  act,
   render,
   renderHook,
   screen,
@@ -26,6 +27,7 @@ const h = vi.hoisted(() => ({
   routeId: "conversations",
   mobile: false,
   narrow: false,
+  aux: { isOpen: false, width: 320 },
   toastError: vi.fn(),
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
@@ -39,15 +41,13 @@ vi.mock("@/contexts/workbench-route-context", () => {
   return { useWorkbenchRoute: value, useOptionalWorkbenchRoute: value }
 })
 vi.mock("@/contexts/aux-panel-context", () => {
-  const value = {
-    isOpen: false,
+  const value = () => ({
+    isOpen: h.aux.isOpen,
+    width: h.aux.width,
     toggle: () => {},
     openTab: (tab: string) => h.calls.push(`aux:${tab}`),
-  }
-  return {
-    useAuxPanelContext: () => value,
-    useOptionalAuxPanelContext: () => value,
-  }
+  })
+  return { useAuxPanelContext: value, useOptionalAuxPanelContext: value }
 })
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ isOpen: false, toggle: () => {} }),
@@ -66,6 +66,10 @@ vi.mock("@/hooks/use-appearance", () => ({
   useZoomLevel: () => ({ zoomLevel: 100 }),
 }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => h.mobile }))
+// macOS: no caption strip beside the cluster.
+vi.mock("@/hooks/use-platform", () => ({
+  usePlatform: () => ({ isMac: true, isWindows: false, isLinux: false }),
+}))
 
 import b3 from "@/i18n/extensions/B3.json"
 import u3 from "@/i18n/extensions/U3.json"
@@ -216,6 +220,7 @@ beforeEach(() => {
     routeId: "conversations",
     mobile: false,
     narrow: false,
+    aux: { isOpen: false, width: 320 },
   })
   h.toastError.mockReset()
   window.matchMedia = ((query: string) => ({
@@ -334,12 +339,14 @@ describe("ExtensionWorkspaceActions", () => {
 
     // A panel that is not contributed now: said so, nothing opens.
     h.calls = []
-    show([
-      extension("acme.jira", "Jira", [
-        { id: "gone", title: { en: "Gone" }, action: { panel: "gone" } },
-      ]),
-    ])
-    await user.click(screen.getByRole("button", { name: "Gone" }))
+    act(() =>
+      show([
+        extension("acme.jira", "Jira", [
+          { id: "gone", title: { en: "Gone" }, action: { panel: "gone" } },
+        ]),
+      ])
+    )
+    await user.click(await screen.findByRole("button", { name: "Gone" }))
     expect(h.toastError).toHaveBeenCalledWith(m.panelUnavailable)
     expect(h.calls).toEqual([])
   })
@@ -416,6 +423,20 @@ describe("ExtensionWorkspaceActions", () => {
     expect(noFolder.container).toBeEmptyDOMElement()
     expect(width()).toBe(0)
 
+    // A chat-mode folder is no workspace (its folder chrome is hidden).
+    noFolder.unmount()
+    useAppWorkspaceStore.setState({
+      activeFolderId: 9,
+      allFolders: [{ id: 9, kind: "chat" } as unknown as FolderDetail],
+    })
+    const chat = render(
+      <Intl>
+        <ExtensionWorkspaceActions />
+      </Intl>
+    )
+    expect(chat.container).toBeEmptyDOMElement()
+    expect(width()).toBe(0)
+
     // Nor any width off the conversations route (the chrome shows the
     // route's own controls there) or on a phone (no desktop chrome).
     openFolder()
@@ -467,5 +488,45 @@ describe("ExtensionWorkspaceActions", () => {
       screen.getByRole("button", { name: m.actionsMenu })
     ).toBeInTheDocument()
     expect(width()).toBe(SLOT_WIDTH)
+  })
+
+  it("uses only the slots that fit over an open aux panel", () => {
+    // Over the aux panel the cluster may not reach past its left edge
+    // (the 116 px built-in cluster on macOS, 28 px a slot).
+    show([sentry, jira])
+    h.aux = { isOpen: true, width: 200 }
+    // (200 - 116) / 28 = 3: every button.
+    expect(width()).toBe(3 * SLOT_WIDTH)
+    const wide = render(
+      <Intl>
+        <ExtensionWorkspaceActions />
+      </Intl>
+    )
+    expect(shownKeys()).toHaveLength(3)
+    wide.unmount()
+
+    // One slot: one menu.
+    h.aux = { isOpen: true, width: 160 }
+    expect(width()).toBe(SLOT_WIDTH)
+    const one = render(
+      <Intl>
+        <ExtensionWorkspaceActions />
+      </Intl>
+    )
+    expect(shownKeys()).toEqual([])
+    expect(
+      screen.getByRole("button", { name: m.actionsMenu })
+    ).toBeInTheDocument()
+    one.unmount()
+
+    // Not even one: nothing (back when the panel widens or closes).
+    h.aux = { isOpen: true, width: 130 }
+    expect(width()).toBe(0)
+    const none = render(
+      <Intl>
+        <ExtensionWorkspaceActions />
+      </Intl>
+    )
+    expect(none.container).toBeEmptyDOMElement()
   })
 })

@@ -112,7 +112,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   const tConv = useTranslations("Folder.conversation")
   const tStatus = useTranslations("Folder.statusLabels")
   const tDetails = useTranslations("Folder.sessionDetails")
-  const { closeTab, openNewConversationTab } = useTabActions()
+  const { closeTab, openNewConversationTab, switchTab } = useTabActions()
   const updateConversationLocal = useAppWorkspaceStore(
     (s) => s.updateConversationLocal
   )
@@ -157,6 +157,10 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   // The header row is the extension buttons' size container while
   // extensions are on (extensions plan §8.5).
   const extensionsOn = useExtensionUiEnabled()
+  // An extension action's panel reads the window's current conversation:
+  // make this header's the current one first (a split pane's header is
+  // otherwise selected only by a pointer press, not by the keyboard).
+  const handleFocusTab = useCallback(() => switchTab(tabId), [switchTab, tabId])
 
   const [details, setDetails] = useState<ActiveSessionDetails | null>(null)
   // Snapshot the action target when a dialog OPENS. The header is a SINGLE
@@ -315,6 +319,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         <ExtensionSessionHeaderActions
           conversationId={conversationId}
           folderId={folderId}
+          onOpenConversation={handleFocusTab}
         />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -386,6 +391,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
               variant="dropdown"
               conversationId={conversationId}
               folderId={folderId}
+              onOpenConversation={handleFocusTab}
             />
           </DropdownMenuContent>
         </DropdownMenu>
