@@ -12,7 +12,8 @@ use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use codeg_extension::cli_wire::CallOutcome;
-use codeg_extension::ids::ActivationRef;
+use codeg_extension::gate::InFlightKind;
+use codeg_extension::ids::{ActivationRef, InstanceId};
 use codeg_extension::mounts::{
     validate_contrib_result, ContribKind, ContribResult, ExtensionUsageSourceRef,
     ExtensionUsageSources, UsageReportResult,
@@ -24,6 +25,7 @@ use serde_json::json;
 use super::contrib_request::contrib_request;
 use super::ExtensionHost;
 use crate::commands::experimental::ExtensionsSwitch;
+use crate::usage_limits::sources::extensions::{install_commit_gate, UsageCommitGate};
 
 /// The usage sources of the extensions `host` runs. Holds the host weakly:
 /// it is installed process-wide and must not keep a stopped host alive.
@@ -32,11 +34,49 @@ pub struct ExtensionUsageReports {
 }
 
 impl ExtensionUsageReports {
-    /// The sources of `host`.
+    /// The sources of `host`. Also installs them as the usage limits
+    /// service's commit gate (first install wins, like the sources), so an
+    /// answer is folded in only while the activation that gave it is
+    /// current.
     pub fn new(host: &Arc<ExtensionHost>) -> Arc<Self> {
-        Arc::new(Self {
+        let reports = Arc::new(Self {
             host: Arc::downgrade(host),
-        })
+        });
+        let _ = install_commit_gate(reports.clone());
+        reports
+    }
+}
+
+impl UsageCommitGate for ExtensionUsageReports {
+    fn activation(&self, instance: &InstanceId) -> Option<ActivationRef> {
+        let host = self.host.upgrade()?;
+        if !host.is_enabled() {
+            return None;
+        }
+        let set = host.activations().current();
+        let active = set.get(instance)?;
+        Some(active.activation.clone())
+    }
+
+    fn commit(&self, activation: &ActivationRef, apply: Box<dyn FnOnce() + '_>) -> bool {
+        let Some(host) = self.host.upgrade() else {
+            return false;
+        };
+        // Under the gate's read lock: a revocation either comes before (the
+        // commit fails) or waits for `apply` to finish.
+        host.gate()
+            .commit(
+                std::slice::from_ref(activation),
+                InFlightKind::Other("usage-report"),
+                |_| {
+                    if !host.is_enabled() {
+                        return Err(());
+                    }
+                    apply();
+                    Ok(())
+                },
+            )
+            .is_ok()
     }
 }
 

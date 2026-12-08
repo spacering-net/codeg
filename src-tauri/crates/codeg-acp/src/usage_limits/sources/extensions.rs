@@ -17,9 +17,10 @@
 //! injection point (first install wins, shared by every test).
 
 use std::collections::HashSet;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
-use codeg_extension::ids::InstanceId;
+use codeg_extension::ids::{ActivationRef, InstanceId};
 use codeg_extension::mounts::{
     usage_sources, ExtensionUsageAccount, ExtensionUsageBalance, ExtensionUsageSourceRef,
     ExtensionUsageSources, ExtensionUsageWindow, UsageReportResult,
@@ -160,13 +161,88 @@ pub fn read_of(
     })
 }
 
-/// Whether `source` is still one of `offered` (the injection point's list
-/// now): a read of a source that is no longer offered — its extension
-/// disabled, extensions switched off — is dropped.
-pub fn is_offered(source: &ExtensionUsageSourceRef, offered: &[ExtensionUsageSourceRef]) -> bool {
-    offered
-        .iter()
-        .any(|other| other.instance == source.instance && other.id == source.id)
+// ─── Late answers ───────────────────────────────────────────────────────
+
+/// Makes an extension's answer count only while the activation it came from
+/// is current, checked in one step with revocation (extensions plan §8.5:
+/// a result that arrives after the extension is disabled, reloaded or
+/// updated, or after extensions are switched off, is dropped). The root
+/// crate implements it over its revocation gate and installs it with its
+/// usage sources ([`install_commit_gate`]); without one there is no
+/// extensions host, and answers are folded in as they come.
+pub trait UsageCommitGate: Send + Sync {
+    /// The activation of `instance` now; `None` when it is not active or
+    /// extensions are off.
+    fn activation(&self, instance: &InstanceId) -> Option<ActivationRef>;
+
+    /// Runs `apply` if `activation` is still current and extensions are on,
+    /// atomically with respect to its revocation; whether it ran. `apply`
+    /// must be quick and must not call into the extensions host.
+    fn commit(&self, activation: &ActivationRef, apply: Box<dyn FnOnce() + '_>) -> bool;
+}
+
+static COMMIT_GATE: OnceLock<Arc<dyn UsageCommitGate>> = OnceLock::new();
+
+/// Installs the process's commit gate. Called by the root crate with its
+/// usage sources; the first call wins.
+pub fn install_commit_gate(gate: Arc<dyn UsageCommitGate>) -> Result<(), Arc<dyn UsageCommitGate>> {
+    COMMIT_GATE.set(gate)
+}
+
+fn commit_gate() -> Option<&'static dyn UsageCommitGate> {
+    COMMIT_GATE.get().map(|gate| &**gate)
+}
+
+/// Taken when a read of an extension's source starts, checked when its
+/// answer is folded in ([`commit_read`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadTicket {
+    /// No commit gate (no extensions host): nothing to check.
+    Ungated,
+    /// The activation that was asked.
+    Asked(ActivationRef),
+    /// The extension was not active when the read started: its answer
+    /// cannot count.
+    Inactive,
+}
+
+/// The ticket for a read of `instance`'s source starting now.
+pub fn read_ticket(instance: &InstanceId) -> ReadTicket {
+    read_ticket_with(commit_gate(), instance)
+}
+
+/// Runs `apply` (folding an answer in) only if the ticket's activation is
+/// still current; whether it ran.
+pub fn commit_read(ticket: &ReadTicket, apply: Box<dyn FnOnce() + '_>) -> bool {
+    commit_read_with(commit_gate(), ticket, apply)
+}
+
+pub(crate) fn read_ticket_with(
+    gate: Option<&dyn UsageCommitGate>,
+    instance: &InstanceId,
+) -> ReadTicket {
+    match gate {
+        None => ReadTicket::Ungated,
+        Some(gate) => match gate.activation(instance) {
+            Some(activation) => ReadTicket::Asked(activation),
+            None => ReadTicket::Inactive,
+        },
+    }
+}
+
+pub(crate) fn commit_read_with(
+    gate: Option<&dyn UsageCommitGate>,
+    ticket: &ReadTicket,
+    apply: Box<dyn FnOnce() + '_>,
+) -> bool {
+    match (gate, ticket) {
+        (_, ReadTicket::Ungated) | (None, _) => {
+            apply();
+            true
+        }
+        (Some(_), ReadTicket::Inactive) => false,
+        (Some(gate), ReadTicket::Asked(activation)) => gate.commit(activation, apply),
+    }
 }
 
 /// Every account of `report`, in its order. An account id listed again is
@@ -623,8 +699,33 @@ mod tests {
         assert!(matches!(snap.reports[0].state, UsageState::Available(_)));
     }
 
+    /// A commit gate over a fixed "current" activation per instance.
+    struct FakeGate {
+        current: std::sync::Mutex<Option<ActivationRef>>,
+    }
+
+    impl UsageCommitGate for FakeGate {
+        fn activation(&self, instance: &InstanceId) -> Option<ActivationRef> {
+            self.current
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|current| &current.instance == instance)
+        }
+
+        fn commit(&self, activation: &ActivationRef, apply: Box<dyn FnOnce() + '_>) -> bool {
+            if self.current.lock().unwrap().as_ref() != Some(activation) {
+                return false;
+            }
+            apply();
+            true
+        }
+    }
+
     #[test]
-    fn extension_usage_stale_answers_and_sources_no_longer_offered_are_dropped() {
+    fn extension_usage_late_answers_are_dropped() {
+        // `conflict` from the injection point: stale, neither figures nor a
+        // failure. Any other error is the source's failure.
         let acme = source("acme.usage", "acme", "Acme AI");
         assert!(read_of(
             &acme,
@@ -633,15 +734,34 @@ mod tests {
             ))
         )
         .is_none());
-        // Any other error is the source's failure.
         assert!(read_of(&acme, Err(ExtError::timeout("slow"))).is_some());
 
-        let renamed = source("acme.usage", "acme", "Acme");
-        assert!(is_offered(&acme, &[renamed]));
-        assert!(!is_offered(&acme, &[]));
-        assert!(!is_offered(
-            &acme,
-            &[source("dev:acme.usage", "acme", "Acme AI")]
-        ));
+        let a1 = codeg_extension::testing::activation("acme.usage", "a1");
+        let gate = FakeGate {
+            current: std::sync::Mutex::new(Some(a1.clone())),
+        };
+        let gated: &dyn UsageCommitGate = &gate;
+        let ran = std::cell::Cell::new(0);
+        let count = || ran.set(ran.get() + 1);
+
+        // No host: answers count as they come.
+        let ungated = read_ticket_with(None, &acme.instance);
+        assert_eq!(ungated, ReadTicket::Ungated);
+        assert!(commit_read_with(None, &ungated, Box::new(count)));
+        // Asked a1, a1 still current: counts.
+        let ticket = read_ticket_with(Some(gated), &acme.instance);
+        assert_eq!(ticket, ReadTicket::Asked(a1.clone()));
+        assert!(commit_read_with(Some(gated), &ticket, Box::new(count)));
+        // Reloaded (a2) or disabled before the answer is folded in: dropped.
+        *gate.current.lock().unwrap() =
+            Some(codeg_extension::testing::activation("acme.usage", "a2"));
+        assert!(!commit_read_with(Some(gated), &ticket, Box::new(count)));
+        *gate.current.lock().unwrap() = None;
+        assert!(!commit_read_with(Some(gated), &ticket, Box::new(count)));
+        // Not active when the read started: never counts.
+        let inactive = read_ticket_with(Some(gated), &acme.instance);
+        assert_eq!(inactive, ReadTicket::Inactive);
+        assert!(!commit_read_with(Some(gated), &inactive, Box::new(count)));
+        assert_eq!(ran.get(), 2);
     }
 }

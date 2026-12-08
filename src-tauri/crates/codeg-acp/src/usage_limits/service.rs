@@ -868,20 +868,24 @@ pub async fn refresh(
         let emitter = emitter.clone();
         let settings = settings.clone();
         tokio::spawn(async move {
+            // An extension's answer counts only while the activation asked
+            // is still current (extensions plan §8.5): taken now, checked
+            // where the answer is folded in.
+            let ticket = ticket_for(&target);
             let outcome = read(&target).await;
-            // Asked before the lock: it calls into the extensions host.
-            let offered = still_offered(&target);
-            {
-                let mut state = lock();
-                // A location whose target changed while it was read (another
-                // provider key) keeps nothing of the read.
-                if let Some(entry) = state.entries.get_mut(&id) {
-                    let current = offered
-                        && entry.target == target
-                        && entry.listed
-                        && entry.listing == listing;
-                    finish_read(entry, outcome, current, &settings, Utc::now());
+            let fold = |outcome: ReadOutcome| fold_read(&id, &target, listing, outcome, &settings);
+            let folded = match &ticket {
+                None => {
+                    fold(outcome);
+                    true
                 }
+                Some(ticket) => {
+                    sources::extensions::commit_read(ticket, Box::new(move || fold(outcome)))
+                }
+            };
+            if !folded {
+                // Stale: it only ends the read.
+                fold(None);
             }
             emit(&emitter);
         });
@@ -892,26 +896,46 @@ pub async fn refresh(
     snapshot_of(&mut lock())
 }
 
-/// Whether an extension's source is still offered now (its extension not
-/// disabled, extensions not switched off): a read of one that is not is
-/// dropped (extensions plan §8.5). Every built-in location is.
-fn still_offered(target: &Target) -> bool {
+/// What a read produced: the attempt and an extension source's accounts, or
+/// `None` for an answer that came back stale.
+type ReadOutcome = Option<(Attempt, Option<Vec<ExtensionAccount>>)>;
+
+/// The ticket of a read of an extension's source starting now; `None` for
+/// a built-in location.
+fn ticket_for(target: &Target) -> Option<sources::extensions::ReadTicket> {
     match target {
         Target::Extension(ExtensionTarget(source)) => {
-            sources::extensions::is_offered(source, &sources::extensions::extension_sources())
+            Some(sources::extensions::read_ticket(&source.instance))
         }
-        _ => true,
+        _ => None,
+    }
+}
+
+/// Fold a finished read of `target` into the entry `id`. A location whose
+/// target changed while it was read (another provider key), that was
+/// unlisted or listed again meanwhile keeps nothing of the read.
+fn fold_read(
+    id: &str,
+    target: &Target,
+    listing: u64,
+    outcome: ReadOutcome,
+    settings: &UsageLimitsSettings,
+) {
+    let mut state = lock();
+    if let Some(entry) = state.entries.get_mut(id) {
+        let current = entry.target == *target && entry.listed && entry.listing == listing;
+        finish_read(entry, outcome, current, settings, Utc::now());
     }
 }
 
 /// Fold a finished read into its entry. `current`: the entry is still the
-/// one the read was for (same target, listed, same listing, still offered).
+/// one the read was for (same target, listed, same listing).
 /// Otherwise nothing of the read is shown — but a wait the endpoint asked
 /// for still holds for the location. A stale answer (`None`) only ends the
 /// read.
 fn finish_read(
     entry: &mut Entry,
-    outcome: Option<(Attempt, Option<Vec<ExtensionAccount>>)>,
+    outcome: ReadOutcome,
     current: bool,
     settings: &UsageLimitsSettings,
     now: DateTime<Utc>,
@@ -933,7 +957,7 @@ fn finish_read(
 /// One read of `target`, and — for an extension's source — the accounts
 /// its answer listed; `None` for an extension's answer that came back stale
 /// (`sources::extensions::read_of`).
-async fn read(target: &Target) -> Option<(Attempt, Option<Vec<ExtensionAccount>>)> {
+async fn read(target: &Target) -> ReadOutcome {
     let now = Utc::now();
     let attempt = match target {
         Target::Claude(location) => sources::claude::fetch(location, now).await,
@@ -1671,7 +1695,7 @@ mod tests {
         assert!(!entry.report.fetching);
         assert_eq!(entry.report.state, UsageState::NotFetched);
         assert_eq!(entry.report.checked_at, None);
-        // No longer offered: dropped the same way.
+        // Not the entry's read any more: dropped the same way.
         entry.report.fetching = true;
         finish_read(entry, answer(), false, &settings, at(10));
         assert!(!entry.report.fetching);
