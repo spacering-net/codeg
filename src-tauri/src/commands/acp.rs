@@ -2804,10 +2804,43 @@ fn npm_prefix_node_modules_dir(prefix: &Path) -> PathBuf {
     }
 }
 
-/// This build's platform and architecture as the SDK's per-platform package
-/// names spell them (`win32`/`darwin`/`linux`, `x64`/`arm64`), falling back to
-/// the `std::env::consts` strings for a target nobody ships a package for.
-fn current_node_platform_arch() -> (&'static str, &'static str) {
+/// The platform, architecture and libc the SDK's per-platform package is
+/// picked by, spelled as Node spells them (`win32`/`darwin`/`linux`,
+/// `x64`/`arm64`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NodePlatform {
+    platform: String,
+    arch: String,
+    is_musl: bool,
+}
+
+/// Printed by `node -p`: `<platform>/<arch>/<musl|gnu>`, the libc read the way
+/// the adapter's own `isMuslLibc` reads it. No spaces or double quotes, so the
+/// argument survives every platform's command-line quoting unchanged.
+const NODE_PLATFORM_SCRIPT: &str = "[process.platform,process.arch,\
+process.platform==='linux'&&!(process.report&&process.report.getReport().header.glibcVersionRuntime)\
+?'musl':'gnu'].join('/')";
+
+/// Parse what [`NODE_PLATFORM_SCRIPT`] printed.
+fn parse_node_platform(stdout: &str) -> Option<NodePlatform> {
+    let line = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut parts = line.split('/');
+    let platform = parts.next()?.trim();
+    let arch = parts.next()?.trim();
+    let libc = parts.next()?.trim();
+    if platform.is_empty() || arch.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(NodePlatform {
+        platform: platform.to_string(),
+        arch: arch.to_string(),
+        is_musl: libc == "musl",
+    })
+}
+
+/// This build's own platform and architecture in Node's spelling, the
+/// fallback for a `node` that cannot be asked.
+fn build_target_node_platform() -> NodePlatform {
     let platform = match std::env::consts::OS {
         "windows" => "win32",
         "macos" => "darwin",
@@ -2818,7 +2851,39 @@ fn current_node_platform_arch() -> (&'static str, &'static str) {
         "aarch64" => "arm64",
         other => other,
     };
-    (platform, arch)
+    NodePlatform {
+        platform: platform.to_string(),
+        arch: arch.to_string(),
+        is_musl: cfg!(target_env = "musl"),
+    }
+}
+
+/// The platform npm picked the per-platform package for: that of the `node`
+/// npm and the adapter's shim run on, which is not always codeg's own — an
+/// x64 codeg under Rosetta or Windows-on-ARM emulation next to an arm64 Node
+/// (or the reverse) would otherwise look for the other architecture's package,
+/// call a good install broken and fail its repair with `EBADPLATFORM`. Falls
+/// back to the build target when `node` does not answer.
+async fn node_platform() -> NodePlatform {
+    let mut cmd = crate::process::tokio_command("node");
+    cmd.arg("-p")
+        .arg(NODE_PLATFORM_SCRIPT)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let probed = match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => {
+            parse_node_platform(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => None,
+    };
+    probed.unwrap_or_else(|| {
+        let fallback = build_target_node_platform();
+        tracing::warn!(
+            ?fallback,
+            "[acp] could not ask node for its platform; using codeg's build target"
+        );
+        fallback
+    })
 }
 
 /// The per-platform packages that could carry this machine's native binary, in
@@ -3079,9 +3144,10 @@ fn has_explicit_claude_executable(env_json: Option<&str>) -> bool {
 /// the directory [`ClaudeNativeBinaryStatus::Missing`] names, and npm edits that
 /// tree in place without touching any `package.json`.
 ///
-/// * `--omit=dev --omit=peer` keep a repair from pulling a package's whole dev
-///   and peer graph in — this installs a runtime dependency that is already
-///   declared, nothing else.
+/// * `--omit=dev` keeps a repair from pulling the adapter's dev graph in.
+///   Never `--omit=peer`: npm prunes what it omits from the tree on disk, and
+///   the SDK's peer dependencies (`@modelcontextprotocol/sdk` and its ~80
+///   packages) are installed there — a repair with it deletes them.
 /// * `--include=optional` is the point: a machine whose `.npmrc` (or
 ///   `npm_config_omit` in the environment) omits optional dependencies is
 ///   exactly how the binary went missing, and a CLI flag outranks both.
@@ -3094,7 +3160,6 @@ fn claude_native_binary_repair_args(package_name: &str, version: &str) -> Vec<St
     vec![
         "install".to_string(),
         "--omit=dev".to_string(),
-        "--omit=peer".to_string(),
         "--no-save".to_string(),
         "--no-audit".to_string(),
         "--no-fund".to_string(),
@@ -3154,8 +3219,8 @@ async fn verify_or_repair_claude_native_binary(
         global_prefix.as_deref(),
         user_prefix.as_deref(),
     );
-    let (platform, arch) = current_node_platform_arch();
-    let is_musl = cfg!(target_env = "musl");
+    let node = node_platform().await;
+    let (platform, arch, is_musl) = (node.platform.as_str(), node.arch.as_str(), node.is_musl);
 
     // One repair, never a loop: a second folder that is still missing is a
     // different problem (a stale copy elsewhere) and the launch's own error
@@ -26913,16 +26978,21 @@ model = "gpt"
         );
     }
 
-    /// The repair install must not become a second full install: no dev or peer
-    /// graph, no lock file, no audit — but optional dependencies forced on,
-    /// because skipping them is the very bug being repaired.
+    /// The repair install must not become a second full install: no dev graph,
+    /// no lock file, no audit — but optional dependencies forced on, because
+    /// skipping them is the very bug being repaired. And no `--omit=peer`: npm
+    /// prunes omitted packages already on disk, which deletes the SDK's peer
+    /// `@modelcontextprotocol/sdk` tree (measured: 80 packages removed).
     #[test]
     fn claude_native_binary_repair_args_avoid_dev_deps_and_force_optional() {
         let args =
             claude_native_binary_repair_args("@anthropic-ai/claude-agent-sdk-win32-x64", "1.2.3");
+        assert!(
+            !args.iter().any(|arg| arg.starts_with("--omit=peer")),
+            "{args:?}"
+        );
         for expected in [
             "--omit=dev",
-            "--omit=peer",
             "--no-save",
             "--no-audit",
             "--no-fund",
@@ -26943,6 +27013,34 @@ model = "gpt"
             args.last().map(String::as_str),
             Some("@anthropic-ai/claude-agent-sdk-win32-x64@1.2.3")
         );
+    }
+
+    /// The per-platform package is picked by the `node` npm runs on, which can
+    /// differ from codeg's own build (an x64 codeg under Rosetta beside an arm64
+    /// Node), so the check reads Node's answer.
+    #[test]
+    fn parse_node_platform_reads_platform_arch_and_libc() {
+        assert_eq!(
+            parse_node_platform("darwin/arm64/gnu\n"),
+            Some(NodePlatform {
+                platform: "darwin".to_string(),
+                arch: "arm64".to_string(),
+                is_musl: false,
+            })
+        );
+        assert_eq!(
+            parse_node_platform("\r\nlinux/x64/musl\r\n"),
+            Some(NodePlatform {
+                platform: "linux".to_string(),
+                arch: "x64".to_string(),
+                is_musl: true,
+            })
+        );
+        assert_eq!(parse_node_platform(""), None);
+        assert_eq!(parse_node_platform("win32"), None);
+        assert_eq!(parse_node_platform("win32/x64"), None);
+        assert_eq!(parse_node_platform("/x64/gnu"), None);
+        assert_eq!(parse_node_platform("a/b/c/d"), None);
     }
 
     /// `CLAUDE_CODE_EXECUTABLE` in an agent's `env_json` means the SDK runs the
