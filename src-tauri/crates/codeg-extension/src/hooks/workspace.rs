@@ -152,6 +152,15 @@ pub struct ConversationCreateInput {
     /// created by sending a prompt is titled from the prompt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Who creates it, when known: the same as the `origin` of the
+    /// `conversation.created` that follows (an IM chat channel's is
+    /// `chatChannel`, an ask `user`, a personal assistant's session
+    /// `assistant`, `codeg-cli run` `cli`, an automation `automation`, an
+    /// extension `extension`; a prompt sent without a conversation, its
+    /// sender's).
+    // CCR(E2Efix6-1)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// One extension's answer to `conversation.create.before`: `{}` keeps the
@@ -642,6 +651,7 @@ mod tests {
                 kind: ConversationCreateKind::Regular,
                 parent_conversation_id: None,
                 title: None,
+                origin: None,
             })
             .await;
         assert_eq!(title.title, None);

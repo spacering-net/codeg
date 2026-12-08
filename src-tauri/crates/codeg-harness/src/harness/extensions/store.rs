@@ -40,6 +40,8 @@ use codeg_extension::install::{
 };
 use codeg_extension::layout::{new_op_id, ExtensionsLayout, DEV_DIR_NAME};
 use codeg_extension::manifest::{parse_manifest, Manifest, MANIFEST_FILE_NAME};
+#[cfg(unix)]
+use codeg_extension::manifest::{AgentDistribution, PackagePath, RuntimeSpec};
 use codeg_extension::settings::{SettingsGeneration, SettingsSnapshot};
 use codeg_extension::tree_hash::{digest_tree, ExecutableBits, TreeHashError};
 
@@ -443,6 +445,64 @@ pub fn place_revision(
     Ok(placement)
 }
 
+/// Unix: gives the files `manifest` starts as programs (every platform's
+/// `runtime.binary`, its bundled agents' binaries, its MCP servers' command
+/// files) an execute bit, on disk, in the revision `dir` just placed. A
+/// package zipped on Windows, or by a tool that drops the modes, has none,
+/// and the system would refuse to start them (E2E-E L-1).
+///
+/// The tree hash is not touched: it keeps the execute bits as the package
+/// had them (the record's `executables`), so the same package hashes the
+/// same on every platform and from every source, and the eligibility check
+/// (which hashes with those recorded bits) still finds it intact. A file
+/// that cannot be changed is logged; starting it then fails with the
+/// system's reason. No-op elsewhere.
+pub fn make_entry_points_executable(dir: &Path, manifest: &Manifest) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for entry in program_entries(manifest) {
+            let path = entry.to_path(dir);
+            // A link is left alone: only a regular file of the package.
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() || meta.permissions().mode() & 0o111 == 0o111 {
+                continue;
+            }
+            if let Err(error) = fs::set_permissions(&path, fs::Permissions::from_mode(0o755)) {
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::store",
+                    "[extensions] {} could not be made executable: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (dir, manifest);
+    }
+}
+
+/// The package files `manifest` starts as programs, for every platform.
+#[cfg(unix)]
+fn program_entries(manifest: &Manifest) -> Vec<&PackagePath> {
+    let mut entries: Vec<&PackagePath> = Vec::new();
+    if let Some(RuntimeSpec::Binary { binary }) = &manifest.runtime {
+        entries.extend(binary.values());
+    }
+    for server in &manifest.contributes.mcp {
+        entries.extend(server.command.file());
+    }
+    for agent in &manifest.contributes.agents {
+        if let AgentDistribution::Bundled(bundled) = &agent.distribution {
+            entries.extend(bundled.binary.values());
+        }
+    }
+    entries
+}
+
 /// Whether `installs/<id>/<content>/` is still the tree it was installed as
 /// (its tree hash equals `content`). `Ok(false)` also when it is missing.
 pub fn revision_intact(
@@ -461,18 +521,106 @@ pub fn trash(layout: &ExtensionsLayout, path: &Path) -> Result<(), InstallError>
     atomic::discard_dir(path, &layout.trash_dir()).map_err(io_at(path))
 }
 
-/// Removes everything of an uninstalled extension under the lock: its
-/// revision directories, data directory and settings snapshots.
-pub fn remove_extension_files(
+/// The directories of an uninstalled extension, moved into `.trash/` by
+/// [`set_aside_extension_files`]: [`SetAside::delete`] them once the
+/// uninstall goes ahead, [`SetAside::restore`] them when it does not.
+#[must_use = "delete or restore what was set aside"]
+pub struct SetAside {
+    /// Where each directory was, and where it is now.
+    moved: Vec<(PathBuf, PathBuf)>,
+}
+
+impl SetAside {
+    /// Puts every directory back where it was (the uninstall did not go
+    /// ahead), the last moved first. A failure is logged: the directory
+    /// stays in `.trash/` and the next startup deletes it.
+    pub fn restore(self) {
+        for (original, aside) in self.moved.into_iter().rev() {
+            match atomic::rename(&aside, &original) {
+                Ok(()) => {
+                    if let Some(parent) = original.parent() {
+                        let _ = atomic::sync_dir(parent);
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    target: "codeg_lib::harness::extensions::store",
+                    "[extensions] {} could not be put back from {}: {error}",
+                    original.display(),
+                    aside.display()
+                ),
+            }
+        }
+    }
+
+    /// Deletes what was set aside. Out of sight already: a delete that fails
+    /// (a file another program still holds) leaves it in `.trash/`, which
+    /// the next startup empties.
+    pub fn delete(self) {
+        for (_, aside) in self.moved {
+            if let Err(error) = atomic::remove_dir_all_if_exists(&aside) {
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::store",
+                    "[extensions] {} stays in the trash until the next startup: {error}",
+                    aside.display()
+                );
+            }
+        }
+    }
+}
+
+/// Uninstall, under the lock: moves everything of the extension out of
+/// sight into `.trash/`, all or nothing (its revision directories, data
+/// directory and settings snapshots).
+///
+/// Windows refuses to move a directory while another program has a file in
+/// it open without sharing its deletion (an editor, a terminal standing in
+/// it, a virus scanner; `atomic::rename` already retries a few times). Then
+/// whatever was moved goes back and the error is
+/// [`InstallError::UninstallBlocked`], naming the directory: nothing of the
+/// extension is gone, and the uninstall can be asked again once the program
+/// let go (E2E-E W-1).
+pub fn set_aside_extension_files(
     layout: &ExtensionsLayout,
     guard: &StoreGuard,
     id: &ExtensionId,
-) -> Result<(), InstallError> {
+) -> Result<SetAside, InstallError> {
     let _ = guard;
     let instance = InstanceId::installed(id.clone());
-    trash(layout, &layout.install_dir(id))?;
-    trash(layout, &layout.data_dir(&instance))?;
-    trash(layout, &layout.settings_dir(&instance))
+    let trash_dir = layout.trash_dir();
+    let mut set_aside = SetAside { moved: Vec::new() };
+    for dir in [
+        layout.install_dir(id),
+        layout.data_dir(&instance),
+        layout.settings_dir(&instance),
+    ] {
+        if fs::symlink_metadata(&dir).is_err() {
+            continue;
+        }
+        let name = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "dir".to_owned());
+        let aside = trash_dir.join(format!("{name}-{}", new_op_id()));
+        let moved =
+            atomic::create_dir_all_durable(&trash_dir).and_then(|()| atomic::rename(&dir, &aside));
+        match moved {
+            Ok(()) => {
+                if let Some(parent) = dir.parent() {
+                    let _ = atomic::sync_dir(parent);
+                }
+                set_aside.moved.push((dir, aside));
+            }
+            Err(error) => {
+                set_aside.restore();
+                return Err(InstallError::UninstallBlocked {
+                    instance: instance.to_string(),
+                    path: dir,
+                    error,
+                });
+            }
+        }
+    }
+    Ok(set_aside)
 }
 
 /// The names of the entries of `dir` (none when it is missing).
@@ -533,7 +681,16 @@ pub fn recover(
     report.staging_removed = child_names(&staging)?.len();
     atomic::remove_dir_all_if_exists(&staging).map_err(io_at(&staging))?;
     let trash_dir = layout.trash_dir();
-    atomic::remove_dir_all_if_exists(&trash_dir).map_err(io_at(&trash_dir))?;
+    // Out of sight already: what another program still holds (Windows) is
+    // tried again at the next startup instead of keeping this one from
+    // starting any extension.
+    if let Err(error) = atomic::remove_dir_all_if_exists(&trash_dir) {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::store",
+            "[extensions] the trash {} is not empty yet: {error}",
+            trash_dir.display()
+        );
+    }
 
     // Revisions: keep what each record names (current and previous).
     let mut kept: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();

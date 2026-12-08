@@ -149,7 +149,10 @@ fn item_for_record(
     let switching = transition::is_switching(ctx, &instance);
     let remembered = transition::blocked_reason(ctx, &instance);
     let blocked = blocked.or(remembered.as_ref());
-    let status = status_of(record, blocked, &runtime, pending, switching);
+    let status = with_start_failure(
+        status_of(record, blocked, &runtime, pending, switching),
+        transition::start_failure(ctx, &instance),
+    );
     let manifest = package.manifest.as_ref();
     let update = update::current(ctx, record);
     let official = record.channel() == InstallChannel::Official;
@@ -185,6 +188,16 @@ fn item_for_record(
         auto_answer_permissions: answers_permissions(&record.grants)
             .then_some(record.auto_answer_permissions),
         dev: None,
+    }
+}
+
+/// `status`, unless it says the instance runs while its last activation
+/// failed before a process could start (`transition::start_failure`, e.g. the
+/// system keychain is not available): then that failure (E2E-D).
+fn with_start_failure(status: ExtensionStatus, failure: Option<String>) -> ExtensionStatus {
+    match (status, failure) {
+        (ExtensionStatus::Active, Some(message)) => ExtensionStatus::Errored { message },
+        (status, _) => status,
     }
 }
 
@@ -240,7 +253,10 @@ fn item_for_link(
     let instance = InstanceId::dev(state.record.id.clone());
     let runtime = ctx.lifecycle.runtime_state(&instance);
     let blocked = transition::blocked_reason(ctx, &instance);
-    let status = dev_status(state, blocked.as_ref(), &runtime, pending);
+    let status = with_start_failure(
+        dev_status(state, blocked.as_ref(), &runtime, pending),
+        transition::start_failure(ctx, &instance),
+    );
     let manifest = package.manifest.as_ref();
     let grants = manifest
         .map(Manifest::grants)

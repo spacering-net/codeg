@@ -1914,6 +1914,7 @@ pub async fn create_ask_conversation_core(
         agent_type,
         Some(folder_id),
         title.as_deref(),
+        Some(codeg_extension::hooks::Origin::User),
     )
     .await;
     let placement = conversation_service::prepare_ask(conn, parent_conversation_id, folder_id)
@@ -5269,6 +5270,8 @@ mod tests {
                     kind: codeg_extension::hooks::ConversationCreateKind::Regular,
                     parent_conversation_id: None,
                     title: Some("why?".to_owned()),
+                    // CCR(E2Efix6-1): as its `conversation.created` says.
+                    origin: Some(codeg_extension::hooks::Origin::User),
                 }
             )]
         );

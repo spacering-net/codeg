@@ -337,6 +337,7 @@ mod tests {
             kind: codeg_extension::hooks::ConversationCreateKind::Regular,
             parent_conversation_id: None,
             title: title.map(str::to_owned),
+            origin: None,
         }
     }
 

@@ -33,7 +33,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -59,27 +59,91 @@ use crate::process_tree::OwnedGroup;
 /// (plan deltas D55: a target must be a compile-time constant).
 pub const EXTENSION_LOG_TARGET: &str = "codeg_lib::extensions::ext";
 
+/// The whitelist of [`INHERITED_ENV`]: the variables every platform shares,
+/// then `$platform`'s own.
+macro_rules! inherited_env {
+    ($($platform:literal),* $(,)?) => {
+        &[
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TZ",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+            // Certificate authorities a proxy needs (no credentials).
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            $($platform),*
+        ]
+    };
+}
+
 /// Environment variables an extension process inherits from Codeg, when set
-/// (plan §5 "环境变量"). Everything else is cleared.
-pub const INHERITED_ENV: &[&str] = &[
-    "PATH",
-    "HOME",
-    "USERPROFILE",
-    "LANG",
-    "LC_ALL",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "SYSTEMROOT",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-];
+/// (plan §5 "环境变量"). Everything else is cleared. None of them carries a
+/// credential.
+///
+/// Windows adds what programs there cannot do without (E2E-E): `cmd.exe`
+/// and `PATHEXT` (to start `git`, `npx` and other `.cmd` shims), the system
+/// and per-user folders (`%APPDATA%`, `%LOCALAPPDATA%`, `%ProgramData%`, …)
+/// and the user's identity. Windows compares names without case, so
+/// `SystemRoot` is the `SYSTEMROOT` of the shell.
+#[cfg(windows)]
+pub const INHERITED_ENV: &[&str] = inherited_env!(
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+    "ALLUSERSPROFILE",
+    "PUBLIC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "OS",
+    "PROCESSOR_ARCHITECTURE",
+    "NUMBER_OF_PROCESSORS",
+);
+
+/// Environment variables an extension process inherits from Codeg, when set
+/// (plan §5 "环境变量"). Everything else is cleared. None of them carries a
+/// credential.
+///
+/// Unix adds the user's identity and shell, and the XDG base directories
+/// libraries read their configuration and caches from.
+#[cfg(not(windows))]
+pub const INHERITED_ENV: &[&str] = inherited_env!(
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+);
 
 /// Set for every extension process: its instance id (`acme.board`,
 /// `dev:acme.board`).
@@ -154,13 +218,22 @@ pub struct NodeRuntime {
     pub version: semver::Version,
 }
 
-/// Finds `node` and checks it against `required`.
+/// Finds `node` and checks it against `required`: the one lookup, with the
+/// one set of rules, for everything of an extension that runs on Node (its
+/// process, its MCP servers declared as `node`, its agents run by node).
 ///
 /// Both entry points already ran `crate::process::ensure_node_in_path` at
 /// startup, which only fixes `PATH`; so this resolves `which::which("node")`
 /// (plan deltas D60), runs `<that path> --version` (bounded by a few seconds;
 /// `crate::acp::preflight::parse_node_version` parses it) and checks the
 /// version. Never downloads anything.
+///
+/// On Windows the node found may be a batch file (`node.cmd`, as mise's
+/// shims are): it is used like `node.exe`, because Rust's `Command` starts a
+/// batch file through `cmd.exe` with every argument escaped for it (`%`
+/// included), so nothing the extension or the user passes is interpreted by
+/// `cmd.exe`. Refused only where that escaping does not reach
+/// ([`node_launch_problem`]).
 ///
 /// Errors: [`ProcessError::NodeUnavailable`] with the version found, if any.
 pub async fn find_node(required: &VersionRange) -> Result<NodeRuntime, ProcessError> {
@@ -190,6 +263,13 @@ async fn check_node(
     let Some(path) = found else {
         return Err(unavailable(None));
     };
+    if let Some(problem) = node_launch_problem(&path) {
+        tracing::warn!(
+            target: "codeg_lib::extensions::runtime",
+            "[extensions] the node found cannot be used: {problem}"
+        );
+        return Err(unavailable(None));
+    }
     let mut command = crate::process::tokio_command(&path);
     command.arg("--version").kill_on_drop(true);
     let output = match tokio::time::timeout(NODE_VERSION_TIMEOUT, command.output()).await {
@@ -236,6 +316,57 @@ async fn check_node(
         return Err(unavailable(Some(version.to_string())));
     }
     Ok(NodeRuntime { path, version })
+}
+
+/// Why the node at `path` (absolute) cannot be started as it is, if it
+/// cannot. Only Windows has such cases ([`windows_launch_problem`]).
+pub fn node_launch_problem(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows_launch_problem(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// How Windows would start `program`, where that is not `program` itself
+/// with its arguments passed on literally:
+///
+/// - a batch file (`.cmd`, `.bat`, compared the way Windows compares names:
+///   case aside, trailing dots and spaces dropped) runs under `cmd.exe`.
+///   Rust's `Command` escapes every argument for it, but hands it the
+///   script's own path as it is, so a `%` in that path could expand to
+///   another file;
+/// - for a path not ending in `.exe`, Rust's `Command` starts `<path>.exe`
+///   instead whenever such a file exists.
+///
+/// Pure (but for the one existence check), so every platform tests it.
+#[cfg(any(windows, test))]
+fn windows_launch_problem(program: &Path) -> Option<String> {
+    let text = program.to_string_lossy();
+    let name = text.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    if (name.ends_with(".cmd") || name.ends_with(".bat")) && text.contains('%') {
+        return Some(format!(
+            "{} is a batch file whose path contains `%`, which cmd.exe would expand",
+            program.display()
+        ));
+    }
+    if !name.ends_with(".exe") {
+        let mut sibling = program.as_os_str().to_owned();
+        sibling.push(".exe");
+        let sibling = PathBuf::from(sibling);
+        if sibling.exists() {
+            return Some(format!(
+                "Windows would start {} in place of {}",
+                sibling.display(),
+                program.display()
+            ));
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -864,7 +995,7 @@ impl ProcessSupervisor {
             .envs(&command.env)
             .current_dir(&command.cwd);
         let mut child = crate::process_tree::spawn_owned(process)
-            .map_err(|error| ProcessError::Spawn(error.to_string()))?;
+            .map_err(|error| ProcessError::Spawn(spawn_failure(&command.program, &error)))?;
         let group = child.group();
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = group.kill();
@@ -883,6 +1014,19 @@ impl ProcessSupervisor {
             stderr: stderr.map(|stderr| Box::new(stderr) as BoxedRead),
         })
     }
+}
+
+/// Why the system refused to start `program`, as the user reads it: the
+/// program, the system's own reason (its error number included), and for a
+/// file that exists but may not be executed, what to look at.
+fn spawn_failure(program: &Path, error: &std::io::Error) -> String {
+    let mut message = format!("{}: {error}", program.display());
+    if error.kind() == std::io::ErrorKind::PermissionDenied && program.is_file() {
+        message.push_str(
+            " (the file is not executable: the package must keep its execute permission)",
+        );
+    }
+    message
 }
 
 /// A process to stop: its group and its exit.
@@ -1858,6 +2002,77 @@ mod tests {
             "{error:?}"
         );
         assert!(ExtError::from(error).is(codeg_extension::ExtErrorCode::Unavailable));
+    }
+
+    // E2Efix6 (E2E-E W-2): a `node.cmd` (mise's shim) is used like
+    // `node.exe` by the process, the MCP servers and the agents alike; only
+    // what cmd.exe would change is refused.
+    #[test]
+    fn runtime_process_node_batch_file_is_refused_only_where_cmd_would_change_it() {
+        assert_eq!(
+            windows_launch_problem(Path::new("C:/mise/shims/node.cmd")),
+            None
+        );
+        assert_eq!(
+            windows_launch_problem(Path::new("C:/tools/node.BAT. ")),
+            None
+        );
+        assert_eq!(windows_launch_problem(Path::new("C:/tools/node.exe")), None);
+        let expanded = windows_launch_problem(Path::new("C:/%NODE_HOME%/node.cmd"))
+            .expect("a `%` in a batch file's path is refused");
+        assert!(expanded.contains('%'), "{expanded}");
+        // A `%` in the path of an executable is not cmd.exe's business.
+        assert_eq!(windows_launch_problem(Path::new("C:/100%/node.exe")), None);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bare = dir.path().join("node");
+        std::fs::write(&bare, b"").expect("node");
+        assert_eq!(windows_launch_problem(&bare), None);
+        std::fs::write(dir.path().join("node.exe"), b"").expect("node.exe");
+        let shadowed = windows_launch_problem(&bare).expect("`node.exe` starts instead");
+        assert!(shadowed.contains("node.exe"), "{shadowed}");
+
+        #[cfg(not(windows))]
+        assert_eq!(
+            node_launch_problem(Path::new("/opt/%x%/node.cmd")),
+            None,
+            "Unix runs the file it names"
+        );
+    }
+
+    // E2Efix6 (E2E-E L-1): a start the system refuses says which file and
+    // the system's reason, not that stdout ended.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_process_spawn_refused_names_the_file_and_the_os_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let program = dir.path().join("ext");
+        std::fs::write(&program, b"#!/bin/sh\nexit 0\n").expect("program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = supervisor(&gate, &logs);
+        let a1 = activation("acme.board", "a1");
+        published(&gate, &a1);
+        let mut command = sleeper();
+        command.program = program.clone();
+        command.args = Vec::new();
+        let error = processes
+            .spawn(&a1, &command)
+            .expect_err("a file without an execute bit does not start");
+        let message = match error {
+            ProcessError::Spawn(message) => message,
+            other => panic!("expected Spawn, got {other:?}"),
+        };
+        assert!(
+            message.contains(&program.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("os error 13"), "{message}");
+        assert!(message.contains("not executable"), "{message}");
+        assert!(processes.running().is_empty());
+        assert_eq!(gate.in_flight(&a1), 0);
     }
 
     #[test]

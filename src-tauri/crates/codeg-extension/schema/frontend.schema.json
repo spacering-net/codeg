@@ -4623,6 +4623,13 @@
         "settingsNeedRepair": {
           "type": "boolean",
           "description": "Whether it waits for the user to fix its settings before it can run."
+        },
+        "notRunning": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Installed and enabled, but it did not start: why (e.g. the system\nkeychain its secret settings live in is not available, or no Node.js).\nThe extension list shows the same as its status."
         }
       },
       "required": [

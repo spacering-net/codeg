@@ -143,6 +143,7 @@ mod tests {
                 version: "1.3.0".to_string(),
                 enabled: true,
                 settings_need_repair: false,
+                not_running: None,
             }),
         );
         let client = fake_client(&server).await;

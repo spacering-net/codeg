@@ -551,22 +551,29 @@ async fn commit(
         return transition::switch_revision(ctx, &lease, pending).await;
     }
     let mut settings_need_repair = false;
+    let mut not_running = None;
     match transition::activate(ctx, &lease, ActivationCause::Install).await {
         Ok(ActivationResult::Blocked(Ineligible::SettingsNeedRepair { .. })) => {
             settings_need_repair = true;
         }
         Ok(_) => {}
-        Err(error) => tracing::warn!(
-            target: "codeg_lib::harness::extensions::install",
-            %instance,
-            "[extensions] installed, but not running: {error}"
-        ),
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::install",
+                %instance,
+                "[extensions] installed, but not running: {error}"
+            );
+            // The installer and the CLI say so (E2E-D), not just "installed";
+            // the list shows it as the status.
+            not_running = Some(error.to_string());
+        }
     }
     Ok(InstallConfirmResponse {
         id,
         version: pending.staged.manifest.version.to_string(),
         enabled: true,
         settings_need_repair,
+        not_running,
     })
 }
 
@@ -630,6 +637,12 @@ async fn place(
             &staged.content_sha256,
             &staged.executables,
         )?;
+        // Also when an intact revision was reused: one placed before this
+        // step existed gets its execute bits now (E2E-E L-1).
+        store::make_entry_points_executable(
+            &layout.revision_dir(&id, &staged.content_sha256),
+            &staged.manifest,
+        );
         if let Some(mut record) = fresh {
             record.generation = store::fresh_generation(records);
             records.extensions.insert(id, record);
@@ -1126,6 +1139,109 @@ mod tests {
             .is_file());
         assert_eq!(kit.starts("acme.board"), 1);
         assert_eq!(staging_left(&kit), 0);
+    }
+
+    // E2Efix6 (E2E-E L-1): a package whose runtime binaries lost their
+    // execute bits (zipped on Windows) runs after the install; its hash is
+    // the package's, so the eligibility check still finds it intact.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_makes_declared_runtime_binaries_executable_without_changing_the_hash() {
+        use std::os::unix::fs::PermissionsExt;
+        let kit = Kit::new().await;
+        let mut manifest = minimal_manifest_json("acme.bin");
+        let mut binary = serde_json::Map::new();
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for platform in codeg_extension::platform_key::PlatformKey::ALL {
+            let path = format!("bin/{}/ext", platform.as_str());
+            binary.insert(platform.as_str().to_owned(), json!(path));
+            files.push((path, b"#!/bin/sh\nexit 0\n".to_vec()));
+        }
+        manifest["runtime"] = json!({ "binary": binary });
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect();
+        let dir = kit.package("bin", &manifest, &files);
+        for (path, _) in &files {
+            let file = dir.join(path);
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("chmod");
+        }
+        let spec = kit.serve(&dir);
+        kit.install(spec).await;
+
+        let record = kit.record("acme.bin");
+        let revision = kit.revision_dir("acme.bin");
+        for (path, _) in &files {
+            let mode = fs::metadata(revision.join(path))
+                .expect("installed binary")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755, "{path}");
+            assert!(!record.executables.contains(*path), "{path}");
+        }
+        assert_eq!(
+            super::super::eligibility::verify_files(kit.layout(), &record).expect("verify"),
+            None,
+            "the files are still the ones installed"
+        );
+    }
+
+    // E2Efix6 (E2E-D): with the system keychain unavailable, an extension
+    // with a secret setting is installed but does not run; the answer, the
+    // list and the extension's log say so and why, until a start works.
+    #[tokio::test]
+    async fn install_with_the_secret_store_unavailable_says_installed_but_not_running() {
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            minimal_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [{ "key": "token", "type": "string", "secret": true, "title": { "en": "Token" } }] }),
+        );
+        let dir = kit.package("board", &manifest, &[]);
+        let spec = kit.serve(&dir);
+        let preview = kit.preview(spec).await;
+        kit.secrets.unreadable.store(true, Ordering::SeqCst);
+        let done = kit
+            .installer
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
+            .await
+            .expect("installed");
+        let reason = done.not_running.expect("not running, and why");
+        assert!(
+            reason.contains("the test secret store is locked"),
+            "{reason}"
+        );
+        assert_eq!(kit.starts("acme.board"), 0);
+
+        let board = instance("acme.board");
+        let listed = kit.installer.list().await.expect("list");
+        let row = listed
+            .iter()
+            .find(|item| item.instance == board)
+            .expect("listed");
+        match &row.status {
+            ExtensionStatus::Errored { message } => {
+                assert!(message.contains("not running"), "{message}");
+                assert!(message.contains("secret store"), "{message}");
+            }
+            other => panic!("expected errored, got {other:?}"),
+        }
+        let logged = kit.fake().host_logs();
+        assert!(
+            logged
+                .iter()
+                .any(|(logged, _, message)| *logged == board && message.contains("not running")),
+            "{logged:?}"
+        );
+
+        kit.secrets.unreadable.store(false, Ordering::SeqCst);
+        let row = kit.installer.restart(&board).await.expect("restart");
+        assert!(
+            matches!(row.status, ExtensionStatus::Active),
+            "{:?}",
+            row.status
+        );
+        assert_eq!(kit.starts("acme.board"), 1);
     }
 
     #[tokio::test]

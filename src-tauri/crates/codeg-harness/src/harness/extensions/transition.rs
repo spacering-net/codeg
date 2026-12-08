@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
+use codeg_extension::api::logging::LogLevel;
 use codeg_extension::cli_wire::{InstallConfirmResponse, UninstallResponse};
 use codeg_extension::contrib::{InstallsChanged, INSTALLS_CHANGED_EVENT};
 use codeg_extension::gate::ExpectedActivation;
@@ -137,6 +138,12 @@ pub struct SwitchTable {
     /// Why the eligibility check last refused each instance (the list
     /// shows it until the next activation).
     pub blocked: Mutex<BTreeMap<InstanceId, Ineligible>>,
+    /// Why the last activation of each instance failed before its process
+    /// could be started (its settings could not be read: the system keychain
+    /// is not available); the list shows it as the status until the next
+    /// activation (E2E-D). A failure of the start itself is the runtime's
+    /// state instead.
+    pub start_failures: Mutex<BTreeMap<InstanceId, String>>,
     /// The "answer permissions automatically" switch of every installed
     /// extension, as the records say (refreshed on every record write and
     /// at startup): read on the hook hot path without touching the disk.
@@ -416,6 +423,24 @@ pub(super) fn blocked_reason(
     hold(&ctx.switches.blocked).get(instance).cloned()
 }
 
+/// Why the last activation of `instance` failed before its process could
+/// be started, if it did ([`SwitchTable::start_failures`]).
+pub(super) fn start_failure(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> Option<String> {
+    hold(&ctx.switches.start_failures).get(instance).cloned()
+}
+
+fn set_start_failure(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, failure: Option<String>) {
+    let mut failures = hold(&ctx.switches.start_failures);
+    match failure {
+        Some(failure) => {
+            failures.insert(instance.clone(), failure);
+        }
+        None => {
+            failures.remove(instance);
+        }
+    }
+}
+
 pub(super) fn set_blocked(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
@@ -493,6 +518,9 @@ pub async fn activate(
         return Ok(ActivationResult::Superseded);
     }
     let instance = lease.instance.clone();
+    // This attempt decides (E2E-D): a failure before the start is noted
+    // again below.
+    set_start_failure(ctx, &instance, None);
     let (verdict, binding, stale_repair) = match &instance {
         InstanceId::Installed(id) => {
             let records = store::load_records(ctx).await?;
@@ -502,7 +530,9 @@ pub async fn activate(
                 .ok_or_else(|| InstallError::NotFound {
                     instance: instance.to_string(),
                 })?;
-            let verdict = eligibility::check_installed(ctx, &record).await?;
+            let verdict = eligibility::check_installed(ctx, &record)
+                .await
+                .map_err(|error| start_failed(ctx, &instance, cause, error))?;
             (verdict, record.settings, record.settings_repair.is_some())
         }
         InstanceId::Dev(id) => {
@@ -510,7 +540,9 @@ pub async fn activate(
                 instance: instance.to_string(),
             })?;
             (
-                eligibility::check_dev(ctx, &link).await?,
+                eligibility::check_dev(ctx, &link)
+                    .await
+                    .map_err(|error| start_failed(ctx, &instance, cause, error))?,
                 link.settings,
                 false,
             )
@@ -542,14 +574,18 @@ pub async fn activate(
         }
     }
     let manifest = Arc::clone(&spec.manifest);
-    spec.settings = settings::launch_settings(
+    spec.settings = match settings::launch_settings(
         ctx,
         &instance,
         manifest.settings_schema(),
         binding,
         RunMode::Normal,
     )
-    .await?;
+    .await
+    {
+        Ok(settings) => settings,
+        Err(error) => return Err(start_failed(ctx, &instance, cause, error.into())),
+    };
     if !lease.token.is_valid() {
         return Ok(ActivationResult::Superseded);
     }
@@ -589,6 +625,31 @@ pub async fn activate(
     };
     announce(ctx, Some(&instance));
     result
+}
+
+/// An activation of `instance` that failed before its process could be
+/// started (the eligibility check or the launch settings could not be read,
+/// e.g. the system keychain its secret settings live in is not available):
+/// not the runtime's to report, so the list ([`start_failure`]), the
+/// extension's log and the installer's answer say it here (E2E-D:
+/// "installed, but not running"). Returns `error`.
+fn start_failed(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    cause: ActivationCause,
+    error: InstallError,
+) -> InstallError {
+    let message = format!("not running: {error}");
+    tracing::warn!(
+        target: "codeg_lib::harness::extensions::transition",
+        %instance,
+        ?cause,
+        "[extensions] {message}"
+    );
+    ctx.lifecycle.host_log(instance, LogLevel::Warn, &message);
+    set_start_failure(ctx, instance, Some(message));
+    announce(ctx, Some(instance));
+    error
 }
 
 /// Stops `instance`'s activation if it is `expected`
@@ -839,10 +900,64 @@ pub async fn uninstall(
     let written = written?;
     // The intent in effect (an uninstall already pending keeps its own).
     if let Some(intent) = written.stop_intent {
-        finish_uninstall(ctx, id, intent).await?;
+        if let Err(error) = finish_uninstall(ctx, id, intent.clone()).await {
+            if matches!(error, InstallError::UninstallBlocked { .. }) {
+                resume_after_blocked_uninstall(ctx, &lease, id, intent).await;
+            }
+            drop(lease);
+            return Err(error);
+        }
     }
     drop(lease);
     Ok(UninstallResponse { removed: true })
+}
+
+/// After an uninstall whose files could not be moved away
+/// ([`InstallError::UninstallBlocked`]: nothing of the extension was
+/// removed): the record drops the uninstall intent, while it still carries
+/// `intent`, so the extension is not left "stopping" for good (E2E-E W-1);
+/// an enabled one runs again under `lease`. The user closes what holds the
+/// files and uninstalls again. A failure here keeps the intent, which the
+/// next uninstall or startup finishes.
+async fn resume_after_blocked_uninstall(
+    ctx: &Arc<ExtensionsCtx>,
+    lease: &SwitchLease,
+    id: &ExtensionId,
+    intent: StopIntent,
+) {
+    let instance = InstanceId::installed(id.clone());
+    let target = id.clone();
+    let resumed = store::update_records(ctx, move |_layout, _guard, records| {
+        let Some(record) = records
+            .extensions
+            .get_mut(&target)
+            .filter(|record| record.stop_intent.as_ref() == Some(&intent))
+        else {
+            return Ok(None);
+        };
+        record.stop_intent = None;
+        store::commit_change(record);
+        Ok(Some(record.enabled))
+    })
+    .await;
+    match resumed {
+        Ok(Some(true)) => {
+            if let Err(error) = activate(ctx, lease, ActivationCause::Rollback).await {
+                tracing::warn!(
+                    target: "codeg_lib::harness::extensions::transition",
+                    %instance,
+                    "[extensions] the uninstall was blocked, and it did not start again: {error}"
+                );
+            }
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(
+            target: "codeg_lib::harness::extensions::transition",
+            %instance,
+            "[extensions] the uninstall was blocked; its intent stays: {error}"
+        ),
+    }
+    announce(ctx, Some(&instance));
 }
 
 /// Deletes every conversation timeline item `instance` keeps (one
@@ -950,9 +1065,20 @@ async fn finish_uninstall_owned(
         if !ours {
             return Ok(None);
         }
-        secrets_index::begin_cleanup(layout, guard, &probe)?;
-        let finished = secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe)?;
-        store::remove_extension_files(layout, guard, &target)?;
+        // The files go out of sight first, all or nothing (E2E-E W-1): one
+        // another program holds (Windows) fails the uninstall here, before
+        // any secret is deleted, with nothing of the extension gone.
+        let aside = store::set_aside_extension_files(layout, guard, &target)?;
+        let cleaned = secrets_index::begin_cleanup(layout, guard, &probe)
+            .and_then(|()| secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe));
+        let finished = match cleaned {
+            Ok(finished) => finished,
+            Err(error) => {
+                aside.restore();
+                return Err(error);
+            }
+        };
+        aside.delete();
         records.extensions.remove(&target);
         Ok(Some(finished))
     })
@@ -993,6 +1119,7 @@ async fn finish_uninstall_owned(
     }
     forget_activation(ctx, &instance);
     set_blocked(ctx, &instance, None);
+    set_start_failure(ctx, &instance, None);
     announce(ctx, Some(&instance));
     Ok(())
 }
@@ -1095,6 +1222,8 @@ pub async fn switch_revision(
         version: record.version.to_string(),
         enabled: record.enabled,
         settings_need_repair,
+        // A new revision that does not start is rolled back, with the error.
+        not_running: None,
     })
 }
 
@@ -2598,6 +2727,80 @@ mod tests {
                 .expect("again")
                 .removed
         );
+    }
+
+    // E2Efix6 (E2E-E W-1): a directory that cannot be moved away (a file
+    // held open on Windows; here a read-only parent) fails the uninstall with
+    // an error that says so, puts back what was moved, keeps the secrets, and
+    // leaves the extension running instead of "stopping" for good; asked
+    // again once it can, the uninstall goes through.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transition_uninstall_blocked_by_files_in_use_restores_and_runs_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            minimal_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [{ "key": "token", "type": "string", "secret": true, "title": { "en": "Token" } }] }),
+        );
+        kit.install_manifest("board", &manifest, &[]).await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_secret(
+                &board,
+                &view.target,
+                &codeg_extension::settings::SettingKey::new("token").expect("key"),
+                Some(codeg_extension::settings::SecretValue::new("s3cret")),
+            )
+            .await
+            .expect("secret");
+        let data = kit.layout().data_dir(&board);
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::write(data.join("x"), b"x").expect("data file");
+        let revision = kit.revision_dir("acme.board");
+        let starts = kit.starts("acme.board");
+
+        // The install directory moves first; the data directory cannot.
+        let data_root = data.parent().expect("data root").to_path_buf();
+        std::fs::set_permissions(&data_root, std::fs::Permissions::from_mode(0o555))
+            .expect("chmod");
+        let result = uninstall(&kit.ctx, &id("acme.board")).await;
+        std::fs::set_permissions(&data_root, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+
+        match &result {
+            Err(InstallError::UninstallBlocked { path, .. }) => assert_eq!(path, &data),
+            other => panic!("expected UninstallBlocked, got {other:?}"),
+        }
+        let message = result.expect_err("blocked").to_string();
+        assert!(message.contains("was not uninstalled"), "{message}");
+        let record = kit.record("acme.board");
+        assert_eq!(record.stop_intent, None, "not stopping for good");
+        assert!(record.enabled);
+        assert!(revision.is_dir(), "the install directory is back");
+        assert!(data.join("x").is_file(), "the data is untouched");
+        assert!(!kit.secrets.is_empty(), "the secrets are kept");
+        assert_eq!(kit.starts("acme.board"), starts + 1, "running again");
+        let item = view::list_item(&kit.ctx, &board).await.expect("row");
+        assert!(
+            !matches!(
+                item.status,
+                codeg_extension::install::ExtensionStatus::Stopping
+            ),
+            "{:?}",
+            item.status
+        );
+
+        let removed = uninstall(&kit.ctx, &id("acme.board"))
+            .await
+            .expect("uninstall once nothing holds the files");
+        assert!(removed.removed);
+        assert!(kit.records().get(&id("acme.board")).is_none());
+        assert!(!kit.layout().install_dir(&id("acme.board")).exists());
+        assert!(!data.exists());
+        assert!(kit.secrets.is_empty());
     }
 
     #[tokio::test]
