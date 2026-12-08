@@ -88,6 +88,27 @@ impl ExtensionsSwitch {
         *self.tx.borrow()
     }
 
+    /// Runs `f` only while extensions are on, and keeps the switch from
+    /// moving until it returns: `Some(f())` when on, `None` (without running
+    /// `f`) when off. A [`set`](Self::set) that turns extensions off waits
+    /// for `f`, so what `f` writes lands before anyone sees the switch off,
+    /// never after it — for work that must not take effect once extensions
+    /// are off (a late answer from an extension being written).
+    ///
+    /// `f` runs under the switch's read lock: keep it short and synchronous,
+    /// and do not ask this switch again inside it (`is_on`, `set`,
+    /// `when_on`, on this switch or a clone) — a second read can queue
+    /// behind a waiting `set` and deadlock.
+    pub fn when_on<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let on = self.tx.borrow();
+        if !*on {
+            return None;
+        }
+        let result = f();
+        drop(on);
+        Some(result)
+    }
+
     /// The switch's changes from now on: `changed().await` returns once per
     /// flip (a write that leaves it where it was wakes nobody), and
     /// `borrow_and_update()` reads the value it flipped to. The extension host
@@ -310,6 +331,43 @@ mod tests {
         assert!(*changes.borrow_and_update());
         assert!(!switch.set(true));
         assert!(!changes.has_changed().expect("the switch is alive"));
+    }
+
+    /// Work run "while on" runs only while on, and a switch-off waits for it
+    /// rather than slipping in while it runs.
+    #[test]
+    fn experimental_switch_runs_work_only_while_on_and_a_flip_waits_for_it() {
+        let switch = ExtensionsSwitch::new(false);
+        let mut ran = false;
+        assert_eq!(switch.when_on(|| ran = true), None);
+        assert!(!ran, "not run while off");
+
+        assert!(switch.set(true));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (flipped_tx, flipped_rx) = std::sync::mpsc::channel();
+        let flipper = switch.clone();
+        let mut flip = None;
+        let written = switch.when_on(|| {
+            flip = Some(std::thread::spawn(move || {
+                let _ = started_tx.send(());
+                flipper.set(false);
+                let _ = flipped_tx.send(());
+            }));
+            started_rx.recv().expect("the switch-off is under way");
+            // The switch-off waits for this work to end.
+            assert!(
+                flipped_rx
+                    .recv_timeout(std::time::Duration::from_millis(100))
+                    .is_err(),
+                "the switch went off while the work ran"
+            );
+            "written"
+        });
+        assert_eq!(written, Some("written"));
+        flip.expect("started").join().expect("the switch-off ends");
+        flipped_rx.recv().expect("it went off after the work");
+        assert!(!switch.is_on());
+        assert_eq!(switch.when_on(|| ()), None);
     }
 
     /// The wire names the settings page and `api.ts` use.

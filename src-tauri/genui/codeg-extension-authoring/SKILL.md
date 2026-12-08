@@ -528,11 +528,9 @@ codeg.tools.handle("search", async (input, { signal, conversationId }) => {
 1. `npm run build`.
 2. `codeg-cli extension validate dist` — manifest, files, rules, grants and
    fingerprint, plus a hint listing host methods Codeg does not have. Exit
-   code 1 means errors; fix them all. `--official` also applies size limits
-   like the official center's, but its built-in numbers (64 MiB per package,
-   32 MiB per platform runtime) are above what the center currently accepts
-   (24 MiB for both): keep an official upload under 24 MiB. `--json` for
-   machine output.
+   code 1 means errors; fix them all. `--official` also applies the official
+   center's size limits (24 MiB per package and per platform runtime, 2000
+   files, 256 KiB per panel spec). `--json` for machine output.
 3. `codeg-cli extension dev dist` — links the folder as `dev:<id>`. It first
    shows the grants and asks for consent on the terminal; without a terminal
    it fails asking for `--yes`. **`--yes` consents on the user's behalf: show

@@ -18,6 +18,7 @@ import {
   useExtensionsStore,
 } from "@/stores/extensions-store"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
+import { ComposerUsageLimits } from "./composer-usage-limits"
 import { TokenUsageTabs } from "./token-usage-tabs"
 import { UsageLimitsPanel } from "./usage-limits-panel"
 
@@ -278,5 +279,40 @@ describe("TokenUsageTabs", () => {
     await user.click(limits)
     expect(limits).toHaveAttribute("aria-selected", "true")
     expect(useUsageViewPrefs.getState().tab).toBe("limits")
+  })
+})
+
+describe("ComposerUsageLimits with the session's own report", () => {
+  function renderFor(
+    disabled: UsageLimitsSnapshot["settings"]["disabled_agents"]
+  ) {
+    const seeded: UsageLimitsSnapshot = {
+      ...snapshot,
+      settings: { ...snapshot.settings, disabled_agents: disabled },
+    }
+    useUsageLimitsStore.setState({ snapshot: seeded })
+    h.snapshot.mockResolvedValue(seeded)
+    h.refresh.mockResolvedValue(seeded)
+    render(
+      withIntl(<ComposerUsageLimits agentType="codex" reportId="codex:1" />)
+    )
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    resetExtensionsStore()
+    useUsageViewPrefs.setState({ tab: "usage", readout: "used" })
+  })
+
+  it("shows the report the session draws on", () => {
+    renderFor([])
+    expect(screen.getByTestId("composer-usage-limits")).toBeInTheDocument()
+  })
+
+  it("shows nothing for an agent whose reads are switched off", () => {
+    renderFor(["codex"])
+    expect(screen.queryByTestId("composer-usage-limits")).toBeNull()
+    expect(h.refresh).not.toHaveBeenCalled()
   })
 })

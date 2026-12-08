@@ -430,7 +430,12 @@ pub struct WorktreeEvent {
 }
 
 /// Payload of `conversation.created` (phase two): a conversation was saved,
-/// including one created automatically when a prompt was sent.
+/// including one created automatically when a prompt was sent. Every new
+/// conversation counts, whoever started it: the UI (an ask included), an
+/// automation, a board task, an IM chat channel, a personal assistant's
+/// session, `codeg-cli run`, an extension. Not reported: a row Codeg splits
+/// off an existing conversation to keep its history, and conversations
+/// imported from an agent's history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationCreatedEvent {
@@ -753,7 +758,11 @@ pub enum BackendEvent {
         origin: Origin,
     },
     /// A conversation row was created (`conversation.created`, phase two).
-    /// Emitted next to the `conversation.changed` of the creation.
+    /// Emitted next to the `conversation.changed` of the creation, by every
+    /// path that saves a new conversation (`origin`: an IM channel's is
+    /// `ChatChannel`, an ask `User`, an assistant's session segment
+    /// `Assistant`); not for a row `bind_external_id` splits off to keep an
+    /// older conversation, nor for imported history.
     ConversationCreated {
         /// The conversation's id.
         conversation_id: i32,

@@ -1915,6 +1915,9 @@ pub async fn create_ask_conversation_core(
     )
     .await
     .map_err(AppCommandError::from)?;
+    // A new conversation for extensions too: an ask is opened by the user,
+    // from a selection in a conversation they are looking at.
+    emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::User));
     emit_conversation_upsert(emitter, conn, model.id).await;
     if let Some(parent_id) = model.parent_id {
         emit_conversation_upsert(emitter, conn, parent_id).await;
@@ -5159,6 +5162,42 @@ mod tests {
             .await
             .expect("detach again");
         assert!(rx.try_recv().is_err(), "nothing changed, nothing broadcast");
+    }
+
+    /// An ask is a new conversation the user opened: extensions hear of it.
+    #[tokio::test]
+    async fn ask_conversation_is_announced_to_extensions_as_the_users() {
+        use codeg_extension::events::{capture, BackendEvent};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-ask-announced").await;
+        let main = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+            .await
+            .expect("main");
+        let (_broadcaster, emitter) = sync_test_emitter();
+        let (recorder, _guard) = capture::record();
+        let created = create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("why?".into()),
+        )
+        .await
+        .expect("ask");
+        // Beside the `conversation.changed` of the row and of its main one.
+        let created_events: Vec<BackendEvent> = recorder
+            .take()
+            .into_iter()
+            .filter(|event| matches!(event, BackendEvent::ConversationCreated { .. }))
+            .collect();
+        assert_eq!(
+            created_events,
+            vec![BackendEvent::ConversationCreated {
+                conversation_id: created.conversation_id,
+                origin: Some(codeg_extension::hooks::Origin::User),
+            }]
+        );
     }
 
     #[tokio::test]

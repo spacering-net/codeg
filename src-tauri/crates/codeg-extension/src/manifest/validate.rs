@@ -894,11 +894,15 @@ pub struct ExtensionLimits {
 }
 
 impl ExtensionLimits {
-    /// The plan's provisional limits: 64 MiB, 32 MiB per platform runtime,
-    /// 2000 files, 256 KiB per panel spec.
+    /// What SRN's official center takes now, as its `/config` serves it: the
+    /// whole package and one platform's runtime 24 MiB each (an import holds
+    /// a package whole in a 128 MB Worker; plan deltas D90), 2000 files,
+    /// 256 KiB per panel spec. The numbers `codeg-cli extension validate
+    /// --official` checks offline, and the fallback for a value `/config`
+    /// leaves out (`install::srn::extensions_config`).
     pub const OFFICIAL_DEFAULT: ExtensionLimits = ExtensionLimits {
-        package_bytes: 64 * 1024 * 1024,
-        runtime_bytes: 32 * 1024 * 1024,
+        package_bytes: 24 * 1024 * 1024,
+        runtime_bytes: 24 * 1024 * 1024,
         files: 2000,
         panel_spec_bytes: 256 * 1024,
     };

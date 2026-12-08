@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use crate::acp::types::ToolApprovalInfo;
 use crate::app_error::AppCommandError;
 use crate::db::entities::conversation;
+use crate::db::error::DbError;
 use crate::db::service::{
     agent_setting_service, conversation_service, folder_service, tool_approval_service,
 };
@@ -775,7 +776,19 @@ pub async fn create_conversation_core_from(
 /// `conversation.created` (plan §6.4, §7.6) for a row just written, with
 /// who created it when the caller said; otherwise the projection reads what
 /// the row says (its `source`, an extension's origin row).
-fn emit_conversation_created(conversation_id: i32, origin: Option<codeg_extension::hooks::Origin>) {
+///
+/// For every path that saves a new conversation of its own: the UI, a prompt
+/// sent without one, automations, board tasks, `codeg-cli run`, extensions,
+/// an IM channel ([`create_chat_channel_conversation_core`]), an ask
+/// (`create_ask_conversation_core`) and a personal assistant's session
+/// segment ([`create_personal_conversation_core`]). Not for a row
+/// `conversation_service::bind_external_id` splits off to keep an older
+/// conversation, nor for imported history: neither is a new conversation.
+/// Cheap when no extension wants events.
+pub fn emit_conversation_created(
+    conversation_id: i32,
+    origin: Option<codeg_extension::hooks::Origin>,
+) {
     if codeg_extension::events::backend_events_enabled() {
         codeg_extension::events::emit_backend_event(
             codeg_extension::events::BackendEvent::ConversationCreated {
@@ -784,6 +797,40 @@ fn emit_conversation_created(conversation_id: i32, origin: Option<codeg_extensio
             },
         );
     }
+}
+
+/// The conversation an IM chat channel starts for a task sent from a chat
+/// (`/new` and the like): [`conversation_service::create`] with the folder's
+/// recorded branch, announced to extensions as `conversation.created` from
+/// [`Origin::ChatChannel`](codeg_extension::hooks::Origin::ChatChannel).
+#[codeg_macros::boxed_async]
+pub async fn create_chat_channel_conversation_core(
+    conn: &sea_orm::DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    title: Option<String>,
+    git_branch: Option<String>,
+) -> Result<conversation::Model, DbError> {
+    let model =
+        conversation_service::create(conn, folder_id, agent_type, title, git_branch).await?;
+    emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::ChatChannel));
+    Ok(model)
+}
+
+/// One session segment of a personal assistant
+/// ([`conversation_service::create_personal`]), announced to extensions as
+/// `conversation.created` from
+/// [`Origin::Assistant`](codeg_extension::hooks::Origin::Assistant): each
+/// segment is a conversation of its own.
+pub async fn create_personal_conversation_core(
+    conn: &sea_orm::DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    title: Option<String>,
+) -> Result<conversation::Model, DbError> {
+    let model = conversation_service::create_personal(conn, folder_id, agent_type, title).await?;
+    emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::Assistant));
+    Ok(model)
 }
 
 /// [`create_conversation_core`] for the conversation a check of a message
@@ -2000,6 +2047,52 @@ mod tests {
         );
         assert!(
             !discard_refused_conversation(&emitter, &db.conn, created.conversation_id, None).await
+        );
+    }
+
+    /// An IM channel's conversation and an assistant's session segment are
+    /// new conversations: extensions hear of each, with where it came from.
+    #[tokio::test]
+    async fn chat_channel_and_assistant_conversations_announce_where_they_came_from() {
+        use codeg_extension::events::{capture, BackendEvent};
+        use codeg_extension::hooks::Origin;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-int2a-created-origins").await;
+        let (recorder, _guard) = capture::record();
+
+        let channel = create_chat_channel_conversation_core(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("fix the build".into()),
+            Some("main".into()),
+        )
+        .await
+        .expect("the channel's conversation");
+        assert_eq!(channel.title.as_deref(), Some("fix the build"));
+        assert_eq!(channel.git_branch.as_deref(), Some("main"));
+        let segment = create_personal_conversation_core(
+            &db.conn,
+            folder_id,
+            AgentType::Codex,
+            Some("Personal agent · 1".into()),
+        )
+        .await
+        .expect("the segment's conversation");
+        assert_eq!(segment.kind, conversation::ConversationKind::Personal);
+
+        assert_eq!(
+            recorder.take(),
+            vec![
+                BackendEvent::ConversationCreated {
+                    conversation_id: channel.id,
+                    origin: Some(Origin::ChatChannel),
+                },
+                BackendEvent::ConversationCreated {
+                    conversation_id: segment.id,
+                    origin: Some(Origin::Assistant),
+                },
+            ]
         );
     }
 }

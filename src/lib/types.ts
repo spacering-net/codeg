@@ -6130,6 +6130,13 @@ export type AcpEvent =
       supported: boolean
     }
   | {
+      /** The usage-limits report this session's own login draws on (its
+       *  passive binding). The composer shows that report's limits instead
+       *  of the agent's configured account's. Sent once, when there is one. */
+      type: "usage_limits_report"
+      report_id: string
+    }
+  | {
       /** Whether the agent offers `_session/rewind`, behind a sent message's
        *  "edit and resend" (claude-agent-acp 0.112.0, codex-acp 2.12.0). */
       type: "rewind_supported"
@@ -6991,6 +6998,8 @@ export interface LiveSessionSnapshot {
   fork_supported: boolean
   /** See the `rewind_supported` event. Omitted when false. */
   rewind_supported?: boolean
+  /** See the `usage_limits_report` event. Omitted when there is none. */
+  usage_report_id?: string | null
   available_commands: AvailableCommandInfo[]
   selectors_ready: boolean
   /** The composer's pending mode pick (see the `composer_mode_changed`

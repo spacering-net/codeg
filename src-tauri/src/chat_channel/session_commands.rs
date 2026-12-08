@@ -524,8 +524,9 @@ pub async fn handle_task(
         }
     }
 
-    // 4. Create conversation record
-    let conv = match conversation_service::create(
+    // 4. Create conversation record (extensions hear of it as a new
+    // conversation from this chat channel)
+    let conv = match crate::commands::conversation_ops::create_chat_channel_conversation_core(
         db,
         folder_id,
         agent_type,

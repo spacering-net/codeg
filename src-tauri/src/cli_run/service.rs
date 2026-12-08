@@ -324,6 +324,9 @@ struct RunInner {
     assistant: Option<AssistantRef>,
     /// The run's own worktree (`--worktree`), once made.
     worktree: Option<RunWorktree>,
+    /// Once the worktree is registered — and `worktree.created` said so —
+    /// its folder and the workspace's root folder it sits under.
+    worktree_folders: Option<(i32, i32)>,
     /// The launch got as far as its conversation, which was then dropped (an
     /// extension refused the prompt): a failed launch keeps the worktree, as
     /// it does once a conversation exists, though no conversation is named.
@@ -913,7 +916,11 @@ impl CliRunService {
             .map(|t| t.chars().take(200).collect::<String>());
         let locked_title = title.is_some();
         let folder_id = match &worktree {
-            Some(w) => self.worktree_folder(folder.id, w).await?,
+            Some(w) => {
+                let (id, root_id) = self.worktree_folder(folder.id, w).await?;
+                run.inner.lock().await.worktree_folders = Some((id, root_id));
+                id
+            }
             None => folder.id,
         };
         // Created by `codeg-cli`: said with the extensions' `conversation.created`
@@ -1134,13 +1141,14 @@ impl CliRunService {
     /// row, and settle the run with the launch's error (unless a stop already
     /// settled it).
     async fn fail_launch(&self, run: &Arc<Run>, err: &CliError) {
-        let (conn, conversation_id, worktree) = {
+        let (conn, conversation_id, worktree, worktree_folders) = {
             let inner = run.inner.lock().await;
             (
                 inner.connection_id.clone(),
                 inner.conversation_id,
                 // Kept, as once a conversation exists (see `keeps_worktree`).
                 inner.worktree.clone().filter(|_| !inner.keeps_worktree),
+                inner.worktree_folders,
             )
         };
         if let Some(conn) = conn {
@@ -1150,7 +1158,9 @@ impl CliRunService {
             self.converge_cancelled(cid).await;
         } else if let Some(worktree) = worktree {
             // Nothing ran in it, and no conversation points at it.
-            super::worktree::remove(&worktree).await;
+            if super::worktree::remove(&worktree).await {
+                super::worktree::emit_archived(&worktree, worktree_folders);
+            }
             run.inner.lock().await.worktree = None;
         }
         let mut inner = run.inner.lock().await;
@@ -1168,11 +1178,12 @@ impl CliRunService {
     /// The folder of a run's worktree: under the workspace's root folder, and
     /// open in the workspace only if that root is — a CLI run opens nothing
     /// the user has not. Open, it is announced, as an automation's is.
+    /// Returns the worktree's folder and the root folder it was put under.
     async fn worktree_folder(
         &self,
         source_folder_id: i32,
         worktree: &RunWorktree,
-    ) -> Result<i32, CliError> {
+    ) -> Result<(i32, i32), CliError> {
         let unavailable = |e: String| CliError::execution("workspace_unavailable", e);
         let source = folder_service::get_folder_by_id(&self.db.conn, source_folder_id)
             .await
@@ -1193,7 +1204,7 @@ impl CliRunService {
             let id = detail.id;
             crate::commands::folders::emit_folder_upsert(&self.emitter, detail);
             emit_worktree_created(worktree, id, root_id);
-            return Ok(id);
+            return Ok((id, root_id));
         }
         let entry = folder_service::ensure_worktree_folder_closed(
             &self.db.conn,
@@ -1205,7 +1216,7 @@ impl CliRunService {
         crate::commands::folders::seed_worktree_alias(&self.db, entry.id, &worktree.workspace)
             .await;
         emit_worktree_created(worktree, entry.id, root_id);
-        Ok(entry.id)
+        Ok((entry.id, root_id))
     }
 
     // ── resolution ───────────────────────────────────────────────────────────
@@ -2869,6 +2880,7 @@ impl RunInner {
             agent: None,
             assistant: None,
             worktree: None,
+            worktree_folders: None,
             keeps_worktree: false,
             structured,
             output_schema: None,
@@ -4026,6 +4038,51 @@ mod tests {
             .expect("settled");
         assert!(result.is_error);
         assert_eq!(result.worktree, None, "no worktree left to name");
+    }
+
+    /// A failed launch that takes its worktree away tells extensions it is
+    /// gone (`worktree.archived`, from the command line).
+    #[tokio::test]
+    async fn a_launch_that_fails_says_its_worktree_is_archived() {
+        use codeg_extension::events::{capture, BackendEvent};
+        let h = Harness::with(Script {
+            dead_on_arrival: true,
+            ..Script::default()
+        })
+        .await;
+        let (_outer, repo) = super::super::worktree::test_support::repository();
+        let run_id = h.svc.reserve().expect("reserve").run_id;
+        let mut req = h.request(&run_id, PermissionPolicy::Deny);
+        req.workspace = repo.to_string_lossy().into_owned();
+        req.worktree = Some("gone".into());
+        let (recorder, _guard) = capture::record();
+        h.svc
+            .start(req)
+            .await
+            .expect_err("the session never comes up");
+
+        let archived: Vec<BackendEvent> = recorder
+            .take()
+            .into_iter()
+            .filter(|event| matches!(event, BackendEvent::WorktreeArchived { .. }))
+            .collect();
+        match &archived[..] {
+            [BackendEvent::WorktreeArchived {
+                folder_id,
+                repository_folder_id,
+                path,
+                branch,
+                origin,
+            }] => {
+                // It failed before the worktree was registered as a folder.
+                assert_eq!(*folder_id, None);
+                assert_eq!(*repository_folder_id, None);
+                assert!(path.ends_with("repo-cli-gone"), "{path}");
+                assert_eq!(branch.as_deref(), Some("cli/gone"));
+                assert_eq!(*origin, codeg_extension::hooks::Origin::Cli);
+            }
+            other => panic!("one worktree.archived expected: {other:?}"),
+        }
     }
 
     #[tokio::test]

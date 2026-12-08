@@ -181,6 +181,17 @@ mod tests {
         assert!(!official_consent_agrees(&full, &consent, &other));
     }
 
+    /// The built-in official limits are what SRN's center takes now (D90):
+    /// 24 MiB for the package and for one platform's runtime alike.
+    #[test]
+    fn srn_official_default_is_what_the_center_takes() {
+        let limits = ExtensionLimits::OFFICIAL_DEFAULT;
+        assert_eq!(limits.package_bytes, 24 * 1024 * 1024);
+        assert_eq!(limits.runtime_bytes, 24 * 1024 * 1024);
+        assert_eq!(limits.files, 2000);
+        assert_eq!(limits.panel_spec_bytes, 256 * 1024);
+    }
+
     #[test]
     fn srn_extensions_config_defaults_and_caps() {
         let missing = extensions_config(&json!({ "limits": {} }));

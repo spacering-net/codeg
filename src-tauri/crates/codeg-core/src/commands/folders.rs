@@ -647,41 +647,23 @@ pub async fn remove_folder_from_history_core(
     db: &AppDatabase,
     path: String,
 ) -> Result<(), AppCommandError> {
-    // `workspace.archived` (plan §6.4, §7.6) needs the folder's id, which
-    // the soft delete below hides: read it first, only when an extension
-    // wants the event.
-    let archived = if codeg_extension::events::backend_events_enabled() {
-        live_folder_id_at(db, &path).await
-    } else {
-        None
-    };
-    folder_service::remove_folder(&db.conn, &path)
+    // `workspace.archived` (plan §6.4, §7.6) for the row this call removed:
+    // of two removals of the same folder racing, only the one whose write
+    // took the row reports it.
+    let archived = folder_service::remove_folder_reporting(&db.conn, &path)
         .await
         .map_err(AppCommandError::from)?;
     if let Some(folder_id) = archived {
-        codeg_extension::events::emit_backend_event(
-            codeg_extension::events::BackendEvent::WorkspaceArchived {
-                folder_id: Some(folder_id),
-                path,
-            },
-        );
+        if codeg_extension::events::backend_events_enabled() {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::WorkspaceArchived {
+                    folder_id: Some(folder_id),
+                    path,
+                },
+            );
+        }
     }
     Ok(())
-}
-
-/// The live (not deleted) folder row registered at exactly `path`, as
-/// [`folder_service::remove_folder`] finds it.
-async fn live_folder_id_at(db: &AppDatabase, path: &str) -> Option<i32> {
-    use crate::db::entities::folder;
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-    folder::Entity::find()
-        .filter(folder::Column::Path.eq(path))
-        .filter(folder::Column::DeletedAt.is_null())
-        .one(&db.conn)
-        .await
-        .ok()
-        .flatten()
-        .map(|row| row.id)
 }
 
 pub async fn list_open_folders_core(

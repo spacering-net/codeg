@@ -2,8 +2,8 @@
   "format": 1,
   "description": "SRN extension fixtures (see src/install/srn.rs). `packages`: a package's files and the `InstallInfo.extension` and `VersionState.extension` SRN serves for it (contentSha256 from tools/tree_hash.py over the files, grants and consentSha256 from tools/grants.py, `contributes` counts setting fields and list entries, `size` sums the files). `versionStates`: `VersionState.extension` values and how Codeg reads them (missing `consentSha256` is absent, missing `approved` is false, unknown fields are ignored). `configs`: a whole `/config` answer and the `extensions` settings Codeg derives (a missing or non-positive-integer limit falls back to the default, every limit is capped at Codeg's ceiling). Built by tools/srn_fixtures.py.",
   "defaultLimits": {
-    "packageBytes": 67108864,
-    "runtimeBytes": 33554432,
+    "packageBytes": 25165824,
+    "runtimeBytes": 25165824,
     "files": 2000,
     "panelSpecBytes": 262144
   },
@@ -229,8 +229,8 @@
       },
       "expected": {
         "limits": {
-          "packageBytes": 67108864,
-          "runtimeBytes": 33554432,
+          "packageBytes": 25165824,
+          "runtimeBytes": 25165824,
           "files": 2000,
           "panelSpecBytes": 262144
         }
@@ -273,8 +273,8 @@
       },
       "expected": {
         "limits": {
-          "packageBytes": 67108864,
-          "runtimeBytes": 33554432,
+          "packageBytes": 25165824,
+          "runtimeBytes": 25165824,
           "files": 2000,
           "panelSpecBytes": 262144
         }

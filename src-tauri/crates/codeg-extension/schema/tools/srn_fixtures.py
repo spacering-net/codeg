@@ -25,8 +25,8 @@ import grants as grants_ref  # noqa: E402
 import tree_hash as tree_ref  # noqa: E402
 
 OFFICIAL_DEFAULT = {
-    "packageBytes": 64 * 1024 * 1024,
-    "runtimeBytes": 32 * 1024 * 1024,
+    "packageBytes": 24 * 1024 * 1024,
+    "runtimeBytes": 24 * 1024 * 1024,
     "files": 2000,
     "panelSpecBytes": 256 * 1024,
 }
