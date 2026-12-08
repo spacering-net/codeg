@@ -149,6 +149,7 @@ codeg-server 的 `HOME` 是 `E2E_ROOT/home`，读不到你真实 home 里 agent 
 - **本机 SRN 不是 wrangler**：用 Node 跑 SRN 自己的 Hono 应用（`harnessApi`，只挂 `/api/harness/v1`），D1 是 `node:sqlite` 文件、R2 是目录（`srn-env.mjs`），和 `tests/harness/env.mjs` 同形。种子直接调 `readExtension`/`extensionInput`/`saveVersions`（导入时用的同一组函数），不走假 GitHub 导入；条目不管检查结果一律上架（`status = 'public'`）。要测 SRN 自己的导入流程，用 `ext-srn` 的 `pnpm ext:dev`（wrangler 本地）另测。
 - **GitHub 的 Release 资产**只在「不写子目录、不写 ref」时用（I3 假设 3），所以只有 `github:spacering-net/codeg-extensions` 这一个写法走它。
 - `stop.sh` 按进程组停服务；扩展进程如果自己另起了进程组且 codeg-server 没来得及收拾，会被「从 `data/`、`home/` 跑的进程」那一步清掉。
+- 脚本是 bash + Node，只在 macOS、Linux 上起；假服务的地址都是 `127.0.0.1`（SRN 的 http 也只认回环），Windows 的验收由 E2E-2 另行安排。
 - 示例里 jira、sentry 要真的 Jira/Sentry 账号才有数据（不连外网时只能测到「未配置」的界面和钩子放行）；command-guard、theme-dusk 不需要外部服务。
 
 ## 自测
