@@ -920,18 +920,24 @@ function syncRetainedEditorModel(
   tabId: string,
   buffer: FileTabBuffer | null
 ): void {
-  // Whatever the committed buffer holds (a fresh model would be made from
-  // it too), the error state included: after a failed save it holds the
-  // edits that were not saved.
   if (!buffer) return
   const monaco = loader.__getMonacoInstance()
   if (!monaco) return
   const model = monaco.editor.getModel(
     monaco.Uri.parse(buildMonacoModelPath(buffer.path, tabId))
   )
-  if (!model || model.isDisposed() || model.getValue() === buffer.content) {
+  if (!model || model.isDisposed()) return
+  if (buffer.loading) {
+    // A load is in flight (a retry may have emptied the buffer): the text
+    // the editor should show is not known yet. Drop the kept model instead,
+    // so the editor makes a fresh one from the settled text when it mounts.
+    if (!model.isAttachedToEditor()) model.dispose()
     return
   }
+  // Otherwise whatever the committed buffer holds (a fresh model would be
+  // made from it too), the error state included: after a failed save it
+  // holds the edits that were not saved.
+  if (model.getValue() === buffer.content) return
   model.pushEditOperations(
     [],
     [{ range: model.getFullModelRange(), text: buffer.content }],

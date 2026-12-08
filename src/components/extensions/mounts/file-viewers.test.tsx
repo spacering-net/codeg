@@ -31,7 +31,10 @@ const editorModels = vi.hoisted(
       {
         value: string
         edits: string[]
+        disposed: boolean
         isDisposed: () => boolean
+        isAttachedToEditor: () => boolean
+        dispose: () => void
         getValue: () => string
         getFullModelRange: () => string
         pushEditOperations: (
@@ -806,7 +809,12 @@ describe("ExtensionFileViewer", () => {
     const model = {
       value: TEXT,
       edits: [] as string[],
-      isDisposed: () => false,
+      disposed: false,
+      isDisposed: (): boolean => model.disposed,
+      isAttachedToEditor: () => false,
+      dispose: () => {
+        model.disposed = true
+      },
       getValue: (): string => model.value,
       getFullModelRange: () => "all",
       pushEditOperations: (
@@ -839,6 +847,42 @@ describe("ExtensionFileViewer", () => {
     })
     expect(model.value).toBe("edited\n")
     expect(model.edits).toEqual(["edited\n"])
+  })
+
+  it("drops Codeg's kept editor model when the viewer goes during a load", async () => {
+    const model = {
+      value: TEXT,
+      edits: [] as string[],
+      disposed: false,
+      isDisposed: (): boolean => model.disposed,
+      isAttachedToEditor: () => false,
+      dispose: () => {
+        model.disposed = true
+      },
+      getValue: (): string => model.value,
+      getFullModelRange: () => "all",
+      pushEditOperations: (
+        _before: unknown,
+        edits: Array<{ text: string }>
+      ): null => {
+        model.edits.push(edits[0].text)
+        return null
+      },
+    }
+    editorModels.set(
+      buildMonacoModelPath("/work/codeg/data/a.csv", TAB_ID),
+      model
+    )
+    await openViewer()
+
+    // A retry emptied the buffer and is reading the file again.
+    ws.tabs = [fileTab({ content: "", loading: true, isDirty: true })]
+    lastView?.unmount()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(model.edits).toEqual([])
+    expect(model.disposed).toBe(true)
   })
 })
 
