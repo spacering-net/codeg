@@ -91,6 +91,12 @@ pub type SwitchingLookup = Arc<dyn Fn() -> Vec<SwitchInProgress> + Send + Sync>;
 /// cheap and lock-safe.
 pub type SwitchFailedLookup = Arc<dyn Fn(&InstanceId, u64) -> bool + Send + Sync>;
 
+/// Whether a noted switch (instance, serial) published after the board's
+/// version given (a chain's snapshot) an activation no stop ended since
+/// (`Coordinator::switch_came_back`; tests pass a closure). Must be cheap
+/// and lock-safe.
+pub type SwitchCameBackLookup = Arc<dyn Fn(&InstanceId, u64, u64) -> bool + Send + Sync>;
+
 /// What [`HookChain`] needs.
 pub struct HookChainDeps {
     /// The experimental switch: off means `enabled() == false`.
@@ -122,7 +128,7 @@ pub struct HookChainDeps {
     /// Which of the switches a chain waited for came back (their start
     /// published an activation no stop ended since), maybe too late for it:
     /// past the wait, their `onError` applies (`Coordinator::switch_came_back`).
-    pub switch_came_back: SwitchFailedLookup,
+    pub switch_came_back: SwitchCameBackLookup,
     /// `true` while Codeg's own start of the enabled extensions runs (the
     /// installer's startup, which activates them one after another): a chain
     /// that begins meanwhile waits for it, at most
@@ -425,11 +431,13 @@ mod tests {
                         .iter()
                         .any(|(failed, at)| failed == instance && *at == serial)
                 }),
-                switch_came_back: Arc::new(move |instance: &InstanceId, serial: u64| -> bool {
-                    lock(&lookup_came_back)
-                        .iter()
-                        .any(|(back, at)| back == instance && *at == serial)
-                }),
+                switch_came_back: Arc::new(
+                    move |instance: &InstanceId, serial: u64, _after: u64| -> bool {
+                        lock(&lookup_came_back)
+                            .iter()
+                            .any(|(back, at)| back == instance && *at == serial)
+                    },
+                ),
                 booting: booting_now,
                 auto_answer: Arc::new(move |instance: &InstanceId| -> bool {
                     !lock(&lookup_off).contains(instance)
@@ -527,8 +535,8 @@ mod tests {
             }
         }
 
-        /// The switch `serial` of `instance` published its start (as the
-        /// coordinator records it).
+        /// The switch `serial` of `instance` published its start after any
+        /// snapshot a chain took (as the coordinator records it).
         pub(super) fn switch_came_back(&self, instance: &InstanceId, serial: u64) {
             lock(&self.came_back).push((instance.clone(), serial));
         }

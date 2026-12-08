@@ -104,7 +104,7 @@ use self::gateway::{Gateway, GatewayDeps};
 use self::git_credentials::ForgeGitCredentials;
 use self::hooks::{
     AutoAnswerLookup, HandlerLookup, HookChain, HookChainDeps, StartFailedLookup, StartingLookup,
-    SwitchFailedLookup, SwitchingLookup,
+    SwitchCameBackLookup, SwitchFailedLookup, SwitchingLookup,
 };
 use self::late::{LateDevLinkReload, LateDispatcher};
 use self::mcp_relay::{McpRelay, McpRelayDeps};
@@ -439,11 +439,13 @@ impl ExtensionHost {
                 coordinator.switch_failed(instance, serial)
             })
         };
-        let switch_came_back: SwitchFailedLookup = {
+        let switch_came_back: SwitchCameBackLookup = {
             let coordinator = Arc::clone(&coordinator);
-            Arc::new(move |instance: &codeg_extension::InstanceId, serial: u64| {
-                coordinator.switch_came_back(instance, serial)
-            })
+            Arc::new(
+                move |instance: &codeg_extension::InstanceId, serial: u64, after: u64| {
+                    coordinator.switch_came_back(instance, serial, after)
+                },
+            )
         };
         // With the switch on, the extensions start right after construction
         // (`start`): until then nobody knows who will take part.

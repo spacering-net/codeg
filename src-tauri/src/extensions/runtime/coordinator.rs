@@ -291,8 +291,9 @@ struct Instance {
 struct NotedSwitch {
     /// The installer's lease serial.
     serial: u64,
-    /// The activation published while it was noted (its start), if any.
-    published: Option<ActivationRef>,
+    /// The activation published while it was noted (its start), if any,
+    /// with the board's version once it was on the board.
+    published: Option<(ActivationRef, u64)>,
     /// The activation current when it was noted, as published: it stands in
     /// for the coming one (which hooks it declares, its `onError`) until a
     /// start of the instance is in progress.
@@ -750,9 +751,12 @@ impl Coordinator {
     }
 
     /// Whether the noted switch `serial` of `instance` (still noted, or
-    /// ended) published an activation that no stop has ended since: it came
-    /// back, maybe later than a chain could wait. One short lock.
-    pub fn switch_came_back(&self, instance: &InstanceId, serial: u64) -> bool {
+    /// ended) published an activation after the board's version `after`
+    /// (a chain's snapshot) that no stop has ended since: it came back, but
+    /// later than that chain could wait. One that published before is the
+    /// snapshot's business (it had it, or something revoked it before).
+    /// One short lock.
+    pub fn switch_came_back(&self, instance: &InstanceId, serial: u64, after: u64) -> bool {
         let state = self.state();
         let Some(entry) = state.instances.get(instance) else {
             return false;
@@ -763,7 +767,9 @@ impl Coordinator {
             .chain(entry.ended_switches.iter().map(|(noted, _)| noted))
             .filter(|noted| noted.serial == serial)
             .find_map(|noted| noted.published.as_ref());
-        published.is_some_and(|activation| !entry.stopped.contains(activation))
+        published.is_some_and(|(activation, version)| {
+            *version > after && !entry.stopped.contains(activation)
+        })
     }
 
     /// Whether a stop ended `activation` (revoked for a stop reason), or is
@@ -1246,9 +1252,11 @@ impl Coordinator {
             .entry(activation.instance.clone())
             .or_default();
         entry.last_published = Some(activation.clone());
-        // The switch on its way to a new activation (E2Efix5) got there.
+        // The switch on its way to a new activation (E2Efix5) got there. The
+        // board already has it (it is published first): its version now is
+        // at least the one that added it.
         if let Some(noted) = entry.switching.as_mut() {
-            noted.published = Some(activation.clone());
+            noted.published = Some((activation.clone(), self.deps.board.current().version));
         }
         entry.current = Some(Current {
             activation: activation.clone(),
@@ -3433,15 +3441,18 @@ mod tests {
         h.coordinator.switch_began(&instance, 10, None);
         assert!(h.coordinator.switching()[0].stand_in.is_none());
         h.coordinator.switch_ended(&instance, 10, SwitchEnd::Done);
-        assert!(!h.coordinator.switch_came_back(&instance, 10));
+        assert!(!h.coordinator.switch_came_back(&instance, 10, 0));
 
-        // A switch whose start published came back, until a stop ends that
-        // activation.
+        // A switch whose start published after a snapshot came back for it
+        // (not for a later one), until a stop ends that activation.
         h.coordinator.switch_began(&instance, 11, None);
+        let before = h.board.current().version;
         let second = start(&h, spec.clone()).await;
-        assert!(h.coordinator.switch_came_back(&instance, 11));
+        let after = h.board.current().version;
+        assert!(h.coordinator.switch_came_back(&instance, 11, before));
+        assert!(!h.coordinator.switch_came_back(&instance, 11, after));
         h.coordinator.switch_ended(&instance, 11, SwitchEnd::Done);
-        assert!(h.coordinator.switch_came_back(&instance, 11));
+        assert!(h.coordinator.switch_came_back(&instance, 11, before));
         assert!(!h.coordinator.switch_failed(&instance, 11));
         h.coordinator
             .revoke_and_drain(
@@ -3451,7 +3462,7 @@ mod tests {
             )
             .await
             .expect("revoke");
-        assert!(!h.coordinator.switch_came_back(&instance, 11));
+        assert!(!h.coordinator.switch_came_back(&instance, 11, before));
     }
 
     #[tokio::test]

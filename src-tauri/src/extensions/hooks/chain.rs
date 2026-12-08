@@ -355,6 +355,9 @@ pub(super) struct StandIn {
     pub(super) activation: ActivationRef,
     /// The switch.
     pub(super) serial: u64,
+    /// The board's version of the chain's snapshot: a start of the switch
+    /// published after it came back too late.
+    pub(super) since: u64,
     /// Why it fails.
     pub(super) message: String,
 }
@@ -400,7 +403,7 @@ fn switch_failures(
         let message = if noted
             .iter()
             .any(|now| now.instance == instance && now.serial == serial)
-            || (deps.switch_came_back.as_ref())(&instance, serial)
+            || (deps.switch_came_back.as_ref())(&instance, serial, set.version)
         {
             format!(
                 "the extension was restarting (reload, update or enable) and did not start again within {} s",
@@ -418,6 +421,7 @@ fn switch_failures(
             StandIn {
                 activation,
                 serial,
+                since: set.version,
                 message,
             },
         ));
@@ -1074,7 +1078,7 @@ fn stand_in_holds(deps: &HookChainDeps, instance: &InstanceId, stand_in: &StandI
         .iter()
         .any(|switch| switch.instance == *instance && switch.serial == stand_in.serial)
         || (deps.switch_failed.as_ref())(instance, stand_in.serial)
-        || (deps.switch_came_back.as_ref())(instance, stand_in.serial)
+        || (deps.switch_came_back.as_ref())(instance, stand_in.serial, stand_in.since)
 }
 
 #[cfg(test)]

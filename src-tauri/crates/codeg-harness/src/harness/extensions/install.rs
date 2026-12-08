@@ -523,14 +523,13 @@ async fn commit(
     // for the instance while nothing of it is current, for the hooks the
     // staged manifest declares and its grants allow. Only when it is meant
     // to run afterwards (a fresh install, or an enabled record without a
-    // stop intent or a suspension): an update of a stopped extension starts
-    // nothing, and its policy must not stop anything meanwhile.
+    // stop intent; the switch lifts a suspension): an update of a disabled
+    // or stopping extension starts nothing, and its policy must not stop
+    // anything meanwhile.
     let runs = match store::load_records(ctx).await {
         Ok(records) => match records.get(&pending.staged.manifest.id) {
             None => true,
-            Some(record) => {
-                record.enabled && record.stop_intent.is_none() && record.suspension.is_none()
-            }
+            Some(record) => record.enabled && record.stop_intent.is_none(),
         },
         Err(_) => false,
     };
