@@ -295,6 +295,10 @@ export type AgentDistributionGrant1 =
  */
 export type InstanceId1 = string
 /**
+ * Id, unique in this extension.
+ */
+export type ContributionId = string
+/**
  * How it is triggered.
  */
 export type AutomationTrigger = "schedule" | "manual"
@@ -333,7 +337,7 @@ export type AutomationRunStatus1 =
 /**
  * Id, unique in this extension.
  */
-export type ContributionId = string
+export type ContributionId1 = string
 /**
  * How it starts.
  */
@@ -406,10 +410,13 @@ export type Capability =
   | "events:automation"
   | "events:git"
   | "events:conversation"
+  | "timeline:write"
+  | "hooks:workspace"
+  | "events:workspace"
 /**
  * Command id, unique in this extension.
  */
-export type ContributionId1 = string
+export type ContributionId2 = string
 /**
  * A keyboard shortcut such as `Mod+Shift+L`: modifiers (`Mod`, `Alt`, `Shift`) and one key joined by `+`. `Mod` is ⌘ on macOS and Ctrl elsewhere; Mod or Alt is required.
  *
@@ -417,6 +424,21 @@ export type ContributionId1 = string
  * via the `definition` "Keybinding".
  */
 export type Keybinding = string
+/**
+ * Id, unique in this extension.
+ */
+export type ContributionId3 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ContributionId".
+ */
+export type ContributionId4 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId5 = string
 /**
  * Consent fingerprint of an extension revision: 64 lowercase hex digits.
  *
@@ -432,6 +454,21 @@ export type ConsentSha256 = string
  */
 export type ContentSha2561 = string
 /**
+ * What a `contrib/request` asks for: its `kind`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ContribKind".
+ */
+export type ContribKind =
+  | "toolRender"
+  | "slashCommand"
+  | "attachmentSearch"
+  | "attachmentResolve"
+  | "workspaceBadges"
+  | "newWorkspaceOptions"
+  | "newWorkspaceApply"
+  | "usageReport"
+/**
  * The setting's key: 1 to 128 of `A-Z a-z 0-9 _ . -`.
  */
 export type SettingKey = string
@@ -440,14 +477,13 @@ export type SettingKey = string
  */
 export type SettingType = "string" | "number" | "integer" | "boolean"
 /**
- * Tool id, unique in this extension. The agent sees
- * `ext_<name>__<id>`.
+ * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId2 = string
+export type ContributionId6 = string
 /**
- * Panel id, unique in this extension.
+ * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId3 = string
+export type ContributionId7 = string
 /**
  * Where a panel can appear.
  *
@@ -460,9 +496,9 @@ export type PanelPlacement = "workspace" | "page"
  */
 export type PanelUi = "declarative" | "frame"
 /**
- * Item id, unique in this extension.
+ * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId4 = string
+export type ContributionId8 = string
 /**
  * Which side it sits on.
  */
@@ -475,6 +511,9 @@ export type HookEvent =
   | "prompt.before"
   | "permission.request"
   | "hostTool.before"
+  | "worktree.create.before"
+  | "workspace.open.before"
+  | "conversation.create.before"
 /**
  * What a failure means: `pass` (default) or `deny`.
  */
@@ -503,10 +542,16 @@ export type EventName =
   | "git.committed"
   | "git.pushed"
   | "conversation.changed"
+  | "workspace.opened"
+  | "workspace.closed"
+  | "workspace.archived"
+  | "worktree.created"
+  | "worktree.archived"
+  | "conversation.created"
 /**
- * Server id, unique in this extension.
+ * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId5 = string
+export type ContributionId9 = string
 /**
  * `node`, or an executable in the package.
  */
@@ -516,17 +561,94 @@ export type McpCommand = string
  */
 export type McpAgents = "all" | string[]
 /**
- * Theme id, unique in this extension.
+ * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId6 = string
+export type ContributionId10 = string
 /**
- * Scheme id, unique in this extension.
+ * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId7 = string
+export type ContributionId11 = string
 /**
- * Id, unique in this extension.
+ * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId8 = string
+export type ContributionId12 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId13 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId14 = string
+/**
+ * When a tool renderer is asked.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ToolRenderPhase".
+ */
+export type ToolRenderPhase = "running" | "completed"
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId15 = string
+/**
+ * Where it is offered; omitted = everywhere.
+ */
+export type SlashCommandScope = "any" | "workspace" | "conversation"
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId16 = string
+/**
+ * Where a session action appears.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SessionActionPlacement".
+ */
+export type SessionActionPlacement = "header" | "menu"
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId17 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId18 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId19 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId20 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId21 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId22 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId23 = string
+/**
+ * The control.
+ */
+export type NewWorkspaceControl = "select" | "toggle" | "search"
+/**
+ * Which form a new-workspace item appears in.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceTarget".
+ */
+export type NewWorkspaceTarget = "workspace" | "worktree"
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId24 = string
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
@@ -685,13 +807,6 @@ export type RevokeReason =
   | "shutdown"
   | "failed"
 /**
- * Id of a contribution, unique within its kind in this manifest.
- *
- * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
- * via the `definition` "ContributionId".
- */
-export type ContributionId9 = string
-/**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
 export type InstanceId3 = string
@@ -756,6 +871,60 @@ export type ConversationStatus1 =
   | "pendingReview"
   | "completed"
   | "cancelled"
+/**
+ * What kind of conversation.
+ */
+export type ConversationCreateKind = "regular" | "delegation"
+/**
+ * What kind of conversation is being created.
+ *
+ * Values may be added in a later minor version: treat an unknown one as
+ * `regular`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ConversationCreateKind".
+ */
+export type ConversationCreateKind1 = "regular" | "delegation"
+/**
+ * What kind of conversation.
+ */
+export type ConversationCreateKind2 = "regular" | "delegation"
+/**
+ * Who started what a hook is about.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "Origin".
+ */
+export type Origin =
+  | {
+      kind: "user"
+    }
+  | {
+      kind: "automation"
+    }
+  | {
+      kind: "task"
+    }
+  | {
+      kind: "chatChannel"
+    }
+  | {
+      kind: "assistant"
+    }
+  | {
+      kind: "delegation"
+    }
+  | {
+      kind: "cli"
+    }
+  | {
+      instance: InstanceId4
+      kind: "extension"
+    }
+/**
+ * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
+ */
+export type InstanceId4 = string
 /**
  * What kind of conversation it is.
  *
@@ -914,7 +1083,7 @@ export type DeltaChange1 =
  */
 export type DevLinkResponse =
   | {
-      instance: InstanceId4
+      instance: InstanceId5
       generation: LinkGeneration1
       /**
        * The current activation, once published.
@@ -934,7 +1103,7 @@ export type DevLinkResponse =
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
-export type InstanceId4 = string
+export type InstanceId5 = string
 /**
  * The link's generation.
  */
@@ -1001,6 +1170,9 @@ export type HookEvent1 =
   | "prompt.before"
   | "permission.request"
   | "hostTool.before"
+  | "worktree.create.before"
+  | "workspace.open.before"
+  | "conversation.create.before"
 /**
  * A way an extension gets code to run. An extension with at least one is a
  * code extension; one with none is declarative.
@@ -1113,6 +1285,9 @@ export type Capability1 =
   | "events:automation"
   | "events:git"
   | "events:conversation"
+  | "timeline:write"
+  | "hooks:workspace"
+  | "events:workspace"
 /**
  * A point where Codeg asks extensions before it acts. An extension declares
  * the hooks it handles under `contributes.hooks` and needs the matching
@@ -1123,6 +1298,9 @@ export type HookEvent2 =
   | "prompt.before"
   | "permission.request"
   | "hostTool.before"
+  | "worktree.create.before"
+  | "workspace.open.before"
+  | "conversation.create.before"
 /**
  * Something that happened in Codeg, delivered to subscribed extensions after
  * the fact: best effort, never replayed. An extension lists the events it
@@ -1144,6 +1322,12 @@ export type EventName1 =
   | "git.committed"
   | "git.pushed"
   | "conversation.changed"
+  | "workspace.opened"
+  | "workspace.closed"
+  | "workspace.archived"
+  | "worktree.created"
+  | "worktree.archived"
+  | "conversation.created"
 /**
  * A way an extension gets code to run. An extension with at least one is a
  * code extension; one with none is declarative.
@@ -1175,7 +1359,7 @@ export type PanelKey1 = string
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
-export type InstanceId5 = string
+export type InstanceId6 = string
 /**
  * Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update.
  */
@@ -1183,7 +1367,7 @@ export type ActivationId6 = string
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
-export type InstanceId6 = string
+export type InstanceId7 = string
 /**
  * Official or self-installed (a development link counts as
  * self-installed; `dev` says it is one). The list groups rows by it.
@@ -1917,7 +2101,7 @@ export type RuntimeState2 =
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
-export type InstanceId7 = string
+export type InstanceId8 = string
 /**
  * The generation this view was read at; pass it back when writing.
  */
@@ -2014,6 +2198,10 @@ export type ExtensionId7 = string
  */
 export type PackageVersion6 = string
 /**
+ * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
+ */
+export type InstanceId9 = string
+/**
  * An event as delivered to an extension: the params of the `event/deliver`
  * notification, `{"event": "<name>", "payload": {…}}`.
  *
@@ -2077,42 +2265,30 @@ export type ExtensionEvent =
       event: "conversation.changed"
       payload: ConversationChangedEvent
     }
-/**
- * Who started what a hook is about.
- *
- * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
- * via the `definition` "Origin".
- */
-export type Origin =
   | {
-      kind: "user"
+      event: "workspace.opened"
+      payload: WorkspaceEvent
     }
   | {
-      kind: "automation"
+      event: "workspace.closed"
+      payload: WorkspaceEvent
     }
   | {
-      kind: "task"
+      event: "workspace.archived"
+      payload: WorkspaceEvent
     }
   | {
-      kind: "chatChannel"
+      event: "worktree.created"
+      payload: WorktreeEvent
     }
   | {
-      kind: "assistant"
+      event: "worktree.archived"
+      payload: WorktreeEvent
     }
   | {
-      kind: "delegation"
+      event: "conversation.created"
+      payload: ConversationCreatedEvent
     }
-  | {
-      kind: "cli"
-    }
-  | {
-      instance: InstanceId8
-      kind: "extension"
-    }
-/**
- * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
- */
-export type InstanceId8 = string
 /**
  * What produced the turn.
  */
@@ -2176,13 +2352,42 @@ export type TaskStatus1 =
   | "failed"
   | "cancelled"
 /**
+ * Who started what a hook is about.
+ */
+export type Origin1 =
+  | {
+      kind: "user"
+    }
+  | {
+      kind: "automation"
+    }
+  | {
+      kind: "task"
+    }
+  | {
+      kind: "chatChannel"
+    }
+  | {
+      kind: "assistant"
+    }
+  | {
+      kind: "delegation"
+    }
+  | {
+      kind: "cli"
+    }
+  | {
+      instance: InstanceId4
+      kind: "extension"
+    }
+/**
  * Frontend id of an extension panel: `ext:<instance>:<panel>`.
  */
 export type PanelKey2 = string
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
-export type InstanceId9 = string
+export type InstanceId10 = string
 /**
  * Which host method asked for it: `toast` (`notify/toast`) or `system`
  * (`notify/system` on a server backend).
@@ -2301,7 +2506,7 @@ export type ThemeMode = "light" | "dark"
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
-export type InstanceId10 = string
+export type InstanceId11 = string
 /**
  * Why a frame's port was revoked.
  *
@@ -2377,7 +2582,7 @@ export type GitRefResolution1 =
  */
 export type HookOnError1 = "pass" | "deny"
 /**
- * The answer to `hook/run`: the output type of the hook named by the request's `event` (session.open.before: SessionOpenOutput, prompt.before: PromptBeforeOutput, permission.request: PermissionRequestOutput, hostTool.before: HostToolBeforeOutput). `null` or `{}` changes nothing.
+ * The answer to `hook/run`: the output type of the hook named by the request's `event` (session.open.before: SessionOpenOutput, prompt.before: PromptBeforeOutput, permission.request: PermissionRequestOutput, hostTool.before: HostToolBeforeOutput, worktree.create.before: WorktreeCreateOutput, workspace.open.before: WorkspaceOpenOutput, conversation.create.before: ConversationCreateOutput). `null` or `{}` changes nothing.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
  * via the `definition` "HookOutput".
@@ -2387,6 +2592,9 @@ export type HookOutput =
   | PromptBeforeOutput
   | PermissionRequestOutput
   | HostToolBeforeOutput
+  | WorktreeCreateOutput
+  | WorkspaceOpenOutput
+  | ConversationCreateOutput
   | null
 /**
  * The decision; omitted means `ask`.
@@ -2422,43 +2630,22 @@ export type HookPayload =
       event: "hostTool.before"
       payload: HostToolBeforeInput
     }
+  | {
+      event: "worktree.create.before"
+      payload: WorktreeCreateInput
+    }
+  | {
+      event: "workspace.open.before"
+      payload: WorkspaceOpenInput
+    }
+  | {
+      event: "conversation.create.before"
+      payload: ConversationCreateInput
+    }
 /**
  * Why the agent is being started.
  */
 export type SessionOpenReason = "new" | "resume" | "load" | "fork"
-/**
- * Who started what a hook is about.
- */
-export type Origin1 =
-  | {
-      kind: "user"
-    }
-  | {
-      kind: "automation"
-    }
-  | {
-      kind: "task"
-    }
-  | {
-      kind: "chatChannel"
-    }
-  | {
-      kind: "assistant"
-    }
-  | {
-      kind: "delegation"
-    }
-  | {
-      kind: "cli"
-    }
-  | {
-      instance: InstanceId8
-      kind: "extension"
-    }
-/**
- * A prompt, a steer or feedback.
- */
-export type PromptKind = "prompt" | "steer" | "feedback"
 /**
  * Who started what a hook is about.
  */
@@ -2485,7 +2672,40 @@ export type Origin2 =
       kind: "cli"
     }
   | {
-      instance: InstanceId8
+      instance: InstanceId4
+      kind: "extension"
+    }
+/**
+ * A prompt, a steer or feedback.
+ */
+export type PromptKind = "prompt" | "steer" | "feedback"
+/**
+ * Who started what a hook is about.
+ */
+export type Origin3 =
+  | {
+      kind: "user"
+    }
+  | {
+      kind: "automation"
+    }
+  | {
+      kind: "task"
+    }
+  | {
+      kind: "chatChannel"
+    }
+  | {
+      kind: "assistant"
+    }
+  | {
+      kind: "delegation"
+    }
+  | {
+      kind: "cli"
+    }
+  | {
+      instance: InstanceId4
       kind: "extension"
     }
 /**
@@ -2517,6 +2737,35 @@ export type HostToolCall =
        */
       cwd?: string | null
       kind: "terminal"
+    }
+/**
+ * Who started what a hook is about.
+ */
+export type Origin4 =
+  | {
+      kind: "user"
+    }
+  | {
+      kind: "automation"
+    }
+  | {
+      kind: "task"
+    }
+  | {
+      kind: "chatChannel"
+    }
+  | {
+      kind: "assistant"
+    }
+  | {
+      kind: "delegation"
+    }
+  | {
+      kind: "cli"
+    }
+  | {
+      instance: InstanceId4
+      kind: "extension"
     }
 /**
  * What Codeg is about to do for the agent.
@@ -2554,7 +2803,7 @@ export type ExtensionId8 = string
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
-export type InstanceId11 = string
+export type InstanceId12 = string
 /**
  * Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update.
  */
@@ -2702,6 +2951,17 @@ export type RequestId2 = number | string
  * via the `definition` "MessageRole".
  */
 export type MessageRole1 = "user" | "assistant" | "system"
+/**
+ * Which form a new-workspace item appears in.
+ */
+export type NewWorkspaceTarget1 = "workspace" | "worktree"
+/**
+ * The control a new-workspace form item shows.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceControl".
+ */
+export type NewWorkspaceControl1 = "select" | "toggle" | "search"
 /**
  * Which host method an [`ExtensionNotification`] comes from.
  *
@@ -3113,6 +3373,55 @@ export type SettingsProblem1 =
       kind: "secretRequired"
     }
 /**
+ * Result of `slashCommand`: what happens in the input. Nothing is sent.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SlashCommandResult".
+ */
+export type SlashCommandResult =
+  | {
+      kind: "clear"
+    }
+  | {
+      /**
+       * The text.
+       */
+      text: string
+      kind: "insertText"
+    }
+  | {
+      /**
+       * The text.
+       */
+      text: string
+      kind: "replaceDraft"
+    }
+  | {
+      /**
+       * The command's id.
+       */
+      command: string
+      /**
+       * Its arguments.
+       */
+      args?: unknown
+      kind: "runCommand"
+    }
+  | {
+      /**
+       * The panel's id.
+       */
+      panel: string
+      kind: "openPanel"
+    }
+/**
+ * Where a slash command is offered.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SlashCommandScope".
+ */
+export type SlashCommandScope1 = "any" | "workspace" | "conversation"
+/**
  * Which side of the status bar an item sits on.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -3178,6 +3487,28 @@ export type ThemeMode1 = "light" | "dark"
  */
 export type ToastTone1 = "info" | "success" | "warning" | "error"
 /**
+ * When a tool renderer is asked.
+ */
+export type ToolRenderPhase1 = "running" | "completed"
+/**
+ * Result of `toolRender`: how the call looks in Codeg (the agent's result
+ * is never changed).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ToolRenderResult".
+ */
+export type ToolRenderResult =
+  | {
+      kind: "keep"
+    }
+  | {
+      kind: "omit"
+    }
+  | {
+      spec: PanelSpec1
+      kind: "replace"
+    }
+/**
  * What produced a turn.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -3187,6 +3518,15 @@ export type TurnOrigin1 =
   | "prompt"
   | "agentInitiated"
   | "agentInitiatedSuperseded"
+/**
+ * The color of a status bar item.
+ */
+export type StatusBarTone2 =
+  | "neutral"
+  | "attention"
+  | "success"
+  | "warning"
+  | "error"
 
 /**
  * One row of the activation table.
@@ -3476,6 +3816,173 @@ export interface ApiVersion {
   minor: number
 }
 /**
+ * Params of `conversations/appendTimelineItem`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AppendTimelineItemParams".
+ */
+export interface AppendTimelineItemParams {
+  /**
+   * The conversation.
+   */
+  conversationId: string
+  /**
+   * Which of the extension's `contributes.timelineItems` draws it.
+   */
+  kind: string
+  /**
+   * The item's id, chosen by the extension (1–128 bytes). Appending an
+   * id that exists replaces that item's data.
+   */
+  id: string
+  /**
+   * What the renderer shows: the declarative spec's state, or the frame
+   * panel's input. At most 64 KiB of JSON.
+   */
+  data: unknown
+}
+/**
+ * Result of `conversations/appendTimelineItem`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AppendTimelineItemResult".
+ */
+export interface AppendTimelineItemResult {
+  /**
+   * `true` when the item is new, `false` when an existing one was
+   * replaced.
+   */
+  created: boolean
+}
+/**
+ * One search result of an attachment source.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AttachmentItem".
+ */
+export interface AttachmentItem {
+  /**
+   * The extension's id for it; `itemId` of `attachmentResolve`.
+   */
+  id: string
+  /**
+   * Its name in the list.
+   */
+  title: string
+  /**
+   * A line under the name.
+   */
+  description?: string | null
+}
+/**
+ * Input of `attachmentResolve`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AttachmentResolveInput".
+ */
+export interface AttachmentResolveInput {
+  /**
+   * The chosen item's `id`.
+   */
+  itemId: string
+  /**
+   * The conversation, when the input belongs to one that exists.
+   */
+  conversationId?: string | null
+  /**
+   * The workspace folder, when there is one.
+   */
+  folderId?: string | null
+}
+/**
+ * Result of `attachmentResolve`: the text sent as an attachment with the
+ * prompt (at most 1 MiB).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AttachmentResolveResult".
+ */
+export interface AttachmentResolveResult {
+  /**
+   * The attachment's name, e.g. `ACME-42.md`.
+   */
+  name: string
+  /**
+   * Its text.
+   */
+  text: string
+  /**
+   * Its media type; omitted = `text/plain`.
+   */
+  mimeType?: string | null
+}
+/**
+ * Input of `attachmentSearch`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AttachmentSearchInput".
+ */
+export interface AttachmentSearchInput {
+  /**
+   * What the person typed (may be empty: show suggestions).
+   */
+  query: string
+  /**
+   * The conversation, when the input belongs to one that exists.
+   */
+  conversationId?: string | null
+  /**
+   * The workspace folder, when there is one.
+   */
+  folderId?: string | null
+}
+/**
+ * Result of `attachmentSearch`: at most 50 items.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AttachmentSearchResult".
+ */
+export interface AttachmentSearchResult {
+  /**
+   * The items, best first.
+   */
+  items: AttachmentItem[]
+}
+/**
+ * A searchable source in the message input's attachment menu: the process
+ * answers `attachmentSearch` with a list, and `attachmentResolve` with a
+ * text snapshot of the chosen item, sent as an attachment with the prompt.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "AttachmentSourceContribution".
+ */
+export interface AttachmentSourceContribution {
+  id: ContributionId
+  title: LocalizedText
+  /**
+   * A Lucide icon name or a package image.
+   */
+  icon?: IconRef | null
+  /**
+   * The search box's placeholder.
+   */
+  placeholder?: LocalizedText1 | null
+}
+/**
+ * Name in the attachment menu.
+ */
+export interface LocalizedText {
+  [k: string]: string
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "LocalizedText".
+ */
+export interface LocalizedText1 {
+  [k: string]: string
+}
+/**
  * An automation.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -3622,8 +4129,8 @@ export interface AutomationSchedule {
  * via the `definition` "AutomationTemplateContribution".
  */
 export interface AutomationTemplateContribution {
-  id: ContributionId
-  title: LocalizedText
+  id: ContributionId1
+  title: LocalizedText2
   /**
    * What the automation does.
    */
@@ -3644,18 +4151,9 @@ export interface AutomationTemplateContribution {
   isolation?: AutomationIsolation2
 }
 /**
- * Name in the gallery.
- */
-export interface LocalizedText {
-  [k: string]: string
-}
-/**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
- *
- * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
- * via the `definition` "LocalizedText".
  */
-export interface LocalizedText1 {
+export interface LocalizedText2 {
   [k: string]: string
 }
 /**
@@ -3751,8 +4249,8 @@ export interface ChannelMessageParams {
  * via the `definition` "CommandContribution".
  */
 export interface CommandContribution {
-  id: ContributionId1
-  title: LocalizedText2
+  id: ContributionId2
+  title: LocalizedText3
   /**
    * Keyboard shortcut, e.g. `Mod+Shift+L`. Codeg's own shortcuts win a
    * conflict.
@@ -3762,7 +4260,7 @@ export interface CommandContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText2 {
+export interface LocalizedText3 {
   [k: string]: string
 }
 /**
@@ -3798,6 +4296,105 @@ export interface CommandRef {
    * Arguments passed to `command/invoke`.
    */
   args?: unknown
+}
+/**
+ * A button next to the message input: one action, or a menu one level deep
+ * (exactly one of `action` and `menu`).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ComposerActionContribution".
+ */
+export interface ComposerActionContribution {
+  id: ContributionId3
+  title: LocalizedText4
+  /**
+   * A Lucide icon name or a package image.
+   */
+  icon?: IconRef | null
+  /**
+   * What pressing it does.
+   */
+  action?: MountAction | null
+  /**
+   * A menu instead (at most 16 items).
+   */
+  menu?: ComposerMenuItem[]
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText4 {
+  [k: string]: string
+}
+/**
+ * What choosing a button or a menu item does: exactly one of `command`,
+ * `panel` and (only for composer actions) `insertText`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "MountAction".
+ */
+export interface MountAction {
+  /**
+   * Run this command (one of `contributes.commands`). The mount point's
+   * context (conversation, folder) is passed as the command's `args`
+   * unless `args` is given.
+   */
+  command?: ContributionId4 | null
+  /**
+   * Arguments for `command`.
+   */
+  args?: unknown
+  /**
+   * Open this panel (one of `contributes.panels`).
+   */
+  panel?: ContributionId4 | null
+  /**
+   * Insert this text into the message input at the cursor (composer
+   * actions only). Nothing is sent.
+   */
+  insertText?: string | null
+}
+/**
+ * One item of a composer action's menu.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ComposerMenuItem".
+ */
+export interface ComposerMenuItem {
+  id: ContributionId5
+  title: LocalizedText5
+  action: MountAction1
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText5 {
+  [k: string]: string
+}
+/**
+ * What choosing a button or a menu item does: exactly one of `command`,
+ * `panel` and (only for composer actions) `insertText`.
+ */
+export interface MountAction1 {
+  /**
+   * Run this command (one of `contributes.commands`). The mount point's
+   * context (conversation, folder) is passed as the command's `args`
+   * unless `args` is given.
+   */
+  command?: ContributionId4 | null
+  /**
+   * Arguments for `command`.
+   */
+  args?: unknown
+  /**
+   * Open this panel (one of `contributes.panels`).
+   */
+  panel?: ContributionId4 | null
+  /**
+   * Insert this text into the message input at the cursor (composer
+   * actions only). Nothing is sent.
+   */
+  insertText?: string | null
 }
 /**
  * Params of `contrib/request`: the single entry point of the second phase's
@@ -3884,6 +4481,54 @@ export interface Contributes {
    * Templates in the automation template gallery.
    */
   automationTemplates?: AutomationTemplateContribution[]
+  /**
+   * Kinds of conversation timeline items the extension adds (`conversations/appendTimelineItem`). Needs `timeline:write` and `runtime`.
+   */
+  timelineItems?: TimelineItemContribution[]
+  /**
+   * Renderers for matching tool calls (display only). Needs `runtime`.
+   */
+  toolRenderers?: ToolRendererContribution[]
+  /**
+   * Slash commands of the message input, handled in Codeg. Needs `runtime`.
+   */
+  slashCommands?: SlashCommandContribution[]
+  /**
+   * Searchable sources in the message input's attachment menu. Needs `runtime`.
+   */
+  attachmentSources?: AttachmentSourceContribution[]
+  /**
+   * Buttons next to the message input.
+   */
+  composerActions?: ComposerActionContribution[]
+  /**
+   * Actions in a conversation's header and context menu.
+   */
+  sessionActions?: SessionActionContribution[]
+  /**
+   * Buttons in the workspace header.
+   */
+  workspaceActions?: WorkspaceActionContribution[]
+  /**
+   * Badges on the sidebar's workspace rows. Needs `runtime`.
+   */
+  workspaceBadges?: WorkspaceBadgeContribution[]
+  /**
+   * Viewers (and editors) for matching files, drawn by a frame panel.
+   */
+  fileViewers?: FileViewerContribution[]
+  /**
+   * Entries of the sidebar's view switch, drawn by a panel.
+   */
+  sidebarViews?: SidebarViewContribution[]
+  /**
+   * Fields in the new-workspace and new-worktree forms. Needs `runtime`.
+   */
+  newWorkspaceItems?: NewWorkspaceItemContribution[]
+  /**
+   * Sources of subscription usage for the usage page and the status bar. Needs `runtime`.
+   */
+  usageSources?: UsageSourceContribution[]
 }
 /**
  * The extension's settings: a versioned list of fields.
@@ -3916,7 +4561,7 @@ export interface SettingsSchema {
 export interface SettingField {
   key: SettingKey
   type: SettingType
-  title: LocalizedText3
+  title: LocalizedText6
   /**
    * Help text under the field.
    */
@@ -3963,7 +4608,7 @@ export interface SettingField {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText3 {
+export interface LocalizedText6 {
   [k: string]: string
 }
 /**
@@ -3975,8 +4620,8 @@ export interface LocalizedText3 {
  * via the `definition` "ToolContribution".
  */
 export interface ToolContribution {
-  id: ContributionId2
-  description: LocalizedText4
+  id: ContributionId6
+  description: LocalizedText7
   /**
    * JSON Schema of the input: an object schema (`"type": "object"`).
    */
@@ -3989,7 +4634,7 @@ export interface ToolContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText4 {
+export interface LocalizedText7 {
   [k: string]: string
 }
 /**
@@ -3999,14 +4644,16 @@ export interface LocalizedText4 {
  * via the `definition` "PanelContribution".
  */
 export interface PanelContribution {
-  id: ContributionId3
-  title: LocalizedText5
+  id: ContributionId7
+  title: LocalizedText8
   /**
    * Tab and navigation icon.
    */
   icon?: IconRef | null
   /**
-   * Where the panel can appear: `workspace`, `page`, or both.
+   * Where the panel can appear: `workspace`, `page`, or both. May be empty
+   * for a panel that only a phase-two mount point shows (a sidebar view, a
+   * file viewer, a timeline item, an action's panel).
    */
   placements: PanelPlacement[]
   /**
@@ -4025,7 +4672,7 @@ export interface PanelContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText5 {
+export interface LocalizedText8 {
   [k: string]: string
 }
 /**
@@ -4049,7 +4696,7 @@ export interface PanelNav {
  * via the `definition` "StatusBarContribution".
  */
 export interface StatusBarContribution {
-  id: ContributionId4
+  id: ContributionId8
   alignment?: StatusBarAlignment
 }
 /**
@@ -4075,7 +4722,7 @@ export interface HookContribution {
  * via the `definition` "McpServerContribution".
  */
 export interface McpServerContribution {
-  id: ContributionId5
+  id: ContributionId9
   command: McpCommand
   /**
    * Arguments, passed as written. The working directory is the installed
@@ -4099,15 +4746,15 @@ export interface McpServerContribution {
  * via the `definition` "ThemeContribution".
  */
 export interface ThemeContribution {
-  id: ContributionId6
-  title: LocalizedText6
+  id: ContributionId10
+  title: LocalizedText9
   light?: ThemeTokens
   dark?: ThemeTokens1
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText6 {
+export interface LocalizedText9 {
   [k: string]: string
 }
 /**
@@ -4129,15 +4776,15 @@ export interface ThemeTokens1 {
  * via the `definition` "TerminalThemeContribution".
  */
 export interface TerminalThemeContribution {
-  id: ContributionId7
-  title: LocalizedText7
+  id: ContributionId11
+  title: LocalizedText10
   light?: TerminalColors
   dark?: TerminalColors1
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText7 {
+export interface LocalizedText10 {
   [k: string]: string
 }
 /**
@@ -4159,8 +4806,8 @@ export interface TerminalColors1 {
  * via the `definition` "QuickMessageContribution".
  */
 export interface QuickMessageContribution {
-  id: ContributionId8
-  title: LocalizedText8
+  id: ContributionId12
+  title: LocalizedText11
   /**
    * The text put into the input.
    */
@@ -4169,7 +4816,302 @@ export interface QuickMessageContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText8 {
+export interface LocalizedText11 {
+  [k: string]: string
+}
+/**
+ * A kind of item the extension adds to conversation timelines with
+ * `conversations/appendTimelineItem` (needs `timeline:write`). Drawn by a
+ * json-render spec in the package (the item's `data` is its state) or by
+ * one of the extension's frame panels (the item is its input): exactly one
+ * of `spec` and `panel`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "TimelineItemContribution".
+ */
+export interface TimelineItemContribution {
+  id: ContributionId13
+  title: LocalizedText12
+  /**
+   * A json-render spec file in the package (`.json`).
+   */
+  spec?: PackagePath | null
+  /**
+   * A frame panel of this extension (`ui: "frame"`).
+   */
+  panel?: ContributionId4 | null
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText12 {
+  [k: string]: string
+}
+/**
+ * Changes how matching tool calls look in Codeg (never what the agent
+ * gets): the process answers `contrib/request` `toolRender` with `keep`,
+ * `omit` or `replace` and a json-render spec. Matches by tool name, by
+ * Codeg's tool kind, or both (at least one of `tools` and `kinds`).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ToolRendererContribution".
+ */
+export interface ToolRendererContribution {
+  id: ContributionId14
+  /**
+   * Tool names; a trailing `*` matches any rest (`mcp__jira__*`).
+   */
+  tools?: string[]
+  /**
+   * Codeg's tool kinds: `read`, `edit`, `command`, `search`, `fetch`,
+   * `mcp`, `think`, `other`.
+   */
+  kinds?: string[]
+  /**
+   * When to ask; omitted = both phases.
+   */
+  phases?: ToolRenderPhase[]
+}
+/**
+ * A `/name` command of the message input, handled in Codeg, never sent to
+ * the agent: the process answers `contrib/request` `slashCommand` by
+ * inserting or replacing draft text, running a command or opening a panel.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SlashCommandContribution".
+ */
+export interface SlashCommandContribution {
+  id: ContributionId15
+  /**
+   * What is typed after `/`: lowercase letters, digits and `-`, at most
+   * 32 characters, unique in this extension.
+   */
+  name: string
+  title: LocalizedText13
+  /**
+   * A line under the title in the completion list.
+   */
+  description?: LocalizedText1 | null
+  scope?: SlashCommandScope
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText13 {
+  [k: string]: string
+}
+/**
+ * An action on a conversation, in its header and/or its context menu. The
+ * command or panel gets the `conversationId`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SessionActionContribution".
+ */
+export interface SessionActionContribution {
+  id: ContributionId16
+  title: LocalizedText14
+  /**
+   * A Lucide icon name or a package image.
+   */
+  icon?: IconRef | null
+  /**
+   * Where it appears; omitted = both.
+   */
+  placements?: SessionActionPlacement[]
+  action: MountAction2
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText14 {
+  [k: string]: string
+}
+/**
+ * What choosing a button or a menu item does: exactly one of `command`,
+ * `panel` and (only for composer actions) `insertText`.
+ */
+export interface MountAction2 {
+  /**
+   * Run this command (one of `contributes.commands`). The mount point's
+   * context (conversation, folder) is passed as the command's `args`
+   * unless `args` is given.
+   */
+  command?: ContributionId4 | null
+  /**
+   * Arguments for `command`.
+   */
+  args?: unknown
+  /**
+   * Open this panel (one of `contributes.panels`).
+   */
+  panel?: ContributionId4 | null
+  /**
+   * Insert this text into the message input at the cursor (composer
+   * actions only). Nothing is sent.
+   */
+  insertText?: string | null
+}
+/**
+ * A button in the workspace header (in a menu on narrow screens). The
+ * command or panel gets the `folderId`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceActionContribution".
+ */
+export interface WorkspaceActionContribution {
+  id: ContributionId17
+  title: LocalizedText15
+  /**
+   * A Lucide icon name or a package image.
+   */
+  icon?: IconRef | null
+  action: MountAction3
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText15 {
+  [k: string]: string
+}
+/**
+ * What choosing a button or a menu item does: exactly one of `command`,
+ * `panel` and (only for composer actions) `insertText`.
+ */
+export interface MountAction3 {
+  /**
+   * Run this command (one of `contributes.commands`). The mount point's
+   * context (conversation, folder) is passed as the command's `args`
+   * unless `args` is given.
+   */
+  command?: ContributionId4 | null
+  /**
+   * Arguments for `command`.
+   */
+  args?: unknown
+  /**
+   * Open this panel (one of `contributes.panels`).
+   */
+  panel?: ContributionId4 | null
+  /**
+   * Insert this text into the message input at the cursor (composer
+   * actions only). Nothing is sent.
+   */
+  insertText?: string | null
+}
+/**
+ * A short badge at the end of workspace rows in the sidebar: Codeg asks the
+ * process (`workspaceBadges`) for the visible rows in one batch.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceBadgeContribution".
+ */
+export interface WorkspaceBadgeContribution {
+  id: ContributionId18
+  title: LocalizedText16
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText16 {
+  [k: string]: string
+}
+/**
+ * Opens matching files in one of the extension's frame panels. With
+ * `writable`, edits go through Codeg's editor buffer and save flow, checked
+ * against the buffer's revision; the panel never writes the disk itself.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FileViewerContribution".
+ */
+export interface FileViewerContribution {
+  id: ContributionId19
+  title: LocalizedText17
+  /**
+   * Glob patterns over the path relative to the workspace folder
+   * (`** /*.csv`), at most 16.
+   */
+  patterns: string[]
+  panel: ContributionId20
+  /**
+   * Whether the panel may edit the file.
+   */
+  writable?: boolean
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText17 {
+  [k: string]: string
+}
+/**
+ * An entry of the sidebar's view switch whose content is one of the
+ * extension's panels.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SidebarViewContribution".
+ */
+export interface SidebarViewContribution {
+  id: ContributionId21
+  title: LocalizedText18
+  /**
+   * A Lucide icon name or a package image.
+   */
+  icon?: IconRef | null
+  panel: ContributionId22
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText18 {
+  [k: string]: string
+}
+/**
+ * A field in the new-workspace (or new-worktree) form. Choosing a value asks
+ * the process (`newWorkspaceApply`) for a patch to the form's draft (path,
+ * branch, base); Codeg checks the patch before applying it.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceItemContribution".
+ */
+export interface NewWorkspaceItemContribution {
+  id: ContributionId23
+  title: LocalizedText19
+  /**
+   * A line under the field.
+   */
+  description?: LocalizedText1 | null
+  control: NewWorkspaceControl
+  /**
+   * Which forms; omitted = both.
+   */
+  targets?: NewWorkspaceTarget[]
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText19 {
+  [k: string]: string
+}
+/**
+ * A source of subscription usage (accounts, windows, balances) shown on the
+ * usage page and in the status bar. The process answers `usageReport`; it
+ * may query a real service.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "UsageSourceContribution".
+ */
+export interface UsageSourceContribution {
+  id: ContributionId24
+  title: LocalizedText20
+  /**
+   * A Lucide icon name or a package image.
+   */
+  icon?: IconRef | null
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText20 {
   [k: string]: string
 }
 /**
@@ -4350,7 +5292,7 @@ export interface ExtensionContributions {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText9
+  title: LocalizedText21
   /**
    * The manifest `icon`.
    */
@@ -4399,11 +5341,12 @@ export interface ExtensionContributions {
    * Navigation badges.
    */
   navBadges: NavBadge1[]
+  mounts?: MountDeclarations
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText9 {
+export interface LocalizedText21 {
   [k: string]: string
 }
 /**
@@ -4433,14 +5376,16 @@ export interface PanelView {
  * A panel.
  */
 export interface PanelContribution1 {
-  id: ContributionId3
-  title: LocalizedText5
+  id: ContributionId7
+  title: LocalizedText8
   /**
    * Tab and navigation icon.
    */
   icon?: IconRef | null
   /**
-   * Where the panel can appear: `workspace`, `page`, or both.
+   * Where the panel can appear: `workspace`, `page`, or both. May be empty
+   * for a panel that only a phase-two mount point shows (a sidebar view, a
+   * file viewer, a timeline item, an action's panel).
    */
   placements: PanelPlacement[]
   /**
@@ -4506,6 +5451,69 @@ export interface NavBadge1 {
    */
   count: number
   tone: NavBadgeTone
+}
+/**
+ * The phase-two mount point declarations (plan §8.5); left out when
+ * there are none.
+ */
+export interface MountDeclarations {
+  /**
+   * Timeline item kinds.
+   */
+  timelineItems?: TimelineItemContribution[]
+  /**
+   * Tool renderers.
+   */
+  toolRenderers?: ToolRendererContribution[]
+  /**
+   * Slash commands.
+   */
+  slashCommands?: SlashCommandContribution[]
+  /**
+   * Attachment sources.
+   */
+  attachmentSources?: AttachmentSourceContribution[]
+  /**
+   * Composer actions.
+   */
+  composerActions?: ComposerActionContribution[]
+  /**
+   * Session actions.
+   */
+  sessionActions?: SessionActionContribution[]
+  /**
+   * Workspace actions.
+   */
+  workspaceActions?: WorkspaceActionContribution[]
+  /**
+   * Workspace badges.
+   */
+  workspaceBadges?: WorkspaceBadgeContribution[]
+  /**
+   * File viewers.
+   */
+  fileViewers?: FileViewerContribution[]
+  /**
+   * Sidebar views.
+   */
+  sidebarViews?: SidebarViewContribution[]
+  /**
+   * New-workspace form items.
+   */
+  newWorkspaceItems?: NewWorkspaceItemContribution[]
+  /**
+   * Usage sources.
+   */
+  usageSources?: UsageSourceContribution[]
+  /**
+   * The json-render spec of every timeline item kind declared with
+   * `spec`, read from the package by the host: kind id → spec. A kind
+   * whose file could not be read is missing (the item shows a
+   * placeholder).
+   */
+  timelineSpecs?: {
+    [k: string]: PanelSpec
+  }
 }
 /**
  * The payload of `extensions://changed`: refetch the snapshot.
@@ -4593,6 +5601,85 @@ export interface ConversationChangedEvent {
    * Its status now, for `statusChanged` (and when known otherwise).
    */
   status?: ConversationStatus1 | null
+}
+/**
+ * The input of `conversation.create.before`: a conversation Codeg is about
+ * to save, including one created automatically when a prompt is sent.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ConversationCreateInput".
+ */
+export interface ConversationCreateInput {
+  /**
+   * The agent's id, e.g. `claude_code`.
+   */
+  agent: string
+  /**
+   * The workspace folder it belongs to.
+   */
+  folderId?: string | null
+  kind: ConversationCreateKind
+  /**
+   * The parent conversation, for a delegated child.
+   */
+  parentConversationId?: string | null
+  /**
+   * The title Codeg would give it, if it has one yet (a conversation
+   * created by sending a prompt is titled from the prompt).
+   */
+  title?: string | null
+}
+/**
+ * One extension's answer to `conversation.create.before`: `{}` keeps the
+ * title.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ConversationCreateOutput".
+ */
+export interface ConversationCreateOutput {
+  /**
+   * Use this title instead (at most 200 characters; longer is cut).
+   */
+  title?: string | null
+}
+/**
+ * Payload of `conversation.created` (phase two): a conversation was saved,
+ * including one created automatically when a prompt was sent. Every new
+ * conversation counts, whoever started it: the UI (an ask included), an
+ * automation, a board task, an IM chat channel, a personal assistant's
+ * session, `codeg-cli run`, an extension. Not reported: a row Codeg splits
+ * off an existing conversation to keep its history, and conversations
+ * imported from an agent's history.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ConversationCreatedEvent".
+ */
+export interface ConversationCreatedEvent {
+  /**
+   * The conversation's id.
+   */
+  conversationId: string
+  /**
+   * Its workspace folder.
+   */
+  folderId?: string | null
+  /**
+   * Its agent's id.
+   */
+  agent: string
+  kind: ConversationCreateKind2
+  /**
+   * The parent conversation, for a delegated child.
+   */
+  parentConversationId?: string | null
+  /**
+   * Its title, when it has one yet.
+   */
+  title?: string | null
+  /**
+   * Who created it, when known.
+   */
+  origin?: Origin | null
 }
 /**
  * One page of `conversations/list`.
@@ -4847,7 +5934,7 @@ export interface ExtensionPreview {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText10
+  title: LocalizedText22
   /**
    * The manifest `description`.
    */
@@ -4887,7 +5974,7 @@ export interface ExtensionPreview {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText10 {
+export interface LocalizedText22 {
   [k: string]: string
 }
 /**
@@ -4989,7 +6076,7 @@ export interface ToolGrant {
    * The tool's id.
    */
   id: string
-  description: LocalizedText11
+  description: LocalizedText23
   /**
    * The input schema.
    */
@@ -5002,7 +6089,7 @@ export interface ToolGrant {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText11 {
+export interface LocalizedText23 {
   [k: string]: string
 }
 /**
@@ -5191,8 +6278,15 @@ export interface ExtensionCommandMap {
   extensions_frame_open: {
     params: {
       key?: PanelKey1
+      resourceBase?: string | null
     }
     result: FrameDocument
+  }
+  extensions_frame_resource_base: {
+    params: {
+      connectionId?: number | null
+    }
+    result: string
   }
   extensions_frame_call: {
     params: {
@@ -5375,6 +6469,21 @@ export interface ExtensionCommandMap {
     }
     result: DevUnlinkResponse
   }
+  extensions_contrib_request: {
+    params: {
+      instance?: InstanceId1
+      kind?: ContribKind
+      id?: string
+      input?: unknown
+    }
+    result: CallOutcome
+  }
+  extensions_timeline_items: {
+    params: {
+      conversationId?: string
+    }
+    result: TimelineItem[]
+  }
 }
 /**
  * Where a panel is shown when it makes a request.
@@ -5405,7 +6514,7 @@ export interface FrameDocument {
    * This iframe's id; the port and every `extensions_frame_call` use it.
    */
   frameId: string
-  instance: InstanceId5
+  instance: InstanceId6
   /**
    * The panel's `id` in the manifest.
    */
@@ -5435,12 +6544,12 @@ export interface FrameDocument {
  * via the `definition` "ExtensionListItem".
  */
 export interface ExtensionListItem {
-  instance: InstanceId6
+  instance: InstanceId7
   /**
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText12
+  title: LocalizedText24
   /**
    * The manifest `description`.
    */
@@ -5500,7 +6609,7 @@ export interface ExtensionListItem {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText12 {
+export interface LocalizedText24 {
   [k: string]: string
 }
 /**
@@ -5597,12 +6706,12 @@ export interface ExtensionDetail {
  * the detail page.
  */
 export interface ExtensionListItem1 {
-  instance: InstanceId6
+  instance: InstanceId7
   /**
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText12
+  title: LocalizedText24
   /**
    * The manifest `description`.
    */
@@ -5676,7 +6785,7 @@ export interface Manifest {
    * Codeg serves `1`.
    */
   api: number
-  title: LocalizedText13
+  title: LocalizedText25
   /**
    * One-line description.
    */
@@ -5703,7 +6812,7 @@ export interface Manifest {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText13 {
+export interface LocalizedText25 {
   [k: string]: string
 }
 /**
@@ -5797,6 +6906,54 @@ export interface Contributes1 {
    * Templates in the automation template gallery.
    */
   automationTemplates?: AutomationTemplateContribution[]
+  /**
+   * Kinds of conversation timeline items the extension adds (`conversations/appendTimelineItem`). Needs `timeline:write` and `runtime`.
+   */
+  timelineItems?: TimelineItemContribution[]
+  /**
+   * Renderers for matching tool calls (display only). Needs `runtime`.
+   */
+  toolRenderers?: ToolRendererContribution[]
+  /**
+   * Slash commands of the message input, handled in Codeg. Needs `runtime`.
+   */
+  slashCommands?: SlashCommandContribution[]
+  /**
+   * Searchable sources in the message input's attachment menu. Needs `runtime`.
+   */
+  attachmentSources?: AttachmentSourceContribution[]
+  /**
+   * Buttons next to the message input.
+   */
+  composerActions?: ComposerActionContribution[]
+  /**
+   * Actions in a conversation's header and context menu.
+   */
+  sessionActions?: SessionActionContribution[]
+  /**
+   * Buttons in the workspace header.
+   */
+  workspaceActions?: WorkspaceActionContribution[]
+  /**
+   * Badges on the sidebar's workspace rows. Needs `runtime`.
+   */
+  workspaceBadges?: WorkspaceBadgeContribution[]
+  /**
+   * Viewers (and editors) for matching files, drawn by a frame panel.
+   */
+  fileViewers?: FileViewerContribution[]
+  /**
+   * Entries of the sidebar's view switch, drawn by a panel.
+   */
+  sidebarViews?: SidebarViewContribution[]
+  /**
+   * Fields in the new-workspace and new-worktree forms. Needs `runtime`.
+   */
+  newWorkspaceItems?: NewWorkspaceItemContribution[]
+  /**
+   * Sources of subscription usage for the usage page and the status bar. Needs `runtime`.
+   */
+  usageSources?: UsageSourceContribution[]
 }
 /**
  * A suggested Harness item: `{ "ref": "<publisher>/<name>" }`.
@@ -5901,7 +7058,7 @@ export interface ExtensionPreview1 {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText10
+  title: LocalizedText22
   /**
    * The manifest `description`.
    */
@@ -6057,7 +7214,7 @@ export interface ExtensionLogLine {
  * via the `definition` "SettingsView".
  */
 export interface SettingsView {
-  instance: InstanceId7
+  instance: InstanceId8
   target: SettingsTarget
   /**
    * The current revision's (or link's) schema; `None` when it declares no
@@ -6078,6 +7235,13 @@ export interface SettingsView {
    * What does not fit the schema; not empty means "settings need repair".
    */
   issues?: SettingsIssue[]
+  /**
+   * An opaque value that changes whenever a settings write succeeds,
+   * secret writes included (which change none of the fields above):
+   * compare it for equality only. `None` from a host that does not keep
+   * one. Added in phase two (CCR B2-2).
+   */
+  revision?: string | null
 }
 /**
  * A setting value problem and the key it concerns.
@@ -6240,7 +7404,7 @@ export interface IndexListingEntry {
  */
 export interface IndexEntry {
   id: ExtensionId7
-  title: LocalizedText14
+  title: LocalizedText26
   /**
    * Description.
    */
@@ -6257,7 +7421,7 @@ export interface IndexEntry {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText14 {
+export interface LocalizedText26 {
   [k: string]: string
 }
 /**
@@ -6290,6 +7454,41 @@ export interface IndexSource {
    * The archive's SHA-256.
    */
   sha256?: string | null
+}
+/**
+ * One extension item of a conversation's timeline, as the frontend gets it
+ * (`extensions_timeline_items`).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "TimelineItem".
+ */
+export interface TimelineItem {
+  /**
+   * The conversation.
+   */
+  conversationId: string
+  instance: InstanceId9
+  /**
+   * Which of the extension's `contributes.timelineItems` draws it.
+   */
+  kind: string
+  /**
+   * The extension's id for it.
+   */
+  id: string
+  /**
+   * What the renderer shows.
+   */
+  data: unknown
+  /**
+   * When it was first appended (Unix epoch milliseconds): where it sits in
+   * the timeline.
+   */
+  createdAt: number
+  /**
+   * When its data last changed (Unix epoch milliseconds).
+   */
+  updatedAt: number
 }
 /**
  * Payload of `session.started` and `session.closed`: an agent session of a
@@ -6678,6 +7877,56 @@ export interface GitPushedEvent {
   commits: number
 }
 /**
+ * Payload of `workspace.opened`, `workspace.closed` and `workspace.archived`
+ * (phase two): a workspace folder was opened in Codeg, closed (removed from
+ * the open workspace), or archived (removed from the folder history).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceEvent".
+ */
+export interface WorkspaceEvent {
+  /**
+   * The folder's id.
+   */
+  folderId: string
+  /**
+   * Its absolute path.
+   */
+  path: string
+  /**
+   * Who did it, when known.
+   */
+  origin?: Origin | null
+}
+/**
+ * Payload of `worktree.created` and `worktree.archived` (phase two): Codeg
+ * created a git worktree (and registered it as a folder), or removed one it
+ * had created. Worktrees made or removed by `git` outside Codeg are not
+ * reported.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorktreeEvent".
+ */
+export interface WorktreeEvent {
+  /**
+   * The worktree's folder, once registered.
+   */
+  folderId?: string | null
+  /**
+   * The workspace folder it was made from, when it is one.
+   */
+  repositoryFolderId?: string | null
+  /**
+   * The worktree's absolute path.
+   */
+  path: string
+  /**
+   * Its branch, when known.
+   */
+  branch?: string | null
+  origin: Origin1
+}
+/**
  * Every frontend event the backend emits, by name.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -6689,6 +7938,7 @@ export interface ExtensionEventMap {
   "extensions://open-panel": OpenPanelRequest
   "extensions://notify": ExtensionNotification
   "extensions://installs-changed": InstallsChanged
+  "extensions://timeline-changed": TimelineChanged
 }
 /**
  * The payload of `extensions://open-panel`.
@@ -6714,7 +7964,7 @@ export interface OpenPanelRequest {
  * via the `definition` "ExtensionNotification".
  */
 export interface ExtensionNotification {
-  instance: InstanceId9
+  instance: InstanceId10
   kind: NotificationKind
   /**
    * The message (the body of a system notification).
@@ -6743,6 +7993,18 @@ export interface InstallsChanged {
   instance?: InstanceId1 | null
 }
 /**
+ * Payload of [`TIMELINE_CHANGED_EVENT`].
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "TimelineChanged".
+ */
+export interface TimelineChanged {
+  /**
+   * The conversation whose extension items changed.
+   */
+  conversationId: string
+}
+/**
  * What an install, update or development link would do: everything the
  * consent prompt shows.
  *
@@ -6755,7 +8017,7 @@ export interface ExtensionPreview2 {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText10
+  title: LocalizedText22
   /**
    * The manifest `description`.
    */
@@ -6791,6 +8053,160 @@ export interface ExtensionPreview2 {
    * top-level package").
    */
   notes: string[]
+}
+/**
+ * One account of a usage source.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ExtensionUsageAccount".
+ */
+export interface ExtensionUsageAccount {
+  /**
+   * Id, unique in the source.
+   */
+  id: string
+  /**
+   * The account's name (shown masked where Codeg masks accounts).
+   */
+  label: string
+  /**
+   * The plan's name.
+   */
+  plan?: string | null
+  /**
+   * Usage windows.
+   */
+  windows?: ExtensionUsageWindow[]
+  /**
+   * Balances.
+   */
+  balances?: ExtensionUsageBalance[]
+}
+/**
+ * A usage window: how much of a limit that resets is used.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ExtensionUsageWindow".
+ */
+export interface ExtensionUsageWindow {
+  /**
+   * Id, unique in the account.
+   */
+  id: string
+  /**
+   * Its name, e.g. "5 hours", "Weekly".
+   */
+  label: string
+  /**
+   * How much is used, 0–100.
+   */
+  usedPercent: number
+  /**
+   * When it resets (Unix epoch milliseconds).
+   */
+  resetsAt?: number | null
+  /**
+   * How long the window is, in minutes.
+   */
+  durationMins?: number | null
+}
+/**
+ * A balance: money or credits.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ExtensionUsageBalance".
+ */
+export interface ExtensionUsageBalance {
+  /**
+   * Id, unique in the account.
+   */
+  id: string
+  /**
+   * Its name.
+   */
+  label: string
+  /**
+   * `credits`, or an ISO 4217 currency code (`USD`).
+   */
+  unit: string
+  /**
+   * How much is used.
+   */
+  used?: number | null
+  /**
+   * How much is left.
+   */
+  remaining?: number | null
+  /**
+   * The total.
+   */
+  limit?: number | null
+}
+/**
+ * The file a viewer shows, as the editor buffer has it now.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FileViewerDocument".
+ */
+export interface FileViewerDocument {
+  /**
+   * The file's path relative to the workspace folder.
+   */
+  path: string
+  /**
+   * Its text (as the buffer has it, unsaved edits included).
+   */
+  content: string
+  /**
+   * The buffer's revision: pass it as `baseRevision` when writing.
+   */
+  revision: number
+  /**
+   * Whether the viewer may write (its declaration says `writable` and the
+   * file is not read-only).
+   */
+  writable: boolean
+}
+/**
+ * Params of `fileViewer/read`: none.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FileViewerReadParams".
+ */
+export interface FileViewerReadParams {}
+/**
+ * Params of `fileViewer/write`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FileViewerWriteParams".
+ */
+export interface FileViewerWriteParams {
+  /**
+   * The whole new text.
+   */
+  content: string
+  /**
+   * The revision the edit was made against; a different current revision
+   * fails the write with `conflict`.
+   */
+  baseRevision: number
+  /**
+   * Also save to disk through Codeg's save flow (otherwise the buffer is
+   * only marked as changed).
+   */
+  save?: boolean
+}
+/**
+ * Result of `fileViewer/write`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FileViewerWriteResult".
+ */
+export interface FileViewerWriteResult {
+  /**
+   * The buffer's new revision.
+   */
+  revision: number
 }
 /**
  * A workspace folder: a directory on the machine Codeg's backend runs on.
@@ -6944,7 +8360,7 @@ export interface FrameConversation {
  */
 export interface FrameReadyParams {
   api: ApiVersion1
-  instance: InstanceId10
+  instance: InstanceId11
   /**
    * The panel's `id` in the manifest.
    */
@@ -7362,6 +8778,42 @@ export interface HostToolBeforeOutput {
   deny?: Deny | null
 }
 /**
+ * One extension's answer to `worktree.create.before`: `{}` keeps the path.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorktreeCreateOutput".
+ */
+export interface WorktreeCreateOutput {
+  /**
+   * Put the worktree here instead: an absolute path that does not exist
+   * yet and is not inside a `.git` directory. Codeg creates, registers and
+   * cleans up exactly this path; if it is taken, the creation fails (no
+   * suffix is added to an extension's choice).
+   */
+  path?: string | null
+  /**
+   * Refuse: the worktree is not created and the user is told why. Final:
+   * Codeg does not retry under another name.
+   */
+  deny?: Deny | null
+}
+/**
+ * One extension's answer to `workspace.open.before`: `{}` keeps the path.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceOpenOutput".
+ */
+export interface WorkspaceOpenOutput {
+  /**
+   * Open this folder instead (absolute).
+   */
+  path?: string | null
+  /**
+   * Refuse: the folder is not opened and the user is told why.
+   */
+  deny?: Deny | null
+}
+/**
  * The input of `session.open.before`.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -7386,7 +8838,7 @@ export interface SessionOpenInput {
    */
   workingDir?: string | null
   reason: SessionOpenReason
-  origin: Origin1
+  origin: Origin2
 }
 /**
  * The input of `prompt.before`.
@@ -7408,7 +8860,7 @@ export interface PromptBeforeInput {
    */
   agent: string
   kind: PromptKind
-  origin: Origin2
+  origin: Origin3
   /**
    * The text: the prompt's text blocks in order, joined with a blank line
    * (usually there is exactly one).
@@ -7529,6 +8981,46 @@ export interface HostToolBeforeInput {
   tool: HostToolCall
 }
 /**
+ * The input of `worktree.create.before`: a git worktree Codeg is about to
+ * create. Nothing exists yet: no directory, no branch.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorktreeCreateInput".
+ */
+export interface WorktreeCreateInput {
+  /**
+   * The workspace folder the worktree is made from, when it is one.
+   */
+  folderId?: string | null
+  /**
+   * The repository's working directory (absolute).
+   */
+  repositoryPath: string
+  /**
+   * Where Codeg would put the worktree (absolute).
+   */
+  path: string
+  /**
+   * The branch the worktree checks out (new, or existing when a board
+   * task's worktree is re-created from its branch).
+   */
+  branch: string
+  origin: Origin4
+}
+/**
+ * The input of `workspace.open.before`: a folder a person is about to open
+ * in Codeg by its path.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceOpenInput".
+ */
+export interface WorkspaceOpenInput {
+  /**
+   * The folder's path as it was chosen (absolute).
+   */
+  path: string
+}
+/**
  * One extension in an index.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -7536,7 +9028,7 @@ export interface HostToolBeforeInput {
  */
 export interface IndexEntry1 {
   id: ExtensionId7
-  title: LocalizedText14
+  title: LocalizedText26
   /**
    * Description.
    */
@@ -7615,7 +9107,7 @@ export interface IndexSubscription1 {
  */
 export interface InitializeExtension {
   id: ExtensionId8
-  instance: InstanceId11
+  instance: InstanceId12
   activation: ActivationId7
   /**
    * The extension's title in Codeg's interface language.
@@ -7697,7 +9189,7 @@ export interface ApiVersion2 {
  */
 export interface InitializeExtension1 {
   id: ExtensionId8
-  instance: InstanceId11
+  instance: InstanceId12
   activation: ActivationId7
   /**
    * The extension's title in Codeg's interface language.
@@ -7944,7 +9436,7 @@ export interface Manifest1 {
    * Codeg serves `1`.
    */
   api: number
-  title: LocalizedText13
+  title: LocalizedText25
   /**
    * One-line description.
    */
@@ -8030,6 +9522,267 @@ export interface MessageList {
    * older ones.
    */
   nextCursor?: string | null
+}
+/**
+ * One extension's phase-two mount point declarations, as the contributions
+ * snapshot carries them (`ExtensionContributions.mounts`; left out when
+ * there are none, so a phase-one snapshot reads as before).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "MountDeclarations".
+ */
+export interface MountDeclarations1 {
+  /**
+   * Timeline item kinds.
+   */
+  timelineItems?: TimelineItemContribution[]
+  /**
+   * Tool renderers.
+   */
+  toolRenderers?: ToolRendererContribution[]
+  /**
+   * Slash commands.
+   */
+  slashCommands?: SlashCommandContribution[]
+  /**
+   * Attachment sources.
+   */
+  attachmentSources?: AttachmentSourceContribution[]
+  /**
+   * Composer actions.
+   */
+  composerActions?: ComposerActionContribution[]
+  /**
+   * Session actions.
+   */
+  sessionActions?: SessionActionContribution[]
+  /**
+   * Workspace actions.
+   */
+  workspaceActions?: WorkspaceActionContribution[]
+  /**
+   * Workspace badges.
+   */
+  workspaceBadges?: WorkspaceBadgeContribution[]
+  /**
+   * File viewers.
+   */
+  fileViewers?: FileViewerContribution[]
+  /**
+   * Sidebar views.
+   */
+  sidebarViews?: SidebarViewContribution[]
+  /**
+   * New-workspace form items.
+   */
+  newWorkspaceItems?: NewWorkspaceItemContribution[]
+  /**
+   * Usage sources.
+   */
+  usageSources?: UsageSourceContribution[]
+  /**
+   * The json-render spec of every timeline item kind declared with
+   * `spec`, read from the package by the host: kind id → spec. A kind
+   * whose file could not be read is missing (the item shows a
+   * placeholder).
+   */
+  timelineSpecs?: {
+    [k: string]: PanelSpec
+  }
+}
+/**
+ * Input of `newWorkspaceApply`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceApplyInput".
+ */
+export interface NewWorkspaceApplyInput {
+  draft: NewWorkspaceDraft
+  /**
+   * The value chosen (an option's `value`, or `true`/`false` for a
+   * toggle).
+   */
+  value: unknown
+}
+/**
+ * The form now.
+ */
+export interface NewWorkspaceDraft {
+  target: NewWorkspaceTarget1
+  /**
+   * The folder or worktree path so far.
+   */
+  path?: string | null
+  /**
+   * The worktree's branch so far (worktree form).
+   */
+  branch?: string | null
+  /**
+   * What the worktree starts from (worktree form).
+   */
+  baseRef?: string | null
+  /**
+   * The repository the worktree is made from (worktree form).
+   */
+  repositoryPath?: string | null
+  /**
+   * This extension's fields' current values, by field id.
+   */
+  values?: {
+    [k: string]: unknown
+  }
+}
+/**
+ * Result of `newWorkspaceApply`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceApplyResult".
+ */
+export interface NewWorkspaceApplyResult {
+  patch?: NewWorkspacePatch
+}
+/**
+ * What to change; `{}` changes nothing.
+ */
+export interface NewWorkspacePatch {
+  /**
+   * A new path.
+   */
+  path?: string | null
+  /**
+   * A new branch name (worktree form).
+   */
+  branch?: string | null
+  /**
+   * A new starting point (worktree form).
+   */
+  baseRef?: string | null
+}
+/**
+ * The new-workspace (or new-worktree) form as it is now.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceDraft".
+ */
+export interface NewWorkspaceDraft1 {
+  target: NewWorkspaceTarget1
+  /**
+   * The folder or worktree path so far.
+   */
+  path?: string | null
+  /**
+   * The worktree's branch so far (worktree form).
+   */
+  branch?: string | null
+  /**
+   * What the worktree starts from (worktree form).
+   */
+  baseRef?: string | null
+  /**
+   * The repository the worktree is made from (worktree form).
+   */
+  repositoryPath?: string | null
+  /**
+   * This extension's fields' current values, by field id.
+   */
+  values?: {
+    [k: string]: unknown
+  }
+}
+/**
+ * One option of a select or search field.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceOption".
+ */
+export interface NewWorkspaceOption {
+  /**
+   * The value `newWorkspaceApply` gets.
+   */
+  value: unknown
+  /**
+   * Its label.
+   */
+  title: string
+  /**
+   * A line under the label.
+   */
+  description?: string | null
+}
+/**
+ * Input of `newWorkspaceOptions`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceOptionsInput".
+ */
+export interface NewWorkspaceOptionsInput {
+  draft: NewWorkspaceDraft2
+  /**
+   * What the person typed into a search field.
+   */
+  query?: string | null
+}
+/**
+ * The form now.
+ */
+export interface NewWorkspaceDraft2 {
+  target: NewWorkspaceTarget1
+  /**
+   * The folder or worktree path so far.
+   */
+  path?: string | null
+  /**
+   * The worktree's branch so far (worktree form).
+   */
+  branch?: string | null
+  /**
+   * What the worktree starts from (worktree form).
+   */
+  baseRef?: string | null
+  /**
+   * The repository the worktree is made from (worktree form).
+   */
+  repositoryPath?: string | null
+  /**
+   * This extension's fields' current values, by field id.
+   */
+  values?: {
+    [k: string]: unknown
+  }
+}
+/**
+ * Result of `newWorkspaceOptions`: at most 100 options.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspaceOptionsResult".
+ */
+export interface NewWorkspaceOptionsResult {
+  /**
+   * The options.
+   */
+  options: NewWorkspaceOption[]
+}
+/**
+ * Changes to the form's draft. Codeg checks them (an absolute path, a valid
+ * branch name) and applies only what passes; the person still confirms the
+ * form.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "NewWorkspacePatch".
+ */
+export interface NewWorkspacePatch1 {
+  /**
+   * A new path.
+   */
+  path?: string | null
+  /**
+   * A new branch name (worktree form).
+   */
+  branch?: string | null
+  /**
+   * A new starting point (worktree form).
+   */
+  baseRef?: string | null
 }
 /**
  * The npm registry setting.
@@ -8173,6 +9926,26 @@ export interface PermissionToolCall2 {
    * extension but not allowed.
    */
   rawInputTruncated?: boolean
+}
+/**
+ * Params of `conversations/removeTimelineItem`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "RemoveTimelineItemParams".
+ */
+export interface RemoveTimelineItemParams {
+  /**
+   * The conversation.
+   */
+  conversationId: string
+  /**
+   * The item's kind.
+   */
+  kind: string
+  /**
+   * The item's id.
+   */
+  id: string
 }
 /**
  * Params of `permissions/respond`.
@@ -8374,6 +10147,30 @@ export interface SettingsValues {
   values: {
     [k: string]: unknown
   }
+}
+/**
+ * Input of `slashCommand`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SlashCommandInput".
+ */
+export interface SlashCommandInput {
+  /**
+   * What follows `/name ` in the input.
+   */
+  args: string
+  /**
+   * The whole draft.
+   */
+  draft: string
+  /**
+   * The conversation, when the input belongs to one that exists.
+   */
+  conversationId?: string | null
+  /**
+   * The workspace folder, when there is one.
+   */
+  folderId?: string | null
 }
 /**
  * Where a package comes from, for display.
@@ -8642,6 +10439,13 @@ export interface ThemeTokens2 {
   [k: string]: string
 }
 /**
+ * Params of `timelineItem/read`: none (the frame draws one item).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "TimelineItemReadParams".
+ */
+export interface TimelineItemReadParams {}
+/**
  * Params of `notify/toast`.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -8688,6 +10492,128 @@ export interface ToolCallParams {
    * The calling agent's conversation, when known.
    */
   conversationId?: string | null
+}
+/**
+ * The tool call a renderer is asked about.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ToolRenderCall".
+ */
+export interface ToolRenderCall {
+  /**
+   * The tool's name, when the agent gave one (`mcp__jira__search`).
+   */
+  name?: string | null
+  /**
+   * Codeg's tool kind (`read`, `edit`, `command`, `search`, `fetch`,
+   * `mcp`, `think`, `other`).
+   */
+  kind: string
+  /**
+   * The title the agent gave the call.
+   */
+  title: string
+  /**
+   * `pending`, `in_progress`, `completed` or `failed`.
+   */
+  status: string
+  /**
+   * The call's input as the agent sent it, cut to 16 KB of JSON text (then
+   * a string, and `rawInputTruncated` is `true`).
+   */
+  rawInput?: unknown
+  /**
+   * Whether `rawInput` was cut.
+   */
+  rawInputTruncated?: boolean
+  /**
+   * The call's text output so far, cut to 16 KB.
+   */
+  output?: string | null
+  /**
+   * Whether `output` was cut.
+   */
+  outputTruncated?: boolean
+}
+/**
+ * Input of `toolRender`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ToolRenderInput".
+ */
+export interface ToolRenderInput {
+  /**
+   * The conversation.
+   */
+  conversationId: string
+  /**
+   * The tool call's id in the conversation.
+   */
+  toolCallId: string
+  phase: ToolRenderPhase1
+  tool: ToolRenderCall1
+}
+/**
+ * The call.
+ */
+export interface ToolRenderCall1 {
+  /**
+   * The tool's name, when the agent gave one (`mcp__jira__search`).
+   */
+  name?: string | null
+  /**
+   * Codeg's tool kind (`read`, `edit`, `command`, `search`, `fetch`,
+   * `mcp`, `think`, `other`).
+   */
+  kind: string
+  /**
+   * The title the agent gave the call.
+   */
+  title: string
+  /**
+   * `pending`, `in_progress`, `completed` or `failed`.
+   */
+  status: string
+  /**
+   * The call's input as the agent sent it, cut to 16 KB of JSON text (then
+   * a string, and `rawInputTruncated` is `true`).
+   */
+  rawInput?: unknown
+  /**
+   * Whether `rawInput` was cut.
+   */
+  rawInputTruncated?: boolean
+  /**
+   * The call's text output so far, cut to 16 KB.
+   */
+  output?: string | null
+  /**
+   * Whether `output` was cut.
+   */
+  outputTruncated?: boolean
+}
+/**
+ * A json-render spec: a flat map of elements and the key of the root one,
+ * optionally with an initial state.
+ */
+export interface PanelSpec1 {
+  /**
+   * The key of the root element.
+   */
+  root: string
+  /**
+   * The elements by key: `{type, props, children?, slots?, visible?, on?,
+   * repeat?, watch?}` as json-render defines them.
+   */
+  elements: {
+    [k: string]: unknown
+  }
+  /**
+   * The initial state the elements read and write.
+   */
+  state?: {
+    [k: string]: unknown
+  } | null
 }
 /**
  * The totals of one agent or one model.
@@ -8755,6 +10681,26 @@ export interface UsageRange {
    * End, exclusive (Unix epoch milliseconds); omitted = up to now.
    */
   end?: number | null
+}
+/**
+ * Input of `usageReport`: nothing.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "UsageReportInput".
+ */
+export interface UsageReportInput {}
+/**
+ * Result of `usageReport`: at most 16 accounts, each with at most 32
+ * windows plus balances.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "UsageReportResult".
+ */
+export interface UsageReportResult {
+  /**
+   * The accounts.
+   */
+  accounts: ExtensionUsageAccount[]
 }
 /**
  * Result of `usage/summary`.
@@ -8895,6 +10841,50 @@ export interface UsageTotals2 {
    * Conversations they belong to.
    */
   conversationCount: number
+}
+/**
+ * One workspace row's badge.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceBadge".
+ */
+export interface WorkspaceBadge {
+  /**
+   * Short text (at most 12 characters).
+   */
+  text: string
+  tone?: StatusBarTone2
+  /**
+   * More detail on hover.
+   */
+  tooltip?: string | null
+}
+/**
+ * Input of `workspaceBadges`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceBadgesInput".
+ */
+export interface WorkspaceBadgesInput {
+  /**
+   * The visible workspace rows' folders (at most 200).
+   */
+  folderIds: string[]
+}
+/**
+ * Result of `workspaceBadges`: a badge per folder id (folders without one
+ * are left out).
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "WorkspaceBadgesResult".
+ */
+export interface WorkspaceBadgesResult {
+  /**
+   * Folder id → badge.
+   */
+  badges: {
+    [k: string]: WorkspaceBadge
+  }
 }
 
 // Not exported by the schemas yet.

@@ -191,6 +191,36 @@
       "output": {
         "$ref": "#/$defs/HostToolBeforeOutput"
       }
+    },
+    {
+      "event": "worktree.create.before",
+      "capability": "hooks:workspace",
+      "input": {
+        "$ref": "#/$defs/WorktreeCreateInput"
+      },
+      "output": {
+        "$ref": "#/$defs/WorktreeCreateOutput"
+      }
+    },
+    {
+      "event": "workspace.open.before",
+      "capability": "hooks:workspace",
+      "input": {
+        "$ref": "#/$defs/WorkspaceOpenInput"
+      },
+      "output": {
+        "$ref": "#/$defs/WorkspaceOpenOutput"
+      }
+    },
+    {
+      "event": "conversation.create.before",
+      "capability": "hooks:workspace",
+      "input": {
+        "$ref": "#/$defs/ConversationCreateInput"
+      },
+      "output": {
+        "$ref": "#/$defs/ConversationCreateOutput"
+      }
     }
   ],
   "x-codeg-events": [
@@ -291,6 +321,130 @@
       "payload": {
         "$ref": "#/$defs/ConversationChangedEvent"
       }
+    },
+    {
+      "event": "workspace.opened",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorkspaceEvent"
+      }
+    },
+    {
+      "event": "workspace.closed",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorkspaceEvent"
+      }
+    },
+    {
+      "event": "workspace.archived",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorkspaceEvent"
+      }
+    },
+    {
+      "event": "worktree.created",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorktreeEvent"
+      }
+    },
+    {
+      "event": "worktree.archived",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorktreeEvent"
+      }
+    },
+    {
+      "event": "conversation.created",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/ConversationCreatedEvent"
+      }
+    }
+  ],
+  "x-codeg-contrib-kinds": [
+    {
+      "kind": "toolRender",
+      "contribution": "toolRenderer",
+      "input": {
+        "$ref": "#/$defs/ToolRenderInput"
+      },
+      "result": {
+        "$ref": "#/$defs/ToolRenderResult"
+      }
+    },
+    {
+      "kind": "slashCommand",
+      "contribution": "slashCommand",
+      "input": {
+        "$ref": "#/$defs/SlashCommandInput"
+      },
+      "result": {
+        "$ref": "#/$defs/SlashCommandResult"
+      }
+    },
+    {
+      "kind": "attachmentSearch",
+      "contribution": "attachmentSource",
+      "input": {
+        "$ref": "#/$defs/AttachmentSearchInput"
+      },
+      "result": {
+        "$ref": "#/$defs/AttachmentSearchResult"
+      }
+    },
+    {
+      "kind": "attachmentResolve",
+      "contribution": "attachmentSource",
+      "input": {
+        "$ref": "#/$defs/AttachmentResolveInput"
+      },
+      "result": {
+        "$ref": "#/$defs/AttachmentResolveResult"
+      }
+    },
+    {
+      "kind": "workspaceBadges",
+      "contribution": "workspaceBadge",
+      "input": {
+        "$ref": "#/$defs/WorkspaceBadgesInput"
+      },
+      "result": {
+        "$ref": "#/$defs/WorkspaceBadgesResult"
+      }
+    },
+    {
+      "kind": "newWorkspaceOptions",
+      "contribution": "newWorkspaceItem",
+      "input": {
+        "$ref": "#/$defs/NewWorkspaceOptionsInput"
+      },
+      "result": {
+        "$ref": "#/$defs/NewWorkspaceOptionsResult"
+      }
+    },
+    {
+      "kind": "newWorkspaceApply",
+      "contribution": "newWorkspaceItem",
+      "input": {
+        "$ref": "#/$defs/NewWorkspaceApplyInput"
+      },
+      "result": {
+        "$ref": "#/$defs/NewWorkspaceApplyResult"
+      }
+    },
+    {
+      "kind": "usageReport",
+      "contribution": "usageSource",
+      "input": {
+        "$ref": "#/$defs/UsageReportInput"
+      },
+      "result": {
+        "$ref": "#/$defs/UsageReportResult"
+      }
     }
   ],
   "$defs": {
@@ -320,6 +474,126 @@
         "minor"
       ],
       "description": "A host API version: major and minor."
+    },
+    "AttachmentItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The extension's id for it; `itemId` of `attachmentResolve`."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its name in the list."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A line under the name."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "One search result of an attachment source."
+    },
+    "AttachmentResolveInput": {
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "description": "The chosen item's `id`."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the input belongs to one that exists."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when there is one."
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "description": "Input of `attachmentResolve`."
+    },
+    "AttachmentResolveResult": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The attachment's name, e.g. `ACME-42.md`."
+        },
+        "text": {
+          "type": "string",
+          "description": "Its text."
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its media type; omitted = `text/plain`."
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "description": "Result of `attachmentResolve`: the text sent as an attachment with the\nprompt (at most 1 MiB)."
+    },
+    "AttachmentSearchInput": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "What the person typed (may be empty: show suggestions)."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the input belongs to one that exists."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when there is one."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "description": "Input of `attachmentSearch`."
+    },
+    "AttachmentSearchResult": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentItem"
+          },
+          "description": "The items, best first."
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "description": "Result of `attachmentSearch`: at most 50 items."
     },
     "AutomationRunFinishedEvent": {
       "type": "object",
@@ -540,6 +814,21 @@
           "type": "string",
           "const": "events:conversation",
           "description": "`events:conversation`: `conversation.changed`."
+        },
+        {
+          "type": "string",
+          "const": "timeline:write",
+          "description": "`timeline:write`: add, update and remove the extension's own items in\na conversation's timeline."
+        },
+        {
+          "type": "string",
+          "const": "hooks:workspace",
+          "description": "`hooks:workspace`: handle `worktree.create.before`,\n`workspace.open.before` and `conversation.create.before`."
+        },
+        {
+          "type": "string",
+          "const": "events:workspace",
+          "description": "`events:workspace`: `workspace.opened`, `workspace.closed`,\n`workspace.archived`, `worktree.created`, `worktree.archived`,\n`conversation.created`."
         }
       ],
       "description": "What an extension declares it will do through Codeg. The host API only\nserves calls the granted capabilities cover.\n\nThree groups: host API capabilities (`conversations:read`, …), hook\ncapabilities (`hooks:*`, one per hook event) and event capabilities\n(`events:*`, each covering one or more events)."
@@ -645,6 +934,128 @@
         "change"
       ],
       "description": "Payload of `conversation.changed`: a conversation was created, changed or\ndeleted."
+    },
+    "ConversationCreateInput": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, e.g. `claude_code`."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder it belongs to."
+        },
+        "kind": {
+          "$ref": "#/$defs/ConversationCreateKind",
+          "description": "What kind of conversation."
+        },
+        "parentConversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The parent conversation, for a delegated child."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The title Codeg would give it, if it has one yet (a conversation\ncreated by sending a prompt is titled from the prompt)."
+        }
+      },
+      "required": [
+        "agent",
+        "kind"
+      ],
+      "description": "The input of `conversation.create.before`: a conversation Codeg is about\nto save, including one created automatically when a prompt is sent."
+    },
+    "ConversationCreateKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "regular",
+          "description": "A conversation of its own (from the UI, an automation, a board task,\nan IM channel, the personal assistant, `codeg-cli`, an extension)."
+        },
+        {
+          "type": "string",
+          "const": "delegation",
+          "description": "A child conversation another agent session delegated work to."
+        }
+      ],
+      "description": "What kind of conversation is being created.\n\nValues may be added in a later minor version: treat an unknown one as\n`regular`."
+    },
+    "ConversationCreateOutput": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Use this title instead (at most 200 characters; longer is cut)."
+        }
+      },
+      "description": "One extension's answer to `conversation.create.before`: `{}` keeps the\ntitle."
+    },
+    "ConversationCreatedEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its workspace folder."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Its agent's id."
+        },
+        "kind": {
+          "$ref": "#/$defs/ConversationCreateKind",
+          "description": "What kind of conversation."
+        },
+        "parentConversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The parent conversation, for a delegated child."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its title, when it has one yet."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who created it, when known."
+        }
+      },
+      "required": [
+        "conversationId",
+        "agent",
+        "kind"
+      ],
+      "description": "Payload of `conversation.created` (phase two): a conversation was saved,\nincluding one created automatically when a prompt was sent. Every new\nconversation counts, whoever started it: the UI (an ask included), an\nautomation, a board task, an IM chat channel, a personal assistant's\nsession, `codeg-cli run`, an extension. Not reported: a row Codeg splits\noff an existing conversation to keep its history, and conversations\nimported from an agent's history."
     },
     "ConversationStatus": {
       "oneOf": [
@@ -761,6 +1172,36 @@
           "type": "string",
           "const": "conversation.changed",
           "description": "`conversation.changed`. Needs `events:conversation`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.opened",
+          "description": "`workspace.opened`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.closed",
+          "description": "`workspace.closed`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.archived",
+          "description": "`workspace.archived`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.created",
+          "description": "`worktree.created`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.archived",
+          "description": "`worktree.archived`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.created",
+          "description": "`conversation.created`. Needs `events:workspace`."
         }
       ],
       "description": "Something that happened in Codeg, delivered to subscribed extensions after\nthe fact: best effort, never replayed. An extension lists the events it\nwants under `contributes.events` and needs the matching `events:*`\ncapability for each."
@@ -1025,6 +1466,108 @@
             "payload"
           ],
           "description": "`conversation.changed`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.opened"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.opened` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.closed"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.closed` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.archived"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.archived` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "worktree.created"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorktreeEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`worktree.created` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "worktree.archived"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorktreeEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`worktree.archived` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "conversation.created"
+            },
+            "payload": {
+              "$ref": "#/$defs/ConversationCreatedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`conversation.created` (phase two)."
         }
       ],
       "description": "An event as delivered to an extension: the params of the `event/deliver`\nnotification, `{\"event\": \"<name>\", \"payload\": {…}}`."
@@ -1034,6 +1577,135 @@
       "maxLength": 64,
       "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
       "description": "Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens."
+    },
+    "ExtensionUsageAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id, unique in the source."
+        },
+        "label": {
+          "type": "string",
+          "description": "The account's name (shown masked where Codeg masks accounts)."
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan's name."
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionUsageWindow"
+          },
+          "description": "Usage windows.",
+          "default": []
+        },
+        "balances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionUsageBalance"
+          },
+          "description": "Balances.",
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "description": "One account of a usage source."
+    },
+    "ExtensionUsageBalance": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id, unique in the account."
+        },
+        "label": {
+          "type": "string",
+          "description": "Its name."
+        },
+        "unit": {
+          "type": "string",
+          "description": "`credits`, or an ISO 4217 currency code (`USD`)."
+        },
+        "used": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "How much is used."
+        },
+        "remaining": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "How much is left."
+        },
+        "limit": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "The total."
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "unit"
+      ],
+      "description": "A balance: money or credits."
+    },
+    "ExtensionUsageWindow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id, unique in the account."
+        },
+        "label": {
+          "type": "string",
+          "description": "Its name, e.g. \"5 hours\", \"Weekly\"."
+        },
+        "usedPercent": {
+          "type": "number",
+          "format": "double",
+          "description": "How much is used, 0–100."
+        },
+        "resetsAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it resets (Unix epoch milliseconds)."
+        },
+        "durationMins": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How long the window is, in minutes."
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "usedPercent"
+      ],
+      "description": "A usage window: how much of a limit that resets is used."
     },
     "GitCommittedEvent": {
       "type": "object",
@@ -1184,12 +1856,27 @@
           "type": "string",
           "const": "hostTool.before",
           "description": "`hostTool.before`: before Codeg writes a file or opens a terminal on an\nagent's behalf. Needs `hooks:hostTool`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.create.before",
+          "description": "`worktree.create.before`: before Codeg creates a git worktree (from\nthe branch menu, a board task, an automation run or `codeg-cli run\n--worktree`), before any directory or branch exists. Needs\n`hooks:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.open.before",
+          "description": "`workspace.open.before`: before a folder is opened in Codeg by its\npath. Needs `hooks:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.create.before",
+          "description": "`conversation.create.before`: before a new conversation is saved,\nincluding one created automatically when a prompt is sent. Needs\n`hooks:workspace`."
         }
       ],
       "description": "A point where Codeg asks extensions before it acts. An extension declares\nthe hooks it handles under `contributes.hooks` and needs the matching\n`hooks:*` capability for each."
     },
     "HookOutput": {
-      "description": "The answer to `hook/run`: the output type of the hook named by the request's `event` (session.open.before: SessionOpenOutput, prompt.before: PromptBeforeOutput, permission.request: PermissionRequestOutput, hostTool.before: HostToolBeforeOutput). `null` or `{}` changes nothing.",
+      "description": "The answer to `hook/run`: the output type of the hook named by the request's `event` (session.open.before: SessionOpenOutput, prompt.before: PromptBeforeOutput, permission.request: PermissionRequestOutput, hostTool.before: HostToolBeforeOutput, worktree.create.before: WorktreeCreateOutput, workspace.open.before: WorkspaceOpenOutput, conversation.create.before: ConversationCreateOutput). `null` or `{}` changes nothing.",
       "anyOf": [
         {
           "$ref": "#/$defs/SessionOpenOutput"
@@ -1202,6 +1889,15 @@
         },
         {
           "$ref": "#/$defs/HostToolBeforeOutput"
+        },
+        {
+          "$ref": "#/$defs/WorktreeCreateOutput"
+        },
+        {
+          "$ref": "#/$defs/WorkspaceOpenOutput"
+        },
+        {
+          "$ref": "#/$defs/ConversationCreateOutput"
         },
         {
           "type": "null"
@@ -1277,6 +1973,57 @@
             "payload"
           ],
           "description": "`hostTool.before`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "worktree.create.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorktreeCreateInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`worktree.create.before` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.open.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceOpenInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.open.before` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "conversation.create.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/ConversationCreateInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`conversation.create.before` (phase two)."
         }
       ],
       "description": "The `params` of a `hook/run` request: which hook, and its input.\n\nOn the wire: `{\"event\": \"prompt.before\", \"payload\": {…}}`."
@@ -1611,6 +2358,183 @@
       ],
       "description": "Params of `ui/navBadge`: set the count badge of the sidebar navigation\nrow of a panel that declares `nav: {badge: true}`."
     },
+    "NewWorkspaceApplyInput": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/NewWorkspaceDraft",
+          "description": "The form now."
+        },
+        "value": {
+          "description": "The value chosen (an option's `value`, or `true`/`false` for a\ntoggle)."
+        }
+      },
+      "required": [
+        "draft",
+        "value"
+      ],
+      "description": "Input of `newWorkspaceApply`."
+    },
+    "NewWorkspaceApplyResult": {
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/NewWorkspacePatch",
+          "description": "What to change; `{}` changes nothing.",
+          "default": {}
+        }
+      },
+      "description": "Result of `newWorkspaceApply`."
+    },
+    "NewWorkspaceDraft": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/NewWorkspaceTarget",
+          "description": "Which form."
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder or worktree path so far."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The worktree's branch so far (worktree form)."
+        },
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the worktree starts from (worktree form)."
+        },
+        "repositoryPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The repository the worktree is made from (worktree form)."
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "This extension's fields' current values, by field id.",
+          "default": {}
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "description": "The new-workspace (or new-worktree) form as it is now."
+    },
+    "NewWorkspaceOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "The value `newWorkspaceApply` gets."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its label."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A line under the label."
+        }
+      },
+      "required": [
+        "value",
+        "title"
+      ],
+      "description": "One option of a select or search field."
+    },
+    "NewWorkspaceOptionsInput": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/NewWorkspaceDraft",
+          "description": "The form now."
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the person typed into a search field."
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "description": "Input of `newWorkspaceOptions`."
+    },
+    "NewWorkspaceOptionsResult": {
+      "type": "object",
+      "properties": {
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewWorkspaceOption"
+          },
+          "description": "The options."
+        }
+      },
+      "required": [
+        "options"
+      ],
+      "description": "Result of `newWorkspaceOptions`: at most 100 options."
+    },
+    "NewWorkspacePatch": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A new path."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A new branch name (worktree form)."
+        },
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A new starting point (worktree form)."
+        }
+      },
+      "description": "Changes to the form's draft. Codeg checks them (an absolute path, a valid\nbranch name) and applies only what passes; the person still confirms the\nform."
+    },
+    "NewWorkspaceTarget": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "Opening a new workspace folder."
+        },
+        {
+          "type": "string",
+          "const": "worktree",
+          "description": "Creating a git worktree from the branch menu."
+        }
+      ],
+      "description": "Which form a new-workspace item appears in."
+    },
     "Notification": {
       "type": "object",
       "properties": {
@@ -1798,6 +2722,33 @@
         "name"
       ],
       "description": "Params of `panel/request`: a panel (a declarative panel's action, an\niframe panel's `codeg.request`) asks the process for something. The result\ngoes back to the panel as is."
+    },
+    "PanelSpec": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "The key of the root element."
+        },
+        "elements": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The elements by key: `{type, props, children?, slots?, visible?, on?,\nrepeat?, watch?}` as json-render defines them."
+        },
+        "state": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The initial state the elements read and write."
+        }
+      },
+      "required": [
+        "root",
+        "elements"
+      ],
+      "description": "A json-render spec: a flat map of elements and the key of the root one,\noptionally with an initial state."
     },
     "PermissionDecision": {
       "oneOf": [
@@ -2641,6 +3592,131 @@
       ],
       "description": "The extension's settings: the result of `settings/get`, and the params of\nthe `settings/changed` notification."
     },
+    "SlashCommandInput": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "string",
+          "description": "What follows `/name ` in the input."
+        },
+        "draft": {
+          "type": "string",
+          "description": "The whole draft."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the input belongs to one that exists."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when there is one."
+        }
+      },
+      "required": [
+        "args",
+        "draft"
+      ],
+      "description": "Input of `slashCommand`."
+    },
+    "SlashCommandResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Remove the `/name args` text and do nothing else."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "The text."
+            },
+            "kind": {
+              "type": "string",
+              "const": "insertText"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "Replace the `/name args` text with this (at most 256 KiB)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "The text."
+            },
+            "kind": {
+              "type": "string",
+              "const": "replaceDraft"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "Replace the whole draft with this (at most 256 KiB)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "The command's id."
+            },
+            "args": {
+              "description": "Its arguments."
+            },
+            "kind": {
+              "type": "string",
+              "const": "runCommand"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "description": "Run one of the extension's commands."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "panel": {
+              "type": "string",
+              "description": "The panel's id."
+            },
+            "kind": {
+              "type": "string",
+              "const": "openPanel"
+            }
+          },
+          "required": [
+            "kind",
+            "panel"
+          ],
+          "description": "Open one of the extension's panels."
+        }
+      ],
+      "description": "Result of `slashCommand`: what happens in the input. Nothing is sent."
+    },
     "StatusBarItemUpdate": {
       "type": "object",
       "properties": {
@@ -2970,6 +4046,148 @@
       ],
       "description": "A file location a tool call touches."
     },
+    "ToolRenderCall": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The tool's name, when the agent gave one (`mcp__jira__search`)."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Codeg's tool kind (`read`, `edit`, `command`, `search`, `fetch`,\n`mcp`, `think`, `other`)."
+        },
+        "title": {
+          "type": "string",
+          "description": "The title the agent gave the call."
+        },
+        "status": {
+          "type": "string",
+          "description": "`pending`, `in_progress`, `completed` or `failed`."
+        },
+        "rawInput": {
+          "description": "The call's input as the agent sent it, cut to 16 KB of JSON text (then\na string, and `rawInputTruncated` is `true`)."
+        },
+        "rawInputTruncated": {
+          "type": "boolean",
+          "description": "Whether `rawInput` was cut.",
+          "default": false
+        },
+        "output": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The call's text output so far, cut to 16 KB."
+        },
+        "outputTruncated": {
+          "type": "boolean",
+          "description": "Whether `output` was cut.",
+          "default": false
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "status"
+      ],
+      "description": "The tool call a renderer is asked about."
+    },
+    "ToolRenderInput": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation."
+        },
+        "toolCallId": {
+          "type": "string",
+          "description": "The tool call's id in the conversation."
+        },
+        "phase": {
+          "$ref": "#/$defs/ToolRenderPhase",
+          "description": "Running or completed."
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolRenderCall",
+          "description": "The call."
+        }
+      },
+      "required": [
+        "conversationId",
+        "toolCallId",
+        "phase",
+        "tool"
+      ],
+      "description": "Input of `toolRender`."
+    },
+    "ToolRenderPhase": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "running",
+          "description": "While the tool call runs."
+        },
+        {
+          "type": "string",
+          "const": "completed",
+          "description": "Once it has finished (successfully or not)."
+        }
+      ],
+      "description": "When a tool renderer is asked."
+    },
+    "ToolRenderResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "keep"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Show it as Codeg would."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "omit"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Hide it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "spec": {
+              "$ref": "#/$defs/PanelSpec",
+              "description": "The spec."
+            },
+            "kind": {
+              "type": "string",
+              "const": "replace"
+            }
+          },
+          "required": [
+            "kind",
+            "spec"
+          ],
+          "description": "Show this json-render spec instead (at most 256 KiB)."
+        }
+      ],
+      "description": "Result of `toolRender`: how the call looks in Codeg (the agent's result\nis never changed)."
+    },
     "ToolUpdatedEvent": {
       "type": "object",
       "properties": {
@@ -3089,6 +4307,247 @@
         }
       ],
       "description": "What produced a turn."
+    },
+    "UsageReportInput": {
+      "type": "object",
+      "description": "Input of `usageReport`: nothing."
+    },
+    "UsageReportResult": {
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionUsageAccount"
+          },
+          "description": "The accounts."
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "description": "Result of `usageReport`: at most 16 accounts, each with at most 32\nwindows plus balances."
+    },
+    "WorkspaceBadge": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Short text (at most 12 characters)."
+        },
+        "tone": {
+          "$ref": "#/$defs/StatusBarTone",
+          "description": "The color.",
+          "default": "neutral"
+        },
+        "tooltip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "More detail on hover."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "One workspace row's badge."
+    },
+    "WorkspaceBadgesInput": {
+      "type": "object",
+      "properties": {
+        "folderIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The visible workspace rows' folders (at most 200)."
+        }
+      },
+      "required": [
+        "folderIds"
+      ],
+      "description": "Input of `workspaceBadges`."
+    },
+    "WorkspaceBadgesResult": {
+      "type": "object",
+      "properties": {
+        "badges": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/WorkspaceBadge"
+          },
+          "description": "Folder id → badge."
+        }
+      },
+      "required": [
+        "badges"
+      ],
+      "description": "Result of `workspaceBadges`: a badge per folder id (folders without one\nare left out)."
+    },
+    "WorkspaceEvent": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The folder's id."
+        },
+        "path": {
+          "type": "string",
+          "description": "Its absolute path."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who did it, when known."
+        }
+      },
+      "required": [
+        "folderId",
+        "path"
+      ],
+      "description": "Payload of `workspace.opened`, `workspace.closed` and `workspace.archived`\n(phase two): a workspace folder was opened in Codeg, closed (removed from\nthe open workspace), or archived (removed from the folder history)."
+    },
+    "WorkspaceOpenInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The folder's path as it was chosen (absolute)."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "The input of `workspace.open.before`: a folder a person is about to open\nin Codeg by its path."
+    },
+    "WorkspaceOpenOutput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Open this folder instead (absolute)."
+        },
+        "deny": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deny"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refuse: the folder is not opened and the user is told why."
+        }
+      },
+      "description": "One extension's answer to `workspace.open.before`: `{}` keeps the path."
+    },
+    "WorktreeCreateInput": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder the worktree is made from, when it is one."
+        },
+        "repositoryPath": {
+          "type": "string",
+          "description": "The repository's working directory (absolute)."
+        },
+        "path": {
+          "type": "string",
+          "description": "Where Codeg would put the worktree (absolute)."
+        },
+        "branch": {
+          "type": "string",
+          "description": "The branch the worktree checks out (new, or existing when a board\ntask's worktree is re-created from its branch)."
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who asked for it: a person (the branch menu), a board task, an\nautomation run, or `codeg-cli run --worktree`."
+        }
+      },
+      "required": [
+        "repositoryPath",
+        "path",
+        "branch",
+        "origin"
+      ],
+      "description": "The input of `worktree.create.before`: a git worktree Codeg is about to\ncreate. Nothing exists yet: no directory, no branch."
+    },
+    "WorktreeCreateOutput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Put the worktree here instead: an absolute path that does not exist\nyet and is not inside a `.git` directory. Codeg creates, registers and\ncleans up exactly this path; if it is taken, the creation fails (no\nsuffix is added to an extension's choice)."
+        },
+        "deny": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deny"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refuse: the worktree is not created and the user is told why. Final:\nCodeg does not retry under another name."
+        }
+      },
+      "description": "One extension's answer to `worktree.create.before`: `{}` keeps the path."
+    },
+    "WorktreeEvent": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The worktree's folder, once registered."
+        },
+        "repositoryFolderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder it was made from, when it is one."
+        },
+        "path": {
+          "type": "string",
+          "description": "The worktree's absolute path."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its branch, when known."
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who asked for it: a person, a board task, an automation run, or\n`codeg-cli run --worktree`."
+        }
+      },
+      "required": [
+        "path",
+        "origin"
+      ],
+      "description": "Payload of `worktree.created` and `worktree.archived` (phase two): Codeg\ncreated a git worktree (and registered it as a folder), or removed one it\nhad created. Worktrees made or removed by `git` outside Codeg are not\nreported."
     }
   }
 }

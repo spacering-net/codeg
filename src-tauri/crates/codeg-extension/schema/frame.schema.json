@@ -91,6 +91,41 @@
     "agents/list",
     "usage/summary"
   ],
+  "x-codeg-mount-calls": [
+    {
+      "name": "fileViewer/read",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FileViewerReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FileViewerDocument"
+      }
+    },
+    {
+      "name": "fileViewer/write",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FileViewerWriteParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FileViewerWriteResult"
+      }
+    },
+    {
+      "name": "timelineItem/read",
+      "direction": "frameToHost",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/TimelineItemReadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TimelineItem"
+      }
+    }
+  ],
   "$defs": {
     "ApiVersion": {
       "type": "object",
@@ -134,6 +169,80 @@
         "message"
       ],
       "description": "A failed call, as it travels between the host and an extension, an iframe\npanel, the CLI or the frontend: the JSON-RPC 2.0 error object.\n\n`message` is for people (developers reading logs, a toast); programs branch\non `code` and, where a method documents it, on `data`.\n\nNever put a secret, a credential or a launch token into `message` or\n`data`: both reach extension code and logs. Local paths are fine."
+    },
+    "FileViewerDocument": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The file's path relative to the workspace folder."
+        },
+        "content": {
+          "type": "string",
+          "description": "Its text (as the buffer has it, unsaved edits included)."
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The buffer's revision: pass it as `baseRevision` when writing."
+        },
+        "writable": {
+          "type": "boolean",
+          "description": "Whether the viewer may write (its declaration says `writable` and the\nfile is not read-only)."
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "revision",
+        "writable"
+      ],
+      "description": "The file a viewer shows, as the editor buffer has it now."
+    },
+    "FileViewerReadParams": {
+      "type": "object",
+      "description": "Params of `fileViewer/read`: none."
+    },
+    "FileViewerWriteParams": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "The whole new text."
+        },
+        "baseRevision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The revision the edit was made against; a different current revision\nfails the write with `conflict`."
+        },
+        "save": {
+          "type": "boolean",
+          "description": "Also save to disk through Codeg's save flow (otherwise the buffer is\nonly marked as changed).",
+          "default": false
+        }
+      },
+      "required": [
+        "content",
+        "baseRevision"
+      ],
+      "description": "Params of `fileViewer/write`."
+    },
+    "FileViewerWriteResult": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "The buffer's new revision."
+        }
+      },
+      "required": [
+        "revision"
+      ],
+      "description": "Result of `fileViewer/write`."
     },
     "FrameBootstrap": {
       "type": "object",
@@ -541,6 +650,54 @@
         }
       ],
       "description": "Light or dark."
+    },
+    "TimelineItem": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "The extension that keeps it (`dev:` prefixed for a linked development\nfolder)."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Which of the extension's `contributes.timelineItems` draws it."
+        },
+        "id": {
+          "type": "string",
+          "description": "The extension's id for it."
+        },
+        "data": {
+          "description": "What the renderer shows."
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When it was first appended (Unix epoch milliseconds): where it sits in\nthe timeline."
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "When its data last changed (Unix epoch milliseconds)."
+        }
+      },
+      "required": [
+        "conversationId",
+        "instance",
+        "kind",
+        "id",
+        "data",
+        "createdAt",
+        "updatedAt"
+      ],
+      "description": "One extension item of a conversation's timeline, as the frontend gets it\n(`extensions_timeline_items`)."
+    },
+    "TimelineItemReadParams": {
+      "type": "object",
+      "description": "Params of `timelineItem/read`: none (the frame draws one item)."
     }
   }
 }

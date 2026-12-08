@@ -4,7 +4,7 @@
   "description": "Every method an extension can call on Codeg (`x-codeg-methods`), with the schemas of its params and result. Params are always an object; results are always an object. Ids are strings, times are Unix epoch milliseconds, lists are paged with an opaque `cursor`.",
   "x-codeg-api": {
     "major": 1,
-    "minor": 0
+    "minor": 1
   },
   "x-codeg-methods": [
     {
@@ -745,6 +745,44 @@
       "params": {
         "$ref": "#/$defs/LogParams"
       }
+    },
+    {
+      "name": "conversations/appendTimelineItem",
+      "kind": "request",
+      "summary": "Adds one of the extension's own items to a conversation's timeline, or replaces its data.",
+      "capability": "timeline:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 1,
+      "params": {
+        "$ref": "#/$defs/AppendTimelineItemParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AppendTimelineItemResult"
+      }
+    },
+    {
+      "name": "conversations/removeTimelineItem",
+      "kind": "request",
+      "summary": "Removes one of the extension's own items from a conversation's timeline.",
+      "capability": "timeline:write",
+      "sideEffects": true,
+      "allowedInHook": false,
+      "allowedInMigration": false,
+      "surfaces": [
+        "process"
+      ],
+      "since": 1,
+      "params": {
+        "$ref": "#/$defs/RemoveTimelineItemParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DeleteResult"
+      }
     }
   ],
   "x-codeg-errors": [
@@ -906,6 +944,46 @@
         "models"
       ],
       "description": "An agent Codeg can run."
+    },
+    "AppendTimelineItemParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Which of the extension's `contributes.timelineItems` draws it."
+        },
+        "id": {
+          "type": "string",
+          "description": "The item's id, chosen by the extension (1–128 bytes). Appending an\nid that exists replaces that item's data."
+        },
+        "data": {
+          "description": "What the renderer shows: the declarative spec's state, or the frame\npanel's input. At most 64 KiB of JSON."
+        }
+      },
+      "required": [
+        "conversationId",
+        "kind",
+        "id",
+        "data"
+      ],
+      "description": "Params of `conversations/appendTimelineItem`."
+    },
+    "AppendTimelineItemResult": {
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "boolean",
+          "description": "`true` when the item is new, `false` when an existing one was\nreplaced."
+        }
+      },
+      "required": [
+        "created"
+      ],
+      "description": "Result of `conversations/appendTimelineItem`."
     },
     "Automation": {
       "type": "object",
@@ -2530,6 +2608,29 @@
         }
       ],
       "description": "An answer to a permission request: from a `permission.request` handler,\nor the `decision` of `permissions/respond`.\n\nThe host picks the one option of this request with the matching kind;\nwhen there is none, or more than one, the user is asked instead."
+    },
+    "RemoveTimelineItemParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation."
+        },
+        "kind": {
+          "type": "string",
+          "description": "The item's kind."
+        },
+        "id": {
+          "type": "string",
+          "description": "The item's id."
+        }
+      },
+      "required": [
+        "conversationId",
+        "kind",
+        "id"
+      ],
+      "description": "Params of `conversations/removeTimelineItem`."
     },
     "RespondPermissionParams": {
       "type": "object",

@@ -249,6 +249,47 @@
       ],
       "description": "How an agent is obtained: exactly one of `npx`, `uvx`, `binary`,\n`bundled`."
     },
+    "AttachmentSourceContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the attachment menu."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Lucide icon name or a package image."
+        },
+        "placeholder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The search box's placeholder."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A searchable source in the message input's attachment menu: the process\nanswers `attachmentSearch` with a list, and `attachmentResolve` with a\ntext snapshot of the chosen item, sent as an attachment with the prompt."
+    },
     "AutomationIsolation": {
       "oneOf": [
         {
@@ -568,6 +609,21 @@
           "type": "string",
           "const": "events:conversation",
           "description": "`events:conversation`: `conversation.changed`."
+        },
+        {
+          "type": "string",
+          "const": "timeline:write",
+          "description": "`timeline:write`: add, update and remove the extension's own items in\na conversation's timeline."
+        },
+        {
+          "type": "string",
+          "const": "hooks:workspace",
+          "description": "`hooks:workspace`: handle `worktree.create.before`,\n`workspace.open.before` and `conversation.create.before`."
+        },
+        {
+          "type": "string",
+          "const": "events:workspace",
+          "description": "`events:workspace`: `workspace.opened`, `workspace.closed`,\n`workspace.archived`, `worktree.created`, `worktree.archived`,\n`conversation.created`."
         }
       ],
       "description": "What an extension declares it will do through Codeg. The host API only\nserves calls the granted capabilities cover.\n\nThree groups: host API capabilities (`conversations:read`, …), hook\ncapabilities (`hooks:*`, one per hook event) and event capabilities\n(`events:*`, each covering one or more events)."
@@ -601,6 +657,78 @@
         "title"
       ],
       "description": "A command the user runs from the command palette or a shortcut; the\nextension's process handles it."
+    },
+    "ComposerActionContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The button's label (and tooltip when it shows only the icon)."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Lucide icon name or a package image."
+        },
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MountAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What pressing it does."
+        },
+        "menu": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComposerMenuItem"
+          },
+          "description": "A menu instead (at most 16 items)."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A button next to the message input: one action, or a menu one level deep\n(exactly one of `action` and `menu`)."
+    },
+    "ComposerMenuItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this menu."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The item's text."
+        },
+        "action": {
+          "$ref": "#/$defs/MountAction",
+          "description": "What choosing it does."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "action"
+      ],
+      "description": "One item of a composer action's menu."
     },
     "Contributes": {
       "type": "object",
@@ -700,6 +828,90 @@
             "$ref": "#/$defs/AutomationTemplateContribution"
           },
           "description": "Templates in the automation template gallery."
+        },
+        "timelineItems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TimelineItemContribution"
+          },
+          "description": "Kinds of conversation timeline items the extension adds (`conversations/appendTimelineItem`). Needs `timeline:write` and `runtime`."
+        },
+        "toolRenderers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolRendererContribution"
+          },
+          "description": "Renderers for matching tool calls (display only). Needs `runtime`."
+        },
+        "slashCommands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SlashCommandContribution"
+          },
+          "description": "Slash commands of the message input, handled in Codeg. Needs `runtime`."
+        },
+        "attachmentSources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentSourceContribution"
+          },
+          "description": "Searchable sources in the message input's attachment menu. Needs `runtime`."
+        },
+        "composerActions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ComposerActionContribution"
+          },
+          "description": "Buttons next to the message input."
+        },
+        "sessionActions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionActionContribution"
+          },
+          "description": "Actions in a conversation's header and context menu."
+        },
+        "workspaceActions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceActionContribution"
+          },
+          "description": "Buttons in the workspace header."
+        },
+        "workspaceBadges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceBadgeContribution"
+          },
+          "description": "Badges on the sidebar's workspace rows. Needs `runtime`."
+        },
+        "fileViewers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileViewerContribution"
+          },
+          "description": "Viewers (and editors) for matching files, drawn by a frame panel."
+        },
+        "sidebarViews": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SidebarViewContribution"
+          },
+          "description": "Entries of the sidebar's view switch, drawn by a panel."
+        },
+        "newWorkspaceItems": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewWorkspaceItemContribution"
+          },
+          "description": "Fields in the new-workspace and new-worktree forms. Needs `runtime`."
+        },
+        "usageSources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UsageSourceContribution"
+          },
+          "description": "Sources of subscription usage for the usage page and the status bar. Needs `runtime`."
         }
       },
       "description": "Everything an extension contributes. Every key is optional."
@@ -780,6 +992,36 @@
           "type": "string",
           "const": "conversation.changed",
           "description": "`conversation.changed`. Needs `events:conversation`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.opened",
+          "description": "`workspace.opened`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.closed",
+          "description": "`workspace.closed`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.archived",
+          "description": "`workspace.archived`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.created",
+          "description": "`worktree.created`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.archived",
+          "description": "`worktree.archived`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.created",
+          "description": "`conversation.created`. Needs `events:workspace`."
         }
       ],
       "description": "Something that happened in Codeg, delivered to subscribed extensions after\nthe fact: best effort, never replayed. An extension lists the events it\nwants under `contributes.events` and needs the matching `events:*`\ncapability for each."
@@ -789,6 +1031,42 @@
       "maxLength": 64,
       "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
       "description": "Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens."
+    },
+    "FileViewerContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the viewer switcher."
+        },
+        "patterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Glob patterns over the path relative to the workspace folder\n(`**/*.csv`), at most 16."
+        },
+        "panel": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "The frame panel that shows the file (`ui: \"frame\"`)."
+        },
+        "writable": {
+          "type": "boolean",
+          "description": "Whether the panel may edit the file."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "patterns",
+        "panel"
+      ],
+      "description": "Opens matching files in one of the extension's frame panels. With\n`writable`, edits go through Codeg's editor buffer and save flow, checked\nagainst the buffer's revision; the panel never writes the disk itself."
     },
     "HookContribution": {
       "type": "object",
@@ -839,6 +1117,21 @@
           "type": "string",
           "const": "hostTool.before",
           "description": "`hostTool.before`: before Codeg writes a file or opens a terminal on an\nagent's behalf. Needs `hooks:hostTool`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.create.before",
+          "description": "`worktree.create.before`: before Codeg creates a git worktree (from\nthe branch menu, a board task, an automation run or `codeg-cli run\n--worktree`), before any directory or branch exists. Needs\n`hooks:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.open.before",
+          "description": "`workspace.open.before`: before a folder is opened in Codeg by its\npath. Needs `hooks:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.create.before",
+          "description": "`conversation.create.before`: before a new conversation is saved,\nincluding one created automatically when a prompt is sent. Needs\n`hooks:workspace`."
         }
       ],
       "description": "A point where Codeg asks extensions before it acts. An extension declares\nthe hooks it handles under `contributes.hooks` and needs the matching\n`hooks:*` capability for each."
@@ -936,6 +1229,122 @@
       ],
       "description": "An MCP server in the package. Codeg starts it for each session that gets\nit; the agent talks to it through Codeg's launcher. Its command, arguments\nand environment variable names are part of what the user consents to."
     },
+    "MountAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContributionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Run this command (one of `contributes.commands`). The mount point's\ncontext (conversation, folder) is passed as the command's `args`\nunless `args` is given."
+        },
+        "args": {
+          "description": "Arguments for `command`."
+        },
+        "panel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContributionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Open this panel (one of `contributes.panels`)."
+        },
+        "insertText": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Insert this text into the message input at the cursor (composer\nactions only). Nothing is sent."
+        }
+      },
+      "description": "What choosing a button or a menu item does: exactly one of `command`,\n`panel` and (only for composer actions) `insertText`."
+    },
+    "NewWorkspaceControl": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "select",
+          "description": "A drop-down of options the process lists."
+        },
+        {
+          "type": "string",
+          "const": "toggle",
+          "description": "An on/off switch."
+        },
+        {
+          "type": "string",
+          "const": "search",
+          "description": "A search box with results the process lists."
+        }
+      ],
+      "description": "The control a new-workspace form item shows."
+    },
+    "NewWorkspaceItemContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The field's label."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A line under the field."
+        },
+        "control": {
+          "$ref": "#/$defs/NewWorkspaceControl",
+          "description": "The control."
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewWorkspaceTarget"
+          },
+          "description": "Which forms; omitted = both."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "control"
+      ],
+      "description": "A field in the new-workspace (or new-worktree) form. Choosing a value asks\nthe process (`newWorkspaceApply`) for a patch to the form's draft (path,\nbranch, base); Codeg checks the patch before applying it."
+    },
+    "NewWorkspaceTarget": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "Opening a new workspace folder."
+        },
+        {
+          "type": "string",
+          "const": "worktree",
+          "description": "Creating a git worktree from the branch menu."
+        }
+      ],
+      "description": "Which form a new-workspace item appears in."
+    },
     "NpxDistribution": {
       "type": "object",
       "additionalProperties": false,
@@ -1009,7 +1418,7 @@
           "items": {
             "$ref": "#/$defs/PanelPlacement"
           },
-          "description": "Where the panel can appear: `workspace`, `page`, or both."
+          "description": "Where the panel can appear: `workspace`, `page`, or both. May be empty\nfor a panel that only a phase-two mount point shows (a sidebar view, a\nfile viewer, a timeline item, an action's panel)."
         },
         "nav": {
           "anyOf": [
@@ -1182,6 +1591,63 @@
       },
       "description": "The extension's own process: a Node.js entry, or one native binary per\nplatform.\n\nOn the wire it is `{ \"node\": \">=20\", \"main\": \"dist/index.js\" }` or\n`{ \"binary\": { \"darwin-aarch64\": \"bin/darwin-aarch64/ext\", … } }`."
     },
+    "SessionActionContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The label."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Lucide icon name or a package image."
+        },
+        "placements": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SessionActionPlacement"
+          },
+          "description": "Where it appears; omitted = both."
+        },
+        "action": {
+          "$ref": "#/$defs/MountAction",
+          "description": "What it does (`command` or `panel`)."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "action"
+      ],
+      "description": "An action on a conversation, in its header and/or its context menu. The\ncommand or panel gets the `conversationId`."
+    },
+    "SessionActionPlacement": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "header",
+          "description": "The conversation's header."
+        },
+        {
+          "type": "string",
+          "const": "menu",
+          "description": "The conversation's context menu (and the header's \"more\" menu)."
+        }
+      ],
+      "description": "Where a session action appears."
+    },
     "SettingField": {
       "type": "object",
       "additionalProperties": false,
@@ -1332,6 +1798,100 @@
         "version"
       ],
       "description": "The extension's settings: a versioned list of fields."
+    },
+    "SidebarViewContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Name in the view switch."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Lucide icon name or a package image."
+        },
+        "panel": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "The panel shown as the sidebar's content."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "panel"
+      ],
+      "description": "An entry of the sidebar's view switch whose content is one of the\nextension's panels."
+    },
+    "SlashCommandContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "name": {
+          "type": "string",
+          "description": "What is typed after `/`: lowercase letters, digits and `-`, at most\n32 characters, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "Shown in the completion list."
+        },
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A line under the title in the completion list."
+        },
+        "scope": {
+          "$ref": "#/$defs/SlashCommandScope",
+          "description": "Where it is offered; omitted = everywhere."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "title"
+      ],
+      "description": "A `/name` command of the message input, handled in Codeg, never sent to\nthe agent: the process answers `contrib/request` `slashCommand` by\ninserting or replacing draft text, running a command or opening a panel."
+    },
+    "SlashCommandScope": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "any",
+          "description": "In every message input."
+        },
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "Only in the input of a workspace folder's conversations."
+        },
+        {
+          "type": "string",
+          "const": "conversation",
+          "description": "Only in the input of a conversation that exists already."
+        }
+      ],
+      "description": "Where a slash command is offered."
     },
     "StatusBarAlignment": {
       "oneOf": [
@@ -1505,6 +2065,47 @@
       },
       "description": "Theme token values. `radius` is a length like `0.625rem`; every other token is a color: #rgb, #rrggbb, #rrggbbaa, or rgb(), hsl(), oklch() holding only numbers, %, deg, spaces and /."
     },
+    "TimelineItemContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "The item kind, unique in this extension; `kind` in\n`conversations/appendTimelineItem`."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "What the items are, e.g. \"Test report\"; shown in item menus."
+        },
+        "spec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackagePath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A json-render spec file in the package (`.json`)."
+        },
+        "panel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContributionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A frame panel of this extension (`ui: \"frame\"`)."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A kind of item the extension adds to conversation timelines with\n`conversations/appendTimelineItem` (needs `timeline:write`). Drawn by a\njson-render spec in the package (the item's `data` is its state) or by\none of the extension's frame panels (the item is its input): exactly one\nof `spec` and `panel`."
+    },
     "ToolContribution": {
       "type": "object",
       "additionalProperties": false,
@@ -1530,6 +2131,86 @@
         "input"
       ],
       "description": "A method of the extension's process offered to agents as a tool (through\nCodeg's own MCP companion). Its description and schemas are part of what\nthe user consents to."
+    },
+    "ToolRenderPhase": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "running",
+          "description": "While the tool call runs."
+        },
+        {
+          "type": "string",
+          "const": "completed",
+          "description": "Once it has finished (successfully or not)."
+        }
+      ],
+      "description": "When a tool renderer is asked."
+    },
+    "ToolRendererContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tool names; a trailing `*` matches any rest (`mcp__jira__*`)."
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Codeg's tool kinds: `read`, `edit`, `command`, `search`, `fetch`,\n`mcp`, `think`, `other`."
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolRenderPhase"
+          },
+          "description": "When to ask; omitted = both phases."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Changes how matching tool calls look in Codeg (never what the agent\ngets): the process answers `contrib/request` `toolRender` with `keep`,\n`omit` or `replace` and a json-render spec. Matches by tool name, by\nCodeg's tool kind, or both (at least one of `tools` and `kinds`)."
+    },
+    "UsageSourceContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The source's name, e.g. \"Acme AI\"."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Lucide icon name or a package image."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A source of subscription usage (accounts, windows, balances) shown on the\nusage page and in the status bar. The process answers `usageReport`; it\nmay query a real service."
     },
     "UvxDistribution": {
       "type": "object",
@@ -1570,6 +2251,60 @@
       "type": "string",
       "minLength": 1,
       "description": "A version requirement such as `>=0.53.0` or `>=1.2, <2`: comparators joined by commas."
+    },
+    "WorkspaceActionContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "The label (tooltip of the icon button)."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IconRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A Lucide icon name or a package image."
+        },
+        "action": {
+          "$ref": "#/$defs/MountAction",
+          "description": "What it does (`command` or `panel`)."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "action"
+      ],
+      "description": "A button in the workspace header (in a menu on narrow screens). The\ncommand or panel gets the `folderId`."
+    },
+    "WorkspaceBadgeContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ContributionId",
+          "description": "Id, unique in this extension."
+        },
+        "title": {
+          "$ref": "#/$defs/LocalizedText",
+          "description": "What the badges mean, for screen readers and the tooltip."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "A short badge at the end of workspace rows in the sidebar: Codeg asks the\nprocess (`workspaceBadges`) for the visible rows in one batch."
     }
   }
 }
