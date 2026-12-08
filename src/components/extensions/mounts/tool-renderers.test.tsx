@@ -343,12 +343,14 @@ describe("useExtensionToolRender", () => {
       },
     })
     let values: Record<string, unknown> = { project: "CODEG" }
+    let revision = "r1"
     backend.answer(
       "extensions_settings_get",
       (args: Record<string, unknown>) => ({
         instance: args.instance,
         target: { kind: "installed", record: 1 },
         values,
+        revision,
       })
     )
     const settingsReads = () => backend.callsTo("extensions_settings_get")
@@ -409,6 +411,15 @@ describe("useExtensionToolRender", () => {
       expect(backend.callsTo("extensions_contrib_request")).toHaveLength(4)
     )
 
+    // A secret written again changes only the revision: asked again.
+    revision = "r2"
+    act(() => {
+      backend.emit(INSTALLS_CHANGED_EVENT, { instance: "acme.alpha" })
+    })
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_contrib_request")).toHaveLength(5)
+    )
+
     // A new activation of the extension is a new question as well.
     show([
       {
@@ -417,7 +428,7 @@ describe("useExtensionToolRender", () => {
       },
     ])
     await waitFor(() =>
-      expect(backend.callsTo("extensions_contrib_request")).toHaveLength(5)
+      expect(backend.callsTo("extensions_contrib_request")).toHaveLength(6)
     )
   })
 

@@ -7,9 +7,11 @@
 //! Rules: one row per (conversation, instance, kind, item id); appending an
 //! existing item replaces `data` and `updated_at` and keeps `created_at`
 //! (its place in the timeline); deleting a conversation cascades; an
-//! uninstall removes the instance's rows ([`remove_for_instance`], called
-//! by the uninstall path); items are listed in `created_at` order, then by
-//! row id. Every change emits `extensions://timeline-changed`.
+//! uninstall, and the removal of a development link, delete the instance's
+//! rows (the installer does, under the lock that keeps the id from coming
+//! back meanwhile: `codeg-harness` `transition::remove_timeline_items`);
+//! items are listed in `created_at` order, then by row id. Every change
+//! emits `extensions://timeline-changed`.
 //!
 //! The crate-private functions take the database connection and the
 //! emitter rather than the [`ExtensionHost`]: the gateway's handlers only
@@ -58,10 +60,9 @@ pub async fn remove_for_instance(host: &ExtensionHost, instance: &InstanceId) ->
 
 /// Removes the items `instance` keeps that were last written at or before
 /// `until`, in every conversation, and tells the clients of each
-/// conversation that lost any. The uninstall path passes the moment the
-/// uninstall returned: an item a reinstall of the same id wrote after that
-/// (a new one, or an old one written again) stays. Returns how many rows
-/// went.
+/// conversation that lost any: an item written after `until` (a new one, or
+/// an old one written again) stays. Returns how many rows went. (The
+/// uninstall and unlink paths delete inside the installer instead.)
 ///
 /// Errors: `internal` (database).
 pub async fn remove_for_instance_until(

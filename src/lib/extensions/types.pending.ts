@@ -195,6 +195,9 @@ export interface SettingsView {
   setSecretKeys?: string[]
   /** Non-empty = "settings need repair". */
   issues?: SettingsIssue[]
+  /** Changes on every settings write, secret writes included (phase two,
+   *  CCR B2-2); compare for equality only. */
+  revision?: string | null
 }
 
 export type SourceKind = "srn" | "npm" | "github" | "dir" | "archive" | "index"

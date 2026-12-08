@@ -491,7 +491,15 @@ pub async fn unlink(
     transition::drain_logged(ctx, &lease, RevokeReason::Unlinked).await;
     // Only the link this unlink found.
     let removed = remove_link_of(ctx, id, link.generation).map(|state| state.record.generation);
+    // The link's conversation timeline items go with it (plan §8.5), while
+    // the id's operation lock keeps a new link from writing any meanwhile.
+    let timeline = if removed.is_some() {
+        transition::remove_timeline_items(ctx, &instance).await
+    } else {
+        Vec::new()
+    };
     drop(lease);
+    transition::announce_timeline_items(ctx, &timeline);
     transition::set_blocked(ctx, &instance, None);
     transition::announce(ctx, Some(&instance));
     // The installed copy runs again if it should: paused by this link, or
@@ -870,6 +878,34 @@ mod tests {
             installed_starts + 1,
             "running again"
         );
+    }
+
+    #[tokio::test]
+    async fn dev_link_unlink_deletes_the_link_timeline_items() {
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        linked(&kit, &dir).await;
+        let conversation = super::super::transition::test_kit::seed_timeline_items(
+            &kit.ctx.db,
+            &["dev:acme.board", "acme.board"],
+        )
+        .await;
+        let mut events = kit.events.subscribe();
+        assert!(
+            unlink(&kit.ctx, &id("acme.board"))
+                .await
+                .expect("unlink")
+                .unlinked
+        );
+        assert_eq!(
+            super::super::transition::test_kit::timeline_instances(&kit.ctx.db).await,
+            ["acme.board"]
+        );
+        let seen = crate::harness::test_support::drain(&mut events);
+        assert!(seen.iter().any(|(channel, payload)| {
+            channel == codeg_extension::mounts::TIMELINE_CHANGED_EVENT
+                && payload == &json!({ "conversationId": conversation.to_string() })
+        }));
     }
 
     #[tokio::test]

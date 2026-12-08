@@ -21,9 +21,9 @@
 //!   kept by key, only the list of set keys is passed to the migration.
 //! - [`launch_settings`]: the values an activation starts with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -523,7 +523,46 @@ async fn view_now(
         values,
         set_secret_keys,
         issues,
+        revision: Some(settings_revision(instance)),
     })
+}
+
+/// `SettingsView::revision` (CCR B2-2): a nonce of this process and a count
+/// of the settings writes of each instance it made, so a secret written
+/// again (which changes no other field of the view) still shows as a
+/// change. Kept in memory: a restarted host has another nonce, so a value
+/// read before never equals one read after.
+struct SettingsRevisions {
+    nonce: String,
+    writes: Mutex<BTreeMap<InstanceId, u64>>,
+}
+
+static SETTINGS_REVISIONS: LazyLock<SettingsRevisions> = LazyLock::new(|| SettingsRevisions {
+    nonce: uuid::Uuid::new_v4().simple().to_string(),
+    writes: Mutex::new(BTreeMap::new()),
+});
+
+/// The current revision of `instance`'s settings.
+fn settings_revision(instance: &InstanceId) -> String {
+    let revisions = &*SETTINGS_REVISIONS;
+    let writes = revisions
+        .writes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(instance)
+        .copied()
+        .unwrap_or(0);
+    format!("{}:{writes}", revisions.nonce)
+}
+
+/// Moves `instance`'s settings revision on (after a successful write).
+fn advance_settings_revision(instance: &InstanceId) {
+    *SETTINGS_REVISIONS
+        .writes
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(instance.clone())
+        .or_insert(0) += 1;
 }
 
 async fn resolve_values(
@@ -705,6 +744,7 @@ async fn write_snapshot(
             drop(guard);
         }
     }
+    advance_settings_revision(instance);
     transition::announce(ctx, Some(instance));
     after_write(ctx, &lease).await;
     drop(lease);
@@ -840,6 +880,7 @@ async fn write_secret_value(
     .await
     .map_err(|error| to_settings_error(instance, error))?;
     drop(guard);
+    advance_settings_revision(instance);
     transition::announce(ctx, Some(instance));
     after_write(ctx, &lease).await;
     drop(lease);

@@ -203,6 +203,7 @@ fn view_of(instance: &InstanceId, entry: &FakeSettingsInstance) -> SettingsView 
         values: entry.values.clone(),
         set_secret_keys,
         issues,
+        revision: None,
     }
 }
 

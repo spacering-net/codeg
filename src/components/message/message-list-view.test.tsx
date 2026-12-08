@@ -1066,6 +1066,17 @@ describe("markThreadTail", () => {
     markThreadTail(items)
     expect(items).toEqual([])
   })
+
+  it("keeps the last reply as the thread tail with the extension timeline block after it", () => {
+    const block: ThreadItem = {
+      key: "extension-timeline",
+      kind: "extension-timeline",
+      conversationId: 1,
+    }
+    const items = [makeUserItem("u", 0), assistantItem("a"), block]
+    markThreadTail(items)
+    expect(tailFlags(items)).toEqual([false, true, null])
+  })
 })
 
 describe("dedupeCompactionItems", () => {

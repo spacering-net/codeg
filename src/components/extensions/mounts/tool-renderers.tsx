@@ -31,8 +31,9 @@
  * (a process started, stopped idle), so it is only a cue: on it (and on a
  * reconnect) the settings of the extensions the rows on screen use are
  * read again (`extensions_settings_get`), and only an extension whose
- * settings (their target generation, values and set secret keys) differ
- * from the last read moves its tick, which asks its rows again. While no
+ * settings (their target generation, values, set secret keys and revision,
+ * which secret writes move too) differ from the last read moves its tick,
+ * which asks its rows again. While no
  * row uses a renderer nothing is watched, and the answers are dropped: a
  * row shown again later asks afresh.
  */
@@ -322,9 +323,8 @@ async function readSettingsPrint(instance: InstanceId): Promise<string> {
       view.target,
       view.values ?? null,
       [...(view.setSecretKeys ?? [])].sort(),
-      // CCR(B2-2): a revision that also moves on secret writes, once the
-      // settings view carries one.
-      (view as typeof view & { revision?: unknown }).revision ?? null,
+      // Moves on secret writes too, which change nothing else here.
+      "revision" in view ? (view.revision ?? null) : null,
     ])
   } catch {
     return "!unreadable"

@@ -491,27 +491,7 @@ pub async fn extensions_uninstall_core(
     id: ExtensionId,
 ) -> Result<UninstallResponse, AppCommandError> {
     require_enabled(host)?;
-    // Taken before the uninstall starts: only items last written before it
-    // are this uninstall's to remove. Anything written after — by a
-    // reinstall of the same id, here or by another Codeg on this data
-    // directory finishing a shared uninstall first — stays (CCR B2-1 moves
-    // this under the installer's lock).
-    let started_at = chrono::Utc::now();
-    let response = host
-        .installer()
-        .uninstall(&id)
-        .await
-        .map_err(install_error)?;
-    if let Err(error) = crate::extensions::timeline::remove_for_instance_until(
-        host,
-        &InstanceId::installed(id.clone()),
-        started_at,
-    )
-    .await
-    {
-        tracing::warn!(target: "codeg_lib::extensions::contributions", extension = %id, "could not remove the uninstalled extension's timeline items: {error}");
-    }
-    Ok(response)
+    host.installer().uninstall(&id).await.map_err(install_error)
 }
 
 #[cfg(feature = "tauri-runtime")]
