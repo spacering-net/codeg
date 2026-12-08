@@ -521,119 +521,91 @@ pub fn trash(layout: &ExtensionsLayout, path: &Path) -> Result<(), InstallError>
     atomic::discard_dir(path, &layout.trash_dir()).map_err(io_at(path))
 }
 
-/// The directories of an uninstalled extension, moved into `.trash/` by
-/// [`set_aside_extension_files`]: [`SetAside::delete`] them once the
-/// uninstall goes ahead, [`SetAside::restore`] them when it does not.
-#[must_use = "delete or restore what was set aside"]
-pub struct SetAside {
-    /// Where each directory was, and where it is now.
-    moved: Vec<(PathBuf, PathBuf)>,
+/// Moves `dir` into `.trash/` (out of sight in one step), then deletes it
+/// there; a delete that fails leaves it in `.trash/`, which the next startup
+/// empties. `Ok` once it is out of sight (or when it is missing); `Err` only
+/// when it could not be moved: on Windows, while another program has a file
+/// in it open without sharing its deletion (an editor, a terminal working in
+/// it, a virus scanner; `atomic::rename` already retries a few times).
+fn put_away(layout: &ExtensionsLayout, dir: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(dir).is_err() {
+        return Ok(());
+    }
+    let trash_dir = layout.trash_dir();
+    atomic::create_dir_all_durable(&trash_dir)?;
+    let name = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "dir".to_owned());
+    let aside = trash_dir.join(format!("{name}-{}", new_op_id()));
+    atomic::rename(dir, &aside)?;
+    if let Some(parent) = dir.parent() {
+        let _ = atomic::sync_dir(parent);
+    }
+    if let Err(error) = atomic::remove_dir_all_if_exists(&aside) {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::store",
+            "[extensions] {} stays in the trash until the next startup: {error}",
+            aside.display()
+        );
+    }
+    Ok(())
 }
 
-impl SetAside {
-    /// Puts every directory back where it was (the uninstall did not go
-    /// ahead), the last moved first. Returns whether all of them are back.
-    /// One that could not be put back is logged and stays in `.trash/`: the
-    /// extension is then incomplete, so its uninstall must go through (the
-    /// caller keeps the uninstall intent, which the next uninstall or startup
-    /// finishes; the startup empties `.trash/` first).
-    #[must_use = "an incomplete restore must keep the uninstall intent"]
-    pub fn restore(self) -> bool {
-        let mut complete = true;
-        for (original, aside) in self.moved.into_iter().rev() {
-            match atomic::rename(&aside, &original) {
-                Ok(()) => {
-                    if let Some(parent) = original.parent() {
-                        let _ = atomic::sync_dir(parent);
-                    }
-                }
-                Err(error) => {
-                    complete = false;
-                    tracing::warn!(
-                        target: "codeg_lib::harness::extensions::store",
-                        "[extensions] {} could not be put back from {}: {error}",
-                        original.display(),
-                        aside.display()
-                    );
-                }
-            }
-        }
-        complete
-    }
-
-    /// Deletes what was set aside. Out of sight already: a delete that fails
-    /// (a file another program still holds) leaves it in `.trash/`, which
-    /// the next startup empties.
-    pub fn delete(self) {
-        for (_, aside) in self.moved {
-            if let Err(error) = atomic::remove_dir_all_if_exists(&aside) {
-                tracing::warn!(
-                    target: "codeg_lib::harness::extensions::store",
-                    "[extensions] {} stays in the trash until the next startup: {error}",
-                    aside.display()
-                );
-            }
+/// [`put_away`] for what no record names any more: a directory that cannot
+/// be moved now stays where it is, logged, and the next startup's recovery
+/// tries again. Returns whether it is out of sight.
+fn put_away_or_keep(layout: &ExtensionsLayout, dir: &Path) -> bool {
+    match put_away(layout, dir) {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::store",
+                "[extensions] {} stays until the next startup: {error}",
+                dir.display()
+            );
+            false
         }
     }
 }
 
-/// Uninstall, under the lock: moves everything of the extension out of
-/// sight into `.trash/`, all or nothing (its revision directories, data
-/// directory and settings snapshots).
+/// Removes everything of an uninstalled extension under the lock: its
+/// revision directories, data directory and settings snapshots.
 ///
-/// Windows refuses to move a directory while another program has a file in
-/// it open without sharing its deletion (an editor, a terminal standing in
-/// it, a virus scanner; `atomic::rename` already retries a few times). Then
-/// whatever was moved goes back and the error is
-/// [`InstallError::UninstallBlocked`], naming the directory: nothing of the
-/// extension is gone, and the uninstall can be asked again once the program
-/// let go (E2E-E W-1). When something moved cannot be put back either, the
-/// error is [`InstallError::Io`] instead: the extension is incomplete and
-/// its uninstall must still go through (the caller keeps the intent).
-pub fn set_aside_extension_files(
-    layout: &ExtensionsLayout,
-    guard: &StoreGuard,
-    id: &ExtensionId,
-) -> Result<SetAside, InstallError> {
+/// Never fails (E2E-E W-1): a directory another program holds open
+/// (Windows) stays where it is and is logged. The record is removed with
+/// this, so the next startup's [`recover`] removes what is left, as it
+/// removes an old revision an update could not; a fresh install of the id
+/// before that removes the leftovers first ([`discard_leftovers`]).
+pub fn remove_extension_files(layout: &ExtensionsLayout, guard: &StoreGuard, id: &ExtensionId) {
     let _ = guard;
     let instance = InstanceId::installed(id.clone());
-    let trash_dir = layout.trash_dir();
-    let mut set_aside = SetAside { moved: Vec::new() };
     for dir in [
         layout.install_dir(id),
         layout.data_dir(&instance),
         layout.settings_dir(&instance),
     ] {
-        if fs::symlink_metadata(&dir).is_err() {
-            continue;
-        }
-        let name = dir
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "dir".to_owned());
-        let aside = trash_dir.join(format!("{name}-{}", new_op_id()));
-        let moved =
-            atomic::create_dir_all_durable(&trash_dir).and_then(|()| atomic::rename(&dir, &aside));
-        match moved {
-            Ok(()) => {
-                if let Some(parent) = dir.parent() {
-                    let _ = atomic::sync_dir(parent);
-                }
-                set_aside.moved.push((dir, aside));
-            }
-            Err(error) => {
-                if !set_aside.restore() {
-                    return Err(InstallError::Io { path: dir, error });
-                }
-                return Err(InstallError::UninstallBlocked {
-                    instance: instance.to_string(),
-                    path: dir,
-                    error,
-                });
-            }
-        }
+        put_away_or_keep(layout, &dir);
     }
-    Ok(set_aside)
+}
+
+/// A fresh install of `id` (no record names it), under the lock: removes the
+/// data directory and settings snapshots an earlier uninstall could not
+/// ([`remove_extension_files`]), so the new install does not inherit them.
+///
+/// Errors: [`InstallError::Io`] when one still cannot be moved (another
+/// program has a file in it open): close it and install again.
+pub fn discard_leftovers(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    id: &ExtensionId,
+) -> Result<(), InstallError> {
+    let _ = guard;
+    let instance = InstanceId::installed(id.clone());
+    for dir in [layout.data_dir(&instance), layout.settings_dir(&instance)] {
+        put_away(layout, &dir).map_err(io_at(&dir))?;
+    }
+    Ok(())
 }
 
 /// The names of the entries of `dir` (none when it is missing).
@@ -714,23 +686,43 @@ pub fn recover(
             revisions.insert(previous.content_sha256.as_str().to_owned());
         }
     }
+    // A directory another program still holds (Windows) stays for the next
+    // startup rather than keeping this one from starting any extension.
     let installs = layout.installs_dir();
     for id in child_names(&installs)? {
         let dir = installs.join(&id);
         let revisions = child_names(&dir)?;
         match kept.get(&id) {
             None => {
-                for revision in &revisions {
-                    report.revisions_removed.push(format!("{id}/{revision}"));
+                if put_away_or_keep(layout, &dir) {
+                    for revision in &revisions {
+                        report.revisions_removed.push(format!("{id}/{revision}"));
+                    }
                 }
-                trash(layout, &dir)?;
             }
             Some(names) => {
                 for revision in revisions.iter().filter(|name| !names.contains(*name)) {
-                    trash(layout, &dir.join(revision))?;
-                    report.revisions_removed.push(format!("{id}/{revision}"));
+                    if put_away_or_keep(layout, &dir.join(revision)) {
+                        report.revisions_removed.push(format!("{id}/{revision}"));
+                    }
                 }
             }
+        }
+    }
+
+    // Data directories no record names: an uninstall could not remove them
+    // (E2E-E W-1). Development links' (`data/dev/`) are kept, as their
+    // settings are.
+    let data = layout.root().join(codeg_extension::layout::DATA_DIR_NAME);
+    for name in child_names(&data)? {
+        if name == DEV_DIR_NAME {
+            continue;
+        }
+        let Ok(id) = ExtensionId::new(&name) else {
+            continue;
+        };
+        if records.get(&id).is_none() {
+            put_away_or_keep(layout, &data.join(&name));
         }
     }
 
@@ -748,8 +740,9 @@ pub fn recover(
             .ok()
             .and_then(|id| records.get(&id).cloned());
         let Some(record) = record else {
-            report.snapshots_removed += files.len();
-            trash(layout, &dir)?;
+            if put_away_or_keep(layout, &dir) {
+                report.snapshots_removed += files.len();
+            }
             continue;
         };
         let current = record.settings.map(|binding| binding.generation);

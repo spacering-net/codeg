@@ -629,6 +629,11 @@ async fn place(
         // hashed again, and the consent recomputed from it, right before it
         // moves (the preview's numbers are not trusted).
         verify_staged(&staged)?;
+        if fresh.is_some() {
+            // What an earlier uninstall of the id could not remove is not
+            // inherited (E2E-E W-1).
+            store::discard_leftovers(layout, guard, &id)?;
+        }
         store::place_revision(
             layout,
             guard,

@@ -786,24 +786,6 @@ pub enum InstallError {
         #[source]
         error: std::io::Error,
     },
-    /// An uninstall could not move the extension's files out of the way (on
-    /// Windows: another program has a file in them open). Nothing of the
-    /// extension was removed; it is back to what it was (an enabled one
-    /// runs again), and the uninstall can be asked again (E2E-E W-1).
-    #[error(
-        "{instance} was not uninstalled: {} could not be moved away ({error}); {}",
-        .path.display(),
-        uninstall_blocked_hint(.error)
-    )]
-    UninstallBlocked {
-        /// The instance.
-        instance: String,
-        /// The directory that could not be moved.
-        path: PathBuf,
-        /// Why.
-        #[source]
-        error: std::io::Error,
-    },
     /// A store (records, settings snapshots, the secret store, the
     /// database's settings) failed.
     #[error("storage failed: {message}")]
@@ -829,19 +811,6 @@ pub enum InstallError {
     /// An extension-boundary error (skeletons return `not_implemented`).
     #[error(transparent)]
     Ext(Box<ExtError>),
-}
-
-/// What the user can do about an [`InstallError::UninstallBlocked`].
-fn uninstall_blocked_hint(error: &std::io::Error) -> &'static str {
-    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION:
-    // what Windows answers while a file in the directory is held open.
-    if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
-        "a file in it is open in another program (an editor, a terminal \
-         working in it, a virus scanner): close that program, then uninstall \
-         again"
-    } else {
-        "uninstall again once nothing uses it"
-    }
 }
 
 impl From<SourceError> for InstallError {
@@ -886,7 +855,6 @@ impl InstallError {
             InstallError::NewerRecords => "newerRecords",
             InstallError::Lock { .. } => "lock",
             InstallError::Io { .. } => "io",
-            InstallError::UninstallBlocked { .. } => "uninstallBlocked",
             InstallError::Storage { .. } => "storage",
             InstallError::Source(error) => match error.as_ref() {
                 SourceError::Drift { .. } => "selectorMoved",
@@ -908,9 +876,7 @@ impl InstallError {
             InstallError::PreviewExpired { .. } => error_code::PREVIEW_EXPIRED,
             InstallError::ConsentMismatch => error_code::CONSENT_MISMATCH,
             InstallError::RecordChanged { .. } => error_code::RECORD_CHANGED,
-            InstallError::Busy { .. }
-            | InstallError::Lock { .. }
-            | InstallError::UninstallBlocked { .. } => error_code::BUSY,
+            InstallError::Busy { .. } | InstallError::Lock { .. } => error_code::BUSY,
             InstallError::Lifecycle(_) => error_code::NOT_RUNNING,
             InstallError::Settings(error) => match error.as_ref() {
                 SettingsError::NotFound { .. } => error_code::NOT_FOUND,
@@ -956,10 +922,7 @@ impl From<InstallError> for ExtError {
             | InstallError::RecordChanged { .. }
             | InstallError::SelectorMoved { .. }
             | InstallError::Busy { .. }
-            | InstallError::Lock { .. }
-            | InstallError::UninstallBlocked { .. } => {
-                ExtError::conflict(message).with_data(reason)
-            }
+            | InstallError::Lock { .. } => ExtError::conflict(message).with_data(reason),
             InstallError::PendingCleanup { .. }
             | InstallError::NotEligible { .. }
             | InstallError::NewerRecords => ExtError::invalid_state(message).with_data(reason),

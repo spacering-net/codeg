@@ -907,88 +907,10 @@ pub async fn uninstall(
     let written = written?;
     // The intent in effect (an uninstall already pending keeps its own).
     if let Some(intent) = written.stop_intent {
-        if let Err(error) = finish_uninstall(ctx, id, intent.clone()).await {
-            if matches!(error, InstallError::UninstallBlocked { .. }) {
-                resume_after_blocked_uninstall(ctx, &lease, id, intent).await;
-            }
-            drop(lease);
-            return Err(error);
-        }
+        finish_uninstall(ctx, id, intent).await?;
     }
-    // Removed only when the record is gone: an intent another operation
-    // took back meanwhile (a blocked uninstall resuming) leaves it.
-    let still_there = store::load_records(ctx).await?.get(id).is_some();
     drop(lease);
-    if still_there {
-        return Err(InstallError::Busy {
-            instance: InstanceId::installed(id.clone()).to_string(),
-        });
-    }
     Ok(UninstallResponse { removed: true })
-}
-
-/// After an uninstall whose files could not be moved away
-/// ([`InstallError::UninstallBlocked`]: nothing of the extension was
-/// removed): the record drops the uninstall intent, while it still carries
-/// `intent`, so the extension is not left "stopping" for good (E2E-E W-1);
-/// an enabled one runs again under `lease`. The user closes what holds the
-/// files and uninstalls again. A failure here keeps the intent, which the
-/// next uninstall or startup finishes.
-///
-/// Only while `lease` still owns the instance, checked under
-/// `extensions.lock`: an uninstall that took over meanwhile shares the same
-/// intent (a second uninstall keeps the first one's), and must still find it
-/// to carry it out. A take-over after the check writes its intent after this
-/// write (it needs the lock), so it finds the record as this leaves it.
-async fn resume_after_blocked_uninstall(
-    ctx: &Arc<ExtensionsCtx>,
-    lease: &SwitchLease,
-    id: &ExtensionId,
-    intent: StopIntent,
-) {
-    let instance = InstanceId::installed(id.clone());
-    let target = id.clone();
-    let owner = Arc::clone(ctx);
-    let token = lease.token.clone();
-    let serial = lease.serial;
-    let resumed = store::update_records(ctx, move |_layout, _guard, records| {
-        let owns = token.is_valid()
-            && hold(&owner.switches.entries)
-                .get(&InstanceId::installed(target.clone()))
-                .is_some_and(|entry| entry.serial == serial);
-        if !owns {
-            return Ok(None);
-        }
-        let Some(record) = records
-            .extensions
-            .get_mut(&target)
-            .filter(|record| record.stop_intent.as_ref() == Some(&intent))
-        else {
-            return Ok(None);
-        };
-        record.stop_intent = None;
-        store::commit_change(record);
-        Ok(Some(record.enabled))
-    })
-    .await;
-    match resumed {
-        Ok(Some(true)) => {
-            if let Err(error) = activate(ctx, lease, ActivationCause::Rollback).await {
-                tracing::warn!(
-                    target: "codeg_lib::harness::extensions::transition",
-                    %instance,
-                    "[extensions] the uninstall was blocked, and it did not start again: {error}"
-                );
-            }
-        }
-        Ok(_) => {}
-        Err(error) => tracing::warn!(
-            target: "codeg_lib::harness::extensions::transition",
-            %instance,
-            "[extensions] the uninstall was blocked; its intent stays: {error}"
-        ),
-    }
-    announce(ctx, Some(&instance));
 }
 
 /// Deletes every conversation timeline item `instance` keeps (one
@@ -1096,22 +1018,12 @@ async fn finish_uninstall_owned(
         if !ours {
             return Ok(None);
         }
-        // The files go out of sight first, all or nothing (E2E-E W-1): one
-        // another program holds (Windows) fails the uninstall here, before
-        // any secret is deleted, with nothing of the extension gone.
-        let aside = store::set_aside_extension_files(layout, guard, &target)?;
-        let cleaned = secrets_index::begin_cleanup(layout, guard, &probe)
-            .and_then(|()| secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe));
-        let finished = match cleaned {
-            Ok(finished) => finished,
-            Err(error) => {
-                // The intent stays either way: the next uninstall or
-                // startup finishes it.
-                let _ = aside.restore();
-                return Err(error);
-            }
-        };
-        aside.delete();
+        secrets_index::begin_cleanup(layout, guard, &probe)?;
+        let finished = secrets_index::run_cleanup(layout, guard, secrets.as_ref(), &probe)?;
+        // Never fails (E2E-E W-1): a directory another program holds open
+        // (Windows) stays where it is, and the next startup's recovery
+        // removes it, as it removes an old revision an update could not.
+        store::remove_extension_files(layout, guard, &target);
         records.extensions.remove(&target);
         Ok(Some(finished))
     })
@@ -2763,21 +2675,32 @@ mod tests {
     }
 
     // E2Efix6 (E2E-E W-1): a directory that cannot be moved away (a file
-    // held open on Windows; here a read-only parent) fails the uninstall with
-    // an error that says so, puts back what was moved, keeps the secrets, and
-    // leaves the extension running instead of "stopping" for good; asked
-    // again once it can, the uninstall goes through.
+    // held open on Windows; here a read-only parent) does not stop the
+    // uninstall: the record and the secrets go, the extension is not left
+    // "stopping"; the directory stays until the next startup's recovery, and
+    // a fresh install of the id before that does not inherit it.
     #[cfg(unix)]
     #[tokio::test]
-    async fn transition_uninstall_blocked_by_files_in_use_restores_and_runs_again() {
+    async fn transition_uninstall_leaves_files_in_use_for_the_next_startup() {
         use std::os::unix::fs::PermissionsExt;
         let kit = Kit::new().await;
         let manifest = with_settings(
             minimal_manifest_json("acme.board"),
             json!({ "version": 1, "fields": [{ "key": "token", "type": "string", "secret": true, "title": { "en": "Token" } }] }),
         );
-        kit.install_manifest("board", &manifest, &[]).await;
         let board = instance("acme.board");
+        let data = kit.layout().data_dir(&board);
+        let data_root = data.parent().expect("data root").to_path_buf();
+        let uninstall_holding_data = |kit: &Kit| {
+            std::fs::create_dir_all(&data).expect("data");
+            std::fs::write(data.join("x"), b"x").expect("data file");
+            std::fs::set_permissions(&data_root, std::fs::Permissions::from_mode(0o555))
+                .expect("chmod");
+            let ctx = Arc::clone(&kit.ctx);
+            async move { uninstall(&ctx, &id("acme.board")).await }
+        };
+
+        kit.install_manifest("board", &manifest, &[]).await;
         let access = kit.installer.settings_access();
         let view = access.view(&board).await.expect("view");
         access
@@ -2789,80 +2712,34 @@ mod tests {
             )
             .await
             .expect("secret");
-        let data = kit.layout().data_dir(&board);
-        std::fs::create_dir_all(&data).expect("data");
-        std::fs::write(data.join("x"), b"x").expect("data file");
-        let revision = kit.revision_dir("acme.board");
-        let starts = kit.starts("acme.board");
-
-        // The install directory moves first; the data directory cannot.
-        let data_root = data.parent().expect("data root").to_path_buf();
-        std::fs::set_permissions(&data_root, std::fs::Permissions::from_mode(0o555))
-            .expect("chmod");
-        let result = uninstall(&kit.ctx, &id("acme.board")).await;
+        let removed = uninstall_holding_data(&kit).await;
         std::fs::set_permissions(&data_root, std::fs::Permissions::from_mode(0o755))
             .expect("chmod");
-
-        match &result {
-            Err(InstallError::UninstallBlocked { path, .. }) => assert_eq!(path, &data),
-            other => panic!("expected UninstallBlocked, got {other:?}"),
-        }
-        let message = result.expect_err("blocked").to_string();
-        assert!(message.contains("was not uninstalled"), "{message}");
-        let record = kit.record("acme.board");
-        assert_eq!(record.stop_intent, None, "not stopping for good");
-        assert!(record.enabled);
-        assert!(revision.is_dir(), "the install directory is back");
-        assert!(data.join("x").is_file(), "the data is untouched");
-        assert!(!kit.secrets.is_empty(), "the secrets are kept");
-        assert_eq!(kit.starts("acme.board"), starts + 1, "running again");
-        let item = view::list_item(&kit.ctx, &board).await.expect("row");
-        assert!(
-            !matches!(
-                item.status,
-                codeg_extension::install::ExtensionStatus::Stopping
-            ),
-            "{:?}",
-            item.status
-        );
-
-        let removed = uninstall(&kit.ctx, &id("acme.board"))
-            .await
-            .expect("uninstall once nothing holds the files");
-        assert!(removed.removed);
+        assert!(removed.expect("the uninstall goes through").removed);
         assert!(kit.records().get(&id("acme.board")).is_none());
         assert!(!kit.layout().install_dir(&id("acme.board")).exists());
-        assert!(!data.exists());
         assert!(kit.secrets.is_empty());
-    }
+        assert!(data.join("x").is_file(), "left for the next startup");
 
-    // E2Efix6 (Codex round 1): a blocked uninstall that was taken over does
-    // not take back the intent the newer uninstall shares and still has to
-    // carry out; the owner's own resume does.
-    #[tokio::test]
-    async fn transition_blocked_uninstall_resume_needs_the_lease_to_still_own_it() {
-        let kit = Kit::new().await;
-        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
-            .await;
-        let board = instance("acme.board");
-        let first = take_over(&kit.ctx, &board, SwitchOp::Uninstall);
-        let intent = StopIntent::Uninstall { requested_at_ms: 1 };
-        write_stop_intent(&kit.ctx, &id("acme.board"), intent.clone())
-            .await
-            .expect("intent");
-        let second = take_over(&kit.ctx, &board, SwitchOp::Uninstall);
+        // The next startup removes what no record names.
+        let restarted = kit.reopen().await;
+        restarted.startup().await.expect("startup");
+        assert!(!data.exists(), "removed at startup");
+        restarted.shutdown().await;
 
-        resume_after_blocked_uninstall(&kit.ctx, &first, &id("acme.board"), intent.clone()).await;
-        assert_eq!(
-            kit.record("acme.board").stop_intent,
-            Some(intent.clone()),
-            "the newer uninstall still finds its intent"
+        // Left again, then a fresh install of the id before any startup.
+        kit.install_manifest("board", &manifest, &[]).await;
+        let removed = uninstall_holding_data(&kit).await;
+        std::fs::set_permissions(&data_root, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        assert!(removed.expect("uninstalled").removed);
+        assert!(data.join("x").is_file());
+        kit.install_manifest("board", &manifest, &[]).await;
+        assert!(
+            !data.join("x").exists(),
+            "the new install does not inherit it"
         );
-
-        resume_after_blocked_uninstall(&kit.ctx, &second, &id("acme.board"), intent).await;
         assert_eq!(kit.record("acme.board").stop_intent, None);
-        drop(second);
-        drop(first);
     }
 
     #[tokio::test]
