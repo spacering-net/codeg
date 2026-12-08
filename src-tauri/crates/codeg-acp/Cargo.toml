@@ -1,0 +1,84 @@
+[package]
+name = "codeg-acp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[features]
+default = []
+# The desktop runtime's code paths (Tauri commands, the tray, …); the root
+# package's `tauri-runtime` turns this on.
+tauri-runtime = ["dep:tauri", "dep:tauri-plugin-global-shortcut", "dep:tauri-plugin-opener", "codeg-core/tauri-runtime"]
+# Test scaffolding the crates above use in their tests.
+test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-core/test-utils"]
+
+[dependencies]
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+codeg-db-schema = { workspace = true }
+codeg-history = { workspace = true }
+codeg-macros = { workspace = true }
+codeg-computer-helper = { workspace = true }
+codeg-core = { workspace = true }
+agent-client-protocol = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+boon = { workspace = true }
+bzip2 = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+flate2 = { workspace = true }
+futures = { workspace = true }
+futures-util = { workspace = true }
+jsonc-parser = { workspace = true }
+kill_tree = { workspace = true }
+portable-pty = { workspace = true }
+prost = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+sea-orm = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+tauri = { workspace = true, optional = true }
+tauri-plugin-opener = { workspace = true, optional = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
+uuid = { workspace = true }
+which = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-global-shortcut = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }
+codeg-mcp = { workspace = true }
+tempfile = { workspace = true }
+temp-env = { workspace = true }
+axum = { workspace = true }
+codeg-core = { workspace = true, features = ["test-utils"] }
+codeg-base = { workspace = true, features = ["test-utils"] }
+codeg-protocol = { workspace = true, features = ["test-utils"] }
+codeg-db-schema = { workspace = true, features = ["test-utils"] }
+codeg-history = { workspace = true, features = ["test-utils"] }
+
+# build.rs: `computer::protocol::SOURCE_FINGERPRINT` (CODEG_COMPUTER_SOURCE).

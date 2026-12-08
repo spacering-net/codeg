@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
-use crate::cli_run::CliAccessStatus;
+use crate::cli_run::listener::CliAccessStatus;
 
 pub async fn cli_access_status(
     Extension(state): Extension<Arc<AppState>>,

@@ -30,12 +30,12 @@ use url::{Host, Url};
 
 use crate::harness::origin::Origin;
 
-pub const PUBLIC_URL_ENV: &str = "CODEG_PUBLIC_URL";
-pub const CLIENT_ID_ENV: &str = "CODEG_SRN_CLIENT_ID";
-pub const CLIENT_SECRET_FILE_ENV: &str = "CODEG_SRN_CLIENT_SECRET_FILE";
-
-/// What no program Codeg starts inherits.
-pub const CHILD_HIDDEN_ENV: &[&str] = &[PUBLIC_URL_ENV, CLIENT_ID_ENV, CLIENT_SECRET_FILE_ENV];
+// The three names, and the list of what no program Codeg starts inherits,
+// live with the spawn layer that drops them.
+pub use crate::appimage_env::{
+    CHILD_HIDDEN_ENV, SRN_CLIENT_ID_ENV as CLIENT_ID_ENV,
+    SRN_CLIENT_SECRET_FILE_ENV as CLIENT_SECRET_FILE_ENV, SRN_PUBLIC_URL_ENV as PUBLIC_URL_ENV,
+};
 
 /// Where SpaceRing sends the browser back: the registered redirect is the
 /// public URL plus this path, exactly.

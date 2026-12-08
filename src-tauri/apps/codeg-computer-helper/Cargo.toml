@@ -1,0 +1,72 @@
+[package]
+name = "codeg-computer-helper"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "The executor behind Codeg's computer-use tools, and what Codeg shares with it"
+
+[lib]
+name = "codeg_computer_helper"
+path = "src/lib.rs"
+
+# The helper binary: needs the executor. Built by `prepare-sidecars` with
+# `-p codeg-computer-helper`.
+[[bin]]
+name = "codeg-computer-helper"
+path = "src/main.rs"
+required-features = ["exec"]
+
+[features]
+default = ["exec"]
+# The executor (`helper`): what the helper binary runs. codeg depends on this
+# package without it, so nothing that touches Accessibility, event posting or
+# screen capture is linked into codeg — and neither is `x11rb`.
+exec = ["dep:x11rb"]
+
+[dependencies]
+codeg-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `time` and `io-std` on top of the workspace set: the executor's timeouts and
+# its stdio channel (in codeg they come from other crates' features).
+tokio = { workspace = true, features = ["time", "io-std"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+base64 = { workspace = true }
+image = { workspace = true }
+sha2 = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Code-signature checks (Security.framework), Info.plist reads, AX and the
+# window list.
+core-foundation = { workspace = true }
+core-foundation-sys = { workspace = true }
+# The general pasteboard (`helper::clipboard`).
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSString", "NSEnumerator"] }
+objc2-app-kit = { workspace = true, features = ["NSPasteboard"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# The data directory (`driver::helper_data_dir`); Unix reads the account's home.
+dirs = { workspace = true }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# X11's window states and held modifiers (`helper::x11win`). Pure Rust; the
+# version the driver itself uses.
+x11rb = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "time", "io-std"] }

@@ -222,6 +222,11 @@ fn main() -> ExitCode {
 async fn async_main(
     proxy_auth_config: Option<codeg_lib::web::proxy_auth::ProxyAuthConfig>,
 ) -> ExitCode {
+    // The personal agent's hooks into the ACP layer and the board.
+    // Process-wide and stateless until the agent's host is built, so first,
+    // before anything could call through them.
+    codeg_lib::personal_agent::bridge::install_hooks();
+
     // Sweep stale ACP binary cache trash (rename-aside fallback artifacts).
     // Detached OS thread: cannot block startup, panics are caught and dropped,
     // errors are silenced, no subprocesses spawned.
@@ -349,7 +354,7 @@ async fn async_main(
     // Build AppState
     let pet_state_handle = codeg_lib::pet_state_mapper::new_pet_state_handle();
     let connection_manager = codeg_lib::app_state::default_connection_manager();
-    let cli_runs = codeg_lib::cli_run::CliRunService::new(
+    let cli_runs = codeg_lib::cli_run::service::CliRunService::new(
         &db,
         &connection_manager,
         emitter.clone(),
@@ -357,7 +362,7 @@ async fn async_main(
         data_dir.clone(),
         codeg_lib::cli_run::wire::RuntimeKind::Server,
     );
-    let cli_access = codeg_lib::cli_run::CliAccess::new(cli_runs.clone(), data_dir.clone());
+    let cli_access = codeg_lib::cli_run::listener::CliAccess::new(cli_runs.clone(), data_dir.clone());
     let (
         delegation_broker,
         delegation_tokens,
@@ -411,9 +416,7 @@ async fn async_main(
 
     // Logging phase 3: wire the emitter so the Logs viewer's live tail
     // (`logs://appended`) reaches WS clients.
-    if let Some(hub) = codeg_lib::logging::hub::log_hub() {
-        hub.set_emitter(state.emitter.clone());
-    }
+    codeg_lib::logging::attach_event_emitter(state.emitter.clone());
 
     // Apply persisted delegation settings (depth, enabled) before
     // the listener starts accepting so even the first companion request
