@@ -76,6 +76,11 @@ const CASES: Array<{
     args: { key: "ext:acme.jira:board" },
   },
   {
+    run: () => api.frameResourceBase(3),
+    command: "extensions_frame_resource_base",
+    args: { connectionId: 3 },
+  },
+  {
     run: () =>
       api.callFrame({
         frameId: "f1",
@@ -224,11 +229,34 @@ const CASES: Array<{
     command: "extensions_dev_unlink",
     args: { id: "acme.board" },
   },
+  // Phase two.
+  {
+    run: () =>
+      api.contribRequest({
+        instance: "acme.board",
+        kind: "slashCommand",
+        id: "issue",
+      }),
+    command: "extensions_contrib_request",
+    args: {
+      instance: "acme.board",
+      kind: "slashCommand",
+      id: "issue",
+      input: null,
+    },
+  },
+  {
+    run: () => api.listTimelineItems("12"),
+    command: "extensions_timeline_items",
+    args: { conversationId: "12" },
+  },
 ]
 
 describe("extension commands", () => {
-  it("covers all 33 extension commands and the 2 switch commands", () => {
-    expect(new Set(CASES.map((c) => c.command)).size).toBe(35)
+  it("covers all 36 extension commands and the 2 switch commands", () => {
+    // 33 of phase one, FR2's resource base (CCR FR2-1), the 2 of phase
+    // two, and the 2 switch commands.
+    expect(new Set(CASES.map((c) => c.command)).size).toBe(38)
   })
 
   for (const { run, command, args } of CASES) {

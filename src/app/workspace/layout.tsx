@@ -119,6 +119,7 @@ import {
   leftChromeReserve,
   rightChromeReserve,
 } from "@/lib/window-chrome"
+import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
@@ -352,6 +353,8 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   const { isOpen: auxOpen } = useAuxPanelContext()
   const { isMac, isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
+  // Extension workspace buttons widen the right chrome (extensions plan §8.5).
+  const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
   const hasConvTabs = useVisibleConversationTabs().length > 0
   // Tabs following the folder keep the strip (and its "+") for an empty one.
   const tabsFollowFolder = useFolderTabsStore((s) => s.enabled)
@@ -364,7 +367,11 @@ function WorkspaceContent({ children }: { children: React.ReactNode }) {
   // tabs never render underneath. The reserve scales with the app zoom so it
   // tracks the rem-sized overlay buttons (which grow with zoom).
   const leftReserve = leftChromeReserve(isMac && isDesktop(), zoomLevel)
-  const rightReserve = rightChromeReserve(winLinuxControls, zoomLevel)
+  const rightReserve = rightChromeReserve(
+    winLinuxControls,
+    zoomLevel,
+    extensionActionsWidth
+  )
   // A corner needs reserving only while no side panel covers it, and that
   // width slides in and out with the panel's own toggle (ChromeReserve).
   const leftCornerWidth = sidebarOpen ? 0 : leftReserve

@@ -21,7 +21,9 @@
 //!   [`tree_hash`], [`unpack`], [`atomic`], [`layout`], [`platform`],
 //!   [`settings`], [`install`].
 //! - Wire types: [`api`] (the method table), [`protocol`], [`events`],
-//!   [`contrib`], [`frame`], [`cli_wire`], [`mcp_launch`], [`schema`].
+//!   [`contrib`], [`frame`], [`cli_wire`], [`mcp_launch`], [`schema`];
+//!   phase two adds [`mounts`] (plan §8.5) and the workspace hooks in
+//!   [`hooks::workspace`] (plan §7.6).
 //! - Runtime contracts: [`hooks`], [`runtime`], [`gate`], [`tools`],
 //!   [`agents`].
 //! - `testing` (behind `test-utils`): a programmable, call-recording double
@@ -47,6 +49,7 @@ pub mod install;
 pub mod layout;
 pub mod manifest;
 pub mod mcp_launch;
+pub mod mounts;
 pub mod platform;
 pub mod platform_key;
 pub mod protocol;

@@ -21,6 +21,8 @@
 //! | `SettingsAccess` | see [`settings`] | [`settings`] |
 //! | CLI wire server | see [`cli_wire`] | [`cli_wire`] |
 //! | `McpLaunchIssuer`, MCP relay endpoint | see [`mcp`] | [`mcp`] |
+//! | [`crate::hooks::workspace::WorkspaceHooks`] (phase two) | [`FakeWorkspaceHooks`] | [`workspace`] |
+//! | [`crate::mounts::ExtensionUsageSources`] (phase two) | [`FakeUsageSources`] | [`workspace`] |
 //!
 //! The gate needs no double: [`crate::gate::RevocationGate`] is the real
 //! thing and cheap to create; pass one to [`FakeLifecycle::with_gate`] to
@@ -38,6 +40,7 @@ pub mod mcp;
 pub mod runtime;
 pub mod settings;
 pub mod tools;
+pub mod workspace;
 
 pub use agents::{FakeAgentCatalog, FakeAgentLaunch};
 pub use hooks::{FakeHooks, HookCall};
@@ -46,6 +49,7 @@ pub use runtime::{
     FakeLifecycle, FakeRuntime, FakeTransport, HeldCall, LifecycleCall, RecordedMessage, Reply,
 };
 pub use tools::{FakeToolProvider, RecordedToolCall, ToolReply};
+pub use workspace::{FakeUsageSources, FakeWorkspaceHooks, WorkspaceHookCall};
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

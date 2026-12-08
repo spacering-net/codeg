@@ -680,6 +680,9 @@ pub async fn open_folder_core(
     db: &AppDatabase,
     path: String,
 ) -> Result<FolderDetail, AppCommandError> {
+    // Extensions' `workspace.open.before` (plan §7.6): the path to open, or
+    // a refusal. The path as given while extensions are off.
+    let path = super::ext_workspace::workspace_open_before(path).await?;
     let entry = folder_service::add_folder(&db.conn, &path)
         .await
         .map_err(AppCommandError::from)?;
@@ -2185,8 +2188,45 @@ pub async fn git_new_branch(
     Ok(())
 }
 
+/// `git worktree add` from the branch menu: asks the extensions'
+/// `worktree.create.before` first (plan §7.6) and returns the path the
+/// worktree was created at, which is the one to register (it differs from
+/// `worktree_path` when an extension chose another). While extensions are
+/// off it is `worktree_path`.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_worktree_add(
+    path: String,
+    branch_name: String,
+    worktree_path: String,
+    base: Option<String>,
+) -> Result<String, AppCommandError> {
+    let admitted =
+        super::ext_workspace::worktree_create_before(super::ext_workspace::WorktreeCandidate {
+            folder_id: None,
+            repository_path: path.clone(),
+            path: worktree_path,
+            branch: branch_name.clone(),
+            origin: codeg_extension::hooks::Origin::User,
+        })
+        .await?;
+    // The add runs in a task that owns the admitted result (and its
+    // in-flight guard), so a caller that goes away (a dropped HTTP request)
+    // cannot release the guard while git is still adding the worktree.
+    let created = admitted.path.clone();
+    tokio::spawn(async move {
+        let result = git_worktree_add_at(path, branch_name, admitted.path.clone(), base).await;
+        drop(admitted);
+        result
+    })
+    .await
+    .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))??;
+    Ok(created)
+}
+
+/// `git worktree add -b <branch> <worktree_path> [<base>]` without asking the
+/// extensions: for the callers that asked `worktree.create.before` for this
+/// exact candidate themselves (board tasks, automation runs).
+pub async fn git_worktree_add_at(
     path: String,
     branch_name: String,
     worktree_path: String,

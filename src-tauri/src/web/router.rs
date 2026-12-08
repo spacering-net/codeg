@@ -2705,6 +2705,15 @@ pub fn build_router_with_srn(
             "/extensions_dev_unlink",
             post(handlers::extensions::extensions_dev_unlink),
         )
+        // Phase two (plan §8.5).
+        .route(
+            "/extensions_contrib_request",
+            post(handlers::extensions::extensions_contrib_request),
+        )
+        .route(
+            "/extensions_timeline_items",
+            post(handlers::extensions::extensions_timeline_items),
+        )
         // `codeg-cli` against this runtime with the main token (how CI reaches
         // a remote server); the loopback listener serves the same handlers.
         .merge(crate::cli_run::http::routes(state.cli_runs.clone()))

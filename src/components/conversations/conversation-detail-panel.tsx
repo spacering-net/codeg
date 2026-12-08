@@ -102,6 +102,7 @@ import { useZoomLevel } from "@/hooks/use-appearance"
 import { isDesktop } from "@/lib/platform"
 import { ChromeReserve } from "@/components/layout/chrome-reserve"
 import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
+import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
 import {
   acpFork,
   acpStopAsyncTask,
@@ -3405,6 +3406,8 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
   const { mode, conversationMaximized } = useWorkspaceView()
   const { isMac, isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
+  // Extension workspace buttons widen the right chrome (extensions plan §8.5).
+  const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
   if (isMobile) return null
   const holdsRight = mode === "conversation" || conversationMaximized
   if (side === "right" && !holdsRight) return null
@@ -3415,7 +3418,11 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
         : leftChromeReserve(isMac && isDesktop(), zoomLevel)
       : auxOpen
         ? 0
-        : rightChromeReserve(isDesktop() && (isWindows || isLinux), zoomLevel)
+        : rightChromeReserve(
+            isDesktop() && (isWindows || isLinux),
+            zoomLevel,
+            extensionActionsWidth
+          )
   return <ChromeReserve width={width} />
 }
 

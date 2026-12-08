@@ -206,6 +206,11 @@ impl FakeHooks {
                     trace: vec![entry],
                 };
             }
+            // The workspace hooks are not `ExtensionHooks` methods: preset
+            // them on `testing::workspace::FakeWorkspaceHooks`.
+            HookEvent::WorktreeCreateBefore
+            | HookEvent::WorkspaceOpenBefore
+            | HookEvent::ConversationCreateBefore => {}
         }
     }
 

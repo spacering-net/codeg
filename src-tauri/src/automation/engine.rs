@@ -32,7 +32,7 @@ use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
 use crate::commands::conversations::{create_conversation_core, emit_conversation_upsert};
 use crate::commands::folders::{
     emit_folder_upsert, get_folder_core, git_checkout, git_is_clean, git_list_branches,
-    git_worktree_add, open_worktree_folder_core, resolve_worktree_folder_core,
+    git_worktree_add_at, open_worktree_folder_core, resolve_worktree_folder_core,
 };
 use crate::db::entities::conversation::{self, ConversationStatus};
 use crate::db::service::{automation_service, conversation_service};
@@ -683,20 +683,55 @@ impl AutomationEngine {
                     name => name,
                 };
                 let dir = format!("{}-automation-{}-run-{}", repo_name, auto.id, run_id);
-                let mut wt_path = sibling_path(&root.path, &dir);
+                // Extensions' `worktree.create.before` (plan §7.6) for each
+                // candidate, before anything is created: the path to use, or
+                // a refusal that fails the run (final: not a collision, no
+                // retry). The candidate itself while extensions are off.
+                let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+                    codeg_core::commands::ext_workspace::WorktreeCandidate {
+                        folder_id: Some(root_folder_id),
+                        repository_path: root.path.clone(),
+                        path: sibling_path(&root.path, &dir),
+                        branch: branch.clone(),
+                        origin: codeg_extension::hooks::Origin::Automation,
+                    },
+                )
+                .await
+                .map_err(|denied| denied.to_string())?;
+                let mut wt_path = admitted.path;
 
                 // Retry once with a short suffix if a leftover collides (a prior
-                // attempt for this run id that failed before cleanup).
+                // attempt for this run id that failed before cleanup), unless
+                // an extension chose the path.
                 if let Err(e) =
-                    git_worktree_add(root.path.clone(), branch.clone(), wt_path.clone(), None).await
+                    git_worktree_add_at(root.path.clone(), branch.clone(), wt_path.clone(), None)
+                        .await
                 {
+                    if admitted.chosen_by_extension {
+                        return Err(format!("worktree add failed: {e}"));
+                    }
                     let suffix = short_suffix(run_id);
                     let branch2 = format!("{branch}-{suffix}");
-                    wt_path = sibling_path(&root.path, &format!("{dir}-{suffix}"));
-                    git_worktree_add(root.path.clone(), branch2, wt_path.clone(), None)
+                    // Kept until the add returns (its in-flight guard).
+                    let retry = codeg_core::commands::ext_workspace::worktree_create_before(
+                        codeg_core::commands::ext_workspace::WorktreeCandidate {
+                            folder_id: Some(root_folder_id),
+                            repository_path: root.path.clone(),
+                            path: sibling_path(&root.path, &format!("{dir}-{suffix}")),
+                            branch: branch2.clone(),
+                            origin: codeg_extension::hooks::Origin::Automation,
+                        },
+                    )
+                    .await
+                    .map_err(|denied| denied.to_string())?;
+                    wt_path = retry.path.clone();
+                    git_worktree_add_at(root.path.clone(), branch2, wt_path.clone(), None)
                         .await
                         .map_err(|_| format!("worktree add failed: {e}"))?;
+                    drop(retry);
                 }
+                // The add returned: the hook result is used.
+                drop(admitted.guard);
 
                 let wt = open_worktree_folder_core(&self.db, wt_path, root_folder_id)
                     .await

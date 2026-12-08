@@ -27,6 +27,7 @@ import { MAC_TRAFFIC_LIGHT_INSET } from "@/lib/window-chrome"
 import { cn } from "@/lib/utils"
 import { MobileOpenTabsButton } from "./mobile-open-tabs-button"
 import { WindowControls } from "./window-controls"
+import { ExtensionWorkspaceActions } from "@/components/extensions/mounts/workspace-actions"
 
 /**
  * Mobile-only workspace title bar (`h-10`, matching the desktop column strip).
@@ -141,6 +142,9 @@ export function FolderTitleBar() {
           overlay renders the same WorkbenchRouteStrip the desktop shell does),
           so there is no back arrow here. */}
       <div className="flex shrink-0 items-center gap-1 pr-2">
+        {/* Extension workspace actions (plan §8.5), in one menu; nothing
+            while extensions are off. */}
+        {isConversations && <ExtensionWorkspaceActions compact />}
         {/* Conversations only, exactly as on desktop (see RightEdgeChrome): a
             full-page route overlays the workspace the terminal and aux panel act
             on, so toggling either there does nothing you can see. This bar sits

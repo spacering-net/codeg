@@ -2232,6 +2232,47 @@ impl ConnectionManager {
             None => None,
         };
 
+        // Extensions' `conversation.create.before` (plan §7.6): when this send
+        // may create the conversation row, its title is asked for here,
+        // before `prompt_lock`; under the lock it is only used (or dropped
+        // for the default title), never asked again. Skipped outright while
+        // no extension handles the hook: no lock, no await.
+        let mut title_admission = None;
+        if conversation_id.is_none()
+            && folder_id.is_some()
+            && codeg_extension::hooks::workspace::workspace_hook_bridge_installed()
+            && codeg_extension::hooks::workspace::workspace_hook_bridge()
+                .wants(codeg_extension::capability::HookEvent::ConversationCreateBefore)
+        {
+            let agent = self
+                .connections
+                .lock()
+                .await
+                .get(conn_id)
+                .map(|conn| conn.agent_type);
+            if let Some(agent) = agent {
+                let shown = admission
+                    .as_ref()
+                    .map_or(blocks.as_slice(), |admitted| admitted.visible.as_slice());
+                title_admission = codeg_core::commands::ext_workspace::conversation_create_before(
+                    codeg_core::commands::ext_workspace::ConversationCandidate {
+                        agent,
+                        folder_id,
+                        kind: if delegation.is_some() {
+                            codeg_extension::hooks::ConversationCreateKind::Delegation
+                        } else {
+                            codeg_extension::hooks::ConversationCreateKind::Regular
+                        },
+                        parent_conversation_id: delegation
+                            .as_ref()
+                            .map(|link| link.parent_conversation_id),
+                        title: delegation_child_title_seed(shown),
+                    },
+                )
+                .await;
+            }
+        }
+
         // Acquire the per-connection prompt lock for the entire link-check
         // + DB write + emit + cmd_tx.send sequence. Two concurrent prompts
         // (multiple browser tabs of the same conversation; chat-channel
@@ -2511,6 +2552,13 @@ impl ConnectionManager {
             } else {
                 None
             };
+            // The extensions' title for the row Branch B creates (plan §7.6),
+            // committed through the gate now, under the prompt lock, when its
+            // activations are all still current; `None` keeps the default.
+            // Synchronous. The detached task below owns it: its in-flight
+            // guard lives exactly until the row is written.
+            let ext_title =
+                codeg_core::commands::ext_workspace::use_conversation_title(title_admission.take());
             let db_conn = db.conn.clone();
             let task_state = state_arc.clone();
             let task_emitter = emitter.clone();
@@ -2553,6 +2601,15 @@ impl ConnectionManager {
                             let parent_tool_use_id_for_event = task_delegation
                                 .as_ref()
                                 .map(|d| d.parent_tool_use_id.clone());
+                            // An extension's title wins while its
+                            // activations are current (read at the write).
+                            let seed_title = ext_title
+                                .as_ref()
+                                .and_then(
+                                    codeg_core::commands::ext_workspace::CommittedTitle::current,
+                                )
+                                .map(str::to_owned)
+                                .or(seed_title);
                             let row = conversation_service::create_with_delegation(
                                 &db_conn,
                                 folder_id,
@@ -2563,6 +2620,8 @@ impl ConnectionManager {
                             )
                             .await
                             .map_err(|e| AcpError::protocol(e.to_string()))?;
+                            // The title is written: release the extension.
+                            drop(ext_title);
                             (
                                 row.id,
                                 folder_id,

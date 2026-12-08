@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use axum::{extract::Extension, Json};
+use codeg_extension::api::timeline::TimelineItem;
 use codeg_extension::cli_wire::{
     CallOutcome, DevLinkResponse, DevUnlinkResponse, InstallConfirmResponse,
     InstallPreviewResponse, LogsResponse, UninstallResponse, UpdatePreviewResponse,
@@ -20,6 +21,7 @@ use codeg_extension::install::{
     ExtensionDetail, ExtensionListItem, ExtensionSourcesView, ExtensionUpdateStatus, IndexListing,
     IndexStatus, SourceSpec,
 };
+use codeg_extension::mounts::ContribKind;
 use codeg_extension::protocol::PanelContext;
 use codeg_extension::settings::{SettingKey, SettingsTarget, SettingsView};
 use serde::Deserialize;
@@ -594,5 +596,47 @@ pub async fn extensions_dev_unlink(
     Json(params): Json<DevUnlinkParams>,
 ) -> Result<Json<DevUnlinkResponse>, AppCommandError> {
     let result = core::extensions_dev_unlink_core(&state.extensions, params.id).await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContribRequestParams {
+    pub instance: InstanceId,
+    pub kind: ContribKind,
+    pub id: String,
+    #[serde(default)]
+    pub input: Option<Value>,
+}
+
+/// `POST /api/extensions_contrib_request`.
+pub async fn extensions_contrib_request(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ContribRequestParams>,
+) -> Result<Json<CallOutcome>, AppCommandError> {
+    let result = core::extensions_contrib_request_core(
+        &state.extensions,
+        params.instance,
+        params.kind,
+        params.id,
+        params.input,
+    )
+    .await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineItemsParams {
+    pub conversation_id: String,
+}
+
+/// `POST /api/extensions_timeline_items`.
+pub async fn extensions_timeline_items(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<TimelineItemsParams>,
+) -> Result<Json<Vec<TimelineItem>>, AppCommandError> {
+    let result =
+        core::extensions_timeline_items_core(&state.extensions, params.conversation_id).await?;
     Ok(Json(result))
 }

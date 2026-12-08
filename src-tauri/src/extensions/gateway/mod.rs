@@ -826,6 +826,12 @@ mod tests {
             Method::AgentsList => json!({}),
             Method::UsageSummary => json!({ "range": {} }),
             Method::Log => json!({ "level": "info", "message": "hello" }),
+            Method::ConversationsAppendTimelineItem => json!({
+                "conversationId": "c-1", "kind": "report", "id": "a", "data": {}
+            }),
+            Method::ConversationsRemoveTimelineItem => {
+                json!({ "conversationId": "c-1", "kind": "report", "id": "a" })
+            }
         }
     }
 

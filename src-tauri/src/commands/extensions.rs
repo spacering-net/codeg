@@ -23,6 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use codeg_extension::api::timeline::TimelineItem;
 use codeg_extension::cli_wire::{
     CallOutcome, DevLinkResponse, DevUnlinkResponse, InstallConfirmResponse,
     InstallPreviewResponse, LogsResponse, UninstallResponse, UpdatePreviewResponse,
@@ -36,6 +37,7 @@ use codeg_extension::install::{
     parse_source_input, ExtensionDetail, ExtensionListItem, ExtensionSourcesView,
     ExtensionUpdateStatus, IndexListing, IndexStatus, SourceSpec,
 };
+use codeg_extension::mounts::ContribKind;
 use codeg_extension::protocol::PanelContext;
 use codeg_extension::settings::{
     SecretValue, SettingKey, SettingsError, SettingsTarget, SettingsView,
@@ -916,6 +918,59 @@ pub async fn extensions_dev_unlink(
     extensions_dev_unlink_core(host.inner(), id).await
 }
 
+// ---------------------------------------------------------------------------
+// Phase two (plan §8.5)
+
+/// `extensions_contrib_request`: A phase-two mount point's request →
+/// `contrib/request` (§8.5). The answer is validated for its kind.
+pub async fn extensions_contrib_request_core(
+    host: &ExtensionHost,
+    instance: InstanceId,
+    kind: ContribKind,
+    id: String,
+    input: Option<Value>,
+) -> Result<CallOutcome, AppCommandError> {
+    require_enabled(host)?;
+    crate::extensions::contrib_request::contrib_request(host, &instance, kind, id, input)
+        .await
+        .map_err(ext_error)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn extensions_contrib_request(
+    host: tauri::State<'_, Arc<ExtensionHost>>,
+    instance: InstanceId,
+    kind: ContribKind,
+    id: String,
+    input: Option<Value>,
+) -> Result<CallOutcome, AppCommandError> {
+    extensions_contrib_request_core(host.inner(), instance, kind, id, input).await
+}
+
+// ---------------------------------------------------------------------------
+
+/// `extensions_timeline_items`: A conversation's extension timeline items,
+/// oldest first (§8.5).
+pub async fn extensions_timeline_items_core(
+    host: &ExtensionHost,
+    conversation_id: String,
+) -> Result<Vec<TimelineItem>, AppCommandError> {
+    require_enabled(host)?;
+    crate::extensions::timeline::list_items(host, &conversation_id)
+        .await
+        .map_err(ext_error)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn extensions_timeline_items(
+    host: tauri::State<'_, Arc<ExtensionHost>>,
+    conversation_id: String,
+) -> Result<Vec<TimelineItem>, AppCommandError> {
+    extensions_timeline_items_core(host.inner(), conversation_id).await
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -1152,9 +1207,16 @@ mod tests {
         refused!(extensions_npm_set_token_core(Some("npm_token".to_owned())));
         refused!(extensions_dev_link_core(dev_folder.clone(), None));
         refused!(extensions_dev_unlink_core(id()));
+        refused!(extensions_contrib_request_core(
+            inst(),
+            ContribKind::SlashCommand,
+            "issue".to_owned(),
+            None
+        ));
+        refused!(extensions_timeline_items_core("1".to_owned()));
 
         assert_eq!(called, core_functions_in_this_file());
-        assert_eq!(called.len(), 33);
+        assert_eq!(called.len(), 35);
 
         // Nothing reached the installer: no records, lock, secret index,
         // development link or update status appeared.

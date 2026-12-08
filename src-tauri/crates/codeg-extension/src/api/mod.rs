@@ -46,6 +46,7 @@ pub mod notify;
 pub mod permissions;
 pub mod storage;
 pub mod tasks;
+pub mod timeline;
 pub mod ui;
 pub mod usage;
 
@@ -70,7 +71,10 @@ use crate::runtime::{CallContext, RunMode};
 pub const API_MAJOR: u32 = 1;
 
 /// Minor version of the host API: the highest `since` in [`METHODS`].
-pub const API_MINOR: u32 = 0;
+///
+/// 0: the phase-one methods. 1: `conversations/appendTimelineItem` and
+/// `conversations/removeTimelineItem` (phase two).
+pub const API_MINOR: u32 = 1;
 
 /// Default page size of paged lists.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -907,6 +911,31 @@ host_methods! {
         since: 0,
         deprecated_since: None,
     }
+    // ── timeline (phase two, API 1.1) ──────────────────────────────────────
+    ConversationsAppendTimelineItem = "conversations/appendTimelineItem" {
+        summary: "Adds one of the extension's own items to a conversation's timeline, or replaces its data.",
+        kind: Request,
+        capability: Some(Capability::TimelineWrite),
+        params: timeline::AppendTimelineItemParams,
+        result: timeline::AppendTimelineItemResult,
+        side_effects: true,
+        in_hook: false,
+        surfaces: SURFACES_PROCESS,
+        since: 1,
+        deprecated_since: None,
+    }
+    ConversationsRemoveTimelineItem = "conversations/removeTimelineItem" {
+        summary: "Removes one of the extension's own items from a conversation's timeline.",
+        kind: Request,
+        capability: Some(Capability::TimelineWrite),
+        params: timeline::RemoveTimelineItemParams,
+        result: DeleteResult,
+        side_effects: true,
+        in_hook: false,
+        surfaces: SURFACES_PROCESS,
+        since: 1,
+        deprecated_since: None,
+    }
 }
 
 impl fmt::Display for Method {
@@ -977,7 +1006,7 @@ mod tests {
             assert!(!spec.summary.is_empty(), "{} has no summary", spec.name);
             assert!(!spec.surfaces.is_empty(), "{} has no surface", spec.name);
             assert!(spec.allows_surface(CallSurface::Process), "{}", spec.name);
-            // API_MINOR is 0 for now; the check matters once it grows.
+            // The table's minor version is the highest `since`.
             #[allow(clippy::absurd_extreme_comparisons)]
             let since_ok = spec.since <= API_MINOR;
             assert!(since_ok, "{}", spec.name);
@@ -1031,10 +1060,26 @@ mod tests {
             "usage/summary",
             "log",
         ];
-        let actual: Vec<&str> = METHODS.iter().map(|spec| spec.name).collect();
+        // Phase one is API 1.0; phase two only appends (API 1.1).
+        let actual: Vec<&str> = METHODS
+            .iter()
+            .filter(|spec| spec.since == 0)
+            .map(|spec| spec.name)
+            .collect();
         assert_eq!(actual, expected);
-        assert!(Method::from_name("conversations/appendTimelineItem").is_none());
-        assert!(Method::from_name("conversations/removeTimelineItem").is_none());
+        let phase_two: Vec<&str> = METHODS
+            .iter()
+            .filter(|spec| spec.since == 1)
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(
+            phase_two,
+            [
+                "conversations/appendTimelineItem",
+                "conversations/removeTimelineItem"
+            ]
+        );
+        assert_eq!(METHODS.iter().map(|spec| spec.since).max(), Some(API_MINOR));
 
         let notifications: Vec<&str> = METHODS
             .iter()
@@ -1092,6 +1137,12 @@ mod tests {
         expect("agents/list", Some(Capability::AgentsRead));
         expect("usage/summary", Some(Capability::UsageRead));
         for name in [
+            "conversations/appendTimelineItem",
+            "conversations/removeTimelineItem",
+        ] {
+            expect(name, Some(Capability::TimelineWrite));
+        }
+        for name in [
             "ui/openPanel",
             "ui/panelPost",
             "ui/statusBar",
@@ -1147,6 +1198,8 @@ mod tests {
             "tasks/addNote",
             "automations/create",
             "automations/runNow",
+            "conversations/appendTimelineItem",
+            "conversations/removeTimelineItem",
         ] {
             let spec = method_spec(refused).expect(refused);
             assert!(!spec.allowed_in_hook, "{refused}");
@@ -1194,7 +1247,8 @@ mod tests {
             .iter()
             .filter(|spec| spec.allows_surface(CallSurface::Frame))
             .count();
-        assert_eq!(frame_callable, METHODS.len() - 9);
+        // The nine phase-one methods above, and the two timeline methods.
+        assert_eq!(frame_callable, METHODS.len() - 11);
         // Only requests can come from a frame: it has no notification path.
         for spec in METHODS {
             if spec.allows_surface(CallSurface::Frame) {
@@ -1355,6 +1409,12 @@ mod tests {
                 Method::SecretsSet => json!({ "key": "token", "value": "s" }),
                 Method::UsageSummary => json!({ "range": {} }),
                 Method::Log => json!({ "level": "info", "message": "m" }),
+                Method::ConversationsAppendTimelineItem => {
+                    json!({ "conversationId": "1", "kind": "report", "id": "a", "data": {} })
+                }
+                Method::ConversationsRemoveTimelineItem => {
+                    json!({ "conversationId": "1", "kind": "report", "id": "a" })
+                }
                 Method::ConversationsList
                 | Method::FoldersList
                 | Method::TasksList
@@ -1400,7 +1460,7 @@ mod tests {
 
     #[test]
     fn api_version_and_page_size() {
-        assert_eq!(ApiVersion::CURRENT.to_string(), "1.0");
+        assert_eq!(ApiVersion::CURRENT.to_string(), "1.1");
         assert_eq!(
             serde_json::to_value(ApiVersion::new(1, 2)).expect("serialize"),
             json!({ "major": 1, "minor": 2 })

@@ -67,14 +67,18 @@ export function leftChromeReserve(macInset: boolean, zoom = 100): number {
  * Width the window's right-edge column reserves for the right overlay.
  * `winLinuxCaption` adds the native caption-button strip (desktop Win/Linux);
  * `zoom` (a percent, default 100) scales the rem-sized button cluster, while the
- * fixed native caption strip stays constant.
+ * fixed native caption strip stays constant. `extensionActions` is the width
+ * (px at 100%) the extensions' workspace buttons add to the cluster
+ * (`useExtensionWorkspaceActionsWidth`, extensions plan §8.5); 0 while
+ * extensions are off.
  */
 export function rightChromeReserve(
   winLinuxCaption: boolean,
-  zoom = 100
+  zoom = 100,
+  extensionActions = 0
 ): number {
   return (
-    scaleCluster(RIGHT_CHROME_CLUSTER, zoom) +
+    scaleCluster(RIGHT_CHROME_CLUSTER + extensionActions, zoom) +
     (winLinuxCaption ? WINDOW_CAPTION_WIDTH : 0)
   )
 }
@@ -84,6 +88,9 @@ export function rightChromeReserve(
  * The native caption strip isn't part of this box; it's cleared by the overlay's
  * `right` offset (see `FolderLayoutShell`), so only the cluster is measured here.
  */
-export function rightChromeClusterWidth(zoom = 100): number {
-  return scaleCluster(RIGHT_CHROME_CLUSTER, zoom)
+export function rightChromeClusterWidth(
+  zoom = 100,
+  extensionActions = 0
+): number {
+  return scaleCluster(RIGHT_CHROME_CLUSTER + extensionActions, zoom)
 }

@@ -1066,6 +1066,8 @@ mod extensions {
         crate::commands::extensions::extensions_npm_set_token,
         crate::commands::extensions::extensions_dev_link,
         crate::commands::extensions::extensions_dev_unlink,
+        crate::commands::extensions::extensions_contrib_request,
+        crate::commands::extensions::extensions_timeline_items,
     }
 }
 

@@ -6,6 +6,12 @@
 //! | `prompt.before` | `hooks:prompt` | a prompt, a steer or pulled feedback goes to the agent | [`prompt`] |
 //! | `permission.request` | `hooks:permission` | a permission request is shown to the user | [`permission`] |
 //! | `hostTool.before` | `hooks:hostTool` | Codeg writes a file or opens a terminal for an agent | [`host_tool`] |
+//! | `worktree.create.before`, `workspace.open.before`, `conversation.create.before` (phase two) | `hooks:workspace` | a worktree is created, a folder opened by path, a conversation saved | [`workspace`] |
+//!
+//! The three workspace hooks are asked from crates below `codeg-acp`, so they
+//! have a trait and a bridge of their own ([`workspace::WorkspaceHooks`],
+//! [`workspace::WorkspaceHookBridge`]) instead of methods on
+//! [`ExtensionHooks`].
 //!
 //! # Who does what
 //!
@@ -41,6 +47,7 @@ pub mod host_tool;
 pub mod permission;
 pub mod prompt;
 pub mod session;
+pub mod workspace;
 
 use std::collections::BTreeMap;
 
@@ -64,6 +71,12 @@ pub use prompt::{
 pub use session::{
     McpDirective, McpInjection, SessionOpenHookResult, SessionOpenInput, SessionOpenOutput,
     SessionOpenReason, MAX_INSTRUCTIONS_TOTAL_BYTES, MAX_INSTRUCTION_BYTES,
+};
+pub use workspace::{
+    ConversationCreateHookResult, ConversationCreateInput, ConversationCreateKind,
+    ConversationCreateOutput, NoopWorkspaceHooks, WorkspaceHookBridge, WorkspaceHooks,
+    WorkspaceOpenHookResult, WorkspaceOpenInput, WorkspaceOpenOutput, WorktreeCreateHookResult,
+    WorktreeCreateInput, WorktreeCreateOutput,
 };
 
 // ---------------------------------------------------------------------------
@@ -433,6 +446,17 @@ pub enum HookAction {
         /// The dropped fields, e.g. `["instructions[2]"]`.
         fields: Vec<String>,
     },
+    /// Chose another path for a worktree or a folder being opened (phase
+    /// two).
+    ChangedPath {
+        /// The path it chose.
+        path: String,
+    },
+    /// Chose another title for a conversation being created (phase two).
+    ChangedTitle {
+        /// The title it chose.
+        title: String,
+    },
 }
 
 /// How a hook handler failed.
@@ -467,6 +491,15 @@ pub enum HookPayload {
     /// `hostTool.before`.
     #[serde(rename = "hostTool.before")]
     HostToolBefore(HostToolBeforeInput),
+    /// `worktree.create.before` (phase two).
+    #[serde(rename = "worktree.create.before")]
+    WorktreeCreateBefore(WorktreeCreateInput),
+    /// `workspace.open.before` (phase two).
+    #[serde(rename = "workspace.open.before")]
+    WorkspaceOpenBefore(WorkspaceOpenInput),
+    /// `conversation.create.before` (phase two).
+    #[serde(rename = "conversation.create.before")]
+    ConversationCreateBefore(ConversationCreateInput),
 }
 
 impl HookPayload {
@@ -477,6 +510,9 @@ impl HookPayload {
             HookPayload::PromptBefore(_) => HookEvent::PromptBefore,
             HookPayload::PermissionRequest(_) => HookEvent::PermissionRequest,
             HookPayload::HostToolBefore(_) => HookEvent::HostToolBefore,
+            HookPayload::WorktreeCreateBefore(_) => HookEvent::WorktreeCreateBefore,
+            HookPayload::WorkspaceOpenBefore(_) => HookEvent::WorkspaceOpenBefore,
+            HookPayload::ConversationCreateBefore(_) => HookEvent::ConversationCreateBefore,
         }
     }
 }

@@ -85,7 +85,30 @@ pub async fn create(workspace: &str, name: &str, run_id: &str) -> Result<RunWork
     let mut first_error = None;
     for label in [base, retry] {
         let branch = format!("cli/{label}");
-        let root = parent.join(format!("{repo_name}-cli-{label}"));
+        let candidate = parent.join(format!("{repo_name}-cli-{label}"));
+        // Extensions' `worktree.create.before` (plan §7.6) for this candidate,
+        // before the directory or the branch exists: the path to use, or a
+        // refusal that ends the run (final: no retry under another name).
+        // The candidate itself while extensions are off.
+        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+            codeg_core::commands::ext_workspace::WorktreeCandidate {
+                folder_id: None,
+                repository_path: repository.to_string_lossy().into_owned(),
+                path: candidate.to_string_lossy().into_owned(),
+                branch: branch.clone(),
+                origin: codeg_extension::hooks::Origin::Cli,
+            },
+        )
+        .await
+        .map_err(|denied| {
+            CliError::execution("worktree_refused", format!("--worktree: {denied}"))
+        })?;
+        let chosen_by_extension = admitted.chosen_by_extension;
+        let root = if chosen_by_extension {
+            PathBuf::from(admitted.path)
+        } else {
+            candidate
+        };
         match attempt(&repository, &root, &branch, run_id).await {
             Ok(()) => {
                 let workspace = in_worktree(&root, &prefix);
@@ -110,6 +133,10 @@ pub async fn create(workspace: &str, name: &str, run_id: &str) -> Result<RunWork
             }
             Err(e) => {
                 first_error.get_or_insert(e);
+                // A path an extension chose is not retried under another name.
+                if chosen_by_extension {
+                    break;
+                }
             }
         }
     }

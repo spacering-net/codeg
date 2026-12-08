@@ -110,6 +110,11 @@ import {
 } from "@/components/conversations/sidebar-tag-filter"
 import { SidebarSectionOrderControl } from "./sidebar-section-order-control"
 import { cn } from "@/lib/utils"
+import {
+  ExtensionSidebarView,
+  ExtensionSidebarViewItems,
+  useActiveExtensionSidebarView,
+} from "@/components/extensions/mounts/sidebar-views"
 
 // Keyboard-shortcut hint at the trailing edge of the New chat row.
 // Mirrors the folder count badge exactly — same chip (0.9375rem height,
@@ -222,6 +227,9 @@ export function Sidebar() {
   const { shortcuts } = useShortcutSettings()
   const isMobile = useIsMobile()
   const listRef = useRef<SidebarConversationListHandle>(null)
+  // An extension's sidebar view (plan §8.5), when one is chosen; always
+  // `null` while extensions are off.
+  const activeExtensionView = useActiveExtensionSidebarView()
   // On desktop the header's top-left is owned by the fixed window-chrome overlay
   // (sidebar toggle + remote); reserve exactly its width so the view controls
   // and drag region clear it. The reserve scales with the app zoom to track the
@@ -494,6 +502,9 @@ export function Sidebar() {
                 clips overflow-x — 48 would start truncating longer localized
                 section names. */}
             <DropdownMenuContent align="end" className="min-w-56">
+              {/* The extensions' sidebar views (plan §8.5); nothing while
+                  extensions are off. */}
+              <ExtensionSidebarViewItems />
               {/* Five groups: what the list shows → which nav rows exist →
                   which tabs the window shows → how the list is sorted → how its
                   sections are stacked. The first group is the tag filter plus
@@ -811,6 +822,9 @@ export function Sidebar() {
             : undefined
         }
       >
+        {activeExtensionView ? (
+          <ExtensionSidebarView panelKey={activeExtensionView} />
+        ) : null}
         <SidebarTagFilterBar filter={tagFilter} onChange={handleSetTagFilter} />
         <SidebarConversationList
           ref={listRef}

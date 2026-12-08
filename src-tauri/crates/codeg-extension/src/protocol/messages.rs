@@ -13,7 +13,8 @@ use crate::api::ApiVersion;
 use crate::capability::{Capability, EventName, HookEvent};
 use crate::contrib::{NavBadgeUpdate, StatusBarItemUpdate};
 use crate::hooks::{
-    HostToolBeforeOutput, PermissionRequestOutput, PromptBeforeOutput, SessionOpenOutput,
+    ConversationCreateOutput, HostToolBeforeOutput, PermissionRequestOutput, PromptBeforeOutput,
+    SessionOpenOutput, WorkspaceOpenOutput, WorktreeCreateOutput,
 };
 use crate::ids::{ActivationId, ExtensionId, InstanceId};
 use crate::platform_key::PlatformKey;
@@ -260,6 +261,12 @@ pub enum HookOutput {
     PermissionRequest(PermissionRequestOutput),
     /// The answer to `hostTool.before`.
     HostToolBefore(HostToolBeforeOutput),
+    /// The answer to `worktree.create.before` (phase two).
+    WorktreeCreateBefore(WorktreeCreateOutput),
+    /// The answer to `workspace.open.before` (phase two).
+    WorkspaceOpenBefore(WorkspaceOpenOutput),
+    /// The answer to `conversation.create.before` (phase two).
+    ConversationCreateBefore(ConversationCreateOutput),
 }
 
 impl HookOutput {
@@ -286,6 +293,15 @@ impl HookOutput {
             HookEvent::HostToolBefore => {
                 HookOutput::HostToolBefore(serde_json::from_value(result)?)
             }
+            HookEvent::WorktreeCreateBefore => {
+                HookOutput::WorktreeCreateBefore(serde_json::from_value(result)?)
+            }
+            HookEvent::WorkspaceOpenBefore => {
+                HookOutput::WorkspaceOpenBefore(serde_json::from_value(result)?)
+            }
+            HookEvent::ConversationCreateBefore => {
+                HookOutput::ConversationCreateBefore(serde_json::from_value(result)?)
+            }
         })
     }
 
@@ -296,6 +312,9 @@ impl HookOutput {
             HookOutput::PromptBefore(_) => HookEvent::PromptBefore,
             HookOutput::PermissionRequest(_) => HookEvent::PermissionRequest,
             HookOutput::HostToolBefore(_) => HookEvent::HostToolBefore,
+            HookOutput::WorktreeCreateBefore(_) => HookEvent::WorktreeCreateBefore,
+            HookOutput::WorkspaceOpenBefore(_) => HookEvent::WorkspaceOpenBefore,
+            HookOutput::ConversationCreateBefore(_) => HookEvent::ConversationCreateBefore,
         }
     }
 }
@@ -314,9 +333,12 @@ impl JsonSchema for HookOutput {
         let prompt = generator.subschema_for::<PromptBeforeOutput>();
         let permission = generator.subschema_for::<PermissionRequestOutput>();
         let host_tool = generator.subschema_for::<HostToolBeforeOutput>();
+        let worktree = generator.subschema_for::<WorktreeCreateOutput>();
+        let workspace = generator.subschema_for::<WorkspaceOpenOutput>();
+        let conversation = generator.subschema_for::<ConversationCreateOutput>();
         json_schema!({
-            "description": "The answer to `hook/run`: the output type of the hook named by the request's `event` (session.open.before: SessionOpenOutput, prompt.before: PromptBeforeOutput, permission.request: PermissionRequestOutput, hostTool.before: HostToolBeforeOutput). `null` or `{}` changes nothing.",
-            "anyOf": [session, prompt, permission, host_tool, { "type": "null" }]
+            "description": "The answer to `hook/run`: the output type of the hook named by the request's `event` (session.open.before: SessionOpenOutput, prompt.before: PromptBeforeOutput, permission.request: PermissionRequestOutput, hostTool.before: HostToolBeforeOutput, worktree.create.before: WorktreeCreateOutput, workspace.open.before: WorkspaceOpenOutput, conversation.create.before: ConversationCreateOutput). `null` or `{}` changes nothing.",
+            "anyOf": [session, prompt, permission, host_tool, worktree, workspace, conversation, { "type": "null" }]
         })
     }
 }
@@ -332,7 +354,8 @@ mod tests {
         settings.insert("team".to_owned(), json!("a"));
         settings.insert("token".to_owned(), json!("s3cret"));
         InitializeParams {
-            api: ApiVersion::CURRENT,
+            // A 1.0 host: the wire form below is the phase-one sample's.
+            api: ApiVersion::new(1, 0),
             codeg_version: "0.53.0".to_owned(),
             extension: InitializeExtension {
                 id: "acme.jira".parse().expect("valid id"),

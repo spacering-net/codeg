@@ -72,9 +72,10 @@ use crate::tree_hash::{
 };
 
 use super::{
-    AgentContribution, AgentDistribution, AutomationTrigger, ContributionKind, Manifest, McpAgents,
-    PanelPlacement, PanelUi, RuntimeSpec, SettingField, SettingType, CONTRIBUTION_KEYS,
-    HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT, MAX_HOOK_TIMEOUT_MS, MAX_STATUS_BAR_ITEMS,
+    AgentContribution, AgentDistribution, AutomationTrigger, ContributionKind, HookOnError,
+    Manifest, McpAgents, PanelPlacement, PanelUi, RuntimeSpec, SettingField, SettingType,
+    CONTRIBUTION_KEYS, HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT, MAX_HOOK_TIMEOUT_MS,
+    MAX_STATUS_BAR_ITEMS,
 };
 
 /// Longest `ext~<ext_id>~<agent_id>`, the custom agent id rule of
@@ -155,6 +156,27 @@ pub enum RuntimeOnly {
     /// `settings.migrate`.
     #[error("settings migration")]
     SettingsMigration,
+    /// `contributes.timelineItems` (phase two).
+    #[error("timeline items")]
+    TimelineItems,
+    /// `contributes.toolRenderers` (phase two).
+    #[error("tool renderers")]
+    ToolRenderers,
+    /// `contributes.slashCommands` (phase two).
+    #[error("slash commands")]
+    SlashCommands,
+    /// `contributes.attachmentSources` (phase two).
+    #[error("attachment sources")]
+    AttachmentSources,
+    /// `contributes.workspaceBadges` (phase two).
+    #[error("workspace badges")]
+    WorkspaceBadges,
+    /// `contributes.newWorkspaceItems` (phase two).
+    #[error("new-workspace form items")]
+    NewWorkspaceItems,
+    /// `contributes.usageSources` (phase two).
+    #[error("usage sources")]
+    UsageSources,
 }
 
 /// Which schema of a tool.
@@ -257,6 +279,47 @@ pub enum McpIssue {
     /// `agents` is an empty list.
     #[error("the list of agents is empty")]
     EmptyAgentList,
+}
+
+/// What is wrong with a phase-two mount point declaration (plan §8.5).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, thiserror::Error,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum MountIssue {
+    /// An action sets none, or more than one, of `command`, `panel` and
+    /// `insertText`.
+    #[error("an action needs exactly one of `command`, `panel` and `insertText`")]
+    ActionTargets,
+    /// `insertText` outside a composer action.
+    #[error("`insertText` is only for composer actions")]
+    InsertTextNotAllowed,
+    /// A composer action has both or neither of `action` and `menu`.
+    #[error("a composer action needs exactly one of `action` and `menu`")]
+    ActionOrMenu,
+    /// A composer action's menu has more than 16 items.
+    #[error("a composer action's menu has more than 16 items")]
+    MenuTooLong,
+    /// A timeline item kind has both or neither of `spec` and `panel`.
+    #[error("a timeline item needs exactly one of `spec` and `panel`")]
+    RendererTargets,
+    /// A timeline item's `spec` is not a `.json` file.
+    #[error("a timeline item's spec must be a `.json` file")]
+    SpecNotJson,
+    /// A tool renderer matches nothing.
+    #[error("a tool renderer needs at least one of `tools` and `kinds`")]
+    NoToolMatch,
+    /// A tool renderer lists more than 16 tool names and kinds.
+    #[error("a tool renderer lists more than 16 tool names and kinds")]
+    TooManyToolMatches,
+    /// A slash command name is not lowercase letters, digits and `-` (1–32,
+    /// starting with a letter or digit).
+    #[error("a slash command name must be 1–32 lowercase letters, digits or `-`")]
+    SlashNameInvalid,
+    /// A file viewer lists no patterns, more than 16, or one that is empty
+    /// or longer than 256 bytes.
+    #[error("a file viewer needs 1–16 patterns of at most 256 bytes")]
+    PatternsInvalid,
 }
 
 /// What is wrong with an agent declaration.
@@ -564,6 +627,55 @@ pub enum ManifestProblem {
         bytes: u64,
         /// The limit.
         limit: u64,
+    },
+    /// More contributions of a phase-two kind than one extension may have.
+    #[error("{count} {contribution:?} contributions; at most {max}")]
+    TooManyContributions {
+        /// Which kind.
+        contribution: ContributionKind,
+        /// How many the manifest declares.
+        count: u32,
+        /// The limit.
+        max: u32,
+    },
+    /// A mount point names a command or panel the manifest does not declare.
+    #[error("no {contribution:?} with id {id:?}")]
+    UnknownReference {
+        /// What kind was named (`command` or `panel`).
+        contribution: ContributionKind,
+        /// The id named.
+        id: String,
+    },
+    /// A file viewer or timeline item names a panel that is not a frame
+    /// panel.
+    #[error("panel {panel:?} must be a frame panel (`ui: \"frame\"`)")]
+    PanelNotFrame {
+        /// The panel's id.
+        panel: String,
+    },
+    /// `onError: "deny"` on a hook that cannot deny (`conversation.create.before`
+    /// only chooses a title).
+    #[error("the {event} hook cannot deny, so `onError: \"deny\"` is not allowed")]
+    HookCannotDeny {
+        /// The hook.
+        event: HookEvent,
+    },
+    /// An action opens a panel that has no placement to open it in
+    /// (`workspace` or `page`).
+    #[error("panel {panel:?} has no placement an action can open it in")]
+    PanelNotPlaceable {
+        /// The panel's id.
+        panel: String,
+    },
+    /// A phase-two mount point declaration breaks one of its rules.
+    #[error("{contribution:?} {id:?}: {reason}")]
+    InvalidMount {
+        /// Which kind.
+        contribution: ContributionKind,
+        /// The contribution's id.
+        id: String,
+        /// What is wrong.
+        reason: MountIssue,
     },
 }
 
@@ -1067,8 +1179,79 @@ fn first_failure(value: &Value) -> Option<(String, String)> {
                 "/contributes/automationTemplates",
             )
         })
+        .or_else(|| first_mount_failure(value))
         .or_else(|| check::<super::Contributes>(value, "/contributes"))
         .or_else(|| check_items::<super::Recommendation>(value, "/recommends"))
+}
+
+/// [`first_failure`] for the phase-two keys, kept apart so the phase-one
+/// chain reads as it did.
+fn first_mount_failure(value: &Value) -> Option<(String, String)> {
+    use super::mounts::{
+        AttachmentSourceContribution, ComposerActionContribution, FileViewerContribution,
+        NewWorkspaceItemContribution, SessionActionContribution, SidebarViewContribution,
+        SlashCommandContribution, TimelineItemContribution, ToolRendererContribution,
+        UsageSourceContribution, WorkspaceActionContribution, WorkspaceBadgeContribution,
+    };
+
+    fn read<T: DeserializeOwned>(item: &Value) -> Option<String> {
+        T::deserialize(item).err().map(|error| error.to_string())
+    }
+
+    let keys: [(&str, ItemReader); 12] = [
+        (
+            "/contributes/timelineItems",
+            read::<TimelineItemContribution>,
+        ),
+        (
+            "/contributes/toolRenderers",
+            read::<ToolRendererContribution>,
+        ),
+        (
+            "/contributes/slashCommands",
+            read::<SlashCommandContribution>,
+        ),
+        (
+            "/contributes/attachmentSources",
+            read::<AttachmentSourceContribution>,
+        ),
+        (
+            "/contributes/composerActions",
+            read::<ComposerActionContribution>,
+        ),
+        (
+            "/contributes/sessionActions",
+            read::<SessionActionContribution>,
+        ),
+        (
+            "/contributes/workspaceActions",
+            read::<WorkspaceActionContribution>,
+        ),
+        (
+            "/contributes/workspaceBadges",
+            read::<WorkspaceBadgeContribution>,
+        ),
+        ("/contributes/fileViewers", read::<FileViewerContribution>),
+        ("/contributes/sidebarViews", read::<SidebarViewContribution>),
+        (
+            "/contributes/newWorkspaceItems",
+            read::<NewWorkspaceItemContribution>,
+        ),
+        ("/contributes/usageSources", read::<UsageSourceContribution>),
+    ];
+    keys.iter()
+        .find_map(|(pointer, reader)| check_items_dyn(value, pointer, *reader))
+}
+
+/// Reads one item as its type, giving serde's message when it does not.
+type ItemReader = fn(&Value) -> Option<String>;
+
+/// The first item under `pointer` that `reader` refuses, with its pointer.
+fn check_items_dyn(value: &Value, pointer: &str, reader: ItemReader) -> Option<(String, String)> {
+    let items = value.pointer(pointer)?.as_array()?;
+    items.iter().enumerate().find_map(|(index, item)| {
+        reader(item).map(|message| (format!("{pointer}/{index}"), message))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1142,6 +1325,7 @@ pub fn validate_manifest(manifest: &Manifest, host: &HostCompat) -> ValidationRe
     check_texts(manifest, &mut report);
     check_automation_templates(manifest, &mut report);
     check_recommendations(manifest, &mut report);
+    check_mounts(manifest, &mut report);
     report
 }
 
@@ -1201,6 +1385,49 @@ fn check_runtime_only(manifest: &Manifest, report: &mut ValidationReport) {
             RuntimeOnly::SettingsMigration,
         );
     }
+    // Phase two: the mount points the process answers or writes.
+    let mounts = [
+        (
+            contributes.timeline_items.is_empty(),
+            "timelineItems",
+            RuntimeOnly::TimelineItems,
+        ),
+        (
+            contributes.tool_renderers.is_empty(),
+            "toolRenderers",
+            RuntimeOnly::ToolRenderers,
+        ),
+        (
+            contributes.slash_commands.is_empty(),
+            "slashCommands",
+            RuntimeOnly::SlashCommands,
+        ),
+        (
+            contributes.attachment_sources.is_empty(),
+            "attachmentSources",
+            RuntimeOnly::AttachmentSources,
+        ),
+        (
+            contributes.workspace_badges.is_empty(),
+            "workspaceBadges",
+            RuntimeOnly::WorkspaceBadges,
+        ),
+        (
+            contributes.new_workspace_items.is_empty(),
+            "newWorkspaceItems",
+            RuntimeOnly::NewWorkspaceItems,
+        ),
+        (
+            contributes.usage_sources.is_empty(),
+            "usageSources",
+            RuntimeOnly::UsageSources,
+        ),
+    ];
+    for (empty, key, what) in mounts {
+        if !empty {
+            needs(format!("/contributes/{key}"), what);
+        }
+    }
 }
 
 fn check_capabilities(manifest: &Manifest, report: &mut ValidationReport) {
@@ -1223,6 +1450,17 @@ fn check_capabilities(manifest: &Manifest, report: &mut ValidationReport) {
             report.error(
                 format!("/contributes/events/{index}"),
                 ManifestProblem::MissingCapability { capability: needed },
+            );
+        }
+    }
+    if !manifest.contributes.timeline_items.is_empty() {
+        used.insert(Capability::TimelineWrite);
+        if !declared.contains(&Capability::TimelineWrite) {
+            report.error(
+                "/contributes/timelineItems",
+                ManifestProblem::MissingCapability {
+                    capability: Capability::TimelineWrite,
+                },
             );
         }
     }
@@ -1357,13 +1595,118 @@ fn check_ids(manifest: &Manifest, report: &mut ValidationReport) {
             .iter()
             .map(|template| template.id.as_str()),
     );
+    // Phase two.
+    duplicates(
+        report,
+        ContributionKind::TimelineItem,
+        "/contributes/timelineItems",
+        "/id",
+        c.timeline_items.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::ToolRenderer,
+        "/contributes/toolRenderers",
+        "/id",
+        c.tool_renderers.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::SlashCommand,
+        "/contributes/slashCommands",
+        "/id",
+        c.slash_commands.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::SlashCommand,
+        "/contributes/slashCommands",
+        "/name",
+        c.slash_commands.iter().map(|item| item.name.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::AttachmentSource,
+        "/contributes/attachmentSources",
+        "/id",
+        c.attachment_sources.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::ComposerAction,
+        "/contributes/composerActions",
+        "/id",
+        c.composer_actions.iter().map(|item| item.id.as_str()),
+    );
+    for (index, action) in c.composer_actions.iter().enumerate() {
+        duplicates(
+            report,
+            ContributionKind::ComposerAction,
+            &format!("/contributes/composerActions/{index}/menu"),
+            "/id",
+            action.menu.iter().map(|item| item.id.as_str()),
+        );
+    }
+    duplicates(
+        report,
+        ContributionKind::SessionAction,
+        "/contributes/sessionActions",
+        "/id",
+        c.session_actions.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::WorkspaceAction,
+        "/contributes/workspaceActions",
+        "/id",
+        c.workspace_actions.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::WorkspaceBadge,
+        "/contributes/workspaceBadges",
+        "/id",
+        c.workspace_badges.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::FileViewer,
+        "/contributes/fileViewers",
+        "/id",
+        c.file_viewers.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::SidebarView,
+        "/contributes/sidebarViews",
+        "/id",
+        c.sidebar_views.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::NewWorkspaceItem,
+        "/contributes/newWorkspaceItems",
+        "/id",
+        c.new_workspace_items.iter().map(|item| item.id.as_str()),
+    );
+    duplicates(
+        report,
+        ContributionKind::UsageSource,
+        "/contributes/usageSources",
+        "/id",
+        c.usage_sources.iter().map(|item| item.id.as_str()),
+    );
 }
 
 fn check_panels(manifest: &Manifest, report: &mut ValidationReport) {
     let panels = &manifest.contributes.panels;
+    // A panel only a phase-two mount point shows (a sidebar view, a file
+    // viewer, a timeline item's renderer, an action's panel) needs no
+    // placement of its own.
+    let mounted = mounted_panels(&manifest.contributes);
     for (index, panel) in panels.iter().enumerate() {
         let base = format!("/contributes/panels/{index}");
-        if panel.placements.is_empty() {
+        if panel.placements.is_empty() && !mounted.contains(panel.id.as_str()) {
             report.error(format!("{base}/placements"), ManifestProblem::NoPlacements);
         }
         let unique: BTreeSet<PanelPlacement> = panel.placements.iter().copied().collect();
@@ -1422,6 +1765,14 @@ fn check_panels(manifest: &Manifest, report: &mut ValidationReport) {
 
 fn check_hooks(manifest: &Manifest, report: &mut ValidationReport) {
     for (index, hook) in manifest.contributes.hooks.iter().enumerate() {
+        // Phase two (plan §7.6): the title hook keeps or replaces a title;
+        // there is nothing to refuse, so a failure cannot deny either.
+        if hook.event == HookEvent::ConversationCreateBefore && hook.on_error == HookOnError::Deny {
+            report.error(
+                format!("/contributes/hooks/{index}/onError"),
+                ManifestProblem::HookCannotDeny { event: hook.event },
+            );
+        }
         if let Some(timeout_ms) = hook.timeout_ms {
             if timeout_ms == 0 || timeout_ms > MAX_HOOK_TIMEOUT_MS {
                 report.error(
@@ -1886,6 +2237,446 @@ fn check_texts(manifest: &Manifest, report: &mut ValidationReport) {
     }
 }
 
+/// The ids of the panels a phase-two mount point shows in a place of its own
+/// (a timeline item, a file viewer, a sidebar view).
+fn mounted_panels(c: &super::Contributes) -> BTreeSet<&str> {
+    // Panels an action opens are not here: they open as a workspace tab or
+    // a page, so they need a placement (`PanelNotPlaceable`).
+    let mut panels: BTreeSet<&str> = BTreeSet::new();
+    for item in &c.timeline_items {
+        if let Some(panel) = &item.panel {
+            panels.insert(panel.as_str());
+        }
+    }
+    for viewer in &c.file_viewers {
+        panels.insert(viewer.panel.as_str());
+    }
+    for view in &c.sidebar_views {
+        panels.insert(view.panel.as_str());
+    }
+    panels
+}
+
+/// Whether `name` is a slash command name: 1–32 lowercase ASCII letters,
+/// digits or `-`, starting with a letter or digit.
+pub fn is_slash_command_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= super::mounts::MAX_SLASH_COMMAND_NAME_CHARS
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+/// The phase-two mount point rules (plan §8.5): per-kind limits, actions
+/// with exactly one target, references to declared commands and panels,
+/// frame panels where a frame is drawn, and the per-kind shapes.
+fn check_mounts(manifest: &Manifest, report: &mut ValidationReport) {
+    use super::mounts::{
+        MountAction, MAX_ATTACHMENT_SOURCES, MAX_COMPOSER_ACTIONS, MAX_COMPOSER_MENU_ITEMS,
+        MAX_FILE_VIEWERS, MAX_FILE_VIEWER_PATTERNS, MAX_FILE_VIEWER_PATTERN_BYTES,
+        MAX_NEW_WORKSPACE_ITEMS, MAX_SESSION_ACTIONS, MAX_SIDEBAR_VIEWS, MAX_SLASH_COMMANDS,
+        MAX_TIMELINE_ITEM_KINDS, MAX_TOOL_RENDERERS, MAX_TOOL_RENDERER_MATCHES, MAX_USAGE_SOURCES,
+        MAX_WORKSPACE_ACTIONS, MAX_WORKSPACE_BADGES,
+    };
+
+    let c = &manifest.contributes;
+    if !c.has_mounts() {
+        return;
+    }
+    let limits: [(usize, usize, &str, ContributionKind); 12] = [
+        (
+            c.timeline_items.len(),
+            MAX_TIMELINE_ITEM_KINDS,
+            "timelineItems",
+            ContributionKind::TimelineItem,
+        ),
+        (
+            c.tool_renderers.len(),
+            MAX_TOOL_RENDERERS,
+            "toolRenderers",
+            ContributionKind::ToolRenderer,
+        ),
+        (
+            c.slash_commands.len(),
+            MAX_SLASH_COMMANDS,
+            "slashCommands",
+            ContributionKind::SlashCommand,
+        ),
+        (
+            c.attachment_sources.len(),
+            MAX_ATTACHMENT_SOURCES,
+            "attachmentSources",
+            ContributionKind::AttachmentSource,
+        ),
+        (
+            c.composer_actions.len(),
+            MAX_COMPOSER_ACTIONS,
+            "composerActions",
+            ContributionKind::ComposerAction,
+        ),
+        (
+            c.session_actions.len(),
+            MAX_SESSION_ACTIONS,
+            "sessionActions",
+            ContributionKind::SessionAction,
+        ),
+        (
+            c.workspace_actions.len(),
+            MAX_WORKSPACE_ACTIONS,
+            "workspaceActions",
+            ContributionKind::WorkspaceAction,
+        ),
+        (
+            c.workspace_badges.len(),
+            MAX_WORKSPACE_BADGES,
+            "workspaceBadges",
+            ContributionKind::WorkspaceBadge,
+        ),
+        (
+            c.file_viewers.len(),
+            MAX_FILE_VIEWERS,
+            "fileViewers",
+            ContributionKind::FileViewer,
+        ),
+        (
+            c.sidebar_views.len(),
+            MAX_SIDEBAR_VIEWS,
+            "sidebarViews",
+            ContributionKind::SidebarView,
+        ),
+        (
+            c.new_workspace_items.len(),
+            MAX_NEW_WORKSPACE_ITEMS,
+            "newWorkspaceItems",
+            ContributionKind::NewWorkspaceItem,
+        ),
+        (
+            c.usage_sources.len(),
+            MAX_USAGE_SOURCES,
+            "usageSources",
+            ContributionKind::UsageSource,
+        ),
+    ];
+    for (count, max, key, contribution) in limits {
+        if count > max {
+            report.error(
+                format!("/contributes/{key}"),
+                ManifestProblem::TooManyContributions {
+                    contribution,
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
+                    max: u32::try_from(max).unwrap_or(u32::MAX),
+                },
+            );
+        }
+    }
+
+    let commands: BTreeSet<&str> = c
+        .commands
+        .iter()
+        .map(|command| command.id.as_str())
+        .collect();
+    // Panel id → (how it is drawn, whether it has a placement).
+    let panels: BTreeMap<&str, (PanelUi, bool)> = c
+        .panels
+        .iter()
+        .map(|panel| (panel.id.as_str(), (panel.ui, !panel.placements.is_empty())))
+        .collect();
+    let invalid = |report: &mut ValidationReport,
+                   pointer: String,
+                   contribution: ContributionKind,
+                   id: &str,
+                   reason: MountIssue| {
+        report.error(
+            pointer,
+            ManifestProblem::InvalidMount {
+                contribution,
+                id: id.to_owned(),
+                reason,
+            },
+        );
+    };
+    // A panel that must exist; a frame panel when `frame` is set; with a
+    // placement to open it in when `placeable` is set (an action's panel).
+    let check_panel = |report: &mut ValidationReport,
+                       pointer: String,
+                       panel: &str,
+                       frame: bool,
+                       placeable: bool| match panels.get(panel) {
+        None => report.error(
+            pointer,
+            ManifestProblem::UnknownReference {
+                contribution: ContributionKind::Panel,
+                id: panel.to_owned(),
+            },
+        ),
+        Some((ui, _)) if frame && *ui != PanelUi::Frame => report.error(
+            pointer,
+            ManifestProblem::PanelNotFrame {
+                panel: panel.to_owned(),
+            },
+        ),
+        Some((_, placed)) if placeable && !*placed => report.error(
+            pointer,
+            ManifestProblem::PanelNotPlaceable {
+                panel: panel.to_owned(),
+            },
+        ),
+        Some(_) => {}
+    };
+    let check_action = |report: &mut ValidationReport,
+                        pointer: &str,
+                        contribution: ContributionKind,
+                        id: &str,
+                        action: &MountAction,
+                        insert_allowed: bool| {
+        if action.targets() != 1 {
+            invalid(
+                &mut *report,
+                pointer.to_owned(),
+                contribution,
+                id,
+                MountIssue::ActionTargets,
+            );
+        }
+        if action.insert_text.is_some() && !insert_allowed {
+            invalid(
+                &mut *report,
+                format!("{pointer}/insertText"),
+                contribution,
+                id,
+                MountIssue::InsertTextNotAllowed,
+            );
+        }
+        if let Some(command) = &action.command {
+            if !commands.contains(command.as_str()) {
+                report.error(
+                    format!("{pointer}/command"),
+                    ManifestProblem::UnknownReference {
+                        contribution: ContributionKind::Command,
+                        id: command.as_str().to_owned(),
+                    },
+                );
+            }
+        }
+        if let Some(panel) = &action.panel {
+            check_panel(
+                &mut *report,
+                format!("{pointer}/panel"),
+                panel.as_str(),
+                false,
+                true,
+            );
+        }
+    };
+
+    for (index, item) in c.timeline_items.iter().enumerate() {
+        let base = format!("/contributes/timelineItems/{index}");
+        let id = item.id.as_str();
+        check_locales(report, &format!("{base}/title"), &item.title);
+        if item.spec.is_some() == item.panel.is_some() {
+            invalid(
+                &mut *report,
+                base.clone(),
+                ContributionKind::TimelineItem,
+                id,
+                MountIssue::RendererTargets,
+            );
+        }
+        if let Some(spec) = &item.spec {
+            if spec.extension().as_deref() != Some("json") {
+                invalid(
+                    &mut *report,
+                    format!("{base}/spec"),
+                    ContributionKind::TimelineItem,
+                    id,
+                    MountIssue::SpecNotJson,
+                );
+            }
+        }
+        if let Some(panel) = &item.panel {
+            check_panel(
+                &mut *report,
+                format!("{base}/panel"),
+                panel.as_str(),
+                true,
+                false,
+            );
+        }
+    }
+    for (index, renderer) in c.tool_renderers.iter().enumerate() {
+        let base = format!("/contributes/toolRenderers/{index}");
+        let matches = renderer.tools.len() + renderer.kinds.len();
+        if matches == 0 {
+            invalid(
+                &mut *report,
+                base,
+                ContributionKind::ToolRenderer,
+                renderer.id.as_str(),
+                MountIssue::NoToolMatch,
+            );
+        } else if matches > MAX_TOOL_RENDERER_MATCHES {
+            invalid(
+                &mut *report,
+                base,
+                ContributionKind::ToolRenderer,
+                renderer.id.as_str(),
+                MountIssue::TooManyToolMatches,
+            );
+        }
+    }
+    for (index, command) in c.slash_commands.iter().enumerate() {
+        let base = format!("/contributes/slashCommands/{index}");
+        check_locales(report, &format!("{base}/title"), &command.title);
+        if let Some(text) = &command.description {
+            check_locales(report, &format!("{base}/description"), text);
+        }
+        if !is_slash_command_name(&command.name) {
+            invalid(
+                &mut *report,
+                format!("{base}/name"),
+                ContributionKind::SlashCommand,
+                command.id.as_str(),
+                MountIssue::SlashNameInvalid,
+            );
+        }
+    }
+    for (index, source) in c.attachment_sources.iter().enumerate() {
+        let base = format!("/contributes/attachmentSources/{index}");
+        check_locales(report, &format!("{base}/title"), &source.title);
+        if let Some(text) = &source.placeholder {
+            check_locales(report, &format!("{base}/placeholder"), text);
+        }
+    }
+    for (index, action) in c.composer_actions.iter().enumerate() {
+        let base = format!("/contributes/composerActions/{index}");
+        let id = action.id.as_str();
+        check_locales(report, &format!("{base}/title"), &action.title);
+        if action.action.is_some() == !action.menu.is_empty() {
+            invalid(
+                &mut *report,
+                base.clone(),
+                ContributionKind::ComposerAction,
+                id,
+                MountIssue::ActionOrMenu,
+            );
+        }
+        if action.menu.len() > MAX_COMPOSER_MENU_ITEMS {
+            invalid(
+                &mut *report,
+                format!("{base}/menu"),
+                ContributionKind::ComposerAction,
+                id,
+                MountIssue::MenuTooLong,
+            );
+        }
+        if let Some(inner) = &action.action {
+            check_action(
+                &mut *report,
+                &format!("{base}/action"),
+                ContributionKind::ComposerAction,
+                id,
+                inner,
+                true,
+            );
+        }
+        for (position, item) in action.menu.iter().enumerate() {
+            let pointer = format!("{base}/menu/{position}");
+            check_locales(report, &format!("{pointer}/title"), &item.title);
+            check_action(
+                &mut *report,
+                &format!("{pointer}/action"),
+                ContributionKind::ComposerAction,
+                id,
+                &item.action,
+                true,
+            );
+        }
+    }
+    for (index, action) in c.session_actions.iter().enumerate() {
+        let base = format!("/contributes/sessionActions/{index}");
+        check_locales(report, &format!("{base}/title"), &action.title);
+        check_action(
+            &mut *report,
+            &format!("{base}/action"),
+            ContributionKind::SessionAction,
+            action.id.as_str(),
+            &action.action,
+            false,
+        );
+    }
+    for (index, action) in c.workspace_actions.iter().enumerate() {
+        let base = format!("/contributes/workspaceActions/{index}");
+        check_locales(report, &format!("{base}/title"), &action.title);
+        check_action(
+            &mut *report,
+            &format!("{base}/action"),
+            ContributionKind::WorkspaceAction,
+            action.id.as_str(),
+            &action.action,
+            false,
+        );
+    }
+    for (index, badge) in c.workspace_badges.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/workspaceBadges/{index}/title"),
+            &badge.title,
+        );
+    }
+    for (index, viewer) in c.file_viewers.iter().enumerate() {
+        let base = format!("/contributes/fileViewers/{index}");
+        check_locales(report, &format!("{base}/title"), &viewer.title);
+        let patterns_ok = !viewer.patterns.is_empty()
+            && viewer.patterns.len() <= MAX_FILE_VIEWER_PATTERNS
+            && viewer.patterns.iter().all(|pattern| {
+                !pattern.is_empty() && pattern.len() <= MAX_FILE_VIEWER_PATTERN_BYTES
+            });
+        if !patterns_ok {
+            invalid(
+                &mut *report,
+                format!("{base}/patterns"),
+                ContributionKind::FileViewer,
+                viewer.id.as_str(),
+                MountIssue::PatternsInvalid,
+            );
+        }
+        check_panel(
+            &mut *report,
+            format!("{base}/panel"),
+            viewer.panel.as_str(),
+            true,
+            false,
+        );
+    }
+    for (index, view) in c.sidebar_views.iter().enumerate() {
+        let base = format!("/contributes/sidebarViews/{index}");
+        check_locales(report, &format!("{base}/title"), &view.title);
+        check_panel(
+            &mut *report,
+            format!("{base}/panel"),
+            view.panel.as_str(),
+            false,
+            false,
+        );
+    }
+    for (index, item) in c.new_workspace_items.iter().enumerate() {
+        let base = format!("/contributes/newWorkspaceItems/{index}");
+        check_locales(report, &format!("{base}/title"), &item.title);
+        if let Some(text) = &item.description {
+            check_locales(report, &format!("{base}/description"), text);
+        }
+    }
+    for (index, source) in c.usage_sources.iter().enumerate() {
+        check_locales(
+            report,
+            &format!("/contributes/usageSources/{index}/title"),
+            &source.title,
+        );
+    }
+}
+
 /// Whether `cron` is a five-field cron expression (minute, hour, day of
 /// month, month, day of week) made of the usual characters. The automation
 /// editor checks it fully.
@@ -2149,6 +2940,63 @@ pub fn validate_package(
             );
         }
     }
+    // Phase two: timeline item specs and mount point icons.
+    let c = &manifest.contributes;
+    for (position, item) in c.timeline_items.iter().enumerate() {
+        if let Some(spec) = &item.spec {
+            require_file(
+                &index,
+                &mut report,
+                &format!("/contributes/timelineItems/{position}/spec"),
+                spec.as_str(),
+            );
+        }
+    }
+    let icons = c
+        .attachment_sources
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (format!("attachmentSources/{i}"), item.icon.as_ref()))
+        .chain(
+            c.composer_actions
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (format!("composerActions/{i}"), item.icon.as_ref())),
+        )
+        .chain(
+            c.session_actions
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (format!("sessionActions/{i}"), item.icon.as_ref())),
+        )
+        .chain(
+            c.workspace_actions
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (format!("workspaceActions/{i}"), item.icon.as_ref())),
+        )
+        .chain(
+            c.sidebar_views
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (format!("sidebarViews/{i}"), item.icon.as_ref())),
+        )
+        .chain(
+            c.usage_sources
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (format!("usageSources/{i}"), item.icon.as_ref())),
+        );
+    for (base, icon) in icons {
+        if let Some(file) = icon.and_then(|icon| icon.file()) {
+            require_file(
+                &index,
+                &mut report,
+                &format!("/contributes/{base}/icon"),
+                file,
+            );
+        }
+    }
 
     if let Some(limits) = &rules.limits {
         if digest.bytes > limits.package_bytes {
@@ -2351,12 +3199,13 @@ mod tests {
             }]
         ));
         let manifest = with(
-            with(base(), "capabilities", json!(["notify", "timeline:write"])),
+            // Names no Codeg knows yet (the phase-two ones are known now).
+            with(base(), "capabilities", json!(["notify", "timeline:read"])),
             "contributes",
             json!({
-                "timelineItems": [],
-                "hooks": [{ "event": "worktree.create.before" }],
-                "events": ["workspace.opened"]
+                "statusPanels": [],
+                "hooks": [{ "event": "worktree.remove.before" }],
+                "events": ["workspace.renamed"]
             }),
         );
         let found = errors_at(&manifest);
@@ -2365,7 +3214,7 @@ mod tests {
             paths,
             [
                 "/capabilities/1",
-                "/contributes/timelineItems",
+                "/contributes/statusPanels",
                 "/contributes/hooks/0/event",
                 "/contributes/events/0"
             ]

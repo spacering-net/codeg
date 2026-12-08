@@ -18,6 +18,12 @@ use crate::platform_key::PlatformKey;
 use crate::settings::SettingKey;
 use crate::text::LocalizedText;
 
+use super::mounts::{
+    AttachmentSourceContribution, ComposerActionContribution, FileViewerContribution,
+    NewWorkspaceItemContribution, SessionActionContribution, SidebarViewContribution,
+    SlashCommandContribution, TimelineItemContribution, ToolRendererContribution,
+    UsageSourceContribution, WorkspaceActionContribution, WorkspaceBadgeContribution,
+};
 use super::theme::{TerminalThemeContribution, ThemeContribution};
 use super::{ContributionId, IconRef, InvalidPackagePath, Keybinding, PackagePath};
 
@@ -37,6 +43,19 @@ pub const CONTRIBUTION_KEYS: &[&str] = &[
     "terminalThemes",
     "quickMessages",
     "automationTemplates",
+    // Phase two (plan §8.5).
+    "timelineItems",
+    "toolRenderers",
+    "slashCommands",
+    "attachmentSources",
+    "composerActions",
+    "sessionActions",
+    "workspaceActions",
+    "workspaceBadges",
+    "fileViewers",
+    "sidebarViews",
+    "newWorkspaceItems",
+    "usageSources",
 ];
 
 /// A hook's time limit when the manifest gives none, in milliseconds.
@@ -50,6 +69,10 @@ pub const MAX_STATUS_BAR_ITEMS: usize = 3;
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Everything an extension contributes. Every key is optional.
@@ -99,6 +122,42 @@ pub struct Contributes {
     /// Templates in the automation template gallery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation_templates: Vec<AutomationTemplateContribution>,
+    /// Kinds of conversation timeline items the extension adds (`conversations/appendTimelineItem`). Needs `timeline:write` and `runtime`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline_items: Vec<TimelineItemContribution>,
+    /// Renderers for matching tool calls (display only). Needs `runtime`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_renderers: Vec<ToolRendererContribution>,
+    /// Slash commands of the message input, handled in Codeg. Needs `runtime`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slash_commands: Vec<SlashCommandContribution>,
+    /// Searchable sources in the message input's attachment menu. Needs `runtime`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_sources: Vec<AttachmentSourceContribution>,
+    /// Buttons next to the message input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub composer_actions: Vec<ComposerActionContribution>,
+    /// Actions in a conversation's header and context menu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_actions: Vec<SessionActionContribution>,
+    /// Buttons in the workspace header.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_actions: Vec<WorkspaceActionContribution>,
+    /// Badges on the sidebar's workspace rows. Needs `runtime`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_badges: Vec<WorkspaceBadgeContribution>,
+    /// Viewers (and editors) for matching files, drawn by a frame panel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_viewers: Vec<FileViewerContribution>,
+    /// Entries of the sidebar's view switch, drawn by a panel.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_views: Vec<SidebarViewContribution>,
+    /// Fields in the new-workspace and new-worktree forms. Needs `runtime`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_workspace_items: Vec<NewWorkspaceItemContribution>,
+    /// Sources of subscription usage for the usage page and the status bar. Needs `runtime`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage_sources: Vec<UsageSourceContribution>,
 }
 
 impl Contributes {
@@ -117,6 +176,23 @@ impl Contributes {
             && self.terminal_themes.is_empty()
             && self.quick_messages.is_empty()
             && self.automation_templates.is_empty()
+            && !self.has_mounts()
+    }
+
+    /// Whether any phase-two mount point is declared.
+    pub fn has_mounts(&self) -> bool {
+        !self.timeline_items.is_empty()
+            || !self.tool_renderers.is_empty()
+            || !self.slash_commands.is_empty()
+            || !self.attachment_sources.is_empty()
+            || !self.composer_actions.is_empty()
+            || !self.session_actions.is_empty()
+            || !self.workspace_actions.is_empty()
+            || !self.workspace_badges.is_empty()
+            || !self.file_viewers.is_empty()
+            || !self.sidebar_views.is_empty()
+            || !self.new_workspace_items.is_empty()
+            || !self.usage_sources.is_empty()
     }
 
     /// How many of each contribution there are (settings counts fields).
@@ -138,6 +214,18 @@ impl Contributes {
             terminal_themes: count(self.terminal_themes.len()),
             quick_messages: count(self.quick_messages.len()),
             automation_templates: count(self.automation_templates.len()),
+            timeline_items: count(self.timeline_items.len()),
+            tool_renderers: count(self.tool_renderers.len()),
+            slash_commands: count(self.slash_commands.len()),
+            attachment_sources: count(self.attachment_sources.len()),
+            composer_actions: count(self.composer_actions.len()),
+            session_actions: count(self.session_actions.len()),
+            workspace_actions: count(self.workspace_actions.len()),
+            workspace_badges: count(self.workspace_badges.len()),
+            file_viewers: count(self.file_viewers.len()),
+            sidebar_views: count(self.sidebar_views.len()),
+            new_workspace_items: count(self.new_workspace_items.len()),
+            usage_sources: count(self.usage_sources.len()),
         }
     }
 }
@@ -173,6 +261,42 @@ pub struct ContributionCounts {
     pub quick_messages: u32,
     /// Automation templates.
     pub automation_templates: u32,
+    /// Timeline item kinds. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub timeline_items: u32,
+    /// Tool renderers. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tool_renderers: u32,
+    /// Slash commands. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub slash_commands: u32,
+    /// Attachment sources. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub attachment_sources: u32,
+    /// Composer actions. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub composer_actions: u32,
+    /// Session actions. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub session_actions: u32,
+    /// Workspace actions. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub workspace_actions: u32,
+    /// Workspace badges. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub workspace_badges: u32,
+    /// File viewers. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub file_viewers: u32,
+    /// Sidebar views. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sidebar_views: u32,
+    /// New-workspace form items. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub new_workspace_items: u32,
+    /// Usage sources. Omitted when 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub usage_sources: u32,
 }
 
 /// A kind of contribution, as named in validation issues.
@@ -207,6 +331,30 @@ pub enum ContributionKind {
     QuickMessage,
     /// `contributes.automationTemplates`.
     AutomationTemplate,
+    /// `contributes.timelineItems`.
+    TimelineItem,
+    /// `contributes.toolRenderers`.
+    ToolRenderer,
+    /// `contributes.slashCommands`.
+    SlashCommand,
+    /// `contributes.attachmentSources`.
+    AttachmentSource,
+    /// `contributes.composerActions`.
+    ComposerAction,
+    /// `contributes.sessionActions`.
+    SessionAction,
+    /// `contributes.workspaceActions`.
+    WorkspaceAction,
+    /// `contributes.workspaceBadges`.
+    WorkspaceBadge,
+    /// `contributes.fileViewers`.
+    FileViewer,
+    /// `contributes.sidebarViews`.
+    SidebarView,
+    /// `contributes.newWorkspaceItems`.
+    NewWorkspaceItem,
+    /// `contributes.usageSources`.
+    UsageSource,
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +540,9 @@ pub struct PanelContribution {
     /// Tab and navigation icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<IconRef>,
-    /// Where the panel can appear: `workspace`, `page`, or both.
+    /// Where the panel can appear: `workspace`, `page`, or both. May be empty
+    /// for a panel that only a phase-two mount point shows (a sidebar view, a
+    /// file viewer, a timeline item, an action's panel).
     pub placements: Vec<PanelPlacement>,
     /// Adds a sidebar navigation row for the page. Needs the `page`
     /// placement; at most one panel per extension.
@@ -953,13 +1103,23 @@ mod tests {
             "settings": { "version": 1, "fields": [] },
             "tools": [], "commands": [], "panels": [], "statusBar": [], "hooks": [],
             "events": [], "mcp": [], "agents": [], "themes": [], "terminalThemes": [],
-            "quickMessages": [], "automationTemplates": []
+            "quickMessages": [], "automationTemplates": [],
+            "timelineItems": [], "toolRenderers": [], "slashCommands": [],
+            "attachmentSources": [], "composerActions": [], "sessionActions": [],
+            "workspaceActions": [], "workspaceBadges": [], "fileViewers": [],
+            "sidebarViews": [], "newWorkspaceItems": [], "usageSources": []
         }))
         .expect("every key is known");
         assert!(full.settings.is_some());
-        assert_eq!(CONTRIBUTION_KEYS.len(), 13);
-        assert!(serde_json::from_value::<Contributes>(json!({ "timelineItems": [] })).is_err());
+        // 13 phase-one keys, 12 phase-two keys (plan §8.5).
+        assert_eq!(CONTRIBUTION_KEYS.len(), 25);
+        assert!(serde_json::from_value::<Contributes>(json!({ "statusPanels": [] })).is_err());
         assert!(Contributes::default().is_empty());
+        assert!(!Contributes::default().has_mounts());
+        // A phase-one manifest's counts serialize as they did: the phase-two
+        // counts are left out while they are 0.
+        let counts = serde_json::to_value(Contributes::default().counts()).expect("serialize");
+        assert_eq!(counts.as_object().map(|fields| fields.len()), Some(13));
     }
 
     #[test]
