@@ -1,0 +1,32 @@
+[package]
+name = "codeg-base"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "Codeg's process-level foundations: data paths, child-process spawning, the AppImage environment and the logging stack"
+
+[features]
+# Test scaffolding the app crate's integration tests use (`LogHub::new_detached`,
+# `logging::init::detached_reload_handle`).
+test-utils = []
+
+[dependencies]
+chrono = { workspace = true }
+dirs = { workspace = true }
+portable-pty = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }
+which = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+temp-env = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }

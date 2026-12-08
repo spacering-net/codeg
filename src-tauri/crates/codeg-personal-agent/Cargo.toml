@@ -1,0 +1,65 @@
+[package]
+name = "codeg-personal-agent"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[features]
+default = []
+# The desktop runtime's code paths (Tauri commands, the tray, …); the root
+# package's `tauri-runtime` turns this on.
+tauri-runtime = ["dep:tauri", "codeg-core/tauri-runtime", "codeg-acp/tauri-runtime", "codeg-work/tauri-runtime"]
+# Test scaffolding the crates above use in their tests.
+test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-core/test-utils", "codeg-acp/test-utils", "codeg-work/test-utils"]
+
+[dependencies]
+codeg-base = { workspace = true }
+codeg-protocol = { workspace = true }
+codeg-db-schema = { workspace = true }
+codeg-history = { workspace = true }
+codeg-macros = { workspace = true }
+codeg-core = { workspace = true }
+codeg-acp = { workspace = true }
+codeg-work = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+dirs = { workspace = true }
+futures = { workspace = true }
+image = { workspace = true }
+rand = { workspace = true }
+regex = { workspace = true }
+sea-orm = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+tauri = { workspace = true, optional = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+# The companion's tool schema, which tests read (`codeg_mcp::companion`).
+codeg-mcp = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "time"] }
+tempfile = { workspace = true }
+temp-env = { workspace = true }
+axum = { workspace = true }
+codeg-core = { workspace = true, features = ["test-utils"] }
+codeg-acp = { workspace = true, features = ["test-utils"] }
+codeg-work = { workspace = true, features = ["test-utils"] }
+codeg-base = { workspace = true, features = ["test-utils"] }
+codeg-protocol = { workspace = true, features = ["test-utils"] }
+codeg-db-schema = { workspace = true, features = ["test-utils"] }
+codeg-history = { workspace = true, features = ["test-utils"] }

@@ -53,7 +53,7 @@ const eslintConfig = defineConfig([
     // It is written against Playwright's lint and compiler settings, not ours.
     "browser-agent/vendor/**",
     // esbuild's output, committed so a cargo build needs no node.
-    "src-tauri/src/browser/js/**",
+    "src-tauri/crates/codeg-protocol/src/browser/js/**",
   ]),
   eslintConfigPrettier,
   eslintPluginPrettierRecommended,
