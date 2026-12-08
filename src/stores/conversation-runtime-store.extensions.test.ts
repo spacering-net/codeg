@@ -409,4 +409,29 @@ describe("SET_STEER_REWRITE", () => {
       })
     ).toBeNull()
   })
+
+  it("keeps a steer's own original when the stored one comes back empty", async () => {
+    actions().appendOptimisticTurn(CID, SENT, SENT.id)
+    // A history load showed the steer's send id before its note arrived, so
+    // the stored original is asked for…
+    const asked = backend.defer("acp_get_prompt_original")
+    const loading = actions().loadPromptOriginal(CID, "sr-steer")
+    // …the note lands meanwhile, carrying its own original…
+    actions().noteSteerRewrite(CID, "note-1", {
+      send_id: "sr-steer",
+      extensions: ["acme.tone"],
+      original: "use v2",
+    })
+    // …and Codeg holds none (a note keeps no row, deltas D84).
+    asked.resolve(null)
+    await loading
+    expect(
+      promptExtensionMarkOf(session(), { id: "turn-9", send_id: "sr-steer" })
+    ).toEqual({
+      sentBy: null,
+      rewrittenBy: ["acme.tone"],
+      sendId: "sr-steer",
+      original: "use v2",
+    })
+  })
 })

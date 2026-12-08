@@ -5486,11 +5486,6 @@ impl ConnectionManager {
                 extensions: rewrite.extensions.clone(),
                 original: rewrite.original_text.clone(),
             });
-        // Its persisted copy keeps the send id on a history load, so the mark
-        // a client holds for it live stays once the turn ends (E2E-R-mac N1).
-        if let Some(rewrite) = rewrite.as_ref() {
-            prompt_admission::remember_note_rewrite(&rewrite.send_id);
-        }
         // Admitted: the note goes as what the extensions approved — its text
         // is the display copy (what the note records and every viewer sees),
         // its blocks the approved visible blocks whenever a draft carried
@@ -5620,7 +5615,29 @@ impl ConnectionManager {
             }
         }
         match submitted {
-            Ok(item) => Ok(FeedbackSubmitOutcome::Submitted { item }),
+            Ok(item) => {
+                // A steer the agent took, rewritten: a history load keeps the
+                // send id its persisted copy carries, so the mark a client
+                // holds for it live stays once the turn ends (E2E-R-mac N1).
+                // Only a delivered steer: a pulled note is read as a tool
+                // result, and a note not taken goes as a prompt with its own
+                // stored row.
+                let rewritten = admission
+                    .as_ref()
+                    .is_some_and(|admitted| admitted.rewrite.is_some());
+                if native && rewritten {
+                    // Read first: nothing borrowed from the admission is held
+                    // across the await.
+                    let conversation_id = stop_state.read().await.conversation_id;
+                    let rewrite = admission
+                        .as_ref()
+                        .and_then(|admitted| admitted.rewrite.as_ref());
+                    if let (Some(conversation_id), Some(rewrite)) = (conversation_id, rewrite) {
+                        prompt_admission::remember_delivered_note_rewrite(conversation_id, rewrite);
+                    }
+                }
+                Ok(FeedbackSubmitOutcome::Submitted { item })
+            }
             // Not taken, nothing written: the caller sends it as a prompt
             // instead — by a one-shot handle when it was admitted.
             Err(AcpError::NoActiveTurn) => Ok(FeedbackSubmitOutcome::Rerouted(

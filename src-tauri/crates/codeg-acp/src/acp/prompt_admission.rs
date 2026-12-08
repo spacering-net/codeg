@@ -519,36 +519,57 @@ static NOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// the life of the process).
 static GONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
-/// The send ids of the rewritten notes (native steers, pulled notes) this
-/// process sent, oldest first, at most [`MAX_NOTE_REWRITES`]. A note keeps no
-/// `prompt_rewrites` row (plan deltas D84), so without this a history load
-/// cleared the send id its persisted copy carries, and the mark the client
-/// holds for it live vanished when the turn ended (E2E-R-mac N1). A restart
-/// forgets them, as a reload forgets the live mark.
-static NOTE_REWRITES: LazyLock<Mutex<VecDeque<String>>> =
+/// The rewrites of the steered notes this process delivered, oldest first,
+/// at most [`MAX_NOTE_REWRITES`]. A note keeps no `prompt_rewrites` row (plan
+/// deltas D84), so without these a history load cleared the send id its
+/// persisted copy carries, and the mark the client holds for it live vanished
+/// when the turn ended (E2E-R-mac N1). Checked like a stored row (its
+/// conversation, its send id, its text's hash), and only where no stored row
+/// names that send id. A restart forgets them, as a reload forgets the mark.
+static NOTE_REWRITES: LazyLock<Mutex<VecDeque<PromptRewriteRecord>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 
-/// How many note send ids [`NOTE_REWRITES`] keeps.
+/// How many note rewrites [`NOTE_REWRITES`] keeps.
 const MAX_NOTE_REWRITES: usize = 1024;
 
-/// Records that this process sent a note an extension rewrote, under
-/// `send_id` (its `send-ref v1` frame): a history load keeps that send id on
-/// the turn carrying it ([`pair_prompt_rewrites_with`]). Never blocks on
-/// anything but its own short lock.
-pub fn remember_note_rewrite(send_id: &str) {
+/// Records that this process delivered a steered note an extension
+/// rewrote, in `conversation_id`: a history load of that conversation pairs
+/// the turn carrying its send id like one with a stored row
+/// ([`pair_prompt_rewrites`]). Call it only once the note was delivered: a
+/// note not taken is sent as a prompt, which stores its own row. Never blocks
+/// on anything but its own short lock.
+pub fn remember_delivered_note_rewrite(conversation_id: i32, rewrite: &PromptRewrite) {
+    let record = PromptRewriteRecord {
+        conversation_id,
+        send_id: rewrite.send_id.clone(),
+        rewritten_text_sha256: rewrite.rewritten_text_sha256.clone(),
+        original_text: rewrite.original_text.clone(),
+        original_blocks: None,
+        extensions: rewrite.extensions.clone(),
+        created_at: chrono::Utc::now(),
+    };
     let mut kept = lock(&NOTE_REWRITES);
-    if kept.iter().any(|id| id == send_id) {
-        return;
-    }
+    kept.retain(|known| known.send_id != record.send_id);
     if kept.len() >= MAX_NOTE_REWRITES {
         kept.pop_front();
     }
-    kept.push_back(send_id.to_owned());
+    kept.push_back(record);
 }
 
-/// Whether `send_id` is a rewritten note this process sent.
-fn is_note_rewrite(send_id: &str) -> bool {
-    lock(&NOTE_REWRITES).iter().any(|id| id == send_id)
+/// The delivered note rewrites of `conversation_id` whose send id no stored
+/// row in `stored` names.
+fn note_rewrites_for(
+    conversation_id: i32,
+    stored: &[PromptRewriteRecord],
+) -> Vec<PromptRewriteRecord> {
+    lock(&NOTE_REWRITES)
+        .iter()
+        .filter(|note| {
+            note.conversation_id == conversation_id
+                && !stored.iter().any(|row| row.send_id == note.send_id)
+        })
+        .cloned()
+        .collect()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2223,21 +2244,17 @@ pub async fn load_prompt_rewrite(
 /// A reloaded conversation's user turns against its rewrites (plan §7.3): a
 /// turn keeps the `send_id` its parser read off its `send-ref v1` frame only
 /// when that id has a row here AND the row's hash matches the turn's visible
-/// text (its text blocks joined with a blank line), or when it names a
-/// rewritten note this process sent ([`remember_note_rewrite`]: a note has no
-/// row, and its original lives only in the client that saw it go out);
-/// otherwise the id is cleared and the turn shows no rewrite marker. Never
-/// pairs by text alone.
+/// text (its text blocks joined with a blank line); otherwise the id is
+/// cleared and the turn shows no rewrite marker. Never pairs by text alone.
 pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRewriteRecord]) {
     for turn in turns.iter_mut() {
         let Some(send_id) = turn.send_id.as_deref() else {
             continue;
         };
         let paired = matches!(turn.role, TurnRole::User)
-            && (records
+            && records
                 .iter()
-                .any(|record| record.send_id == send_id && rewrite_matches_turn(record, turn))
-                || is_note_rewrite(send_id));
+                .any(|record| record.send_id == send_id && rewrite_matches_turn(record, turn));
         if !paired {
             turn.send_id = None;
         }
@@ -2245,9 +2262,11 @@ pub fn pair_prompt_rewrites_with(turns: &mut [MessageTurn], records: &[PromptRew
 }
 
 /// [`pair_prompt_rewrites_with`] against `conversation_id`'s stored rewrites,
-/// for the detail a history load hands out. Reads nothing when no turn carries
-/// a send id; when the rows cannot be read, every send id is cleared (no
-/// marker beats a wrong one).
+/// and the rewritten notes this process delivered in it whose send id no
+/// stored row names ([`remember_delivered_note_rewrite`]), for the detail a
+/// history load hands out. Reads nothing when no turn carries a send id; when
+/// the rows cannot be read, every send id is cleared (no marker beats a wrong
+/// one).
 #[codeg_macros::boxed_async]
 pub async fn pair_prompt_rewrites(
     db: &DatabaseConnection,
@@ -2258,7 +2277,11 @@ pub async fn pair_prompt_rewrites(
         return;
     }
     let records = match load_prompt_rewrites(db, conversation_id).await {
-        Ok(records) => records,
+        Ok(mut records) => {
+            let notes = note_rewrites_for(conversation_id, &records);
+            records.extend(notes);
+            records
+        }
         Err(error) => {
             tracing::warn!(
                 target: "codeg_lib::extensions::hooks",
@@ -2915,30 +2938,48 @@ mod tests {
         assert_eq!(ids, vec![Some("sr-1"), None, None, None]);
     }
 
-    // E2Efix7 (E2E-R-mac N1): a rewritten steer has no row (D84); the send id
-    // its persisted copy carries is kept when this process sent it, so the
-    // client's live mark stays on that copy once the turn ends.
+    // E2Efix7 (E2E-R-mac N1): a delivered steer has no row (D84); its
+    // persisted copy keeps its send id when its conversation, its send id and
+    // its text match what this process delivered, and a stored row stays
+    // authoritative for its own send id.
     #[test]
-    fn admission_reload_keeps_the_send_id_of_a_rewritten_note_sent_here() {
-        let sent = "sr-e2efix7-note-sent-here";
-        remember_note_rewrite(sent);
-        remember_note_rewrite(sent);
+    fn admission_reload_pairs_a_delivered_note_like_a_stored_row() {
+        let note = PromptRewrite {
+            send_id: "sr-e2efix7-note".into(),
+            extensions: vec![activation("acme.tone", "a1").instance],
+            rewritten_text_sha256: sha256_hex("API-STEER4-REWRITTEN"),
+            original_text: "steer original".into(),
+        };
+        remember_delivered_note_rewrite(7_007, &note);
+        remember_delivered_note_rewrite(7_007, &note);
+        let notes = note_rewrites_for(7_007, &[]);
+        assert_eq!(notes.len(), 1, "remembered once");
+        assert_eq!(notes[0].send_id, note.send_id);
+        // Another conversation has none.
+        assert!(note_rewrites_for(7_008, &[]).is_empty());
+
         let mut turns = [
-            user_turn("API-STEER4-REWRITTEN", Some(sent)),
-            // A send id this process never sent a note under, and no row.
+            user_turn("API-STEER4-REWRITTEN", Some("sr-e2efix7-note")),
+            // Its send id on other text: the hash check drops it.
+            user_turn("something else", Some("sr-e2efix7-note")),
+            // A send id nothing was delivered under.
             user_turn("API-STEER4-REWRITTEN", Some("sr-e2efix7-never-sent")),
         ];
-        pair_prompt_rewrites_with(&mut turns, &[]);
+        pair_prompt_rewrites_with(&mut turns, &notes);
         let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
-        assert_eq!(ids, vec![Some(sent), None]);
-        // Remembered once.
-        assert_eq!(
-            lock(&NOTE_REWRITES)
-                .iter()
-                .filter(|id| id.as_str() == sent)
-                .count(),
-            1
-        );
+        assert_eq!(ids, vec![Some("sr-e2efix7-note"), None, None]);
+
+        // A stored row naming the same send id is the one that counts.
+        let stored = PromptRewriteRecord {
+            conversation_id: 7_007,
+            send_id: "sr-e2efix7-note".into(),
+            rewritten_text_sha256: sha256_hex("the stored text"),
+            original_text: "x".into(),
+            original_blocks: None,
+            extensions: Vec::new(),
+            created_at: chrono::Utc::now(),
+        };
+        assert!(note_rewrites_for(7_007, std::slice::from_ref(&stored)).is_empty());
     }
 
     #[test]
