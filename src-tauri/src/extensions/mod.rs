@@ -102,7 +102,9 @@ use self::events::{EventDeps, EventProjection};
 use self::frame::{FrameDeps, FrameRegistry};
 use self::gateway::{Gateway, GatewayDeps};
 use self::git_credentials::ForgeGitCredentials;
-use self::hooks::{AutoAnswerLookup, HandlerLookup, HookChain, HookChainDeps, StartingLookup};
+use self::hooks::{
+    AutoAnswerLookup, HandlerLookup, HookChain, HookChainDeps, StartFailedLookup, StartingLookup,
+};
 use self::late::{LateDevLinkReload, LateDispatcher};
 use self::mcp_relay::{McpRelay, McpRelayDeps};
 use self::runtime::coordinator::{ActivationBoard, Coordinator, CoordinatorDeps};
@@ -414,6 +416,12 @@ impl ExtensionHost {
             let coordinator = Arc::clone(&coordinator);
             Arc::new(move || coordinator.starting())
         };
+        let start_failed: StartFailedLookup = {
+            let coordinator = Arc::clone(&coordinator);
+            Arc::new(move |activation: &codeg_extension::ActivationRef| {
+                coordinator.start_failed(activation)
+            })
+        };
         // With the switch on, the extensions start right after construction
         // (`start`): until then nobody knows who will take part.
         let (booting, booting_now) = watch::channel(switch.is_on());
@@ -424,6 +432,7 @@ impl ExtensionHost {
             lifecycle: Arc::clone(&lifecycle),
             handlers,
             starting,
+            start_failed,
             booting: booting_now,
             auto_answer: Arc::clone(&auto_answer),
             logs: Arc::clone(&log_sink),

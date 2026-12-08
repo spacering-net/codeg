@@ -20,7 +20,6 @@ use codeg_extension::runtime::{
 use codeg_extension::ExtErrorCode;
 use codeg_history::acp::agent_mentions::ROUTE_FRAME_SEPARATOR;
 use serde_json::Value;
-use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -113,8 +112,20 @@ fn snapshot_with(
     deps: &HookChainDeps,
     observed: Vec<Arc<ActiveExtension>>,
 ) -> (Arc<ActivationSet>, Vec<ActivationRef>) {
-    let mut starting = observed;
-    starting.extend((deps.starting.as_ref())());
+    let now_starting = (deps.starting.as_ref())();
+    // Of the starts seen earlier that are no longer in progress, only those
+    // that failed take part; one that published is the board's (and when it
+    // was revoked meanwhile, it takes no part at all).
+    let mut starting: Vec<Arc<ActiveExtension>> = observed
+        .into_iter()
+        .filter(|seen| {
+            !now_starting
+                .iter()
+                .any(|active| active.activation == seen.activation)
+                && (deps.start_failed.as_ref())(&seen.activation)
+        })
+        .collect();
+    starting.extend(now_starting);
     let set = deps.activations.current();
     if starting.is_empty() {
         return (set, Vec::new());

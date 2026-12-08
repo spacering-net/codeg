@@ -256,6 +256,11 @@ struct Instance {
     /// waits for it (plan §7.1). Set and cleared by that start while it
     /// holds the instance's turn ([`StartingMark`]).
     starting: Option<Arc<ActiveExtension>>,
+    /// The last resident start of this instance that ended without
+    /// publishing its activation (handshake failed, given up, revoked token):
+    /// a hook chain that saw it starting applies its `onError`
+    /// ([`Coordinator::start_failed`]).
+    failed_start: Option<ActivationRef>,
 }
 
 impl Default for Instance {
@@ -265,6 +270,7 @@ impl Default for Instance {
             runtime: RuntimeState::NotRunning,
             current: None,
             starting: None,
+            failed_start: None,
         }
     }
 }
@@ -277,6 +283,9 @@ impl Default for Instance {
 struct StartingMark<'a> {
     coordinator: &'a Coordinator,
     activation: ActivationRef,
+    /// The start published its activation (set once its handshake hook
+    /// did); otherwise the drop records it as failed.
+    published: bool,
 }
 
 impl Drop for StartingMark<'_> {
@@ -289,6 +298,9 @@ impl Drop for StartingMark<'_> {
                 .is_some_and(|active| active.activation == self.activation)
             {
                 entry.starting = None;
+                if !self.published {
+                    entry.failed_start = Some(self.activation.clone());
+                }
             }
         }
     }
@@ -612,6 +624,17 @@ impl Coordinator {
             .collect()
     }
 
+    /// Whether `activation` was a resident start that ended without
+    /// publishing (see [`Coordinator::starting`]): a hook chain that saw it
+    /// in progress applies its `onError` to it. One short lock.
+    pub fn start_failed(&self, activation: &ActivationRef) -> bool {
+        self.state()
+            .instances
+            .get(&activation.instance)
+            .and_then(|entry| entry.failed_start.as_ref())
+            .is_some_and(|failed| failed == activation)
+    }
+
     /// Whether `activation` is a resident start in progress (see
     /// [`Coordinator::starting`]).
     fn is_starting(&self, activation: &ActivationRef) -> bool {
@@ -634,6 +657,7 @@ impl Coordinator {
         StartingMark {
             coordinator: self,
             activation: activation.clone(),
+            published: false,
         }
     }
 
@@ -1907,7 +1931,7 @@ impl Coordinator {
             // Until this start returns (published or not): the hook chain
             // takes it in and waits for it (plan §7.1). Dropped before
             // `_turn`, so a waiter that saw it gets the turn only after it.
-            let _starting = self.mark_starting(&spec, &activation);
+            let mut starting_mark = self.mark_starting(&spec, &activation);
             self.set_runtime(&instance, RuntimeState::Starting);
             let launched = self
                 .launch(Launch {
@@ -1920,7 +1944,11 @@ impl Coordinator {
                 })
                 .await;
             let launched = match launched {
-                Ok(launched) => launched,
+                Ok(launched) => {
+                    // Its handshake hook published the activation.
+                    starting_mark.published = true;
+                    launched
+                }
                 Err(error) => {
                     self.set_runtime(&instance, failure_state(&error));
                     self.host_line(
@@ -3018,6 +3046,8 @@ mod tests {
             .expect("the waiting task")
             .expect("the started process");
         assert!(h.coordinator.starting().is_empty());
+        // It published: not a failed start.
+        assert!(!h.coordinator.start_failed(&pending));
         // The waiter used the start's process.
         assert_eq!(h.fakes.spawned().len(), 1);
 
@@ -3061,6 +3091,9 @@ mod tests {
             "{refused:?}"
         );
         assert!(h.coordinator.starting().is_empty());
+        // Ended without publishing: a chain that saw it starting applies its
+        // `onError`.
+        assert!(h.coordinator.start_failed(&pending));
     }
 
     #[tokio::test]

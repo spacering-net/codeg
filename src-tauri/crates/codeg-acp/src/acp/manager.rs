@@ -3481,6 +3481,7 @@ impl ConnectionManager {
     /// does not change (it still names the same session). The hold named
     /// `hold_token` is set before the rewind goes out and stays only when it
     /// cut the session; the edited prompt's admission releases it.
+    #[allow(clippy::too_many_arguments)]
     async fn rewind_locked(
         &self,
         db: &AppDatabase,

@@ -72,6 +72,11 @@ pub type AutoAnswerLookup = Arc<dyn Fn(&InstanceId) -> bool + Send + Sync>;
 /// closure. Must be cheap and lock-safe.
 pub type StartingLookup = Arc<dyn Fn() -> Vec<Arc<ActiveExtension>> + Send + Sync>;
 
+/// Whether a resident start ended without publishing its activation (the
+/// coordinator answers it: `Coordinator::start_failed`; tests pass a
+/// closure). Must be cheap and lock-safe.
+pub type StartFailedLookup = Arc<dyn Fn(&ActivationRef) -> bool + Send + Sync>;
+
 /// What [`HookChain`] needs.
 pub struct HookChainDeps {
     /// The experimental switch: off means `enabled() == false`.
@@ -86,6 +91,9 @@ pub struct HookChainDeps {
     pub handlers: HandlerLookup,
     /// The resident starts in progress: they take part too.
     pub starting: StartingLookup,
+    /// Which of the starts a chain saw in progress failed: they still take
+    /// part (their failure counts by `onError`).
+    pub start_failed: StartFailedLookup,
     /// `true` while Codeg's own start of the enabled extensions runs (the
     /// installer's startup, which activates them one after another): a chain
     /// that begins meanwhile waits for it, at most
@@ -319,6 +327,7 @@ mod tests {
         handlers: Arc<Mutex<HashMap<ActivationRef, Handlers>>>,
         auto_answer_off: Arc<Mutex<BTreeSet<InstanceId>>>,
         starting: Arc<Mutex<Vec<Arc<ActiveExtension>>>>,
+        failed_starts: Arc<Mutex<Vec<ActivationRef>>>,
         booting: watch::Sender<bool>,
         pub(super) chain: Arc<HookChain>,
     }
@@ -339,6 +348,8 @@ mod tests {
             let lookup_off = Arc::clone(&auto_answer_off);
             let starting: Arc<Mutex<Vec<Arc<ActiveExtension>>>> = Arc::default();
             let lookup_starting = Arc::clone(&starting);
+            let failed_starts: Arc<Mutex<Vec<ActivationRef>>> = Arc::default();
+            let lookup_failed = Arc::clone(&failed_starts);
             let (booting, booting_now) = watch::channel(false);
             let chain = HookChain::new(HookChainDeps {
                 switch: switch.clone(),
@@ -349,6 +360,9 @@ mod tests {
                     lock(&lookup_handlers).get(activation).cloned()
                 }),
                 starting: Arc::new(move || lock(&lookup_starting).clone()),
+                start_failed: Arc::new(move |activation: &ActivationRef| -> bool {
+                    lock(&lookup_failed).contains(activation)
+                }),
                 booting: booting_now,
                 auto_answer: Arc::new(move |instance: &InstanceId| -> bool {
                     !lock(&lookup_off).contains(instance)
@@ -364,6 +378,7 @@ mod tests {
                 handlers,
                 auto_answer_off,
                 starting,
+                failed_starts,
                 booting,
                 chain,
             }
@@ -378,7 +393,8 @@ mod tests {
         }
 
         /// The start of `activation` ended: it is no longer listed, and
-        /// published (in the source and the gate) when `published`.
+        /// published (in the source and the gate) when `published`, else
+        /// recorded as failed.
         pub(super) fn finish_starting(&self, activation: &ActivationRef, published: bool) {
             let active = {
                 let mut starting = lock(&self.starting);
@@ -394,6 +410,8 @@ mod tests {
                     .publish(activation.clone(), || Ok::<(), ()>(()))
                     .is_ok());
                 self.source.activate((*active).clone());
+            } else {
+                lock(&self.failed_starts).push(activation.clone());
             }
         }
 
@@ -1191,6 +1209,43 @@ mod tests {
             Some(&b.instance)
         );
         assert!(!result.deps.contains(&b));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_a_start_published_then_withdrawn_while_codeg_starts_takes_no_part() {
+        let fx = Fixture::new();
+        fx.set_booting(true);
+        let b = fx.add_starting(extension(
+            "acme.b",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        fx.lifecycle.inner.fail_ensure_running(
+            b.clone(),
+            LifecycleError::NotActive {
+                activation: b.clone(),
+            },
+        );
+
+        let chain = Arc::clone(&fx.chain);
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // It published, then was disabled, while the chain waited.
+        fx.finish_starting(&b, true);
+        drop(
+            fx.gate
+                .revoke(&b.instance, &ExpectedActivation::Current)
+                .expect("revoked"),
+        );
+        fx.source.deactivate(&b.instance);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        fx.set_booting(false);
+        let result = running.await.expect("the chain task");
+
+        // A revoked extension decides nothing.
+        assert!(result.deny.is_none(), "{:?}", result.deny);
+        assert!(!result.deps.contains(&b));
+        assert!(result.trace.is_empty(), "{:?}", result.trace);
     }
 
     #[tokio::test(start_paused = true)]
