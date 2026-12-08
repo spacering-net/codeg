@@ -53,7 +53,6 @@ import {
 import { useMinuteNow } from "@/hooks/use-minute-now"
 import { useOpenFileTarget } from "@/hooks/use-open-file-target"
 import type { DiffViewMode } from "@/lib/diff-view-mode-prefs"
-import { formatElapsedLabel } from "@/lib/format-elapsed"
 import { formatTimeAgo } from "@/lib/relative-time"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
 import {
@@ -103,8 +102,8 @@ interface MessageNavListProps {
   /** The message the transcript is showing, highlighted. */
   currentTurnId?: string | null
   /** The round the agent is on: its message is listed first while it runs,
-   *  its clock going, and goes back to its place once it is done. */
-  running?: { turnId: string; startedAt: number | null } | null
+   *  and goes back to its place once it is done. */
+  running?: { turnId: string } | null
   /** The messages above the loaded window aren't listed yet: their outline
    *  is loading, or failed to (offering `onRetryEarlier`). */
   earlier?: "loading" | "error" | null
@@ -137,7 +136,8 @@ function hasDetails(entry: MessageNavEntry): boolean {
  * file tabs. One message is open at a time: the latest, until another is
  * clicked or its chevron opens or closes one — which neither jumps the
  * transcript nor leaves another open. While the agent is answering a message, that message heads the
- * list, its clock running, so what is under way is the first thing in view.
+ * list, its number in the accent colour, so what is under way is the first
+ * thing in view; its row says what its round has done so far, as any other's.
  *
  * Its fills are tints, never the opaque page colour, so a workspace
  * background image shows through them as through the transcript's, and its
@@ -175,7 +175,6 @@ export const MessageNavList = memo(function MessageNavList({
   // The message being answered — the last one, as a rule — and the rest,
   // listed under it while it runs.
   const runningTurnId = running?.turnId ?? null
-  const runningSince = running?.startedAt ?? null
   const runningEntry = useMemo(() => {
     if (runningTurnId == null) return null
     const last = entries[entries.length - 1]
@@ -247,7 +246,6 @@ export const MessageNavList = memo(function MessageNavList({
         entry={entry}
         open={open}
         running={isRunning}
-        runningSince={isRunning ? runningSince : null}
         current={entry.turnId === currentTurnId}
         revealing={entry.turnId === revealingTurnId}
         folderPath={folder?.path}
@@ -534,8 +532,8 @@ function VirtualRows({
  * the section header's above them, the disc's edge on the panel's hairlines'
  * start. Its side padding stays narrow for that: two digits still fit the
  * column; three widen it, and only that row's title moves over. A faint
- * tint of the ink, solid for the message the transcript is showing, blue for
- * the one being answered. A row's hover turns it the colour its text turns;
+ * tint of the ink, solid for the message the transcript is showing, a tint of
+ * the accent (the theme colour) for the one being answered. A row's hover turns it the colour its text turns;
  * the row takes no fill.
  */
 function NumberPill({
@@ -555,7 +553,7 @@ function NumberPill({
         className={cn(
           "flex size-5 min-w-fit items-center justify-center rounded-full px-1 text-2xs tabular-nums transition-colors",
           running
-            ? "bg-blue-500/15 font-semibold text-blue-600 dark:text-blue-400"
+            ? "bg-primary/15 font-semibold text-primary"
             : current
               ? "bg-primary font-semibold text-primary-foreground"
               : "bg-foreground/[0.06] font-medium text-muted-foreground group-hover/navrow:bg-primary/10 group-hover/navrow:text-primary"
@@ -567,37 +565,6 @@ function NumberPill({
           ordinal
         )}
       </span>
-    </span>
-  )
-}
-
-/**
- * How long the agent has been on the message, counting up each second, in
- * the blue of a running step; says so in words for a screen reader.
- */
-function RunningClock({ since }: { since: number | null }) {
-  const t = useTranslations("Folder.chat.messageNav")
-  const tElapsed = useTranslations("Folder.chat.liveTurnStats")
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [])
-  return (
-    <span
-      data-testid="nav-running-clock"
-      className="flex shrink-0 items-center gap-1.5 text-2xs font-medium text-blue-600 tabular-nums dark:text-blue-400"
-    >
-      <span aria-hidden="true" className="relative flex size-1.5">
-        <span className="absolute inline-flex size-full animate-ping rounded-full bg-blue-500 opacity-60 motion-reduce:hidden" />
-        <span className="relative inline-flex size-1.5 rounded-full bg-blue-500" />
-      </span>
-      {since != null ? (
-        <span aria-hidden="true">
-          {formatElapsedLabel(now - since, tElapsed)}
-        </span>
-      ) : null}
-      <span className={cn(since != null && "sr-only")}>{t("running")}</span>
     </span>
   )
 }
@@ -734,7 +701,6 @@ const MessageNavRow = memo(function MessageNavRow({
   current,
   revealing,
   running,
-  runningSince,
   folderPath,
   openDiffs,
   view,
@@ -751,7 +717,6 @@ const MessageNavRow = memo(function MessageNavRow({
   revealing: boolean
   /** The agent is answering this message now. */
   running: boolean
-  runningSince: number | null
   folderPath: string | undefined
   openDiffs: Readonly<Record<string, boolean>>
   view: DiffViewMode
@@ -825,11 +790,7 @@ const MessageNavRow = memo(function MessageNavRow({
             </span>
           )}
         </span>
-        {running ? (
-          <span className="flex h-5 shrink-0 items-center">
-            <RunningClock since={runningSince} />
-          </span>
-        ) : expandable ? (
+        {expandable ? (
           <RowEnd agentCount={agentCount} fileCount={fileCount} />
         ) : sentAt != null ? (
           // Nothing to sum up or open: when it was sent, at the row's end,

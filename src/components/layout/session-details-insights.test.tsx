@@ -751,14 +751,13 @@ describe("SessionDetailsInsights", () => {
         nav: {
           count: 2,
           entries: [navEntry("u1", 1), navEntry("u2", 2)],
-          running: { turnId: "u2", startedAt: null },
+          running: { turnId: "u2" },
         },
       })
     )
     renderPanel()
     const running = screen.getByTestId("nav-running")
     expect(running).toHaveTextContent("message 2")
-    expect(running).toHaveTextContent("Running")
   })
 
   // The icon on the rows' left column, so each title lines up with the

@@ -244,15 +244,12 @@ beforeEach(() => {
 
 describe("MessageNavList", () => {
   describe("while the agent answers a message", () => {
-    const running = { turnId: "u3", startedAt: Date.now() - 65_000 }
+    const running = { turnId: "u3" }
 
-    it("lists that message first, its clock running", () => {
+    it("lists that message first", () => {
       renderList({ running })
       const pinned = screen.getByTestId("nav-running")
       expect(pinned).toHaveTextContent("delete a file")
-      expect(within(pinned).getByTestId("nav-running-clock")).toHaveTextContent(
-        /1m [56]s/
-      )
       // First in the list, and listed once.
       const labels = screen
         .getAllByTestId("nav-message")
@@ -285,11 +282,22 @@ describe("MessageNavList", () => {
       expect(closed.querySelectorAll(".border-b")).toHaveLength(0)
     })
 
-    it("says it is running in words for a screen reader", () => {
+    // No clock: its row ends in what its round did so far, as any other's.
+    it("ends its row in its round's counts, not a clock", () => {
       renderList({ running })
-      expect(
-        within(screen.getByTestId("nav-running-clock")).getByText("Running")
-      ).toHaveClass("sr-only")
+      const pinned = screen.getByTestId("nav-running")
+      const row = within(pinned).getByTestId("nav-message")
+      expect(within(row).getByText("1 file")).toHaveClass("sr-only")
+      expect(row).not.toHaveTextContent(/\d+s\b/)
+    })
+
+    it("numbers it in the theme colour", () => {
+      renderList({ running })
+      const pill = within(
+        within(screen.getByTestId("nav-running")).getByTestId("nav-message")
+      ).getByText("3")
+      expect(pill).toHaveClass("bg-primary/15", "text-primary")
+      expect(pill.className).not.toMatch(/blue/)
     })
 
     it("goes back to its place once it is done", () => {
@@ -313,7 +321,7 @@ describe("MessageNavList", () => {
     })
 
     it("lists nothing first for a message it doesn't hold", () => {
-      renderList({ running: { turnId: "elsewhere", startedAt: null } })
+      renderList({ running: { turnId: "elsewhere" } })
       expect(screen.queryByTestId("nav-running")).not.toBeInTheDocument()
     })
   })
@@ -916,7 +924,7 @@ describe("MessageNavList", () => {
       renderList(
         {
           currentTurnId: "u3",
-          running: { turnId: "u3", startedAt: null },
+          running: { turnId: "u3" },
         },
         { scrollElement: area }
       )

@@ -328,11 +328,7 @@ describe("MessageListView insights", () => {
         insightsInSidebar
       />
     )
-    // No live reply yet: counted from when the message was sent.
-    expect(published()?.nav.running).toEqual({
-      turnId: "u2",
-      startedAt: Date.parse(TURNS[2].timestamp),
-    })
+    expect(published()?.nav.running).toEqual({ turnId: "u2" })
   })
 
   it("counts the messages above a loaded window", () => {

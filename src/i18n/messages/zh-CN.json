@@ -4347,7 +4347,6 @@
         "expand": "展开",
         "currentMessage": "当前消息",
         "scrollToCurrent": "滚动到当前消息（#{ordinal}）",
-        "running": "进行中",
         "total": "共 {count} 条"
       },
       "replyArtifacts": {

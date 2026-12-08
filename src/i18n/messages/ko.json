@@ -4347,7 +4347,6 @@
         "expand": "펼치기",
         "currentMessage": "현재 메시지",
         "scrollToCurrent": "현재 메시지(#{ordinal})로 스크롤",
-        "running": "진행 중",
         "total": "총 {count}개"
       },
       "replyArtifacts": {

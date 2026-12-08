@@ -1356,7 +1356,7 @@ function navInsights() {
       // `&turn=running`: the agent is still on the last message.
       running:
         params.get("turn") === "running" && lastEntry
-          ? { turnId: lastEntry.turnId, startedAt: Date.now() - 83_000 }
+          ? { turnId: lastEntry.turnId }
           : null,
     },
     plan: {

@@ -4347,7 +4347,6 @@
         "expand": "Développer",
         "currentMessage": "Message actuel",
         "scrollToCurrent": "Faire défiler jusqu’au message actuel (#{ordinal})",
-        "running": "En cours",
         "total": "{count, plural, one {# message} other {# messages}}"
       },
       "replyArtifacts": {

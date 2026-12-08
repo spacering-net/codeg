@@ -4347,7 +4347,6 @@
         "expand": "展開",
         "currentMessage": "目前訊息",
         "scrollToCurrent": "捲動到目前訊息（#{ordinal}）",
-        "running": "進行中",
         "total": "共 {count} 則"
       },
       "replyArtifacts": {
