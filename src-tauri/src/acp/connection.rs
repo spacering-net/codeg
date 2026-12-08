@@ -1398,6 +1398,44 @@ fn session_establishment_is_retryable(e: &agent_client_protocol::Error) -> bool 
     agent_still_starting(e) || codex_session_has_active_writer(e)
 }
 
+/// Whether `e` is the adapter's word that the process it drives is gone.
+///
+/// claude-agent-acp answers a `session/new` whose Claude child died with
+/// `Process exited with exit code: 0xffffffff` followed by its own phase log
+/// (`[session/create] phase=...`), and the ACP bridge renders that stderr
+/// through `Internal error`.
+///
+/// A session that was never created cannot be "lost", and the adapter itself is
+/// still answering, so one more request is worth making: it may drive a fresh
+/// child. A second death is the agent's own problem, and the person gets a
+/// sentence instead of the dump ([`establishment_failure_for_person`]).
+fn agent_process_died(e: &agent_client_protocol::Error) -> bool {
+    let text = e.to_string().to_lowercase();
+    text.contains("process exited with exit code")
+        || text.contains("process exited unexpectedly")
+        || text.contains("process has exited")
+}
+
+/// Hand a person a sentence they can act on when establishment failed because
+/// the agent's process died, instead of the agent's own stderr dump.
+///
+/// The dump is the whole bug report - phase timings plus the exit code - so it
+/// goes to the log at `warn`, where a report can still find it, and not to the
+/// composer. Every other failure keeps its own text: those are the diagnoses
+/// `tag_new_session_failure` reads downstream, and this class is not one.
+fn establishment_failure_for_person(
+    e: agent_client_protocol::Error,
+) -> agent_client_protocol::Error {
+    if !agent_process_died(&e) {
+        return e;
+    }
+    tracing::warn!("[ACP] the agent's process stopped while the session was opening: {e}");
+    agent_client_protocol::util::internal_error(
+        "The agent stopped while the session was starting, and a second try did not bring \
+         it back. Send your message again, or start a new session.",
+    )
+}
+
 /// Whether codex-acp refused to open the session because another codex process
 /// still holds it as its writer (`data.reason == "thread_active_writer"`, shown
 /// as "This Codex session is in use by another Codex client").
@@ -1444,6 +1482,9 @@ where
 {
     let mut delay = AGENT_STARTUP_RETRY_FIRST_DELAY;
     let mut attempt = 1u32;
+    // A dead child is repeated once, not until the deadline: the second death
+    // is the agent's, and waiting for more of them only delays the sentence.
+    let mut process_death_retries = 1u32;
     loop {
         match unless_cancelled(handshake, call()).await? {
             Ok(value) => return Ok(Ok(value)),
@@ -1467,7 +1508,28 @@ where
                 }
                 delay = (delay * 2).min(AGENT_STARTUP_RETRY_MAX_DELAY);
             }
-            Err(e) => return Ok(Err(e)),
+            Err(e)
+                if agent_process_died(&e)
+                    && process_death_retries > 0
+                    && tokio::time::Instant::now() + delay <= deadline =>
+            {
+                process_death_retries -= 1;
+                tracing::warn!(
+                    "[ACP] the agent's process stopped before the session existed; asking \
+                     once more in {delay:?}: {e}"
+                );
+                if handshake
+                    .run_until_cancelled(tokio::time::sleep(delay))
+                    .await
+                    .is_none()
+                {
+                    return Err(agent_client_protocol::util::internal_error(
+                        HANDSHAKE_CANCELLED_SENTINEL,
+                    ));
+                }
+                delay = (delay * 2).min(AGENT_STARTUP_RETRY_MAX_DELAY);
+            }
+            Err(e) => return Ok(Err(establishment_failure_for_person(e))),
         }
     }
 }
@@ -41321,6 +41383,60 @@ mod tests {
             )),
             "{emitted:#?}"
         );
+    }
+
+    /// What claude-agent-acp answers when the Claude process it drives dies
+    /// while the session is being created: its own phase log, then the code.
+    fn claude_died_while_creating() -> agent_client_protocol::Error {
+        agent_client_protocol::util::internal_error(
+            "Process exited with exit code: 0xffffffff: [session/create] \
+             sessionId=512e5a4d phase=register durationMs=23 totalMs=433",
+        )
+    }
+
+    /// A dead child is asked once more: the adapter is still there, and a fresh
+    /// request may drive a fresh one.
+    #[tokio::test]
+    async fn a_dead_agent_child_is_asked_once_more() {
+        let handshake = CancellationToken::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let calls = std::cell::Cell::new(0u32);
+        let out = retry_session_establishment(&handshake, deadline, || {
+            calls.set(calls.get() + 1);
+            async { Err::<(), _>(claude_died_while_creating()) }
+        })
+        .await
+        .expect("the handshake was not cancelled");
+        assert_eq!(calls.get(), 2, "one more try, not a ladder");
+        let text = out.expect_err("it still failed").to_string();
+        assert!(
+            text.contains("The agent stopped while the session was starting"),
+            "the person gets a sentence: {text}"
+        );
+        assert!(
+            !text.contains("0xffffffff") && !text.contains("session/create"),
+            "the dump stays out of the composer: {text}"
+        );
+    }
+
+    /// Every other refusal keeps its own text and its own retry rules: this is
+    /// the arm that must not start repeating permanent failures.
+    #[tokio::test]
+    async fn a_failure_that_is_not_a_dead_child_is_not_repeated() {
+        let handshake = CancellationToken::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let calls = std::cell::Cell::new(0u32);
+        let out = retry_session_establishment(&handshake, deadline, || {
+            calls.set(calls.get() + 1);
+            async { Err::<(), _>(agent_client_protocol::util::internal_error("no such model")) }
+        })
+        .await
+        .expect("the handshake was not cancelled");
+        assert_eq!(calls.get(), 1);
+        assert!(out
+            .expect_err("it failed")
+            .to_string()
+            .contains("no such model"));
     }
 
     /// The control: a failure without a reason still falls back to a new
