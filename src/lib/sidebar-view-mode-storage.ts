@@ -16,6 +16,7 @@ const SECTION_ORDER_KEY = "workspace:sidebar-section-order"
 const SECTION_COLLAPSED_KEY = "workspace:sidebar-section-collapsed"
 const CONVERSATION_EXPANDED_KEY = "workspace:sidebar-conversation-expanded"
 const TAG_FILTER_KEY = "workspace:sidebar-tag-filter"
+const EXTENSION_VIEW_KEY = "workspace:sidebar-extension-view"
 export const RECENT_GROUPING_MODE_KEY = "workspace:sidebar-recent-grouping-mode"
 
 export type SidebarSortMode = "created" | "updated"
@@ -609,6 +610,39 @@ export function saveRecentGroupingMode(mode: SidebarRecentGroupingMode): void {
   if (typeof window === "undefined") return
   try {
     localStorage.setItem(RECENT_GROUPING_MODE_KEY, mode)
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The sidebar view chosen in the display options (plan §8.5 `sidebarViews`):
+ * an extension view's key `ext:<instance>:<view>`, or `null` for the
+ * conversation list (the default). Kept while the extension is away
+ * (disabled, reloading, uninstalled, extensions off) so the view comes back
+ * with it (plan deltas D47); only choosing the conversation list clears it.
+ * Local to this device, like the other sidebar preferences here (D78).
+ */
+export function loadExtensionSidebarView(): string | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = localStorage.getItem(EXTENSION_VIEW_KEY)
+    return raw !== null && isExtensionKey(raw) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+/** Store the chosen sidebar view; `null` (or anything that is not an
+ *  extension key) goes back to the conversation list. */
+export function saveExtensionSidebarView(key: string | null): void {
+  if (typeof window === "undefined") return
+  try {
+    if (key !== null && isExtensionKey(key)) {
+      localStorage.setItem(EXTENSION_VIEW_KEY, key)
+    } else {
+      localStorage.removeItem(EXTENSION_VIEW_KEY)
+    }
   } catch {
     /* ignore */
   }

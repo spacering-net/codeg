@@ -822,10 +822,17 @@ export function Sidebar() {
             : undefined
         }
       >
+        {/* An extension's sidebar view takes the list's place (plan §8.5).
+            The list stays mounted, hidden by itself while the view shows,
+            so its scroll, expansion and `listRef` survive the switch. */}
         {activeExtensionView ? (
           <ExtensionSidebarView panelKey={activeExtensionView} />
-        ) : null}
-        <SidebarTagFilterBar filter={tagFilter} onChange={handleSetTagFilter} />
+        ) : (
+          <SidebarTagFilterBar
+            filter={tagFilter}
+            onChange={handleSetTagFilter}
+          />
+        )}
         <SidebarConversationList
           ref={listRef}
           showCompleted={showCompleted}
