@@ -8933,8 +8933,10 @@ describe("AcpConnectionsProvider retry banner (turn_retrying)", () => {
     })
 
     const conn = h.store!.getConnection(TAB)!
+    // What is left ends a paragraph: the continued reply streams on into this
+    // block and must not run into it (nor onto a closing code fence).
     expect(conn.liveMessage!.content).toEqual([
-      { type: "text", text: "Working on it." },
+      { type: "text", text: "Working on it.\n\n" },
     ])
     expect(conn.claudeApiRetry?.error).toBe(account)
   })

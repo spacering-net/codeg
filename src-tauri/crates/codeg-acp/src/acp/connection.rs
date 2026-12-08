@@ -17263,6 +17263,10 @@ async fn run_conversation_loop(
                                              ({attempt}/{max})",
                                             round.failure.transient
                                         );
+                                        let echoed = probe.streamed_whole(&round.failure.text);
+                                        if echoed {
+                                            agy_retry.echo_cut_at = Some(round.position);
+                                        }
                                         emit_with_state(
                                             state,
                                             emitter,
@@ -17279,8 +17283,7 @@ async fn run_conversation_loop(
                                                 // The chunk that told it is no
                                                 // reply: the continued run's
                                                 // reply must not follow it.
-                                                echoed_in_reply: probe
-                                                    .streamed_whole(&round.failure.text),
+                                                echoed_in_reply: echoed,
                                             },
                                         )
                                         .await;
@@ -17306,8 +17309,15 @@ async fn run_conversation_loop(
                                             agy_retry.sent
                                         );
                                     }
+                                    // The chunk that told it streamed, even
+                                    // when the retry has cut it already (a
+                                    // continue that found the session moved
+                                    // on): the record still says so, which
+                                    // is what marks this `end_turn` failed.
+                                    let echoed = probe.streamed_whole(&round.failure.text)
+                                        || agy_retry.echo_cut_at == Some(round.position);
                                     terminal_failure =
-                                        Some(antigravity_turn_failure(&sid.0, round, &probe));
+                                        Some(antigravity_turn_failure(&sid.0, round, echoed));
                                 }
                             }
                             if let Some(record) = &terminal_failure {
@@ -19846,6 +19856,11 @@ const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &[400, 50, 50];
 struct AntigravityRetry {
     /// Continues sent so far in this turn.
     sent: usize,
+    /// The position of the failure whose reply chunk the last retry cut
+    /// (`TurnRetrying::echoed_in_reply`). Ending the turn on that same failure
+    /// after all, its record is still `echoed_in_reply`: the flag is what
+    /// tells the CLI and the assistant engine an `end_turn` failed.
+    echo_cut_at: Option<usize>,
     /// Set by a [`continue_after_antigravity_failure`] that found the session
     /// had moved on and sent nothing: the turn then ends on what the
     /// trajectory holds, and a failure stored since (the woken run's, or a
@@ -19857,6 +19872,7 @@ impl AntigravityRetry {
     fn new() -> Self {
         Self {
             sent: 0,
+            echo_cut_at: None,
             moved_on: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -21743,7 +21759,7 @@ fn reclassify_codex_spend_limit(record: &mut SessionFailureRecord) {
 fn antigravity_turn_failure(
     session_id: &str,
     round: crate::parsers::antigravity::RoundFailure,
-    probe: &TurnOutputProbe,
+    echoed_in_reply: bool,
 ) -> SessionFailureRecord {
     let crate::parsers::antigravity::RoundFailure {
         position, failure, ..
@@ -21756,7 +21772,7 @@ fn antigravity_turn_failure(
         revision: 1,
         category: failure.category.to_string(),
         severity: "error".to_string(),
-        echoed_in_reply: probe.streamed_whole(&failure.text),
+        echoed_in_reply,
         title: failure.text,
         details: None,
         actions: Vec::new(),
@@ -56229,6 +56245,10 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert_eq!(failures[0].title, AGY_NOT_FOUND_TEXT);
         assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
+        // Its chunk went with the retry, yet the record still says it was
+        // told as reply text: that is what marks this `end_turn` failed for
+        // `codeg-cli` and the assistant engine.
+        assert!(failures[0].echoed_in_reply);
         assert_eq!(
             turn_completes(&agy.seen),
             vec![(end, "end_turn".to_string())]

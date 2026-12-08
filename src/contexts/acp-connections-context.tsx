@@ -1841,12 +1841,18 @@ function ensureLiveMessage(prev: LiveMessage | null): LiveMessage {
  * (Antigravity's citation notice) stays — and the block goes once nothing is
  * left. Returned as is (same reference) when there is no such occurrence.
  *
+ * With `continued` (a retry: the agent is about to be asked to continue, and
+ * its reply streams on into this block) what is left ends a paragraph, so the
+ * continued reply neither runs into the text before it nor lands on a line it
+ * would break (a closing code fence).
+ *
  * The backend's `drop_echoed_failure_text` (`acp/session_state.rs`) is the
  * same rule, so a snapshot and a watching client agree; keep them in step.
  */
 export function dropEchoedFailureText(
   content: LiveContentBlock[],
-  message: string
+  message: string,
+  continued = false
 ): LiveContentBlock[] {
   const account = message.trim()
   if (!account) return content
@@ -1864,7 +1870,8 @@ export function dropEchoedFailureText(
   if (at < 0) return content
   const before = block.text.slice(0, at).trimEnd()
   const after = block.text.slice(at + account.length).trimStart()
-  const rest = before && after ? `${before}\n\n${after}` : before || after
+  const joined = before && after ? `${before}\n\n${after}` : before || after
+  const rest = joined && continued ? `${joined.trimEnd()}\n\n` : joined
   return rest
     ? content.map((b, i) => (i === index ? { ...block, text: rest } : b))
     : content.filter((_, i) => i !== index)
@@ -3485,7 +3492,8 @@ function connectionsReducer(
       if (action.echoedText && liveMessage) {
         const content = dropEchoedFailureText(
           liveMessage.content,
-          action.echoedText
+          action.echoedText,
+          true
         )
         if (content !== liveMessage.content) {
           liveMessage = { ...liveMessage, content }
