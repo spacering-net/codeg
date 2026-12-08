@@ -113,7 +113,7 @@ tauri-plugin-notification = { version = "2" }
 tauri-plugin-opener = { version = "2" }
 tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
 toml = { version = "0.8" }
-zip = { version = "2" }
+zip = { version = "9" }
 
 # Tauri boxes an async command's future before spawning it only when tauri
 # itself is compiled with debug assertions (`InvokeResolver::
@@ -340,7 +340,7 @@ bzip2 = "0.5"
 # only decodes (`zstd::stream::decode_all` walks concatenated frames to EOF).
 zstd = "0.13"
 tar = "0.4"
-zip = "2"
+zip = "9"
 regex = "1"
 portable-pty = "0.8"
 urlencoding = "2"

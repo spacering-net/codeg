@@ -7,17 +7,34 @@ overrides:
   # ansi-to-react (latest 6.2.6) still declares ^3, which has quadratic scans
   # in match(); the factory/tlds() API it calls is unchanged in 5.x.
   ansi-to-react>linkify-it: ^5.0.2
-  # monaco-editor (latest 0.57.0) pins dompurify 3.4.15 exactly, inside the
-  # advisories fixed in 3.4.17. Monaco never imports this package: it ships its
-  # own DOMPurify 3.4.15 in esm/ and min/, so this moves only the installed
-  # copy; the one the editor runs changes with a monaco release.
-  monaco-editor>dompurify: ^3.4.17
-  # shadcn (latest 4.23.0) still declares ts-morph ^26, whose @ts-morph/common
-  # 0.27 asks for minimatch ^10; every 10.x is inside GHSA-g3hv-75wg-m249
-  # (fixed in 11.0.1). @ts-morph/common only calls `minimatch(path, pattern)`,
-  # which 11.x keeps; ts-morph 28 (the line on minimatch 11) is a major the
-  # shadcn CLI has not moved to.
-  "@ts-morph/common>minimatch": ^11.0.1
+  # Everything <3.5.0 is inside GHSA-hrxw-jjj6-2g2j / GHSA-qm7q-q8h9-jg8q
+  # (SAFE_FOR_TEMPLATES bypasses). mermaid ^3.3.3 imports this package at
+  # runtime (dist/mermaid.core.mjs), so this is the copy diagrams sanitize
+  # with. monaco-editor 0.57.0 pins 3.4.15 exactly (0.58.0 pins 3.4.17) but
+  # never imports it: it ships its own DOMPurify in esm/ and min/, so for
+  # monaco this moves only the installed copy; the one the editor runs changes
+  # with a release.
+  dompurify: ^3.5.1
+  # cross-spawn <7.1.1 has Windows command/argument injection (GHSA-ghv9-86vm-
+  # 4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f). Every dependent (eslint,
+  # execa 5 and 9 via the shadcn CLI) declares ^7.0.x, so this stays in range.
+  cross-spawn: ^7.1.2
+  # shadcn 4.23 declares ts-morph ^26, whose @ts-morph/common 0.27 asks for
+  # minimatch ^10; every 10.x is inside GHSA-g3hv-75wg-m249 (fixed in 11.0.1),
+  # and 11.0.0–11.0.7 are inside GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 and
+  # GHSA-hqmv-qgp3-jx75 (fixed in 11.0.8). @ts-morph/common only calls
+  # `minimatch(path, pattern)`, which 11.x keeps. shadcn 4.24 moved to
+  # ts-morph 28 (the line on minimatch 11).
+  "@ts-morph/common>minimatch": ^11.0.8
+  # Same advisories: @typescript-eslint/typescript-estree <8.75 (pulled in by
+  # eslint-config-next's typescript-eslint ^8) asks for minimatch ^10. It only
+  # calls the named `minimatch(path, pattern, { dot })` export, which 11.x
+  # keeps; 8.75 itself moved to ^11.0.1. `pnpm update` can't be used to lift
+  # it: in pnpm 11 it re-resolves unrelated subtrees down to older versions.
+  "@typescript-eslint/typescript-estree>minimatch": ^11.0.8
+  # jsdom (test-only) declares ws ^8.18; <8.23.0 is inside GHSA-37g9-w4hg-h9qr
+  # (memory exhaustion via unbounded automatic pong responses).
+  jsdom>ws: ^8.23.1
 
 allowBuilds:
   "@parcel/watcher": true
