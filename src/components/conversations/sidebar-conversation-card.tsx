@@ -910,6 +910,9 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
               variant="context"
               conversationId={conversation.id}
               folderId={conversation.folder_id}
+              // A panel the action opens sees the current conversation:
+              // open this row's first, the way its click does.
+              onOpenConversation={handleClick}
             />
             <ContextMenuSeparator />
             <ContextMenuItem
