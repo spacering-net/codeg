@@ -7,7 +7,9 @@ afterEach(() => vi.unstubAllGlobals())
 
 function setup() {
   const fonts = Object.assign(new EventTarget(), {
-    load: vi.fn<() => Promise<object[]>>().mockResolvedValue([]),
+    load: vi
+      .fn<(font: string, text?: string) => Promise<object[]>>()
+      .mockResolvedValue([]),
     ready: Promise.resolve(),
   })
   vi.stubGlobal("document", { fonts })
@@ -43,8 +45,11 @@ describe("Monaco font metrics", () => {
   it("leaves system fonts and unrelated UI font loads alone", async () => {
     const { fonts, api, open } = setup()
     open("monospace")
+    const probes = fonts.load.mock.calls.length
     fonts.dispatchEvent(new Event("loading"))
+    fonts.dispatchEvent(new Event("loadingdone"))
     await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fonts.load).toHaveBeenCalledTimes(probes)
     expect(api.remeasureFonts).not.toHaveBeenCalled()
   })
 
@@ -69,12 +74,28 @@ describe("Monaco font metrics", () => {
 
   it("keeps the fallback if the editor font fails to load, and retries on reopen", async () => {
     const { fonts, api, open } = setup()
-    fonts.load.mockRejectedValueOnce(new Error("font unavailable"))
+    fonts.load.mockRejectedValue(new Error("font unavailable"))
     open("CustomFont, monospace")
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(api.remeasureFonts).not.toHaveBeenCalled()
-    fonts.load.mockResolvedValueOnce([{}])
+    fonts.load.mockResolvedValue([{}])
     open("CustomFont, monospace")
     await vi.waitFor(() => expect(api.remeasureFonts).toHaveBeenCalledTimes(1))
+  })
+
+  it("remeasures a face that loaded even if another glyph's face failed", async () => {
+    const { fonts, api, open } = setup()
+    const latin = {}
+    fonts.load.mockImplementation((_font, text) =>
+      text === "n"
+        ? Promise.resolve([latin])
+        : Promise.reject(new Error("fullwidth face unavailable"))
+    )
+    open('"Custom Mono", monospace')
+    await vi.waitFor(() => expect(api.remeasureFonts).toHaveBeenCalledTimes(1))
+    expect(fonts.load).toHaveBeenCalledWith(
+      'normal 15px "Custom Mono", monospace',
+      "n"
+    )
   })
 })

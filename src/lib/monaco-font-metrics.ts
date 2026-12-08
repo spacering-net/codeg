@@ -15,17 +15,17 @@ export function observeEditorFonts(monaco: Monaco) {
       const { fontFamily, fontSize, fontWeight } = editor.getOption(
         EditorOption.fontInfo
       )
-      let faces: FontFace[]
-      try {
-        // Sample the halfwidth and fullwidth glyphs Monaco uses for columns.
-        faces = await fonts.load(
-          `${fontWeight} ${fontSize}px ${fontFamily}`,
-          "nｍ"
-        )
-      } catch {
-        // The editor continues using the fallback if the font is unavailable.
-        return
-      }
+      const font = `${fontWeight} ${fontSize}px ${fontFamily}`
+      // Sample the halfwidth and fullwidth glyphs Monaco uses for columns one
+      // at a time: `load` rejects if any matching face fails, which would hide
+      // a face that did load for the other glyph. A glyph whose face is
+      // unavailable keeps the fallback metrics Monaco already measured.
+      const results = await Promise.allSettled(
+        ["n", "ｍ"].map((glyph) => fonts.load(font, glyph))
+      )
+      const faces = results.flatMap((result) =>
+        result.status === "fulfilled" ? result.value : []
+      )
       // System fonts return no faces. Diff panes and reopened files can share
       // the same face and Monaco's font metrics cache.
       if (!faces.some((face) => !measured.has(face))) return
