@@ -604,8 +604,13 @@ pub async fn activate(
     if !lease.token.is_valid() {
         return Ok(ActivationResult::Superseded);
     }
+    // Noted before the first await, then again with what is coming once
+    // it was read (a fresh install's record already says enabled).
+    note_switch(ctx, lease, None);
     let coming = coming_spec(ctx, &lease.instance).await;
-    note_switch(ctx, lease, coming.as_ref());
+    if coming.is_some() {
+        note_switch(ctx, lease, coming.as_ref());
+    }
     let result = activate_noted(ctx, lease, cause).await;
     settle_switch(
         lease,
@@ -1233,6 +1238,10 @@ pub async fn switch_revision(
                 return Err(error);
             }
         }
+    } else {
+        // Deliberately not started (disabled, stopping, or its settings
+        // need repair): the update succeeded, nothing failed (E2Efix5).
+        settle_switch(lease, SwitchEnd::Done);
     }
     Ok(InstallConfirmResponse {
         id,

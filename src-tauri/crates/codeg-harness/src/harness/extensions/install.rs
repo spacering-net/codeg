@@ -519,6 +519,9 @@ async fn commit(
         Some(ExistingChange::ReplaceSource) => SwitchOp::ReplaceSource,
     };
     let lease = transition::acquire(ctx, &instance, op).await?;
+    // Before anything is written or drained (E2Efix5): the hook chain waits
+    // for the instance while nothing of it is current.
+    transition::note_switch(ctx, &lease, None);
     transition::set_switch_target(ctx, &lease, pending.staged.manifest.version.to_string());
     transition::announce(ctx, Some(&instance));
     // Reinstalling the same tree may replace a damaged directory: what runs

@@ -367,8 +367,11 @@ impl Drop for StartingMark<'_> {
                 entry.starting_token = None;
                 let published =
                     self.published || entry.last_published.as_ref() == Some(&self.activation);
+                // A stop that took the switch over wins over a failure (the
+                // transport's cleanup may have revoked an early publication
+                // before the stop's drain got to it).
                 let withdrawn = !self.token.is_valid();
-                if withdrawn && !published {
+                if withdrawn {
                     remember_stopped(entry, &self.activation);
                 } else if self.failed || !published {
                     if entry.failed_starts.len() >= FAILED_STARTS_KEPT {
