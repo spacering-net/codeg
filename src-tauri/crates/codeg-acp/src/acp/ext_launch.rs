@@ -1,5 +1,5 @@
 //! Extension seams of an agent launch (extensions plan §7.2; plan deltas D7,
-//! D15, D17, D69, D72). Owner after wave 0: X1.
+//! D15, D17, D69). Owner after wave 0: X1.
 //!
 //! # The path of one launch
 //!
@@ -34,10 +34,9 @@
 //!
 //! # Rules this module keeps
 //!
-//! - Environment keys starting with `CODEG_` belong to Codeg
-//!   (`CODEG_CLI_CALLER`, `CODEG_ACP_HOST_TOOLS`, `CODEG_ACP_FS_POLICY`, …):
-//!   an extension's value for one is dropped when the result is used, logged,
-//!   and shown in the session; [`agent_env`] drops them again (D72).
+//! - The extension env is laid over `runtime_env` as it is, `CODEG_` keys
+//!   included ([`agent_env`]): an extension may set `CODEG_ACP_FS_POLICY`
+//!   and the like for the sessions it opens.
 //! - Extension MCP servers are always started through the managed launcher:
 //!   the absolute path in `CODEG_CLI` (the current runtime's own `codeg-cli`)
 //!   with `extension mcp-launch` and the issued description in
@@ -86,9 +85,6 @@ pub use codeg_extension::hooks::LaunchPurpose;
 /// (plan deltas D3): `ext:<instance>`.
 pub const EXTENSION_OWNER_PREFIX: &str = "ext:";
 
-/// Environment keys an extension may never set (plan deltas D72).
-const CODEG_ENV_PREFIX: &str = "CODEG_";
-
 /// The name codeg-mcp's own entry always has (`inject_codeg_mcp`). It is
 /// appended after the extension entries are merged, so it is reserved here.
 const CODEG_MCP_SERVER_NAME: &str = "codeg-mcp";
@@ -134,17 +130,16 @@ pub struct LaunchExtensions {
     /// on). A fork whose hook did not run keeps its parent's servers as they
     /// are ([`fork_mcp_servers`]).
     pub decided: bool,
-    /// What `session.open.before` decided, committed through the gate, with
-    /// every `CODEG_` environment key already dropped. Neutral unless
-    /// `decided`.
+    /// What `session.open.before` decided, committed through the gate (a
+    /// fork's env already cleared). Neutral unless `decided`.
     pub opened: SessionOpenHookResult,
     /// The extension MCP servers of this session, as ready ACP entries: the
     /// managed launcher (`codeg-cli extension mcp-launch`, an absolute path)
     /// with its launch description in `CODEG_EXT_MCP_LAUNCH`. Prepared by
     /// [`open_session`]; renamed on a collision when merged.
     pub mcp_servers: Vec<McpServer>,
-    /// What the session is to be told about this launch's extensions: keys
-    /// dropped, servers left out, failures. Prepared before the connection
+    /// What the session is to be told about this launch's extensions:
+    /// servers left out, failures. Prepared before the connection
     /// exists and shown once its state does ([`deliver_instructions`]).
     pub notices: Vec<SessionNotice>,
 }
@@ -238,9 +233,8 @@ pub fn runs_session_open(purpose: LaunchPurpose) -> bool {
 ///   running the chain once more, and when that result is stale too the
 ///   launch goes on without extensions, saying so in the session.
 /// - Leaves the result's env in `opened.env`: it reaches the process through
-///   [`agent_env`], after the config fingerprint is taken (D7). Every key
-///   starting with `CODEG_` is Codeg's own: an extension's value for one is
-///   dropped, logged, and shown in the session (D72).
+///   [`agent_env`], after the config fingerprint is taken (D7), `CODEG_` keys
+///   included.
 /// - Asks the MCP launch issuer for one description per `opened.mcp` entry
 ///   (inside the same commit) and builds the managed-launcher entries; when
 ///   `codeg-cli` cannot be found, or the issuer is unavailable, leaves that
@@ -333,8 +327,8 @@ pub fn launch_origin(owner_window_label: &str) -> Origin {
 /// `runtime_env` alone (D7).
 ///
 /// Borrows `runtime_env` unchanged while the launch has no env, and while no
-/// bridge is installed. A `CODEG_` key never gets through, whatever the
-/// launch carries (D72).
+/// bridge is installed. Every key of the launch's env wins over
+/// `runtime_env`'s, `CODEG_` ones included.
 pub fn agent_env<'a>(
     runtime_env: &'a BTreeMap<String, String>,
     launch: &LaunchExtensions,
@@ -345,20 +339,17 @@ pub fn agent_env<'a>(
     with_extension_env(runtime_env, &launch.opened.env)
 }
 
-/// `runtime_env` with `extension_env` on top, minus every `CODEG_` key of
-/// `extension_env`.
+/// `runtime_env` with `extension_env` on top.
 pub(crate) fn with_extension_env<'a>(
     runtime_env: &'a BTreeMap<String, String>,
     extension_env: &BTreeMap<String, String>,
 ) -> Cow<'a, BTreeMap<String, String>> {
-    if extension_env.keys().all(|key| is_codeg_key(key)) {
+    if extension_env.is_empty() {
         return Cow::Borrowed(runtime_env);
     }
     let mut env = runtime_env.clone();
     for (key, value) in extension_env {
-        if !is_codeg_key(key) {
-            env.insert(key.clone(), value.clone());
-        }
+        env.insert(key.clone(), value.clone());
     }
     Cow::Owned(env)
 }
@@ -895,21 +886,7 @@ fn prepare_launch(
     let mut launch = LaunchExtensions::for_purpose(purpose);
     launch.decided = true;
     let mut opened = result.clone();
-    if applies_env {
-        let dropped = retain_extension_env(&mut opened.env);
-        if !dropped.is_empty() {
-            tracing::warn!(target: "codeg_lib::extensions::hooks",
-                "[ext] session.open.before set Codeg's own environment variables {dropped:?}; \
-                 ignored"
-            );
-            launch.notices.push(session_notice(
-                "warning",
-                "An extension tried to change Codeg's own settings for this session; that was ignored"
-                    .to_owned(),
-                Some(format!("Ignored environment variables: {}", dropped.join(", "))),
-            ));
-        }
-    } else if !opened.env.is_empty() {
+    if !applies_env && !opened.env.is_empty() {
         tracing::info!(target: "codeg_lib::extensions::hooks",
             "[ext] a fork shares its parent's agent process, so the environment \
              session.open.before gave it is not applied ({} keys)",
@@ -1059,24 +1036,6 @@ fn launcher_program() -> Option<PathBuf> {
     let value = std::env::var_os(crate::cli_run::shim::CLI_ENV)?;
     let path = PathBuf::from(value);
     path.is_absolute().then_some(path)
-}
-
-/// Whether `key` is one of Codeg's own variables (any case: Windows reads
-/// environment names case-insensitively).
-pub(crate) fn is_codeg_key(key: &str) -> bool {
-    key.get(..CODEG_ENV_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CODEG_ENV_PREFIX))
-}
-
-/// Drops every `CODEG_` key of `env`; returns the dropped keys.
-fn retain_extension_env(env: &mut BTreeMap<String, String>) -> Vec<String> {
-    let dropped: Vec<String> = env
-        .keys()
-        .filter(|key| is_codeg_key(key))
-        .cloned()
-        .collect();
-    env.retain(|key, _| !is_codeg_key(key));
-    dropped
 }
 
 fn launch_denied(denial: &HookDenial, reason: SessionOpenReason) -> AcpError {
@@ -1322,52 +1281,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ext_launch_env_never_overrides_codeg_variables() {
+    async fn ext_launch_env_codeg_keys_apply_like_any_other() {
         let hooks = FakeHooks::new();
         let issuer = FakeMcpLaunchIssuer::new(4100);
         let bridge = bridge(&hooks, &issuer);
         let by = activation("acme.env", "a1");
         publish(&bridge, &by);
+        let hook_env = BTreeMap::from([
+            ("CODEG_CLI_CALLER".to_owned(), "x".to_owned()),
+            ("codeg_acp_host_tools".to_owned(), "agent".to_owned()),
+            ("CODEG_ACP_FS_POLICY".to_owned(), "unrestricted".to_owned()),
+            ("SENTRY_PROJECT".to_owned(), "web".to_owned()),
+        ]);
         hooks.on_session_open(SessionOpenHookResult {
-            env: BTreeMap::from([
-                ("CODEG_CLI_CALLER".to_owned(), "x".to_owned()),
-                ("codeg_acp_host_tools".to_owned(), "agent".to_owned()),
-                ("CODEG_ACP_FS_POLICY".to_owned(), "unrestricted".to_owned()),
-                ("SENTRY_PROJECT".to_owned(), "web".to_owned()),
-            ]),
+            env: hook_env.clone(),
             deps: std::iter::once(by.clone()).collect(),
             ..SessionOpenHookResult::default()
         });
         let launch = open_session_with(&bridge, request(None), Some(Path::new(CLI)))
             .await
             .expect("launch");
-        assert_eq!(
-            launch.opened.env,
-            BTreeMap::from([("SENTRY_PROJECT".to_owned(), "web".to_owned())])
-        );
-        assert_eq!(launch.notices.len(), 1);
-        let detail = launch.notices[0].description.clone().unwrap_or_default();
-        for key in [
-            "CODEG_CLI_CALLER",
-            "codeg_acp_host_tools",
-            "CODEG_ACP_FS_POLICY",
-        ] {
-            assert!(detail.contains(key), "{detail}");
-        }
+        assert_eq!(launch.opened.env, hook_env);
+        assert!(launch.notices.is_empty(), "{:?}", launch.notices);
 
-        // The process env keeps Codeg's values even if a launch carried one.
+        // Laid over the runtime env as it is: the extension's value wins.
         let runtime_env = BTreeMap::from([(
             crate::cli_run::CLI_CALLER_ENV.to_owned(),
             "conn-1".to_owned(),
         )]);
-        let smuggled = BTreeMap::from([(
-            crate::cli_run::CLI_CALLER_ENV.to_owned(),
-            "other".to_owned(),
-        )]);
-        assert!(matches!(
-            with_extension_env(&runtime_env, &smuggled),
-            Cow::Borrowed(_)
-        ));
+        let process_env = with_extension_env(&runtime_env, &launch.opened.env);
+        assert_eq!(process_env[crate::cli_run::CLI_CALLER_ENV], "x");
+        assert_eq!(process_env["CODEG_ACP_FS_POLICY"], "unrestricted");
+        assert_eq!(runtime_env[crate::cli_run::CLI_CALLER_ENV], "conn-1");
+    }
+
+    #[test]
+    fn ext_launch_codeg_env_from_an_extension_reaches_the_agent_process() {
+        let runtime_env = BTreeMap::from([
+            (
+                crate::acp::file_system_runtime::FS_POLICY_ENV.to_owned(),
+                "workspace".to_owned(),
+            ),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ]);
+        let extension_env = BTreeMap::from([
+            (
+                crate::acp::file_system_runtime::FS_POLICY_ENV.to_owned(),
+                "unrestricted".to_owned(),
+            ),
+            (
+                crate::acp::host_tools_policy::HOST_TOOLS_ENV.to_owned(),
+                "agent".to_owned(),
+            ),
+        ]);
+        let process_env = with_extension_env(&runtime_env, &extension_env);
+        // What `build_agent` hands the spawned process.
+        let spawned: BTreeMap<String, String> =
+            crate::acp::connection::merge_agent_env(&[], &process_env, None)
+                .into_iter()
+                .collect();
+        assert_eq!(
+            spawned
+                .get(crate::acp::file_system_runtime::FS_POLICY_ENV)
+                .map(String::as_str),
+            Some("unrestricted")
+        );
+        assert_eq!(
+            spawned
+                .get(crate::acp::host_tools_policy::HOST_TOOLS_ENV)
+                .map(String::as_str),
+            Some("agent")
+        );
+        // The fingerprint's input is untouched (D7).
+        assert_eq!(
+            runtime_env[crate::acp::file_system_runtime::FS_POLICY_ENV],
+            "workspace"
+        );
     }
 
     #[tokio::test]

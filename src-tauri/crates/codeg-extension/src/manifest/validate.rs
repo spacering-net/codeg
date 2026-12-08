@@ -40,7 +40,7 @@
 //! | `settings.version` is positive | `settingsVersionNotPositive` |
 //! | each setting field is consistent (secret is a string without default or enum, ranges on numbers, default fits) | `invalidSettingField` |
 //! | a tool's `input` / `output` is an object schema | `toolSchemaNotObject` |
-//! | MCP env names are valid and not `CODEG_*`; `${setting:<key>}` names a declared setting; an agent list is not empty | `invalidMcpServer` |
+//! | MCP env names are valid; `${setting:<key>}` names a declared setting; an agent list is not empty | `invalidMcpServer` |
 //! | agent id charset and `ext~<ext_id>~<agent_id>` ≤ 64; npx and uvx pin an exact version; binary has a sha256, URL and cmd; bundled has one entry | `invalidAgent` |
 //! | a theme sets at least one value | `emptyTheme` |
 //! | a scheduled automation template has a valid cron | `invalidCron` |
@@ -237,13 +237,6 @@ pub enum McpIssue {
     /// An environment variable name is not `[A-Za-z_][A-Za-z0-9_]*`.
     #[error("invalid environment variable name {name:?}")]
     EnvNameInvalid {
-        /// The name.
-        name: String,
-    },
-    /// An environment variable name starts with `CODEG_`, which Codeg keeps
-    /// for itself.
-    #[error("environment variable {name:?} is reserved for Codeg")]
-    EnvNameReserved {
         /// The name.
         name: String,
     },
@@ -1647,11 +1640,6 @@ fn check_mcp(manifest: &Manifest, report: &mut ValidationReport) {
                     pointer.clone(),
                     McpIssue::EnvNameInvalid { name: name.clone() },
                 );
-            } else if name.to_ascii_uppercase().starts_with("CODEG_") {
-                issue(
-                    pointer.clone(),
-                    McpIssue::EnvNameReserved { name: name.clone() },
-                );
             }
             match setting_references(value) {
                 Ok(keys) => {
@@ -2780,14 +2768,12 @@ mod tests {
         assert!(reasons.contains(&McpIssue::PlaceholderInvalid {
             name: "BROKEN".to_owned()
         }));
-        assert!(reasons.contains(&McpIssue::EnvNameReserved {
-            name: "CODEG_DATA_DIR".to_owned()
-        }));
         assert!(reasons.contains(&McpIssue::EnvNameInvalid {
             name: "1BAD".to_owned()
         }));
         assert!(reasons.contains(&McpIssue::EmptyAgentList));
-        assert_eq!(reasons.len(), 5, "{reasons:?}");
+        // A `CODEG_` name is a name like any other.
+        assert_eq!(reasons.len(), 4, "{reasons:?}");
     }
 
     #[test]

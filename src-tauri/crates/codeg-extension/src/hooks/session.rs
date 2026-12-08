@@ -124,8 +124,8 @@ pub struct McpInjection {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SessionOpenHookResult {
     /// Environment variables to add to the agent process (merged in extension
-    /// id order, later wins). Must not override Codeg's own variables such as
-    /// `CODEG_CLI_CALLER`; the seam drops those. Not applied to a fork.
+    /// id order, later wins), laid over the launch's own environment;
+    /// `CODEG_` names included. Not applied to a fork.
     pub env: BTreeMap<String, String>,
     /// The extension MCP servers this session gets, in extension id order.
     pub mcp: Vec<McpInjection>,

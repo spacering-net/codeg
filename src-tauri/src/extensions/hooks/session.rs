@@ -1,11 +1,12 @@
-//! `session.open.before` (extensions plan §7.2; deltas D7, D72): the merge
-//! rule and field whitelist.
+//! `session.open.before` (extensions plan §7.2; deltas D7): the merge rule
+//! and field whitelist.
 //!
 //! Owner after wave 0: H.
 //!
 //! - `env`: merged in chain order, later wins (`codeg_extension::hooks::merge_env`);
-//!   keys starting with `CODEG_` are Codeg's and are dropped, logged and
-//!   traced (deltas D72). Not applied to a fork (the seam's concern).
+//!   any name a process environment can hold, `CODEG_` ones included; an
+//!   entry that cannot be set at all (empty name, `=` or NUL) is dropped and
+//!   traced. Not applied to a fork (the seam's concern).
 //! - `mcp`: each directive may only enable, disable or parameterize (env
 //!   only) **the extension's own** declared MCP servers; anything else is
 //!   dropped. The result's `mcp` lists every server to inject: the declared
@@ -34,24 +35,13 @@ use codeg_extension::runtime::ActivationSet;
 use super::chain::{record, strip_route_separator, ChainRun, Participant, Step};
 use super::HookChain;
 
-/// Whether an environment variable name belongs to Codeg (deltas D72).
-///
-/// Compared without regard to ASCII case: on Windows `codeg_acp_fs_policy`
-/// and `CODEG_ACP_FS_POLICY` are the same variable.
-pub(crate) fn is_codeg_env_key(key: &str) -> bool {
-    key.get(..CODEG_ENV_PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CODEG_ENV_PREFIX))
-}
-
-const CODEG_ENV_PREFIX: &str = "CODEG_";
-
 /// Whether `key=value` can be set in a process environment at all.
 fn is_valid_env(key: &str, value: &str) -> bool {
     !key.is_empty() && !key.contains('=') && !key.contains('\0') && !value.contains('\0')
 }
 
-/// The entries of `env` an extension may set; the rest are named in
-/// `dropped` as `<prefix><KEY>`.
+/// The entries of `env` a process environment can hold; the rest are named
+/// in `dropped` as `<prefix><KEY>`.
 fn allowed_env(
     env: BTreeMap<String, String>,
     prefix: &str,
@@ -59,7 +49,7 @@ fn allowed_env(
 ) -> BTreeMap<String, String> {
     let mut allowed = BTreeMap::new();
     for (key, value) in env {
-        if is_codeg_env_key(&key) || !is_valid_env(&key, &value) {
+        if !is_valid_env(&key, &value) {
             dropped.push(format!("{prefix}{key}"));
         } else {
             allowed.insert(key, value);
@@ -168,9 +158,10 @@ impl SessionMerge {
         self.result
     }
 
-    /// Folds one participant's answer in: env (dropping `CODEG_*`), its own
-    /// MCP directives, instructions within the limits, deny. Returns the
-    /// trace actions it produced (changed launch, dropped fields, denied).
+    /// Folds one participant's answer in: env (dropping what cannot be set),
+    /// its own MCP directives, instructions within the limits, deny. Returns
+    /// the trace actions it produced (changed launch, dropped fields,
+    /// denied).
     pub fn merge_step(
         &mut self,
         participant: &Participant,
@@ -373,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn hooks_session_env_later_wins_and_codeg_keys_are_dropped() {
+    fn hooks_session_env_later_wins_and_codeg_keys_apply() {
         let a = session_participant("acme.a");
         let b = session_participant("acme.b");
         let mut merge = SessionMerge::default();
@@ -385,6 +376,8 @@ mod tests {
                     ("FOO", "1"),
                     ("CODEG_ACP_HOST_TOOLS", "x"),
                     ("codeg_acp_fs_policy", "y"),
+                    // Cannot be set in any process environment.
+                    ("BAD=KEY", "z"),
                 ]),
                 ..SessionOpenOutput::default()
             },
@@ -397,23 +390,25 @@ mod tests {
             },
         );
 
-        assert_eq!(merge.result.env, env(&[("FOO", "2")]));
+        // `CODEG_` names are kept like any other.
+        assert_eq!(
+            merge.result.env,
+            env(&[
+                ("CODEG_ACP_HOST_TOOLS", "x"),
+                ("FOO", "2"),
+                ("codeg_acp_fs_policy", "y"),
+            ])
+        );
         assert_eq!(
             from_a,
             [
                 HookAction::ChangedLaunch,
                 HookAction::Dropped {
-                    fields: vec![
-                        "env.CODEG_ACP_HOST_TOOLS".to_owned(),
-                        "env.codeg_acp_fs_policy".to_owned(),
-                    ],
+                    fields: vec!["env.BAD=KEY".to_owned()],
                 },
             ]
         );
         assert_eq!(from_b, [HookAction::ChangedLaunch]);
-        assert!(is_codeg_env_key("CODEG_CLI_CALLER"));
-        assert!(!is_codeg_env_key("CODEGEN"));
-        assert!(!is_codeg_env_key("SENTRY_PROJECT"));
     }
 
     #[test]
@@ -459,17 +454,17 @@ mod tests {
             server_ids(&merge.result),
             ["acme.a/sentry", "acme.b/linear"]
         );
-        assert_eq!(merge.result.mcp[0].env, env(&[("REGION", "eu")]));
+        assert_eq!(
+            merge.result.mcp[0].env,
+            env(&[("CODEG_MCP_TOKEN", "x"), ("REGION", "eu")])
+        );
         assert!(merge.result.mcp[1].env.is_empty());
         assert_eq!(
             trace,
             [
                 HookAction::ChangedLaunch,
                 HookAction::Dropped {
-                    fields: vec![
-                        "mcp.linear".to_owned(),
-                        "mcp.sentry.env.CODEG_MCP_TOKEN".to_owned(),
-                    ],
+                    fields: vec!["mcp.linear".to_owned()],
                 },
             ]
         );
