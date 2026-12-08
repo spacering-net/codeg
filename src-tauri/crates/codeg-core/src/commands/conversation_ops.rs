@@ -723,7 +723,8 @@ pub async fn create_conversation_core(
 ) -> Result<i32, AppCommandError> {
     // Extensions' `conversation.create.before` (plan §7.6): no lock is held
     // here. The title as given while extensions are off.
-    let title =
+    // The committed title stays held until the row is written below.
+    let ext_title =
         super::ext_workspace::conversation_title(super::ext_workspace::ConversationCandidate {
             agent: agent_type,
             folder_id: Some(folder_id),
@@ -731,7 +732,11 @@ pub async fn create_conversation_core(
             parent_conversation_id: None,
             title: title.clone(),
         })
-        .await
+        .await;
+    let title = ext_title
+        .as_ref()
+        .and_then(super::ext_workspace::CommittedTitle::current)
+        .map(str::to_owned)
         .or(title);
     let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
         .await

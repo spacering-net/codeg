@@ -299,6 +299,19 @@ fn contract_v2_mount_references_must_exist() {
             ..
         }
     )));
+    // An action opens its panel as a tab or a page: it needs a placement.
+    let value = phase_two_with(|c| {
+        c.insert(
+            "workspaceActions".to_owned(),
+            json!([{ "id": "r", "title": { "en": "R" }, "action": { "panel": "report" } }]),
+        );
+    });
+    assert!(problems(&value).contains(&(
+        "/contributes/workspaceActions/0/action/panel".to_owned(),
+        ManifestProblem::PanelNotPlaceable {
+            panel: "report".to_owned()
+        }
+    )));
     // A panel without placements must be named by a mount point.
     let mut value = phase_two_with(|c| {
         c.remove("timelineItems");
@@ -352,6 +365,22 @@ fn contract_v2_timeline_items_need_timeline_write() {
         "/contributes/timelineItems".to_owned(),
         ManifestProblem::MissingCapability {
             capability: Capability::TimelineWrite
+        }
+    )));
+}
+
+#[test]
+fn contract_v2_title_hook_cannot_deny() {
+    let value = phase_two_with(|c| {
+        c.insert(
+            "hooks".to_owned(),
+            json!([{ "event": "conversation.create.before", "onError": "deny" }]),
+        );
+    });
+    assert!(problems(&value).contains(&(
+        "/contributes/hooks/0/onError".to_owned(),
+        ManifestProblem::HookCannotDeny {
+            event: HookEvent::ConversationCreateBefore
         }
     )));
 }

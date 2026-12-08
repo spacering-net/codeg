@@ -2510,9 +2510,11 @@ impl ConnectionManager {
             }
         };
 
-        // The extensions' title for the row created below (plan §7.6), if
-        // the activations it came from are all still current; `None` keeps
-        // the default title. Synchronous: only the gate is checked.
+        // The extensions' title for the row created below (plan §7.6),
+        // committed through the gate when its activations are all still
+        // current; `None` keeps the default title. Synchronous. It is held
+        // (its in-flight guard alive) until the title is written, and read
+        // with `current()` at that moment.
         let ext_title = if already_linked {
             None
         } else {
@@ -2558,7 +2560,9 @@ impl ConnectionManager {
             // actual prompt.
             let seed_title = if delegation.is_some() {
                 ext_title
-                    .clone()
+                    .as_ref()
+                    .and_then(codeg_core::commands::ext_workspace::CommittedTitle::current)
+                    .map(str::to_owned)
                     .or_else(|| delegation_child_title_seed(&blocks))
             } else {
                 None
@@ -2823,7 +2827,7 @@ impl ConnectionManager {
         // (session_info_update) replace this later via refresh_auto_title.
         // Delegation children are already seeded at row create.
         let first_prompt_title = if delegation.is_none() {
-            ext_title.or_else(|| delegation_child_title_seed(&blocks))
+            delegation_child_title_seed(&blocks)
         } else {
             None
         };
@@ -2970,6 +2974,17 @@ impl ConnectionManager {
                     )
                     .await;
                 }
+                // An extension's title (plan §7.6) wins over the first-prompt
+                // seed for a root row, while its activations are current.
+                let first_prompt_title = if delegation.is_none() {
+                    ext_title
+                        .as_ref()
+                        .and_then(codeg_core::commands::ext_workspace::CommittedTitle::current)
+                        .map(str::to_owned)
+                        .or(first_prompt_title)
+                } else {
+                    first_prompt_title
+                };
                 if let (Some(cid), Some(title)) =
                     (conversation_id_for_status, first_prompt_title)
                 {

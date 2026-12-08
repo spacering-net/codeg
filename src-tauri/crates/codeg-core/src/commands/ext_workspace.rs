@@ -24,12 +24,15 @@
 //! - `workspace_open_before`: the same for the folder path;
 //! - `conversation_create_before` runs the chain without any lock (the
 //!   manager calls it before `prompt_lock`), [`use_conversation_title`] only
-//!   commits (synchronous, safe under the lock), and [`conversation_title`]
-//!   does both for callers that hold no lock;
+//!   commits (synchronous, safe under the lock) and hands back a
+//!   [`CommittedTitle`] whose guard the caller holds until the row has the
+//!   title, and [`conversation_title`] does both for callers that hold no
+//!   lock;
 //! - leave the visible trace (plan §7.1 "留痕") and the §6.4 events
 //!   (`worktree.created`, `workspace.opened`, `conversation.created`, …) at
 //!   the emit points W1 owns.
 
+use codeg_extension::gate::InFlightGuard;
 use codeg_extension::hooks::workspace::ConversationCreateHookResult;
 use codeg_extension::hooks::{ConversationCreateKind, Origin};
 
@@ -103,6 +106,42 @@ pub struct ConversationTitleAdmission {
     pub result: ConversationCreateHookResult,
 }
 
+/// A title an extension chose, committed through the gate: hold it until the
+/// row has the title, and read [`CommittedTitle::current`] at the moment of
+/// writing it, so a title whose extension was disabled meanwhile is never
+/// written (plan §7.1 "结果作废"). While it is held, a revocation's drain
+/// waits for it; drop it as soon as the title is written.
+pub struct CommittedTitle {
+    title: String,
+    // `None` when no extension took part (nothing to revoke).
+    guard: Option<InFlightGuard>,
+}
+
+impl CommittedTitle {
+    /// `title`, committed with `guard` (the gate's in-flight item).
+    pub fn new(title: String, guard: Option<InFlightGuard>) -> Self {
+        Self { title, guard }
+    }
+
+    /// The title, while every activation it came from is still current.
+    pub fn current(&self) -> Option<&str> {
+        if self.guard.as_ref().is_some_and(InFlightGuard::is_cancelled) {
+            None
+        } else {
+            Some(&self.title)
+        }
+    }
+}
+
+impl std::fmt::Debug for CommittedTitle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommittedTitle")
+            .field("title", &self.title)
+            .field("guarded", &self.guard.is_some())
+            .finish()
+    }
+}
+
 /// `worktree.create.before` for one candidate path. Call it for every
 /// candidate (a retry with a suffix is a new candidate), before creating
 /// anything.
@@ -138,11 +177,16 @@ pub async fn conversation_create_before(
     None
 }
 
-/// Uses a [`conversation_create_before`] answer at the moment the row is
-/// created: the title, if its activations are all still current (checked
-/// through the gate); `None` otherwise, and the caller keeps its default
-/// title (the chain is not run again under the lock). Synchronous.
-pub fn use_conversation_title(admission: Option<ConversationTitleAdmission>) -> Option<String> {
+/// Commits a [`conversation_create_before`] answer when the caller decided
+/// the row will be created (under the manager's `prompt_lock`): the title
+/// with its in-flight guard, if its activations are all still current
+/// (`RevocationGate::commit` with the result's `deps`); `None` otherwise, and
+/// the caller keeps its default title (the chain is not run again under the
+/// lock). Synchronous. The caller writes `CommittedTitle::current()` and keeps
+/// the value alive until the row has it.
+pub fn use_conversation_title(
+    admission: Option<ConversationTitleAdmission>,
+) -> Option<CommittedTitle> {
     let _ = admission;
     // NOT_IMPLEMENTED(W1)
     None
@@ -150,8 +194,9 @@ pub fn use_conversation_title(admission: Option<ConversationTitleAdmission>) -> 
 
 /// [`conversation_create_before`] then [`use_conversation_title`], for a
 /// caller that holds no lock (`create_conversation_core`): the title to
-/// save instead of `candidate.title`, if an extension chose one.
-pub async fn conversation_title(candidate: ConversationCandidate) -> Option<String> {
+/// save instead of `candidate.title`, if an extension chose one, held until
+/// the row is written.
+pub async fn conversation_title(candidate: ConversationCandidate) -> Option<CommittedTitle> {
     let _ = candidate;
     // NOT_IMPLEMENTED(W1)
     None

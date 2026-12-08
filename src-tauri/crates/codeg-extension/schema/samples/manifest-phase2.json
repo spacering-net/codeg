@@ -166,10 +166,10 @@
           {
             "id": "report",
             "title": {
-              "en": "Open the report"
+              "en": "Open the issues"
             },
             "action": {
-              "panel": "report"
+              "panel": "issues"
             }
           }
         ]

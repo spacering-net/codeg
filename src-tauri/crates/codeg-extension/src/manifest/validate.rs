@@ -72,9 +72,10 @@ use crate::tree_hash::{
 };
 
 use super::{
-    AgentContribution, AgentDistribution, AutomationTrigger, ContributionKind, Manifest, McpAgents,
-    PanelPlacement, PanelUi, RuntimeSpec, SettingField, SettingType, CONTRIBUTION_KEYS,
-    HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT, MAX_HOOK_TIMEOUT_MS, MAX_STATUS_BAR_ITEMS,
+    AgentContribution, AgentDistribution, AutomationTrigger, ContributionKind, HookOnError,
+    Manifest, McpAgents, PanelPlacement, PanelUi, RuntimeSpec, SettingField, SettingType,
+    CONTRIBUTION_KEYS, HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT, MAX_HOOK_TIMEOUT_MS,
+    MAX_STATUS_BAR_ITEMS,
 };
 
 /// Longest `ext~<ext_id>~<agent_id>`, the custom agent id rule of
@@ -649,6 +650,20 @@ pub enum ManifestProblem {
     /// panel.
     #[error("panel {panel:?} must be a frame panel (`ui: \"frame\"`)")]
     PanelNotFrame {
+        /// The panel's id.
+        panel: String,
+    },
+    /// `onError: "deny"` on a hook that cannot deny (`conversation.create.before`
+    /// only chooses a title).
+    #[error("the {event} hook cannot deny, so `onError: \"deny\"` is not allowed")]
+    HookCannotDeny {
+        /// The hook.
+        event: HookEvent,
+    },
+    /// An action opens a panel that has no placement to open it in
+    /// (`workspace` or `page`).
+    #[error("panel {panel:?} has no placement an action can open it in")]
+    PanelNotPlaceable {
         /// The panel's id.
         panel: String,
     },
@@ -1750,6 +1765,14 @@ fn check_panels(manifest: &Manifest, report: &mut ValidationReport) {
 
 fn check_hooks(manifest: &Manifest, report: &mut ValidationReport) {
     for (index, hook) in manifest.contributes.hooks.iter().enumerate() {
+        // Phase two (plan §7.6): the title hook keeps or replaces a title;
+        // there is nothing to refuse, so a failure cannot deny either.
+        if hook.event == HookEvent::ConversationCreateBefore && hook.on_error == HookOnError::Deny {
+            report.error(
+                format!("/contributes/hooks/{index}/onError"),
+                ManifestProblem::HookCannotDeny { event: hook.event },
+            );
+        }
         if let Some(timeout_ms) = hook.timeout_ms {
             if timeout_ms == 0 || timeout_ms > MAX_HOOK_TIMEOUT_MS {
                 report.error(
@@ -2214,25 +2237,12 @@ fn check_texts(manifest: &Manifest, report: &mut ValidationReport) {
     }
 }
 
-/// The ids of the panels a phase-two mount point names.
+/// The ids of the panels a phase-two mount point shows in a place of its own
+/// (a timeline item, a file viewer, a sidebar view).
 fn mounted_panels(c: &super::Contributes) -> BTreeSet<&str> {
+    // Panels an action opens are not here: they open as a workspace tab or
+    // a page, so they need a placement (`PanelNotPlaceable`).
     let mut panels: BTreeSet<&str> = BTreeSet::new();
-    let actions = c
-        .composer_actions
-        .iter()
-        .flat_map(|action| {
-            action
-                .action
-                .iter()
-                .chain(action.menu.iter().map(|item| &item.action))
-        })
-        .chain(c.session_actions.iter().map(|action| &action.action))
-        .chain(c.workspace_actions.iter().map(|action| &action.action));
-    for action in actions {
-        if let Some(panel) = &action.panel {
-            panels.insert(panel.as_str());
-        }
-    }
     for item in &c.timeline_items {
         if let Some(panel) = &item.panel {
             panels.insert(panel.as_str());
@@ -2367,10 +2377,11 @@ fn check_mounts(manifest: &Manifest, report: &mut ValidationReport) {
         .iter()
         .map(|command| command.id.as_str())
         .collect();
-    let panels: BTreeMap<&str, PanelUi> = c
+    // Panel id → (how it is drawn, whether it has a placement).
+    let panels: BTreeMap<&str, (PanelUi, bool)> = c
         .panels
         .iter()
-        .map(|panel| (panel.id.as_str(), panel.ui))
+        .map(|panel| (panel.id.as_str(), (panel.ui, !panel.placements.is_empty())))
         .collect();
     let invalid = |report: &mut ValidationReport,
                    pointer: String,
@@ -2386,26 +2397,34 @@ fn check_mounts(manifest: &Manifest, report: &mut ValidationReport) {
             },
         );
     };
-    // A panel that must exist, and be a frame panel when `frame` is set.
-    let check_panel =
-        |report: &mut ValidationReport, pointer: String, panel: &str, frame: bool| match panels
-            .get(panel)
-        {
-            None => report.error(
-                pointer,
-                ManifestProblem::UnknownReference {
-                    contribution: ContributionKind::Panel,
-                    id: panel.to_owned(),
-                },
-            ),
-            Some(ui) if frame && *ui != PanelUi::Frame => report.error(
-                pointer,
-                ManifestProblem::PanelNotFrame {
-                    panel: panel.to_owned(),
-                },
-            ),
-            Some(_) => {}
-        };
+    // A panel that must exist; a frame panel when `frame` is set; with a
+    // placement to open it in when `placeable` is set (an action's panel).
+    let check_panel = |report: &mut ValidationReport,
+                       pointer: String,
+                       panel: &str,
+                       frame: bool,
+                       placeable: bool| match panels.get(panel) {
+        None => report.error(
+            pointer,
+            ManifestProblem::UnknownReference {
+                contribution: ContributionKind::Panel,
+                id: panel.to_owned(),
+            },
+        ),
+        Some((ui, _)) if frame && *ui != PanelUi::Frame => report.error(
+            pointer,
+            ManifestProblem::PanelNotFrame {
+                panel: panel.to_owned(),
+            },
+        ),
+        Some((_, placed)) if placeable && !*placed => report.error(
+            pointer,
+            ManifestProblem::PanelNotPlaceable {
+                panel: panel.to_owned(),
+            },
+        ),
+        Some(_) => {}
+    };
     let check_action = |report: &mut ValidationReport,
                         pointer: &str,
                         contribution: ContributionKind,
@@ -2447,6 +2466,7 @@ fn check_mounts(manifest: &Manifest, report: &mut ValidationReport) {
                 format!("{pointer}/panel"),
                 panel.as_str(),
                 false,
+                true,
             );
         }
     };
@@ -2476,7 +2496,13 @@ fn check_mounts(manifest: &Manifest, report: &mut ValidationReport) {
             }
         }
         if let Some(panel) = &item.panel {
-            check_panel(&mut *report, format!("{base}/panel"), panel.as_str(), true);
+            check_panel(
+                &mut *report,
+                format!("{base}/panel"),
+                panel.as_str(),
+                true,
+                false,
+            );
         }
     }
     for (index, renderer) in c.tool_renderers.iter().enumerate() {
@@ -2621,6 +2647,7 @@ fn check_mounts(manifest: &Manifest, report: &mut ValidationReport) {
             format!("{base}/panel"),
             viewer.panel.as_str(),
             true,
+            false,
         );
     }
     for (index, view) in c.sidebar_views.iter().enumerate() {
@@ -2630,6 +2657,7 @@ fn check_mounts(manifest: &Manifest, report: &mut ValidationReport) {
             &mut *report,
             format!("{base}/panel"),
             view.panel.as_str(),
+            false,
             false,
         );
     }

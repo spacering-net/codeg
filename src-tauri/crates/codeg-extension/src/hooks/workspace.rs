@@ -237,9 +237,16 @@ pub enum RedirectPathError {
     /// `..` or `.` segments: the path must be spelled out.
     #[error("the path has `.` or `..` segments")]
     NotNormal,
-    /// Inside a `.git` directory.
+    /// Inside a `.git` directory (as spelled, or once the existing part of
+    /// the path is resolved through symbolic links and junctions).
     #[error("the path is inside a .git directory")]
     InsideGitDir,
+    /// Something already exists there.
+    #[error("the path is taken")]
+    Taken,
+    /// The existing part of the path could not be resolved.
+    #[error("the path cannot be resolved: {0}")]
+    Unresolvable(String),
 }
 
 /// Checks the shape of a path an extension returned from
@@ -265,11 +272,51 @@ pub fn check_redirect_path(path: &str) -> Result<(), RedirectPathError> {
                 return Err(RedirectPathError::NotNormal);
             }
             Component::Normal(segment) => {
-                if segment.to_string_lossy().eq_ignore_ascii_case(".git") {
+                if is_git_dir_segment(segment) {
                     return Err(RedirectPathError::InsideGitDir);
                 }
             }
             Component::Prefix(_) | Component::RootDir => {}
+        }
+    }
+    Ok(())
+}
+
+fn is_git_dir_segment(segment: &std::ffi::OsStr) -> bool {
+    segment.to_string_lossy().eq_ignore_ascii_case(".git")
+}
+
+/// [`check_redirect_path`], then the file system: nothing exists at `path`
+/// yet, and its nearest existing ancestor, resolved through symbolic links
+/// and junctions (`std::fs::canonicalize`), is not inside a `.git`
+/// directory. What the seams call before using a path an extension chose
+/// (blocking I/O: call it from `spawn_blocking` or where blocking is fine).
+///
+/// # Errors
+///
+/// The first rule the path breaks.
+pub fn check_redirect_target(path: &str) -> Result<(), RedirectPathError> {
+    check_redirect_path(path)?;
+    let target = Path::new(path);
+    if target.symlink_metadata().is_ok() {
+        return Err(RedirectPathError::Taken);
+    }
+    let mut ancestor = target.parent();
+    while let Some(dir) = ancestor {
+        if dir.symlink_metadata().is_ok() {
+            break;
+        }
+        ancestor = dir.parent();
+    }
+    if let Some(dir) = ancestor {
+        let resolved = std::fs::canonicalize(dir)
+            .map_err(|error| RedirectPathError::Unresolvable(error.to_string()))?;
+        let inside_git = resolved.components().any(|component| match component {
+            Component::Normal(segment) => is_git_dir_segment(segment),
+            _ => false,
+        });
+        if inside_git {
+            return Err(RedirectPathError::InsideGitDir);
         }
     }
     Ok(())
@@ -479,6 +526,27 @@ mod tests {
         assert_eq!(
             check_redirect_path("/repo/.GIT/wt"),
             Err(RedirectPathError::InsideGitDir)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_hooks_redirect_targets_are_resolved_on_disk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical temp dir");
+        let git = root.join("repo").join(".git");
+        std::fs::create_dir_all(&git).expect("a .git dir");
+        std::os::unix::fs::symlink(&git, root.join("sneaky")).expect("a link into .git");
+        let free = root.join("wt");
+        assert_eq!(check_redirect_target(&free.to_string_lossy()), Ok(()));
+        let through_link = root.join("sneaky").join("wt");
+        assert_eq!(
+            check_redirect_target(&through_link.to_string_lossy()),
+            Err(RedirectPathError::InsideGitDir)
+        );
+        assert_eq!(
+            check_redirect_target(&root.join("repo").to_string_lossy()),
+            Err(RedirectPathError::Taken)
         );
     }
 

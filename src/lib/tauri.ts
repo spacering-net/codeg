@@ -732,13 +732,16 @@ export async function gitNewBranch(
 export async function gitWorktreeAdd(
   path: string,
   branchName: string,
-  worktreePath: string
+  worktreePath: string,
+  base?: string | null
 ): Promise<string | null> {
-  // The path the worktree was created at (extensions plan §7.6).
+  // The path the worktree was created at (extensions plan §7.6). `base`:
+  // what the branch starts from; omitted = HEAD.
   return invoke<string | null>("git_worktree_add", {
     path,
     branchName,
     worktreePath,
+    base: base ?? null,
   })
 }
 

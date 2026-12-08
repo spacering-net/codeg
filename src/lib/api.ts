@@ -3779,15 +3779,18 @@ export async function gitNewBranch(
 export async function gitWorktreeAdd(
   path: string,
   branchName: string,
-  worktreePath: string
+  worktreePath: string,
+  base?: string | null
 ): Promise<string | null> {
   // The path the worktree was created at: an extension's
   // `worktree.create.before` may choose another (extensions plan §7.6).
-  // `null` from a server older than that.
+  // `null` from a server older than that. `base`: what the branch starts
+  // from (a commit or ref); omitted = HEAD.
   return getTransport().call<string | null>("git_worktree_add", {
     path,
     branchName,
     worktreePath,
+    ...(base ? { base } : {}),
   })
 }
 

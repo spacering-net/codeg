@@ -2235,6 +2235,24 @@ impl TaskEngine {
             return Ok(wt);
         }
 
+        let branch = format!("task/{}", task.id);
+        let dir = format!("{}-task-{}", basename(&root.path), task.id);
+        // Extensions' `worktree.create.before` (plan §7.6) for each candidate,
+        // before anything is created or fetched (a pull request's refs below):
+        // the path to use, or a refusal that fails the setup (final: not a
+        // collision, no retry). The candidate itself while extensions are off.
+        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+            codeg_core::commands::ext_workspace::WorktreeCandidate {
+                folder_id: Some(root.id),
+                repository_path: root.path.clone(),
+                path: worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir),
+                branch: branch.clone(),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        )
+        .await
+        .map_err(|denied| denied.to_string())?;
+
         // Where the task's branch starts, and what its diff is measured
         // against. Normally both are the project folder's current HEAD; a task
         // created FOR a particular branch starts at that branch's tip instead,
@@ -2278,26 +2296,9 @@ impl TaskEngine {
             },
         };
 
-        let branch = format!("task/{}", task.id);
-        let dir = format!("{}-task-{}", basename(&root.path), task.id);
         // A configured root that does not exist yet (the folder's first task)
         // needs no `mkdir`: `git worktree add` creates the leading directories
         // along with the checkout.
-        // Extensions' `worktree.create.before` (plan §7.6) for each candidate,
-        // before anything is created: the path to use, or a refusal that
-        // fails the setup (final: not a collision, no retry). The candidate
-        // itself while extensions are off.
-        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
-            codeg_core::commands::ext_workspace::WorktreeCandidate {
-                folder_id: Some(root.id),
-                repository_path: root.path.clone(),
-                path: worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir),
-                branch: branch.clone(),
-                origin: codeg_extension::hooks::Origin::Task,
-            },
-        )
-        .await
-        .map_err(|denied| denied.to_string())?;
         let mut wt_path = admitted.path;
         let mut branch_used = branch.clone();
 
@@ -2311,13 +2312,14 @@ impl TaskEngine {
         {
             // A path an extension chose is not retried under another name.
             if admitted.chosen_by_extension {
+                self.drop_pr_fetch_refs(task, root).await;
                 return Err(format!("worktree add failed: {e}"));
             }
             // A leftover from a prior attempt may collide — retry once with a
             // generation-scoped suffix.
             let suffix = format!("r{}b", task.run_seq);
             branch_used = format!("{branch}-{suffix}");
-            wt_path = codeg_core::commands::ext_workspace::worktree_create_before(
+            let retry = codeg_core::commands::ext_workspace::worktree_create_before(
                 codeg_core::commands::ext_workspace::WorktreeCandidate {
                     folder_id: Some(root.id),
                     repository_path: root.path.clone(),
@@ -2330,9 +2332,14 @@ impl TaskEngine {
                     origin: codeg_extension::hooks::Origin::Task,
                 },
             )
-            .await
-            .map_err(|denied| denied.to_string())?
-            .path;
+            .await;
+            wt_path = match retry {
+                Ok(admitted) => admitted.path,
+                Err(denied) => {
+                    self.drop_pr_fetch_refs(task, root).await;
+                    return Err(denied.to_string());
+                }
+            };
             git_worktree_add_at(
                 root.path.clone(),
                 branch_used.clone(),
@@ -2569,6 +2576,12 @@ impl TaskEngine {
             ));
         }
         if let Err(e) = task_git::worktree_add_existing_branch(&root.path, &path, branch).await {
+            // A path an extension chose fails the setup: falling back to a
+            // fresh mint would strand the branch's commits under another
+            // name (plan §7.6: no retry on an extension's choice).
+            if admitted.chosen_by_extension {
+                return Err(format!("worktree add failed at {path}: {e}"));
+            }
             tracing::info!(target: "codeg_lib::work_task::engine", 
                 "[work_task] task {}: could not re-create the worktree from branch \
                  {branch}: {e}",
