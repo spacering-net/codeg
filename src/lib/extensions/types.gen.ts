@@ -876,20 +876,6 @@ export type ConversationStatus1 =
  */
 export type ConversationCreateKind = "regular" | "delegation"
 /**
- * What kind of conversation is being created.
- *
- * Values may be added in a later minor version: treat an unknown one as
- * `regular`.
- *
- * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
- * via the `definition` "ConversationCreateKind".
- */
-export type ConversationCreateKind1 = "regular" | "delegation"
-/**
- * What kind of conversation.
- */
-export type ConversationCreateKind2 = "regular" | "delegation"
-/**
  * Who started what a hook is about.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -925,6 +911,20 @@ export type Origin =
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
 export type InstanceId4 = string
+/**
+ * What kind of conversation is being created.
+ *
+ * Values may be added in a later minor version: treat an unknown one as
+ * `regular`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "ConversationCreateKind".
+ */
+export type ConversationCreateKind1 = "regular" | "delegation"
+/**
+ * What kind of conversation.
+ */
+export type ConversationCreateKind2 = "regular" | "delegation"
 /**
  * What kind of conversation it is.
  *
@@ -5605,6 +5605,13 @@ export interface ConversationChangedEvent {
 /**
  * The input of `conversation.create.before`: a conversation Codeg is about
  * to save, including one created automatically when a prompt is sent.
+ * Asked for every new conversation, whoever starts it, as
+ * `conversation.created` reports them: the UI (an ask, a chat and a check
+ * of a message included), an automation, a board task, an IM chat channel,
+ * a personal assistant's session, `codeg-cli run`, an extension, a
+ * delegated child. Not asked: a row Codeg splits off an existing
+ * conversation to keep its history, and conversations imported from an
+ * agent's history.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
  * via the `definition` "ConversationCreateInput".
@@ -5628,6 +5635,15 @@ export interface ConversationCreateInput {
    * created by sending a prompt is titled from the prompt).
    */
   title?: string | null
+  /**
+   * Who creates it, when known: the same as the `origin` of the
+   * `conversation.created` that follows (an IM chat channel's is
+   * `chatChannel`, an ask `user`, a personal assistant's session
+   * `assistant`, `codeg-cli run` `cli`, an automation `automation`, an
+   * extension `extension`; a prompt sent without a conversation, its
+   * sender's).
+   */
+  origin?: Origin | null
 }
 /**
  * One extension's answer to `conversation.create.before`: `{}` keeps the
@@ -7130,6 +7146,12 @@ export interface InstallConfirmResponse {
    * Whether it waits for the user to fix its settings before it can run.
    */
   settingsNeedRepair: boolean
+  /**
+   * Installed and enabled, but it did not start: why (e.g. the system
+   * keychain its secret settings live in is not available, or no Node.js).
+   * The extension list shows the same as its status.
+   */
+  notRunning?: string | null
 }
 /**
  * Answer of [`route::UNINSTALL`].
