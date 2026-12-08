@@ -79,6 +79,9 @@ toml_edit = { version = "0.19" }
 tracing = { version = "0.1" }
 tracing-appender = { version = "0.2" }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt", "registry", "std"] }
+# NFC-normalizes the config directory Claude Code hashes into its keychain item
+# name (`usage_limits::sources::claude`). Already in the lock tree.
+unicode-normalization = { version = "0.1" }
 url = { version = "2" }
 urlencoding = { version = "2" }
 uuid = { version = "1", features = ["v4"] }

@@ -1,0 +1,16 @@
+{
+  "anthropic": {
+    "type": "oauth",
+    "refresh": "redacted-anthropic-refresh",
+    "access": "redacted-anthropic-access",
+    "expires": 1999999999000
+  },
+  "openai-codex": {
+    "type": "oauth",
+    "access": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1c2VyLTEiLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoid3MtMSJ9fQ.sig",
+    "refresh": "redacted-codex-refresh",
+    "expires": 1999999999000,
+    "accountId": "ws-1"
+  },
+  "google": { "type": "api_key", "key": "redacted-google-key" }
+}

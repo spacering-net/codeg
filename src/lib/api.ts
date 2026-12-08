@@ -292,6 +292,8 @@ import type {
   TokenUsageReport,
   TokenUsageSyncResult,
   TokenUsageSyncStatus,
+  UsageLimitsSettings,
+  UsageLimitsSnapshot,
 } from "./types"
 
 export async function listConversations(params?: {
@@ -5092,6 +5094,31 @@ export async function tokenUsageSync(
   mode: "incremental" | "full" = "incremental"
 ): Promise<TokenUsageSyncResult> {
   return getTransport().call("token_usage_sync", { mode })
+}
+
+// Usage limits
+
+/** What the limits page draws; reads no vendor. */
+export async function usageLimitsSnapshot(): Promise<UsageLimitsSnapshot> {
+  return getTransport().call("usage_limits_snapshot")
+}
+
+/** Read the due reports (or only `ids`) in the background; answers with the
+ *  state the reads start from, then `usage-limits://updated` as each ends.
+ *  `manual` skips only the schedule, never a wait. */
+export async function usageLimitsRefresh(
+  options: { ids?: string[]; manual?: boolean } = {}
+): Promise<UsageLimitsSnapshot> {
+  return getTransport().call("usage_limits_refresh", {
+    ids: options.ids ?? null,
+    manual: options.manual ?? false,
+  })
+}
+
+export async function usageLimitsSaveSettings(
+  settings: UsageLimitsSettings
+): Promise<UsageLimitsSnapshot> {
+  return getTransport().call("usage_limits_save_settings", { settings })
 }
 
 // Automations

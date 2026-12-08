@@ -350,6 +350,8 @@ async fn async_main(
     // reqwest clients (including the LazyLock in check_app_update) cache the proxy
     // config at build time, so this must run before the first one is constructed.
     codeg_lib::init_proxy_from_db(&db.conn).await;
+    // The usage-limit switches hold from the first session on.
+    codeg_lib::usage_limits::service::init(&db.conn).await;
 
     // "Experimental: Extensions", read once (mirrors lib.rs setup): the
     // extension host built below follows this switch, and only

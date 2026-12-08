@@ -187,6 +187,7 @@ import {
 } from "@/lib/conversation-attention"
 import { rememberModelLabels } from "@/lib/model-label-store"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { noteTurnFailure } from "@/lib/usage-limits/turn-failures"
 
 /**
  * A session id we are willing to interpolate into a shell command we hand the
@@ -931,6 +932,9 @@ type Action =
       /** `message` also streamed as reply text, which the line replaces
        *  (`SessionFailureRecord.echoed_in_reply`). */
       echoedInReply?: boolean
+      /** The failure record's category is `limit`. */
+      limit?: boolean
+      failedAt?: number
     }
   | {
       type: "CLAUDE_API_RETRY"
@@ -3424,6 +3428,12 @@ function connectionsReducer(
       if (conn.status !== "prompting") return state
       const message = action.message.trim()
       if (!message) return state
+      // Idempotent, so a reducer run twice notes it once.
+      noteTurnFailure(
+        message,
+        action.limit === true,
+        action.failedAt ?? Date.now()
+      )
       const prev = ensureLiveMessage(conn.liveMessage)
       const current = prev.content.find((block) => block.type === "turn_error")
       // One account per turn. The agent's own words win over codeg's verdict
@@ -6422,6 +6432,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               fromAgent: own.length > 0,
               echoedInReply:
                 own.length > 0 && e.record.echoed_in_reply === true,
+              limit: e.record.category === "limit",
+              failedAt: Date.now(),
             })
           }
           if (quiet || !failureConn) break

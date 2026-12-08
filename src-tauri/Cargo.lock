@@ -1318,6 +1318,7 @@ dependencies = [
  "toml 0.8.2",
  "toml_edit 0.19.15",
  "tracing",
+ "unicode-normalization",
  "url",
  "urlencoding",
  "uuid",

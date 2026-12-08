@@ -1,0 +1,13 @@
+{
+  "plan_type": "plus",
+  "email": "x@example.com",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": { "used_percent": 92, "limit_window_seconds": 18000, "reset_after_seconds": 1900, "reset_at": 1796550000 },
+    "secondary_window": { "used_percent": 41, "limit_window_seconds": 604800, "reset_at": 1797000000 }
+  },
+  "code_review_rate_limit": null,
+  "spend_control": { "individual_limit": { "remaining_percent": 75, "reset_at": 1798000000, "unit": "usd" } },
+  "credits": { "has_credits": true, "unlimited": false, "balance": "3" }
+}

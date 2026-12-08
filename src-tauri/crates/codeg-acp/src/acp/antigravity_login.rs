@@ -532,7 +532,7 @@ async fn spawn_acp(runtime_env: &BTreeMap<String, String>) -> Result<Child, AcpE
 /// applies the launch order (codeg's cache first, the user's install second)
 /// and the launch's error handling, so headless sign-in drives whichever copy
 /// a session would actually run — and refuses exactly when a session would.
-fn resolve_cli() -> Result<std::path::PathBuf, AcpError> {
+pub(crate) fn resolve_cli() -> Result<std::path::PathBuf, AcpError> {
     let meta = crate::acp::registry::get_agent_meta(AgentType::Antigravity);
     let cmd = match meta.distribution {
         crate::acp::registry::AgentDistribution::Binary { cmd, .. }

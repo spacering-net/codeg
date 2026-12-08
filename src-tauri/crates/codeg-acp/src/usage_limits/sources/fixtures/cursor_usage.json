@@ -1,0 +1,18 @@
+{
+  "billingCycleStart": "1787284386000",
+  "billingCycleEnd": "1789876386000",
+  "planUsage": {
+    "totalSpend": 5717,
+    "includedSpend": 2000,
+    "bonusSpend": 3717,
+    "limit": 2000,
+    "autoPercentUsed": 9.157777777777778,
+    "apiPercentUsed": 35.46666666666667,
+    "totalPercentUsed": 11.54949494949495
+  },
+  "spendLimitUsage": {
+    "individualLimit": 100,
+    "individualRemaining": 100,
+    "limitType": "user"
+  }
+}

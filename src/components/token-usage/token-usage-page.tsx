@@ -42,6 +42,13 @@ import {
 import { Progress } from "@/components/ui/progress"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
+import {
+  TokenUsageTabs,
+  tokenUsagePanelId,
+  tokenUsageTabId,
+} from "@/components/usage-limits/token-usage-tabs"
+import { UsageLimitsPanel } from "@/components/usage-limits/usage-limits-panel"
+import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { FolderAliasLabel } from "@/components/conversations/folder-alias-label"
 import { formatFolderLabelWithAlias } from "@/lib/folder-display"
 import {
@@ -196,10 +203,42 @@ const WEEKDAY_KEYS = [
 type BreakdownDim = "folder" | "agent" | "model"
 
 /** Page title in the window-chrome strip — the shared breadcrumb header, same
- *  as the Tasks and Automations routes. */
+ *  as the Tasks and Automations routes — with the page's "Usage | Limits"
+ *  tabs after it, as the Harness page carries its sections. */
 export function TokenUsagePageTitle() {
   const t = useTranslations("TokenUsage")
-  return <WorkbenchPageTitle title={t("title")} />
+  return (
+    <WorkbenchPageTitle
+      title={t("title")}
+      className="shrink"
+      trail={
+        <>
+          <span
+            aria-hidden="true"
+            className="ms-2.5 h-4 w-px shrink-0 bg-border"
+          />
+          <TokenUsageTabs />
+        </>
+      }
+    />
+  )
+}
+
+/** The page: the remembered tab's panel — the usage dashboard below, or the
+ *  subscription limits. */
+export function TokenUsagePage() {
+  const tab = useUsageViewPrefs((s) => s.tab)
+  return (
+    <div
+      key={tab}
+      id={tokenUsagePanelId(tab)}
+      role="tabpanel"
+      aria-labelledby={tokenUsageTabId(tab)}
+      className="h-full min-h-0"
+    >
+      {tab === "limits" ? <UsageLimitsPanel /> : <TokenUsageView />}
+    </div>
+  )
 }
 
 /** One cell of the connected stats strip under the hero. */
@@ -329,7 +368,7 @@ function LoadingSkeleton() {
  * top sessions) comes from that single response, so nothing on the page can
  * disagree with anything else on it.
  */
-export function TokenUsagePage() {
+function TokenUsageView() {
   const t = useTranslations("TokenUsage")
   const locale = useLocale()
   const { agents: registeredAgents } = useAcpAgents()

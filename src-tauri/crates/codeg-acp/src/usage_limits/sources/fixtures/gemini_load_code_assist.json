@@ -1,0 +1,10 @@
+{
+  "currentTier": {
+    "id": "free-tier",
+    "name": "Free",
+    "description": "free tier"
+  },
+  "allowedTiers": [],
+  "ineligibleTiers": [],
+  "cloudaicompanionProject": "projects/test"
+}

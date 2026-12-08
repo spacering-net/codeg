@@ -2452,7 +2452,10 @@ export function MessageInput({
                 than the `size-4` send icon. Logical side, so it mirrors in
                 RTL. */}
             <div className="flex shrink-0 items-center gap-3 pe-[calc(var(--spacing)*2+1px)]">
-              <ComposerContextUsage tabId={attachmentTabId ?? null} />
+              <ComposerContextUsage
+                tabId={attachmentTabId ?? null}
+                agentType={agentType ?? null}
+              />
               <ComposerConnectionStatus tabId={attachmentTabId ?? null} />
             </div>
           </div>

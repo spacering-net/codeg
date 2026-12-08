@@ -82,6 +82,7 @@ pub use codeg_acp::text_generation;
 pub use codeg_acp::terminal;
 pub use codeg_history::turn_timings;
 pub mod update;
+pub use codeg_acp::usage_limits;
 pub mod web;
 pub use codeg_work::work_task;
 pub mod workspace_state;
@@ -962,6 +963,8 @@ mod tauri_app {
                 // Restore and apply saved system proxy settings before any network operation.
                 let db = app.state::<db::AppDatabase>();
                 tauri::async_runtime::block_on(network::proxy::init_proxy_from_db(&db.conn));
+                // The usage-limit switches hold from the first session on.
+                tauri::async_runtime::block_on(crate::usage_limits::service::init(&db.conn));
 
                 // Logging phase 2/3: override the default level from the
                 // persisted `logging.level` now that the DB is open, then wire
