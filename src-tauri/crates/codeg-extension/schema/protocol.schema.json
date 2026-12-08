@@ -972,7 +972,7 @@
         "agent",
         "kind"
       ],
-      "description": "The input of `conversation.create.before`: a conversation Codeg is about\nto save, including one created automatically when a prompt is sent."
+      "description": "The input of `conversation.create.before`: a conversation Codeg is about\nto save, including one created automatically when a prompt is sent.\nAsked for every new conversation, whoever starts it, as\n`conversation.created` reports them: the UI (an ask, a chat and a check\nof a message included), an automation, a board task, an IM chat channel,\na personal assistant's session, `codeg-cli run`, an extension, a\ndelegated child. Not asked: a row Codeg splits off an existing\nconversation to keep its history, and conversations imported from an\nagent's history."
     },
     "ConversationCreateKind": {
       "oneOf": [

@@ -1,8 +1,9 @@
 //! The seams of the workspace hooks (extensions plan §7.6, phase two):
 //! `worktree.create.before`, `workspace.open.before` and
 //! `conversation.create.before`, asked from the four worktree entries, from
-//! `open_folder_core`, from `create_conversation_core` and from the manager's
-//! prompt send that creates a conversation row.
+//! `open_folder_core`, from every path that saves a new conversation of its
+//! own ([`new_conversation_title`]) and from the manager's prompt send that
+//! creates a conversation row.
 //!
 //! Owner after K2: W1. K2 put one call of these functions at each entry;
 //! W1 wrote their bodies. Whenever extensions are off (no bridge installed,
@@ -29,7 +30,8 @@
 //! - `conversation_create_before` only runs the chain (the manager calls it
 //!   before `prompt_lock`), [`use_conversation_title`] only commits
 //!   (synchronous, safe under the lock, never runs the chain again: deltas
-//!   D84), and [`conversation_title`] does both for callers holding no lock.
+//!   D84), and [`conversation_title`] does both for callers holding no lock
+//!   ([`new_conversation_title`] wraps it for the creation paths).
 //!
 //! # Trace (plan §7.1 "留痕")
 //!
@@ -458,6 +460,116 @@ pub(crate) async fn conversation_title_with(
          keeping Codeg's title"
     );
     None
+}
+
+/// `conversation.create.before` for a conversation of its own that a caller
+/// is about to save (plan §7.6), holding no lock an extension's host API
+/// call could need (never `prompt_lock`; the personal agent's own pump and
+/// dispatch locks, which no host method takes, are fine): the title an extension
+/// chose, committed, if any. Keep it alive until the row is written, then
+/// drop it; take the title to write with [`title_to_write`] right before
+/// the insert, so a revocation that started meanwhile leaves `title` (one
+/// that starts after that waits for the drop).
+///
+/// Asked as `kind: regular` with no parent, the way `conversation.created`
+/// shows these conversations: by the button and an extension's
+/// `conversations/create` (`create_conversation_core_from`), an ask, a chat
+/// (`folder_id` `None`: its hidden folder is made after the hook, so a slow
+/// hook leaves nothing behind), a check of a message, an IM channel's
+/// conversation and an assistant's session segment. The manager's prompt
+/// send asks [`conversation_create_before`] instead, before `prompt_lock`.
+///
+/// While extensions are off or none handles the hook: `None` with no input
+/// built and nothing awaited. The hook cannot refuse: an extension's error
+/// or timeout keeps `title`.
+#[codeg_macros::boxed_async]
+pub async fn new_conversation_title(
+    agent: AgentType,
+    folder_id: Option<i32>,
+    title: Option<&str>,
+) -> Option<CommittedTitle> {
+    #[cfg(any(test, feature = "test-utils"))]
+    {
+        if let Some(bridge) = scoped_title_bridge() {
+            return new_conversation_title_with(&bridge, agent, folder_id, title).await;
+        }
+    }
+    if !workspace_hook_bridge_installed() {
+        return None;
+    }
+    new_conversation_title_with(workspace_hook_bridge(), agent, folder_id, title).await
+}
+
+/// [`new_conversation_title`] on `bridge`.
+pub(crate) async fn new_conversation_title_with(
+    bridge: &WorkspaceHookBridge,
+    agent: AgentType,
+    folder_id: Option<i32>,
+    title: Option<&str>,
+) -> Option<CommittedTitle> {
+    if !bridge.wants(HookEvent::ConversationCreateBefore) {
+        return None;
+    }
+    conversation_title_with(
+        bridge,
+        ConversationCandidate {
+            agent,
+            folder_id,
+            kind: ConversationCreateKind::Regular,
+            parent_conversation_id: None,
+            title: title.map(str::to_owned),
+        },
+    )
+    .await
+}
+
+/// The title to write into a new row: the committed extension title while
+/// all its activations are still current, otherwise `title`. Call it right
+/// before the insert (synchronous; safe under any lock).
+pub fn title_to_write(committed: Option<&CommittedTitle>, title: Option<String>) -> Option<String> {
+    committed
+        .and_then(CommittedTitle::current)
+        .map(str::to_owned)
+        .or(title)
+}
+
+// A bridge a test routes this thread's [`new_conversation_title`] through,
+// in place of the process's (which a test cannot install: the first install
+// wins for the whole test binary).
+#[cfg(any(test, feature = "test-utils"))]
+thread_local! {
+    static SCOPED_TITLE_BRIDGE: std::cell::RefCell<Option<std::sync::Arc<WorkspaceHookBridge>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn scoped_title_bridge() -> Option<std::sync::Arc<WorkspaceHookBridge>> {
+    SCOPED_TITLE_BRIDGE.with(|slot| slot.borrow().clone())
+}
+
+/// Routes this thread's [`new_conversation_title`] through a bridge until
+/// dropped; then the previous routing is back. Tests only: run the code
+/// under test on this thread (`#[tokio::test]`'s current-thread runtime).
+#[cfg(any(test, feature = "test-utils"))]
+#[must_use = "titles go through the bridge only while the guard lives"]
+pub struct ScopedTitleBridge {
+    previous: Option<std::sync::Arc<WorkspaceHookBridge>>,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl Drop for ScopedTitleBridge {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SCOPED_TITLE_BRIDGE.with(|slot| *slot.borrow_mut() = previous);
+    }
+}
+
+/// Routes this thread's [`new_conversation_title`] through `bridge` until
+/// the guard drops (tests only).
+#[cfg(any(test, feature = "test-utils"))]
+pub fn route_titles_through(bridge: std::sync::Arc<WorkspaceHookBridge>) -> ScopedTitleBridge {
+    let previous = SCOPED_TITLE_BRIDGE.with(|slot| slot.borrow_mut().replace(bridge));
+    ScopedTitleBridge { previous }
 }
 
 // ---------------------------------------------------------------------------
