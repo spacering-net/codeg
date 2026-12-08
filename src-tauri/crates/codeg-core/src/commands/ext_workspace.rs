@@ -56,13 +56,30 @@ pub struct WorktreeCandidate {
 }
 
 /// Where to create the worktree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Keep it alive until `git worktree add` has returned: `guard` is the
+/// gate's in-flight item for the hook result (plan §7.1 "结果作废"), so a
+/// revocation that starts meanwhile waits for the add instead of the add
+/// using a result of an extension that is already gone.
 pub struct AdmittedWorktree {
     /// The path to create, register and clean up.
     pub path: String,
     /// Whether an extension chose `path`: then a collision on it fails the
     /// creation instead of retrying under another name (plan §7.6).
     pub chosen_by_extension: bool,
+    /// The in-flight item of the committed hook result; `None` when no
+    /// extension took part.
+    pub guard: Option<InFlightGuard>,
+}
+
+impl std::fmt::Debug for AdmittedWorktree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdmittedWorktree")
+            .field("path", &self.path)
+            .field("chosen_by_extension", &self.chosen_by_extension)
+            .field("guarded", &self.guard.is_some())
+            .finish()
+    }
 }
 
 /// An extension refused (plan §7.6 `deny`): the operation fails and is not
@@ -154,6 +171,7 @@ pub async fn worktree_create_before(
     Ok(AdmittedWorktree {
         path: candidate.path,
         chosen_by_extension: false,
+        guard: None,
     })
 }
 

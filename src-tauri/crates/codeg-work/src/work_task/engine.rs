@@ -2346,13 +2346,15 @@ impl TaskEngine {
                 },
             )
             .await;
-            wt_path = match retry {
-                Ok(admitted) => admitted.path,
+            // Kept until the add returns (its in-flight guard).
+            let retry = match retry {
+                Ok(admitted) => admitted,
                 Err(denied) => {
                     self.drop_pr_fetch_refs(task, root).await;
                     return Err(denied.to_string());
                 }
             };
+            wt_path = retry.path.clone();
             git_worktree_add_at(
                 root.path.clone(),
                 branch_used.clone(),
@@ -2361,7 +2363,10 @@ impl TaskEngine {
             )
             .await
             .map_err(|_| format!("worktree add failed: {e}"))?;
+            drop(retry);
         }
+        // The add returned: the hook result is used.
+        drop(admitted.guard);
 
         // Whatever a pull-request checkout fetched is now held by the task's
         // own branch, so the names it was fetched under can go.
@@ -2602,6 +2607,8 @@ impl TaskEngine {
             );
             return Ok(None);
         }
+        // The add returned: the hook result is used.
+        drop(admitted.guard);
         let wt = match open_worktree_folder_core(&self.db, path.clone(), task.folder_id).await {
             Ok(wt) => wt,
             Err(e) => {

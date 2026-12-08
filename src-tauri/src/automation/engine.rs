@@ -712,7 +712,8 @@ impl AutomationEngine {
                     }
                     let suffix = short_suffix(run_id);
                     let branch2 = format!("{branch}-{suffix}");
-                    wt_path = codeg_core::commands::ext_workspace::worktree_create_before(
+                    // Kept until the add returns (its in-flight guard).
+                    let retry = codeg_core::commands::ext_workspace::worktree_create_before(
                         codeg_core::commands::ext_workspace::WorktreeCandidate {
                             folder_id: Some(root_folder_id),
                             repository_path: root.path.clone(),
@@ -722,12 +723,15 @@ impl AutomationEngine {
                         },
                     )
                     .await
-                    .map_err(|denied| denied.to_string())?
-                    .path;
+                    .map_err(|denied| denied.to_string())?;
+                    wt_path = retry.path.clone();
                     git_worktree_add_at(root.path.clone(), branch2, wt_path.clone(), None)
                         .await
                         .map_err(|_| format!("worktree add failed: {e}"))?;
+                    drop(retry);
                 }
+                // The add returned: the hook result is used.
+                drop(admitted.guard);
 
                 let wt = open_worktree_folder_core(&self.db, wt_path, root_folder_id)
                     .await
