@@ -293,26 +293,30 @@ function useFollowBlockEnd(
 ): void {
   useEffect(() => {
     if (!block || !content) return
-    let following = true
-    const toEnd = () => {
-      if (following) block.scrollTop = block.scrollHeight
-    }
-    const onScroll = () => {
-      following =
-        block.scrollHeight - block.scrollTop - block.clientHeight <=
-        FOLLOW_SLACK
-    }
-    block.addEventListener("scroll", onScroll, { passive: true })
-    toEnd()
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(toEnd)
-    observer?.observe(content)
-    observer?.observe(block)
-    return () => {
-      block.removeEventListener("scroll", onScroll)
-      observer?.disconnect()
-    }
+    return followBlockEnd(block, content)
   }, [block, content])
+}
+
+/** `useFollowBlockEnd`'s effect: starts following, returns the cleanup. */
+function followBlockEnd(block: HTMLElement, content: HTMLElement): () => void {
+  let following = true
+  const toEnd = () => {
+    if (following) block.scrollTop = block.scrollHeight
+  }
+  const onScroll = () => {
+    following =
+      block.scrollHeight - block.scrollTop - block.clientHeight <= FOLLOW_SLACK
+  }
+  block.addEventListener("scroll", onScroll, { passive: true })
+  toEnd()
+  const observer =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(toEnd)
+  observer?.observe(content)
+  observer?.observe(block)
+  return () => {
+    block.removeEventListener("scroll", onScroll)
+    observer?.disconnect()
+  }
 }
 
 /** A conversation's extension timeline items. */
