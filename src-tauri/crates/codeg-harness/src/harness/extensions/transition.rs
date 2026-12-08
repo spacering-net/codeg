@@ -36,6 +36,7 @@ use codeg_extension::cli_wire::{InstallConfirmResponse, UninstallResponse};
 use codeg_extension::contrib::{InstallsChanged, INSTALLS_CHANGED_EVENT};
 use codeg_extension::gate::ExpectedActivation;
 use codeg_extension::ids::{ActivationRef, ContentSha256, ExtensionId, InstanceId};
+use codeg_extension::mounts::{TimelineChanged, TIMELINE_CHANGED_EVENT};
 // CCR(K0b-rt-1): `ExtensionListItem` is in `codeg_extension::install::view`.
 use codeg_extension::install::{
     now_ms, CleanupReplay, ExtensionListItem, InstallRecord, InstallRecords, PreviousRevision,
@@ -45,9 +46,9 @@ use codeg_extension::runtime::{
     LifecycleError, RevokeOutcome, RevokeReason, RunMode, StartOutcome, SwitchToken,
 };
 use codeg_extension::settings::SettingsSnapshot;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryTrait};
 
-use crate::db::entities::extension_storage;
+use crate::db::entities::{extension_storage, extension_timeline_items};
 use crate::web::event_bridge::emit_event;
 
 use super::eligibility::{self, Eligibility, Ineligible};
@@ -841,6 +842,55 @@ pub async fn uninstall(
     Ok(UninstallResponse { removed: true })
 }
 
+/// Deletes every conversation timeline item `instance` keeps (one
+/// `DELETE … RETURNING conversation_id`; SeaORM's `exec_with_returning`
+/// needs a feature this build leaves off) and returns the conversations
+/// that had any, each once. A failure is logged and leaves nothing to
+/// announce: it never undoes the uninstall or unlink calling it. The caller
+/// holds what keeps the instance from being installed or linked again
+/// meanwhile (`extensions.lock`, the id's operation lock).
+pub(super) async fn remove_timeline_items(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+) -> Vec<i32> {
+    let mut query = extension_timeline_items::Entity::delete_many()
+        .filter(extension_timeline_items::Column::InstanceId.eq(instance.to_string()))
+        .into_query();
+    query.returning_col(extension_timeline_items::Column::ConversationId);
+    let statement = ctx.db.get_database_backend().build(&query);
+    let rows = match ctx.db.query_all(statement).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::transition",
+                %instance,
+                "[extensions] the timeline items of a removed extension were not deleted: {error}"
+            );
+            return Vec::new();
+        }
+    };
+    let mut conversations: Vec<i32> = rows
+        .iter()
+        .filter_map(|row| row.try_get::<i32>("", "conversation_id").ok())
+        .collect();
+    conversations.sort_unstable();
+    conversations.dedup();
+    conversations
+}
+
+/// Tells the clients that these conversations' timeline items changed.
+pub(super) fn announce_timeline_items(ctx: &Arc<ExtensionsCtx>, conversations: &[i32]) {
+    for conversation_id in conversations {
+        emit_event(
+            &ctx.emitter,
+            TIMELINE_CHANGED_EVENT,
+            TimelineChanged {
+                conversation_id: conversation_id.to_string(),
+            },
+        );
+    }
+}
+
 /// The part of an uninstall after the drain (also the replay of an
 /// `Uninstall` stop intent), all under one `extensions.lock` acquisition and
 /// only while the record still carries `intent` (an overlapping uninstall
@@ -919,7 +969,11 @@ async fn finish_uninstall_owned(
         .filter(extension_storage::Column::InstanceId.eq(instance.to_string()))
         .exec(&ctx.db)
         .await;
+    // Its conversation timeline items likewise (plan §8.5), still under the
+    // lock: a reinstall of the id cannot have written any yet.
+    let timeline = remove_timeline_items(ctx, &instance).await;
     drop(guard);
+    announce_timeline_items(ctx, &timeline);
     if let Err(error) = deleted {
         tracing::warn!(
             target: "codeg_lib::harness::extensions::transition",
@@ -1550,6 +1604,54 @@ pub(super) mod test_kit {
     /// An instance id (`dev:` for a link).
     pub fn instance(raw: &str) -> InstanceId {
         raw.parse().expect("instance id")
+    }
+
+    /// A conversation in `db` with one timeline item of each of
+    /// `instances`; the conversation's id.
+    pub async fn seed_timeline_items(db: &sea_orm::DatabaseConnection, instances: &[&str]) -> i32 {
+        use sea_orm::{ActiveModelTrait, Set};
+
+        use crate::db::entities::extension_timeline_items;
+        use crate::db::test_helpers::{seed_conversation, seed_folder};
+        use crate::db::AppDatabase;
+        use crate::models::AgentType;
+
+        let app = AppDatabase { conn: db.clone() };
+        let folder = seed_folder(&app, "/tmp/ext-b2-harness").await;
+        let conversation = seed_conversation(&app, folder, AgentType::ClaudeCode).await;
+        for instance in instances {
+            extension_timeline_items::ActiveModel {
+                conversation_id: Set(conversation),
+                instance_id: Set((*instance).to_owned()),
+                kind: Set("report".to_owned()),
+                item_id: Set("a".to_owned()),
+                data: Set("{}".to_owned()),
+                created_at: Set(chrono::Utc::now()),
+                updated_at: Set(chrono::Utc::now()),
+                ..Default::default()
+            }
+            .insert(db)
+            .await
+            .expect("a timeline item");
+        }
+        conversation
+    }
+
+    /// The instances that keep timeline items in `db`, sorted.
+    pub async fn timeline_instances(db: &sea_orm::DatabaseConnection) -> Vec<String> {
+        use sea_orm::EntityTrait;
+
+        use crate::db::entities::extension_timeline_items;
+
+        let mut left: Vec<String> = extension_timeline_items::Entity::find()
+            .all(db)
+            .await
+            .expect("rows")
+            .into_iter()
+            .map(|row| row.instance_id)
+            .collect();
+        left.sort();
+        left
     }
 
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2569,6 +2671,31 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["acme.other", "dev:acme.board"]);
+    }
+
+    #[tokio::test]
+    async fn transition_uninstall_deletes_the_instance_timeline_items() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let conversation = super::test_kit::seed_timeline_items(
+            &kit.ctx.db,
+            &["acme.board", "dev:acme.board", "acme.other"],
+        )
+        .await;
+        let mut events = kit.events.subscribe();
+        uninstall(&kit.ctx, &id("acme.board"))
+            .await
+            .expect("uninstall");
+        assert_eq!(
+            super::test_kit::timeline_instances(&kit.ctx.db).await,
+            ["acme.other", "dev:acme.board"]
+        );
+        let seen = crate::harness::test_support::drain(&mut events);
+        assert!(seen.iter().any(|(channel, payload)| {
+            channel == codeg_extension::mounts::TIMELINE_CHANGED_EVENT
+                && payload == &json!({ "conversationId": conversation.to_string() })
+        }));
     }
 
     #[tokio::test]

@@ -865,6 +865,12 @@ pub struct SettingsView {
     /// What does not fit the schema; not empty means "settings need repair".
     #[serde(default)]
     pub issues: Vec<SettingsIssue>,
+    /// An opaque value that changes whenever a settings write succeeds,
+    /// secret writes included (which change none of the fields above):
+    /// compare it for equality only. `None` from a host that does not keep
+    /// one. Added in phase two (CCR B2-2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 impl SettingsView {

@@ -476,8 +476,7 @@ pub async fn unlink(
     let lease = transition::take_over(ctx, &instance, SwitchOp::DevUnlink);
     // After a link in progress has placed its link and paused the
     // installed copy (its activation gives up: the switch was taken over).
-    let op = op_lock(ctx, id);
-    let ordered = op.lock().await;
+    let ordered = op_lock(ctx, id).lock_owned().await;
     // Another unlink took the switch over meanwhile: it removes the link
     // (this one must not remove a link placed after that). Checked against
     // the switch table under the id's order, not only the token: the table
@@ -489,15 +488,37 @@ pub async fn unlink(
         return Ok(DevUnlinkResponse { unlinked: false });
     };
     transition::drain_logged(ctx, &lease, RevokeReason::Unlinked).await;
-    // Only the link this unlink found.
-    let removed = remove_link_of(ctx, id, link.generation).map(|state| state.record.generation);
-    drop(lease);
-    transition::set_blocked(ctx, &instance, None);
-    transition::announce(ctx, Some(&instance));
-    // The installed copy runs again if it should: paused by this link, or
-    // installed or enabled while the link was in place.
-    resume_installed(ctx, id, removed).await;
-    drop(ordered);
+    // From here on in a task of its own, which owns the id's operation lock
+    // and the lease: a dropped request neither stops the link's removal, its
+    // timeline cleanup and the installed copy's resumption half-way nor
+    // releases the lock before they are done (as an uninstall's finish).
+    let owner = Arc::clone(ctx);
+    let id = id.clone();
+    let generation = link.generation;
+    let task = tokio::spawn(async move {
+        let ctx = &owner;
+        // Only the link this unlink found.
+        let removed = remove_link_of(ctx, &id, generation).map(|state| state.record.generation);
+        // The link's conversation timeline items go with it (plan §8.5),
+        // while the id's operation lock keeps a new link from writing any
+        // meanwhile.
+        let timeline = if removed.is_some() {
+            transition::remove_timeline_items(ctx, &instance).await
+        } else {
+            Vec::new()
+        };
+        drop(lease);
+        transition::announce_timeline_items(ctx, &timeline);
+        transition::set_blocked(ctx, &instance, None);
+        transition::announce(ctx, Some(&instance));
+        // The installed copy runs again if it should: paused by this link,
+        // or installed or enabled while the link was in place.
+        resume_installed(ctx, &id, removed).await;
+        drop(ordered);
+    });
+    task.await.map_err(|error| InstallError::Storage {
+        message: format!("the unlink did not finish: {error}"),
+    })?;
     Ok(DevUnlinkResponse { unlinked: true })
 }
 
@@ -870,6 +891,34 @@ mod tests {
             installed_starts + 1,
             "running again"
         );
+    }
+
+    #[tokio::test]
+    async fn dev_link_unlink_deletes_the_link_timeline_items() {
+        let kit = Kit::new().await;
+        let dir = folder(&kit, &code_manifest_json("acme.board"));
+        linked(&kit, &dir).await;
+        let conversation = super::super::transition::test_kit::seed_timeline_items(
+            &kit.ctx.db,
+            &["dev:acme.board", "acme.board"],
+        )
+        .await;
+        let mut events = kit.events.subscribe();
+        assert!(
+            unlink(&kit.ctx, &id("acme.board"))
+                .await
+                .expect("unlink")
+                .unlinked
+        );
+        assert_eq!(
+            super::super::transition::test_kit::timeline_instances(&kit.ctx.db).await,
+            ["acme.board"]
+        );
+        let seen = crate::harness::test_support::drain(&mut events);
+        assert!(seen.iter().any(|(channel, payload)| {
+            channel == codeg_extension::mounts::TIMELINE_CHANGED_EVENT
+                && payload == &json!({ "conversationId": conversation.to_string() })
+        }));
     }
 
     #[tokio::test]
