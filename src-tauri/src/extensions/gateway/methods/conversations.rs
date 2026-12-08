@@ -46,7 +46,7 @@ use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::commands::acp::{
     build_session_runtime_env, spawn_with_conversation_selection, verify_agent_installed,
 };
-use crate::commands::conversation_ops::{create_conversation_core, emit_conversation_upsert};
+use crate::commands::conversation_ops::{create_conversation_core_from, emit_conversation_upsert};
 use crate::commands::conversations::get_folder_conversation_turns_core;
 use crate::db::entities::{conversation, extension_conversation_origin};
 use crate::db::error::DbError;
@@ -174,7 +174,7 @@ pub async fn messages(
 // conversations:write
 // ---------------------------------------------------------------------------
 
-/// `conversations/create`. Creates a saved conversation with `create_conversation_core`, origin `extension:<instance>` (deltas D4, D65).
+/// `conversations/create`. Creates a saved conversation with `create_conversation_core_from`, origin `extension:<instance>` (deltas D4, D65).
 ///
 /// The row, its locked title, its model and mode (stored as the
 /// conversation's selection, which the first connection reads) and its
@@ -758,9 +758,20 @@ async fn create_conversation(
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .map(str::to_owned);
-    let id = create_conversation_core(conn, folder_id, agent, title.clone())
-        .await
-        .map_err(app_failure)?;
+    // The origin goes in with the row: `conversation.created` is projected
+    // asynchronously and may read the row before the origin row below is
+    // written (CCR W1-1). That row stays, for the gateway's own lookups.
+    let id = create_conversation_core_from(
+        conn,
+        folder_id,
+        agent,
+        title.clone(),
+        Some(codeg_extension::hooks::Origin::Extension {
+            instance: instance.clone(),
+        }),
+    )
+    .await
+    .map_err(app_failure)?;
     if title.is_some() {
         conversation_service::lock_title(conn, id)
             .await
