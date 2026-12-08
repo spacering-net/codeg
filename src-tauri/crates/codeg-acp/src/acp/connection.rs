@@ -17263,33 +17263,29 @@ async fn run_conversation_loop(
                                              ({attempt}/{max})",
                                             round.failure.transient
                                         );
-                                        let echoed = probe.streamed_whole(&round.failure.text);
-                                        if echoed {
-                                            agy_retry.echo_cut_at = Some(round.position);
-                                        }
-                                        emit_with_state(
-                                            state,
-                                            emitter,
-                                            AcpEvent::TurnRetrying {
-                                                message: round.failure.text.clone(),
-                                                error_status: round
-                                                    .failure
-                                                    .transient
-                                                    .and_then(|t| t.http_status())
-                                                    .map(i64::from),
-                                                attempt: u32::try_from(attempt).ok(),
-                                                max_retries: u32::try_from(max).ok(),
-                                                retry_delay_ms: Some(delay_ms),
-                                                // The chunk that told it is no
-                                                // reply: the continued run's
-                                                // reply must not follow it.
-                                                echoed_in_reply: echoed,
-                                            },
-                                        )
-                                        .await;
-                                        // The next failure's echo is the
-                                        // continued run's own chunk.
-                                        probe.antigravity_chunks.clear();
+                                        let retrying = |echoed_in_reply| AcpEvent::TurnRetrying {
+                                            message: round.failure.text.clone(),
+                                            error_status: round
+                                                .failure
+                                                .transient
+                                                .and_then(|t| t.http_status())
+                                                .map(i64::from),
+                                            attempt: u32::try_from(attempt).ok(),
+                                            max_retries: u32::try_from(max).ok(),
+                                            retry_delay_ms: Some(delay_ms),
+                                            echoed_in_reply,
+                                        };
+                                        // The chunk that told it is no reply
+                                        // once the continue goes out: the
+                                        // continued run's reply must not follow
+                                        // it. Cut then, not now: a continue
+                                        // that finds the session moved on ends
+                                        // the turn on this failure, whose
+                                        // record cuts it (just once).
+                                        let cut = probe
+                                            .streamed_whole(&round.failure.text)
+                                            .then(|| retrying(true));
+                                        emit_with_state(state, emitter, retrying(false)).await;
                                         prompt_response = continue_after_antigravity_failure(
                                             cx.clone(),
                                             sid.clone(),
@@ -17298,6 +17294,9 @@ async fn run_conversation_loop(
                                             delay_ms,
                                             retry_stop.clone(),
                                             Arc::clone(&agy_retry.moved_on),
+                                            cut.map(|event| {
+                                                (Arc::clone(state), emitter.clone(), event)
+                                            }),
                                         );
                                         continue;
                                     }
@@ -17309,15 +17308,8 @@ async fn run_conversation_loop(
                                             agy_retry.sent
                                         );
                                     }
-                                    // The chunk that told it streamed, even
-                                    // when the retry has cut it already (a
-                                    // continue that found the session moved
-                                    // on): the record still says so, which
-                                    // is what marks this `end_turn` failed.
-                                    let echoed = probe.streamed_whole(&round.failure.text)
-                                        || agy_retry.echo_cut_at == Some(round.position);
                                     terminal_failure =
-                                        Some(antigravity_turn_failure(&sid.0, round, echoed));
+                                        Some(antigravity_turn_failure(&sid.0, round, &probe));
                                 }
                             }
                             if let Some(record) = &terminal_failure {
@@ -19856,11 +19848,6 @@ const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &[400, 50, 50];
 struct AntigravityRetry {
     /// Continues sent so far in this turn.
     sent: usize,
-    /// The position of the failure whose reply chunk the last retry cut
-    /// (`TurnRetrying::echoed_in_reply`). Ending the turn on that same failure
-    /// after all, its record is still `echoed_in_reply`: the flag is what
-    /// tells the CLI and the assistant engine an `end_turn` failed.
-    echo_cut_at: Option<usize>,
     /// Set by a [`continue_after_antigravity_failure`] that found the session
     /// had moved on and sent nothing: the turn then ends on what the
     /// trajectory holds, and a failure stored since (the woken run's, or a
@@ -19872,7 +19859,6 @@ impl AntigravityRetry {
     fn new() -> Self {
         Self {
             sent: 0,
-            echo_cut_at: None,
             moved_on: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -19946,7 +19932,11 @@ impl AntigravityRounds {
 /// `moved_on` is set so no failure read after it is continued, and the turn
 /// ends on that failure as it would have without the retry. The
 /// request is built only once both are ruled out, because a request goes on
-/// the wire the moment it is sent.
+/// the wire the moment it is sent; `cut` (the retry banner marked
+/// `echoed_in_reply`, with where to emit it) goes out just before it, so the
+/// failure's reply chunk leaves the reply only when a continued reply is to
+/// follow.
+#[allow(clippy::too_many_arguments)]
 fn continue_after_antigravity_failure(
     cx: ConnectionTo<Agent>,
     session_id: SessionId,
@@ -19955,6 +19945,7 @@ fn continue_after_antigravity_failure(
     delay_ms: u64,
     stop: CancellationToken,
     moved_on: Arc<std::sync::atomic::AtomicBool>,
+    cut: Option<(Arc<RwLock<SessionState>>, EventEmitter, AcpEvent)>,
 ) -> PromptAnswer {
     Box::pin(async move {
         let stopped = || {
@@ -19981,6 +19972,13 @@ fn continue_after_antigravity_failure(
             return Ok(agent_client_protocol::schema::v1::PromptResponse::new(
                 StopReason::EndTurn,
             ));
+        }
+        if let Some((state, emitter, event)) = cut {
+            emit_with_state(&state, &emitter, event).await;
+            // The emit yields too.
+            if stop.is_cancelled() {
+                return Err(stopped());
+            }
         }
         let request = PromptRequest::new(
             session_id,
@@ -21759,7 +21757,7 @@ fn reclassify_codex_spend_limit(record: &mut SessionFailureRecord) {
 fn antigravity_turn_failure(
     session_id: &str,
     round: crate::parsers::antigravity::RoundFailure,
-    echoed_in_reply: bool,
+    probe: &TurnOutputProbe,
 ) -> SessionFailureRecord {
     let crate::parsers::antigravity::RoundFailure {
         position, failure, ..
@@ -21772,7 +21770,7 @@ fn antigravity_turn_failure(
         revision: 1,
         category: failure.category.to_string(),
         severity: "error".to_string(),
-        echoed_in_reply,
+        echoed_in_reply: probe.streamed_whole(&failure.text),
         title: failure.text,
         details: None,
         actions: Vec::new(),
@@ -56005,11 +56003,29 @@ mod tests {
                         max_retries,
                         retry_delay_ms,
                         error_status,
+                        echoed_in_reply: false,
                         ..
                     } => Some((*attempt, *max_retries, *retry_delay_ms, *error_status)),
                     _ => None,
                 })
                 .collect()
+        }
+
+        /// How many times a continue went out cutting the failure's reply
+        /// chunk (the banner again, marked `echoed_in_reply`).
+        fn cuts(&self) -> usize {
+            self.seen
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        AcpEvent::TurnRetrying {
+                            echoed_in_reply: true,
+                            ..
+                        }
+                    )
+                })
+                .count()
         }
 
         fn failures(&self) -> Vec<SessionFailureRecord> {
@@ -56080,15 +56096,16 @@ mod tests {
                 crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT.to_string()
             ]
         );
-        // The chunk that told the failure is no reply: the retry cuts it, so
-        // the turn's answer (what `codeg-cli` hands back) is the continued
-        // run's alone.
+        // The chunk that told the failure is no reply: the continue cuts it
+        // as it goes out, so the turn's answer (what `codeg-cli` hands back)
+        // is the continued run's alone.
         match &agy.seen[retrying] {
             AcpEvent::TurnRetrying {
                 echoed_in_reply, ..
-            } => assert!(echoed_in_reply),
+            } => assert!(!echoed_in_reply, "not while the continue waits"),
             other => panic!("expected the retry, got {other:?}"),
         }
+        assert_eq!(agy.cuts(), 1);
         assert_eq!(
             agy.state.read().await.last_assistant_text.as_deref(),
             Some("done")
@@ -56150,8 +56167,10 @@ mod tests {
             turn_completes(&agy.seen),
             vec![(end, "end_turn".to_string())]
         );
-        // Each retried failure's chunk was cut as it was retried, and the
-        // last one by the terminal record: no account is left as reply text.
+        // Each retried failure's chunk was cut as its continue went out, and
+        // the last one by the terminal record: no account is left as reply
+        // text.
+        assert_eq!(agy.cuts(), 3);
         let answer = agy.state.read().await.last_assistant_text.clone();
         assert!(
             !answer
@@ -56245,9 +56264,10 @@ mod tests {
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert_eq!(failures[0].title, AGY_NOT_FOUND_TEXT);
         assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
-        // Its chunk went with the retry, yet the record still says it was
-        // told as reply text: that is what marks this `end_turn` failed for
-        // `codeg-cli` and the assistant engine.
+        // No continue went out, so nothing was cut before the record, which
+        // says the failure was told as reply text (what marks this `end_turn`
+        // failed for `codeg-cli` and the assistant engine) and cuts it once.
+        assert_eq!(agy.cuts(), 0);
         assert!(failures[0].echoed_in_reply);
         assert_eq!(
             turn_completes(&agy.seen),
