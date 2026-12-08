@@ -745,14 +745,7 @@ async fn write_snapshot(
         }
     }
     transition::announce(ctx, Some(instance));
-    after_write(ctx, &lease).await;
-    // Only now, with the new settings handed to the extension (or its next
-    // start carrying them), may a client take an answer as one given under
-    // them: the revision moves and the clients hear of it again. A refused
-    // hand-over retried later moves it once more when it lands.
-    advance_settings_revision(instance);
-    transition::announce(ctx, Some(instance));
-    drop(lease);
+    hand_over_written(ctx, instance, lease).await;
     view_now(ctx, instance).await
 }
 
@@ -886,15 +879,34 @@ async fn write_secret_value(
     .map_err(|error| to_settings_error(instance, error))?;
     drop(guard);
     transition::announce(ctx, Some(instance));
-    after_write(ctx, &lease).await;
-    // Only now, with the new settings handed to the extension (or its next
-    // start carrying them), may a client take an answer as one given under
-    // them: the revision moves and the clients hear of it again. A refused
-    // hand-over retried later moves it once more when it lands.
-    advance_settings_revision(instance);
-    transition::announce(ctx, Some(instance));
-    drop(lease);
+    hand_over_written(ctx, instance, lease).await;
     view_now(ctx, instance).await
+}
+
+/// What follows a committed settings write: [`after_write`] under the
+/// write's `lease`, then the revision moves and the clients hear of it
+/// again: only with the new settings handed to the extension (or its next
+/// start carrying them) may a client take an answer as one given under them.
+/// A refused hand-over retried later moves the revision once more when it
+/// lands (`try_pending_settings`). In a task of its own, which owns the
+/// lease: a dropped request does not stop it half-way, so the committed
+/// write always moves the revision.
+async fn hand_over_written(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId, lease: SwitchLease) {
+    let owner = Arc::clone(ctx);
+    let written = instance.clone();
+    let task = tokio::spawn(async move {
+        after_write(&owner, &lease).await;
+        advance_settings_revision(&written);
+        transition::announce(&owner, Some(&written));
+        drop(lease);
+    });
+    if let Err(error) = task.await {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::settings",
+            %instance,
+            "[extensions] the settings were saved, but handing them over did not finish: {error}"
+        );
+    }
 }
 
 /// After a settings write (D79, D91), under the write's switch ownership.
