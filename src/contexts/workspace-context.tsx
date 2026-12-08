@@ -323,8 +323,9 @@ export interface WorkspaceActionsValue {
   // null for a tab that is not an open file. `tryUpdateFileTabContent`:
   // edits the buffer as `updateFileTabContent` would, only when
   // `baseRevision` is the current revision and nothing else changed the
-  // text before the edit committed. `saveFileTab`: the save flow every save takes (the
-  // active file's `saveActiveFile` is this for the active tab).
+  // text before the edit committed. `saveFileTab`: the save flow every
+  // save takes (the active file's `saveActiveFile` is this for the active
+  // tab).
   fileTabBuffer: (tabId: string) => FileTabBuffer | null
   tryUpdateFileTabContent: (
     tabId: string,
@@ -663,18 +664,21 @@ export interface FileTabBuffer {
 }
 
 /**
- * Whether a file tab's text is the file's: it was read from disk at least
- * once (an etag), and it is not a load error put in its place (a failed load
- * or `rejectFileTab` writes the message as `content` of a clean tab).
+ * Whether a file tab's text is the file's, as of its last read: it was read
+ * from disk at least once (an etag); a clean tab is not `stale` (the memory
+ * guardrail empties stale hidden tabs, and activation refetches them); and
+ * it is not a load error put in its place (a failed load or `rejectFileTab`
+ * writes the message as `content` of a clean tab).
  */
 export function isFileTabLoaded(
   tab: Pick<
     FileLikeWorkspaceTab,
-    "etag" | "isDirty" | "content" | "savedContent"
+    "etag" | "isDirty" | "stale" | "content" | "savedContent"
   >
 ): boolean {
   if (tab.etag == null) return false
-  return Boolean(tab.isDirty) || tab.content === (tab.savedContent ?? "")
+  if (tab.isDirty) return true
+  return !tab.stale && tab.content === (tab.savedContent ?? "")
 }
 
 /** What {@link WorkspaceActionsValue.tryUpdateFileTabContent} did. */
@@ -707,17 +711,19 @@ export interface FileTabBuffers {
  * Revisions come from one counter, so a tab id that is closed and opened
  * again never sees a revision it had before.
  *
- * A write is checked against the revision and handed to `edit` with the
- * text it was checked against; `edit` applies it to the tabs `tabs()`
- * returns at once and to the pending state only if that tab still has that
- * text (a reload queued meanwhile wins). Once `committed()` resolves the
- * write is judged by what the tabs then hold: its own text means it went
- * in, anything else is a conflict (read again).
+ * A write is checked against the revision and handed to `write` with the
+ * text it was checked against. `write` applies it only where the tab still
+ * has that text (a reload queued meanwhile wins) and resolves once its own
+ * outcome is committed, `true` if the text went in; `tabs()` then shows
+ * the committed state.
  */
 export function createFileTabBuffers(deps: {
   tabs: () => readonly FileWorkspaceTab[]
-  edit: (tabId: string, baseContent: string, content: string) => void
-  committed: () => Promise<void>
+  write: (
+    tabId: string,
+    baseContent: string,
+    content: string
+  ) => Promise<boolean>
 }): FileTabBuffers {
   const revisions = new Map<string, { content: string; revision: number }>()
   let lastRevision = 0
@@ -765,19 +771,55 @@ export function createFileTabBuffers(deps: {
     if (current.content === content) {
       return { ok: true, revision: current.revision }
     }
-    // Waiting starts before the edit is queued, so its commit is the one
-    // (or a later one) that settles the wait.
-    const committed = deps.committed()
-    deps.edit(tabId, current.content, content)
-    await committed
+    const applied = await deps.write(tabId, current.content, content)
     const after = read(tabId)
     if (!after) return { ok: false, reason: "missing" }
-    if (after.content !== content) return { ok: false, reason: "conflict" }
+    if (!applied || after.content !== content) {
+      return { ok: false, reason: "conflict" }
+    }
     return { ok: true, revision: after.revision }
   }
 
   return { read, tryUpdate }
 }
+
+/**
+ * An extension viewer's edit queued on the tab state: what its updater did
+ * the last time React ran it (`created`: the tab object it produced), and
+ * how it settles.
+ */
+interface PendingViewerEdit {
+  tabId: string
+  baseContent: string
+  content: string
+  created: FileWorkspaceTab | null
+  rejected: boolean
+  cancelled: boolean
+  settle: (applied: boolean) => void
+}
+
+/**
+ * The committed outcome of `edit` in `tabs` (a committed state): `true` it
+ * went in, `false` it did not (refused, overwritten, or the tab is gone),
+ * `null` not decided by this commit (its updater has not run, or ran in a
+ * render that is not committed yet).
+ */
+function viewerEditOutcome(
+  edit: PendingViewerEdit,
+  tabs: readonly FileWorkspaceTab[]
+): boolean | null {
+  const tab = tabs.find((candidate) => candidate.id === edit.tabId)
+  if (!tab || tab.kind !== "file") return false
+  if (edit.created !== null && tab === edit.created) return true
+  if (edit.rejected) return false
+  if (edit.created === null) return null
+  if (tab.content === edit.content) return true
+  if (tab.content !== edit.baseContent) return false
+  return null
+}
+
+/** How long a viewer's edit may wait for its commit before it is dropped. */
+const VIEWER_EDIT_COMMIT_TIMEOUT_MS = 5_000
 
 /** Listeners of the open file tabs (see {@link subscribeOpenFileTabs}). */
 const openFileTabListeners = new Set<
@@ -3282,51 +3324,91 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
   }, [saveFileTab])
 
   // Extension file viewers' buffer revisions, built on first use (never
-  // during render). A viewer's edit follows `updateFileTabContent`'s rules
-  // and, in the pending state, applies only over the text it was checked
-  // against; the write waits for the commit that settles it.
-  const fileTabCommitWaitersRef = useRef<Array<() => void>>([])
+  // during render). A viewer's edit follows `updateFileTabContent`'s rules,
+  // applies only over the text it was checked against (in the state React
+  // holds when it runs, so a reload queued before it wins), and settles from
+  // its own committed outcome; one that does not commit in time, or whose
+  // workspace goes away, is dropped.
+  const pendingViewerEditsRef = useRef(new Set<PendingViewerEdit>())
   useEffect(() => {
-    const waiters = fileTabCommitWaitersRef.current
-    if (waiters.length === 0) return
-    fileTabCommitWaitersRef.current = []
-    for (const resolve of waiters) resolve()
+    for (const edit of [...pendingViewerEditsRef.current]) {
+      const outcome = viewerEditOutcome(edit, fileTabs)
+      if (outcome !== null) edit.settle(outcome)
+    }
   }, [fileTabs])
+  useEffect(() => {
+    const pending = pendingViewerEditsRef.current
+    return () => {
+      for (const edit of [...pending]) {
+        edit.cancelled = true
+        edit.settle(false)
+      }
+    }
+  }, [])
   const fileTabBuffersRef = useRef<FileTabBuffers | null>(null)
   const getFileTabBuffers = useCallback((): FileTabBuffers => {
     if (!fileTabBuffersRef.current) {
       fileTabBuffersRef.current = createFileTabBuffers({
         tabs: () => fileTabsRef.current,
-        edit: (tabId, baseContent, content) => {
-          const editTabs = (tabs: FileWorkspaceTab[]): FileWorkspaceTab[] =>
-            tabs.map((tab) => {
-              if (tab.id !== tabId || tab.kind !== "file") return tab
-              if (tab.loading || tab.readonly) return tab
-              if (tab.content !== baseContent) return tab
-
-              const savedContent = tab.savedContent ?? ""
-              return {
-                ...tab,
-                content,
-                isDirty: content !== savedContent,
-                saveState: tab.saveState === "saving" ? "saving" : "idle",
-                saveError: null,
-              }
-            })
-          fileTabsRef.current = editTabs(fileTabsRef.current)
-          setFileTabs(editTabs)
-        },
-        committed: () =>
-          new Promise<void>((resolve) => {
-            let settled = false
-            const settle = () => {
-              if (settled) return
-              settled = true
-              resolve()
+        write: (tabId, baseContent, content) =>
+          new Promise<boolean>((resolve) => {
+            let timer: ReturnType<typeof setTimeout> | null = null
+            const edit: PendingViewerEdit = {
+              tabId,
+              baseContent,
+              content,
+              created: null,
+              rejected: false,
+              cancelled: false,
+              settle: (applied) => {
+                if (!pendingViewerEditsRef.current.delete(edit)) return
+                if (timer !== null) clearTimeout(timer)
+                resolve(applied)
+              },
             }
-            fileTabCommitWaitersRef.current.push(settle)
-            // Never wait forever (the workspace went away meanwhile).
-            setTimeout(settle, 5_000)
+            pendingViewerEditsRef.current.add(edit)
+            timer = setTimeout(() => {
+              // Too late: make sure it never goes in, and answer by what
+              // is committed now.
+              edit.cancelled = true
+              const tab = fileTabsRef.current.find(
+                (candidate) => candidate.id === tabId
+              )
+              edit.settle(tab !== undefined && tab === edit.created)
+            }, VIEWER_EDIT_COMMIT_TIMEOUT_MS)
+            setFileTabs((prev) => {
+              let found = false
+              const next = prev.map((tab): FileWorkspaceTab => {
+                if (tab.id !== tabId || tab.kind !== "file") return tab
+                found = true
+                if (
+                  edit.cancelled ||
+                  tab.loading ||
+                  tab.readonly ||
+                  tab.content !== baseContent
+                ) {
+                  edit.rejected = true
+                  edit.created = null
+                  return tab
+                }
+                const savedContent = tab.savedContent ?? ""
+                const edited: FileWorkspaceTab = {
+                  ...tab,
+                  content,
+                  isDirty: content !== savedContent,
+                  saveState: tab.saveState === "saving" ? "saving" : "idle",
+                  saveError: null,
+                }
+                edit.rejected = false
+                edit.created = edited
+                return edited
+              })
+              if (!found) {
+                edit.rejected = true
+                edit.created = null
+              }
+              return next
+            })
           }),
       })
     }

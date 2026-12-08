@@ -838,9 +838,14 @@ export function ExtensionFileViewer({
 
   // Codeg's editor keeps this tab's Monaco model while the viewer is shown
   // and does not reload it when it comes back: bring it up to the buffer
-  // (the viewer's edits included) when the viewer goes.
+  // (the viewer's edits included) when the viewer goes. After the commit
+  // that unmounts the viewer has been applied everywhere (this cleanup runs
+  // before the workspace takes in the commit's tabs), and before the editor
+  // that comes back has been created (it waits for Monaco's loader).
   useEffect(
-    () => () => syncRetainedEditorModel(tabId, fileTabBuffer(tabId)),
+    () => () => {
+      queueMicrotask(() => syncRetainedEditorModel(tabId, fileTabBuffer(tabId)))
+    },
     [tabId, fileTabBuffer]
   )
 
@@ -876,8 +881,13 @@ export function ExtensionFileViewer({
     </ViewerNote>
   )
   if (!isFileTabLoaded(tab)) {
-    if (tab.loading) return loadingNote
-    // A load failed: its message is in the buffer, not the file's text.
+    // A load failed (its message is in the buffer, not the file's text), or
+    // the text is on its way (a first load, or a refetch of an emptied or
+    // outdated buffer).
+    const failed =
+      !tab.loading &&
+      (tab.etag == null || (!tab.isDirty && tab.saveState === "error"))
+    if (!failed) return loadingNote
     return (
       <ViewerNote icon={<AlertCircle className="size-4" aria-hidden />}>
         {t("loadFailed")}

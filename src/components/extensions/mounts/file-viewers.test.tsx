@@ -54,7 +54,7 @@ vi.mock("@monaco-editor/react", () => ({
 /**
  * The workspace, in memory: the tabs, and the three buffer actions the
  * viewer uses. The revisions are the real `createFileTabBuffers` over these
- * tabs; `edit` is the provider's rule (no change while loading or
+ * tabs; `write` is the provider's rule (no change while loading or
  * read-only, or once the text is not the one checked; dirty against the
  * saved text), committed at once.
  */
@@ -264,20 +264,22 @@ function installWorkspace(
   ws.tabs = tabs
   const buffers = createFileTabBuffers({
     tabs: () => ws.tabs,
-    edit: (tabId, baseContent, content) => {
+    write: async (tabId, baseContent, content) => {
+      let applied = false
       ws.tabs = ws.tabs.map((tab) => {
         if (tab.id !== tabId || tab.kind !== "file") return tab
         if (tab.loading || tab.readonly || tab.content !== baseContent) {
           return tab
         }
+        applied = true
         return {
           ...tab,
           content,
           isDirty: content !== (tab.savedContent ?? ""),
         }
       })
+      return applied
     },
-    committed: async () => {},
   })
   const saveFileTab = vi.fn((tabId: string) => save(tabId))
   ws.actions = {
@@ -748,15 +750,23 @@ describe("ExtensionFileViewer", () => {
   })
 
   it("shows the loading state, not the frame, while the file first loads", async () => {
-    installWorkspace([fileTab({ loading: true, content: "", etag: null })])
-    setExtensions(true, extension("acme.csv", [tableViewer]))
-    render(
-      <WithIntl>
-        <ExtensionFileViewer tabId={TAB_ID} choice={choiceOf("acme.csv")} />
-      </WithIntl>
-    )
-    expect(screen.getByText(b5Fragment.en.loading)).toBeInTheDocument()
-    expect(screen.queryByTitle("Table")).toBeNull()
+    // A first load, and a buffer the memory guardrail emptied (refetched
+    // when its tab is shown again).
+    for (const tab of [
+      fileTab({ loading: true, content: "", etag: null }),
+      fileTab({ content: "", savedContent: "", stale: true }),
+    ]) {
+      installWorkspace([tab])
+      setExtensions(true, extension("acme.csv", [tableViewer]))
+      const view = render(
+        <WithIntl>
+          <ExtensionFileViewer tabId={TAB_ID} choice={choiceOf("acme.csv")} />
+        </WithIntl>
+      )
+      expect(screen.getByText(b5Fragment.en.loading)).toBeInTheDocument()
+      expect(screen.queryByTitle("Table")).toBeNull()
+      view.unmount()
+    }
     await act(async () => {
       await Promise.resolve()
     })
@@ -817,6 +827,10 @@ describe("ExtensionFileViewer", () => {
     expect(model.edits).toEqual([])
 
     lastView?.unmount()
+    // Synced once the unmounting commit has settled.
+    await act(async () => {
+      await Promise.resolve()
+    })
     expect(model.value).toBe("edited\n")
     expect(model.edits).toEqual(["edited\n"])
   })
@@ -839,28 +853,30 @@ describe("createFileTabBuffers", () => {
           world.state = update(world.state)
         }
         world.ref = world.state
-        for (const resolve of world.waiters.splice(0)) resolve()
+        for (const settle of world.waiters.splice(0)) settle()
       },
     }
     const buffers = createFileTabBuffers({
       tabs: () => world.ref,
-      edit: (tabId, baseContent, content) => {
-        const edit = (tabs: FileWorkspaceTab[]) =>
-          tabs.map((tab) =>
-            tab.id === tabId &&
-            tab.kind === "file" &&
-            !tab.loading &&
-            !tab.readonly &&
-            tab.content === baseContent
-              ? { ...tab, content, isDirty: true }
-              : tab
+      write: (tabId, baseContent, content) =>
+        new Promise<boolean>((resolve) => {
+          let applied = false
+          world.queue.push((tabs) =>
+            tabs.map((tab) => {
+              if (
+                tab.id !== tabId ||
+                tab.kind !== "file" ||
+                tab.loading ||
+                tab.readonly ||
+                tab.content !== baseContent
+              ) {
+                return tab
+              }
+              applied = true
+              return { ...tab, content, isDirty: true }
+            })
           )
-        world.ref = edit(world.ref)
-        world.queue.push(edit)
-      },
-      committed: () =>
-        new Promise<void>((resolve) => {
-          world.waiters.push(resolve)
+          world.waiters.push(() => resolve(applied))
         }),
     })
     /** A write that settles at the next commit. */
