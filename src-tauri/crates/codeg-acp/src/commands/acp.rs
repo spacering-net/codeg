@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -2768,10 +2768,656 @@ fn annotate_npm_proxy_url_failure(err: AcpError) -> AcpError {
     ))
 }
 
+/// How many lines [`summarize_npm_stderr`] keeps, and how long it lets them be.
+///
+/// A tracing line ends up in a log file and in the user's bug report, so it is
+/// capped twice: eight lines (enough for the warnings of one install, short
+/// enough to read) and 1200 characters (a mirror's error page or a
+/// postinstall's message can be a whole page on one line).
+const NPM_STDERR_SUMMARY_LINES: usize = 8;
+const NPM_STDERR_SUMMARY_CHARS: usize = 1200;
+
+/// The SDK package whose `optionalDependencies` carry Claude Code's native
+/// binary, and the prefix every per-platform package name starts with.
+///
+/// `@anthropic-ai/claude-agent-sdk` runs the CLI out of whichever
+/// `@anthropic-ai/claude-agent-sdk-<platform>-<arch>` package npm installed
+/// for this machine (issue #1446); that package is an `optionalDependency`, so
+/// npm can skip it and still answer 0.
+const CLAUDE_AGENT_SDK_PACKAGE: &str = "@anthropic-ai/claude-agent-sdk";
+
+/// The env var that points Claude Code's SDK at a CLI of the user's own.
+///
+/// When it names an executable the SDK runs that instead of a native binary
+/// from `optionalDependencies`, so there is nothing for codeg to verify.
+const CLAUDE_CODE_EXECUTABLE_VAR: &str = "CLAUDE_CODE_EXECUTABLE";
+
+/// The `node_modules` directory a global npm prefix installs into:
+/// `<prefix>/node_modules` on Windows, `<prefix>/lib/node_modules` everywhere
+/// else (npm's own layout, the counterpart of [`npm_prefix_bin_dir`]).
+fn npm_prefix_node_modules_dir(prefix: &Path) -> PathBuf {
+    if cfg!(windows) {
+        prefix.join("node_modules")
+    } else {
+        prefix.join("lib").join("node_modules")
+    }
+}
+
+/// The platform, architecture and libc the SDK's per-platform package is
+/// picked by, spelled as Node spells them (`win32`/`darwin`/`linux`,
+/// `x64`/`arm64`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NodePlatform {
+    platform: String,
+    arch: String,
+    is_musl: bool,
+}
+
+/// Printed by `node -p`: `<platform>/<arch>/<musl|gnu>`, the libc read the way
+/// the adapter's own `isMuslLibc` reads it. No spaces or double quotes, so the
+/// argument survives every platform's command-line quoting unchanged.
+const NODE_PLATFORM_SCRIPT: &str = "[process.platform,process.arch,\
+process.platform==='linux'&&!(process.report&&process.report.getReport().header.glibcVersionRuntime)\
+?'musl':'gnu'].join('/')";
+
+/// Parse what [`NODE_PLATFORM_SCRIPT`] printed.
+fn parse_node_platform(stdout: &str) -> Option<NodePlatform> {
+    let line = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut parts = line.split('/');
+    let platform = parts.next()?.trim();
+    let arch = parts.next()?.trim();
+    let libc = parts.next()?.trim();
+    if platform.is_empty() || arch.is_empty() || parts.next().is_some() {
+        return None;
+    }
+    Some(NodePlatform {
+        platform: platform.to_string(),
+        arch: arch.to_string(),
+        is_musl: libc == "musl",
+    })
+}
+
+/// This build's own platform and architecture in Node's spelling, the
+/// fallback for a `node` that cannot be asked.
+fn build_target_node_platform() -> NodePlatform {
+    let platform = match std::env::consts::OS {
+        "windows" => "win32",
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    NodePlatform {
+        platform: platform.to_string(),
+        arch: arch.to_string(),
+        is_musl: cfg!(target_env = "musl"),
+    }
+}
+
+/// The platform npm picked the per-platform package for: that of the `node`
+/// npm and the adapter's shim run on, which is not always codeg's own — an
+/// x64 codeg under Rosetta or Windows-on-ARM emulation next to an arm64 Node
+/// (or the reverse) would otherwise look for the other architecture's package,
+/// call a good install broken and fail its repair with `EBADPLATFORM`. Falls
+/// back to the build target when `node` does not answer.
+async fn node_platform() -> NodePlatform {
+    let mut cmd = crate::process::tokio_command("node");
+    cmd.arg("-p")
+        .arg(NODE_PLATFORM_SCRIPT)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let probed = match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(output)) if output.status.success() => {
+            parse_node_platform(&String::from_utf8_lossy(&output.stdout))
+        }
+        _ => None,
+    };
+    probed.unwrap_or_else(|| {
+        let fallback = build_target_node_platform();
+        tracing::warn!(
+            target: "codeg_lib::commands::acp",
+            ?fallback,
+            "[acp] could not ask node for its platform; using codeg's build target"
+        );
+        fallback
+    })
+}
+
+/// The per-platform packages that could carry this machine's native binary, in
+/// the order to look for them.
+///
+/// The SDK declares one per platform, but Linux has two builds and a musl host
+/// needs the `-musl` one: a glibc build on Alpine, or in a musl container,
+/// cannot exec. Both are returned for every Linux build, so a check still finds
+/// a binary that is present under the other spelling, with the one this host
+/// should have first. Everywhere else there is exactly one.
+fn claude_native_binary_candidates(platform: &str, arch: &str, is_musl: bool) -> Vec<String> {
+    if platform == "linux" {
+        let musl = format!("{CLAUDE_AGENT_SDK_PACKAGE}-linux-{arch}-musl");
+        let glibc = format!("{CLAUDE_AGENT_SDK_PACKAGE}-linux-{arch}");
+        if is_musl {
+            vec![musl, glibc]
+        } else {
+            vec![glibc, musl]
+        }
+    } else {
+        vec![format!("{CLAUDE_AGENT_SDK_PACKAGE}-{platform}-{arch}")]
+    }
+}
+
+/// What a look at an adapter's `node_modules` said about Claude Code's native
+/// binary (issue #1446).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClaudeNativeBinaryStatus {
+    /// The binary is there, or there is nothing to check.
+    Ready,
+    /// No adapter package, or no SDK beside it: this is not the npm-installed
+    /// Claude Code codeg manages, so nothing is claimed about it.
+    PackageNotFound,
+    /// The SDK declares the package for this machine but its binary is not on
+    /// disk. `repair_dir` is where `npm install` must run to put it back — the
+    /// directory Node's own lookup from the SDK starts in, which is not always
+    /// the adapter's (see [`inspect_claude_native_binary_in_adapter`]).
+    Missing {
+        repair_dir: PathBuf,
+        package_name: String,
+        version: String,
+        binary_name: &'static str,
+    },
+}
+
+/// Read `sdk_dir/package.json`'s `optionalDependencies` and return the entries
+/// among `candidates` that declare a non-blank version.
+fn claude_native_binary_declared(sdk_dir: &Path, candidates: &[String]) -> Vec<(String, String)> {
+    const MANIFEST_BYTES: u64 = 1024 * 1024;
+    let manifest = sdk_dir.join("package.json");
+    let Ok(meta) = std::fs::metadata(&manifest) else {
+        return Vec::new();
+    };
+    if meta.len() > MANIFEST_BYTES {
+        return Vec::new();
+    }
+    let Ok(raw) = std::fs::read(&manifest) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(optional) = value
+        .get("optionalDependencies")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Vec::new();
+    };
+    candidates
+        .iter()
+        .filter_map(|name| {
+            let version = optional.get(name)?.as_str()?.trim();
+            if version.is_empty() {
+                return None;
+            }
+            Some((name.clone(), version.to_string()))
+        })
+        .collect()
+}
+
+/// Whether `adapter_dir` is an npm install of
+/// `@agentclientprotocol/claude-agent-acp` whose SDK dependency is missing this
+/// machine's native binary.
+///
+/// The layout is npm's, read with [`crate::acp::npm_package`]'s helpers so
+/// codeg agrees with Node on where a package is: the SDK is whatever
+/// `require("@anthropic-ai/claude-agent-sdk")` from the adapter finds, and the
+/// binary is the `claude`/`claude.exe` inside each per-platform package that SDK
+/// declares, looked up the same way from the SDK's own folder — npm puts the
+/// adapter's dependencies beside it, or, after hoisting, above it.
+///
+/// Three answers:
+/// * [`ClaudeNativeBinaryStatus::PackageNotFound`] — no adapter here, one that
+///   is not the npm package codeg installs, or an adapter whose SDK is not
+///   beside it. A `claude-agent-acp` run from a checkout has none of this and is
+///   left alone.
+/// * [`ClaudeNativeBinaryStatus::Ready`] — the binary is there, or the SDK
+///   declares no per-platform package for this machine at all (an older SDK
+///   that ships the CLI in its own tarball, or an architecture no such package
+///   exists for). Nothing to repair either way.
+/// * [`ClaudeNativeBinaryStatus::Missing`] — the SDK declares the package and
+///   the binary is not on disk, which is the state issue #1446 leaves behind.
+///
+/// `repair_dir` is the part that has to be right. npm edits the `node_modules`
+/// tree above its working directory, while Node's lookup from `sdk_dir` starts
+/// in `sdk_dir/node_modules` and then climbs. So an SDK the lookup found under
+/// the adapter (the nested layout, and pnpm's linked one) is repaired from
+/// `adapter_dir`, and one it found elsewhere — hoisted to the prefix's
+/// `node_modules`, the usual global layout — from `sdk_dir`, because
+/// `adapter_dir/node_modules` is not on Node's lookup path from there and the
+/// install would land where the SDK never looks.
+fn inspect_claude_native_binary_in_adapter(
+    adapter_dir: &Path,
+    platform: &str,
+    arch: &str,
+    is_musl: bool,
+) -> ClaudeNativeBinaryStatus {
+    if !adapter_dir.is_dir()
+        || !crate::acp::npm_package::is_package(adapter_dir, registry::CLAUDE_AGENT_ACP_PACKAGE)
+    {
+        return ClaudeNativeBinaryStatus::PackageNotFound;
+    }
+    let Some(sdk_dir) =
+        crate::acp::npm_package::resolve_from(adapter_dir, CLAUDE_AGENT_SDK_PACKAGE)
+    else {
+        return ClaudeNativeBinaryStatus::PackageNotFound;
+    };
+    let candidates = claude_native_binary_candidates(platform, arch, is_musl);
+    let declared = claude_native_binary_declared(&sdk_dir, &candidates);
+    // An SDK that names none of this machine's packages has nothing to look
+    // for. The first declared entry is the preferred one, and the one a repair
+    // installs.
+    let Some((package_name, version)) = declared.first().cloned() else {
+        return ClaudeNativeBinaryStatus::Ready;
+    };
+
+    let binary_name = if platform == "win32" {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    let modules = crate::acp::npm_package::lookup_paths(&sdk_dir);
+    let present = declared.iter().any(|(name, _)| {
+        let relative = name.replace('/', std::path::MAIN_SEPARATOR_STR);
+        modules
+            .iter()
+            .any(|dir| dir.join(&relative).join(binary_name).is_file())
+    });
+    if present {
+        return ClaudeNativeBinaryStatus::Ready;
+    }
+
+    let repair_dir = if sdk_dir.starts_with(adapter_dir) {
+        adapter_dir.to_path_buf()
+    } else {
+        sdk_dir
+    };
+    ClaudeNativeBinaryStatus::Missing {
+        repair_dir,
+        package_name,
+        version,
+        binary_name,
+    }
+}
+
+/// [`inspect_claude_native_binary_in_adapter`] for a prefix's `node_modules`,
+/// the one path a prefix-level check ever needs.
+///
+/// Production reads `node_modules` folders through
+/// [`collect_claude_adapter_dirs`] instead, which also covers the resolved
+/// command; this is the shorthand the fixtures below use to say "the adapter
+/// under this prefix" without repeating npm's `<prefix>/lib/node_modules`
+/// layout.
+#[cfg(test)]
+fn inspect_claude_native_binary_at(
+    global_node_modules: &Path,
+    platform: &str,
+    arch: &str,
+    is_musl: bool,
+) -> ClaudeNativeBinaryStatus {
+    inspect_claude_native_binary_in_adapter(
+        &global_node_modules
+            .join("@agentclientprotocol")
+            .join("claude-agent-acp"),
+        platform,
+        arch,
+        is_musl,
+    )
+}
+
+/// The adapter folders to check after an install, best first and without
+/// repeats.
+///
+/// The resolved command comes first because it is the copy a launch will run,
+/// and that is the one that has to be whole. It is found the way every launch
+/// finds it ([`crate::acp::npm_package::package_dir_for_command`], which reads
+/// the Windows `.cmd` shim's directory and follows a Unix bin's symlink into the
+/// package). The prefixes come next, covering a launch that resolves a copy from
+/// PATH while codeg's own install landed in a prefix, plus the EACCES fallback's
+/// user prefix (`~/.codeg/npm-global`).
+fn collect_claude_adapter_dirs(
+    resolved_cmd: Option<&Path>,
+    global_prefix: Option<&Path>,
+    user_prefix: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = resolved_cmd.and_then(|cmd| {
+        crate::acp::npm_package::package_dir_for_command(cmd, registry::CLAUDE_AGENT_ACP_PACKAGE)
+    }) {
+        dirs.push(dir);
+    }
+    for prefix in [global_prefix, user_prefix].into_iter().flatten() {
+        dirs.push(
+            npm_prefix_node_modules_dir(prefix)
+                .join("@agentclientprotocol")
+                .join("claude-agent-acp"),
+        );
+    }
+    let mut seen = HashSet::new();
+    dirs.retain(|dir| seen.insert(dir.clone()));
+    dirs
+}
+
+/// Whether `launch_env` — the environment a session's launch hands the
+/// adapter ([`build_runtime_env_from_setting`]: the agent's saved `env_json`
+/// merged with the `env` of `~/.claude/settings.json`) — sets
+/// `CLAUDE_CODE_EXECUTABLE` to a non-blank value.
+///
+/// A name spelled in any case counts (Windows env names are case-insensitive
+/// and the spawn resolves them that way) and a blank value does not.
+fn launch_env_has_claude_executable(launch_env: &BTreeMap<String, String>) -> bool {
+    launch_env.iter().any(|(key, value)| {
+        key.eq_ignore_ascii_case(CLAUDE_CODE_EXECUTABLE_VAR) && !value.trim().is_empty()
+    })
+}
+
+/// Whether the user pointed Claude Code at a CLI of their own, in which case the
+/// SDK never loads a native binary from `optionalDependencies` and there is
+/// nothing for codeg to verify or repair.
+///
+/// Both places the launch reads are checked: the launch env
+/// ([`launch_env_has_claude_executable`]) and codeg's own environment, which a
+/// docker `-e` or a shell `export` puts there.
+fn has_explicit_claude_executable(launch_env: &BTreeMap<String, String>) -> bool {
+    launch_env_has_claude_executable(launch_env)
+        || std::env::var_os(CLAUDE_CODE_EXECUTABLE_VAR).is_some_and(|value| !value.is_empty())
+}
+
+/// The one-shot `npm install` that puts a skipped `optionalDependency` back.
+///
+/// Deliberately not `npm install -g`: the package belongs in the `node_modules`
+/// tree the SDK resolves it from, so the caller runs this with `--no-save` in
+/// the directory [`ClaudeNativeBinaryStatus::Missing`] names, and npm edits that
+/// tree in place without touching any `package.json`.
+///
+/// * `--omit=dev` keeps a repair from pulling the adapter's dev graph in.
+///   Never `--omit=peer`: npm prunes what it omits from the tree on disk, and
+///   the SDK's peer dependencies (`@modelcontextprotocol/sdk` and its ~80
+///   packages) are installed there — a repair with it deletes them.
+/// * `--include=optional` is the point: a machine whose `.npmrc` (or
+///   `npm_config_omit` in the environment) omits optional dependencies is
+///   exactly how the binary went missing, and a CLI flag outranks both.
+/// * `--no-audit --no-fund --no-package-lock` keep it to one network round trip
+///   and one tree edit: an audit request, a funding notice or a rewritten lock
+///   file are all side effects a repair does not want.
+/// * The official registry, for the reason the installs use it: a mirror that
+///   does not serve the per-platform package is a likely cause.
+fn claude_native_binary_repair_args(package_name: &str, version: &str) -> Vec<String> {
+    vec![
+        "install".to_string(),
+        "--omit=dev".to_string(),
+        "--no-save".to_string(),
+        "--no-audit".to_string(),
+        "--no-fund".to_string(),
+        "--no-package-lock".to_string(),
+        NPM_INCLUDE_OPTIONAL.to_string(),
+        format!("--registry={NPM_OFFICIAL_REGISTRY}"),
+        format!("{package_name}@{version}"),
+    ]
+}
+
+/// Make sure a just-installed Claude Code can actually start: check the native
+/// binary its SDK dependency carries and put it back once if npm skipped it
+/// (issue #1446).
+///
+/// `npm install -g @agentclientprotocol/claude-agent-acp` answering 0 says
+/// nothing about the per-platform package the CLI lives in, because that package
+/// is an `optionalDependency`: a `.npmrc` with `omit=optional`, an
+/// `npm_config_omit` in the environment, or a mirror without the package all
+/// make npm skip it and report success. The adapter then refuses every session
+/// with "Claude native binary not found …" — and the connection ladder would
+/// wear through `session/resume`, `session/load` and `session/new` before
+/// saying so. Under `clean_first` it is worse still: the new version is already
+/// in the DB by then, so a broken install reads as a good one. Hence this runs
+/// before the version is recorded.
+///
+/// A missing binary earns exactly one targeted repair, then a re-check:
+/// * repaired — the install is good and the log says so;
+/// * still missing — an error, so `acp_prepare_npx_agent_core` fails the
+///   install before recording the new version. (A later version detection
+///   reads npm's metadata and can still see the adapter, as it would for any
+///   install that failed after npm wrote it.)
+///
+/// A failing `npm` in the repair is not the verdict: the re-check on disk
+/// decides, so a repair that errored after writing the binary still counts.
+///
+/// Nothing is claimed about an install that is not the npm package codeg
+/// manages ([`ClaudeNativeBinaryStatus::PackageNotFound`]), and nothing is
+/// checked at all when `CLAUDE_CODE_EXECUTABLE` names the user's own CLI
+/// ([`has_explicit_claude_executable`]).
+async fn verify_or_repair_claude_native_binary(
+    cmd: &str,
+    launch_env: &BTreeMap<String, String>,
+    task_id: &str,
+    emitter: &EventEmitter,
+) -> Result<(), AcpError> {
+    if has_explicit_claude_executable(launch_env) {
+        tracing::info!(
+            target: "codeg_lib::commands::acp",
+            task_id = %task_id,
+            "[acp] CLAUDE_CODE_EXECUTABLE is set; skipping the Claude Code native binary check"
+        );
+        return Ok(());
+    }
+
+    let resolved_cmd = resolve_npx_command_for(AgentType::ClaudeCode, cmd).await;
+    let global_prefix = cached_npm_global_prefix().await;
+    let user_prefix = crate::process::user_npm_prefix();
+    let adapter_dirs = collect_claude_adapter_dirs(
+        resolved_cmd.as_deref(),
+        global_prefix.as_deref(),
+        user_prefix.as_deref(),
+    );
+    let node = node_platform().await;
+    let (platform, arch, is_musl) = (node.platform.as_str(), node.arch.as_str(), node.is_musl);
+
+    // One repair, never a loop: a second folder that is still missing is a
+    // different problem (a stale copy elsewhere) and the launch's own error
+    // names it far better than another silent install would.
+    for adapter_dir in &adapter_dirs {
+        match inspect_claude_native_binary_in_adapter(adapter_dir, platform, arch, is_musl) {
+            ClaudeNativeBinaryStatus::Ready => {
+                emit_agent_install_event(
+                    emitter,
+                    task_id,
+                    AgentInstallEventKind::Log,
+                    "Verified Claude Code native binary.",
+                );
+                return Ok(());
+            }
+            ClaudeNativeBinaryStatus::PackageNotFound => continue,
+            ClaudeNativeBinaryStatus::Missing {
+                repair_dir,
+                package_name,
+                version,
+                binary_name,
+            } => {
+                // npm answered 0 and the binary is still missing: say so before
+                // spending the download, so a user reading the log knows why
+                // there is a second install.
+                tracing::warn!(
+                    target: "codeg_lib::commands::acp",
+                    task_id = %task_id,
+                    adapter_dir = %adapter_dir.display(),
+                    repair_dir = %repair_dir.display(),
+                    %package_name,
+                    %version,
+                    "[acp] Claude Code native binary missing after the npm install; repairing once"
+                );
+                emit_agent_install_event(
+                    emitter,
+                    task_id,
+                    AgentInstallEventKind::Log,
+                    format!(
+                        "npm reported success but {package_name}@{version} ({binary_name}) is \
+                         missing; installing it once..."
+                    ),
+                );
+
+                let args = claude_native_binary_repair_args(&package_name, &version);
+                emit_agent_install_event(
+                    emitter,
+                    task_id,
+                    AgentInstallEventKind::Log,
+                    format!("$ npm {}", args.join(" ")),
+                );
+                let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                match run_npm_streaming_in_dir(
+                    &arg_refs,
+                    Some(repair_dir.as_path()),
+                    task_id,
+                    emitter,
+                )
+                .await
+                {
+                    // The disk is the verdict, not npm's exit code: check
+                    // either way and let the re-check below decide.
+                    Ok((true, _)) => {}
+                    Ok((false, stderr)) => tracing::warn!(
+                        target: "codeg_lib::commands::acp",
+                        task_id = %task_id,
+                        summary = %summarize_npm_stderr(&stderr, true),
+                        "[acp] the Claude Code native binary repair install failed; checking the disk anyway"
+                    ),
+                    Err(error) => tracing::warn!(
+                        target: "codeg_lib::commands::acp",
+                        task_id = %task_id,
+                        %error,
+                        "[acp] the Claude Code native binary repair install could not run; checking the disk anyway"
+                    ),
+                }
+
+                if inspect_claude_native_binary_in_adapter(adapter_dir, platform, arch, is_musl)
+                    == ClaudeNativeBinaryStatus::Ready
+                {
+                    emit_agent_install_event(
+                        emitter,
+                        task_id,
+                        AgentInstallEventKind::Log,
+                        "Claude Code native binary restored.",
+                    );
+                    return Ok(());
+                }
+
+                return Err(AcpError::protocol(format!(
+                    "{package_name}@{version} ({binary_name}) is still missing from {} after a \
+                     repair install, so Claude Code cannot start: npm may be skipping optional \
+                     dependencies (check `omit=optional` in your npm config and npm_config_omit in \
+                     the environment) or the registry may not serve this package. Retry the \
+                     install, check your network or proxy, or set {CLAUDE_CODE_EXECUTABLE_VAR} to \
+                     the Claude Code executable you want codeg to run.",
+                    repair_dir.display()
+                )));
+            }
+        }
+    }
+
+    // No folder held the adapter package at all. A launch that works some other
+    // way — a checkout, a wrapper script, a custom command — must not be failed
+    // for it.
+    tracing::debug!(
+        target: "codeg_lib::commands::acp",
+        task_id = %task_id,
+        candidates = ?adapter_dirs,
+        "[acp] no npm-installed Claude Code adapter found; skipping the native binary check"
+    );
+    Ok(())
+}
+
+/// The lines of an npm run's stderr worth keeping in the tracing log.
+///
+/// The install log the user sees already streams every line; this is the
+/// smaller, greppable record that survives in a log file, and npm is noisy
+/// enough that keeping all of it is worse than keeping none. A successful run
+/// contributes only its warnings — an `npm warn EBADPLATFORM`/`EPERM` about a
+/// skipped optional package is exactly the signal issue #1446 needed and did
+/// not have. A failed run contributes those lines plus the tail of the log,
+/// because its real cause is often a plain line npm never tagged (a mirror's
+/// HTML error page, a Node assertion, a postinstall's own message).
+///
+/// At most [`NPM_STDERR_SUMMARY_LINES`] lines, cut on a **character** boundary:
+/// npm prints OEM-codepage bytes on a localized Windows and the collected
+/// stderr is already lossily decoded, so a byte slice would panic on the first
+/// multi-byte character.
+fn summarize_npm_stderr(stderr: &str, failed: bool) -> String {
+    // Case-insensitive signals of a skipped or refused step. `err!` covers
+    // npm 6's `npm ERR!`, and the `E*` codes cover the filesystem and network
+    // refusals an install turns on.
+    const SIGNALS: &[&str] = &[
+        "npm warn",
+        "npm error",
+        "err!",
+        "optional",
+        "ebadplatform",
+        "eperm",
+        "ebusy",
+        "etimedout",
+        "enoent",
+        "eexist",
+        "eacces",
+    ];
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let mut picked: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            SIGNALS.iter().any(|signal| lower.contains(*signal))
+        })
+        .collect();
+    if picked.is_empty() && failed {
+        // Nothing npm tagged: the tail says more than nothing at all.
+        picked = lines
+            .iter()
+            .copied()
+            .skip(lines.len().saturating_sub(NPM_STDERR_SUMMARY_LINES))
+            .collect();
+    }
+    let kept: Vec<&str> = picked.into_iter().take(NPM_STDERR_SUMMARY_LINES).collect();
+    kept.join("\n")
+        .chars()
+        .take(NPM_STDERR_SUMMARY_CHARS)
+        .collect()
+}
+
 /// Run an npm command with piped stdout/stderr, streaming each line as a log event.
 /// Returns (success: bool, collected_stderr: String) so callers can inspect errors.
 async fn run_npm_streaming(
     args: &[&str],
+    task_id: &str,
+    emitter: &EventEmitter,
+) -> Result<(bool, String), AcpError> {
+    run_npm_streaming_in_dir(args, None, task_id, emitter).await
+}
+
+/// [`run_npm_streaming`] in `cwd`, with the run's outcome in the tracing log.
+///
+/// `cwd` is what the repair install needs: it targets one package directory
+/// (`npm install --no-save <pkg>@<ver>` inside the adapter) rather than the
+/// global prefix, and npm writes to the `node_modules` tree above whatever
+/// directory it runs in.
+///
+/// The log line is the only record that survives the install: the frontend
+/// log the user watches is transient, and a silent `optionalDependency` skip
+/// (issue #1446) leaves no trace in it at all. So a success with warnings is
+/// a `warn`, one without is an `info`, and a failure is a `warn` naming the
+/// exit code, with [`summarize_npm_stderr`] as the body.
+async fn run_npm_streaming_in_dir(
+    args: &[&str],
+    cwd: Option<&Path>,
     task_id: &str,
     emitter: &EventEmitter,
 ) -> Result<(bool, String), AcpError> {
@@ -2781,11 +3427,23 @@ async fn run_npm_streaming(
     for arg in args {
         cmd.arg(arg);
     }
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     if std::env::var_os(NODE_ENV_PROXY_VAR).is_none() {
         cmd.env(NODE_ENV_PROXY_VAR, "1");
     }
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+
+    tracing::info!(
+        target: "codeg_lib::commands::acp",
+        task_id = %task_id,
+        cwd = ?cwd,
+        args = ?args,
+        "[acp][npm] starting npm command"
+    );
+    let started = std::time::Instant::now();
 
     let mut child = cmd
         .spawn()
@@ -2842,6 +3500,36 @@ async fn run_npm_streaming(
         .wait()
         .await
         .map_err(|e| AcpError::protocol(format!("failed to wait for npm process: {e}")))?;
+
+    let elapsed_ms = started.elapsed().as_millis();
+    let summary = summarize_npm_stderr(&collected_stderr, !status.success());
+    if status.success() {
+        if summary.is_empty() {
+            tracing::info!(
+                target: "codeg_lib::commands::acp",
+                task_id = %task_id,
+                elapsed_ms = %elapsed_ms,
+                "[acp][npm] npm command finished"
+            );
+        } else {
+            tracing::warn!(
+                target: "codeg_lib::commands::acp",
+                task_id = %task_id,
+                elapsed_ms = %elapsed_ms,
+                summary = %summary,
+                "[acp][npm] npm command finished with warnings"
+            );
+        }
+    } else {
+        tracing::warn!(
+            target: "codeg_lib::commands::acp",
+            task_id = %task_id,
+            exit_code = ?status.code(),
+            elapsed_ms = %elapsed_ms,
+            summary = %summary,
+            "[acp][npm] npm command failed"
+        );
+    }
 
     Ok((status.success(), collected_stderr))
 }
@@ -15208,11 +15896,18 @@ pub async fn acp_prepare_npx_agent_core(
                 .await
                 .map_err(|e| AcpError::protocol(e.to_string()))?;
 
-            let existing = agent_setting_service::get_by_agent_type(&db.conn, agent_type)
+            let existing_setting = agent_setting_service::get_by_agent_type(&db.conn, agent_type)
                 .await
                 .ok()
-                .flatten()
-                .and_then(|m| m.installed_version);
+                .flatten();
+            // The launch's own env (saved `env_json` plus `~/.claude/settings.json`'s
+            // `env`), read for a `CLAUDE_CODE_EXECUTABLE` override below.
+            let launch_env = build_runtime_env_from_setting(
+                agent_type,
+                existing_setting.as_ref(),
+                load_agent_local_config_json(agent_type).as_deref(),
+            );
+            let existing = existing_setting.and_then(|m| m.installed_version);
 
             // Best-effort uninstall before reinstall. Forces npm to re-resolve
             // the dependency graph from scratch, which is required for
@@ -15247,6 +15942,24 @@ pub async fn acp_prepare_npx_agent_core(
             install_npm_global_package_streaming(&install_spec, &task_id, emitter)
                 .await
                 .map_err(|e| annotate_npm_bootstrap_failure(&install_spec, e))?;
+
+            // Issue #1446: npm answering 0 does not mean the CLI is there. The
+            // native binary Claude Code runs out of is an `optionalDependency`
+            // of the adapter's SDK, which npm skips silently on a machine that
+            // omits optional dependencies. Check it now, before the version is
+            // recorded, so a half-installed adapter is never written to the DB
+            // as a good one (which `clean_first` would otherwise do).
+            if agent_type == AgentType::ClaudeCode
+                && package_name_from_spec(&install_spec) == registry::CLAUDE_AGENT_ACP_PACKAGE
+            {
+                emit_agent_install_event(
+                    emitter,
+                    &task_id,
+                    AgentInstallEventKind::Log,
+                    "Verifying the Claude Code native binary...",
+                );
+                verify_or_repair_claude_native_binary(cmd, &launch_env, &task_id, emitter).await?;
+            }
 
             // For a bootstrap-wrapper package (hermes-agent), npm metadata
             // existing does NOT mean the agent can run: a skipped or broken
@@ -24459,5 +25172,490 @@ model = "gpt"
         );
         fs::write(dir.path().join("CLAUDE.md"), "x").unwrap();
         assert_eq!(first_existing_file(dir.path(), &names), dir.path().join("CLAUDE.md"));
+    }
+
+    /// Write `<dir>/package.json` naming the package, the shape npm leaves.
+    fn write_package(dir: &Path, name: &str, extra: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            format!(r#"{{"name":"{name}","version":"1.0.0"{extra}}}"#),
+        )
+        .unwrap();
+    }
+
+    /// The folder `require(CLAUDE_AGENT_SDK_PACKAGE)` from `modules_dir` finds,
+    /// under npm's `<modules>/@scope/name` layout.
+    fn sdk_dir_in(modules_dir: &Path) -> PathBuf {
+        modules_dir.join(CLAUDE_AGENT_SDK_PACKAGE.replace('/', std::path::MAIN_SEPARATOR_STR))
+    }
+
+    /// The adapter's own folder under a `node_modules` directory.
+    fn claude_adapter_in(modules_dir: &Path) -> PathBuf {
+        modules_dir
+            .join("@agentclientprotocol")
+            .join("claude-agent-acp")
+    }
+
+    /// An adapter package at `adapter_dir` whose SDK dependency sits at
+    /// `sdk_dir`, declaring the given `optionalDependencies`.
+    fn write_claude_adapter(adapter_dir: &Path, sdk_dir: &Path, optional: &str) {
+        write_package(adapter_dir, registry::CLAUDE_AGENT_ACP_PACKAGE, "");
+        write_package(
+            sdk_dir,
+            CLAUDE_AGENT_SDK_PACKAGE,
+            &format!(r#","optionalDependencies":{{{optional}}}"#),
+        );
+    }
+
+    /// Put the `claude` binary (or `claude.exe` on Windows) where npm leaves
+    /// it: `<modules>/<pkg>/<binary>`.
+    fn write_native_binary(modules_dir: &Path, package: &str, platform: &str) {
+        let dir = modules_dir.join(package.replace('/', std::path::MAIN_SEPARATOR_STR));
+        fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join(if platform == "win32" {
+            "claude.exe"
+        } else {
+            "claude"
+        });
+        fs::write(&binary, "binary").unwrap();
+    }
+
+    /// Issue #1446: the SDK's per-platform package is where the CLI actually
+    /// lives, so a check has to find it in every layout npm produces — nested
+    /// in the adapter's own `node_modules`, hoisted beside it in the prefix's,
+    /// and inside the SDK's own folder — and on Linux under either the glibc
+    /// or the musl spelling.
+    #[test]
+    fn claude_native_binary_detects_nested_hoisted_and_sdk_local_installs() {
+        let package = "@anthropic-ai/claude-agent-sdk-win32-x64";
+
+        // Nested: the SDK inside the adapter's own node_modules, the binary
+        // inside the SDK's.
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+        let sdk = sdk_dir_in(&adapter.join("node_modules"));
+        write_claude_adapter(&adapter, &sdk, &format!(r#""{package}":"1.2.3""#));
+        write_native_binary(&sdk.join("node_modules"), package, "win32");
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+
+        // Hoisted: the SDK beside the adapter in the prefix's node_modules,
+        // the binary beside THAT in the same tree.
+        let tmp = tempfile::tempdir().unwrap();
+        let modules = tmp.path().join("node_modules");
+        let adapter = claude_adapter_in(&modules);
+        let sdk = sdk_dir_in(&modules);
+        write_claude_adapter(&adapter, &sdk, &format!(r#""{package}":"1.2.3""#));
+        write_native_binary(&modules, package, "win32");
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+
+        // SDK-local: a hoisted SDK that carries the binary in its OWN
+        // node_modules, the way `npm install` inside the SDK's folder leaves it.
+        let tmp = tempfile::tempdir().unwrap();
+        let modules = tmp.path().join("node_modules");
+        let adapter = claude_adapter_in(&modules);
+        let sdk = sdk_dir_in(&modules);
+        write_claude_adapter(&adapter, &sdk, &format!(r#""{package}":"1.2.3""#));
+        write_native_binary(&sdk.join("node_modules"), package, "win32");
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+
+        // Linux: either spelling satisfies the check, so a glibc host that got
+        // the musl package (or the reverse) is not failed for it.
+        for (is_musl, installed) in [
+            (false, "@anthropic-ai/claude-agent-sdk-linux-x64"),
+            (false, "@anthropic-ai/claude-agent-sdk-linux-x64-musl"),
+            (true, "@anthropic-ai/claude-agent-sdk-linux-x64-musl"),
+            (true, "@anthropic-ai/claude-agent-sdk-linux-x64"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+            let sdk = sdk_dir_in(&adapter.join("node_modules"));
+            write_claude_adapter(
+                &adapter,
+                &sdk,
+                r#""@anthropic-ai/claude-agent-sdk-linux-x64":"1.2.3",
+                   "@anthropic-ai/claude-agent-sdk-linux-x64-musl":"1.2.3""#,
+            );
+            write_native_binary(&sdk.join("node_modules"), installed, "linux");
+            assert_eq!(
+                inspect_claude_native_binary_in_adapter(&adapter, "linux", "x64", is_musl),
+                ClaudeNativeBinaryStatus::Ready,
+                "{installed} (musl={is_musl})"
+            );
+        }
+
+        // A macOS build reads the darwin package and a `claude` file.
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+        let sdk = sdk_dir_in(&adapter.join("node_modules"));
+        write_claude_adapter(
+            &adapter,
+            &sdk,
+            r#""@anthropic-ai/claude-agent-sdk-darwin-arm64":"1.2.3""#,
+        );
+        write_native_binary(
+            &sdk.join("node_modules"),
+            "@anthropic-ai/claude-agent-sdk-darwin-arm64",
+            "darwin",
+        );
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "darwin", "arm64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+
+        // The prefix-level wrapper reaches the same adapter under npm's
+        // `<prefix>/lib/node_modules` layout.
+        let tmp = tempfile::tempdir().unwrap();
+        let modules = tmp.path().join("lib/node_modules");
+        let adapter = claude_adapter_in(&modules);
+        let sdk = sdk_dir_in(&adapter.join("node_modules"));
+        write_claude_adapter(
+            &adapter,
+            &sdk,
+            r#""@anthropic-ai/claude-agent-sdk-linux-x64":"1.2.3""#,
+        );
+        write_native_binary(
+            &sdk.join("node_modules"),
+            "@anthropic-ai/claude-agent-sdk-linux-x64",
+            "linux",
+        );
+        assert_eq!(
+            inspect_claude_native_binary_at(&modules, "linux", "x64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+        // ... and reports a repair when that adapter's binary is gone.
+        fs::remove_dir_all(sdk.join("node_modules")).unwrap();
+        assert!(matches!(
+            inspect_claude_native_binary_at(&modules, "linux", "x64", false),
+            ClaudeNativeBinaryStatus::Missing { .. }
+        ));
+    }
+
+    /// Issue #1446: when the binary really is gone, the answer has to name the
+    /// exact package and version to install AND the directory npm must run in —
+    /// the adapter's for a nested SDK, the SDK's own for a hoisted one, because
+    /// Node's lookup from a hoisted SDK never enters the adapter's
+    /// `node_modules`.
+    #[test]
+    fn claude_native_binary_reports_missing_with_repair_dir_and_exact_package() {
+        let package = "@anthropic-ai/claude-agent-sdk-win32-x64";
+
+        // Nested: repaired from the adapter.
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+        let sdk = sdk_dir_in(&adapter.join("node_modules"));
+        write_claude_adapter(&adapter, &sdk, &format!(r#""{package}":"1.2.3""#));
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Missing {
+                repair_dir: adapter.clone(),
+                package_name: package.to_string(),
+                version: "1.2.3".to_string(),
+                binary_name: "claude.exe",
+            }
+        );
+
+        // Hoisted: repaired from the SDK's own folder.
+        let tmp = tempfile::tempdir().unwrap();
+        let modules = tmp.path().join("node_modules");
+        let adapter = claude_adapter_in(&modules);
+        let sdk = sdk_dir_in(&modules);
+        write_claude_adapter(&adapter, &sdk, &format!(r#""{package}":"1.2.3""#));
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Missing {
+                repair_dir: sdk.clone(),
+                package_name: package.to_string(),
+                version: "1.2.3".to_string(),
+                binary_name: "claude.exe",
+            }
+        );
+
+        // Linux: the preferred package is the host's own build, so a repair
+        // installs the musl one on musl and the glibc one elsewhere, and the
+        // binary it expects is `claude`.
+        for (is_musl, expected) in [
+            (false, "@anthropic-ai/claude-agent-sdk-linux-x64"),
+            (true, "@anthropic-ai/claude-agent-sdk-linux-x64-musl"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+            let sdk = sdk_dir_in(&adapter.join("node_modules"));
+            write_claude_adapter(
+                &adapter,
+                &sdk,
+                r#""@anthropic-ai/claude-agent-sdk-linux-x64":"2.0.0",
+                   "@anthropic-ai/claude-agent-sdk-linux-x64-musl":"2.0.0""#,
+            );
+            assert_eq!(
+                inspect_claude_native_binary_in_adapter(&adapter, "linux", "x64", is_musl),
+                ClaudeNativeBinaryStatus::Missing {
+                    repair_dir: adapter.clone(),
+                    package_name: expected.to_string(),
+                    version: "2.0.0".to_string(),
+                    binary_name: "claude",
+                },
+                "musl={is_musl}"
+            );
+        }
+
+        // A declared package with a blank version is not one to install: the
+        // SDK names it but pins nothing, so there is nothing to fetch.
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+        let sdk = sdk_dir_in(&adapter.join("node_modules"));
+        write_claude_adapter(&adapter, &sdk, &format!("\"{package}\":\"\""));
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+    }
+
+    /// An SDK that predates the per-platform packages, and a path that holds no
+    /// adapter at all, are both "nothing to check" — codeg must not invent a
+    /// package to install or fail a launch it does not manage.
+    #[test]
+    fn claude_native_binary_skips_when_no_optional_binary_or_adapter_absent() {
+        // No optionalDependencies key at all.
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+        write_package(&adapter, registry::CLAUDE_AGENT_ACP_PACKAGE, "");
+        write_package(
+            &sdk_dir_in(&adapter.join("node_modules")),
+            CLAUDE_AGENT_SDK_PACKAGE,
+            "",
+        );
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+
+        // optionalDependencies that name only other packages.
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+        let sdk = sdk_dir_in(&adapter.join("node_modules"));
+        write_claude_adapter(&adapter, &sdk, r#""fsevents":"2.3.3""#);
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::Ready
+        );
+
+        // No adapter directory, and a directory that is not the package.
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(
+                &claude_adapter_in(&tmp.path().join("node_modules")),
+                "win32",
+                "x64",
+                false
+            ),
+            ClaudeNativeBinaryStatus::PackageNotFound
+        );
+        let other = tmp.path().join("node_modules/some-other-adapter");
+        write_package(&other, "@agentclientprotocol/some-other-adapter", "");
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&other, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::PackageNotFound
+        );
+
+        // The adapter is there but its SDK is not, which is not this issue.
+        let tmp = tempfile::tempdir().unwrap();
+        let adapter = claude_adapter_in(&tmp.path().join("node_modules"));
+        write_package(&adapter, registry::CLAUDE_AGENT_ACP_PACKAGE, "");
+        assert_eq!(
+            inspect_claude_native_binary_in_adapter(&adapter, "win32", "x64", false),
+            ClaudeNativeBinaryStatus::PackageNotFound
+        );
+    }
+
+    /// The repair install must not become a second full install: no dev graph,
+    /// no lock file, no audit — but optional dependencies forced on, because
+    /// skipping them is the very bug being repaired. And no `--omit=peer`: npm
+    /// prunes omitted packages already on disk, which deletes the SDK's peer
+    /// `@modelcontextprotocol/sdk` tree (measured: 80 packages removed).
+    #[test]
+    fn claude_native_binary_repair_args_avoid_dev_deps_and_force_optional() {
+        let args =
+            claude_native_binary_repair_args("@anthropic-ai/claude-agent-sdk-win32-x64", "1.2.3");
+        assert!(
+            !args.iter().any(|arg| arg.starts_with("--omit=peer")),
+            "{args:?}"
+        );
+        for expected in [
+            "--omit=dev",
+            "--no-save",
+            "--no-audit",
+            "--no-fund",
+            "--no-package-lock",
+            "--include=optional",
+            "--registry=https://registry.npmjs.org",
+            "@anthropic-ai/claude-agent-sdk-win32-x64@1.2.3",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "{expected} in {args:?}"
+            );
+        }
+        // No `-g`: the package belongs in the tree the SDK resolves from.
+        assert!(!args.iter().any(|arg| arg == "-g"), "{args:?}");
+        assert_eq!(args.first().map(String::as_str), Some("install"));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("@anthropic-ai/claude-agent-sdk-win32-x64@1.2.3")
+        );
+    }
+
+    /// The per-platform package is picked by the `node` npm runs on, which can
+    /// differ from codeg's own build (an x64 codeg under Rosetta beside an arm64
+    /// Node), so the check reads Node's answer.
+    #[test]
+    fn parse_node_platform_reads_platform_arch_and_libc() {
+        assert_eq!(
+            parse_node_platform("darwin/arm64/gnu\n"),
+            Some(NodePlatform {
+                platform: "darwin".to_string(),
+                arch: "arm64".to_string(),
+                is_musl: false,
+            })
+        );
+        assert_eq!(
+            parse_node_platform("\r\nlinux/x64/musl\r\n"),
+            Some(NodePlatform {
+                platform: "linux".to_string(),
+                arch: "x64".to_string(),
+                is_musl: true,
+            })
+        );
+        assert_eq!(parse_node_platform(""), None);
+        assert_eq!(parse_node_platform("win32"), None);
+        assert_eq!(parse_node_platform("win32/x64"), None);
+        assert_eq!(parse_node_platform("/x64/gnu"), None);
+        assert_eq!(parse_node_platform("a/b/c/d"), None);
+    }
+
+    /// `CLAUDE_CODE_EXECUTABLE` in the launch env means the SDK runs the user's
+    /// own CLI, so there is no native binary to verify — whether it came from
+    /// the agent's saved `env_json` or from `~/.claude/settings.json`'s `env`.
+    /// A blank value is not one.
+    #[test]
+    fn launch_env_has_claude_executable_reads_saved_env_and_settings_file() {
+        let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert!(launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CODE_EXECUTABLE",
+            "/opt/claude/bin/claude"
+        )])));
+        // Case-insensitive, as the spawn resolves env names on Windows.
+        assert!(launch_env_has_claude_executable(&env(&[(
+            "claude_code_executable",
+            "/opt/claude/bin/claude"
+        )])));
+        // A blank or whitespace-only value is no override.
+        assert!(!launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CODE_EXECUTABLE",
+            ""
+        )])));
+        assert!(!launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CODE_EXECUTABLE",
+            "   "
+        )])));
+        assert!(!launch_env_has_claude_executable(&env(&[(
+            "CLAUDE_CONFIG_DIR",
+            "/tmp/c"
+        )])));
+        assert!(!launch_env_has_claude_executable(&BTreeMap::new()));
+
+        // From `~/.claude/settings.json`'s `env`, through the launch's own
+        // env builder.
+        let from_settings_file = build_runtime_env_from_setting(
+            AgentType::ClaudeCode,
+            None,
+            Some(r#"{"env":{"CLAUDE_CODE_EXECUTABLE":"/opt/claude/bin/claude"}}"#),
+        );
+        assert!(launch_env_has_claude_executable(&from_settings_file));
+        let without = build_runtime_env_from_setting(
+            AgentType::ClaudeCode,
+            None,
+            Some(r#"{"env":{"CLAUDE_CONFIG_DIR":"/tmp/c"}}"#),
+        );
+        assert!(!launch_env_has_claude_executable(&without));
+    }
+
+    /// The tracing summary is the only trace a silent optional-dependency skip
+    /// leaves, so it keeps npm's warnings even on success, falls back to the
+    /// tail of a failed run that tagged nothing, and never slices a multi-byte
+    /// character in half (npm prints OEM-codepage bytes on a localized Windows,
+    /// and the collected stderr holds Chinese after lossy decoding).
+    #[test]
+    fn summarize_npm_stderr_filters_warnings_and_caps_utf8_safely() {
+        // A successful run: only the tagged warnings survive, in order.
+        let success = "\
+added 12 packages in 4s\n\
+npm warn EBADPLATFORM Unsupported platform for @anthropic-ai/claude-agent-sdk-linux-x64@1.2.3\n\
+npm warn optional SKIPPING OPTIONAL DEPENDENCY: fsevents@2.3.3\n\
+found 0 vulnerabilities\n";
+        let summary = summarize_npm_stderr(success, false);
+        assert!(summary.contains("EBADPLATFORM"), "{summary}");
+        assert!(
+            summary.contains("SKIPPING OPTIONAL DEPENDENCY"),
+            "{summary}"
+        );
+        assert!(!summary.contains("added 12 packages"), "{summary}");
+        assert!(!summary.contains("found 0 vulnerabilities"), "{summary}");
+
+        // A successful run with nothing to say summarises to nothing.
+        assert_eq!(summarize_npm_stderr("added 3 packages in 1s\n", false), "");
+
+        // A failed run that tagged nothing falls back to its tail, oldest
+        // first, so an untagged cause is not lost with the tagged ones.
+        let failed = "\
+npm http fetch GET 200 https://registry.npmjs.org/x\n\
+something the mirror printed\n\
+Claude native binary not found for win32-x64\n";
+        let summary = summarize_npm_stderr(failed, true);
+        assert!(
+            summary.contains("Claude native binary not found"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("something the mirror printed"),
+            "{summary}"
+        );
+        assert!(summary.starts_with("npm http fetch"), "{summary}");
+        // The tail keeps its order, so the last line stays last.
+        assert!(summary.ends_with("win32-x64"), "{summary}");
+
+        // At most eight lines.
+        let many = (0..20)
+            .map(|i| format!("npm warn line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(summarize_npm_stderr(&many, true).lines().count(), 8);
+
+        // A very long single line is cut on a character boundary: this must not
+        // panic, and must not exceed the cap.
+        let long = format!("npm error {}", "中文".repeat(4000));
+        let summary = summarize_npm_stderr(&long, true);
+        assert!(summary.starts_with("npm error 中文"), "{summary}");
+        assert!(summary.chars().count() <= NPM_STDERR_SUMMARY_CHARS);
+        // No replacement characters from a mid-character cut.
+        assert!(!summary.contains('\u{FFFD}'), "{summary}");
+
+        // Empty and whitespace-only input.
+        assert_eq!(summarize_npm_stderr("", true), "");
+        assert_eq!(summarize_npm_stderr("\n   \n\t\n", true), "");
     }
 }

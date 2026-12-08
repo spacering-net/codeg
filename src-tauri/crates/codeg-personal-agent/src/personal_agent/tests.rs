@@ -4718,7 +4718,7 @@ async fn a_message_folds_into_a_turn_carrying_an_earlier_one_when_the_agent_take
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("claude-agent-acp".into(), "0.101.0".into()));
     }
@@ -4819,7 +4819,7 @@ async fn a_folded_message_with_attachments_leads_with_its_text() {
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
@@ -4888,7 +4888,7 @@ async fn a_message_claimed_by_a_turn_that_ends_during_the_hand_over_is_settled_o
         {
             let state = engine.manager.get_state("c").await.unwrap();
             let mut s = state.write().await;
-            s.native_steering_available = true;
+            s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
             s.turn_in_flight = true;
             s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
         }
@@ -25083,7 +25083,7 @@ async fn a_folded_answer_says_whether_its_question_closes() {
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
@@ -25132,7 +25132,7 @@ async fn a_message_not_claimed_for_the_turn_in_flight_is_not_folded_into_it() {
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
