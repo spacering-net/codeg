@@ -270,6 +270,12 @@ struct AdmissionContext {
     agent: String,
     conversation_id: Option<i32>,
     folder_id: Option<i32>,
+    /// The connection's stop count (`SessionState::admission_cancels`) when
+    /// this send attempt began: a stop since then voids it (plan §7.1,
+    /// §7.3; [`stopped_since_admitted`]). Carried through a re-admission
+    /// within the same attempt. `None` for a send no admission tracked
+    /// ([`PromptAdmission::unchanged`]).
+    stops: Option<u64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -754,7 +760,7 @@ pub async fn admit_prompt(
             request.blocks,
         )));
     }
-    let (context, stops) = admission_context(
+    let context = admission_context(
         manager,
         request.conn_id,
         request.folder_id,
@@ -772,17 +778,20 @@ pub async fn admit_prompt(
     .await;
     // Whether it went through or not, this send stands in for them.
     release_prompt_handles(request.source.supersedes());
-    if request.kind == PromptKind::Prompt && stopped_since(manager, request.conn_id, stops).await {
+    if stopped_since(manager, request.conn_id, context.stops).await {
         return Ok(AdmissionDecision::Deny(stopped_denial()));
     }
     Ok(decision)
 }
 
 /// Whether `conn_id` was stopped (`ConnectionManager::cancel`, `stop_work`)
-/// since its stop count read `stops`: a prompt stopped while the extensions
+/// since its stop count read `stops`: a send stopped while the extensions
 /// admitted it is void (plan §7.1, §7.3) — the person asked for nothing to
 /// go out. A connection that is gone is not: the send fails on its own.
-async fn stopped_since(manager: &ConnectionManager, conn_id: &str, stops: u64) -> bool {
+async fn stopped_since(manager: &ConnectionManager, conn_id: &str, stops: Option<u64>) -> bool {
+    let Some(stops) = stops else {
+        return false;
+    };
     let Some(state) = manager.get_state(conn_id).await else {
         return false;
     };
@@ -790,9 +799,25 @@ async fn stopped_since(manager: &ConnectionManager, conn_id: &str, stops: u64) -
     now != stops
 }
 
-/// What a prompt stopped while it was admitted comes to: nothing sent, the
+/// Whether the connection whose session is `state` was stopped since
+/// `admission`'s send attempt began (plan §7.1, §7.3): then the send is
+/// void and nothing of it may go out. Read under the caller's session guard
+/// — at the send gate, in the same critical section as the enqueue — so a
+/// stop lands either before (the send is void) or after the prompt was
+/// handed to the connection (the stop then ends its turn).
+pub fn stopped_since_admitted(
+    admission: &PromptAdmission,
+    state: &crate::acp::session_state::SessionState,
+) -> bool {
+    admission
+        .context
+        .stops
+        .is_some_and(|stops| stops != state.admission_cancels)
+}
+
+/// What a send stopped while it was admitted comes to: nothing sent, the
 /// draft back with the sender ([`PromptDenial::cancelled`]).
-fn stopped_denial() -> PromptDenial {
+pub fn stopped_denial() -> PromptDenial {
     PromptDenial {
         reason: "Stopped before it was sent".to_string(),
         extension: None,
@@ -803,14 +828,14 @@ fn stopped_denial() -> PromptDenial {
 
 /// What `conn_id`'s `prompt.before` input names: its agent, and its bound row
 /// and folder (or, before the first link, the ones the caller names). Also
-/// the connection's stop count as the admission begins
+/// the connection's stop count as the send attempt begins
 /// ([`stopped_since`]).
 async fn admission_context(
     manager: &ConnectionManager,
     conn_id: &str,
     folder_id: Option<i32>,
     conversation_id: Option<i32>,
-) -> Result<(AdmissionContext, u64), AdmissionError> {
+) -> Result<AdmissionContext, AdmissionError> {
     let state = manager
         .get_state(conn_id)
         .await
@@ -820,10 +845,10 @@ async fn admission_context(
         agent: s.agent_type.as_wire().into_owned(),
         conversation_id: s.conversation_id.or(conversation_id),
         folder_id: s.folder_id.or(folder_id),
+        stops: Some(s.admission_cancels),
     };
-    let stops = s.admission_cancels;
     drop(s);
-    Ok((context, stops))
+    Ok(context)
 }
 
 /// The chain for one draft, applied: the part of admission that needs no
@@ -1269,9 +1294,11 @@ pub async fn resolve_prompt_handle(
     conversation_id: Option<i32>,
     handle: &PromptHandle,
 ) -> Result<(AdmissionDecision, HandleReservation), AdmissionError> {
-    let bound = match manager.get_state(conn_id).await {
-        // The arm body is a temporary scope: the read guard ends here.
-        Some(state) => state.read().await.conversation_id,
+    let (bound, stops) = match manager.get_state(conn_id).await {
+        Some(state) => {
+            let s = state.read().await;
+            (s.conversation_id, s.admission_cancels)
+        }
         None => {
             return Err(AdmissionError::Acp(AcpError::ConnectionNotFound(
                 conn_id.to_string(),
@@ -1290,6 +1317,10 @@ pub async fn resolve_prompt_handle(
             // Sent as a prompt now: a re-admission under the prompt lock asks
             // the chain about a prompt, not the steer or note it once was.
             admission.kind = PromptKind::Prompt;
+            // This send is an attempt of its own: a stop before it (say, the
+            // one that ended the turn the prompt was held for) does not void
+            // it.
+            admission.context.stops = Some(stops);
             AdmissionDecision::Admit(admission)
         }
         // A failure drops the reservation, which puts the handle back.
@@ -1422,6 +1453,7 @@ pub async fn exchange_feedback_handle(
         agent: s.agent_type.as_wire().into_owned(),
         conversation_id: s.conversation_id,
         folder_id: s.folder_id,
+        stops: Some(s.admission_cancels),
     };
     // The person's own note: its kept original when it was admitted. Read
     // under the same session guard as the note itself — the next turn's clear
@@ -1544,6 +1576,7 @@ async fn readmit_on(
         &retained.source,
         &retained.original,
         &retained.admission.context,
+        None,
     )
     .await
 }
@@ -1562,10 +1595,14 @@ pub async fn readmit_admission(
         &previous.source,
         &previous.original,
         &previous.context,
+        previous.context.stops,
     )
     .await
 }
 
+/// Admits `original` again on `conn_id` as `kind`, naming what `previous`
+/// named. `carried_stops`: the stop count of the send attempt this
+/// re-admission belongs to; `None` starts an attempt of its own.
 async fn readmit_draft(
     manager: &ConnectionManager,
     conn_id: &str,
@@ -1573,22 +1610,28 @@ async fn readmit_draft(
     source: &PromptSource,
     original: &[PromptInputBlock],
     previous: &AdmissionContext,
+    carried_stops: Option<u64>,
 ) -> Result<AdmissionDecision, AdmissionError> {
     if !source.is_admitted() || original.is_empty() || !crate::acp::ext_bridge::is_installed() {
         return Ok(AdmissionDecision::Admit(PromptAdmission::unchanged(
             original,
         )));
     }
-    let (context, stops) = admission_context(
+    let mut context = admission_context(
         manager,
         conn_id,
         previous.folder_id,
         previous.conversation_id,
     )
     .await?;
+    // Within one send attempt (the prompt lock's re-check), a stop since the
+    // attempt began still counts; a send by handle is an attempt of its own.
+    if let Some(stops) = carried_stops {
+        context.stops = Some(stops);
+    }
     let hooks = crate::acp::ext_bridge::current().hooks.clone();
     let decision = admit_with(hooks.as_ref(), kind, source, original, &context).await;
-    if kind == PromptKind::Prompt && stopped_since(manager, conn_id, stops).await {
+    if stopped_since(manager, conn_id, context.stops).await {
         return Ok(AdmissionDecision::Deny(stopped_denial()));
     }
     Ok(decision)
@@ -2381,6 +2424,7 @@ mod tests {
             agent: "claude_code".into(),
             conversation_id: Some(7),
             folder_id: Some(3),
+            stops: None,
         }
     }
 
@@ -3014,5 +3058,29 @@ mod tests {
             1
         );
         assert_eq!(commit_admitted(None, || 2).expect("no admission"), 2);
+    }
+
+    #[test]
+    fn prompt_admission_a_stop_since_the_attempt_began_voids_it() {
+        let mut state = crate::acp::session_state::SessionState::new(
+            "c-stop".to_string(),
+            crate::models::agent::AgentType::ClaudeCode,
+            None,
+            "main".to_string(),
+            None,
+        );
+        let mut admitted =
+            PromptAdmission::unchanged(&[PromptInputBlock::Text { text: "hi".into() }]);
+        // Nothing admitted it: a stop never voids it.
+        state.admission_cancels = 3;
+        assert!(!stopped_since_admitted(&admitted, &state));
+        // Admitted at stop count 3: void once the count moves.
+        admitted.context.stops = Some(3);
+        assert!(!stopped_since_admitted(&admitted, &state));
+        state.admission_cancels = 4;
+        assert!(stopped_since_admitted(&admitted, &state));
+        let denial = stopped_denial();
+        assert!(denial.cancelled);
+        assert_eq!(denial.extension, None);
     }
 }

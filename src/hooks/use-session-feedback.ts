@@ -459,14 +459,17 @@ export function useSessionFeedback({
         setDialogOpen(false)
       } catch (err: unknown) {
         if (err instanceof PromptDeniedError) {
-          // An extension refused the note: nothing was recorded. The dialog
-          // stays open with the text, and says why.
-          notify({
-            level: "warning",
-            key: `feedback-denied:${connectionId}`,
-            title: tExt("noteDenied"),
-            description: err.reason,
-          })
+          // An extension refused the note (or the turn was stopped while it
+          // was admitted): nothing was recorded. The dialog stays open with
+          // the text, and says why when it was refused.
+          if (!err.cancelled) {
+            notify({
+              level: "warning",
+              key: `feedback-denied:${connectionId}`,
+              title: tExt("noteDenied"),
+              description: err.reason,
+            })
+          }
         } else if (isNoActiveTurnRejection(err) && onResendAsPrompt) {
           // The turn ended between opening the dialog and sending. Fall back to
           // a normal prompt so the user's intent isn't lost — the prompt the

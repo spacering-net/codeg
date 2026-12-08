@@ -484,6 +484,53 @@ async fn admission_stopped_while_admitting_sends_nothing() {
     revoke(h, &by);
 }
 
+#[tokio::test(start_paused = true)]
+async fn admission_stopped_while_admitting_a_steer_sends_nothing() {
+    let (_serial, h) = setup().await;
+    let by = publish(h, "acme.slow", "s2");
+    h.hooks
+        .on_prompt(prompt_replaced(&by, "use the v2 API (approved)"));
+    let mut conn = connection("x2-stop-steer", false).await;
+    conn.set_channels(true, false).await;
+    conn.set_turn(true).await;
+    h.hooks
+        .delay(HookEvent::PromptBefore, Duration::from_secs(8));
+    let base = calls(h);
+    let steering = tokio::spawn({
+        let mgr = conn.mgr.clone();
+        let id = conn.id.clone();
+        async move {
+            mgr.submit_feedback(&id, "use the v2 API".into(), None)
+                .await
+        }
+    });
+    until_called(h, base + 1).await;
+    // The person stops the turn while the note is being admitted: it must
+    // not come back as a prompt handle the composer would send on its own.
+    conn.mgr
+        .cancel(&conn.db.conn, &conn.id)
+        .await
+        .expect("stopped");
+    conn.set_turn(false).await;
+    let outcome = steering.await.expect("joined").expect("answered");
+    match outcome {
+        FeedbackSubmitOutcome::Denied(denial) => assert!(denial.cancelled),
+        other => panic!("expected the steer to be void, got {other:?}"),
+    }
+    // Only the stop went to the connection.
+    while let Ok(command) = conn.rx.try_recv() {
+        assert!(
+            !matches!(
+                command,
+                ConnectionCommand::Steer { .. } | ConnectionCommand::Prompt { .. }
+            ),
+            "nothing of the note went out"
+        );
+    }
+    h.hooks.delay(HookEvent::PromptBefore, Duration::ZERO);
+    revoke(h, &by);
+}
+
 #[tokio::test]
 async fn admission_keeps_the_turn_in_flight_invariant() {
     let (_serial, h) = setup().await;

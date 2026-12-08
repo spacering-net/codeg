@@ -218,9 +218,12 @@ pub(crate) async fn worktree_create_before_with(
             }
             _ => None,
         };
-        // Switched off (or no longer handled) while the chain ran: the
-        // answer is not used; the revocations follow.
-        if !bridge.wants(HookEvent::WorktreeCreateBefore) {
+        // Switched off while the chain ran: the answer is not used; the
+        // revocations follow. Only the switch decides here: a participant
+        // that dropped out while the chain ran (a resident start that
+        // failed) may still have denied by its `onError`; revocations void
+        // through the gate.
+        if !bridge.hooks.enabled() {
             return Ok(unchanged_worktree(candidate));
         }
         let Some(guard) = commit(&bridge.gate, &result.deps) else {
@@ -298,7 +301,10 @@ pub(crate) async fn workspace_open_before_with(
             }
             _ => None,
         };
-        if !bridge.wants(HookEvent::WorkspaceOpenBefore) {
+        // Only the switch decides here: a participant that dropped out
+        // while the chain ran (a resident start that failed) may still
+        // have denied by its `onError`; revocations void through the gate.
+        if !bridge.hooks.enabled() {
             return Ok(path);
         }
         let Some(guard) = commit(&bridge.gate, &result.deps) else {
@@ -434,7 +440,10 @@ pub(crate) async fn conversation_title_with(
             .await;
         // No extension chose a title: nothing to use, nothing to commit.
         let title = title?;
-        if !bridge.wants(HookEvent::ConversationCreateBefore) {
+        // Only the switch decides here: a participant that dropped out
+        // while the chain ran (a resident start that failed) may still
+        // have denied by its `onError`; revocations void through the gate.
+        if !bridge.hooks.enabled() {
             return None;
         }
         let Some(guard) = commit(&bridge.gate, &deps) else {
@@ -783,6 +792,33 @@ mod tests {
         let error = AppCommandError::from(refused);
         assert!(matches!(error.code, AppErrorCode::PermissionDenied));
         assert!(error.message.contains("the board is frozen"));
+    }
+
+    #[tokio::test]
+    async fn ext_workspace_deny_stands_when_its_extension_dropped_out_meanwhile() {
+        let (hooks, bridge) = bridge();
+        // A resident start that failed its handshake while the chain waited:
+        // its `onError: "deny"` is the result, with no dependency (it was
+        // never published), and nothing handles the hook any more.
+        let guard = activation("acme.guard", "g1");
+        hooks.on_worktree_create(vec![WorktreeCreateHookResult {
+            deps: HookDeps::default(),
+            ..worktree_denied(&guard, "the guard did not start")
+        }]);
+        hooks.set_handles(HookEvent::WorktreeCreateBefore, false);
+
+        let refused = worktree_create_before_with(&bridge, worktree("/repo-task-7"))
+            .await
+            .expect_err("the deny stands");
+        assert_eq!(refused.instance, "acme.guard");
+        assert_eq!(refused.reason, "the guard did not start");
+
+        // Switched off while the chain ran: the answer is not used.
+        hooks.set_enabled(false);
+        let admitted = worktree_create_before_with(&bridge, worktree("/repo-task-7"))
+            .await
+            .expect("not used");
+        assert_eq!(admitted.path, "/repo-task-7");
     }
 
     #[tokio::test]

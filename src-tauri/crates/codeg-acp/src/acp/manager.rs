@@ -86,6 +86,9 @@ enum SendGateError {
     /// An activation the prompt's admission depended on was revoked between
     /// the caller's re-check and the enqueue: nothing was queued.
     Revoked(String),
+    /// The connection was stopped since the prompt's admission began (plan
+    /// §7.1, §7.3): the send is void, nothing was queued.
+    Stopped,
     /// Any other failure, as it always was.
     Failed(AcpError),
 }
@@ -101,6 +104,9 @@ impl From<SendGateError> for AcpError {
         match error {
             SendGateError::Busy => AcpError::TurnInProgress,
             SendGateError::Revoked(why) => AcpError::protocol(why),
+            SendGateError::Stopped => {
+                AcpError::PromptDenied(prompt_admission::stopped_denial().reason)
+            }
             SendGateError::Failed(error) => error,
         }
     }
@@ -1659,6 +1665,16 @@ impl ConnectionManager {
             .await
             .map_err(|_| AcpError::ProcessExited)?;
         let mut s = state_arc.write().await;
+        // Stopped since the admission began: void, in the same critical
+        // section as the enqueue below (a later stop ends the turn instead).
+        if admission.is_some_and(|admitted| prompt_admission::stopped_since_admitted(admitted, &s))
+        {
+            tracing::debug!(target: "codeg_lib::acp::manager",
+                connection_id = %conn_id,
+                "[ACP] prompt dropped at the send gate: the connection was stopped while it was admitted"
+            );
+            return Err(SendGateError::Stopped);
+        }
         if s.turn_in_flight {
             // Names the gate, not just the outcome: the linked path checks
             // the same flag once before its side effects and again here, and
@@ -1841,6 +1857,10 @@ impl ConnectionManager {
                     None => Err(AcpError::TurnInProgress),
                 }
             }
+            // Stopped while it was admitted: void (plan §7.1, §7.3).
+            Err(SendGateError::Stopped) => {
+                Ok(PromptSendOutcome::Denied(prompt_admission::stopped_denial()))
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -1865,6 +1885,20 @@ impl ConnectionManager {
             let previous = match admission.take() {
                 Some(admitted) if !prompt_admission::still_current(&admitted) => admitted,
                 current => {
+                    // Stopped since the admission began (plan §7.1, §7.3):
+                    // void, before anything below changes (rewind, row,
+                    // `InProgress`). Checked again at the send gate.
+                    if let Some(admitted) = current.as_ref() {
+                        if let Some(state) = self.get_state(conn_id).await {
+                            let stopped = prompt_admission::stopped_since_admitted(
+                                admitted,
+                                &*state.read().await,
+                            );
+                            if stopped {
+                                return Ok(Err(prompt_admission::stopped_denial()));
+                            }
+                        }
+                    }
                     *admission = current;
                     return Ok(Ok(guard));
                 }
@@ -3065,6 +3099,7 @@ impl ConnectionManager {
             }
             Err(gate_err) => {
                 let busy = matches!(gate_err, SendGateError::Busy);
+                let stopped = matches!(gate_err, SendGateError::Stopped);
                 let send_err = AcpError::from(gate_err);
                 if let Some(cid) = conversation_id_for_status {
                     match conversation_service::update_status(
@@ -3094,6 +3129,20 @@ impl ConnectionManager {
                             );
                         }
                     }
+                }
+                // Stopped while it was admitted (plan §7.1, §7.3): void; a
+                // send by handle hands the person's own draft back, as a
+                // refusal does (CCR X3-3).
+                if stopped {
+                    let mut denial = prompt_admission::stopped_denial();
+                    if let Some(reservation) = reservation.as_mut() {
+                        if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                            denial.original =
+                                Some(prompt_admission::denied_original(&original).await);
+                        }
+                        reservation.consume();
+                    }
+                    return Ok(PromptSendOutcome::Denied(denial));
                 }
                 // Admitted, then the send gate found a turn running: kept
                 // under a handle for the composer's queue. Nothing admitted

@@ -623,12 +623,21 @@ impl ChainRun {
         if outcome == StepOutcome::Skipped {
             return Step::Skipped;
         }
-        // A start that never published its activation (it failed, or is
-        // still handshaking after the wait) is no dependency: the result
-        // must not hinge on an activation that may never be current. Its
-        // failure still counts by its `onError`.
-        let unpublished = pending && !chain.deps().gate.is_valid(activation);
-        let independent = unpublished && matches!(outcome, StepOutcome::Failed { .. });
+        // A start that never got its process to the chain (it failed, was
+        // given up, or is still handshaking after the wait: `NotRunning`)
+        // and is not current now is no dependency: the result must not hinge
+        // on an activation that may never be current. Its failure still
+        // counts by its `onError`. Once its process was handed out it was
+        // published, and any later failure keeps it a dependency, so a
+        // revocation still voids the result.
+        let never_ran = matches!(
+            outcome,
+            StepOutcome::Failed {
+                failure: HookFailure::NotRunning,
+                ..
+            }
+        );
+        let independent = pending && never_ran && !chain.deps().gate.is_valid(activation);
         if !independent {
             deps.insert(activation.clone());
         }

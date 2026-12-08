@@ -2012,8 +2012,12 @@ export function MessageInput({
       clearSentDraft()
     } catch (err) {
       if (err instanceof PromptDeniedError) {
-        // An extension refused it: nothing was sent, the draft stays.
-        toast.error(tExt("steerDenied"), { description: err.reason })
+        // An extension refused it, or the turn was stopped while it was
+        // admitted: nothing was sent, the draft stays. Only a refusal is
+        // worth telling about.
+        if (!err.cancelled) {
+          toast.error(tExt("steerDenied"), { description: err.reason })
+        }
       } else if (isNoActiveTurnRejection(err)) {
         // The turn ended in the race window — reroute through the queue.
         enqueueInstead(heldPromptOf(err))

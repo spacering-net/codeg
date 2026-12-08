@@ -2332,6 +2332,16 @@ fn announce_registered_worktree(path: &str, folder_id: i32, repository_folder_id
     }
 }
 
+/// The `worktree.created` still held for the branch-menu worktree at `path`,
+/// if any, emitted now without a folder (it is being removed before one was
+/// registered), so it never comes after its `worktree.archived`.
+fn flush_held_worktree_created(path: &str) {
+    let held = pending_worktrees().remove(path);
+    if let Some((_, branch)) = held {
+        emit_user_worktree_created(path.to_owned(), None, None, branch);
+    }
+}
+
 fn emit_user_worktree_created(
     path: String,
     folder_id: Option<i32>,
@@ -3714,6 +3724,15 @@ pub async fn git_remove_worktree_core(
             }
         }
         removal.worktree_path = Some(worktree_path.clone());
+        // A `worktree.created` still held for this checkout (created from
+        // the branch menu, its folder never registered) goes out first:
+        // subscribers see it created, then archived.
+        flush_held_worktree_created(&worktree_path);
+        if let Some(folder) = wt_folder.as_ref() {
+            if folder.path != worktree_path {
+                flush_held_worktree_created(&folder.path);
+            }
+        }
         // `worktree.archived` (plan §6.4, §7.6): removed by a person from
         // the branch menu.
         if codeg_extension::events::backend_events_enabled() {
@@ -9406,6 +9425,23 @@ branch refs/heads/main";
         );
         // Registering it again (or any folder nobody waits for) announces
         // nothing.
+        announce_registered_worktree(path, 9, Some(3));
+        assert!(recorder.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ext_branch_menu_worktree_created_goes_out_before_its_archive() {
+        let (recorder, _guard) = codeg_extension::events::capture::record();
+        let path = "/e2efix1/repo-cv-main-ghi789";
+        defer_worktree_created(path.to_owned(), "cv-main-ghi789".to_owned());
+        // Removed before any folder was registered: announced now, folder
+        // unknown, ahead of the archive.
+        flush_held_worktree_created(path);
+        assert_eq!(
+            recorder.take(),
+            vec![user_worktree_created(path, None, None, "cv-main-ghi789")]
+        );
+        // Neither a registration nor the timer announces it again.
         announce_registered_worktree(path, 9, Some(3));
         assert!(recorder.take().is_empty());
     }

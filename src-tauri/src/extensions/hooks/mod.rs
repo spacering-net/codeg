@@ -1065,6 +1065,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn hooks_a_start_that_ran_and_then_failed_stays_a_dependency() {
+        let fx = Fixture::new();
+        let a = fx.add_starting(extension(
+            "acme.a",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        // Its process came up (so it was published), then the hook timed
+        // out; the gate here no longer has it, as after a revocation.
+        fx.runtime(&a).hold(HOOK_RUN);
+
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+
+        assert!(matches!(
+            &result.trace[0].action,
+            HookAction::Failed {
+                failure: HookFailure::Timeout,
+                denied: true,
+                ..
+            }
+        ));
+        // Its denial stays tied to it: the seam's commit refuses a result
+        // whose activation was revoked.
+        assert!(result.deny.is_some());
+        assert!(result.deps.contains(&a));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn hooks_session_servers_of_a_start_in_progress_only_once_published() {
         let declares = || {
             extension(

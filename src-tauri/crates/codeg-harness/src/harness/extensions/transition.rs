@@ -1447,23 +1447,27 @@ pub async fn startup(ctx: &Arc<ExtensionsCtx>) -> Result<StartupReport, InstallE
     // Read and published to memory under the lock, so a commit made
     // meanwhile is never overwritten in memory by this older read.
     let records = store::refresh_memory(ctx).await?;
-    for (id, record) in &records.extensions {
-        if !record.enabled {
-            continue;
-        }
-        let instance = InstanceId::installed(id.clone());
-        let lease = match acquire(ctx, &instance, SwitchOp::Startup).await {
-            Ok(lease) => lease,
-            Err(error) => {
-                tracing::warn!(
-                    target: "codeg_lib::harness::extensions::transition",
-                    %instance,
-                    "[extensions] not activated at startup: {error}"
-                );
-                continue;
+    // Every enabled extension starts at once, not one after another: a hook
+    // chain that begins meanwhile waits for the resident ones still starting
+    // (extensions plan §7.1), which it can only do for starts already under
+    // way — one slow handshake must not keep the others out of the chain.
+    // `join_all` keeps the order of the records in the report.
+    let starts = records
+        .extensions
+        .iter()
+        .filter(|(_, record)| record.enabled)
+        .map(|(id, _)| {
+            let instance = InstanceId::installed(id.clone());
+            async move {
+                let outcome = match acquire(ctx, &instance, SwitchOp::Startup).await {
+                    Ok(lease) => activate(ctx, &lease, ActivationCause::Startup).await,
+                    Err(error) => Err(error),
+                };
+                (instance, outcome)
             }
-        };
-        match activate(ctx, &lease, ActivationCause::Startup).await {
+        });
+    for (instance, outcome) in futures::future::join_all(starts).await {
+        match outcome {
             Ok(ActivationResult::Activated(_)) => report.activated.push(instance),
             Ok(ActivationResult::Blocked(reason)) => report.blocked.push((instance, reason)),
             Ok(ActivationResult::Superseded) => {}
