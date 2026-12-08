@@ -74,8 +74,10 @@ describe("corner reserve slide", () => {
     expect(layout).toContain(
       "const leftCornerWidth = sidebarOpen ? 0 : leftReserve"
     )
+    // While the aux panel is open only what the extensions' workspace
+    // buttons push the overlay past it (0 without them).
     expect(layout).toContain(
-      "const rightCornerWidth = auxOpen ? 0 : rightReserve"
+      "const rightCornerWidth = auxOpen ? extensionAuxOverhang : rightReserve"
     )
     // The conversation column is the window's right edge with no file column
     // and while it is maximized over one.
@@ -114,7 +116,9 @@ describe("corner reserve slide", () => {
     )
     expect(body).toContain('if (side === "right" && !holdsRight) return null')
     expect(body).not.toContain("width <= 0")
-    expect(body).toMatch(/:\s*auxOpen\s*\?\s*0\s*:\s*rightChromeReserve\(/)
+    expect(body).toMatch(
+      /:\s*auxOpen\s*\?\s*extensionAuxOverhang\s*:\s*rightChromeReserve\(/
+    )
     expect(body).toContain("return <ChromeReserve width={width} />")
   })
 })

@@ -120,7 +120,9 @@ import {
   rightChromeReserve,
 } from "@/lib/window-chrome"
 import {
+  ExtensionAuxOverhangProvider,
   useExtensionWorkspaceActionsAuxOverhang,
+  useExtensionWorkspaceActionsAuxOverhangFor,
   useExtensionWorkspaceActionsWidth,
 } from "@/components/extensions/mounts/workspace-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
@@ -1011,6 +1013,11 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
     () => ({ flexGrow: 0, flexShrink: 0, flexBasis: `${shellSides.right}px` }),
     [shellSides.right]
   )
+  // How far the extensions' workspace buttons reach past the aux panel as
+  // drawn: the middle column's right corner reserves it (extensions §8.5).
+  const extensionAuxOverhang = useExtensionWorkspaceActionsAuxOverhangFor(
+    auxOpen ? shellSides.right : null
+  )
 
   // The terminal's height in px: the requested height, capped so the workspace
   // above keeps MIN_WORKSPACE_HEIGHT_PX — but, like the side columns, never
@@ -1339,7 +1346,9 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
                 defaultSize={Math.max(15, 100 - terminalStart)}
                 minSize={15}
               >
-                {workspaceElement}
+                <ExtensionAuxOverhangProvider value={extensionAuxOverhang}>
+                  {workspaceElement}
+                </ExtensionAuxOverhangProvider>
               </ResizablePanel>
 
               {/* Closed, the handle gives up its BOX, not just its paint — and

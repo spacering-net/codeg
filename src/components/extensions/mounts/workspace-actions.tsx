@@ -31,7 +31,7 @@
  */
 
 import { Ellipsis, Puzzle } from "lucide-react"
-import { useMemo } from "react"
+import { createContext, useContext, useMemo } from "react"
 import { useTranslations } from "next-intl"
 
 import {
@@ -232,24 +232,42 @@ export function useExtensionWorkspaceActionsWidth(): number {
 }
 
 /**
- * How far (px, as drawn) the extensions' buttons can push the right edge
- * overlay past the left edge of an open aux panel: the aux panel may be
- * drawn as narrow as its minimum, and with no slot to spare there (Windows/
- * Linux) the one menu button still shows. The middle column's right corner
- * reserves this much while the aux panel is open, so the overlay's drag
- * region never sits over that column's controls. 0 while the aux panel is
- * closed (the corner reserves the whole overlay then) or no button is drawn.
+ * How far (px) the extensions' buttons push the right edge overlay past the
+ * left edge of the aux panel drawn `auxDrawnWidth` px wide (`null`: closed).
+ * With no slot to spare over the aux panel (Windows/Linux, whose minimum
+ * just clears the built-in overlay) the one menu button still shows, and the
+ * panel may be drawn that narrow. Only what the extensions add counts: the
+ * built-in overlay already fits. Computed once by the workspace shell, which
+ * knows the drawn width, and handed down with
+ * {@link ExtensionAuxOverhangProvider}.
  */
-export function useExtensionWorkspaceActionsAuxOverhang(): number {
+export function useExtensionWorkspaceActionsAuxOverhangFor(
+  auxDrawnWidth: number | null
+): number {
   const extra = useExtensionWorkspaceActionsWidth()
-  const aux = useOptionalAuxPanelContext()
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
-  if (extra === 0 || !aux?.isOpen) return 0
+  if (extra === 0 || auxDrawnWidth == null) return 0
   const winLinux = isDesktop() && (isWindows || isLinux)
-  // Only what the extensions add: the built-in overlay already fits.
-  const floor = Math.max(aux.minWidth, rightChromeReserve(winLinux, zoomLevel))
+  const floor = Math.max(auxDrawnWidth, rightChromeReserve(winLinux, zoomLevel))
   return Math.max(0, rightChromeReserve(winLinux, zoomLevel, extra) - floor)
+}
+
+const AuxOverhangContext = createContext(0)
+
+/** Hands the shell's {@link useExtensionWorkspaceActionsAuxOverhangFor} to
+ *  the middle column's corner reserves. */
+export const ExtensionAuxOverhangProvider = AuxOverhangContext.Provider
+
+/**
+ * What the middle column's right corner reserves while the aux panel is
+ * open: the overlay's reach past the panel as drawn (0 outside the shell, or
+ * while nothing reaches past it), so the overlay's drag region never sits
+ * over that column's controls. Changes only when that reach does, not on
+ * every aux resize step.
+ */
+export function useExtensionWorkspaceActionsAuxOverhang(): number {
+  return useContext(AuxOverhangContext)
 }
 
 /** The extensions' workspace header buttons for the current folder. */

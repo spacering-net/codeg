@@ -100,6 +100,7 @@ import {
   NARROW_DESKTOP,
   SLOT_WIDTH,
   useExtensionWorkspaceActionsAuxOverhang,
+  useExtensionWorkspaceActionsAuxOverhangFor,
   useExtensionWorkspaceActionsWidth,
 } from "./workspace-actions"
 
@@ -216,9 +217,10 @@ function width(): number {
   return renderHook(() => useExtensionWorkspaceActionsWidth()).result.current
 }
 
-function overhang(): number {
-  return renderHook(() => useExtensionWorkspaceActionsAuxOverhang()).result
-    .current
+/** The overlay's reach past the aux panel drawn `drawn` px wide. */
+function overhang(drawn: number | null): number {
+  return renderHook(() => useExtensionWorkspaceActionsAuxOverhangFor(drawn))
+    .result.current
 }
 
 beforeEach(() => {
@@ -569,9 +571,13 @@ describe("ExtensionWorkspaceActions", () => {
       </Intl>
     )
     expect(width()).toBe(SLOT_WIDTH)
-    // The one button reaches 116 + 28 - 130 = 14 px past the panel's edge
-    // at its minimum: the middle column's corner reserves that much.
-    expect(overhang()).toBe(14)
+    // The one button reaches 116 + 28 - 130 = 14 px past the panel drawn at
+    // its minimum: the middle column's corner reserves that much. Drawn wider
+    // (or closed), it reaches past nothing.
+    expect(overhang(130)).toBe(14)
+    expect(overhang(140)).toBe(4)
+    expect(overhang(320)).toBe(0)
+    expect(overhang(null)).toBe(0)
     expect(shownKeys()).toEqual([])
     await user.click(screen.getByRole("button", { name: m.actionsMenu }))
     const items = screen.getAllByRole("menuitem")
@@ -608,12 +614,14 @@ describe("ExtensionWorkspaceActions", () => {
     // Buttons that fit inside the minimum reach past nothing.
     show([sentry, jira])
     h.aux = { isOpen: true, minWidth: 200 }
-    expect(overhang()).toBe(0)
+    expect(overhang(200)).toBe(0)
+    // Outside the workspace shell's provider: nothing.
+    expect(
+      renderHook(() => useExtensionWorkspaceActionsAuxOverhang()).result.current
+    ).toBe(0)
 
-    // The panel closed: the buttons are back (the corner reserves the whole
-    // overlay then, not this).
+    // The panel closed: the buttons are back.
     h.aux = { isOpen: false, minWidth: 130 }
-    expect(overhang()).toBe(0)
     expect(width()).toBe(3 * SLOT_WIDTH)
     render(
       <Intl>
