@@ -80,13 +80,73 @@ mod tests {
         assert!(credential.is_none());
     }
 
+    /// Server build only: there the token store is `tokens.json` under
+    /// `CODEG_DATA_DIR`, which the test points at a temporary directory; the
+    /// desktop's is the OS keyring, which a unit test must never touch.
+    /// `temp_env` serializes every test in this binary that sets the
+    /// variable (deltas D40).
+    #[cfg(not(feature = "tauri-runtime"))]
     #[tokio::test]
-    #[ignore = "INT: pending"]
     async fn git_credentials_account_with_token_is_returned_and_missing_token_is_unusable() {
-        // Server build only (the keyring is the desktop's): write a
-        // github_accounts setting for ghe.example.com with a token in
-        // tokens.json under a temp CODEG_DATA_DIR: credential_for returns the
-        // login, api_base https://ghe.example.com/api/v3 and the token; with
-        // the token removed: CredentialError::Unusable (deltas D40).
+        use crate::db::service::app_metadata_service;
+        use crate::models::{GitHubAccount, GitHubAccountsSettings};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let settings = GitHubAccountsSettings {
+            accounts: vec![GitHubAccount {
+                id: "acc-ghe".into(),
+                server_url: "https://ghe.example.com".into(),
+                username: "octocat".into(),
+                scopes: vec![],
+                avatar_url: None,
+                is_default: true,
+                created_at: String::new(),
+                provider: Some("github".into()),
+            }],
+        };
+        app_metadata_service::upsert_value(
+            &db.conn,
+            "github_accounts",
+            &serde_json::to_string(&settings).expect("serialize accounts"),
+        )
+        .await
+        .expect("seed accounts");
+        let provider = ForgeGitCredentials::new(db.conn.clone());
+        let data_dir = tmp.path().to_string_lossy().into_owned();
+
+        temp_env::async_with_vars([("CODEG_DATA_DIR", Some(data_dir.as_str()))], async move {
+            crate::keyring_store::set_token("acc-ghe", "ghp_ghe_token").expect("store token");
+
+            // The host is matched case-insensitively and answered lowercase.
+            let credential = provider
+                .credential_for("GHE.example.com")
+                .await
+                .expect("a readable account")
+                .expect("the account serves the host");
+            assert_eq!(credential.host, "ghe.example.com");
+            assert_eq!(credential.api_base, "https://ghe.example.com/api/v3");
+            assert_eq!(credential.username, "octocat");
+            assert_eq!(credential.token.expose(), "ghp_ghe_token");
+            assert!(!format!("{credential:?}").contains("ghp_ghe_token"));
+
+            // Another host still goes anonymous.
+            assert!(provider
+                .credential_for("github.com")
+                .await
+                .expect("no account there is not an error")
+                .is_none());
+
+            // The account stays but its token is gone: an error to fix, never
+            // a silent fallback to anonymous access.
+            crate::keyring_store::delete_token("acc-ghe").expect("remove token");
+            match provider.credential_for("ghe.example.com").await {
+                Err(CredentialError::Unusable { host, .. }) => {
+                    assert_eq!(host, "ghe.example.com")
+                }
+                other => panic!("expected Unusable, got {other:?}"),
+            }
+        })
+        .await;
     }
 }
