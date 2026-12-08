@@ -318,6 +318,24 @@ export interface WorkspaceActionsValue {
   updateActiveFileContent: (content: string) => void
   updateFileTabContent: (tabId: string, content: string) => void
   saveActiveFile: (options?: { force?: boolean }) => Promise<boolean>
+  // Extension file viewers (plan §8.5 `fileViewers`). `fileTabBuffer`: a
+  // file tab's buffer with its revision (see `createFileTabBuffers`), or
+  // null for a tab that is not an open file. `tryUpdateFileTabContent`:
+  // edits the buffer as `updateFileTabContent` would, only when
+  // `baseRevision` is the current revision and nothing else changed the
+  // text before the edit committed. `saveFileTab`: the save flow every
+  // save takes (the active file's `saveActiveFile` is this for the active
+  // tab).
+  fileTabBuffer: (tabId: string) => FileTabBuffer | null
+  tryUpdateFileTabContent: (
+    tabId: string,
+    baseRevision: number,
+    content: string
+  ) => Promise<FileTabBufferUpdate>
+  saveFileTab: (
+    tabId: string,
+    options?: { force?: boolean }
+  ) => Promise<boolean>
   setFileTabComposing: (tabId: string, composing: boolean) => void
   reloadActiveFile: () => Promise<void>
   toggleFileTabPreview: (tabId: string) => void
@@ -625,6 +643,202 @@ async function withTimeout<T>(
     return await Promise.race([promise, timeoutPromise])
   } finally {
     if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * A file tab's editor buffer as an extension file viewer sees it (plan §8.5
+ * `fileViewers`): its text, unsaved edits included, and a revision that moves
+ * whenever the text does.
+ */
+export interface FileTabBuffer {
+  /** The tab's absolute path. */
+  path: string
+  content: string
+  revision: number
+  readonly: boolean
+  /** A load or reload is in flight; a write is refused until it settles. */
+  loading: boolean
+  /** The text is the file's (see {@link isFileTabLoaded}). */
+  loaded: boolean
+}
+
+/**
+ * Whether a file tab's text is the file's, as of its last read: it was read
+ * from disk at least once (an etag); it is not in the error state (a failed
+ * load or `rejectFileTab` writes the message as `content`, and a retry after
+ * a failed save empties a dirty buffer before reading, so a load error can
+ * sit in a dirty tab too; load and save failures share the flag, so both
+ * count); and a clean tab is not `stale` (the memory guardrail empties
+ * stale hidden tabs, and activation refetches them) nor holding other text
+ * than it last read.
+ */
+export function isFileTabLoaded(
+  tab: Pick<
+    FileLikeWorkspaceTab,
+    "etag" | "saveState" | "isDirty" | "stale" | "content" | "savedContent"
+  >
+): boolean {
+  if (tab.etag == null || tab.saveState === "error") return false
+  if (tab.isDirty) return true
+  return !tab.stale && tab.content === (tab.savedContent ?? "")
+}
+
+/** What {@link WorkspaceActionsValue.tryUpdateFileTabContent} did. */
+export type FileTabBufferUpdate =
+  | { ok: true; revision: number }
+  | {
+      ok: false
+      reason: "conflict" | "readonly" | "loading" | "unloaded" | "missing"
+    }
+
+/** The two buffer operations {@link createFileTabBuffers} builds. */
+export interface FileTabBuffers {
+  read: (tabId: string) => FileTabBuffer | null
+  tryUpdate: (
+    tabId: string,
+    baseRevision: number,
+    content: string
+  ) => Promise<FileTabBufferUpdate>
+}
+
+/**
+ * Buffer revisions for the extension file viewers, kept beside the tabs
+ * rather than in them so no existing path that changes a tab's content has
+ * to know about them: a read compares the tab's text with the text the last
+ * revision was given for, and a different text gets the next revision. An
+ * external reload, a keystroke and an extension's write all move it that
+ * way. Text that comes back to the very string a revision was given for
+ * keeps that revision (a write based on it loses nothing).
+ *
+ * Revisions come from one counter, so a tab id that is closed and opened
+ * again never sees a revision it had before.
+ *
+ * A write is checked against the revision and handed to `write` with the
+ * text it was checked against. `write` applies it only where the tab still
+ * has that text (a reload queued meanwhile wins) and resolves once its own
+ * outcome is committed, `true` if the text went in; `tabs()` then shows
+ * the committed state.
+ */
+export function createFileTabBuffers(deps: {
+  tabs: () => readonly FileWorkspaceTab[]
+  write: (
+    tabId: string,
+    baseContent: string,
+    content: string
+  ) => Promise<boolean>
+}): FileTabBuffers {
+  const revisions = new Map<string, { content: string; revision: number }>()
+  let lastRevision = 0
+
+  const read = (tabId: string): FileTabBuffer | null => {
+    const tabs = deps.tabs()
+    // Forget the tabs that are gone.
+    for (const id of revisions.keys()) {
+      if (!tabs.some((tab) => tab.id === id)) revisions.delete(id)
+    }
+    const tab = tabs.find((candidate) => candidate.id === tabId)
+    if (!tab || tab.kind !== "file" || !tab.path) {
+      revisions.delete(tabId)
+      return null
+    }
+    let entry = revisions.get(tabId)
+    if (!entry || entry.content !== tab.content) {
+      lastRevision += 1
+      entry = { content: tab.content, revision: lastRevision }
+      revisions.set(tabId, entry)
+    }
+    return {
+      path: tab.path,
+      content: tab.content,
+      revision: entry.revision,
+      readonly: Boolean(tab.readonly),
+      loading: tab.loading,
+      loaded: isFileTabLoaded(tab),
+    }
+  }
+
+  const tryUpdate = async (
+    tabId: string,
+    baseRevision: number,
+    content: string
+  ): Promise<FileTabBufferUpdate> => {
+    const current = read(tabId)
+    if (!current) return { ok: false, reason: "missing" }
+    if (current.readonly) return { ok: false, reason: "readonly" }
+    if (current.loading) return { ok: false, reason: "loading" }
+    if (!current.loaded) return { ok: false, reason: "unloaded" }
+    if (current.revision !== baseRevision) {
+      return { ok: false, reason: "conflict" }
+    }
+    if (current.content === content) {
+      return { ok: true, revision: current.revision }
+    }
+    const applied = await deps.write(tabId, current.content, content)
+    const after = read(tabId)
+    if (!after) return { ok: false, reason: "missing" }
+    if (!applied || after.content !== content) {
+      return { ok: false, reason: "conflict" }
+    }
+    return { ok: true, revision: after.revision }
+  }
+
+  return { read, tryUpdate }
+}
+
+/**
+ * An extension viewer's edit queued on the tab state: what its updater did
+ * the last time React ran it (`created`: the tab object it produced), and
+ * how it settles. `cancelled` (the workspace unmounted) makes a later run
+ * refuse.
+ */
+interface PendingViewerEdit {
+  tabId: string
+  baseContent: string
+  content: string
+  created: FileWorkspaceTab | null
+  rejected: boolean
+  cancelled: boolean
+  settle: (applied: boolean) => void
+}
+
+/**
+ * The committed outcome of `edit` in `tabs` (a committed state): `true` it
+ * went in, `false` it did not (refused, overwritten, or the tab is gone),
+ * `null` not decided by this commit (its updater has not run, or ran in a
+ * render that is not committed yet).
+ */
+function viewerEditOutcome(
+  edit: PendingViewerEdit,
+  tabs: readonly FileWorkspaceTab[]
+): boolean | null {
+  const tab = tabs.find((candidate) => candidate.id === edit.tabId)
+  if (!tab || tab.kind !== "file") return false
+  if (edit.created !== null && tab === edit.created) return true
+  if (edit.rejected) return false
+  if (edit.created === null) return null
+  if (tab.content === edit.content) return true
+  if (tab.content !== edit.baseContent) return false
+  return null
+}
+
+/** Listeners of the open file tabs (see {@link subscribeOpenFileTabs}). */
+const openFileTabListeners = new Set<
+  (openTabIds: ReadonlySet<string>) => void
+>()
+
+/**
+ * Calls `listener` with the ids of every open file tab (all scopes) each
+ * time a commit changes that set, from the one `WorkspaceProvider` (which is
+ * mounted for the whole workspace, whatever panes are shown). For state kept
+ * per tab outside the provider (the extension file viewer choice).
+ */
+export function subscribeOpenFileTabs(
+  listener: (openTabIds: ReadonlySet<string>) => void
+): () => void {
+  openFileTabListeners.add(listener)
+  return () => {
+    openFileTabListeners.delete(listener)
   }
 }
 
@@ -3110,6 +3324,110 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     saveFileTabRef.current = saveFileTab
   }, [saveFileTab])
 
+  // Extension file viewers' buffer revisions, built on first use (never
+  // during render). A viewer's edit follows `updateFileTabContent`'s rules,
+  // applies only over the text it was checked against (in the state React
+  // holds when it runs, so a reload queued before it wins), and settles from
+  // its own committed outcome, never before (no deadline: React may commit
+  // an updater's result computed at dispatch without running it again, so
+  // an edit cannot be called off once queued). One whose workspace goes
+  // away settles as not applied.
+  const pendingViewerEditsRef = useRef(new Set<PendingViewerEdit>())
+  useEffect(() => {
+    for (const edit of [...pendingViewerEditsRef.current]) {
+      const outcome = viewerEditOutcome(edit, fileTabs)
+      if (outcome !== null) edit.settle(outcome)
+    }
+  }, [fileTabs])
+  useEffect(() => {
+    const pending = pendingViewerEditsRef.current
+    return () => {
+      for (const edit of [...pending]) {
+        edit.cancelled = true
+        edit.settle(false)
+      }
+    }
+  }, [])
+  const fileTabBuffersRef = useRef<FileTabBuffers | null>(null)
+  const getFileTabBuffers = useCallback((): FileTabBuffers => {
+    if (!fileTabBuffersRef.current) {
+      fileTabBuffersRef.current = createFileTabBuffers({
+        tabs: () => fileTabsRef.current,
+        write: (tabId, baseContent, content) =>
+          new Promise<boolean>((resolve) => {
+            const edit: PendingViewerEdit = {
+              tabId,
+              baseContent,
+              content,
+              created: null,
+              rejected: false,
+              cancelled: false,
+              settle: (applied) => {
+                if (!pendingViewerEditsRef.current.delete(edit)) return
+                resolve(applied)
+              },
+            }
+            pendingViewerEditsRef.current.add(edit)
+            setFileTabs((prev) => {
+              let found = false
+              const next = prev.map((tab): FileWorkspaceTab => {
+                if (tab.id !== tabId || tab.kind !== "file") return tab
+                found = true
+                if (
+                  edit.cancelled ||
+                  tab.loading ||
+                  tab.readonly ||
+                  tab.content !== baseContent
+                ) {
+                  edit.rejected = true
+                  edit.created = null
+                  return tab
+                }
+                const savedContent = tab.savedContent ?? ""
+                const edited: FileWorkspaceTab = {
+                  ...tab,
+                  content,
+                  isDirty: content !== savedContent,
+                  saveState: tab.saveState === "saving" ? "saving" : "idle",
+                  saveError: null,
+                }
+                edit.rejected = false
+                edit.created = edited
+                return edited
+              })
+              if (!found) {
+                edit.rejected = true
+                edit.created = null
+              }
+              return next
+            })
+          }),
+      })
+    }
+    return fileTabBuffersRef.current
+  }, [])
+  const fileTabBuffer = useCallback(
+    (tabId: string) => getFileTabBuffers().read(tabId),
+    [getFileTabBuffers]
+  )
+  const tryUpdateFileTabContent = useCallback(
+    (tabId: string, baseRevision: number, content: string) =>
+      getFileTabBuffers().tryUpdate(tabId, baseRevision, content),
+    [getFileTabBuffers]
+  )
+  // The open file tabs, for state kept per tab outside the provider.
+  const openFileTabIdsKey = useMemo(
+    () => fileTabs.map((tab) => tab.id).join("\n"),
+    [fileTabs]
+  )
+  useEffect(() => {
+    if (openFileTabListeners.size === 0) return
+    const openTabIds: ReadonlySet<string> = new Set(
+      openFileTabIdsKey === "" ? [] : openFileTabIdsKey.split("\n")
+    )
+    for (const listener of [...openFileTabListeners]) listener(openTabIds)
+  }, [openFileTabIdsKey])
+
   const setFileTabComposing = useCallback(
     (tabId: string, composing: boolean) => {
       if (composing) {
@@ -3631,6 +3949,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       updateActiveFileContent,
       updateFileTabContent,
       saveActiveFile,
+      fileTabBuffer,
+      tryUpdateFileTabContent,
+      saveFileTab,
       setFileTabComposing,
       reloadActiveFile,
       toggleFileTabPreview,
@@ -3665,6 +3986,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       updateActiveFileContent,
       updateFileTabContent,
       saveActiveFile,
+      fileTabBuffer,
+      tryUpdateFileTabContent,
+      saveFileTab,
       setFileTabComposing,
       reloadActiveFile,
       toggleFileTabPreview,

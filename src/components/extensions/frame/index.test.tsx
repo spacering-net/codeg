@@ -39,6 +39,7 @@ import {
   PANEL_MAX_HEIGHT,
 } from "@/components/extensions/frame/bridge"
 import { ExtensionFramePanel } from "@/components/extensions/frame"
+import { MountFrameCallsProvider } from "@/components/extensions/mounts/frame-calls"
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -635,5 +636,165 @@ describe("iframe panel", () => {
     // The port works the same.
     const port = connect()
     expect(port.notifications("frame/ready")).toHaveLength(1)
+  })
+})
+
+describe("iframe panel mount calls", () => {
+  it("forwards every call to the backend, as before, without a mount point's answers", async () => {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    // `frame/ready` lists only the document's methods.
+    expect(
+      (port.notifications("frame/ready")[0].params as { methods: string[] })
+        .methods
+    ).toEqual(DOC.methods)
+
+    // A mount call goes to the backend like any other (which refuses it).
+    backend.answerOnce("extensions_frame_call", {
+      kind: "error",
+      error: { code: -32601, message: "fileViewer/read is not a frame method" },
+    })
+    port.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "fileViewer/read",
+      params: {},
+    })
+    await waitFor(() =>
+      expect(port.sent).toContainEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        error: {
+          code: -32601,
+          message: "fileViewer/read is not a frame method",
+        },
+      })
+    )
+    expect(backend.lastCall("extensions_frame_call")?.args).toEqual({
+      frameId: "f-1",
+      method: "fileViewer/read",
+      params: {},
+      context: { folderId: "3", conversationId: "12" },
+    })
+  })
+
+  it("answers mount calls in the window when the mount point gives answers", async () => {
+    const handler = vi.fn(async (method: string, params: unknown) => {
+      if (method === "fileViewer/write") {
+        throw { code: -32003, message: "stale" }
+      }
+      return { method, params }
+    })
+    render(
+      <NextIntlClientProvider
+        locale="en"
+        messages={{ extensions: { FR: fragment.en } }}
+      >
+        <MountFrameCallsProvider handler={handler}>
+          <ExtensionFramePanel
+            view={boardView}
+            extension={jira}
+            placement="page"
+            context={PANEL_CONTEXT}
+          />
+        </MountFrameCallsProvider>
+      </NextIntlClientProvider>
+    )
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    expect(
+      (port.notifications("frame/ready")[0].params as { methods: string[] })
+        .methods
+    ).toEqual([
+      ...DOC.methods,
+      "fileViewer/read",
+      "fileViewer/write",
+      "timelineItem/read",
+    ])
+
+    port.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "fileViewer/read",
+      params: {},
+    })
+    await waitFor(() =>
+      expect(port.sent).toContainEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { method: "fileViewer/read", params: {} },
+      })
+    )
+    port.receive({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "fileViewer/write",
+      params: { content: "x", baseRevision: 1 },
+    })
+    await waitFor(() =>
+      expect(port.sent).toContainEqual({
+        jsonrpc: "2.0",
+        id: 2,
+        error: { code: -32003, message: "stale" },
+      })
+    )
+    expect(backend.callsTo("extensions_frame_call")).toHaveLength(0)
+
+    // Everything else still goes to the backend.
+    backend.answerOnce("extensions_frame_call", { kind: "ok", value: 1 })
+    port.receive({ jsonrpc: "2.0", id: 3, method: "storage/get", params: {} })
+    await waitFor(() =>
+      expect(port.sent).toContainEqual({ jsonrpc: "2.0", id: 3, result: 1 })
+    )
+    expect(handler).toHaveBeenCalledTimes(2)
+
+    // After the activation moved on, a late mount answer is dropped too.
+    setActivation("a2")
+    const sentBefore = port.sent.length
+    port.receive({ jsonrpc: "2.0", id: 4, method: "fileViewer/read" })
+    await flush()
+    expect(port.sent).toHaveLength(sentBefore)
+  })
+
+  it("never calls the mount point's handler for a frame whose activation moved on", async () => {
+    const handler = vi.fn(async () => ({ revision: 2 }))
+    render(
+      <NextIntlClientProvider
+        locale="en"
+        messages={{ extensions: { FR: fragment.en } }}
+      >
+        <MountFrameCallsProvider handler={handler}>
+          <ExtensionFramePanel
+            view={boardView}
+            extension={jira}
+            placement="page"
+            context={PANEL_CONTEXT}
+          />
+        </MountFrameCallsProvider>
+      </NextIntlClientProvider>
+    )
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    // The store moved on, and the call arrives before the panel re-rendered
+    // (so before its effect revoked the port).
+    useExtensionsStore.setState({
+      extensions: new Map([["acme.jira", { ...jira, activation: "a2" }]]),
+    })
+    port.receive({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "fileViewer/write",
+      params: { content: "x", baseRevision: 1, save: true },
+    })
+    await flush()
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(port.sent.some((message) => message.id === 1)).toBe(false)
+    expect(port.notifications("frame/revoked")).toHaveLength(1)
+    expect(backend.callsTo("extensions_frame_call")).toHaveLength(0)
   })
 })

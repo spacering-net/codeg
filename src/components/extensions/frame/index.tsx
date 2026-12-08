@@ -20,6 +20,11 @@
  * - When the extension's activation moves on, or the panel goes away, the
  *   port gets `frame/revoked` and is closed; late answers are dropped; the
  *   registration is closed on unmount.
+ * - Mount calls (plan §8.5: a file viewer's `fileViewer/read` and
+ *   `fileViewer/write`, a timeline item's `timelineItem/read`): when the
+ *   mount point that renders the panel provides answers for them
+ *   (`MountFrameCallsProvider`), the bridge answers them in this window and
+ *   `frame/ready` lists them; they never reach the backend.
  * - A Windows desktop window of a remote workspace shows "open this
  *   workspace in a browser" instead: there the webview may hand the iframe
  *   the local IPC (plan §8.4 "Windows 桌面上的已知差异").
@@ -48,12 +53,17 @@ import {
   useFrameTheme,
 } from "@/components/extensions/frame/frame-context"
 import { resolveFrameResourceBase } from "@/components/extensions/frame/resource-base"
+import {
+  MOUNT_FRAME_METHODS,
+  useMountFrameCalls,
+  type MountFrameCallHandler,
+} from "@/components/extensions/mounts/frame-calls"
 import type { ExtensionPanelRenderProps } from "@/components/extensions/panel-props"
 import { Button } from "@/components/ui/button"
 import { detectPlatform } from "@/hooks/use-platform"
 import { toErrorMessage } from "@/lib/app-error"
 import { callFrame, closeFrame, openFrame } from "@/lib/extensions/api"
-import { extErrorOf } from "@/lib/extensions/errors"
+import { EXT_ERROR_CODES, extErrorOf } from "@/lib/extensions/errors"
 import { resolveLocalizedText } from "@/lib/extensions/text"
 import type { FrameDocument, PanelContext } from "@/lib/extensions/types.gen"
 import { getActiveRemoteConnectionId, isDesktop } from "@/lib/transport"
@@ -88,6 +98,15 @@ export function ExtensionFramePanel(props: ExtensionFramePanelProps) {
     )
   }
   return <FramePanel {...props} />
+}
+
+/** `methods` with the mount calls added (once each). */
+function withMountMethods(methods: readonly string[]): string[] {
+  const merged = [...methods]
+  for (const method of MOUNT_FRAME_METHODS) {
+    if (!merged.includes(method)) merged.push(method)
+  }
+  return merged
 }
 
 /** One `openFrame` attempt's result. */
@@ -128,6 +147,10 @@ function FramePanel({
   const currentActivation = useExtensionsStore(
     (state) => state.extensions.get(instance)?.activation ?? null
   )
+  // The mount point's answers to the mount calls, if it gives any; read
+  // when a call comes in, so a newer handler is the one used.
+  const mountCalls = useMountFrameCalls()
+  const mountCallsRef = useRef<MountFrameCallHandler | null>(mountCalls)
 
   const folderName = folder?.name ?? null
   const folderPath = folder?.path ?? null
@@ -185,6 +208,10 @@ function FramePanel({
   useEffect(() => {
     panelContextRef.current = context
   }, [context])
+
+  useEffect(() => {
+    mountCallsRef.current = mountCalls
+  }, [mountCalls])
 
   // Context changes go over the port; the iframe is never rebuilt for them.
   useEffect(() => {
@@ -245,6 +272,7 @@ function FramePanel({
       const port = event.ports[0] as MessagePort | undefined
       if (!port) return
       window.removeEventListener("message", onMessage)
+      const servesMountCalls = mountCallsRef.current !== null
       bridge = new FrameBridge({
         port,
         ready: {
@@ -252,7 +280,9 @@ function FramePanel({
           instance: doc.instance,
           panel: doc.panel,
           frameId: doc.frameId,
-          methods: doc.methods,
+          methods: servesMountCalls
+            ? withMountMethods(doc.methods)
+            : doc.methods,
           context: frameContextRef.current,
         },
         panelContext: () => panelContextRef.current,
@@ -261,6 +291,17 @@ function FramePanel({
         isCurrent: () =>
           (useExtensionsStore.getState().extensions.get(doc.instance)
             ?.activation ?? null) === doc.activation,
+        mountCalls: servesMountCalls
+          ? (method, params) => {
+              const handler = mountCallsRef.current
+              return handler
+                ? handler(method, params)
+                : Promise.reject({
+                    code: EXT_ERROR_CODES.methodNotFound,
+                    message: `${method} is not served here`,
+                  })
+            }
+          : undefined,
       })
       bridgeRef.current = bridge
       bridge.start()

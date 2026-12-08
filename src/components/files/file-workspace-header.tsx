@@ -33,6 +33,10 @@ import {
 import { FilePathBreadcrumb } from "@/components/files/file-path-breadcrumb"
 import { useHtmlPreviewControls } from "@/components/files/html-preview-controls"
 import {
+  ExtensionFileViewerSwitch,
+  useFileTabViewers,
+} from "@/components/extensions/mounts/file-viewers"
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -96,6 +100,9 @@ export function FileWorkspaceHeader() {
     const io = splitAbsPath(activeAbsPath)
     return io ? { rootPath: io.rootPath, path: io.ioPath } : null
   }, [activeAbsPath, allFolders])
+  // Extension file viewers (plan §8.5) matching this tab: none while
+  // extensions are off or nothing matches, and then the row is unchanged.
+  const fileViewers = useFileTabViewers(activeFileTab)
 
   // A browser tab has no title row: its own toolbar (address bar and page
   // controls) becomes the top row of the column instead. Two rows of chrome
@@ -247,7 +254,14 @@ export function FileWorkspaceHeader() {
             <span className="truncate">{preview.scripts.label}</span>
           </button>
         )}
-        {canPreview && activeFileTabId && (
+        {activeFileTabId && (
+          <ExtensionFileViewerSwitch
+            tabId={activeFileTabId}
+            viewers={fileViewers}
+            className={actionBtn}
+          />
+        )}
+        {canPreview && activeFileTabId && !fileViewers.chosen && (
           <button
             type="button"
             onClick={() => toggleFileTabPreview(activeFileTabId)}
