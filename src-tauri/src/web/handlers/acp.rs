@@ -303,9 +303,11 @@ pub struct AcpListAgentSkillsParams {
 }
 
 pub async fn acp_list_agent_skills(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpListAgentSkillsParams>,
 ) -> Result<Json<AgentSkillsListResult>, AppCommandError> {
     let result = agent_skill_commands::acp_list_agent_skills_with(
+        &state.db,
         params.agent_type,
         params.workspace_path,
         params.include_broken.unwrap_or(false),
@@ -339,9 +341,11 @@ pub struct AcpReadAgentSkillParams {
 }
 
 pub async fn acp_read_agent_skill(
+    Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpReadAgentSkillParams>,
 ) -> Result<Json<AgentSkillContent>, AppCommandError> {
-    let result = agent_skill_commands::acp_read_agent_skill(
+    let result = agent_skill_commands::acp_read_agent_skill_core(
+        &state.db,
         params.agent_type,
         params.scope,
         params.skill_id,
@@ -371,6 +375,7 @@ pub async fn acp_save_agent_skill(
     Json(params): Json<AcpSaveAgentSkillParams>,
 ) -> Result<Json<AgentSkillItem>, AppCommandError> {
     let skill = agent_skill_commands::acp_save_agent_skill_core(
+        crate::skills::SkillsCtx::user_for_db(&state.db).await?,
         &state.emitter,
         params.agent_type,
         params.scope,
@@ -405,6 +410,7 @@ pub async fn acp_delete_agent_skill(
     Json(params): Json<AcpDeleteAgentSkillParams>,
 ) -> Result<Json<agent_skill_commands::SkillPageDeleteResult>, AppCommandError> {
     let result = agent_skill_commands::acp_delete_agent_skill_core(
+        crate::skills::SkillsCtx::user_for_db(&state.db).await?,
         &state.emitter,
         params.agent_type,
         params.scope,

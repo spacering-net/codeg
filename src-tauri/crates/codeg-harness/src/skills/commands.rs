@@ -16,6 +16,7 @@
 use std::path::PathBuf;
 
 use crate::app_error::AppCommandError;
+use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::web::event_bridge::EventEmitter;
 
@@ -41,8 +42,8 @@ pub async fn skills_inventory_in(
 }
 
 #[codeg_macros::boxed_async]
-pub async fn skills_inventory_core() -> Result<SkillsInventory, AppCommandError> {
-    skills_inventory_in(SkillsCtx::user()).await
+pub async fn skills_inventory_core(db: &AppDatabase) -> Result<SkillsInventory, AppCommandError> {
+    skills_inventory_in(SkillsCtx::user_for_db(db).await?).await
 }
 
 // ─── skills_apply_links ─────────────────────────────────────────────────
@@ -107,10 +108,11 @@ pub async fn skills_apply_links_in(
 
 #[codeg_macros::boxed_async]
 pub async fn skills_apply_links_core(
+    db: &AppDatabase,
     emitter: &EventEmitter,
     request: SkillsApplyRequest,
 ) -> Result<SkillsApplyResult, AppCommandError> {
-    skills_apply_links_in(SkillsCtx::user(), emitter, request).await
+    skills_apply_links_in(SkillsCtx::user_for_db(db).await?, emitter, request).await
 }
 
 // ─── skills_adopt ───────────────────────────────────────────────────────
@@ -171,12 +173,20 @@ pub async fn skills_adopt_in(
 
 #[codeg_macros::boxed_async]
 pub async fn skills_adopt_core(
+    db: &AppDatabase,
     emitter: &EventEmitter,
     agent: AgentType,
     skill: String,
     dir: Option<String>,
 ) -> Result<SkillsAdoptResult, AppCommandError> {
-    skills_adopt_in(SkillsCtx::user(), emitter, agent, skill, dir).await
+    skills_adopt_in(
+        SkillsCtx::user_for_db(db).await?,
+        emitter,
+        agent,
+        skill,
+        dir,
+    )
+    .await
 }
 
 // ─── skills_repair_link ─────────────────────────────────────────────────
@@ -236,13 +246,22 @@ pub async fn skills_repair_link_in(
 
 #[codeg_macros::boxed_async]
 pub async fn skills_repair_link_core(
+    db: &AppDatabase,
     emitter: &EventEmitter,
     path: String,
     action: RepairAction,
     preflight: bool,
     ack: Option<String>,
 ) -> Result<SkillsRepairResult, AppCommandError> {
-    skills_repair_link_in(SkillsCtx::user(), emitter, path, action, preflight, ack).await
+    skills_repair_link_in(
+        SkillsCtx::user_for_db(db).await?,
+        emitter,
+        path,
+        action,
+        preflight,
+        ack,
+    )
+    .await
 }
 
 // ─── Backups ────────────────────────────────────────────────────────────
@@ -353,8 +372,10 @@ pub async fn skills_backup_delete_core(
 
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
-pub async fn skills_inventory() -> Result<SkillsInventory, AppCommandError> {
-    skills_inventory_core().await
+pub async fn skills_inventory(
+    db: tauri::State<'_, AppDatabase>,
+) -> Result<SkillsInventory, AppCommandError> {
+    skills_inventory_core(&db).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -363,12 +384,13 @@ pub async fn skills_apply_links(
     ops: Vec<super::model::SkillOp>,
     preflight: Option<bool>,
     app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
 ) -> Result<SkillsApplyResult, AppCommandError> {
     let request = SkillsApplyRequest {
         ops,
         preflight: preflight.unwrap_or(false),
     };
-    skills_apply_links_core(&EventEmitter::from_app(&app), request).await
+    skills_apply_links_core(&db, &EventEmitter::from_app(&app), request).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -378,8 +400,9 @@ pub async fn skills_adopt(
     skill: String,
     dir: Option<String>,
     app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
 ) -> Result<SkillsAdoptResult, AppCommandError> {
-    skills_adopt_core(&EventEmitter::from_app(&app), agent, skill, dir).await
+    skills_adopt_core(&db, &EventEmitter::from_app(&app), agent, skill, dir).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -390,8 +413,10 @@ pub async fn skills_repair_link(
     preflight: Option<bool>,
     ack: Option<String>,
     app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
 ) -> Result<SkillsRepairResult, AppCommandError> {
     skills_repair_link_core(
+        &db,
         &EventEmitter::from_app(&app),
         path,
         action,

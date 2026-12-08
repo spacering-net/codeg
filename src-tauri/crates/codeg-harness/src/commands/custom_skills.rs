@@ -692,11 +692,12 @@ pub async fn custom_import_skill(
 /// moves a skill into Codeg instead: `skills_adopt`.)
 #[codeg_macros::boxed_async]
 pub async fn custom_import_from_agent_core(
+    ctx: SkillsCtx,
     emitter: &EventEmitter,
     agent_type: AgentType,
     ids: Vec<String>,
 ) -> Result<Vec<CustomImportResult>, CustomSkillsError> {
-    custom_import_from_agent_in(SkillsCtx::user(), emitter, agent_type, ids).await
+    custom_import_from_agent_in(ctx, emitter, agent_type, ids).await
 }
 
 /// [`custom_import_from_agent_core`] from the agent directories of `ctx` into
@@ -735,8 +736,12 @@ pub async fn custom_import_from_agent(
     agent_type: AgentType,
     ids: Vec<String>,
     app: tauri::AppHandle,
+    db: tauri::State<'_, crate::db::AppDatabase>,
 ) -> Result<Vec<CustomImportResult>, CustomSkillsError> {
-    custom_import_from_agent_core(&EventEmitter::from_app(&app), agent_type, ids).await
+    let ctx = SkillsCtx::user_for_db(&db)
+        .await
+        .map_err(|error| CustomSkillsError::Io(error.message))?;
+    custom_import_from_agent_core(ctx, &EventEmitter::from_app(&app), agent_type, ids).await
 }
 
 /// Copy one of an agent's global skills into the central store. Never bubbles —
@@ -822,10 +827,11 @@ fn import_one_from_agent_locked(
 /// not by its id — is deleted.
 #[codeg_macros::boxed_async]
 pub async fn custom_delete_skills_core(
+    ctx: SkillsCtx,
     emitter: &EventEmitter,
     ids: Vec<String>,
 ) -> Result<Vec<CustomDeleteResult>, CustomSkillsError> {
-    custom_delete_skills_in(SkillsCtx::user(), emitter, ids).await
+    custom_delete_skills_in(ctx, emitter, ids).await
 }
 
 /// [`custom_delete_skills_core`] in the store and agents of `ctx`.
@@ -870,8 +876,12 @@ pub async fn custom_delete_skills_in(
 pub async fn custom_delete_skills(
     ids: Vec<String>,
     app: tauri::AppHandle,
+    db: tauri::State<'_, crate::db::AppDatabase>,
 ) -> Result<Vec<CustomDeleteResult>, CustomSkillsError> {
-    custom_delete_skills_core(&EventEmitter::from_app(&app), ids).await
+    let ctx = SkillsCtx::user_for_db(&db)
+        .await
+        .map_err(|error| CustomSkillsError::Io(error.message))?;
+    custom_delete_skills_core(ctx, &EventEmitter::from_app(&app), ids).await
 }
 
 fn delete_one_locked(ctx: &SkillsCtx, id: &str) -> Result<Vec<AgentType>, CustomSkillsError> {
@@ -1487,9 +1497,10 @@ mod tests {
             assert_eq!(fs::read_to_string(&md).unwrap(), updated);
 
             let dir = central_experts_dir().join(id);
-            let results = custom_delete_skills_core(&EventEmitter::Noop, vec![id.into()])
-                .await
-                .expect("delete batch");
+            let results =
+                custom_delete_skills_core(SkillsCtx::user(), &EventEmitter::Noop, vec![id.into()])
+                    .await
+                    .expect("delete batch");
             assert!(results.iter().all(|r| r.ok), "{results:?}");
             assert!(!dir.exists(), "central dir must be gone after delete");
         })
@@ -1519,6 +1530,7 @@ mod tests {
                 .unwrap();
                 fs::write(source.join("references/proof.txt"), "asset").unwrap();
                 let imported = custom_import_from_agent_core(
+                    SkillsCtx::user(),
                     &EventEmitter::Noop,
                     AgentType::ZCode,
                     vec!["zcode-import-fixture".into()],
@@ -1645,9 +1657,10 @@ mod tests {
             );
 
             let dir = central_experts_dir().join(id);
-            let del = custom_delete_skills_core(&EventEmitter::Noop, vec![id.into()])
-                .await
-                .expect("delete batch");
+            let del =
+                custom_delete_skills_core(SkillsCtx::user(), &EventEmitter::Noop, vec![id.into()])
+                    .await
+                    .expect("delete batch");
             assert!(del[0].ok, "{del:?}");
             assert!(
                 !path_is_symlink(&link) && !link.exists(),
@@ -1748,6 +1761,7 @@ mod tests {
             // Batch delete reports each bad id as a validation failure (never a
             // successful escape).
             let del = custom_delete_skills_core(
+                SkillsCtx::user(),
                 &EventEmitter::Noop,
                 ["../SENTINEL", "..", "/etc/passwd"]
                     .iter()
