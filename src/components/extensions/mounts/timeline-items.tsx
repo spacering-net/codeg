@@ -366,6 +366,9 @@ function ItemCard({
   const spec = declaration.spec
     ? (mountsOf(extension)?.timelineSpecs?.[declaration.id] ?? null)
     : null
+  // Its own memo: a switch of the view's key (visibility) must not hand the
+  // panel a new state object, which it would take as new item data.
+  const state = useMemo(() => stateOf(item.data), [item.data])
   const view = useMemo(
     () =>
       spec
@@ -377,10 +380,10 @@ function ItemCard({
             id: visible ? item.kind : `timeline:${item.kind}`,
             title: declaration.title,
             spec,
-            state: stateOf(item.data),
+            state,
           })
         : null,
-    [spec, item.instance, item.kind, item.data, declaration.title, visible]
+    [spec, item.instance, item.kind, state, declaration.title, visible]
   )
   // The frame reads the item as it is when it asks.
   const itemRef = useRef(item)

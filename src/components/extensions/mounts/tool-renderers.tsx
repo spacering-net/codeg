@@ -600,6 +600,30 @@ function toolRenderInput(
   }
 }
 
+/** At most this many `toolRender` questions are out at once: a long
+ *  reply's calls queue instead of flooding the extension. */
+const MAX_QUESTIONS_IN_FLIGHT = 4
+let questionsInFlight = 0
+const questionsWaiting: (() => void)[] = []
+
+/** A question's turn; the returned function hands it on. */
+async function questionTurn(): Promise<() => void> {
+  if (questionsInFlight < MAX_QUESTIONS_IN_FLIGHT) {
+    questionsInFlight += 1
+  } else {
+    // Handed over by a finishing question, which keeps the count as it is.
+    await new Promise<void>((resolve) => questionsWaiting.push(resolve))
+  }
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    const next = questionsWaiting.shift()
+    if (next) next()
+    else questionsInFlight -= 1
+  }
+}
+
 function ask(
   key: string,
   renderer: MatchedRenderer,
@@ -608,6 +632,7 @@ function ask(
   const cached = asked.get(key)
   if (cached) return cached
   const answer = (async (): Promise<ToolRenderResult> => {
+    const finished = await questionTurn()
     try {
       const outcome = await contribRequest({
         instance: renderer.instance,
@@ -637,6 +662,8 @@ function ask(
         error
       )
       return KEEP
+    } finally {
+      finished()
     }
   })()
   remember(key, answer)
@@ -973,5 +1000,7 @@ export function resetToolRenderCache(): void {
   prints.clear()
   printReads.clear()
   inUse.clear()
+  questionsInFlight = 0
+  questionsWaiting.length = 0
   ticks = new Map()
 }

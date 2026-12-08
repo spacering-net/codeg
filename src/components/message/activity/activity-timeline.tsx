@@ -226,12 +226,13 @@ export const ActivityTimeline = memo(function ActivityTimeline({
   )
   // Calls an extension hides take no row, so no room in a windowed list.
   const { conversationId } = useTurnAgent()
+  // Not for a folded list, which draws none of these rows.
   const extensionCalls = useMemo(
     () =>
-      extensionTakes
+      extensionTakes && !pinnedOnly
         ? extensionToolCallsOf(splitItems, conversationId)
         : NO_EXTENSION_CALLS,
-    [extensionTakes, splitItems, conversationId]
+    [extensionTakes, pinnedOnly, splitItems, conversationId]
   )
   const omittedCalls = useExtensionOmittedToolCalls(extensionCalls)
   const items = useMemo(
