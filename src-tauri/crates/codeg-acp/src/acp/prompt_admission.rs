@@ -2397,24 +2397,44 @@ fn attachment_markers(blocks: &[PromptInputBlock]) -> Vec<String> {
         .collect()
 }
 
-/// Whether some run of consecutive text blocks of `turn` hashes to
-/// `rewritten_text_sha256` (joined like the visible text). A steer's
+/// Whether `turn`'s text matches `rewritten_text_sha256`, the approved text
+/// of a steer (joined like the visible text): its whole visible text (an
+/// empty one included: a steer left with an image only), or — since a steer's
 /// attachments come back in an agent's history as text blocks of their own,
-/// as many and in whatever form the adapter wrote them, before or after the
-/// prose (or both); the prose the extensions approved is one run between
-/// them. At most [`MAX_MATCHED_TEXT_BLOCKS`] blocks are looked at.
+/// as many and in whatever form the adapter wrote them, before, after or
+/// between the prose — the text of some of its text blocks, in order. Up to
+/// [`MAX_SUBSET_TEXT_BLOCKS`] blocks every such selection is tried; up to
+/// [`MAX_MATCHED_TEXT_BLOCKS`], runs of consecutive blocks; beyond that only
+/// the whole text.
 fn text_run_matches_turn(rewritten_text_sha256: &str, turn: &MessageTurn) -> bool {
-    let texts = turn_texts(turn);
-    if texts.len() > MAX_MATCHED_TEXT_BLOCKS {
-        return rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn));
+    if rewritten_text_sha256 == sha256_hex(&turn_visible_text(turn)) {
+        return true;
     }
-    (0..texts.len()).any(|start| {
-        (start + 1..=texts.len())
+    let texts = turn_texts(turn);
+    let n = texts.len();
+    if n <= MAX_SUBSET_TEXT_BLOCKS {
+        return (1_u32..(1_u32 << n)).any(|mask| {
+            let chosen: Vec<&str> = (0..n)
+                .filter(|index| mask & (1_u32 << index) != 0)
+                .map(|index| texts[index])
+                .collect();
+            rewritten_text_sha256 == sha256_hex(&chosen.join("\n\n"))
+        });
+    }
+    if n > MAX_MATCHED_TEXT_BLOCKS {
+        return false;
+    }
+    (0..n).any(|start| {
+        (start + 1..=n)
             .any(|end| rewritten_text_sha256 == sha256_hex(&texts[start..end].join("\n\n")))
     })
 }
 
-/// How many text blocks [`text_run_matches_turn`] tries runs of.
+/// Up to how many text blocks [`text_run_matches_turn`] tries every
+/// selection (2^8 hashes at most).
+const MAX_SUBSET_TEXT_BLOCKS: usize = 8;
+
+/// Up to how many text blocks [`text_run_matches_turn`] tries runs of.
 const MAX_MATCHED_TEXT_BLOCKS: usize = 32;
 
 /// Whether `turn`'s visible text hashes to `rewritten_text_sha256`, also
@@ -3042,6 +3062,43 @@ mod tests {
         let mut turns = [with_attachments];
         pair_with_notes(&mut turns, &[], &notes);
         assert_eq!(turns[0].send_id.as_deref(), Some("sr-e2efix7-note"));
+
+        // An attachment between the prose and what an extension appended.
+        let joined = PromptRewrite {
+            send_id: "sr-e2efix7-joined".into(),
+            rewritten_text_sha256: sha256_hex("prose\n\nappended"),
+            ..rewrite.clone()
+        };
+        // Nothing left but an image: the approved text is empty.
+        let image_only = PromptRewrite {
+            send_id: "sr-e2efix7-image".into(),
+            rewritten_text_sha256: sha256_hex(""),
+            ..rewrite.clone()
+        };
+        remember_delivered_note_rewrite(7_007, NoteRewrite::of(&joined));
+        remember_delivered_note_rewrite(7_007, NoteRewrite::of(&image_only));
+        let notes = note_rewrites_for(7_007);
+        let mut interleaved = user_turn("prose", Some("sr-e2efix7-joined"));
+        interleaved.blocks = vec![
+            ContentBlock::Text {
+                text: "prose".into(),
+            },
+            ContentBlock::Text {
+                text: "@notes.md".into(),
+            },
+            ContentBlock::Text {
+                text: "appended".into(),
+            },
+        ];
+        let mut no_text = user_turn("", Some("sr-e2efix7-image"));
+        no_text.blocks = Vec::new();
+        let mut turns = [interleaved, no_text];
+        pair_with_notes(&mut turns, &[], &notes);
+        let ids: Vec<Option<&str>> = turns.iter().map(|t| t.send_id.as_deref()).collect();
+        assert_eq!(
+            ids,
+            vec![Some("sr-e2efix7-joined"), Some("sr-e2efix7-image")]
+        );
 
         // A stored row naming the same send id is the one that counts.
         let stored = PromptRewriteRecord {
