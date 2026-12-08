@@ -5,17 +5,17 @@ E2E-1、E2E-2 用（方案 §11.5 FX、§11.9、§11.10）。全部在本机：�
 | 文件 | 做什么 |
 |---|---|
 | `start.sh` | 起齐下面四个服务，再 `env -i` 起 codeg-server；写 `run/env.sh` |
-| `stop.sh` | 按进程组停掉全部，再清掉还从数据目录、HOME 里跑着的进程（扩展、MCP、agent） |
+| `stop.sh [--sweep]` | 按进程组停掉全部（核对启动时间，不碰复用了 pid 的别的进程）；列出命令行里还带数据目录、HOME 的进程，`--sweep` 才结束它们 |
 | `advance.sh [--reset]` | 让三个假服务一起「发布」下一版（测更新、设置迁移） |
 | `fake-github.mjs` | 假 GitHub：API 端口 + codeload 端口（I3 测试替身的独立版） |
 | `fake-npm.mjs` | 假 npm registry（I2 测试替身的独立版） |
 | `fixtures-http.mjs` | 本机索引 `index.json`、压缩包、反例索引 |
 | `lib/common.mjs` | 共用：参数、HTTP、git 读取、确定性的 tar/tgz/zip |
-| `test/fixtures.test.mjs` | `node --test scripts/ext-fixtures/test`：临时仓库上起三个假服务逐条核对 |
+| `test/fixtures.test.mjs` | `node --test scripts/ext-fixtures/test/fixtures.test.mjs`：临时仓库上起三个假服务逐条核对 |
 
 本机 SRN 的脚本在 SRN 仓库里：`/Users/xggz/work/ext-srn/scripts/ext-fixtures/{srn-env,seed,serve}.mjs`（用 SRN 自己的代码，见下文）。示例仓库的测试标签和后继提交由 `/Users/xggz/work/codeg-extensions/scripts/fixture-refs.mjs` 生成（`start.sh` 会调用）。
 
-只用 bash 3.2、Node（≥ 22.2，本机 24）、git、curl、perl（起独立会话用）；不装依赖。
+只用 bash 3.2、Node（22.18+、23.6+ 或 24：要 `zlib.crc32`、不带开关的 `node:sqlite` 和类型剥离，本机 24）、git、curl、perl（起独立会话用）；不装依赖。
 
 ## 之前要准备的
 
@@ -29,7 +29,7 @@ E2E-1、E2E-2 用（方案 §11.5 FX、§11.9、§11.10）。全部在本机：�
    ```
    codeg-server 只认它旁边**非空**的 `codeg-cli`（扩展的 MCP server 经 `codeg-cli extension mcp-launch` 起）。桌面构建会把 `target/debug/codeg-cli` 换成 0 字节（项目记忆），那样的话先重编 codeg-cli。
 3. **Web 界面**（要在浏览器里点的话）：在这个检出里 `pnpm build`，产物 `out/`；没有就只有 API。
-4. **本机 SRN**：`/Users/xggz/work/ext-srn` 里装过依赖（`pnpm install`，检查点会装）。没有 `node_modules` 时 `start.sh` 跳过 SRN 并提示。
+4. **本机 SRN**：`/Users/xggz/work/ext-srn` 里装过依赖（`pnpm install`，检查点会装）。没有 `node_modules` 时 `start.sh` 报错退出（不想要本机 SRN 就加 `--no-srn`：Codeg 仍拿到一个没人应答的回环 SRN 地址，不会连 spacering.net）。
 5. 这一份脚本要和 codeg 一起合进集成分支：`start.sh` 默认把它所在的检出当 `CODEG`（取 `target/debug/codeg-server` 和 `out/`）。
 
 ## 起停
@@ -37,13 +37,17 @@ E2E-1、E2E-2 用（方案 §11.5 FX、§11.9、§11.10）。全部在本机：�
 ```bash
 cd /Users/xggz/work/ext-integration
 scripts/ext-fixtures/start.sh --fresh --enable      # 起齐；打开「实验性：扩展」并订阅本机索引
-source /Users/xggz/work/ext-e2e/run/env.sh           # CODEG_URL、CODEG_TOKEN、FX_* 地址，给 codeg-cli 和 curl 用
+source /Users/xggz/work/ext-e2e/run/env.sh           # CODEG_DATA_DIR（codeg-cli 由它找到这次的本机通道）、FX_* 地址
 # … 测 …
 scripts/ext-fixtures/advance.sh                      # 「发布」下一版；--reset 撤回
-scripts/ext-fixtures/stop.sh
+scripts/ext-fixtures/stop.sh                         # --sweep：连残留的扩展、MCP、agent 进程一起结束
 ```
 
-`start.sh` 的选项：`--cp N`（默认取最大的 `fixtures/cp-*`）、`--fresh`（先清数据目录、SRN 状态，以及在 `E2E_ROOT` 下的 HOME；`E2E_HOME` 指到别处时不清）、`--enable`、`--fixtures-only`（不起 codeg-server，比如用桌面 debug 版连）、`--no-srn`、`--server-bin PATH`。
+**codeg-cli**：`env.sh` 只导出 `CODEG_DATA_DIR`、清掉 `CODEG_URL`。扩展子命令（`extension install|dev|logs|…`）只在本机通道上（CLI 访问开关控制，`--enable` 已打开），`CODEG_URL` 会把 CLI 指到 Web API，那里没有扩展路由。Web API 用 `FX_CODEG_URL` + `Authorization: Bearer $FX_CODEG_TOKEN`。
+
+**重启**：不带 `--fresh` 时 Codeg 的数据和本机 SRN 的种子都保留（重新种子会给条目换 id，Codeg 会当成下架）；换检查点（`--cp`）必须 `--fresh`，两边一起重来。
+
+`start.sh` 的选项：`--cp N`（默认取最大的 `fixtures/cp-*`）、`--fresh`（先清数据目录、SRN 状态，以及 `E2E_ROOT/home`；`E2E_HOME` 指到别处时不清，也不许指向真实 home）、`--enable`（打开「实验性：扩展」和 CLI 访问，订阅本机索引）、`--fixtures-only`（不起 codeg-server，比如用桌面 debug 版连）、`--no-srn`、`--server-bin PATH`。
 
 全部写在 `E2E_ROOT`（默认 `/Users/xggz/work/ext-e2e`）下：
 
@@ -72,7 +76,7 @@ codeg-server 是 `env -i` 起的（它没有 `--help`，任何参数都会直接
 
 ## 每种来源怎么装
 
-在 Web 界面「驾驭工程 → 扩展 → 安装」里输入，或者 `codeg-cli extension install <输入>`（先 `source run/env.sh`）。`<n>` 是检查点号，`<sha>` 是 `fixtures/cp-<n>` 的提交（`curl --noproxy '*' -s http://127.0.0.1:47311/_fx/state`）。
+在 Web 界面「驾驭工程 → 扩展 → 安装」里输入，或者 `codeg-cli extension install <输入>`（先 `source run/env.sh`，见上文「codeg-cli」）。`<n>` 是检查点号，`<sha>` 是 `fixtures/cp-<n>` 的提交（`curl --noproxy '*' -s http://127.0.0.1:47311/_fx/state`）。
 
 **GitHub**（假 GitHub 只提供 `fixtures/cp-<n>`，它也是默认分支，和它上面的标签）：
 
@@ -148,14 +152,15 @@ codeg-server 的 `HOME` 是 `E2E_ROOT/home`，读不到你真实 home 里 agent 
 - **Sentry 的 MCP 工具**要等 CCR X1-1（`McpServerRef.env` 转发钩子给的 env）落地才可用，之前按设计一律回「没有绑定的项目」（EX 报告 §5 第 5 条）。
 - **本机 SRN 不是 wrangler**：用 Node 跑 SRN 自己的 Hono 应用（`harnessApi`，只挂 `/api/harness/v1`），D1 是 `node:sqlite` 文件、R2 是目录（`srn-env.mjs`），和 `tests/harness/env.mjs` 同形。种子直接调 `readExtension`/`extensionInput`/`saveVersions`（导入时用的同一组函数），不走假 GitHub 导入；条目不管检查结果一律上架（`status = 'public'`）。要测 SRN 自己的导入流程，用 `ext-srn` 的 `pnpm ext:dev`（wrangler 本地）另测。
 - **GitHub 的 Release 资产**只在「不写子目录、不写 ref」时用（I3 假设 3），所以只有 `github:spacering-net/codeg-extensions` 这一个写法走它。
-- `stop.sh` 按进程组停服务；扩展进程如果自己另起了进程组且 codeg-server 没来得及收拾，会被「从 `data/`、`home/` 跑的进程」那一步清掉。
+- `stop.sh` 按进程组停服务；扩展进程如果自己另起了进程组且 codeg-server 没来得及收拾，`stop.sh` 会列出来，`--sweep` 才结束（先看清单）。
+- 端口被占（比如另一个 `E2E_ROOT` 的环境还开着）时 `start.sh` 直接报错，不会把别人的服务当成自己的。
 - 脚本是 bash + Node，只在 macOS、Linux 上起；假服务的地址都是 `127.0.0.1`（SRN 的 http 也只认回环），Windows 的验收由 E2E-2 另行安排。
 - 示例里 jira、sentry 要真的 Jira/Sentry 账号才有数据（不连外网时只能测到「未配置」的界面和钩子放行）；command-guard、theme-dusk 不需要外部服务。
 
 ## 自测
 
 ```bash
-node --test scripts/ext-fixtures/test          # 假 GitHub、假 npm、索引（临时 git 仓库，随机端口）
+node --test scripts/ext-fixtures/test/fixtures.test.mjs   # 假 GitHub、假 npm、索引（临时 git 仓库，随机端口）
 cd /Users/xggz/work/ext-srn && pnpm test        # 含 tests/harness/ext-fixtures.test.mjs（种子 + 服务）
 cd /Users/xggz/work/codeg-extensions && pnpm test   # 含 test/fixture-refs.test.ts
 ```

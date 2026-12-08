@@ -1,4 +1,4 @@
-// Tests of the end-to-end fixture services (node --test scripts/ext-fixtures/test): each fake runs on a
+// Tests of the end-to-end fixture services (node --test scripts/ext-fixtures/test/fixtures.test.mjs): each fake runs on a
 // free port over a throwaway examples repository and is asked what Codeg asks.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -38,7 +38,6 @@ function examplesRepo() {
   write('README.md', '# examples\n');
   git('add', '.');
   git('commit', '-q', '-m', 'main');
-  const main = git('rev-parse', 'HEAD');
   git('switch', '-q', '-c', 'fixtures/cp-3');
   const examples = (version) => {
     for (const dir of ['board', 'command-guard', 'theme-dusk']) {
@@ -62,6 +61,11 @@ function examplesRepo() {
   const next = git('rev-parse', 'HEAD');
   git('tag', 'fixtures/cp-3/next', next);
   git('switch', '-q', 'main');
+  // a commit on main only: not on the served branch
+  write('NOTES.md', 'main only\n');
+  git('add', 'NOTES.md');
+  git('commit', '-q', '-m', 'main only');
+  const main = git('rev-parse', 'HEAD');
   return { root, repo, main, fixture, next };
 }
 
