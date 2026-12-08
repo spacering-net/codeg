@@ -32,7 +32,8 @@
 //! # When it asks
 //!
 //! - **The scheduler** (one per process, started by the desktop app and by
-//!   `codeg-server`; not at all under `CODEG_HARNESS=off`): first a minute
+//!   `codeg-server`; under `CODEG_HARNESS=off` it asks SRN nothing and only
+//!   runs the self-installed extensions' own checks, D39 as revised): first a minute
 //!   after start, then whenever a check is due — a day after the last one
 //!   that got an answer, at once for a revision installed since (nothing
 //!   known of it yet), and after a failure at 5 min, 30 min, 2 h, then
@@ -195,8 +196,11 @@ pub fn install_extension_updates(hook: Arc<dyn ExtensionUpdates>) {
 }
 
 /// Builds this process's checker and publishes it; spawn [`run`] with it.
-/// The desktop app and `codeg-server` each do this once. `None` under
-/// `CODEG_HARNESS=off` (nothing is checked, ever) and on a second call.
+/// The desktop app and `codeg-server` each do this once. `None` on a second
+/// call. Built under `CODEG_HARNESS=off` too: nothing is asked of SRN then
+/// (every look, command and check below answers "switched off" for it), but
+/// the scheduler still runs the self-installed extensions' checks (D39 as
+/// the user revised it: the switch closes the official center only).
 /// `db`: where each agent's launch environment is read from (the plugins
 /// guard switches a plugin off in the host the agent's sessions run).
 pub fn build(
@@ -205,8 +209,7 @@ pub fn build(
     db: &crate::db::AppDatabase,
 ) -> Option<Arc<UpdateChecker>> {
     if !super::enabled() {
-        tracing::info!(target: "codeg_lib::harness::updates", "[harness] update check off ({}=off)", super::SWITCH_ENV);
-        return None;
+        tracing::info!(target: "codeg_lib::harness::updates", "[harness] update check of SRN items off ({}=off); self-installed extensions are still checked", super::SWITCH_ENV);
     }
     let (kicks, receiver) = mpsc::unbounded_channel();
     let data_dir = data_dir.to_path_buf();
@@ -230,8 +233,8 @@ pub fn build(
 }
 
 /// The checker the commands use: the process's own when it was built for
-/// `data_dir`; otherwise (switched off, or a process without one) one that
-/// reads and checks on request only, and never switches anything off.
+/// `data_dir`; otherwise (a process without one) one that reads and checks
+/// on request only, and never switches anything off.
 pub fn checker_for(data_dir: &Path, emitter: &EventEmitter) -> Arc<UpdateChecker> {
     let paths = Paths::here(data_dir);
     if let Some(checker) = CHECKER.get() {
@@ -643,8 +646,8 @@ impl UpdateChecker {
         }
     }
 
-    /// One look of the scheduler now (tests outside this module).
-    #[cfg(all(test, unix))]
+    /// One look of the scheduler now (tests).
+    #[cfg(test)]
     pub async fn look(&self) -> DateTime<Utc> {
         self.turn_now().await
     }
@@ -653,14 +656,15 @@ impl UpdateChecker {
     /// that ran while it waited for the gate is earlier than this look, so
     /// what this look asks is never taken for an older answer.
     async fn turn_now(&self) -> DateTime<Utc> {
-        if !(self.harness)().enabled() {
-            return now() + MAX_SLEEP;
-        }
         // Self-installed extensions follow their own sources, at the same
         // looks (each due once a day, or at once when installed since);
-        // outside the gate, so a slow registry holds no check of SRN.
+        // outside the gate, so a slow registry holds no check of SRN. Also
+        // under `CODEG_HARNESS=off`, which closes SRN only (D39 as revised).
         if let Some(hook) = self.extension_updates() {
             hook.check_self_installed().await;
+        }
+        if !(self.harness)().enabled() {
+            return now() + MAX_SLEEP;
         }
         let _gate = self.gate.lock().await;
         self.turn_locked(now()).await
@@ -712,8 +716,12 @@ pub async fn run(checker: Arc<UpdateChecker>) {
     else {
         return;
     };
-    if let Some(read) = checker.read().await {
-        checker.settle(&read);
+    // Switched off, the records of SRN items are not even read (the looks
+    // only run the self-installed extensions' checks).
+    if (checker.harness)().enabled() {
+        if let Some(read) = checker.read().await {
+            checker.settle(&read);
+        }
     }
     let mut wake = tokio::time::Instant::now() + FIRST_WAIT;
     loop {

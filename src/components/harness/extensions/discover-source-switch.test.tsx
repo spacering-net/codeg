@@ -21,6 +21,7 @@ import {
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
 import type { IndexListing, SourceSpec } from "@/lib/extensions/types.gen"
+import { DiscoverBrowse } from "../discover/discover-browse"
 import { DiscoverIndexEntries } from "./discover-index-entries"
 import {
   DiscoverSourceSwitch,
@@ -136,6 +137,35 @@ describe("harness discover sources", () => {
 
     await user.click(official)
     expect(onChange).toHaveBeenLastCalledWith("official")
+  })
+
+  it("lists an index with the catalog switched off, and says only the catalog is closed", async () => {
+    // D39: `CODEG_HARNESS=off` closes the official center only.
+    backend.answer("extensions_index_entries", listing)
+    render(
+      <Providers discoverEnabled={false}>
+        <DiscoverBrowse />
+      </Providers>
+    )
+    const user = userEvent.setup()
+
+    const closed = await screen.findByRole("alert")
+    expect(closed).toHaveTextContent(m.discover.catalogOff)
+    // No catalog search box: there is no catalog to search.
+    expect(screen.queryByRole("textbox")).toBeNull()
+
+    await user.click(
+      await screen.findByRole("radio", { name: "ACME internal" })
+    )
+    expect(
+      await screen.findByRole("list", {
+        name: fill(m.discover.entries, { name: "ACME internal" }),
+      })
+    ).toBeInTheDocument()
+    // Nothing was asked of the catalog.
+    expect(
+      backend.commands().filter((command) => command.startsWith("harness_"))
+    ).toEqual([])
   })
 
   it("lists an index's entries with the index name", async () => {

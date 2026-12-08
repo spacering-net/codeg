@@ -15,7 +15,7 @@
 //! - Index files are fetched through `fetch::get_json` (proxy, no
 //!   allow-list; `http://` is allowed and shown "not encrypted") and parsed
 //!   with `codeg_extension::install::parse_index`. `CODEG_HARNESS=off`
-//!   refuses fetching (D39).
+//!   does not touch indexes (D39 as revised: only SRN is refused).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -479,18 +479,10 @@ pub async fn save_subscriptions(
         })
 }
 
-/// Fetches and parses one index file. `CODEG_HARNESS=off` refuses without
-/// a request (`SourceError::Unsupported`, D39); an answer that is not a
-/// usable index is `SourceError::InvalidSpec`.
+/// Fetches and parses one index file (also with `CODEG_HARNESS=off`: an
+/// index is a self-installed source, D39 as revised); an answer that is not
+/// a usable index is `SourceError::InvalidSpec`.
 pub async fn fetch_index(url: &str, cancel: &CancellationToken) -> Result<IndexFile, SourceError> {
-    if !crate::harness::enabled() {
-        return Err(SourceError::Unsupported {
-            message: format!(
-                "indexes need the network, and Harness is switched off on this Codeg ({}=off)",
-                crate::harness::SWITCH_ENV
-            ),
-        });
-    }
     let value = fetch::get_json(url, None, METADATA_TIMEOUT, METADATA_CAP, cancel).await?;
     let bytes = serde_json::to_vec(&value).map_err(|error| SourceError::InvalidSpec {
         message: format!("not an extension index: {error}"),
@@ -1408,7 +1400,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn index_harness_off_refuses_fetching() {
+    async fn index_harness_off_still_fetches() {
         let dir = tempfile::tempdir().expect("tempdir");
         let current = Arc::new(Mutex::new(Some(index_json("ACME", &three_versions()))));
         let loopback = Some("127.0.0.1,localhost,::1");
@@ -1423,21 +1415,21 @@ mod tests {
                 let server = index_server(current.clone()).await;
                 let url = server.url("/index.json");
 
-                let error = fetch_index(&url, &CancellationToken::new())
+                // D39 as revised: the switch closes SRN only.
+                let index = fetch_index(&url, &CancellationToken::new())
                     .await
-                    .expect_err("refused");
-                assert!(matches!(error, SourceError::Unsupported { .. }), "{error}");
-                assert!(error.to_string().contains("CODEG_HARNESS=off"), "{error}");
+                    .expect("fetched");
+                assert_eq!(index.extensions.len(), 1);
 
-                let status = add(&ctx, &url).await.expect("still added");
-                let message = status.error.expect("the reason is in the status");
-                assert!(message.contains("CODEG_HARNESS=off"), "{message}");
-                assert_eq!(status.index_name, None);
+                let status = add(&ctx, &url).await.expect("added");
+                assert_eq!(status.error, None);
+                assert_eq!(status.index_name.as_deref(), Some("ACME"));
+                assert_eq!(status.entries, Some(1));
                 let stored = load_subscriptions(&ctx.db).await.expect("load");
                 assert_eq!(stored.len(), 1);
                 assert_eq!(stored[0].url, url);
 
-                assert!(server.seen().is_empty(), "no request was sent");
+                assert_eq!(server.seen().len(), 2, "both were asked for");
             },
         )
         .await;

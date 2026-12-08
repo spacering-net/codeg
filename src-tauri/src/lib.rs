@@ -1118,7 +1118,8 @@ mod tauri_app {
                 // the items installed from Harness, keeps the answer in the
                 // cache and announces changes; it only tells, except that it
                 // switches off a plugin's autorun parts SRN no longer vouches
-                // for. Not started under CODEG_HARNESS=off. One per process;
+                // for. Under CODEG_HARNESS=off it asks SRN nothing and only
+                // runs the self-installed extensions' checks. One per process;
                 // mirrored in `bin/codeg_server.rs`.
                 if let Some(checker) = crate::harness::updates::build(
                     &effective_data_dir,

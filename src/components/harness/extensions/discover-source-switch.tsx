@@ -124,3 +124,15 @@ export function DiscoverSourceSwitch({
     </div>
   )
 }
+
+/**
+ * Under Discover's "switched off" note while extensions are on
+ * (`CODEG_HARNESS=off`, D39): the switch closes only the official center;
+ * the self-installed sources still work.
+ */
+export function CatalogOffNote() {
+  const t = useTranslations("extensions.U1")
+  return (
+    <p className="text-xs text-muted-foreground">{t("discover.catalogOff")}</p>
+  )
+}

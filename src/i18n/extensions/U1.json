@@ -449,6 +449,7 @@
       "noMatch": "No extension in this index matches the search.",
       "loadFailed": "Couldn't read this index.",
       "switchOff": "Turn on “Experimental: Extensions” in Settings › General to install extensions.",
+      "catalogOff": "Only the official extension center is closed on this Codeg. Extensions from an index, npm, GitHub, a link or a local folder can still be installed.",
       "searchLabel": "Search this index",
       "searchPlaceholder": "Search extensions in this index"
     }
@@ -903,6 +904,7 @@
       "noMatch": "这个索引里没有扩展匹配搜索。",
       "loadFailed": "读取这个索引失败。",
       "switchOff": "在 设置 › 通用 里打开「实验性：扩展」后才能安装扩展。",
+      "catalogOff": "这个 Codeg 上只关闭了官方扩展中心。索引、npm、GitHub、链接或本机目录里的扩展仍可安装。",
       "searchLabel": "在这个索引里搜索",
       "searchPlaceholder": "搜索这个索引里的扩展"
     }
@@ -1357,6 +1359,7 @@
       "noMatch": "這個索引裡沒有擴充符合搜尋。",
       "loadFailed": "讀取這個索引失敗。",
       "switchOff": "在 設定 › 一般 裡開啟「實驗性：擴充」後才能安裝擴充。",
+      "catalogOff": "這個 Codeg 上只關閉了官方擴充中心。索引、npm、GitHub、連結或本機目錄裡的擴充仍可安裝。",
       "searchLabel": "在這個索引裡搜尋",
       "searchPlaceholder": "搜尋這個索引裡的擴充"
     }
@@ -1811,6 +1814,7 @@
       "noMatch": "このインデックスに検索に一致する拡張機能はありません。",
       "loadFailed": "このインデックスを読み込めませんでした。",
       "switchOff": "拡張機能をインストールするには、設定 › 一般 で「試験運用：拡張機能」をオンにしてください。",
+      "catalogOff": "この Codeg で閉じているのは公式拡張機能センターだけです。インデックス、npm、GitHub、リンク、ローカルフォルダーからの拡張機能は引き続きインストールできます。",
       "searchLabel": "このインデックスを検索",
       "searchPlaceholder": "このインデックスの拡張機能を検索"
     }
@@ -2265,6 +2269,7 @@
       "noMatch": "이 인덱스에 검색과 일치하는 확장이 없습니다.",
       "loadFailed": "이 인덱스를 읽지 못했습니다.",
       "switchOff": "확장을 설치하려면 설정 › 일반에서 “실험적: 확장”을 켜세요.",
+      "catalogOff": "이 Codeg에서는 공식 확장 센터만 닫혀 있습니다. 인덱스, npm, GitHub, 링크, 로컬 폴더의 확장은 계속 설치할 수 있습니다.",
       "searchLabel": "이 인덱스에서 검색",
       "searchPlaceholder": "이 인덱스의 확장 검색"
     }
@@ -2719,6 +2724,7 @@
       "noMatch": "Ninguna extensión de este índice coincide con la búsqueda.",
       "loadFailed": "No se pudo leer este índice.",
       "switchOff": "Activa «Experimental: Extensiones» en Ajustes › General para instalar extensiones.",
+      "catalogOff": "En este Codeg solo está cerrado el centro oficial de extensiones. Las extensiones de un índice, npm, GitHub, un enlace o una carpeta local se pueden seguir instalando.",
       "searchLabel": "Buscar en este índice",
       "searchPlaceholder": "Buscar extensiones en este índice"
     }
@@ -3173,6 +3179,7 @@
       "noMatch": "Keine Erweiterung in diesem Index passt zur Suche.",
       "loadFailed": "Dieser Index konnte nicht gelesen werden.",
       "switchOff": "Schalte „Experimentell: Erweiterungen“ unter Einstellungen › Allgemein ein, um Erweiterungen zu installieren.",
+      "catalogOff": "Auf diesem Codeg ist nur das offizielle Erweiterungszentrum geschlossen. Erweiterungen aus einem Index, von npm, GitHub, einem Link oder aus einem lokalen Ordner lassen sich weiterhin installieren.",
       "searchLabel": "Diesen Index durchsuchen",
       "searchPlaceholder": "Erweiterungen in diesem Index suchen"
     }
@@ -3627,6 +3634,7 @@
       "noMatch": "Aucune extension de cet index ne correspond à la recherche.",
       "loadFailed": "Impossible de lire cet index.",
       "switchOff": "Activez « Expérimental : Extensions » dans Réglages › Général pour installer des extensions.",
+      "catalogOff": "Sur ce Codeg, seul le centre officiel des extensions est fermé. Les extensions d’un index, de npm, de GitHub, d’un lien ou d’un dossier local peuvent toujours être installées.",
       "searchLabel": "Rechercher dans cet index",
       "searchPlaceholder": "Rechercher des extensions dans cet index"
     }
@@ -4081,6 +4089,7 @@
       "noMatch": "Nenhuma extensão deste índice corresponde à pesquisa.",
       "loadFailed": "Não foi possível ler este índice.",
       "switchOff": "Ative “Experimental: Extensões” em Configurações › Geral para instalar extensões.",
+      "catalogOff": "Neste Codeg, apenas a central oficial de extensões está fechada. Extensões de um índice, do npm, do GitHub, de um link ou de uma pasta local ainda podem ser instaladas.",
       "searchLabel": "Pesquisar neste índice",
       "searchPlaceholder": "Pesquisar extensões neste índice"
     }
@@ -4535,6 +4544,7 @@
       "noMatch": "لا يوجد امتداد في هذا الفهرس يطابق البحث.",
       "loadFailed": "تعذّرت قراءة هذا الفهرس.",
       "switchOff": "فعّل «تجريبي: الامتدادات» في الإعدادات › عام لتثبيت الامتدادات.",
+      "catalogOff": "على Codeg هذا، أُغلق مركز الامتدادات الرسمي فقط. لا يزال بالإمكان تثبيت الامتدادات من فهرس أو npm أو GitHub أو رابط أو مجلد محلي.",
       "searchLabel": "البحث في هذا الفهرس",
       "searchPlaceholder": "ابحث عن امتدادات في هذا الفهرس"
     }

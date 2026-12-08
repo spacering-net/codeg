@@ -6,8 +6,8 @@
 //! directory; never a link, that is §9.3's local development). The copy is
 //! what is hashed and installed; later changes in the directory do not
 //! touch the installed copy. Execute bits come from the disk (Unix). No
-//! network: allowed even with `CODEG_HARNESS=off` (D39; the switch is
-//! checked by the installer, `install::ensure_network_allowed`, never here).
+//! network; `CODEG_HARNESS=off` does not touch it (D39: only SRN is refused,
+//! by the installer's `install::ensure_network_allowed`).
 //! Update checks: `NotChecked` ("reinstall from directory" compares tree
 //! hashes).
 //!

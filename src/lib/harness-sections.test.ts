@@ -57,7 +57,10 @@ describe("SRN Harness sections", () => {
       "extensions",
     ])
     expect(harnessSectionsFor(true, false)).not.toContain("extensions")
+    // The catalog switched off keeps Discover for the extensions' indexes
+    // (D39: the switch closes the official center only).
     expect(harnessSectionsFor(false, true)).toEqual([
+      "discover",
       "mcp",
       "skills",
       "plugins",
@@ -74,6 +77,12 @@ describe("SRN Harness sections", () => {
     expect(harnessSectionsFor(false, true)).toBe(
       harnessSectionsFor(false, true)
     )
+  })
+
+  it("keeps a remembered Discover for the indexes when only extensions are on", () => {
+    expect(resolveHarnessSection("discover", false, true)).toBe("discover")
+    // Nothing remembered: MCP, as without the catalog.
+    expect(resolveHarnessSection(null, false, true)).toBe("mcp")
   })
 
   it("lands elsewhere for a remembered Extensions whose switch is off", () => {

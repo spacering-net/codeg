@@ -22,8 +22,9 @@
 //!    `transition::switch_revision`. The staging directory is removed on
 //!    every outcome.
 //!
-//! No lock is held while downloading. `CODEG_HARNESS=off` refuses network
-//! sources at preview ([`ensure_network_allowed`], D39).
+//! No lock is held while downloading. `CODEG_HARNESS=off` refuses only the
+//! official center (SRN) at preview ([`ensure_network_allowed`], D39 as the
+//! user revised it); every self-installed source works as usual.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -796,8 +797,9 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
     }
 }
 
-/// `CODEG_HARNESS=off` refuses every network source (SRN, npm, GitHub,
-/// archive URL, index); a directory is allowed (D39).
+/// `CODEG_HARNESS=off` refuses the official extension center (SRN) only
+/// (D39 as the user revised it on 12-08): npm, GitHub, archive URLs, indexes,
+/// directories and development links work as usual.
 pub fn ensure_network_allowed(spec: &SourceSpec) -> Result<(), InstallError> {
     ensure_network_allowed_when(crate::harness::enabled(), spec)
 }
@@ -808,12 +810,26 @@ pub(super) fn ensure_network_allowed_when(
     harness_enabled: bool,
     spec: &SourceSpec,
 ) -> Result<(), InstallError> {
-    if !harness_enabled && spec.kind().uses_network() {
+    if !harness_enabled && from_official_center(spec) {
         return Err(InstallError::NetworkDisabled {
-            kind: kind_name(spec.kind()).to_owned(),
+            kind: kind_name(SourceKind::Srn).to_owned(),
         });
     }
     Ok(())
+}
+
+/// Whether `spec` fetches from SRN: an SRN item, or an index entry whose
+/// package is one (indexes never list SRN items, but a spec sent over the
+/// wire is not an index file).
+fn from_official_center(spec: &SourceSpec) -> bool {
+    match spec {
+        SourceSpec::Srn { .. } => true,
+        SourceSpec::Index { inner, .. } => from_official_center(inner),
+        SourceSpec::Npm { .. }
+        | SourceSpec::Github { .. }
+        | SourceSpec::Dir { .. }
+        | SourceSpec::Archive { .. } => false,
+    }
 }
 
 /// The context every source call of this operation gets: this Codeg, this
@@ -1235,6 +1251,40 @@ mod tests {
 
     #[tokio::test]
     async fn install_network_sources_refused_when_harness_is_off() {
+        // D39 as revised: the switch refuses the official center only (an
+        // SRN item, or an index entry whose package would be one).
+        let kit = Kit::with(Options {
+            harness_off: true,
+            ..Options::default()
+        })
+        .await;
+        let srn = SourceSpec::Srn {
+            item_ref: "acme/board".to_owned(),
+            revision: None,
+        };
+        let index_of_srn = SourceSpec::Index {
+            index_url: "https://ext.acme.dev/index.json".to_owned(),
+            inner: Box::new(srn.clone()),
+            expect: IndexExpectation {
+                id: id("acme.board"),
+                version: PackageVersion::new(1, 0, 0),
+            },
+        };
+        for spec in [srn, index_of_srn] {
+            let refused = kit.installer.preview_install(spec, None).await;
+            match refused {
+                Err(InstallError::NetworkDisabled { kind }) => assert_eq!(kind, "srn"),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(kit.sources.calls().is_empty(), "no source was asked");
+        let dir = code(&kit, "board", "acme.board");
+        let spec = kit.serve(&dir);
+        kit.preview(spec).await;
+    }
+
+    #[tokio::test]
+    async fn install_self_installed_sources_reach_their_source_when_harness_is_off() {
         let kit = Kit::with(Options {
             harness_off: true,
             ..Options::default()
@@ -1248,7 +1298,7 @@ mod tests {
                 version: PackageVersion::new(1, 0, 0),
             },
         };
-        let network = [
+        let self_installed = [
             npm_spec(),
             SourceSpec::Github {
                 host: "github.com".to_owned(),
@@ -1261,23 +1311,31 @@ mod tests {
                 url: "https://example.com/board.zip".to_owned(),
                 sha256: None,
             },
-            SourceSpec::Srn {
-                item_ref: "acme/board".to_owned(),
-                revision: None,
-            },
             index,
         ];
-        for spec in network {
-            let refused = kit.installer.preview_install(spec, None).await;
-            assert!(
-                matches!(refused, Err(InstallError::NetworkDisabled { .. })),
-                "{refused:?}"
-            );
+        for spec in self_installed.clone() {
+            // The fake registry serves none of them: the source's own
+            // failure, not the switch.
+            let failed = kit.installer.preview_install(spec, None).await;
+            assert!(matches!(failed, Err(InstallError::Source(_))), "{failed:?}");
         }
-        assert!(kit.sources.calls().is_empty(), "no source was asked");
-        let dir = code(&kit, "board", "acme.board");
-        let spec = kit.serve(&dir);
-        kit.preview(spec).await;
+        let asked: Vec<SourceSpec> = kit
+            .sources
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                SourceCall::Resolve(spec) => Some(spec),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, self_installed);
+
+        // Served, an npm package installs as usual.
+        let dir = kit.package("board", &minimal_manifest_json("acme.board"), &[]);
+        kit.sources
+            .serve(FakePackage::new(npm_spec(), npm_resolved("1.0.0"), &dir));
+        kit.install(npm_spec()).await;
+        assert_eq!(kit.record("acme.board").source.spec, npm_spec());
     }
 
     #[tokio::test]
