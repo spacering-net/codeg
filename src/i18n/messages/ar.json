@@ -13658,6 +13658,8 @@
     "refreshAll": "تحديث الكل",
     "refresh": "تحديث",
     "refreshManual": "تحقق الآن (يحدّث الحصة مرة واحدة لدى Google)",
+    "refreshWaitSeconds": "تم التحقق للتو. أعد التحديث بعد {seconds} ث.",
+    "refreshWaitMinutes": "تم التحقق للتو. أعد التحديث بعد {minutes} د.",
     "settingsTitle": "إعدادات الحدود",
     "badgeProvider": "مزوّد النماذج",
     "badgeLive": "مباشر",

@@ -16,7 +16,11 @@ const h = vi.hoisted(() => ({
   snapshot: vi.fn(),
   refresh: vi.fn(),
   save: vi.fn(),
+  info: vi.fn(),
+  error: vi.fn(),
 }))
+
+vi.mock("sonner", () => ({ toast: { info: h.info, error: h.error } }))
 
 vi.mock("@/lib/api", () => ({
   usageLimitsSnapshot: h.snapshot,
@@ -79,6 +83,7 @@ const snapshot: UsageLimitsSnapshot = {
       live_at: null,
       refresh: "auto",
       retry_at: null,
+      next_read_at: null,
       fetching: false,
       rejections: [],
     },
@@ -151,5 +156,55 @@ describe("UsageLimitsPanel", () => {
     await waitFor(() =>
       expect(h.refresh).toHaveBeenCalledWith({ ids: ["codex:1"], manual: true })
     )
+  })
+
+  it("says when a refresh was skipped as too soon, and for how long", async () => {
+    const user = userEvent.setup()
+    render(withIntl(<UsageLimitsPanel />))
+    const card = await screen.findByTestId("usage-limit-card")
+    // The backend read nothing: the last read was moments ago.
+    const skipped = {
+      ...snapshot,
+      revision: 2,
+      reports: [
+        {
+          ...snapshot.reports[0],
+          next_read_at: new Date(Date.now() + 39_500).toISOString(),
+        },
+      ],
+    }
+    h.refresh.mockResolvedValue(skipped)
+    await user.click(within(card).getByRole("button", { name: "Refresh" }))
+    await waitFor(() =>
+      expect(h.info).toHaveBeenCalledWith(
+        "Checked a moment ago. Refresh again in 40 s."
+      )
+    )
+  })
+
+  it("says nothing when the refresh started a read", async () => {
+    const user = userEvent.setup()
+    render(withIntl(<UsageLimitsPanel />))
+    await screen.findByTestId("usage-limit-card")
+    const started = {
+      ...snapshot,
+      revision: 2,
+      reports: [
+        {
+          ...snapshot.reports[0],
+          fetching: true,
+          next_read_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+      ],
+    }
+    h.refresh.mockResolvedValue(started)
+    await user.click(screen.getByRole("button", { name: "Refresh all" }))
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({ ids: undefined, manual: true })
+    )
+    await waitFor(() =>
+      expect(useUsageLimitsStore.getState().snapshot?.revision).toBe(2)
+    )
+    expect(h.info).not.toHaveBeenCalled()
   })
 })

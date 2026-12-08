@@ -13658,6 +13658,8 @@
     "refreshAll": "모두 새로 고침",
     "refresh": "새로 고침",
     "refreshManual": "지금 확인(Google 쪽 할당량이 한 번 새로 고쳐짐)",
+    "refreshWaitSeconds": "방금 확인했습니다. {seconds}초 후에 다시 새로 고칠 수 있습니다.",
+    "refreshWaitMinutes": "방금 확인했습니다. {minutes}분 후에 다시 새로 고칠 수 있습니다.",
     "settingsTitle": "한도 설정",
     "badgeProvider": "모델 제공자",
     "badgeLive": "실시간",

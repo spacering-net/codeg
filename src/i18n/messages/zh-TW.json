@@ -13658,6 +13658,8 @@
     "refreshAll": "全部重新整理",
     "refresh": "重新整理",
     "refreshManual": "查詢（會在 Google 端重新整理一次額度）",
+    "refreshWaitSeconds": "剛檢查過，{seconds} 秒後可再重新整理。",
+    "refreshWaitMinutes": "剛檢查過，{minutes} 分鐘後可再重新整理。",
     "settingsTitle": "額度設定",
     "badgeProvider": "模型供應商",
     "badgeLive": "即時",

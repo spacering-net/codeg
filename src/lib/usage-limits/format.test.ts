@@ -26,6 +26,7 @@ function report(id: string, state: UsageState): UsageReport {
     live_at: null,
     refresh: "auto",
     retry_at: null,
+    next_read_at: null,
     fetching: false,
     rejections: [],
   }
@@ -161,6 +162,28 @@ describe("readings", () => {
     })
     expect(resetPhrase("2026-12-09T11:48:00Z", now, "en")?.kind).toBe("at")
     expect(resetPhrase("nope", now, "en")).toBeNull()
+  })
+
+  it("names the date, not the weekday, once the weekday is today's again", () => {
+    // A Tuesday evening; the reset is next Tuesday, a few minutes short of a
+    // week away. "Tue 21:32" would read as today.
+    const now = new Date(2026, 11, 8, 22, 0).getTime()
+    const nextWeek = new Date(2026, 11, 15, 21, 32).toISOString()
+    const text = resetPhrase(nextWeek, now, "en-US")
+    expect(text).toEqual({
+      kind: "at",
+      text: new Date(nextWeek).toLocaleString("en-US", {
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+    })
+    expect(text?.kind === "at" && text.text).not.toMatch(/Tue/)
+    // Within six days the weekday still says it.
+    const friday = new Date(2026, 11, 11, 9, 0).toISOString()
+    const near = resetPhrase(friday, now, "en-US")
+    expect(near?.kind === "at" && near.text).toMatch(/Fri/)
   })
 
   it("orders windows by period and masks accounts", () => {

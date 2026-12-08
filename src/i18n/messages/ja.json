@@ -13658,6 +13658,8 @@
     "refreshAll": "すべて更新",
     "refresh": "更新",
     "refreshManual": "今すぐ確認（Google 側で上限が 1 回更新されます）",
+    "refreshWaitSeconds": "確認したばかりです。{seconds} 秒後に再度更新できます。",
+    "refreshWaitMinutes": "確認したばかりです。{minutes} 分後に再度更新できます。",
     "settingsTitle": "上限の設定",
     "badgeProvider": "モデルプロバイダー",
     "badgeLive": "ライブ",

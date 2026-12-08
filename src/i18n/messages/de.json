@@ -13658,6 +13658,8 @@
     "refreshAll": "Alle aktualisieren",
     "refresh": "Aktualisieren",
     "refreshManual": "Jetzt prüfen (aktualisiert das Kontingent einmal bei Google)",
+    "refreshWaitSeconds": "Gerade erst geprüft. In {seconds} s erneut aktualisieren.",
+    "refreshWaitMinutes": "Gerade erst geprüft. In {minutes} Min. erneut aktualisieren.",
     "settingsTitle": "Limit-Einstellungen",
     "badgeProvider": "Modellanbieter",
     "badgeLive": "Live",

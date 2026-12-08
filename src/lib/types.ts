@@ -5744,6 +5744,9 @@ export interface UsageReport {
   live_at: string | null
   refresh: "auto" | "manual"
   retry_at: string | null
+  /** The minimum interval after the last read: a refresh pressed before this
+   *  does nothing. */
+  next_read_at: string | null
   fetching: boolean
   /** The latest times a session of this account was turned away by a
    *  limit: the window each hit and when it resets. Newest last. */

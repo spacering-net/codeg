@@ -45,6 +45,11 @@ pub struct UsageReport {
     pub refresh: RefreshMode,
     /// Not asked again before this (a backoff, or the endpoint's own wait).
     pub retry_at: Option<DateTime<Utc>>,
+    /// The minimum interval after the last read: not read before this either,
+    /// a refresh pressed by hand included. Filled in when the snapshot is
+    /// taken, so the page can say why a refresh did nothing.
+    #[serde(default)]
+    pub next_read_at: Option<DateTime<Utc>>,
     /// A read is running.
     pub fetching: bool,
     /// The latest times a session of this account was turned away by a

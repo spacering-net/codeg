@@ -111,6 +111,7 @@ impl Entry {
                 live_at: None,
                 refresh: found.refresh,
                 retry_at: None,
+                next_read_at: None,
                 fetching: false,
                 rejections: Vec::new(),
             },
@@ -180,7 +181,14 @@ fn snapshot_of(state: &mut State) -> UsageLimitsSnapshot {
             .entries
             .values()
             .filter(|entry| entry.listed)
-            .map(|entry| entry.report.clone())
+            .map(|entry| {
+                let mut report = entry.report.clone();
+                report.next_read_at = entry
+                    .gate
+                    .last_attempt
+                    .map(|last| last + min_interval(&entry.target));
+                report
+            })
             .collect(),
         agents: state.agents.clone(),
     }
@@ -1073,6 +1081,34 @@ mod tests {
         assert!(due(&claude, &settings, at(300), true));
         assert!(!due(&claude, &settings, at(600), false));
         assert!(due(&claude, &settings, at(900), false));
+    }
+
+    #[test]
+    fn the_snapshot_says_when_a_location_may_be_read_again() {
+        let mut state = State::default();
+        let fresh = codex_entry();
+        let mut codex = codex_entry();
+        codex.report.id = "codex:2".into();
+        codex.gate.started(at(0));
+        let mut claude = claude_entry();
+        claude.gate.started(at(0));
+        state.entries.insert("codex:1".into(), fresh);
+        state.entries.insert("codex:2".into(), codex);
+        state.entries.insert("claude:1".into(), claude);
+        let snapshot = snapshot_of(&mut state);
+        let next = |id: &str| {
+            snapshot
+                .reports
+                .iter()
+                .find(|report| report.id == id)
+                .unwrap()
+                .next_read_at
+        };
+        // Never read: nothing to wait for.
+        assert_eq!(next("codex:1"), None);
+        // The minimum interval after the last read, per source.
+        assert_eq!(next("codex:2"), Some(at(60)));
+        assert_eq!(next("claude:1"), Some(at(300)));
     }
 
     #[test]

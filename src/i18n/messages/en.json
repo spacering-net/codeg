@@ -13658,6 +13658,8 @@
     "refreshAll": "Refresh all",
     "refresh": "Refresh",
     "refreshManual": "Check now (refreshes the quota on Google's side once)",
+    "refreshWaitSeconds": "Checked a moment ago. Refresh again in {seconds} s.",
+    "refreshWaitMinutes": "Checked a moment ago. Refresh again in {minutes} min.",
     "settingsTitle": "Limit settings",
     "badgeProvider": "Model provider",
     "badgeLive": "Live",

@@ -13658,6 +13658,8 @@
     "refreshAll": "Actualizar todo",
     "refresh": "Actualizar",
     "refreshManual": "Comprobar ahora (actualiza la cuota una vez en Google)",
+    "refreshWaitSeconds": "Se comprobó hace un momento. Vuelve a actualizar en {seconds} s.",
+    "refreshWaitMinutes": "Se comprobó hace un momento. Vuelve a actualizar en {minutes} min.",
     "settingsTitle": "Ajustes de límites",
     "badgeProvider": "Proveedor de modelos",
     "badgeLive": "En vivo",

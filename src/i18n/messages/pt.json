@@ -13658,6 +13658,8 @@
     "refreshAll": "Atualizar tudo",
     "refresh": "Atualizar",
     "refreshManual": "Verificar agora (atualiza a cota uma vez no Google)",
+    "refreshWaitSeconds": "Verificado há pouco. Atualize novamente em {seconds} s.",
+    "refreshWaitMinutes": "Verificado há pouco. Atualize novamente em {minutes} min.",
     "settingsTitle": "Configurações de limites",
     "badgeProvider": "Provedor de modelos",
     "badgeLive": "Ao vivo",

@@ -13658,6 +13658,8 @@
     "refreshAll": "Tout actualiser",
     "refresh": "Actualiser",
     "refreshManual": "Vérifier maintenant (actualise le quota une fois chez Google)",
+    "refreshWaitSeconds": "Vérifié il y a un instant. Actualisez à nouveau dans {seconds} s.",
+    "refreshWaitMinutes": "Vérifié il y a un instant. Actualisez à nouveau dans {minutes} min.",
     "settingsTitle": "Réglages des limites",
     "badgeProvider": "Fournisseur de modèles",
     "badgeLive": "En direct",

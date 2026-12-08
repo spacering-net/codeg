@@ -13658,6 +13658,8 @@
     "refreshAll": "全部刷新",
     "refresh": "刷新",
     "refreshManual": "查询（会在 Google 端刷新一次额度）",
+    "refreshWaitSeconds": "刚检查过，{seconds} 秒后可再刷新。",
+    "refreshWaitMinutes": "刚检查过，{minutes} 分钟后可再刷新。",
     "settingsTitle": "额度设置",
     "badgeProvider": "模型供应商",
     "badgeLive": "实时",
