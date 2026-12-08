@@ -281,7 +281,7 @@ export function UsageLimitsStatusSummary() {
         <button
           type="button"
           onClick={openPage}
-          className="-mx-3 mt-3 -mb-1 flex w-[calc(100%+1.5rem)] items-center border-t border-border px-3 pt-2 text-xs text-muted-foreground hover:text-foreground"
+          className="-mx-3 mt-3 -mb-3 flex w-[calc(100%+1.5rem)] items-center rounded-b-2xl border-t border-border px-3 py-2.5 text-xs text-muted-foreground outline-hidden transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
         >
           {t("openLimitsPage")}
           <ChevronRight className="ms-auto size-3.5 rtl:rotate-180" />
