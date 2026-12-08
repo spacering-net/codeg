@@ -5186,7 +5186,7 @@ mod tests {
                 } => serde_json::from_str::<serde_json::Value>(output.as_str()).ok(),
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("closing card");
         assert_eq!(paused["goal"]["reason"], "Paused by the user");
 
