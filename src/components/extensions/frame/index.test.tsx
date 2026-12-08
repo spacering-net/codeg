@@ -202,10 +202,29 @@ function setActivation(activation: string) {
 
 let backend: MockTransport
 
+/** The desktop's resource listener, as `extensions_frame_resource_base`
+ *  answers it. */
+const LOOPBACK = "http://127.0.0.1:4555"
+
+/** The resource base each kind of window passes (P7b). */
+const RESOURCE_BASE: Record<MockTransportMode, string> = {
+  tauri: `${LOOPBACK}/frame/`,
+  remote: `${LOOPBACK}/remote/1/`,
+  // The mock's `getServerBaseUrl()`.
+  web: "http://127.0.0.1:3080/api/extensions/frame/",
+}
+
 function installBackend(mode: MockTransportMode = "tauri") {
   backend = createMockTransport({ mode })
   backend.answer("extensions_frame_open", DOC)
   backend.answer("extensions_frame_close", null)
+  backend.answer(
+    "extensions_frame_resource_base",
+    (args: Record<string, unknown>) =>
+      args.connectionId === null
+        ? `${LOOPBACK}/frame/`
+        : `${LOOPBACK}/remote/${String(args.connectionId)}/`
+  )
   return backend
 }
 
@@ -240,7 +259,7 @@ describe("iframe panel", () => {
     const iframe = (await screen.findByTitle("Board")) as HTMLIFrameElement
 
     expect(backend.callsTo("extensions_frame_open").map((c) => c.args)).toEqual(
-      [{ key: "ext:acme.jira:board" }]
+      [{ key: "ext:acme.jira:board", resourceBase: RESOURCE_BASE.tauri }]
     )
     expect(iframe.getAttribute("srcdoc")).toBe(DOC.html)
     expect(iframe.hasAttribute("src")).toBe(false)
@@ -511,6 +530,8 @@ describe("iframe panel", () => {
     // A document that arrives after the panel is gone is closed at once.
     const late = backend.defer("extensions_frame_open")
     const second = render(<Panel />)
+    // The open goes out once the resource base is known.
+    await waitFor(() => expect(late.called).toBe(true))
     second.unmount()
     late.resolve({ ...DOC, frameId: "f-2" })
     await flush()
@@ -549,7 +570,9 @@ describe("iframe panel", () => {
 
       expect(
         backend.callsTo("extensions_frame_open").map((c) => c.args)
-      ).toEqual([{ key: "ext:acme.jira:board" }])
+      ).toEqual([
+        { key: "ext:acme.jira:board", resourceBase: RESOURCE_BASE[mode] },
+      ])
       expect(iframe.getAttribute("srcdoc")).toBe(DOC.html)
       expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms")
 
@@ -572,5 +595,45 @@ describe("iframe panel", () => {
         backend.callsTo("extensions_frame_close").map((c) => c.args)
       ).toEqual([{ frameId: "f-1" }])
     }
+  })
+
+  it("passes this window's resource base to extensions_frame_open", async () => {
+    for (const mode of ["tauri", "remote", "web"] as const) {
+      installBackend(mode)
+      const view = render(<Panel />)
+      await screen.findByTitle("Board")
+
+      expect(
+        backend.callsTo("extensions_frame_open").map((c) => c.args)
+      ).toEqual([
+        { key: "ext:acme.jira:board", resourceBase: RESOURCE_BASE[mode] },
+      ])
+      // A desktop window asks its own desktop (with the remote connection,
+      // if any); a browser uses its server's route and asks no one.
+      expect(
+        backend.callsTo("extensions_frame_resource_base").map((c) => c.args)
+      ).toEqual(
+        mode === "web" ? [] : [{ connectionId: mode === "remote" ? 1 : null }]
+      )
+
+      view.unmount()
+      await flush()
+    }
+  })
+
+  it("opens without a resource base when the desktop cannot serve resources", async () => {
+    backend.fail("extensions_frame_resource_base", "cannot listen on 127.0.0.1")
+    render(<Panel />)
+    const iframe = (await screen.findByTitle("Board")) as HTMLIFrameElement
+
+    expect(backend.callsTo("extensions_frame_open").map((c) => c.args)).toEqual(
+      [{ key: "ext:acme.jira:board" }]
+    )
+    expect(iframe.getAttribute("srcdoc")).toBe(DOC.html)
+    expect(screen.queryByText(fragment.en.loadFailed)).toBeNull()
+
+    // The port works the same.
+    const port = connect()
+    expect(port.notifications("frame/ready")).toHaveLength(1)
   })
 })

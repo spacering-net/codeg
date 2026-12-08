@@ -9,6 +9,9 @@
  *   allow-forms`, never `allow-same-origin`, `allow-top-navigation` or
  *   `allow-popups`). The main frame never navigates to extension content;
  *   the backend injected the CSP and the one-time bootstrap credential.
+ * - P7b: the open passes this window's resource base (`./resource-base`),
+ *   so the document's own files under `ui/` load as sub-resources through a
+ *   capability the backend put in its `<base href>`.
  * - The port: the first hello from this iframe's window with this
  *   document's credential is accepted (once); anything else is ignored.
  *   Then `frame/ready`, calls forwarded to `extensions_frame_call`,
@@ -44,6 +47,7 @@ import {
   buildFrameContext,
   useFrameTheme,
 } from "@/components/extensions/frame/frame-context"
+import { resolveFrameResourceBase } from "@/components/extensions/frame/resource-base"
 import type { ExtensionPanelRenderProps } from "@/components/extensions/panel-props"
 import { Button } from "@/components/ui/button"
 import { detectPlatform } from "@/hooks/use-platform"
@@ -193,24 +197,31 @@ function FramePanel({
   useEffect(() => {
     let disposed = false
     let opened: FrameDocument | null = null
-    openFrame(panelKey).then(
-      (doc) => {
-        if (disposed) {
-          void closeFrame(doc.frameId).catch(() => undefined)
-          return
+    resolveFrameResourceBase()
+      .then((resourceBase) => {
+        // Gone before the open: nothing to register.
+        if (disposed) return null
+        return openFrame(panelKey, resourceBase)
+      })
+      .then(
+        (doc) => {
+          if (!doc) return
+          if (disposed) {
+            void closeFrame(doc.frameId).catch(() => undefined)
+            return
+          }
+          opened = doc
+          setLoaded({ attempt, document: doc, error: null })
+        },
+        (error: unknown) => {
+          if (disposed) return
+          setLoaded({
+            attempt,
+            document: null,
+            error: extErrorOf(error)?.message ?? toErrorMessage(error),
+          })
         }
-        opened = doc
-        setLoaded({ attempt, document: doc, error: null })
-      },
-      (error: unknown) => {
-        if (disposed) return
-        setLoaded({
-          attempt,
-          document: null,
-          error: extErrorOf(error)?.message ?? toErrorMessage(error),
-        })
-      }
-    )
+      )
     return () => {
       disposed = true
       if (opened) {

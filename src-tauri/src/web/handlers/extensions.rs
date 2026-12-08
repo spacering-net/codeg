@@ -113,6 +113,10 @@ pub async fn extensions_command_invoke(
 #[serde(rename_all = "camelCase")]
 pub struct FrameOpenParams {
     pub key: PanelKey,
+    /// P7b (CCR FR2-1): the URL prefix the frame's resources are loaded
+    /// from; absent or `null` = a single-file panel.
+    #[serde(default)]
+    pub resource_base: Option<String>,
 }
 
 /// `POST /api/extensions_frame_open`.
@@ -120,7 +124,9 @@ pub async fn extensions_frame_open(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<FrameOpenParams>,
 ) -> Result<Json<FrameDocument>, AppCommandError> {
-    let result = core::extensions_frame_open_core(&state.extensions, params.key).await?;
+    let result =
+        core::extensions_frame_open_core(&state.extensions, params.key, params.resource_base)
+            .await?;
     Ok(Json(result))
 }
 

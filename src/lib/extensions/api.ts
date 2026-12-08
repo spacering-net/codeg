@@ -15,7 +15,11 @@
  *   only when it never got there (see `./errors`).
  */
 
-import { getTransport, type UnsubscribeFn } from "@/lib/transport"
+import {
+  getShellTransport,
+  getTransport,
+  type UnsubscribeFn,
+} from "@/lib/transport"
 
 import type {
   CallOutcome,
@@ -174,13 +178,36 @@ export async function invokeCommand(args: {
   )
 }
 
-/** 5. An iframe panel's document, ready for `srcdoc`, and its registration. */
-export async function openFrame(key: PanelKey): Promise<FrameDocument> {
+/**
+ * 5. An iframe panel's document, ready for `srcdoc`, and its registration.
+ * With `resourceBase` (P7b, CCR FR2-1) the frame may also load its `ui/`
+ * files from that URL prefix; without it the panel is single-file (P7a) and
+ * the argument is not sent.
+ */
+export async function openFrame(
+  key: PanelKey,
+  resourceBase?: string | null
+): Promise<FrameDocument> {
   return getTransport().call<FrameDocument>(
     "extensions_frame_open",
-    { key },
+    resourceBase ? { key, resourceBase } : { key },
     { timeoutMs: EXTENSION_CALL_TIMEOUT_MS }
   )
+}
+
+/**
+ * 5b. Desktop only (CCR FR2-1): where this desktop serves iframe panels'
+ * resources — its own frames (`connectionId` `null`) or a remote
+ * connection's. Always the local desktop, also from a remote window, so it
+ * goes through the shell transport. A browser has no such command: its base
+ * is the server's own `/api/extensions/frame/`.
+ */
+export async function frameResourceBase(
+  connectionId: number | null
+): Promise<string> {
+  return getShellTransport().call<string>("extensions_frame_resource_base", {
+    connectionId,
+  })
 }
 
 /** 6. A call an iframe sent on its port (`frame/request` or a host method). */

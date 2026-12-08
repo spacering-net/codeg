@@ -18,6 +18,18 @@
 //!   is no longer current, answers `CallOutcome::Error` with `unavailable`.
 //! - **Close**: forgets the frame. Frames of a revoked activation are
 //!   forgotten when the call path notices the activation moved on.
+//!
+//! Resource step P7b (owner: FR2): opened with a resource base
+//! ([`FrameRegistry::open_with_resources`]), a frame also gets a capability
+//! for its revision's `ui/` files, a `<base href>` at that capability's URL
+//! and a CSP that allows it ([`resources`]). The desktop serves them from a
+//! loopback listener whose addresses no webview may navigate to
+//! ([`listener`]); codeg-server from its public resource route.
+
+pub mod resources;
+
+#[cfg(feature = "tauri-runtime")]
+pub mod listener;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -52,7 +64,8 @@ pub const FRAME_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
      media-src data: blob:; connect-src 'none'; frame-src 'none'; \
      form-action 'none'; base-uri 'none'";
 
-/// The directory of a package that frame entries must stay inside.
+/// The directory of a package that frame entries (and P7b resources) must
+/// stay inside.
 const FRAME_UI_DIR: &str = "ui";
 
 /// What [`FrameRegistry`] needs.
@@ -85,7 +98,21 @@ pub struct FrameEntry {
 /// §8.4 "桥接"), and the backend never sees the port.
 pub struct FrameRegistry {
     deps: FrameDeps,
-    frames: Mutex<HashMap<String, FrameEntry>>,
+    frames: Mutex<Frames>,
+    /// The desktop's resource listener, started the first time a window asks
+    /// for the resource base (`listener`).
+    #[cfg(feature = "tauri-runtime")]
+    listener: tokio::sync::OnceCell<Arc<listener::FrameResourceListener>>,
+}
+
+/// The registrations, under one lock so a capability never outlives its
+/// frame.
+#[derive(Default)]
+struct Frames {
+    /// Frame id → the frame.
+    entries: HashMap<String, FrameEntry>,
+    /// Capability → its grant (P7b).
+    grants: HashMap<String, resources::ResourceGrant>,
 }
 
 impl FrameRegistry {
@@ -93,7 +120,9 @@ impl FrameRegistry {
     pub fn new(deps: FrameDeps) -> Arc<Self> {
         Arc::new(Self {
             deps,
-            frames: Mutex::new(HashMap::new()),
+            frames: Mutex::new(Frames::default()),
+            #[cfg(feature = "tauri-runtime")]
+            listener: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -105,6 +134,27 @@ impl FrameRegistry {
     /// (entry missing or outside `ui/`), `internal` (read failed),
     /// `unavailable` (the activation moved on while the document was read).
     pub async fn open(&self, key: &PanelKey) -> ExtResult<FrameDocument> {
+        self.open_with_resources(key, None).await
+    }
+
+    /// [`FrameRegistry::open`], and with `resource_base` (P7b) the frame
+    /// also gets a capability for its revision's `ui/` files under that URL
+    /// prefix: the document's `<base href>` points at it and its CSP allows
+    /// it (see [`resources`]). `resource_base` is the client's: codeg-server's
+    /// `…/api/extensions/frame/` for a browser, the desktop's loopback
+    /// listener for a desktop window.
+    ///
+    /// Errors: those of `open`, and `invalid_params` for a `resource_base`
+    /// that is not an `http(s)` URL ending in `/` without credentials, query
+    /// or fragment.
+    pub async fn open_with_resources(
+        &self,
+        key: &PanelKey,
+        resource_base: Option<&str>,
+    ) -> ExtResult<FrameDocument> {
+        let resource_base = resource_base
+            .map(resources::ResourceBase::parse)
+            .transpose()?;
         let active = {
             let set = self.deps.activations.current();
             set.get(&key.instance).cloned().ok_or_else(|| {
@@ -112,7 +162,7 @@ impl FrameRegistry {
             })?
         };
         let entry = frame_entry(&active, key)?;
-        let entry_path = checked_entry_path(&active.package_dir, entry).await?;
+        let (ui_root, entry_path) = checked_entry_path(&active.package_dir, entry).await?;
         let bytes = tokio::fs::read(&entry_path).await.map_err(|error| {
             ExtError::internal(format!(
                 "could not read the panel document {}: {error}",
@@ -129,7 +179,19 @@ impl FrameRegistry {
         };
         let bootstrap_json = serde_json::to_string(&bootstrap)
             .map_err(|error| ExtError::internal(format!("frame bootstrap: {error}")))?;
-        let html = inject_into_document(text, FRAME_CSP, &bootstrap_json);
+        let capability = resource_base.as_ref().map(|_| resources::new_capability());
+        let html = match resource_base.as_ref().zip(capability.as_deref()) {
+            Some((base, capability)) => {
+                let frame_resources = base.for_frame(capability, entry);
+                inject(
+                    text,
+                    &frame_resources.csp(),
+                    &bootstrap_json,
+                    Some(&frame_resources.base_href),
+                )
+            }
+            None => inject_into_document(text, FRAME_CSP, &bootstrap_json),
+        };
         let methods = granted_frame_methods(&active);
 
         // The read above awaited: register only if the activation is still
@@ -147,16 +209,34 @@ impl FrameRegistry {
             activation: active.activation.clone(),
         };
         {
-            let mut frames = self.lock_frames();
+            let mut guard = self.lock_frames();
+            let frames = &mut *guard;
             // Forget frames whose activation is gone: a window that closed
             // without `extensions_frame_close` must not leave its entry
             // behind for good. The set is read under the registry lock, so
             // it is at least as new as the one any registered frame was
             // checked against: a concurrent open for a newer activation is
-            // never pruned by an older snapshot.
+            // never pruned by an older snapshot. Their capabilities go with
+            // them.
             let set = self.deps.activations.current();
-            frames.retain(|_, frame| set.is_current(&frame.activation));
-            frames.insert(frame_id.clone(), registered);
+            frames
+                .entries
+                .retain(|_, frame| set.is_current(&frame.activation));
+            let entries = &frames.entries;
+            frames
+                .grants
+                .retain(|_, grant| entries.contains_key(&grant.frame_id));
+            frames.entries.insert(frame_id.clone(), registered);
+            if let Some(capability) = capability {
+                frames.grants.insert(
+                    capability,
+                    resources::ResourceGrant::new(
+                        frame_id.clone(),
+                        active.activation.clone(),
+                        ui_root,
+                    ),
+                );
+            }
         }
         tracing::debug!(
             target: "codeg_lib::extensions::frame",
@@ -193,6 +273,8 @@ impl FrameRegistry {
             self.close(frame_id);
             return Ok(revoked(&entry));
         }
+        // A frame in use keeps its resource capability alive (P7b).
+        self.touch_grants(frame_id);
         if method == FRAME_REQUEST {
             return Ok(self.panel_request(frame_id, &entry, params, context).await);
         }
@@ -206,9 +288,15 @@ impl FrameRegistry {
         Ok(self.host_call(frame_id, &entry, method, params).await)
     }
 
-    /// `extensions_frame_close`: forgets the frame; unknown ids are fine.
+    /// `extensions_frame_close`: forgets the frame and its resource
+    /// capability; unknown ids are fine.
     pub fn close(&self, frame_id: &str) {
-        let removed = self.lock_frames().remove(frame_id);
+        let removed = {
+            let mut frames = self.lock_frames();
+            let removed = frames.entries.remove(frame_id);
+            frames.grants.retain(|_, grant| grant.frame_id != frame_id);
+            removed
+        };
         if removed.is_some() {
             tracing::debug!(
                 target: "codeg_lib::extensions::frame",
@@ -219,12 +307,23 @@ impl FrameRegistry {
 
     /// The registered frame, if any.
     pub fn get(&self, frame_id: &str) -> Option<FrameEntry> {
-        self.lock_frames().get(frame_id).cloned()
+        self.lock_frames().entries.get(frame_id).cloned()
     }
 
-    fn lock_frames(&self) -> MutexGuard<'_, HashMap<String, FrameEntry>> {
-        // The map stays consistent under a panic in another holder (every
-        // critical section is a single insert, remove or retain).
+    /// Stops what the registry runs (the desktop's resource listener) and
+    /// waits for it, briefly. Called once by `ExtensionHost::shutdown`.
+    pub async fn shutdown(&self) {
+        self.stop_resource_listener().await;
+    }
+
+    /// Nothing to stop: only the desktop has a resource listener.
+    #[cfg(not(feature = "tauri-runtime"))]
+    async fn stop_resource_listener(&self) {}
+
+    fn lock_frames(&self) -> MutexGuard<'_, Frames> {
+        // The maps stay consistent under a panic in another holder (every
+        // critical section is a few inserts, removes or retains that leave
+        // no half-done state behind).
         self.frames.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -392,10 +491,13 @@ fn frame_entry<'a>(active: &'a ActiveExtension, key: &PanelKey) -> ExtResult<&'a
     Ok(entry)
 }
 
-/// The entry's real path, after checking that it is a file that stays
-/// inside `package_dir/ui/` once every symbolic link (or junction) along it
-/// is resolved.
-async fn checked_entry_path(package_dir: &Path, entry: &PackagePath) -> ExtResult<PathBuf> {
+/// The real paths of the package's `ui/` directory and of the entry, after
+/// checking that the entry is a file that stays inside `package_dir/ui/`
+/// once every symbolic link (or junction) along it is resolved.
+async fn checked_entry_path(
+    package_dir: &Path,
+    entry: &PackagePath,
+) -> ExtResult<(PathBuf, PathBuf)> {
     let not_inside = || {
         ExtError::invalid_state(format!(
             "the panel entry {entry} leaves the package's ui/ directory"
@@ -423,7 +525,7 @@ async fn checked_entry_path(package_dir: &Path, entry: &PackagePath) -> ExtResul
             "the panel entry {entry} is not a file"
         )));
     }
-    Ok(entry_path)
+    Ok((ui_root, entry_path))
 }
 
 /// `path`, canonicalized; a missing file is the package's fault
@@ -484,14 +586,30 @@ fn granted_frame_methods(active: &ActiveExtension) -> Vec<String> {
 /// decides which attributes to copy, never where the CSP goes: the injection
 /// point above does not depend on it.
 pub fn inject_into_document(html: &str, csp: &str, bootstrap_json: &str) -> String {
+    inject(html, csp, bootstrap_json, None)
+}
+
+/// [`inject_into_document`], and with `base_href` (P7b) a
+/// `<meta name="referrer" content="no-referrer">` and a `<base href>` right
+/// after the CSP `<meta>`: before any element of the extension's that holds
+/// a URL, and after the policy whose `base-uri` checks it. The parser uses
+/// the first `<base href>`, so the extension's own cannot move it.
+fn inject(html: &str, csp: &str, bootstrap_json: &str, base_href: Option<&str>) -> String {
     let head_attributes = authored_head_attributes(html);
     let head = if head_attributes.is_empty() {
         String::new()
     } else {
         format!("<head{head_attributes}>")
     };
+    let base = match base_href {
+        Some(href) => format!(
+            "<meta name=\"referrer\" content=\"no-referrer\"><base href=\"{}\">",
+            escape_attribute(href)
+        ),
+        None => String::new(),
+    };
     let injection = format!(
-        "{head}<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\
+        "{head}<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">{base}\
          <script type=\"application/json\" id=\"{FRAME_BOOTSTRAP_ELEMENT_ID}\">{}</script>",
         escape_attribute(csp),
         escape_script_json(bootstrap_json),
@@ -566,7 +684,10 @@ fn authored_head_attributes(html: &str) -> String {
     let mut at = 0;
     loop {
         loop {
-            if bytes.get(at).is_some_and(|byte| HTML_WHITESPACE.contains(byte)) {
+            if bytes
+                .get(at)
+                .is_some_and(|byte| HTML_WHITESPACE.contains(byte))
+            {
                 at += 1;
             } else if let Some(len) = whitespace_reference(&bytes[at..]) {
                 at += len;
@@ -801,9 +922,14 @@ mod tests {
         activation, active_extension, instance, FakeActivationSource, FakeDispatcher,
         FakeLifecycle, Reply,
     };
+    use std::time::Duration;
+
+    use axum::http::{header, StatusCode};
     use codeg_extension::{Capability, ExtErrorCode};
     use serde_json::json;
     use tempfile::TempDir;
+
+    use super::resources::{resource_response, RESOURCE_GRANT_IDLE_TTL, RESOURCE_RESPONSE_CSP};
 
     const PAGE: &str = "<!doctype html><html><head><title>Board</title></head>\
                         <body><div id=\"app\"></div></body></html>";
@@ -1087,8 +1213,10 @@ mod tests {
         // Reached past comments (malformed ones too), bogus comments and
         // ignored end tags; the first of duplicate names wins; names that
         // are not plain are dropped.
-        assert!(inject("<!--><!---><?x><!x></p><head id=a ID=b on\"x=1 =y=2 />")
-            .starts_with(&format!("<head id=\"a\">{meta}")));
+        assert!(
+            inject("<!--><!---><?x><!x></p><head id=a ID=b on\"x=1 =y=2 />")
+                .starts_with(&format!("<head id=\"a\">{meta}"))
+        );
         assert!(inject("<!-- a --!><html><head data-x=\"1\">")
             .starts_with(&format!("<head data-x=\"1\">{meta}")));
         // Non-ASCII names are valid and kept (`dataset.café`).
@@ -1352,5 +1480,610 @@ mod tests {
             .expect("never a command error");
         assert!(error_of(after).is(ExtErrorCode::Unavailable));
         assert!(fx.dispatcher.calls().is_empty());
+    }
+
+    // -- P7b: resources --------------------------------------------------------
+
+    /// A desktop-style resource base (nothing has to listen there).
+    const BASE: &str = "http://127.0.0.1:4555/frame/";
+
+    /// The capability in a P7b document: the path segment right after
+    /// `base` in its `<base href>`.
+    fn capability_of(html: &str, base: &str) -> String {
+        let open = format!("<base href=\"{base}");
+        let start = html.find(&open).expect("base element") + open.len();
+        html[start..start + 32].to_owned()
+    }
+
+    async fn open_with_base(fx: &Fixture) -> (FrameDocument, String) {
+        let document = fx
+            .registry
+            .open_with_resources(&fx.key("board"), Some(BASE))
+            .await
+            .expect("open with resources");
+        let capability = capability_of(&document.html, BASE);
+        (document, capability)
+    }
+
+    #[tokio::test]
+    async fn frame_open_with_resources_injects_base_and_scoped_csp() {
+        let fx = fixture(
+            &[panel("nested", "frame", "ui/my pages/board.html")],
+            &[("ui/my pages/board.html", PAGE.as_bytes())],
+        );
+        let (document, capability) = open_with_base(&fx).await;
+        assert!(resources::is_capability(&capability), "{capability}");
+
+        // The CSP first (its base-uri checks the <base>), then the referrer
+        // policy and the <base> at the capability's URL, then the bootstrap;
+        // all before any of the extension's markup.
+        let source = format!("{BASE}{capability}/");
+        let csp = format!(
+            "default-src 'none'; script-src 'unsafe-inline' {source}; \
+             style-src 'unsafe-inline' {source}; img-src data: blob: {source}; \
+             font-src data: {source}; media-src data: blob: {source}; \
+             connect-src {source}; frame-src 'none'; form-action 'none'; \
+             base-uri {source}"
+        );
+        let expected = format!(
+            "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\
+             <meta name=\"referrer\" content=\"no-referrer\"><base href=\"{source}\">\
+             <script type=\"application/json\" id=\"{FRAME_BOOTSTRAP_ELEMENT_ID}\">"
+        );
+        assert!(document.html.starts_with(&expected), "{}", document.html);
+        assert_eq!(document.html.matches("<base ").count(), 1);
+        assert_eq!(bootstrap_of(&document.html).credential, document.credential);
+        assert!(document
+            .html
+            .ends_with("<body><div id=\"app\"></div></body></html>"));
+
+        // An entry in a subdirectory: the <base> is that directory, its
+        // segments percent-encoded; every frame has its own capability.
+        let nested = fx
+            .registry
+            .open_with_resources(&fx.key("nested"), Some(BASE))
+            .await
+            .expect("open nested");
+        let nested_capability = capability_of(&nested.html, BASE);
+        assert_ne!(nested_capability, capability);
+        assert!(nested.html.contains(&format!(
+            "<base href=\"{BASE}{nested_capability}/my%20pages/\">"
+        )));
+
+        // A browser's base: codeg-server's route.
+        let web_base = "https://codeg.example.com/api/extensions/frame/";
+        let web = fx
+            .registry
+            .open_with_resources(&fx.key("board"), Some(web_base))
+            .await
+            .expect("open for the web");
+        let web_capability = capability_of(&web.html, web_base);
+        assert!(web.html.contains(&format!(
+            "script-src 'unsafe-inline' {web_base}{web_capability}/;"
+        )));
+
+        // Without a base: P7a exactly, and no capability.
+        let grants = fx.registry.lock_frames().grants.len();
+        let single = fx.registry.open(&fx.key("board")).await.expect("open");
+        assert!(single.html.starts_with(&format!(
+            "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"{FRAME_CSP}\">\
+             <script type=\"application/json\""
+        )));
+        assert!(!single.html.contains("<base "));
+        assert_eq!(fx.registry.lock_frames().grants.len(), grants);
+    }
+
+    #[tokio::test]
+    async fn frame_open_rejects_a_malformed_resource_base() {
+        let fx = fixture(&[], &[]);
+        for base in [
+            "ftp://127.0.0.1/frame/",
+            "http://127.0.0.1:4555/frame",
+            "http://127.0.0.1:4555/frame/?a=1",
+            "http://127.0.0.1:4555/frame/#top",
+            "http://user:secret@127.0.0.1:4555/frame/",
+            "http://127.0.0.1:4555/a;b/",
+            "http://127.0.0.1:4555/a,b/",
+            "http://127.0.0.1:4555/a'b/",
+            "/api/extensions/frame/",
+            "not a url",
+        ] {
+            let error = fx
+                .registry
+                .open_with_resources(&fx.key("board"), Some(base))
+                .await
+                .expect_err(base);
+            assert!(error.is(ExtErrorCode::InvalidParams), "{base}: {error}");
+        }
+        // Refused before anything was read or registered.
+        assert!(fx.registry.lock_frames().entries.is_empty());
+        assert!(fx.registry.lock_frames().grants.is_empty());
+    }
+
+    #[tokio::test]
+    async fn frame_resource_serves_only_ui_files_of_its_frame() {
+        let outside = TempDir::new().expect("outside dir");
+        std::fs::write(outside.path().join("secret.js"), "secret").expect("outside file");
+        let fx = fixture(
+            &[],
+            &[
+                ("ui/app.js", b"console.log(1)".as_slice()),
+                ("ui/css/site.css", b"body{}".as_slice()),
+                ("ui/sub dir/a b.svg", b"<svg/>".as_slice()),
+                ("dist/secret.js", b"secret".as_slice()),
+            ],
+        );
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            outside.path().join("secret.js"),
+            fx.package_dir.join("ui").join("linked.js"),
+        )
+        .expect("symlink");
+        let (_document, capability) = open_with_base(&fx).await;
+
+        let served = fx
+            .registry
+            .resolve_resource(&capability, "app.js")
+            .await
+            .expect("app.js");
+        assert_eq!(served.content_type, "text/javascript; charset=utf-8");
+        assert_eq!(served.len, 14);
+        assert!(served.path.ends_with("app.js"));
+        for allowed in ["css/site.css", "sub dir/a b.svg", "index.html", "/app.js"] {
+            assert!(
+                fx.registry
+                    .resolve_resource(&capability, allowed)
+                    .await
+                    .is_some(),
+                "{allowed}"
+            );
+        }
+        // Outside ui/ (lexically or through a link), not a package path, a
+        // directory, missing: all the same answer.
+        for refused in [
+            "",
+            "../dist/secret.js",
+            "/../dist/secret.js",
+            "css/../app.js",
+            "./app.js",
+            "css\\site.css",
+            "C:/app.js",
+            "css",
+            "missing.js",
+            "linked.js",
+        ] {
+            assert!(
+                fx.registry
+                    .resolve_resource(&capability, refused)
+                    .await
+                    .is_none(),
+                "{refused}"
+            );
+        }
+        // Not this frame's capability, or not a capability at all.
+        assert!(fx
+            .registry
+            .resolve_resource(&"0".repeat(32), "app.js")
+            .await
+            .is_none());
+        assert!(fx
+            .registry
+            .resolve_resource("not-a-capability", "app.js")
+            .await
+            .is_none());
+        // A frame opened without a base has no capability.
+        fx.registry.open(&fx.key("board")).await.expect("open");
+        assert_eq!(fx.registry.lock_frames().grants.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn frame_resource_capability_dies_with_its_frame_and_activation() {
+        let fx = fixture(&[], &[("ui/app.js", b"1".as_slice())]);
+        let (first, first_capability) = open_with_base(&fx).await;
+        assert!(fx
+            .registry
+            .resolve_resource(&first_capability, "app.js")
+            .await
+            .is_some());
+        fx.registry.close(&first.frame_id);
+        assert!(fx
+            .registry
+            .resolve_resource(&first_capability, "app.js")
+            .await
+            .is_none());
+        assert!(fx.registry.lock_frames().grants.is_empty());
+
+        let (second, second_capability) = open_with_base(&fx).await;
+        assert!(fx
+            .registry
+            .resolve_resource(&second_capability, "app.js")
+            .await
+            .is_some());
+        // Revoked in the gate first: refused at once, before the set moves.
+        drop(
+            fx.gate
+                .revoke(&fx.activation.instance, &ExpectedActivation::Current)
+                .expect("revoke"),
+        );
+        assert!(fx
+            .registry
+            .resolve_resource(&second_capability, "app.js")
+            .await
+            .is_none());
+        fx.source.deactivate(&fx.activation.instance);
+        assert!(fx
+            .registry
+            .resolve_resource(&second_capability, "app.js")
+            .await
+            .is_none());
+        // The call path forgets the frame, and its capability with it.
+        let outcome = fx
+            .registry
+            .call(&second.frame_id, "conversations/list", None, None)
+            .await
+            .expect("never a command error");
+        assert!(error_of(outcome).is(ExtErrorCode::Unavailable));
+        assert!(fx.registry.lock_frames().grants.is_empty());
+    }
+
+    #[tokio::test]
+    async fn frame_resource_capability_expires_when_idle() {
+        let fx = fixture(&[], &[("ui/app.js", b"1".as_slice())]);
+        let (document, capability) = open_with_base(&fx).await;
+        let almost = RESOURCE_GRANT_IDLE_TTL - Duration::from_secs(60);
+        tokio::time::pause();
+
+        // Every use starts the idle time again.
+        tokio::time::advance(almost).await;
+        assert!(fx
+            .registry
+            .resolve_resource(&capability, "app.js")
+            .await
+            .is_some());
+        tokio::time::advance(almost).await;
+        assert!(fx
+            .registry
+            .resolve_resource(&capability, "app.js")
+            .await
+            .is_some());
+        // So does a call of its frame.
+        fx.dispatcher
+            .reply("conversations/list", json!({ "conversations": [] }));
+        tokio::time::advance(almost).await;
+        let outcome = fx
+            .registry
+            .call(&document.frame_id, "conversations/list", None, None)
+            .await
+            .expect("never a command error");
+        assert!(matches!(outcome, CallOutcome::Ok { .. }));
+        tokio::time::advance(almost).await;
+        assert!(fx
+            .registry
+            .resolve_resource(&capability, "app.js")
+            .await
+            .is_some());
+
+        // Idle for longer: gone for good, the frame itself still open.
+        tokio::time::advance(RESOURCE_GRANT_IDLE_TTL + Duration::from_secs(1)).await;
+        assert!(fx
+            .registry
+            .resolve_resource(&capability, "app.js")
+            .await
+            .is_none());
+        assert!(fx.registry.lock_frames().grants.is_empty());
+        assert!(fx.registry.get(&document.frame_id).is_some());
+    }
+
+    #[tokio::test]
+    async fn frame_resource_response_carries_sandbox_csp_and_nosniff() {
+        let fx = fixture(&[], &[("ui/app.js", b"console.log(1)".as_slice())]);
+        let (_document, capability) = open_with_base(&fx).await;
+
+        let response = resource_response(&fx.registry, &capability, "app.js").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(
+            headers[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(headers[header::CONTENT_LENGTH], "14");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            headers[header::CONTENT_SECURITY_POLICY],
+            RESOURCE_RESPONSE_CSP
+        );
+        assert!(RESOURCE_RESPONSE_CSP.starts_with("sandbox;"));
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert_eq!(&body[..], b"console.log(1)");
+
+        // A refusal says nothing, and is just as inert.
+        let missing = resource_response(&fx.registry, &capability, "nope.js").await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(missing.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(
+            missing.headers()[header::CONTENT_SECURITY_POLICY],
+            RESOURCE_RESPONSE_CSP
+        );
+        let empty = axum::body::to_bytes(missing.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn frame_resource_content_types() {
+        for (name, expected) in [
+            ("index.html", "text/html; charset=utf-8"),
+            ("APP.JS", "text/javascript; charset=utf-8"),
+            ("chunk.mjs", "text/javascript; charset=utf-8"),
+            ("site.css", "text/css; charset=utf-8"),
+            ("data.json", "application/json"),
+            ("logo.svg", "image/svg+xml"),
+            ("logo.png", "image/png"),
+            ("font.woff2", "font/woff2"),
+            ("engine.wasm", "application/wasm"),
+            ("LICENSE", "application/octet-stream"),
+            ("tool.exe", "application/octet-stream"),
+        ] {
+            assert_eq!(
+                resources::content_type_for(Path::new(name)),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    // -- P7b: the desktop's listener and navigation guard ----------------------
+
+    #[cfg(feature = "tauri-runtime")]
+    fn loopback_client() -> reqwest::Client {
+        // Loopback only: never through a proxy from the environment.
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client")
+    }
+
+    #[cfg(feature = "tauri-runtime")]
+    #[test]
+    fn frame_navigation_guard_rejects_loopback_resource_addresses() {
+        let refused =
+            |raw: &str| listener::is_frame_resource_url(&url::Url::parse(raw).expect("url"), 4555);
+        for raw in [
+            "http://127.0.0.1:4555/frame/0123/app.js",
+            "https://127.0.0.1:4555/",
+            "http://localhost:4555/",
+            "http://LOCALHOST.:4555/",
+            "http://app.localhost:4555/",
+            "http://127.0.0.2:4555/",
+            "http://0.0.0.0:4555/",
+            "http://[::1]:4555/",
+            "http://[::]:4555/",
+            "http://[::ffff:127.0.0.1]:4555/",
+        ] {
+            assert!(refused(raw), "{raw}");
+        }
+        for raw in [
+            "about:srcdoc",
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "http://127.0.0.1:4556/",
+            "http://127.0.0.1/",
+            "http://192.168.1.2:4555/",
+            "https://example.com:4555/",
+            "ws://127.0.0.1:4555/",
+        ] {
+            assert!(!refused(raw), "{raw}");
+        }
+    }
+
+    #[cfg(feature = "tauri-runtime")]
+    #[tokio::test]
+    async fn frame_loopback_listener_serves_local_resources_and_checks_host() {
+        let fx = fixture(&[], &[("ui/app.js", b"console.log(1)".as_slice())]);
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        assert_eq!(fx.registry.resource_port(), None);
+        let base = fx
+            .registry
+            .resource_base(&db.conn, None)
+            .await
+            .expect("resource base");
+        let port = fx.registry.resource_port().expect("listening");
+        assert_eq!(base, format!("http://127.0.0.1:{port}/frame/"));
+        // One listener for every window of the process.
+        assert_eq!(
+            fx.registry
+                .resource_base(&db.conn, None)
+                .await
+                .expect("again"),
+            base
+        );
+        assert_eq!(
+            fx.registry
+                .resource_base(&db.conn, Some(7))
+                .await
+                .expect("remote"),
+            format!("http://127.0.0.1:{port}/remote/7/")
+        );
+
+        let document = fx
+            .registry
+            .open_with_resources(&fx.key("board"), Some(&base))
+            .await
+            .expect("open");
+        let capability = capability_of(&document.html, &base);
+        let url = format!("{base}{capability}/app.js");
+        let served = loopback_client().get(&url).send().await.expect("get");
+        assert_eq!(served.status(), 200);
+        assert_eq!(served.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            served.headers()["content-security-policy"],
+            RESOURCE_RESPONSE_CSP
+        );
+        assert_eq!(served.text().await.expect("body"), "console.log(1)");
+
+        // A page that rebinds its own name to 127.0.0.1 still sends its name.
+        let rebound = loopback_client()
+            .get(&url)
+            .header(reqwest::header::HOST, format!("evil.example:{port}"))
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(rebound.status(), 421);
+        // Another capability, any other route: nothing.
+        let other = loopback_client()
+            .get(format!("{base}{}/app.js", "0".repeat(32)))
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(other.status(), 404);
+        let elsewhere = loopback_client()
+            .get(format!("http://127.0.0.1:{port}/api/health"))
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(elsewhere.status(), 404);
+        // The frame closed: its capability is gone.
+        fx.registry.close(&document.frame_id);
+        let closed = loopback_client().get(&url).send().await.expect("get");
+        assert_eq!(closed.status(), 404);
+
+        fx.registry.shutdown().await;
+        assert!(
+            loopback_client().get(&url).send().await.is_err(),
+            "nothing listens any more"
+        );
+    }
+
+    #[cfg(feature = "tauri-runtime")]
+    #[tokio::test]
+    async fn frame_loopback_listener_proxies_remote_resources_with_the_connection_credentials() {
+        use axum::response::IntoResponse;
+
+        type Seen = Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>;
+        // The remote codeg-server's resource route, recording what reached it.
+        let seen: Seen = Arc::default();
+        let remote = {
+            let seen = Arc::clone(&seen);
+            axum::Router::new().route(
+                "/api/extensions/frame/{capability}/{*path}",
+                axum::routing::get(
+                    move |axum::extract::Path((capability, path)): axum::extract::Path<(
+                        String,
+                        String,
+                    )>,
+                          headers: header::HeaderMap| {
+                        let seen = Arc::clone(&seen);
+                        async move {
+                            let header_of = |name: &str| {
+                                headers
+                                    .get(name)
+                                    .and_then(|value| value.to_str().ok())
+                                    .map(str::to_owned)
+                            };
+                            seen.lock().expect("seen").push((
+                                format!("{capability}/{path}"),
+                                header_of("authorization"),
+                                header_of("cf-access-client-id"),
+                            ));
+                            match path.as_str() {
+                                "js/app.js" => (
+                                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                                    "remote()",
+                                )
+                                    .into_response(),
+                                "broken.js" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                                _ => StatusCode::NOT_FOUND.into_response(),
+                            }
+                        }
+                    },
+                ),
+            )
+        };
+        let remote_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the remote");
+        let remote_port = remote_listener.local_addr().expect("remote address").port();
+        let remote_task = tokio::spawn(async move {
+            let _ = axum::serve(remote_listener, remote).await;
+        });
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let connection = crate::db::service::remote_workspace_connection_service::create(
+            &db.conn,
+            "box",
+            &format!("http://127.0.0.1:{remote_port}"),
+            "remote-token",
+            &[crate::models::RemoteWorkspaceHeader {
+                name: "CF-Access-Client-Id".to_owned(),
+                value: "abc".to_owned(),
+            }],
+        )
+        .await
+        .expect("remote connection");
+        let fx = fixture(&[], &[]);
+        let base = fx
+            .registry
+            .resource_base(&db.conn, Some(connection.id))
+            .await
+            .expect("resource base");
+        let port = fx.registry.resource_port().expect("listening");
+        let capability = "0123456789abcdef0123456789abcdef";
+        let fetch = |path: &str| {
+            loopback_client()
+                .get(format!("{base}{capability}/{path}"))
+                .send()
+        };
+
+        let served = fetch("js/app.js").await.expect("get");
+        assert_eq!(served.status(), 200);
+        assert_eq!(
+            served.headers()["content-type"],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(served.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(
+            served.headers()["content-security-policy"],
+            RESOURCE_RESPONSE_CSP
+        );
+        assert_eq!(served.text().await.expect("body"), "remote()");
+        assert_eq!(
+            seen.lock().expect("seen").clone(),
+            vec![(
+                format!("{capability}/js/app.js"),
+                Some("Bearer remote-token".to_owned()),
+                Some("abc".to_owned()),
+            )]
+        );
+        assert_eq!(fetch("missing.js").await.expect("get").status(), 404);
+        assert_eq!(fetch("broken.js").await.expect("get").status(), 502);
+
+        // Not a capability, not a package path, no such connection: answered
+        // here, nothing sent.
+        let sent = seen.lock().expect("seen").len();
+        let not_capability = loopback_client()
+            .get(format!("{base}not-a-capability/js/app.js"))
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(not_capability.status(), 404);
+        assert_eq!(fetch("a%2F..%2Fb.js").await.expect("get").status(), 404);
+        let no_connection = loopback_client()
+            .get(format!(
+                "http://127.0.0.1:{port}/remote/999/{capability}/js/app.js"
+            ))
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(no_connection.status(), 404);
+        assert_eq!(seen.lock().expect("seen").len(), sent);
+
+        fx.registry.shutdown().await;
+        remote_task.abort();
     }
 }

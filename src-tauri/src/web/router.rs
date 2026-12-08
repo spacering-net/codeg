@@ -2756,6 +2756,15 @@ pub fn build_router_with_srn(
             "/backup_download/{ticket}",
             get(handlers::backup::backup_download),
         )
+        // iframe panels' resources (extensions plan §8.4 P7b): an iframe's
+        // sub-resource request cannot carry a Bearer header, so every URL
+        // carries a short-lived capability bound to one frame and only
+        // reaches that revision's `ui/` files. See
+        // `extensions::frame::resources`.
+        .route(
+            "/extensions/frame/{capability}/{*path}",
+            get(crate::extensions::frame::resources::frame_resource),
+        )
         // Office watch preview proxy (server mode): the iframe can't carry a
         // Bearer header, so these self-authenticate via a per-watch `?cap=`
         // capability + an SSRF port whitelist. `any` so OPTIONS (CORS preflight)
