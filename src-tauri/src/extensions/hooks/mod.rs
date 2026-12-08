@@ -48,7 +48,8 @@ use codeg_extension::hooks::{
 };
 use codeg_extension::ids::{ActivationRef, InstanceId};
 use codeg_extension::protocol::Handlers;
-use codeg_extension::runtime::{ActivationSource, ExtensionLifecycle};
+use codeg_extension::runtime::{ActivationSource, ActiveExtension, ExtensionLifecycle};
+use tokio::sync::watch;
 
 use super::runtime::process::LogSink;
 use crate::commands::experimental::ExtensionsSwitch;
@@ -65,6 +66,12 @@ pub type HandlerLookup = Arc<dyn Fn(&ActivationRef) -> Option<Handlers> + Send +
 /// settle path asks it in the responder's critical section.
 pub type AutoAnswerLookup = Arc<dyn Fn(&InstanceId) -> bool + Send + Sync>;
 
+/// The resident activations whose start is in progress, not yet published
+/// (plan §7.1: a resident extension still starting takes part and is waited
+/// for). The coordinator answers it (`Coordinator::starting`); tests pass a
+/// closure. Must be cheap and lock-safe.
+pub type StartingLookup = Arc<dyn Fn() -> Vec<Arc<ActiveExtension>> + Send + Sync>;
+
 /// What [`HookChain`] needs.
 pub struct HookChainDeps {
     /// The experimental switch: off means `enabled() == false`.
@@ -77,6 +84,13 @@ pub struct HookChainDeps {
     pub lifecycle: Arc<dyn ExtensionLifecycle>,
     /// Which hooks each running process registered.
     pub handlers: HandlerLookup,
+    /// The resident starts in progress: they take part too.
+    pub starting: StartingLookup,
+    /// `true` while Codeg's own start of the enabled extensions runs (the
+    /// installer's startup, which activates them one after another): a chain
+    /// that begins meanwhile waits for it, at most
+    /// [`chain::STARTUP_WAIT`], before it takes its participants.
+    pub booting: watch::Receiver<bool>,
     /// The "answer permissions automatically" switches.
     pub auto_answer: AutoAnswerLookup,
     /// Where per-extension failures and dropped fields are logged.
@@ -116,7 +130,12 @@ impl ExtensionHooks for HookChain {
         if !self.enabled() {
             return false;
         }
-        let set = self.deps.activations.current();
+        // Who takes part is not known until Codeg's start of the extensions
+        // is through: the chain runs, waits for it and finds out.
+        if *self.deps.booting.borrow() {
+            return true;
+        }
+        let (set, _starting) = chain::snapshot(&self.deps);
         let mut participants = chain::participants(&set, event, &self.deps.handlers);
         if event == HookEvent::PermissionRequest {
             // An instance whose "answer permissions automatically" switch is
@@ -299,6 +318,8 @@ mod tests {
         pub(super) logs: Arc<RecordingLogs>,
         handlers: Arc<Mutex<HashMap<ActivationRef, Handlers>>>,
         auto_answer_off: Arc<Mutex<BTreeSet<InstanceId>>>,
+        starting: Arc<Mutex<Vec<Arc<ActiveExtension>>>>,
+        booting: watch::Sender<bool>,
         pub(super) chain: Arc<HookChain>,
     }
 
@@ -316,6 +337,9 @@ mod tests {
             let auto_answer_off: Arc<Mutex<BTreeSet<InstanceId>>> = Arc::default();
             let lookup_handlers = Arc::clone(&handlers);
             let lookup_off = Arc::clone(&auto_answer_off);
+            let starting: Arc<Mutex<Vec<Arc<ActiveExtension>>>> = Arc::default();
+            let lookup_starting = Arc::clone(&starting);
+            let (booting, booting_now) = watch::channel(false);
             let chain = HookChain::new(HookChainDeps {
                 switch: switch.clone(),
                 gate: Arc::clone(&gate),
@@ -324,6 +348,8 @@ mod tests {
                 handlers: Arc::new(move |activation: &ActivationRef| -> Option<Handlers> {
                     lock(&lookup_handlers).get(activation).cloned()
                 }),
+                starting: Arc::new(move || lock(&lookup_starting).clone()),
+                booting: booting_now,
                 auto_answer: Arc::new(move |instance: &InstanceId| -> bool {
                     !lock(&lookup_off).contains(instance)
                 }),
@@ -337,8 +363,43 @@ mod tests {
                 logs,
                 handlers,
                 auto_answer_off,
+                starting,
+                booting,
                 chain,
             }
+        }
+
+        /// Lists `active` as a resident start in progress (not published:
+        /// not in the activation source) and returns its activation.
+        pub(super) fn add_starting(&self, active: ActiveExtension) -> ActivationRef {
+            let activation = active.activation.clone();
+            lock(&self.starting).push(Arc::new(active));
+            activation
+        }
+
+        /// The start of `activation` ended: it is no longer listed, and
+        /// published (in the source and the gate) when `published`.
+        pub(super) fn finish_starting(&self, activation: &ActivationRef, published: bool) {
+            let active = {
+                let mut starting = lock(&self.starting);
+                let index = starting
+                    .iter()
+                    .position(|active| active.activation == *activation)
+                    .expect("listed as starting");
+                starting.remove(index)
+            };
+            if published {
+                assert!(self
+                    .gate
+                    .publish(activation.clone(), || Ok::<(), ()>(()))
+                    .is_ok());
+                self.source.activate((*active).clone());
+            }
+        }
+
+        /// Whether Codeg's own start of the extensions runs.
+        pub(super) fn set_booting(&self, on: bool) {
+            self.booting.send_replace(on);
         }
 
         /// Publishes `active` in the activation source (replacing its
@@ -924,5 +985,151 @@ mod tests {
         assert_eq!(result.replace_text.as_deref(), Some("late"));
         assert!(result.deps.contains(&a));
         assert!(!fx.gate.is_valid(&a));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_take_in_a_resident_start_in_progress_and_wait_for_it() {
+        let fx = Fixture::new();
+        // Handshaking, not published: only the coordinator's list has it.
+        let b = fx.add_starting(extension(
+            "acme.b",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        assert!(fx.chain.handles(HookEvent::PromptBefore));
+        assert!(!fx.chain.handles(HookEvent::PermissionRequest));
+        fx.delay_start(&b, Duration::from_secs(2));
+        fx.runtime(&b)
+            .reply(HOOK_RUN, json!({ "deny": { "reason": "blocked" } }));
+
+        let started = Instant::now();
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        let elapsed = started.elapsed();
+
+        assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(2100), "{elapsed:?}");
+        assert_eq!(
+            result.deny,
+            Some(HookDenial {
+                instance: b.instance.clone(),
+                reason: "blocked".to_owned(),
+            })
+        );
+        // It answered once its start was through: a dependency like any.
+        assert!(result.deps.contains(&b));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_resident_start_not_done_in_five_seconds_counts_by_on_error() {
+        let fx = Fixture::new();
+        let a = fx.add_starting(extension(
+            "acme.a",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        fx.delay_start(&a, Duration::from_secs(9));
+
+        let started = Instant::now();
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        let elapsed = started.elapsed();
+
+        assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(5100), "{elapsed:?}");
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&a.instance)
+        );
+        assert!(matches!(
+            &result.trace[0].action,
+            HookAction::Failed {
+                failure: HookFailure::NotRunning,
+                denied: true,
+                ..
+            }
+        ));
+        assert!(fx.runtime(&a).requests().is_empty());
+        // Never published: the result does not hinge on it.
+        assert!(!result.deps.contains(&a));
+
+        // With onError: pass the chain goes on after the wait.
+        let fx = Fixture::new();
+        let a = fx.add_starting(prompt_ext("acme.a"));
+        fx.delay_start(&a, Duration::from_secs(9));
+        let b = fx.add(prompt_ext("acme.b"));
+        fx.runtime(&b)
+            .reply(HOOK_RUN, json!({ "replace": "from b" }));
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert_eq!(result.replace_text.as_deref(), Some("from b"));
+        assert!(result.deny.is_none());
+        assert_eq!(result.deps.iter().cloned().collect::<Vec<_>>(), vec![b]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_session_servers_of_a_start_in_progress_only_once_published() {
+        let declares = || {
+            extension(
+                "acme.a",
+                vec![hook(HookEvent::SessionOpenBefore)],
+                vec![mcp_server("sentry", McpAgents::All)],
+            )
+        };
+
+        // Still starting when the chain ends: its servers are left out and
+        // the result does not depend on it.
+        let fx = Fixture::new();
+        let a = fx.add_starting(declares());
+        fx.delay_start(&a, Duration::from_secs(9));
+        let result = fx.chain.session_open_before(session_input("codex")).await;
+        assert!(result.mcp.is_empty(), "{:?}", result.mcp);
+        assert!(!result.deps.contains(&a));
+
+        // Published within the wait: its servers are in.
+        let fx = Fixture::new();
+        let a = fx.add_starting(declares());
+        fx.delay_start(&a, Duration::from_secs(1));
+        let chain = Arc::clone(&fx.chain);
+        let running =
+            tokio::spawn(async move { chain.session_open_before(session_input("codex")).await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        fx.finish_starting(&a, true);
+        let result = running.await.expect("the chain task");
+        assert_eq!(result.mcp.len(), 1, "{:?}", result.mcp);
+        assert_eq!(result.mcp[0].activation, a);
+        assert!(result.deps.contains(&a));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_wait_for_codeg_start_of_the_extensions() {
+        let fx = Fixture::new();
+        fx.set_booting(true);
+        // Nobody takes part yet, but who will is not known.
+        assert!(fx.chain.handles(HookEvent::PermissionRequest));
+
+        let chain = Arc::clone(&fx.chain);
+        let started = Instant::now();
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        // The startup activates an extension, then ends.
+        let a = fx.add(prompt_ext("acme.a"));
+        fx.runtime(&a)
+            .reply(HOOK_RUN, json!({ "replace": "from a" }));
+        fx.set_booting(false);
+        let result = running.await.expect("the chain task");
+        let elapsed = started.elapsed();
+        assert_eq!(result.replace_text.as_deref(), Some("from a"));
+        assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+
+        // A startup that does not end is waited for at most five seconds.
+        fx.set_booting(true);
+        let started = Instant::now();
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(5100), "{elapsed:?}");
+        assert_eq!(result.replace_text.as_deref(), Some("from a"));
+
+        fx.set_booting(false);
+        assert!(!fx.chain.handles(HookEvent::PermissionRequest));
     }
 }

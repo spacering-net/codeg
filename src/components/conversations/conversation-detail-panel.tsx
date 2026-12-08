@@ -480,6 +480,7 @@ const ConversationTabView = memo(function ConversationTabView({
     appendViewerUserTurn,
     completeTurn,
     loadPromptOriginal,
+    noteSteerRewrite,
     refetchDetail,
     syncTurnMetadata,
     setAcpLoadError,
@@ -1303,9 +1304,24 @@ const ConversationTabView = memo(function ConversationTabView({
               },
             }
           )
+          return
+        }
+        // A mid-turn message an extension rewrote, steered into the running
+        // turn: the same mark, on the user turn it shows as, with the
+        // original the note carries (a note keeps no stored original).
+        if (envelope.type === "feedback_submitted") {
+          const { item } = envelope
+          if (item.status === "delivered" && item.rewrite) {
+            noteSteerRewrite(effectiveConversationId, item.id, item.rewrite)
+          }
         }
       },
-      [conn.connectionId, effectiveConversationId, appendViewerUserTurn]
+      [
+        conn.connectionId,
+        effectiveConversationId,
+        appendViewerUserTurn,
+        noteSteerRewrite,
+      ]
     )
   )
 
@@ -1577,15 +1593,17 @@ const ConversationTabView = memo(function ConversationTabView({
       // admission step 4): the message comes off the list and goes back into
       // the composer, and the user is told why. An edited message keeps its
       // text in its own editor instead.
+      // Stopped while the extensions admitted it (`cancelled`): the same
+      // hand-back, without a refusal to tell about.
       const onPromptDenied = (error: PromptDeniedError) => {
         dropUnsentTurn()
         if (opts?.fromEdit) {
-          notifyPromptDenied(error, false)
+          if (!error.cancelled) notifyPromptDenied(error, false)
           opts.onSendFailed?.()
           return
         }
         handBackToComposer(deniedDraftBlocks(error, draft.blocks))
-        notifyPromptDenied(error, true)
+        if (!error.cancelled) notifyPromptDenied(error, true)
       }
 
       // Any OTHER send failure (413, image-hydration failure, network drop):

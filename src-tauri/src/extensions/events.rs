@@ -128,6 +128,11 @@ pub struct EventProjection {
     /// does not run). Locked only to read or swap the sender, never across a
     /// call.
     backend_tx: Mutex<Option<mpsc::Sender<BackendEvent>>>,
+    /// The bus task's queue (`None` while it does not run): a permission
+    /// request an extension decides first is announced through it
+    /// ([`BackendEvent::PermissionRequested`]), in order with the bus.
+    /// Locked only to copy the sender out.
+    bus_tx: Mutex<Option<mpsc::Sender<BusItem>>>,
     /// Whether `emit` is dropping since the last event it could queue (one
     /// log line per overflow).
     backend_overflowing: AtomicBool,
@@ -151,6 +156,7 @@ impl EventProjection {
         Arc::new(Self {
             deps,
             backend_tx: Mutex::new(None),
+            bus_tx: Mutex::new(None),
             backend_overflowing: AtomicBool::new(false),
             backend_drops: AtomicU64::new(0),
             backend_overflows: AtomicU64::new(0),
@@ -170,6 +176,7 @@ impl EventProjection {
         let (bus_tx, bus_items) = mpsc::channel(BUS_QUEUE_CAPACITY);
         let (backend_tx, backend_rx) = mpsc::channel(BACKEND_QUEUE_CAPACITY);
         *lock(&self.backend_tx) = Some(backend_tx.clone());
+        *lock(&self.bus_tx) = Some(bus_tx.clone());
         self.backend_overflowing.store(false, Ordering::Relaxed);
         vec![
             tokio::spawn(Arc::clone(self).read_bus(bus_rx, bus_tx, shutdown.clone())),
@@ -1107,13 +1114,16 @@ impl EventProjection {
                     }
                     match &mut event {
                         ExtensionEvent::PermissionRequested(requested) => {
+                            let key = (connection_id.clone(), requested.request_id.clone());
+                            // Announced already when it entered the queue for
+                            // the extensions; this is its card showing.
+                            if offered.contains_key(&key) {
+                                continue;
+                            }
                             if offered.len() >= MAX_OFFERED_CACHE {
                                 offered.clear();
                             }
-                            offered.insert(
-                                (connection_id.clone(), requested.request_id.clone()),
-                                requested.options.clone(),
-                            );
+                            offered.insert(key, requested.options.clone());
                         }
                         ExtensionEvent::PermissionResolved(resolved) => {
                             let options = offered
@@ -1189,11 +1199,18 @@ impl EventProjection {
             .get_state(connection_id)
             .await?;
         let state = state.read().await;
+        // Before its first prompt links the row, a connection opened for a
+        // saved conversation names it (and its folder) from the launch.
         Some(SessionMeta {
-            conversation_id: state.conversation_id,
-            folder_id: state.folder_id,
+            conversation_id: state.conversation_id.or(state.opened_conversation_id),
+            folder_id: state.folder_id.or(state.opened_folder_id),
             agent: Some(state.agent_type.as_wire().into_owned()),
-            origin: state.cli_run.as_ref().map(|_| Origin::Cli),
+            // Who the connection is for, as `session.open.before` is told.
+            origin: Some(if state.cli_run.is_some() {
+                Origin::Cli
+            } else {
+                crate::acp::ext_launch::launch_origin(&state.owner_window_label)
+            }),
         })
     }
 
@@ -1331,6 +1348,55 @@ impl EventProjection {
         }
     }
 
+    /// Hands a permission request that entered the queue for the extensions
+    /// ([`BackendEvent::PermissionRequested`]) to the bus task, as a
+    /// `permission.requested` of its connection: there it gets its session
+    /// fields and its options are kept for the `optionKind` of its
+    /// `permission.resolved`, which comes later on the bus (the request is
+    /// queued before anyone can answer it). Synchronous, never blocks; drops
+    /// when nobody wants it or the queue is full.
+    fn announce_queued_permission(&self, event: BackendEvent) {
+        let BackendEvent::PermissionRequested {
+            connection_id,
+            request_id,
+            tool_call,
+            options,
+        } = event
+        else {
+            return;
+        };
+        if !self.deps.switch.is_on()
+            || !(self.wanted(EventName::PermissionRequested)
+                || self.wanted(EventName::PermissionResolved))
+        {
+            return;
+        }
+        let sender = lock(&self.bus_tx).clone();
+        let Some(sender) = sender else {
+            return;
+        };
+        let event = ExtensionEvent::PermissionRequested(PermissionRequestedEvent {
+            conversation_id: None,
+            folder_id: None,
+            agent: String::new(),
+            request_id,
+            tool_call: permission_tool_call(&tool_call),
+            options,
+        });
+        if sender
+            .try_send(BusItem::Event {
+                connection_id,
+                event,
+            })
+            .is_err()
+        {
+            tracing::debug!(
+                target: "codeg_lib::extensions::events",
+                "[extensions] permission.requested dropped: the bus queue is full or closed"
+            );
+        }
+    }
+
     /// The registered (not deleted) folder whose path is `path`.
     async fn folder_at(&self, path: &str) -> Option<i32> {
         use crate::db::entities::folder;
@@ -1347,6 +1413,10 @@ impl EventProjection {
 
 impl BackendEventSink for EventProjection {
     fn emit(&self, event: BackendEvent) {
+        if let BackendEvent::PermissionRequested { .. } = event {
+            self.announce_queued_permission(event);
+            return;
+        }
         if !self.enabled() {
             return;
         }
@@ -2299,6 +2369,150 @@ mod tests {
         assert_eq!(requested.tool_call.tool_call_id.as_deref(), Some("t1"));
         assert_eq!(requested.options.len(), 1);
         assert_eq!(requested.options[0].kind, PermissionOptionKind::AllowOnce);
+    }
+
+    #[tokio::test]
+    async fn events_permission_queued_for_extensions_is_requested_once_with_option_kind() {
+        let h = harness(true).await;
+        let a = h.activate(
+            "acme.a",
+            &[
+                EventName::PermissionRequested,
+                EventName::PermissionResolved,
+            ],
+            &[Capability::EventsPermission],
+            true,
+        );
+        let runtime = h.lifecycle.runtime_for(&a);
+        h.services
+            .connections
+            .insert_test_connection("conn-1", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        {
+            let state = h
+                .services
+                .connections
+                .get_state("conn-1")
+                .await
+                .expect("test connection");
+            let mut state = state.write().await;
+            state.conversation_id = Some(12);
+            state.folder_id = Some(3);
+        }
+        let (token, handles) = h.start().await;
+
+        let tool_call = json!({
+            "toolCallId": "t1",
+            "kind": "execute",
+            "title": "rm -rf build",
+            "rawInput": { "command": "rm -rf build" }
+        });
+        // The request enters the queue for the extensions: no card, no bus
+        // event, yet it is announced.
+        h.projection.emit(BackendEvent::PermissionRequested {
+            connection_id: "conn-1".to_owned(),
+            request_id: "r1".to_owned(),
+            tool_call: tool_call.clone(),
+            options: vec![PermissionOption {
+                option_id: "ok".to_owned(),
+                name: "Allow".to_owned(),
+                kind: PermissionOptionKind::AllowOnce,
+            }],
+        });
+        // Later its card shows (the chain left it to the user): not
+        // announced a second time.
+        h.services.event_bus.send(envelope(
+            "conn-1",
+            AcpEvent::PermissionRequest {
+                request_id: "r1".to_owned(),
+                tool_call,
+                options: vec![PermissionOptionInfo {
+                    option_id: "ok".to_owned(),
+                    name: "Allow".to_owned(),
+                    kind: "allow_once".to_owned(),
+                    meta: None,
+                }],
+                queued: 0,
+            },
+        ));
+        h.services.event_bus.send(envelope(
+            "conn-1",
+            AcpEvent::PermissionResolved {
+                request_id: "r1".to_owned(),
+                option_id: Some("ok".to_owned()),
+                origin: Some(PermissionAnswerOrigin::User),
+            },
+        ));
+        until("permission.resolved", || {
+            delivered(&runtime)
+                .iter()
+                .any(|message| message["event"] == "permission.resolved")
+        })
+        .await;
+
+        let events = delivered(&runtime);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert_eq!(events[0]["event"], "permission.requested");
+        assert_eq!(events[0]["payload"]["conversationId"], "12");
+        assert_eq!(events[0]["payload"]["folderId"], "3");
+        assert_eq!(events[0]["payload"]["requestId"], "r1");
+        assert_eq!(events[0]["payload"]["toolCall"]["title"], "rm -rf build");
+        assert_eq!(events[0]["payload"]["options"][0]["kind"], "allow_once");
+        assert_eq!(events[1]["event"], "permission.resolved");
+        assert_eq!(events[1]["payload"]["optionKind"], "allow_once");
+        stop(token, handles).await;
+    }
+
+    #[tokio::test]
+    async fn events_session_started_names_an_opened_conversation_and_origin() {
+        let h = harness(true).await;
+        let a = h.activate(
+            "acme.a",
+            &[EventName::SessionStarted],
+            &[Capability::EventsSession],
+            true,
+        );
+        let runtime = h.lifecycle.runtime_for(&a);
+        h.services
+            .connections
+            .insert_test_connection("conn-1", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        {
+            let state = h
+                .services
+                .connections
+                .get_state("conn-1")
+                .await
+                .expect("test connection");
+            let mut state = state.write().await;
+            // Opened for a saved conversation; the first prompt has not
+            // linked the row yet.
+            state.opened_conversation_id = Some(12);
+            state.opened_folder_id = Some(3);
+        }
+        let (token, handles) = h.start().await;
+
+        h.services.event_bus.send(envelope(
+            "conn-1",
+            AcpEvent::SessionStarted {
+                session_id: "s-1".to_owned(),
+            },
+        ));
+        until("session.started", || delivered(&runtime).len() == 1).await;
+
+        assert_eq!(
+            delivered(&runtime)[0],
+            json!({
+                "event": "session.started",
+                "payload": {
+                    "conversationId": "12",
+                    "agent": "codex",
+                    "folderId": "3",
+                    "origin": { "kind": "user" }
+                }
+            })
+        );
+        stop(token, handles).await;
     }
 
     #[tokio::test]

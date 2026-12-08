@@ -251,6 +251,11 @@ struct Instance {
     runtime: RuntimeState,
     /// The published activation, once published.
     current: Option<Current>,
+    /// A resident start in progress (spawned or handshaking, not yet
+    /// published), as it will be published: the hook chain takes it in and
+    /// waits for it (plan §7.1). Set and cleared by that start while it
+    /// holds the instance's turn ([`StartingMark`]).
+    starting: Option<Arc<ActiveExtension>>,
 }
 
 impl Default for Instance {
@@ -259,6 +264,32 @@ impl Default for Instance {
             turn: Arc::new(tokio::sync::Mutex::new(())),
             runtime: RuntimeState::NotRunning,
             current: None,
+            starting: None,
+        }
+    }
+}
+
+/// Lists a resident start as in progress ([`Coordinator::starting`]) until
+/// it is dropped, i.e. until that start returned (or was dropped). Made
+/// after the start took the instance's turn and dropped before it gives the
+/// turn back, so whoever saw the mark and then waits for the turn waits for
+/// that start's outcome. Clears only its own activation.
+struct StartingMark<'a> {
+    coordinator: &'a Coordinator,
+    activation: ActivationRef,
+}
+
+impl Drop for StartingMark<'_> {
+    fn drop(&mut self) {
+        let mut state = self.coordinator.state();
+        if let Some(entry) = state.instances.get_mut(&self.activation.instance) {
+            if entry
+                .starting
+                .as_ref()
+                .is_some_and(|active| active.activation == self.activation)
+            {
+                entry.starting = None;
+            }
         }
     }
 }
@@ -561,6 +592,49 @@ impl Coordinator {
             return None;
         }
         current.handlers.clone()
+    }
+
+    /// The resident activations whose start is in progress: their process
+    /// is being spawned or is handshaking, and they are not published yet
+    /// (they appear on the board once the extension answered `initialize`).
+    /// The hook chain takes them in as participants and waits for them
+    /// through `ensure_running` (plan §7.1: a resident extension still
+    /// starting is waited for). One short lock; never waits.
+    ///
+    /// A start lists its activation until after it published it (or gave
+    /// up), so reading this first and the board second never misses one
+    /// that finished in between.
+    pub fn starting(&self) -> Vec<Arc<ActiveExtension>> {
+        self.state()
+            .instances
+            .values()
+            .filter_map(|entry| entry.starting.clone())
+            .collect()
+    }
+
+    /// Whether `activation` is a resident start in progress (see
+    /// [`Coordinator::starting`]).
+    fn is_starting(&self, activation: &ActivationRef) -> bool {
+        self.state()
+            .instances
+            .get(&activation.instance)
+            .and_then(|entry| entry.starting.as_ref())
+            .is_some_and(|active| active.activation == *activation)
+    }
+
+    /// Lists `activation` as a resident start in progress until the returned
+    /// mark is dropped. The caller holds the instance's turn and keeps it
+    /// until after the mark is gone.
+    fn mark_starting(&self, spec: &ActivationSpec, activation: &ActivationRef) -> StartingMark<'_> {
+        self.state()
+            .instances
+            .entry(activation.instance.clone())
+            .or_default()
+            .starting = Some(Arc::new(active_from(spec, activation)));
+        StartingMark {
+            coordinator: self,
+            activation: activation.clone(),
+        }
     }
 
     /// From now on nothing starts: `start` and `ensure_running` fail with
@@ -1830,6 +1904,10 @@ impl Coordinator {
         let spec = Arc::new(spec);
         let resident = spec.manifest.runtime_mode() == Some(RuntimeMode::Resident);
         if resident {
+            // Until this start returns (published or not): the hook chain
+            // takes it in and waits for it (plan §7.1). Dropped before
+            // `_turn`, so a waiter that saw it gets the turn only after it.
+            let _starting = self.mark_starting(&spec, &activation);
             self.set_runtime(&instance, RuntimeState::Starting);
             let launched = self
                 .launch(Launch {
@@ -1936,9 +2014,23 @@ impl Coordinator {
     ) -> Result<Arc<dyn RuntimeHandle>, LifecycleError> {
         self.refuse_if_closed()?;
         if !self.deps.gate.is_valid(activation) {
-            return Err(LifecycleError::NotActive {
-                activation: activation.clone(),
-            });
+            if !self.is_starting(activation) {
+                return Err(LifecycleError::NotActive {
+                    activation: activation.clone(),
+                });
+            }
+            // A resident start in progress (the hook chain took it in, plan
+            // §7.1): it holds the instance's turn from before it was listed
+            // until after it published or gave up, so taking the turn waits
+            // for its outcome. The caller bounds the wait.
+            let turn = self.turn(&activation.instance);
+            drop(turn.lock().await);
+            self.refuse_if_closed()?;
+            if !self.deps.gate.is_valid(activation) {
+                return Err(LifecycleError::NotActive {
+                    activation: activation.clone(),
+                });
+            }
         }
         if let Some(handle) = self.running_handle(activation)? {
             return Ok(handle);
@@ -2885,6 +2977,90 @@ mod tests {
         assert!(lock(&h.observer.attached).is_empty());
         settle().await;
         assert!(h.processes.running().is_empty());
+    }
+
+    #[tokio::test]
+    async fn runtime_coordinator_lists_a_resident_start_and_ensure_running_waits_for_it() {
+        let transport = TestTransport::new();
+        transport.hold_handshakes();
+        let h = harness(transport.clone());
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let token = token_for(&spec);
+        assert!(h.coordinator.starting().is_empty());
+
+        let starting = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            async move { coordinator.start(spec, token).await }
+        });
+        transport.attach_seen.notified().await;
+        // Handshaking: listed as starting, not published.
+        let listed = h.coordinator.starting();
+        assert_eq!(listed.len(), 1);
+        let pending = listed[0].activation.clone();
+        assert!(!h.gate.is_valid(&pending));
+        assert!(h.board.current().is_empty());
+
+        // A hook chain asks for its process meanwhile: it waits for the
+        // start instead of failing with "not active".
+        let waiting = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let pending = pending.clone();
+            async move { coordinator.ensure_running(&pending).await.map(|_| ()) }
+        });
+        settle().await;
+        assert!(!waiting.is_finished());
+
+        transport.release.notify_one();
+        let outcome = starting.await.expect("the start task").expect("start");
+        assert_eq!(outcome.activation, pending);
+        waiting
+            .await
+            .expect("the waiting task")
+            .expect("the started process");
+        assert!(h.coordinator.starting().is_empty());
+        // The waiter used the start's process.
+        assert_eq!(h.fakes.spawned().len(), 1);
+
+        // An activation that is neither current nor starting is refused at
+        // once.
+        let other = activation("acme.other", "a1");
+        assert!(matches!(
+            h.coordinator.ensure_running(&other).await.map(|_| ()),
+            Err(LifecycleError::NotActive { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn runtime_coordinator_waiter_on_a_resident_start_that_gave_up_is_not_active() {
+        let transport = TestTransport::new();
+        transport.hold_handshakes();
+        let h = harness(transport.clone());
+        let spec = activation_spec("acme.board", resident("acme.board"));
+        let token = token_for(&spec);
+
+        let starting = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let token = token.clone();
+            async move { coordinator.start(spec, token).await }
+        });
+        transport.attach_seen.notified().await;
+        let pending = h.coordinator.starting()[0].activation.clone();
+        let waiting = tokio::spawn({
+            let coordinator = Arc::clone(&h.coordinator);
+            let pending = pending.clone();
+            async move { coordinator.ensure_running(&pending).await.map(|_| ()) }
+        });
+        settle().await;
+        assert!(!waiting.is_finished());
+
+        token.revoke();
+        assert!(starting.await.expect("the start task").is_err());
+        let refused = waiting.await.expect("the waiting task");
+        assert!(
+            matches!(&refused, Err(LifecycleError::NotActive { activation }) if *activation == pending),
+            "{refused:?}"
+        );
+        assert!(h.coordinator.starting().is_empty());
     }
 
     #[tokio::test]

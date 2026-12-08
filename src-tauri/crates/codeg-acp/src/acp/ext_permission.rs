@@ -445,6 +445,28 @@ fn clip_raw_input(raw: &Value) -> (Option<Value>, bool) {
     (Some(Value::String(text[..end].to_owned())), true)
 }
 
+/// Announces a request that entered the permission queue for the extensions
+/// to decide first (plan §6.4: every request has `permission.requested`; one
+/// that goes straight to a card is announced from the ACP bus when it
+/// shows, and the projection announces each request once). `tool_call` is
+/// the card's. Synchronous, never blocks; nothing happens without an
+/// installed sink.
+pub fn announce_deciding(
+    connection_id: &str,
+    request_id: &str,
+    tool_call: &Value,
+    options: &[PermissionOptionInfo],
+) {
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::PermissionRequested {
+            connection_id: connection_id.to_owned(),
+            request_id: request_id.to_owned(),
+            tool_call: tool_call.clone(),
+            options: hook_options(options),
+        },
+    );
+}
+
 /// The offered options as extensions see them. Options whose `kind` is not
 /// one of the four ACP kinds are left out: an extension can never pick them.
 pub fn hook_options(options: &[PermissionOptionInfo]) -> Vec<PermissionOption> {
@@ -1164,5 +1186,34 @@ mod tests {
         assert!(decision_option(PermissionDecision::Ask, &offered).is_err());
         let doubled = [option("a", "allow_once"), option("b", "allow_once")];
         assert!(decision_option(PermissionDecision::AllowOnce, &doubled).is_err());
+    }
+
+    #[test]
+    fn ext_permission_announce_deciding_emits_permission_requested() {
+        use codeg_extension::events::{capture, BackendEvent};
+
+        let (recorder, _guard) = capture::record();
+        let tool_call = json!({ "toolCallId": "t1", "title": "rm -rf build" });
+        announce_deciding(
+            "conn-1",
+            "r1",
+            &tool_call,
+            &[option("yes", "allow_once"), option("odd", "something_else")],
+        );
+
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::PermissionRequested {
+                connection_id: "conn-1".to_owned(),
+                request_id: "r1".to_owned(),
+                tool_call,
+                // As extensions see them: unknown kinds left out.
+                options: vec![PermissionOption {
+                    option_id: "yes".to_owned(),
+                    name: "yes".to_owned(),
+                    kind: PermissionOptionKind::AllowOnce,
+                }],
+            }]
+        );
     }
 }

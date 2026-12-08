@@ -97,6 +97,21 @@ describe("prompt outcome", () => {
     expect(deniedDraftBlocks(plain, sent)).toBe(sent)
   })
 
+  it("tells a send stopped while it was admitted from a refusal", () => {
+    const sent = [{ type: "text" as const, text: "fix it" }]
+    const stopped = new PromptDeniedError({
+      reason: "Stopped before it was sent",
+      cancelled: true,
+    })
+    expect(stopped.cancelled).toBe(true)
+    expect(stopped.extension).toBeNull()
+    // The draft goes back like a refused one.
+    expect(deniedDraftBlocks(stopped, sent)).toBe(sent)
+
+    const refused = new PromptDeniedError({ reason: "no tickets" })
+    expect(refused.cancelled).toBe(false)
+  })
+
   it("rejects a rerouted send as a busy turn, so the draft is queued", () => {
     expect(() =>
       admittedOrThrow({ kind: "rerouted", handle: "ph-1", display })

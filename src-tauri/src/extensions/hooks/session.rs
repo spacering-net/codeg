@@ -142,6 +142,15 @@ impl SessionMerge {
         self.refresh_mcp();
     }
 
+    /// Leaves out the servers `activation` declares: it was taken in as a
+    /// start in progress and is not published, so nothing of it can be
+    /// injected (and the result must not depend on it).
+    pub fn leave_out(&mut self, activation: &ActivationRef) {
+        self.servers
+            .retain(|server| server.activation != *activation);
+        self.refresh_mcp();
+    }
+
     /// The merged result: the owners of the injected servers join the
     /// participants in `deps`.
     pub fn finish(mut self) -> SessionOpenHookResult {
@@ -277,7 +286,7 @@ impl SessionMerge {
 /// servers of active extensions that declare some but do not handle the
 /// hook.
 pub async fn run(chain: &HookChain, input: SessionOpenInput) -> SessionOpenHookResult {
-    let run = ChainRun::start(chain, HookEvent::SessionOpenBefore);
+    let run = ChainRun::start(chain, HookEvent::SessionOpenBefore).await;
     let mut merge = SessionMerge::new(&run.set, &input);
     let payload = HookPayload::SessionOpenBefore(input);
     for participant in &run.participants {
@@ -310,6 +319,11 @@ pub async fn run(chain: &HookChain, input: SessionOpenInput) -> SessionOpenHookR
         if merge.result.deny.is_some() {
             break;
         }
+    }
+    // A resident start in progress when the chain began that is still not
+    // published: its servers cannot be injected.
+    for activation in run.unpublished(chain) {
+        merge.leave_out(&activation);
     }
     merge.finish()
 }

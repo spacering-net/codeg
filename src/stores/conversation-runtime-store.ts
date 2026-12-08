@@ -18,6 +18,7 @@ import type {
   ContentBlock,
   ConversationTurnsPage,
   DbConversationDetail,
+  FeedbackRewrite,
   MessageTurn,
   PlanEntryInfo,
   PromptOriginal,
@@ -552,6 +553,14 @@ type Action =
       original: PromptOriginal | null
     }
   | {
+      // A mid-turn note an extension rewrote, steered into the running turn:
+      // its mark, on the user turn the live message shows it as.
+      type: "SET_STEER_REWRITE"
+      conversationId: number
+      noteId: string
+      rewrite: FeedbackRewrite
+    }
+  | {
       type: "SET_LIVE_MESSAGE"
       conversationId: number
       liveMessage: LiveMessage | null
@@ -840,6 +849,9 @@ interface BuiltStreamingTurns {
 interface StreamingGroup {
   role: "assistant" | "user" | "system"
   blocks: MessageTurn["blocks"]
+  /** Overrides the positional id: a mid-turn steered message is the turn
+   *  `steeredTurnId` names, so its extension mark can find it. */
+  id?: string
   /**
    * Overrides the live message's start for this group. Only a `user` group sets
    * it, to the instant the message was actually sent (the note's `created_at`)
@@ -1203,6 +1215,12 @@ function mainProseContinuations(
 /** Prefix of every turn id minted from a live message below. */
 const LIVE_TURN_ID_PREFIX = "live-"
 
+/** The id of the user turn a live message shows mid-turn note `noteId` as
+ *  (a native steer), in runtime session `conversationId`. */
+export function steeredTurnId(conversationId: number, noteId: string): string {
+  return `${LIVE_TURN_ID_PREFIX}${conversationId}-steer-${noteId}`
+}
+
 /**
  * True for a turn this client streamed itself, which therefore has no name in
  * the agent's transcript yet. The backend cannot resolve such an id against its
@@ -1485,6 +1503,7 @@ export function buildStreamingTurnsFromLiveMessage(
     if (block.type === "steering") {
       groups.push({
         role: "user",
+        id: steeredTurnId(conversationId, block.id),
         // `blocks` is what the user actually sent and wins whenever it is
         // there; `text` is the composer's display form, which collapses
         // attachments into words, so falling back to it for a draft that had
@@ -1779,9 +1798,10 @@ export function buildStreamingTurnsFromLiveMessage(
     .filter((group) => group.blocks.length > 0)
     .map((group, i) => ({
       id:
-        i === 0
+        group.id ??
+        (i === 0
           ? `${LIVE_TURN_ID_PREFIX}${conversationId}-${liveMessage.id}`
-          : `${LIVE_TURN_ID_PREFIX}${conversationId}-${liveMessage.id}-${i}`,
+          : `${LIVE_TURN_ID_PREFIX}${conversationId}-${liveMessage.id}-${i}`),
       role: group.role,
       blocks: group.blocks,
       timestamp: group.timestamp ?? timestamp,
@@ -3608,6 +3628,33 @@ function reducer(
       }))
     }
 
+    case "SET_STEER_REWRITE": {
+      const current = state.byConversationId.get(action.conversationId)
+      if (!current) return state
+      const turnId = steeredTurnId(action.conversationId, action.noteId)
+      const { send_id: sendId, extensions, original } = action.rewrite
+      const known = current.promptRewrites?.get(sendId)
+      if (
+        current.promptSendIds?.get(turnId) === sendId &&
+        known &&
+        known.original === original &&
+        sameInstanceIds(known.extensions, extensions)
+      ) {
+        return state
+      }
+      const sendIds = new Map<string, string>(current.promptSendIds ?? [])
+      sendIds.set(turnId, sendId)
+      const rewrites = new Map<string, PromptRewriteRecord>(
+        current.promptRewrites ?? []
+      )
+      rewrites.set(sendId, { extensions, original })
+      return updateSessionInState(state, action.conversationId, (s) => ({
+        ...s,
+        promptSendIds: sendIds,
+        promptRewrites: rewrites,
+      }))
+    }
+
     case "SET_LIVE_MESSAGE": {
       const current = state.byConversationId.get(action.conversationId)
 
@@ -3957,6 +4004,14 @@ export interface RuntimeActions {
    * Once per send id; a failure leaves it unknown, to ask again later.
    */
   loadPromptOriginal: (conversationId: number, sendId: string) => Promise<void>
+  /** A mid-turn note an extension rewrote (`feedback_submitted` with a
+   *  `rewrite`), steered into the running turn: marks the user turn it shows
+   *  as, with the original the note carries (it has no stored one). */
+  noteSteerRewrite: (
+    conversationId: number,
+    noteId: string,
+    rewrite: FeedbackRewrite
+  ) => void
   applyBackgroundActivity: (
     conversationId: number,
     turns: MessageTurn[],
@@ -5910,6 +5965,13 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
           : { type: "APPEND_VIEWER_USER_TURN", conversationId, turn }
       ),
     loadPromptOriginal,
+    noteSteerRewrite: (conversationId, noteId, rewrite) =>
+      dispatch({
+        type: "SET_STEER_REWRITE",
+        conversationId,
+        noteId,
+        rewrite,
+      }),
     applyBackgroundActivity: (conversationId, turns, watermark) =>
       dispatch({
         type: "APPLY_BACKGROUND_ACTIVITY",

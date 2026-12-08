@@ -48,6 +48,9 @@ export class PromptDeniedError extends Error {
   /** What the person wrote, when the refused send was a held prompt's handle
    *  (CCR X3-3); `null` otherwise — the caller still has its own draft. */
   readonly original: PromptDisplayCopy | null
+  /** Not refused but stopped while it was admitted: nothing went out, and
+   *  there is no refusal to tell about. */
+  readonly cancelled: boolean
 
   constructor(denial: PromptDenial) {
     super(denial.reason)
@@ -55,6 +58,7 @@ export class PromptDeniedError extends Error {
     this.reason = denial.reason
     this.extension = denial.extension ?? null
     this.original = denial.original ?? null
+    this.cancelled = denial.cancelled ?? false
   }
 }
 

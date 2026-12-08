@@ -753,6 +753,9 @@ pub async fn open_worktree_folder_core(
         .await
         .map_err(AppCommandError::from)?;
     seed_worktree_alias(db, entry.id, &path).await;
+    // A worktree the branch menu just created (`git_worktree_add`) is
+    // announced now that it has a folder (plan §6.4, §7.6).
+    announce_registered_worktree(&path, entry.id, parent_id);
     folder_service::get_folder_by_id(&db.conn, entry.id)
         .await
         .map_err(AppCommandError::from)?
@@ -2255,22 +2258,16 @@ pub async fn git_worktree_add(
     // cannot release the guard while git is still adding the worktree.
     let created = admitted.path.clone();
     // `worktree.created` (plan §6.4, §7.6) once git made it, from the task
-    // (a caller that went away does not lose it); the folder is registered
-    // by the frontend afterwards, so it has no id yet.
+    // (a caller that went away does not lose it). The frontend registers the
+    // folder right after (`open_worktree_folder_core`), which announces it
+    // with its folder; without a registration it goes out after a while,
+    // folder unknown.
     let created_branch =
         codeg_extension::events::backend_events_enabled().then(|| branch_name.clone());
     tokio::spawn(async move {
         let result = git_worktree_add_at(path, branch_name, admitted.path.clone(), base).await;
         if let (Ok(()), Some(branch)) = (&result, created_branch) {
-            codeg_extension::events::emit_backend_event(
-                codeg_extension::events::BackendEvent::WorktreeCreated {
-                    folder_id: None,
-                    repository_folder_id: None,
-                    path: admitted.path.clone(),
-                    branch: Some(branch),
-                    origin: codeg_extension::hooks::Origin::User,
-                },
-            );
+            defer_worktree_created(admitted.path.clone(), branch);
         }
         drop(admitted);
         result
@@ -2278,6 +2275,78 @@ pub async fn git_worktree_add(
     .await
     .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))??;
     Ok(created)
+}
+
+/// How long a branch-menu worktree's `worktree.created` waits for the
+/// frontend to register its folder before it goes out without one.
+const WORKTREE_REGISTRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Branch-menu worktrees created but not registered as folders yet, by path:
+/// (ticket, branch). The ticket tells a re-creation at the same path apart.
+static PENDING_WORKTREES: LazyLock<std::sync::Mutex<HashMap<String, (u64, String)>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+static PENDING_WORKTREE_TICKETS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn pending_worktrees() -> std::sync::MutexGuard<'static, HashMap<String, (u64, String)>> {
+    PENDING_WORKTREES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Holds the `worktree.created` of the branch-menu worktree at `path` until
+/// its folder is registered ([`announce_registered_worktree`]), or emits it
+/// without a folder after [`WORKTREE_REGISTRATION_WAIT`].
+fn defer_worktree_created(path: String, branch: String) {
+    let ticket = PENDING_WORKTREE_TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    pending_worktrees().insert(path.clone(), (ticket, branch));
+    tokio::spawn(async move {
+        tokio::time::sleep(WORKTREE_REGISTRATION_WAIT).await;
+        let unregistered = {
+            let mut pending = pending_worktrees();
+            if pending.get(&path).is_some_and(|(held, _)| *held == ticket) {
+                pending.remove(&path)
+            } else {
+                None
+            }
+        };
+        if let Some((_, branch)) = unregistered {
+            emit_user_worktree_created(path, None, None, branch);
+        }
+    });
+}
+
+/// The registration of folder `folder_id` (parent `repository_folder_id`) at
+/// `path`: when the branch menu created a worktree there and its
+/// `worktree.created` is still held, it goes out now, naming the folder.
+fn announce_registered_worktree(path: &str, folder_id: i32, repository_folder_id: Option<i32>) {
+    let held = pending_worktrees().remove(path);
+    if let Some((_, branch)) = held {
+        emit_user_worktree_created(
+            path.to_owned(),
+            Some(folder_id),
+            repository_folder_id,
+            branch,
+        );
+    }
+}
+
+fn emit_user_worktree_created(
+    path: String,
+    folder_id: Option<i32>,
+    repository_folder_id: Option<i32>,
+    branch: String,
+) {
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::WorktreeCreated {
+            folder_id,
+            repository_folder_id,
+            path,
+            branch: Some(branch),
+            origin: codeg_extension::hooks::Origin::User,
+        },
+    );
 }
 
 /// `git worktree add -b <branch> <worktree_path> [<base>]` without asking the
@@ -9300,6 +9369,60 @@ branch refs/heads/main";
                 commit: None,
             }]
         );
+    }
+
+    fn user_worktree_created(
+        path: &str,
+        folder_id: Option<i32>,
+        repository_folder_id: Option<i32>,
+        branch: &str,
+    ) -> codeg_extension::events::BackendEvent {
+        codeg_extension::events::BackendEvent::WorktreeCreated {
+            folder_id,
+            repository_folder_id,
+            path: path.to_owned(),
+            branch: Some(branch.to_owned()),
+            origin: codeg_extension::hooks::Origin::User,
+        }
+    }
+
+    #[tokio::test]
+    async fn ext_branch_menu_worktree_created_names_the_registered_folder() {
+        let (recorder, _guard) = codeg_extension::events::capture::record();
+        let path = "/e2efix1/repo-cv-main-abc123";
+        defer_worktree_created(path.to_owned(), "cv-main-abc123".to_owned());
+        // Held until the folder exists.
+        assert!(recorder.take().is_empty());
+
+        announce_registered_worktree(path, 9, Some(3));
+        assert_eq!(
+            recorder.take(),
+            vec![user_worktree_created(
+                path,
+                Some(9),
+                Some(3),
+                "cv-main-abc123"
+            )]
+        );
+        // Registering it again (or any folder nobody waits for) announces
+        // nothing.
+        announce_registered_worktree(path, 9, Some(3));
+        assert!(recorder.take().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ext_branch_menu_worktree_created_goes_out_unregistered_after_the_wait() {
+        let (recorder, _guard) = codeg_extension::events::capture::record();
+        let path = "/e2efix1/repo-cv-main-def456";
+        defer_worktree_created(path.to_owned(), "cv-main-def456".to_owned());
+        tokio::time::sleep(WORKTREE_REGISTRATION_WAIT + std::time::Duration::from_secs(1)).await;
+        assert_eq!(
+            recorder.take(),
+            vec![user_worktree_created(path, None, None, "cv-main-def456")]
+        );
+        // A registration after that announces nothing more.
+        announce_registered_worktree(path, 9, Some(3));
+        assert!(recorder.take().is_empty());
     }
 }
 

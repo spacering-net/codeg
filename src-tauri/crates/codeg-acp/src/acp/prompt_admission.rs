@@ -754,7 +754,7 @@ pub async fn admit_prompt(
             request.blocks,
         )));
     }
-    let context = admission_context(
+    let (context, stops) = admission_context(
         manager,
         request.conn_id,
         request.folder_id,
@@ -772,17 +772,45 @@ pub async fn admit_prompt(
     .await;
     // Whether it went through or not, this send stands in for them.
     release_prompt_handles(request.source.supersedes());
+    if request.kind == PromptKind::Prompt && stopped_since(manager, request.conn_id, stops).await {
+        return Ok(AdmissionDecision::Deny(stopped_denial()));
+    }
     Ok(decision)
 }
 
+/// Whether `conn_id` was stopped (`ConnectionManager::cancel`, `stop_work`)
+/// since its stop count read `stops`: a prompt stopped while the extensions
+/// admitted it is void (plan §7.1, §7.3) — the person asked for nothing to
+/// go out. A connection that is gone is not: the send fails on its own.
+async fn stopped_since(manager: &ConnectionManager, conn_id: &str, stops: u64) -> bool {
+    let Some(state) = manager.get_state(conn_id).await else {
+        return false;
+    };
+    let now = state.read().await.admission_cancels;
+    now != stops
+}
+
+/// What a prompt stopped while it was admitted comes to: nothing sent, the
+/// draft back with the sender ([`PromptDenial::cancelled`]).
+fn stopped_denial() -> PromptDenial {
+    PromptDenial {
+        reason: "Stopped before it was sent".to_string(),
+        extension: None,
+        original: None,
+        cancelled: true,
+    }
+}
+
 /// What `conn_id`'s `prompt.before` input names: its agent, and its bound row
-/// and folder (or, before the first link, the ones the caller names).
+/// and folder (or, before the first link, the ones the caller names). Also
+/// the connection's stop count as the admission begins
+/// ([`stopped_since`]).
 async fn admission_context(
     manager: &ConnectionManager,
     conn_id: &str,
     folder_id: Option<i32>,
     conversation_id: Option<i32>,
-) -> Result<AdmissionContext, AdmissionError> {
+) -> Result<(AdmissionContext, u64), AdmissionError> {
     let state = manager
         .get_state(conn_id)
         .await
@@ -793,8 +821,9 @@ async fn admission_context(
         conversation_id: s.conversation_id.or(conversation_id),
         folder_id: s.folder_id.or(folder_id),
     };
+    let stops = s.admission_cancels;
     drop(s);
-    Ok(context)
+    Ok((context, stops))
 }
 
 /// The chain for one draft, applied: the part of admission that needs no
@@ -1006,6 +1035,7 @@ fn apply_result(
             reason,
             extension: Some(denial.instance),
             original: None,
+            cancelled: false,
         });
     }
 
@@ -1066,6 +1096,7 @@ fn apply_result(
             reason: "an extension left nothing to send".to_string(),
             extension,
             original: None,
+            cancelled: false,
         });
     }
 
@@ -1548,7 +1579,7 @@ async fn readmit_draft(
             original,
         )));
     }
-    let context = admission_context(
+    let (context, stops) = admission_context(
         manager,
         conn_id,
         previous.folder_id,
@@ -1556,7 +1587,11 @@ async fn readmit_draft(
     )
     .await?;
     let hooks = crate::acp::ext_bridge::current().hooks.clone();
-    Ok(admit_with(hooks.as_ref(), kind, source, original, &context).await)
+    let decision = admit_with(hooks.as_ref(), kind, source, original, &context).await;
+    if kind == PromptKind::Prompt && stopped_since(manager, conn_id, stops).await {
+        return Ok(AdmissionDecision::Deny(stopped_denial()));
+    }
+    Ok(decision)
 }
 
 /// Use an admission's result inside the revocation gate (plan §7.1): check

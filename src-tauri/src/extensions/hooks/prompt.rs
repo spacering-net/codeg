@@ -39,7 +39,7 @@ fn deny_send(result: &mut PromptHookResult, denial: HookDenial) {
 
 /// Runs `prompt.before` and merges the result.
 pub async fn run(chain: &HookChain, input: PromptBeforeInput) -> PromptHookResult {
-    let run = ChainRun::start(chain, HookEvent::PromptBefore);
+    let run = ChainRun::start(chain, HookEvent::PromptBefore).await;
     let mut result = PromptHookResult::default();
     let original_order: Vec<String> = input
         .attachments

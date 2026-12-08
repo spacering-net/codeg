@@ -157,7 +157,7 @@ async fn run_worktree_create(
     chain: &HookChain,
     mut input: WorktreeCreateInput,
 ) -> WorktreeCreateHookResult {
-    let run = ChainRun::start(chain, HookEvent::WorktreeCreateBefore);
+    let run = ChainRun::start(chain, HookEvent::WorktreeCreateBefore).await;
     let mut result = WorktreeCreateHookResult::default();
     let mut merged = Redirect::default();
     for participant in &run.participants {
@@ -210,7 +210,7 @@ async fn run_workspace_open(
     chain: &HookChain,
     mut input: WorkspaceOpenInput,
 ) -> WorkspaceOpenHookResult {
-    let run = ChainRun::start(chain, HookEvent::WorkspaceOpenBefore);
+    let run = ChainRun::start(chain, HookEvent::WorkspaceOpenBefore).await;
     let mut result = WorkspaceOpenHookResult::default();
     let mut merged = Redirect::default();
     for participant in &run.participants {
@@ -260,7 +260,7 @@ async fn run_conversation_create(
     chain: &HookChain,
     mut input: ConversationCreateInput,
 ) -> ConversationCreateHookResult {
-    let run = ChainRun::start(chain, HookEvent::ConversationCreateBefore);
+    let run = ChainRun::start(chain, HookEvent::ConversationCreateBefore).await;
     let mut result = ConversationCreateHookResult::default();
     for participant in &run.participants {
         let payload = HookPayload::ConversationCreateBefore(input.clone());

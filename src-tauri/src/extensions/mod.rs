@@ -82,6 +82,7 @@ use codeg_extension::ExtError;
 use codeg_harness::harness::extensions::{
     harness_from_env, ExtensionInstaller, InstallerDeps, Sources, StandardSources,
 };
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -101,7 +102,7 @@ use self::events::{EventDeps, EventProjection};
 use self::frame::{FrameDeps, FrameRegistry};
 use self::gateway::{Gateway, GatewayDeps};
 use self::git_credentials::ForgeGitCredentials;
-use self::hooks::{AutoAnswerLookup, HandlerLookup, HookChain, HookChainDeps};
+use self::hooks::{AutoAnswerLookup, HandlerLookup, HookChain, HookChainDeps, StartingLookup};
 use self::late::{LateDevLinkReload, LateDispatcher};
 use self::mcp_relay::{McpRelay, McpRelayDeps};
 use self::runtime::coordinator::{ActivationBoard, Coordinator, CoordinatorDeps};
@@ -312,6 +313,12 @@ pub struct ExtensionHost {
     agent_catalog: Arc<ActiveAgentCatalog>,
     git_credentials: Arc<ForgeGitCredentials>,
     lifecycle_state: Mutex<LifecycleState>,
+    /// `true` while Codeg's own start of the enabled extensions may still be
+    /// ahead or running (from construction with the switch on, and during
+    /// every run's startup sequence): the hook chain waits for it (plan
+    /// §7.1). Cleared when that sequence ended, either way, when the switch
+    /// is off at `start`, and at shutdown.
+    booting: watch::Sender<bool>,
     /// Serializes `start`, the switch watcher's reactions and `shutdown`
     /// (held across their awaits on purpose: two of them interleaving could
     /// start what the other is stopping).
@@ -403,12 +410,21 @@ impl ExtensionHost {
                 coordinator.handlers(activation)
             })
         };
+        let starting: StartingLookup = {
+            let coordinator = Arc::clone(&coordinator);
+            Arc::new(move || coordinator.starting())
+        };
+        // With the switch on, the extensions start right after construction
+        // (`start`): until then nobody knows who will take part.
+        let (booting, booting_now) = watch::channel(switch.is_on());
         let hooks = HookChain::new(HookChainDeps {
             switch: switch.clone(),
             gate: Arc::clone(&gate),
             activations: Arc::clone(&activations),
             lifecycle: Arc::clone(&lifecycle),
             handlers,
+            starting,
+            booting: booting_now,
             auto_answer: Arc::clone(&auto_answer),
             logs: Arc::clone(&log_sink),
         });
@@ -502,6 +518,7 @@ impl ExtensionHost {
             agent_catalog,
             git_credentials,
             lifecycle_state: Mutex::new(LifecycleState::default()),
+            booting,
             transition: tokio::sync::Mutex::new(()),
         })
     }
@@ -599,9 +616,11 @@ impl ExtensionHost {
         self.spawn_switch_watcher();
         let _transition = self.transition.lock().await;
         if self.is_shutting_down() {
+            self.booting.send_replace(false);
             return Err(HostError::ShuttingDown);
         }
         if !self.is_enabled() {
+            self.booting.send_replace(false);
             tracing::info!(
                 target: "codeg_lib::extensions",
                 "[extensions] Experimental: Extensions is off; nothing to start"
@@ -627,6 +646,8 @@ impl ExtensionHost {
             state.shutting_down = true;
             (state.watcher.take(), state.watcher_task.take(), state.ran)
         };
+        // Nothing starts any more: no chain waits for it.
+        self.booting.send_replace(false);
         // First thing on every exit path, synchronously: nothing new starts.
         self.coordinator.begin_shutdown();
         if let Some(token) = &watcher {
@@ -819,6 +840,7 @@ impl ExtensionHost {
         {
             let mut state = self.state();
             if state.shutting_down {
+                self.booting.send_replace(false);
                 return Err(HostError::ShuttingDown);
             }
             if state.run.is_some() {
@@ -832,6 +854,10 @@ impl ExtensionHost {
             state.run = Some(run);
             state.tasks = tasks;
         }
+        // Until the startup sequence below ended, either way (also when this
+        // future is dropped): hook chains wait for it (plan §7.1).
+        self.booting.send_replace(true);
+        let _booted = BootEnd(&self.booting);
         // The interface language for what is built where nothing may await
         // (model tool descriptions), before anything is activated.
         self.services.interface_locale().await;
@@ -865,6 +891,8 @@ impl ExtensionHost {
             let mut state = self.state();
             (state.run.take(), std::mem::take(&mut state.tasks))
         };
+        // The switch is off or Codeg is closing: nothing starts.
+        self.booting.send_replace(false);
         let Some(run) = run else {
             return;
         };
@@ -931,6 +959,16 @@ impl ExtensionHost {
             }
         });
         self.state().watcher_task = Some(task);
+    }
+}
+
+/// Clears the host's `booting` flag when dropped: the run's startup
+/// sequence ended (or its future was dropped).
+struct BootEnd<'a>(&'a watch::Sender<bool>);
+
+impl Drop for BootEnd<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
     }
 }
 

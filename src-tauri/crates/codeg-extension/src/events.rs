@@ -769,6 +769,23 @@ pub enum BackendEvent {
         /// Who created it, when the emitter knows.
         origin: Option<Origin>,
     },
+    /// A permission request entered the permission queue to be decided by
+    /// extensions first, before any card shows (`permission.requested`; plan
+    /// §6.4, §7.4 step 2). A request that goes straight to a card is
+    /// announced from the ACP bus instead; the sink announces each request
+    /// once, in order with the session's other ACP events (its
+    /// `permission.resolved` comes later).
+    PermissionRequested {
+        /// The ACP connection the request came on.
+        connection_id: String,
+        /// The request's id.
+        request_id: String,
+        /// The tool call, as on the request's card (ACP field names:
+        /// `toolCallId`, `kind`, `title`, `locations`, `rawInput`).
+        tool_call: Value,
+        /// The options the agent offers.
+        options: Vec<PermissionOption>,
+    },
 }
 
 impl BackendEvent {
@@ -787,6 +804,7 @@ impl BackendEvent {
             BackendEvent::WorktreeCreated { .. } => EventName::WorktreeCreated,
             BackendEvent::WorktreeArchived { .. } => EventName::WorktreeArchived,
             BackendEvent::ConversationCreated { .. } => EventName::ConversationCreated,
+            BackendEvent::PermissionRequested { .. } => EventName::PermissionRequested,
         }
     }
 }

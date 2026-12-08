@@ -2433,6 +2433,12 @@ pub struct PromptDenial {
     /// its own draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<PromptDisplayCopy>,
+    /// Not refused but stopped: the connection was cancelled (`acp_cancel`)
+    /// while the extensions admitted the send, which is then void (plan
+    /// §7.1, §7.3). Nothing went out; the composer takes the draft back
+    /// without a refusal notice. `false` for every refusal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
 }
 
 /// What became of one prompt send: every `ConnectionManager` prompt entry
@@ -2542,15 +2548,28 @@ mod prompt_outcome_tests {
             reason: "no".into(),
             extension: None,
             original: None,
+            cancelled: false,
         });
         assert_eq!(
             serde_json::to_value(&anonymous).unwrap(),
             json!({ "kind": "denied", "reason": "no" })
         );
+        // A send stopped while it was admitted says so; a refusal never does.
+        let stopped = PromptSendOutcome::Denied(PromptDenial {
+            reason: "Stopped before it was sent".into(),
+            extension: None,
+            original: None,
+            cancelled: true,
+        });
+        let wire = serde_json::to_value(&stopped).unwrap();
+        assert_eq!(wire["cancelled"], json!(true));
+        let back: PromptSendOutcome = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, stopped);
         let named = PromptSendOutcome::Denied(PromptDenial {
             reason: "no".into(),
             extension: Some(guard()),
             original: None,
+            cancelled: false,
         });
         assert_eq!(
             serde_json::to_value(&named).unwrap(),
@@ -2566,6 +2585,7 @@ mod prompt_outcome_tests {
             original: Some(PromptDisplayCopy::of_blocks(&[PromptInputBlock::Text {
                 text: "fix PROJ-1".into(),
             }])),
+            cancelled: false,
         });
         let wire = serde_json::to_value(&refused).unwrap();
         assert_eq!(
@@ -2592,6 +2612,7 @@ mod prompt_outcome_tests {
                 reason: "no".into(),
                 extension: None,
                 original: None,
+                cancelled: false,
             })
         );
     }
@@ -2614,6 +2635,7 @@ mod prompt_outcome_tests {
             reason: "secrets".into(),
             extension: Some(guard()),
             original: None,
+            cancelled: false,
         });
         assert!(matches!(
             denied.into_result(),

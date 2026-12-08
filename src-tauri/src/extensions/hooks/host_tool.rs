@@ -14,7 +14,7 @@ use super::HookChain;
 
 /// Runs `hostTool.before` and merges the result.
 pub async fn run(chain: &HookChain, input: HostToolBeforeInput) -> HostToolHookResult {
-    let run = ChainRun::start(chain, HookEvent::HostToolBefore);
+    let run = ChainRun::start(chain, HookEvent::HostToolBefore).await;
     let mut result = HostToolHookResult::default();
     let payload = HookPayload::HostToolBefore(input);
     for participant in &run.participants {

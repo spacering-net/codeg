@@ -69,6 +69,26 @@ pub struct FeedbackItem {
     /// images identically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<crate::acp::types::UserMessageBlock>>,
+    /// Set when an extension's `prompt.before` rewrote the note before it
+    /// went out (extensions plan §7.3 "显示"): `text` and `blocks` are then
+    /// the approved copy. `None` for every note no extension rewrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<FeedbackRewrite>,
+}
+
+/// How an extension rewrote a feedback note: what a prompt's
+/// `prompt_rewritten` event says, plus the person's own text. A steered or
+/// pulled note has no `prompt_rewrites` row (plan deltas D84), so the
+/// original rides the note itself, for "rewritten by … · view original" for
+/// as long as the note is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackRewrite {
+    /// The send id of the note's `send-ref v1` frame.
+    pub send_id: String,
+    /// The rewriting extension instances, in chain order.
+    pub extensions: Vec<codeg_extension::InstanceId>,
+    /// What the person wrote (its text blocks joined with a blank line).
+    pub original: String,
 }
 
 impl FeedbackItem {
@@ -86,6 +106,7 @@ impl FeedbackItem {
             status: FeedbackStatus::Pending,
             delivered_at: None,
             blocks: None,
+            rewrite: None,
         }
     }
 
@@ -118,6 +139,7 @@ impl FeedbackItem {
             status: FeedbackStatus::Delivered,
             delivered_at: Some(at),
             blocks,
+            rewrite: None,
         }
     }
 }

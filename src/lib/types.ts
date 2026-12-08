@@ -6667,6 +6667,21 @@ export interface FeedbackItem {
    *  words about an image. Backend-projected by `user_blocks_from_prompt`
    *  after hydration, the same shape `user_message` broadcasts. */
   blocks?: UserMessageBlock[] | null
+  /** Set when an extension rewrote the note before it went out (extensions
+   *  plan §7.3): `text`/`blocks` are then the approved copy. Absent for every
+   *  note no extension rewrote. */
+  rewrite?: FeedbackRewrite | null
+}
+
+/** How an extension rewrote a feedback note (Rust `FeedbackRewrite`). The
+ *  person's own text rides the note: a note has no stored original to ask
+ *  `acp_get_prompt_original` for. */
+export interface FeedbackRewrite {
+  send_id: string
+  /** The rewriting extension instances, in chain order. */
+  extensions: InstanceId[]
+  /** What the person wrote. */
+  original: string
 }
 
 /** An opaque one-time prompt admission handle (Rust `PromptHandle`). Only the
@@ -6696,6 +6711,10 @@ export interface PromptDenial {
    *  for a send by a held prompt's handle, whose queue row showed the
    *  approved display copy. Absent for every other refusal. */
   original?: PromptDisplayCopy | null
+  /** Not refused but stopped: the connection was cancelled while the
+   *  extensions admitted the send (plan §7.1, §7.3). Nothing went out; the
+   *  draft goes back without a refusal notice. Absent for every refusal. */
+  cancelled?: boolean
 }
 
 /** What `acp_prompt` answers (Rust `PromptSendOutcome`). With the

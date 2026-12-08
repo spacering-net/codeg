@@ -1068,6 +1068,46 @@ impl ConnectionManager {
         .await
     }
 
+    /// [`Self::spawn_agent`] for a saved conversation being opened (a
+    /// resume from history, or a conversation created before its first
+    /// prompt): `session.open.before` and the extensions' session events are
+    /// told `conversation_id` and `folder_id`. The row is still bound to the
+    /// connection by its first prompt, as before.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_agent_for_conversation(
+        &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        session_id: Option<String>,
+        runtime_env: BTreeMap<String, String>,
+        owner_window_label: String,
+        emitter: EventEmitter,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+        conversation_id: Option<i32>,
+        folder_id: Option<i32>,
+    ) -> Result<String, AcpError> {
+        self.spawn_agent_seeded(
+            purpose,
+            agent_type,
+            working_dir,
+            session_id,
+            runtime_env,
+            owner_window_label,
+            emitter,
+            preferred_mode_id,
+            preferred_config_values,
+            crate::acp::connection::SpawnSeed {
+                conversation_id,
+                folder_id,
+                ..Default::default()
+            },
+        )
+        .await
+        .map(|outcome| outcome.connection_id)
+    }
+
     /// A fresh connection for the root of a `codeg-cli` run, marked as the
     /// run's from the moment it exists — before its agent starts, so the
     /// codeg-mcp it is given knows the run ([`crate::cli_run::RootSeed`]).
@@ -1220,6 +1260,8 @@ impl ConnectionManager {
                 working_dir: working_dir.as_deref(),
                 session_id: session_id.as_deref(),
                 owner_window_label: &owner_window_label,
+                conversation_id: seed.conversation_id,
+                folder_id: seed.folder_id,
             })
             .await?
         } else {
@@ -3501,6 +3543,12 @@ impl ConnectionManager {
                 conn.emitter.clone(),
             )
         };
+        // A prompt the extensions are still admitting is void from here
+        // (plan §7.1, §7.3): stopping covers what has not gone out yet.
+        {
+            let mut s = state_arc.write().await;
+            s.admission_cancels = s.admission_cancels.wrapping_add(1);
+        }
         cmd_tx
             .send(command)
             .await
@@ -5323,6 +5371,17 @@ impl ConnectionManager {
                 }
             }
         }
+        // The note's rewrite mark (plan §7.3 "显示"): who rewrote it and what
+        // the person wrote. Carried by the note itself, which has no
+        // `prompt_rewrites` row (plan deltas D84).
+        let rewrite = admission
+            .as_ref()
+            .and_then(|admitted| admitted.rewrite.as_ref())
+            .map(|rewrite| crate::acp::feedback::FeedbackRewrite {
+                send_id: rewrite.send_id.clone(),
+                extensions: rewrite.extensions.clone(),
+                original: rewrite.original_text.clone(),
+            });
         // Admitted: the note goes as what the extensions approved — its text
         // is the display copy (what the note records and every viewer sees),
         // its blocks the approved visible blocks whenever a draft carried
@@ -5377,6 +5436,7 @@ impl ConnectionManager {
                 blocks,
                 expect_turns_completed,
                 admission.clone(),
+                rewrite,
             )
             .await
         } else if blocks.is_some() {
@@ -5392,11 +5452,12 @@ impl ConnectionManager {
             // turn's prompt.
             Err(AcpError::NoActiveTurn)
         } else {
-            let item = FeedbackItem::new_pending(
+            let mut item = FeedbackItem::new_pending(
                 uuid::Uuid::new_v4().to_string(),
                 text,
                 chrono::Utc::now(),
             );
+            item.rewrite = rewrite;
             // An admitted note keeps its admission (wire payload, original,
             // activations) beside it, keyed by its id — kept inside the gate
             // below, under the session's write guard and right before the
@@ -5489,6 +5550,8 @@ impl ConnectionManager {
         // The steer's admission, if one ran: its frames ride the command, and
         // its result is used inside the revocation gate with the enqueue.
         admission: Option<PromptAdmission>,
+        // Its rewrite mark, when an extension rewrote it.
+        rewrite: Option<crate::acp::feedback::FeedbackRewrite>,
     ) -> Result<FeedbackItem, AcpError> {
         // Cheap pre-flight, NOT the authoritative check (that's the loop's
         // idle arm replying `NoActiveTurn`): skip the round-trip when no turn
@@ -5656,12 +5719,13 @@ impl ConnectionManager {
                         state.write().await.native_steering_available = false;
                     }
                 }
-                let item = FeedbackItem::new_delivered(
+                let mut item = FeedbackItem::new_delivered(
                     uuid::Uuid::new_v4().to_string(),
                     text,
                     created_at,
                     record_blocks,
                 );
+                item.rewrite = rewrite;
                 // Ungated on purpose — see the invariant on this fn's doc.
                 emit_with_state(
                     &state,

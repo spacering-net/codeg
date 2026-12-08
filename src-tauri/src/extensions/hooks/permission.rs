@@ -98,7 +98,7 @@ fn finish(result: &mut PermissionHookResult) {
 
 /// Runs `permission.request` and merges the result.
 pub async fn run(chain: &HookChain, input: PermissionRequestInput) -> PermissionHookResult {
-    let mut run = ChainRun::start(chain, HookEvent::PermissionRequest);
+    let mut run = ChainRun::start(chain, HookEvent::PermissionRequest).await;
     // An instance whose "answer permissions automatically" switch is off is
     // not asked and is not a dependency of the result. The switch can move
     // while the chain runs: `step` asks it again before every dispatch

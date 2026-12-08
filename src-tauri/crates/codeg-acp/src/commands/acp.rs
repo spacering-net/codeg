@@ -12389,6 +12389,8 @@ pub struct ConnectSelection {
     pub config_values: BTreeMap<String, String>,
     /// The conversation row resolved for this connect; `None` for a draft.
     pub row_id: Option<i32>,
+    /// That row's folder; `None` without a row.
+    pub folder_id: Option<i32>,
     /// The row's pending composer mode, restored onto the connection.
     pub composer_mode_id: Option<String>,
 }
@@ -12425,6 +12427,7 @@ pub async fn resolve_connect_selection(
         mode_id: client_mode_id,
         config_values: client_config_values,
         row_id: None,
+        folder_id: None,
         composer_mode_id: None,
     };
     let _guard = manager.selection.lock().await;
@@ -12483,6 +12486,7 @@ async fn resolve_connect_selection_tx(
             mode_id: stored.mode_id,
             config_values: stored.config_values,
             row_id: Some(row.id),
+            folder_id: Some(row.folder_id),
             composer_mode_id: stored.composer_mode_id,
         });
     }
@@ -12502,11 +12506,13 @@ async fn resolve_connect_selection_tx(
                 mode_id: mode,
                 config_values: values,
                 row_id: Some(row.id),
+                folder_id: Some(row.folder_id),
                 composer_mode_id: None,
             }
         } else {
             ConnectSelection {
                 row_id: Some(row.id),
+                folder_id: Some(row.folder_id),
                 ..Default::default()
             }
         }
@@ -12518,11 +12524,13 @@ async fn resolve_connect_selection_tx(
         if automation.is_some() {
             ConnectSelection {
                 row_id: Some(row.id),
+                folder_id: Some(row.folder_id),
                 ..Default::default()
             }
         } else {
             ConnectSelection {
                 row_id: Some(row.id),
+                folder_id: Some(row.folder_id),
                 ..client.clone()
             }
         }
@@ -12613,8 +12621,10 @@ pub async fn spawn_and_bind_conversation_selection(
         client_config_values,
     )
     .await;
+    // The resolved row (and its folder) are told to `session.open.before`
+    // and the extensions' session events; binding is unchanged (below).
     let connection_id = manager
-        .spawn_agent(
+        .spawn_agent_for_conversation(
             crate::acp::ext_launch::LaunchPurpose::Session,
             agent_type,
             working_dir,
@@ -12624,6 +12634,8 @@ pub async fn spawn_and_bind_conversation_selection(
             emitter,
             selection.mode_id.clone(),
             selection.config_values.clone(),
+            selection.row_id,
+            selection.folder_id,
         )
         .await?;
     // Before returning, so a setter right after connect finds the binding.
@@ -12691,6 +12703,8 @@ mod connect_selection_tests {
         assert_eq!(sel.mode_id, None);
         assert_eq!(sel.config_values, values);
         assert_eq!(sel.row_id, Some(conv.id));
+        // The row's folder rides along for `session.open.before`.
+        assert_eq!(sel.folder_id, Some(folder));
         assert_eq!(sel.composer_mode_id.as_deref(), Some("plan"));
     }
 

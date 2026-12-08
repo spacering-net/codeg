@@ -369,7 +369,8 @@ describe("in-flight partial suppression vs. a message sent mid-turn", () => {
       [
         "persisted:u1",
         `streaming:live-${CID}-lm`,
-        `streaming:live-${CID}-lm-1`,
+        // The steered message is the turn its note names (`steeredTurnId`).
+        `streaming:live-${CID}-steer-n1`,
         `streaming:live-${CID}-lm-2`,
       ]
     )

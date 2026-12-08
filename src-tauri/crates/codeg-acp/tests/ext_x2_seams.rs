@@ -437,6 +437,53 @@ async fn admission_runs_without_the_prompt_lock() {
     assert_eq!(conn.prompts().len(), 1, "only the fast prompt went out");
 }
 
+#[tokio::test(start_paused = true)]
+async fn admission_stopped_while_admitting_sends_nothing() {
+    let (_serial, h) = setup().await;
+    let by = publish(h, "acme.slow", "s1");
+    h.hooks.on_prompt(prompt_replaced(&by, "fix it (approved)"));
+    let mut conn = connection("x2-stop-admitting", false).await;
+    h.hooks
+        .delay(HookEvent::PromptBefore, Duration::from_secs(8));
+    let base = calls(h);
+    let sending = tokio::spawn({
+        let mgr = conn.mgr.clone();
+        let id = conn.id.clone();
+        async move {
+            mgr.send_prompt(&id, vec![text("fix it")], PromptSource::user())
+                .await
+        }
+    });
+    until_called(h, base + 1).await;
+    // The chain is still running: the person stops.
+    conn.mgr
+        .cancel(&conn.db.conn, &conn.id)
+        .await
+        .expect("stopped");
+    let outcome = sending.await.expect("joined").expect("answered");
+    match outcome {
+        PromptSendOutcome::Denied(denial) => {
+            assert!(denial.cancelled, "stopped, not refused");
+            assert_eq!(denial.extension, None);
+        }
+        other => panic!("expected the send to be void, got {other:?}"),
+    }
+    // Nothing went out once the chain was through, and no turn started.
+    assert!(conn.prompts().is_empty());
+    assert!(!conn.turn_in_flight().await);
+
+    // A send after the stop goes out as usual.
+    h.hooks.delay(HookEvent::PromptBefore, Duration::ZERO);
+    let sent = conn
+        .mgr
+        .send_prompt(&conn.id, vec![text("fix it")], PromptSource::user())
+        .await
+        .expect("sent");
+    assert!(matches!(sent, PromptSendOutcome::Admitted { .. }));
+    assert_eq!(conn.prompts().len(), 1);
+    revoke(h, &by);
+}
+
 #[tokio::test]
 async fn admission_keeps_the_turn_in_flight_invariant() {
     let (_serial, h) = setup().await;
@@ -771,10 +818,50 @@ async fn admission_steer_is_admitted_before_the_precheck() {
     );
     match outcome {
         FeedbackSubmitOutcome::Submitted { item } => {
-            assert_eq!(item.status, FeedbackStatus::Delivered)
+            assert_eq!(item.status, FeedbackStatus::Delivered);
+            // Hidden context only: what the person sees is unchanged.
+            assert_eq!(item.rewrite, None);
         }
         other => panic!("expected a delivered steer, got {other:?}"),
     }
+    revoke(h, &by);
+}
+
+#[tokio::test]
+async fn admission_rewritten_steer_note_carries_its_rewrite_mark() {
+    let (_serial, h) = setup().await;
+    let by = publish(h, "acme.tone", "t1");
+    h.hooks
+        .on_prompt(prompt_replaced(&by, "please use the v2 API"));
+    let conn = connection("x2-steer-mark", false).await;
+    conn.set_channels(true, false).await;
+    conn.set_turn(true).await;
+    let Conn {
+        mgr,
+        db: _db,
+        rx,
+        id,
+        ..
+    } = conn;
+    let answering = answer_steer(rx, Ok(SteerOutcome::Injected));
+    let outcome = mgr
+        .submit_feedback(&id, "use v2".into(), None)
+        .await
+        .expect("answered");
+    let (blocks, _frames, _rx) = answering.await.expect("answered the steer");
+    assert_eq!(blocks, vec![text("please use the v2 API")]);
+    let item = match outcome {
+        FeedbackSubmitOutcome::Submitted { item } => item,
+        other => panic!("expected a delivered steer, got {other:?}"),
+    };
+    assert_eq!(item.status, FeedbackStatus::Delivered);
+    assert_eq!(item.text, "please use the v2 API");
+    let mark = item
+        .rewrite
+        .expect("a rewritten steer carries its mark (plan §7.3)");
+    assert_eq!(mark.extensions, vec![by.instance.clone()]);
+    assert_eq!(mark.original, "use v2");
+    assert!(!mark.send_id.is_empty());
     revoke(h, &by);
 }
 
@@ -1116,6 +1203,14 @@ async fn admission_pull_feedback_is_admitted_when_queued_as_feedback() {
         item.text, "use v2\n\n(PROJ-1)",
         "the note shows the display copy"
     );
+    // It says an extension rewrote it, and keeps what the person wrote.
+    let mark = item
+        .rewrite
+        .as_ref()
+        .expect("a rewritten note carries its mark");
+    assert_eq!(mark.extensions, vec![by.instance.clone()]);
+    assert_eq!(mark.original, "use v2");
+    assert!(!mark.send_id.is_empty());
     // What the agent pulls: the approved text and its context frame.
     let pending = conn.mgr.read_pending_feedback(&conn.id).await;
     let handed = prompt_admission::recheck_pending_feedback(&conn.id, pending).await;

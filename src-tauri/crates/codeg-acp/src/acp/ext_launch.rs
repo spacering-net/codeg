@@ -112,6 +112,12 @@ pub struct LaunchRequest<'a> {
     /// a window label, …): what the hook's `origin` is told from
     /// ([`launch_origin`]).
     pub owner_window_label: &'a str,
+    /// The saved conversation the launch is for, when the caller knows it
+    /// (opening a conversation from history); `None` for a draft, whose row
+    /// the first prompt creates.
+    pub conversation_id: Option<i32>,
+    /// That conversation's folder, when known.
+    pub folder_id: Option<i32>,
 }
 
 /// The extensions' part of one agent launch: decided by the manager before
@@ -264,11 +270,14 @@ pub(crate) async fn open_session_with(
 ) -> Result<LaunchExtensions, AcpError> {
     let input = SessionOpenInput {
         agent: request.agent_type.as_wire().into_owned(),
-        // Neither is known yet: the conversation is bound by the first
-        // prompt, after the launch.
-        folder_id: None,
-        conversation_id: None,
+        // Known when the caller opens a saved conversation (a resume from
+        // history); a draft's row is created by its first prompt, after the
+        // launch.
+        folder_id: request.folder_id.map(|id| id.to_string()),
+        conversation_id: request.conversation_id.map(|id| id.to_string()),
         working_dir: request.working_dir.map(str::to_owned),
+        // Resume or load is the agent's choice, made in its handshake after
+        // this hook (by the capabilities it advertises): `resume` for both.
         reason: if request.session_id.is_some() {
             SessionOpenReason::Resume
         } else {
@@ -1134,6 +1143,8 @@ mod tests {
             working_dir: Some("/work/repo"),
             session_id,
             owner_window_label: "main",
+            conversation_id: None,
+            folder_id: None,
         }
     }
 
@@ -1263,6 +1274,30 @@ mod tests {
         assert_eq!(input.agent, "claude_code");
         assert_eq!(input.working_dir.as_deref(), Some("/work/repo"));
         assert_eq!(input.origin, Origin::User);
+        assert_eq!(input.conversation_id, None);
+        assert_eq!(input.folder_id, None);
+    }
+
+    #[tokio::test]
+    async fn ext_launch_resume_of_a_saved_conversation_names_it() {
+        let hooks = FakeHooks::new();
+        let issuer = FakeMcpLaunchIssuer::new(4100);
+        let bridge = bridge(&hooks, &issuer);
+        let resumed = LaunchRequest {
+            conversation_id: Some(42),
+            folder_id: Some(7),
+            ..request(Some("sid-1"))
+        };
+        open_session_with(&bridge, resumed, Some(Path::new(CLI)))
+            .await
+            .expect("a neutral launch");
+        let calls = hooks.calls();
+        let codeg_extension::testing::HookCall::SessionOpen(input) = &calls[0] else {
+            panic!("the first call is session.open.before");
+        };
+        assert_eq!(input.reason, SessionOpenReason::Resume);
+        assert_eq!(input.conversation_id.as_deref(), Some("42"));
+        assert_eq!(input.folder_id.as_deref(), Some("7"));
     }
 
     #[test]

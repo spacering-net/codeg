@@ -20,10 +20,11 @@ use codeg_extension::runtime::{
 use codeg_extension::ExtErrorCode;
 use codeg_history::acp::agent_mentions::ROUTE_FRAME_SEPARATOR;
 use serde_json::Value;
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{HandlerLookup, HookChain};
+use super::{HandlerLookup, HookChain, HookChainDeps};
 
 /// The whole chain's budget (10 s).
 pub const CHAIN_BUDGET: Duration = codeg_extension::protocol::HOOK_CHAIN_BUDGET;
@@ -86,6 +87,53 @@ pub fn participants(
             Some(Participant { active, hook })
         })
         .collect()
+}
+
+/// The activations a chain sees: the published ones, plus the resident ones
+/// whose start is in progress (plan §7.1), which replace their instance's
+/// entry (a start begins only once the instance has no current activation,
+/// so a different entry there is one the gate already revoked and the board
+/// has not dropped yet). Also returns the activations taken in that way that
+/// are not published.
+///
+/// The starts are read before the board: a start lists its activation until
+/// after it published it, so one that finishes between the two reads is on
+/// the board by then.
+pub(super) fn snapshot(deps: &HookChainDeps) -> (Arc<ActivationSet>, Vec<ActivationRef>) {
+    let starting = (deps.starting.as_ref())();
+    let set = deps.activations.current();
+    if starting.is_empty() {
+        return (set, Vec::new());
+    }
+    let mut merged = (*set).clone();
+    let mut pending = Vec::new();
+    for active in starting {
+        if merged.is_current(&active.activation) {
+            // Published meanwhile: the board's entry is the same activation.
+            continue;
+        }
+        pending.push(active.activation.clone());
+        merged.active.insert(active.instance().clone(), active);
+    }
+    if pending.is_empty() {
+        return (set, pending);
+    }
+    (Arc::new(merged), pending)
+}
+
+/// Waits until Codeg's own start of the enabled extensions is through
+/// (`booting` reads `false`, or its sender is gone), but not past `until`.
+/// Returns at once when it is not running.
+async fn wait_for_boot(booting: &watch::Receiver<bool>, until: Instant) {
+    if !*booting.borrow() {
+        return;
+    }
+    let mut booting = booting.clone();
+    let _ = tokio::time::timeout_at(until, async move {
+        // `false`: the host is gone; nothing is starting any more.
+        let _host_alive = booting.wait_for(|on| !*on).await.is_ok();
+    })
+    .await;
 }
 
 /// Whether the process of `activation` may handle `event`: it registered
@@ -248,17 +296,45 @@ pub async fn run_participant(
     deadline: Instant,
     admit: &(dyn Fn() -> bool + Sync),
 ) -> StepOutcome {
+    let startup_deadline = Instant::now() + STARTUP_WAIT;
+    run_participant_within(
+        lifecycle,
+        handlers,
+        participant,
+        payload,
+        deadline,
+        startup_deadline,
+        admit,
+    )
+    .await
+}
+
+/// [`run_participant`], waiting for the process to start until
+/// `startup_deadline` (never past `deadline`) instead of [`STARTUP_WAIT`]
+/// from now: a resident start in progress when the chain began is waited
+/// for at most [`STARTUP_WAIT`] from then, whatever came before its turn.
+async fn run_participant_within(
+    lifecycle: &dyn ExtensionLifecycle,
+    handlers: &HandlerLookup,
+    participant: &Participant,
+    payload: &HookPayload,
+    deadline: Instant,
+    startup_deadline: Instant,
+    admit: &(dyn Fn() -> bool + Sync),
+) -> StepOutcome {
     let event = payload.event();
     let activation = &participant.active.activation;
 
     if !admit() {
         return StepOutcome::Skipped;
     }
-    let startup_deadline = (Instant::now() + STARTUP_WAIT).min(deadline);
-    let startup = remaining(startup_deadline);
-    if startup.is_zero() {
+    if remaining(deadline).is_zero() {
         return failed(HookFailure::Timeout, budget_spent());
     }
+    // A startup deadline that already passed still takes a process that is
+    // up (`timeout_at` polls the start first); it only stops the waiting.
+    let startup_deadline = startup_deadline.min(deadline);
+    let startup = remaining(startup_deadline);
     let started =
         tokio::time::timeout_at(startup_deadline, lifecycle.ensure_running(activation)).await;
     // The switch may have been turned off, or the process may have
@@ -459,12 +535,19 @@ pub(super) enum Step {
 /// participants and its deadline. Holds no lock: only the copied-out
 /// `Arc<ActivationSet>` is kept across the awaits.
 pub(super) struct ChainRun {
-    /// The activations as the chain started.
+    /// The activations as the chain started, including the resident starts
+    /// in progress then ([`snapshot`]).
     pub(super) set: Arc<ActivationSet>,
+    /// The activations in `set` that were starting, not yet published, when
+    /// the chain began.
+    pub(super) pending: Vec<ActivationRef>,
     /// The participants, in chain order (a hook may narrow them further).
     pub(super) participants: Vec<Participant>,
     /// When the whole chain's budget runs out.
     pub(super) deadline: Instant,
+    /// How long the starts in progress (and Codeg's own start of the
+    /// extensions) are waited for: [`STARTUP_WAIT`] from the chain's start.
+    pub(super) startup_deadline: Instant,
     /// Only instances whose "answer permissions automatically" switch is on
     /// take part (`permission.request`); checked again before every
     /// dispatch.
@@ -472,18 +555,36 @@ pub(super) struct ChainRun {
 }
 
 impl ChainRun {
-    /// Takes one snapshot of the activations and the participants of
-    /// `event`; the budget starts now.
-    pub(super) fn start(chain: &HookChain, event: HookEvent) -> Self {
+    /// Takes one snapshot of the activations (the resident starts in
+    /// progress included) and the participants of `event`; the budget
+    /// starts now. While Codeg's own start of the extensions runs, waits for
+    /// it first (at most [`STARTUP_WAIT`], within the budget), so the
+    /// extensions it is about to start are not left out.
+    pub(super) async fn start(chain: &HookChain, event: HookEvent) -> Self {
         let deps = chain.deps();
-        let set = deps.activations.current();
+        let began = Instant::now();
+        let startup_deadline = began + STARTUP_WAIT;
+        wait_for_boot(&deps.booting, startup_deadline).await;
+        let (set, pending) = snapshot(deps);
         let participants = participants(&set, event, &deps.handlers);
         Self {
             set,
+            pending,
             participants,
-            deadline: Instant::now() + CHAIN_BUDGET,
+            deadline: began + CHAIN_BUDGET,
+            startup_deadline,
             auto_answer_only: false,
         }
+    }
+
+    /// The activations taken in as starts in progress that the gate does not
+    /// have (yet): their start failed, was given up, or is still running.
+    pub(super) fn unpublished(&self, chain: &HookChain) -> Vec<ActivationRef> {
+        self.pending
+            .iter()
+            .filter(|activation| !chain.deps().gate.is_valid(activation))
+            .cloned()
+            .collect()
     }
 
     /// Runs `participant` with `payload`: unless it was skipped, adds its
@@ -499,19 +600,38 @@ impl ChainRun {
         let auto_answer_only = self.auto_answer_only;
         let instance = participant.active.instance();
         let admit = move || !auto_answer_only || chain.auto_answers(instance);
-        let outcome = run_participant(
+        let activation = &participant.active.activation;
+        let pending = self.pending.contains(activation);
+        // A start in progress is waited for until the chain's startup
+        // deadline; a published process that is not running gets its own
+        // [`STARTUP_WAIT`].
+        let startup_deadline = if pending {
+            self.startup_deadline
+        } else {
+            Instant::now() + STARTUP_WAIT
+        };
+        let outcome = run_participant_within(
             chain.deps().lifecycle.as_ref(),
             &chain.deps().handlers,
             participant,
             payload,
             self.deadline,
+            startup_deadline,
             &admit,
         )
         .await;
         if outcome == StepOutcome::Skipped {
             return Step::Skipped;
         }
-        deps.insert(participant.active.activation.clone());
+        // A start that never published its activation (it failed, or is
+        // still handshaking after the wait) is no dependency: the result
+        // must not hinge on an activation that may never be current. Its
+        // failure still counts by its `onError`.
+        let unpublished = pending && !chain.deps().gate.is_valid(activation);
+        let independent = unpublished && matches!(outcome, StepOutcome::Failed { .. });
+        if !independent {
+            deps.insert(activation.clone());
+        }
         match outcome {
             StepOutcome::Answered(output) => Step::Answered(output),
             StepOutcome::Skipped => Step::Skipped,

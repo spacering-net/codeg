@@ -20,9 +20,11 @@ import {
 } from "@/lib/extensions/mock-transport"
 import type { DbConversationDetail, MessageTurn } from "@/lib/types"
 import {
+  buildStreamingTurnsFromLiveMessage,
   promptExtensionMarkOf,
   resetConversationRuntimeStore,
   selectTimelineTurns,
+  steeredTurnId,
   useConversationRuntimeStore,
   userTurnExtensionFieldsOf,
 } from "@/stores/conversation-runtime-store"
@@ -326,5 +328,51 @@ describe("APPEND_VIEWER_USER_TURN", () => {
       sendId: null,
       appended: undefined,
     })
+  })
+})
+
+describe("SET_STEER_REWRITE", () => {
+  it("marks a steered message an extension rewrote, with its original", () => {
+    actions().appendOptimisticTurn(CID, SENT, SENT.id)
+    // The steered message is the live user turn its note names.
+    const turns = buildStreamingTurnsFromLiveMessage(CID, {
+      id: "lm-steer",
+      role: "assistant",
+      startedAt: 0,
+      content: [
+        { type: "text", text: "working on it" },
+        {
+          type: "steering",
+          id: "note-1",
+          text: "please use the v2 API",
+          createdAt: "2026-12-07T09:00:05.000Z",
+        },
+      ],
+    }).turns
+    const steeredId = turns.find((turn) => turn.role === "user")?.id ?? ""
+    expect(steeredId).toBe(steeredTurnId(CID, "note-1"))
+    expect(promptExtensionMarkOf(session(), { id: steeredId })).toBeNull()
+
+    actions().noteSteerRewrite(CID, "note-1", {
+      send_id: "sr-steer",
+      extensions: ["acme.tone"],
+      original: "use v2",
+    })
+    // The note carries its original: nothing to ask the backend for.
+    expect(promptExtensionMarkOf(session(), { id: steeredId })).toEqual({
+      sentBy: null,
+      rewrittenBy: ["acme.tone"],
+      sendId: "sr-steer",
+      original: "use v2",
+    })
+
+    // The same mark again changes nothing.
+    const before = useConversationRuntimeStore.getState()
+    actions().noteSteerRewrite(CID, "note-1", {
+      send_id: "sr-steer",
+      extensions: ["acme.tone"],
+      original: "use v2",
+    })
+    expect(useConversationRuntimeStore.getState()).toBe(before)
   })
 })

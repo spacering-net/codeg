@@ -2834,6 +2834,13 @@ pub struct SpawnSeed {
     /// The extensions' part of this launch (`ext_launch`): why it is started,
     /// and what `session.open.before` decided. `Default`: none.
     pub launch: crate::acp::ext_launch::LaunchExtensions,
+    /// The saved conversation this connection is opened for, and its folder,
+    /// when the caller knows them (opening a conversation from history):
+    /// `session.open.before` and the extensions' session events are told.
+    /// Not a link: the row is still bound by the first prompt.
+    pub conversation_id: Option<i32>,
+    /// See `conversation_id`.
+    pub folder_id: Option<i32>,
 }
 
 /// Spawn an ACP agent process and run the connection loop in a background task.
@@ -2912,6 +2919,10 @@ pub async fn spawn_agent_connection(
     // The personal agent's connection, the same way: its tool group is decided
     // by the injection below, which reads this.
     initial_state.personal_agent = seed.personal_agent;
+    // What the extensions' session events name before the first prompt links
+    // the row (resuming a saved conversation).
+    initial_state.opened_conversation_id = seed.conversation_id;
+    initial_state.opened_folder_id = seed.folder_id;
     if agent_type == AgentType::Pi {
         initial_state.pi_enabled_model_patterns =
             crate::commands::acp::pi_enabled_model_patterns_for_env(&runtime_env, &launch_cwd);
@@ -3941,6 +3952,16 @@ async fn admit_permission(
                 Some(decision) => {
                     let cannot_allow =
                         crate::acp::ext_permission::input_cannot_allow(&decision.input);
+                    // No card shows yet, so the bus says nothing: announce
+                    // `permission.requested` here (plan §6.4), before the
+                    // request is admitted and anyone can answer it.
+                    let connection_id = state.read().await.connection_id.clone();
+                    crate::acp::ext_permission::announce_deciding(
+                        &connection_id,
+                        &card.request_id,
+                        &card.tool_call,
+                        &card.options,
+                    );
                     admit_deciding_card(&mut queue, state, emitter, responder, card, cannot_allow)
                         .await;
                     Some(decision)

@@ -574,6 +574,18 @@ pub struct SessionState {
     /// conversation (`ConnectionManager::bind_selection_conversation`).
     /// Backend-internal; not serialized.
     pub selection_conversation_id: Option<i32>,
+    /// The saved conversation this connection was opened for, and its folder,
+    /// when its caller knew them (`SpawnSeed::conversation_id`): what the
+    /// extensions' session events name until the first prompt links the row
+    /// (`conversation_id`). Never a link; backend-internal; not serialized.
+    pub opened_conversation_id: Option<i32>,
+    /// See `opened_conversation_id`.
+    pub opened_folder_id: Option<i32>,
+    /// How often the connection was stopped (`ConnectionManager::cancel`,
+    /// `stop_work`). A prompt whose extension admission began before a stop
+    /// is void (extensions plan §7.1, §7.3: stopped while admitted, nothing
+    /// goes out). Backend-internal; not serialized.
+    pub admission_cancels: u64,
     /// A mode the user picked in a tab's composer that the tab applies at its
     /// next send (legacy-modes picks are deferred to send time), recorded so a
     /// close-and-reopen without sending keeps the pick. Never sent to the
@@ -1097,6 +1109,9 @@ impl SessionState {
             selectors_ready: false,
             selectors_settling: true,
             selection_conversation_id: None,
+            opened_conversation_id: None,
+            opened_folder_id: None,
+            admission_cancels: 0,
             composer_mode_id: None,
             composer_mode_touched: false,
             selection_finalized: false,
