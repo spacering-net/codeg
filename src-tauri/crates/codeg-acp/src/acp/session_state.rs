@@ -361,10 +361,12 @@ pub struct SessionState {
     /// a client attaching mid-episode can list WHICH background sub-agents
     /// still run, not just how many. `apply_event` is the only writer.
     pub background_outstanding_tasks: Vec<BackgroundOutstandingTask>,
-    /// Instant of the most recent `BackgroundActivity` event. Bounds the sweep
-    /// exemption: if the watcher stops reporting (task died, bug) the
-    /// exemption lapses after `background_keepalive_max_age()` instead of
-    /// pinning the connection alive forever. Backend-internal; not serialized.
+    /// Instant of the most recent `BackgroundActivity` event, or of the last
+    /// output the watcher saw a tracked task write. Bounds the sweep
+    /// exemption: if the watcher stops reporting and the tasks stop writing
+    /// (task died, bug) the exemption lapses after
+    /// `background_keepalive_max_age()` instead of pinning the connection
+    /// alive forever. Backend-internal; not serialized.
     pub background_activity_at: Option<DateTime<Utc>>,
     /// The last answer Claude Code wrote in a turn it started on its own (the
     /// follow-up to a `<task-notification>`), with when it was read. Those
@@ -2233,17 +2235,17 @@ impl SessionState {
     /// change); this window is what catches the ones nobody predicted.
     ///
     /// Refreshed by ANY async-task delta, so a task that keeps reporting keeps
-    /// its exemption for as long as it runs.
+    /// its exemption for as long as it runs — and, past a window with no
+    /// frame, by the task's own output: a live row whose `output_file_path`
+    /// changed within the window still counts. The window runs from the last
+    /// sign of work, never from the launch, so a long run that keeps writing
+    /// (a dev server, a test suite) is kept however long it takes, while a row
+    /// whose terminal frame went missing still lapses once its file goes quiet.
     ///
-    /// That clause is claude-only in practice. codex-acp publishes no
-    /// `async_task_progress` channel at all (only `_spawned` and
-    /// `_state_update`), so a codex background terminal stamps the clock ONCE at
-    /// its announcement and then goes quiet — its exemption expires one window
-    /// after it started, however long the process actually runs. Deliberately
-    /// left alone: before this capability was advertised a codex background
-    /// terminal had no exemption whatsoever, and inventing a refresh here would
-    /// mean pinning a connection open on a liveness claim nothing re-verifies —
-    /// the exact failure this age bound exists to prevent.
+    /// codex-acp publishes no `async_task_progress` channel at all (only
+    /// `_spawned` and `_state_update`), so a codex background terminal stamps
+    /// the clock once at its announcement; it is kept past that window only
+    /// through an output file it names.
     pub fn has_live_async_task(&self, now: DateTime<Utc>) -> bool {
         if !self
             .async_tasks
@@ -2252,10 +2254,30 @@ impl SessionState {
         {
             return false;
         }
-        match self.async_task_activity_at {
-            Some(at) => now.signed_duration_since(at) < background_keepalive_max_age(),
-            None => false,
+        let max_age = background_keepalive_max_age();
+        if self
+            .async_task_activity_at
+            .is_some_and(|at| now.signed_duration_since(at) < max_age)
+        {
+            return true;
         }
+        self.latest_async_task_output()
+            .is_some_and(|at| now.signed_duration_since(at) < max_age)
+    }
+
+    /// When a running async-task row's output file last changed — the newest
+    /// across the rows that name one. Read from the files on every call: the
+    /// rows' own frames say nothing while a task only writes.
+    pub fn latest_async_task_output(&self) -> Option<DateTime<Utc>> {
+        self.async_tasks
+            .values()
+            .filter(|t| !crate::acp::types::async_task_state_is_terminal(&t.state))
+            .filter_map(|t| {
+                let path = t.output_file_path.as_deref()?;
+                let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+                Some(DateTime::<Utc>::from(modified))
+            })
+            .max()
     }
 
     /// Claim the next turn for one the agent is starting on its own, unless a
@@ -2994,7 +3016,9 @@ fn last_assistant_reply(turns: &[crate::models::message::MessageTurn]) -> Option
 
 /// Max age of the background keep-alive: how long a connection with
 /// launched-but-unresolved background work stays exempt from the idle sweeps
-/// after the LAST `BackgroundActivity` event. Configurable via
+/// after the LAST sign of that work — a background event, or output a task
+/// wrote. Never counted from the launch: work that keeps writing is kept
+/// however long it runs. Configurable via
 /// `CODEG_ACP_BACKGROUND_KEEPALIVE_MAX_SECS` (seconds; invalid → default 3600;
 /// `0` disables the exemption entirely). Read once per process.
 pub fn background_keepalive_max_age() -> chrono::Duration {
@@ -3671,6 +3695,52 @@ mod tests {
             },
         });
         assert!(s.has_active_background_work(Utc::now()));
+    }
+
+    /// Past a window with no frame, a running row is still kept while its
+    /// output file keeps changing — the window counts from the last output,
+    /// not from the launch — and lapses once the file has been quiet for the
+    /// whole window.
+    #[test]
+    fn a_running_async_task_writing_output_keeps_deferring_the_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("t1.output");
+        std::fs::write(&output, "booting\n").unwrap();
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                output_file_path: Some(output.display().to_string()),
+                ..async_task_delta("t1", true)
+            },
+        });
+        let window = background_keepalive_max_age();
+        let past_window = Utc::now() + window + chrono::Duration::seconds(1);
+
+        let set_modified = |at: DateTime<Utc>| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&output)
+                .unwrap()
+                .set_modified(at.into())
+                .unwrap();
+        };
+        // Wrote a moment before `past_window`: still at work.
+        set_modified(past_window - chrono::Duration::seconds(5));
+        assert!(s.has_active_background_work(past_window));
+
+        // Quiet for longer than the window.
+        set_modified(past_window - window - chrono::Duration::seconds(1));
+        assert!(!s.has_active_background_work(past_window));
+
+        // A settled row is not kept by its file.
+        set_modified(past_window - chrono::Duration::seconds(5));
+        s.apply_event(&AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                state: Some("completed".into()),
+                ..async_task_delta("t1", false)
+            },
+        });
+        assert!(!s.has_active_background_work(past_window));
     }
 
     /// A fork attaches to a NEW session id on the same process. The old
