@@ -2510,17 +2510,6 @@ impl ConnectionManager {
             }
         };
 
-        // The extensions' title for the row created below (plan §7.6),
-        // committed through the gate when its activations are all still
-        // current; `None` keeps the default title. Synchronous. It is held
-        // (its in-flight guard alive) until the title is written, and read
-        // with `current()` at that moment.
-        let ext_title = if already_linked {
-            None
-        } else {
-            codeg_core::commands::ext_workspace::use_conversation_title(title_admission.take())
-        };
-
         // CANCELLATION SHIELD around the first link, same shape and for the same
         // reason as `fork_session` below.
         //
@@ -2559,14 +2548,17 @@ impl ConnectionManager {
             // Computed out here so `blocks` stays with the caller for the
             // actual prompt.
             let seed_title = if delegation.is_some() {
-                ext_title
-                    .as_ref()
-                    .and_then(codeg_core::commands::ext_workspace::CommittedTitle::current)
-                    .map(str::to_owned)
-                    .or_else(|| delegation_child_title_seed(&blocks))
+                delegation_child_title_seed(&blocks)
             } else {
                 None
             };
+            // The extensions' title for the row Branch B creates (plan §7.6),
+            // committed through the gate now, under the prompt lock, when its
+            // activations are all still current; `None` keeps the default.
+            // Synchronous. The detached task below owns it: its in-flight
+            // guard lives exactly until the row is written.
+            let ext_title =
+                codeg_core::commands::ext_workspace::use_conversation_title(title_admission.take());
             let db_conn = db.conn.clone();
             let task_state = state_arc.clone();
             let task_emitter = emitter.clone();
@@ -2609,6 +2601,15 @@ impl ConnectionManager {
                             let parent_tool_use_id_for_event = task_delegation
                                 .as_ref()
                                 .map(|d| d.parent_tool_use_id.clone());
+                            // An extension's title wins while its
+                            // activations are current (read at the write).
+                            let seed_title = ext_title
+                                .as_ref()
+                                .and_then(
+                                    codeg_core::commands::ext_workspace::CommittedTitle::current,
+                                )
+                                .map(str::to_owned)
+                                .or(seed_title);
                             let row = conversation_service::create_with_delegation(
                                 &db_conn,
                                 folder_id,
@@ -2619,6 +2620,8 @@ impl ConnectionManager {
                             )
                             .await
                             .map_err(|e| AcpError::protocol(e.to_string()))?;
+                            // The title is written: release the extension.
+                            drop(ext_title);
                             (
                                 row.id,
                                 folder_id,
@@ -2974,17 +2977,6 @@ impl ConnectionManager {
                     )
                     .await;
                 }
-                // An extension's title (plan §7.6) wins over the first-prompt
-                // seed for a root row, while its activations are current.
-                let first_prompt_title = if delegation.is_none() {
-                    ext_title
-                        .as_ref()
-                        .and_then(codeg_core::commands::ext_workspace::CommittedTitle::current)
-                        .map(str::to_owned)
-                        .or(first_prompt_title)
-                } else {
-                    first_prompt_title
-                };
                 if let (Some(cid), Some(title)) =
                     (conversation_id_for_status, first_prompt_title)
                 {

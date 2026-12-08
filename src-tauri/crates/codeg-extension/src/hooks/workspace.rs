@@ -244,6 +244,9 @@ pub enum RedirectPathError {
     /// Something already exists there.
     #[error("the path is taken")]
     Taken,
+    /// Not an existing directory (`workspace.open.before`).
+    #[error("the path is not an existing directory")]
+    NotADirectory,
     /// The existing part of the path could not be resolved.
     #[error("the path cannot be resolved: {0}")]
     Unresolvable(String),
@@ -318,6 +321,32 @@ pub fn check_redirect_target(path: &str) -> Result<(), RedirectPathError> {
         if inside_git {
             return Err(RedirectPathError::InsideGitDir);
         }
+    }
+    Ok(())
+}
+
+/// [`check_redirect_path`], then the file system, for a folder an extension
+/// chose in `workspace.open.before`: an existing directory that, resolved
+/// through symbolic links and junctions, is not inside a `.git` directory.
+/// Blocking I/O, like [`check_redirect_target`] (which is the worktree rule:
+/// there the path must not exist yet).
+///
+/// # Errors
+///
+/// The first rule the path breaks.
+pub fn check_open_target(path: &str) -> Result<(), RedirectPathError> {
+    check_redirect_path(path)?;
+    let resolved = std::fs::canonicalize(path)
+        .map_err(|error| RedirectPathError::Unresolvable(error.to_string()))?;
+    if !resolved.is_dir() {
+        return Err(RedirectPathError::NotADirectory);
+    }
+    let inside_git = resolved.components().any(|component| match component {
+        Component::Normal(segment) => is_git_dir_segment(segment),
+        _ => false,
+    });
+    if inside_git {
+        return Err(RedirectPathError::InsideGitDir);
     }
     Ok(())
 }
@@ -548,6 +577,19 @@ mod tests {
             check_redirect_target(&root.join("repo").to_string_lossy()),
             Err(RedirectPathError::Taken)
         );
+        // Opening a folder: it must exist, and not resolve into `.git`.
+        assert_eq!(
+            check_open_target(&root.join("repo").to_string_lossy()),
+            Ok(())
+        );
+        assert_eq!(
+            check_open_target(&root.join("sneaky").to_string_lossy()),
+            Err(RedirectPathError::InsideGitDir)
+        );
+        assert!(matches!(
+            check_open_target(&free.to_string_lossy()),
+            Err(RedirectPathError::Unresolvable(_))
+        ));
     }
 
     #[test]

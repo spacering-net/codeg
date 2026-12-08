@@ -721,9 +721,19 @@ pub async fn create_conversation_core(
     agent_type: AgentType,
     title: Option<String>,
 ) -> Result<i32, AppCommandError> {
+    let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
+        .await
+        .map_err(AppCommandError::from)?
+    {
+        detect_git_branch(&folder.path).await
+    } else {
+        None
+    };
+
     // Extensions' `conversation.create.before` (plan §7.6): no lock is held
     // here. The title as given while extensions are off.
-    // The committed title stays held until the row is written below.
+    // The committed title is held (its in-flight guard alive) until the row
+    // is written right below, and read at that moment.
     let ext_title =
         super::ext_workspace::conversation_title(super::ext_workspace::ConversationCandidate {
             agent: agent_type,
@@ -738,18 +748,10 @@ pub async fn create_conversation_core(
         .and_then(super::ext_workspace::CommittedTitle::current)
         .map(str::to_owned)
         .or(title);
-    let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
-        .await
-        .map_err(AppCommandError::from)?
-    {
-        detect_git_branch(&folder.path).await
-    } else {
-        None
-    };
-
     let model = conversation_service::create(conn, folder_id, agent_type, title, git_branch)
         .await
         .map_err(AppCommandError::from)?;
+    drop(ext_title);
     Ok(model.id)
 }
 

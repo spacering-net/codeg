@@ -2238,20 +2238,25 @@ impl TaskEngine {
         let branch = format!("task/{}", task.id);
         let dir = format!("{}-task-{}", basename(&root.path), task.id);
         // Extensions' `worktree.create.before` (plan §7.6) for each candidate,
-        // before anything is created or fetched (a pull request's refs below):
-        // the path to use, or a refusal that fails the setup (final: not a
-        // collision, no retry). The candidate itself while extensions are off.
-        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
-            codeg_core::commands::ext_workspace::WorktreeCandidate {
-                folder_id: Some(root.id),
-                repository_path: root.path.clone(),
-                path: worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir),
-                branch: branch.clone(),
-                origin: codeg_extension::hooks::Origin::Task,
-            },
-        )
-        .await
-        .map_err(|denied| denied.to_string())?;
+        // before anything is created: the path to use, or a refusal that
+        // fails the setup (final: not a collision, no retry). The candidate
+        // itself while extensions are off.
+        let candidate = codeg_core::commands::ext_workspace::WorktreeCandidate {
+            folder_id: Some(root.id),
+            repository_path: root.path.clone(),
+            path: worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir),
+            branch: branch.clone(),
+            origin: codeg_extension::hooks::Origin::Task,
+        };
+        // A pull request's checkout point fetches refs first: ask once before
+        // that, so a refusal leaves nothing behind. The path itself is asked
+        // for again right before git uses it (an activation may change during
+        // the fetch).
+        if task.source_kind.as_deref() == Some(SOURCE_KIND_PR) {
+            codeg_core::commands::ext_workspace::worktree_create_before(candidate.clone())
+                .await
+                .map_err(|denied| denied.to_string())?;
+        }
 
         // Where the task's branch starts, and what its diff is measured
         // against. Normally both are the project folder's current HEAD; a task
@@ -2299,6 +2304,14 @@ impl TaskEngine {
         // A configured root that does not exist yet (the folder's first task)
         // needs no `mkdir`: `git worktree add` creates the leading directories
         // along with the checkout.
+        let admitted =
+            match codeg_core::commands::ext_workspace::worktree_create_before(candidate).await {
+                Ok(admitted) => admitted,
+                Err(denied) => {
+                    self.drop_pr_fetch_refs(task, root).await;
+                    return Err(denied.to_string());
+                }
+            };
         let mut wt_path = admitted.path;
         let mut branch_used = branch.clone();
 
