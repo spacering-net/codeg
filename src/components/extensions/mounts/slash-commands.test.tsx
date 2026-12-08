@@ -37,6 +37,8 @@ import type {
   SlashCommandContribution,
   SlashCommandResult,
 } from "@/lib/extensions/types.gen"
+import type { FolderDetail } from "@/lib/types"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   resetExtensionsStore,
   useExtensionsStore,
@@ -46,6 +48,7 @@ import {
   ExtensionSlashCommandRows,
   slashMenuEntryAt,
   useExtensionSlashCommandRows,
+  useOpenExtensionPanel,
 } from "./slash-commands"
 
 type WithMounts = ExtensionContributions & {
@@ -147,6 +150,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetExtensionsStore()
+  useAppWorkspaceStore.setState({ allFolders: [] })
 })
 
 describe("ExtensionSlashCommandRows", () => {
@@ -289,6 +293,10 @@ describe("ExtensionSlashCommandRows", () => {
 
   it("runs the command or opens the panel a result names", async () => {
     show([jira])
+    // A folder workspace: a `workspace` panel may open as an aux tab.
+    useAppWorkspaceStore.setState({
+      allFolders: [{ id: 7, path: "/repo" } as FolderDetail],
+    })
     const onResult = vi.fn()
     backend.answer("extensions_command_invoke", { kind: "ok", value: null })
     backend
@@ -313,7 +321,7 @@ describe("ExtensionSlashCommandRows", () => {
         <ExtensionSlashCommandRows
           filter=""
           conversationId={null}
-          folderPath={null}
+          folderPath="/repo"
           onResult={onResult}
         />
       </Intl>
@@ -407,6 +415,104 @@ describe("ExtensionSlashCommandRows", () => {
     fireEvent.mouseDown(row())
     await settle()
     expect(onResult).toHaveBeenCalledWith({ kind: "insertText", text: "now" })
+  })
+
+  it("hands a failed command back to the input so it can restore the text", async () => {
+    show([jira])
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const onResult = vi.fn<(result: SlashCommandResult) => void>()
+    const onError = vi.fn<() => void>()
+    const { result, rerender } = renderHook(
+      ({ conversationId }: { conversationId: number }) =>
+        useExtensionSlashCommandRows({
+          filter: "iss",
+          conversationId,
+          folderPath: null,
+        }),
+      { wrapper: Intl, initialProps: { conversationId: 12 } }
+    )
+    const row = () => result.current.rows[0]
+    const request = { args: "PROJ-1", draft: "/iss PROJ-1", onResult, onError }
+
+    // An error answer: the toast, then the request's `onError`.
+    backend.answerOnce("extensions_contrib_request", {
+      kind: "error",
+      error: { code: -32603, message: "Jira is down" },
+    })
+    act(() => result.current.choose(row(), request))
+    await settle()
+    expect(h.toastError).toHaveBeenLastCalledWith("Jira could not run /issue", {
+      description: "Jira is down",
+    })
+    expect(onError).toHaveBeenCalledTimes(1)
+
+    // The transport failing counts the same.
+    backend.failOnce("extensions_contrib_request", "connection lost")
+    act(() => result.current.choose(row(), request))
+    await settle()
+    expect(onError).toHaveBeenCalledTimes(2)
+
+    // A result that came back is applied, not restored over.
+    backend.answerOnce("extensions_contrib_request", {
+      kind: "ok",
+      value: { kind: "clear" },
+    })
+    act(() => result.current.choose(row(), request))
+    await settle()
+    expect(onResult).toHaveBeenCalledWith({ kind: "clear" })
+    expect(onError).toHaveBeenCalledTimes(2)
+
+    // A failure after the input moved elsewhere is dropped: nothing goes
+    // back into another conversation's draft.
+    const late = backend.defer("extensions_contrib_request")
+    act(() => result.current.choose(row(), request))
+    rerender({ conversationId: 13 })
+    late.resolve({
+      kind: "error",
+      error: { code: -32603, message: "late" },
+    })
+    await settle()
+    expect(onError).toHaveBeenCalledTimes(2)
+    error.mockRestore()
+  })
+
+  it("opens a panel through the one opener every mount point shares", () => {
+    show([jira])
+    useAppWorkspaceStore.setState({
+      allFolders: [
+        { id: 7, path: "/repo" } as FolderDetail,
+        { id: 9, path: "/chat", kind: "chat" } as unknown as FolderDetail,
+      ],
+    })
+    const { result } = renderHook(() => useOpenExtensionPanel(), {
+      wrapper: Intl,
+    })
+    const order: string[] = []
+    h.openTab.mockImplementation((tab: string) => order.push(`aux:${tab}`))
+    h.openConversations.mockImplementation(() => order.push("conversations"))
+
+    // A folder workspace: the conversation made current first, then the tab.
+    let opened = false
+    act(() => {
+      opened = result.current("acme.jira", "board", {
+        folderId: 7,
+        openConversation: () => order.push("open-conversation"),
+      })
+    })
+    expect(opened).toBe(true)
+    expect(order).toEqual([
+      "open-conversation",
+      "conversations",
+      "aux:ext:acme.jira:board",
+    ])
+
+    // A chat-mode folder, no folder, or a panel not contributed now: a
+    // workspace-only panel has nowhere to open.
+    h.openTab.mockClear()
+    expect(result.current("acme.jira", "board", { folderId: 9 })).toBe(false)
+    expect(result.current("acme.jira", "board", { folderId: null })).toBe(false)
+    expect(result.current("acme.jira", "gone", { folderId: 7 })).toBe(false)
+    expect(h.openTab).not.toHaveBeenCalled()
   })
 
   it("renders nothing and asks nothing while extensions are off", () => {

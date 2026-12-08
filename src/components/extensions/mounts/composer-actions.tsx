@@ -132,7 +132,9 @@ export function ExtensionComposerActions({
       return
     }
     if (action.panel != null) {
-      if (!openPanel(extension.instance, action.panel)) {
+      const folderId =
+        context.folderId == null ? null : Number(context.folderId)
+      if (!openPanel(extension.instance, action.panel, { folderId })) {
         toast.error(t("panelUnavailable", { extension: extensionName }))
       }
     }

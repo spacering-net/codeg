@@ -37,6 +37,10 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
+import {
+  useOpenExtensionPanel,
+  type OpenExtensionPanelTarget,
+} from "@/components/extensions/mounts/slash-commands"
 import { runExtensionCommand } from "@/components/extensions/run-command"
 import {
   useEnabledExtensions,
@@ -50,24 +54,13 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
-import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
-import { useSidebarContext } from "@/contexts/sidebar-context"
-import { useTabStore } from "@/contexts/tab-context"
-import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { isExtensionAuxTab } from "@/lib/aux-panel-tab-order"
-import { formatPanelKey } from "@/lib/extensions/ids"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
   ExtensionContributions,
   InstanceId,
 } from "@/lib/extensions/types.gen"
-import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import {
-  selectExtensionList,
-  selectPanel,
-  useExtensionsStore,
-} from "@/stores/extensions-store"
+import { selectExtensionList } from "@/stores/extensions-store"
 
 /** The contract's cap per extension (`MAX_SESSION_ACTIONS`), applied again
  *  here: a layout bound, not a trust one. */
@@ -88,27 +81,9 @@ export type MountActionDeclaration = SessionActionDeclaration["action"]
  *  decimal strings. */
 export type MountActionContext = Readonly<Record<string, string | null>>
 
-/** Where an action runs, for opening its panel. */
-export interface MountActionTarget {
-  /** The folder the conversation or workspace is in; `null` = none. */
-  folderId: number | null
-  /** Makes the conversation the action is for the current one (run before a
-   *  panel opens, so the panel's context is that conversation). */
-  openConversation?: () => void
-}
-
-/**
- * Whether the aux panel shows a workspace tab for `folderId`: a known folder
- * workspace, not chat mode (the aux panel's rule, `resolveAuxTabView`). A
- * folder not loaded yet may turn out to be a chat: not counted.
- */
-function showsWorkspaceTabs(folderId: number | null): boolean {
-  if (folderId == null) return false
-  const folder = useAppWorkspaceStore
-    .getState()
-    .allFolders.find((entry) => entry.id === folderId)
-  return folder != null && folder.kind !== "chat"
-}
+/** Where an action runs, for opening its panel (the shared opener's
+ *  target: the folder, and making the conversation current first). */
+export type MountActionTarget = OpenExtensionPanelTarget
 
 /** One action ready to render: an entry of a session or workspace list. */
 export interface MountActionEntry {
@@ -172,17 +147,11 @@ function useSessionActionEntries(
 
 /**
  * Runs a mount point's action: the command (with `args`, or else
- * `context`), or opens the panel, as an aux tab when it may show there for
- * `target.folderId`, else as the extension page.
- * `target.openConversation` runs first when a panel opens, so the panel's
- * context is the conversation the action was for; when that switches the
- * active tab, the panel opens a task later, once the switch has settled (the
- * route sync returns a newly active tab to the conversations, and the active
- * folder follows the tab in an effect: opened in the same turn, the page
- * would be left at once and an aux tab reset to Session Details while the
- * previous folder still showed). Needs the workspace shell
- * (route, sidebar); render it only where actions exist. Shared with
- * `workspace-actions.tsx`.
+ * `context`), or opens the panel through the shared
+ * {@link useOpenExtensionPanel} (an aux tab when it may show there for
+ * `target.folderId`, else the extension page; `target.openConversation`
+ * first, the panel a task later when that switched the active tab; the
+ * mobile drawer closed on the way). Shared with `workspace-actions.tsx`.
  */
 export function useRunMountAction(): (
   entry: MountActionEntry,
@@ -190,10 +159,7 @@ export function useRunMountAction(): (
   target: MountActionTarget
 ) => void {
   const t = useTranslations("extensions.B3")
-  const { setRoute, openConversations } = useWorkbenchRoute()
-  const aux = useOptionalAuxPanelContext()
-  const { isOpen: drawerOpen, toggle: toggleDrawer } = useSidebarContext()
-  const isMobile = useIsMobile()
+  const openPanel = useOpenExtensionPanel()
   return useCallback(
     (
       entry: MountActionEntry,
@@ -213,48 +179,11 @@ export function useRunMountAction(): (
         return
       }
       if (!action.panel) return
-      const panel = selectPanel(
-        useExtensionsStore.getState().extensions,
-        formatPanelKey(extension.instance, action.panel)
-      )
-      if (!panel) {
+      if (!openPanel(extension.instance, action.panel, target)) {
         toast.error(t("panelUnavailable"))
-        return
-      }
-      const key = panel.view.key
-      const { placements } = panel.view.panel
-      const tab =
-        aux != null &&
-        placements.includes("workspace") &&
-        showsWorkspaceTabs(target.folderId) &&
-        isExtensionAuxTab(key)
-          ? key
-          : null
-      if (tab == null && !placements.includes("page")) {
-        toast.error(t("panelUnavailable"))
-        return
-      }
-      // On a phone the sidebar is a drawer over the page: close it on the
-      // way out, as its own rows do.
-      if (isMobile && drawerOpen) toggleDrawer()
-      const open = () => {
-        if (tab != null && aux != null) {
-          openConversations()
-          aux.openTab(tab)
-          return
-        }
-        useExtensionsStore.getState().openPage(key)
-        setRoute("extension")
-      }
-      const before = useTabStore.getState().activeTabId
-      target.openConversation?.()
-      if (useTabStore.getState().activeTabId !== before) {
-        window.setTimeout(open, 0)
-      } else {
-        open()
       }
     },
-    [t, setRoute, openConversations, aux, isMobile, drawerOpen, toggleDrawer]
+    [t, openPanel]
   )
 }
 

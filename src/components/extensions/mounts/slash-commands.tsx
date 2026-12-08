@@ -15,16 +15,18 @@
  * which closes on choosing) and hands the rows to the component.
  *
  * Also the small pieces the other composer mount points of this file's
- * stream share: {@link mountsOf}, {@link useMountContext},
+ * stream share: {@link mountsOf}, {@link useMountContext}; and the panel
+ * opener every mount point uses (session and workspace actions too):
  * {@link useOpenExtensionPanel}.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react"
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { Puzzle } from "lucide-react"
 import { toast } from "sonner"
 
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useOptionalSidebarContext } from "@/contexts/sidebar-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import {
@@ -36,6 +38,7 @@ import {
   useExtensionName,
   useExtensionUiEnabled,
 } from "@/components/extensions/use-extension-ui"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { isExtensionAuxTab } from "@/lib/aux-panel-tab-order"
 import { contribRequest } from "@/lib/extensions/api"
 import { unwrapCallOutcome } from "@/lib/extensions/errors"
@@ -53,6 +56,7 @@ import type {
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { selectPanel, useExtensionsStore } from "@/stores/extensions-store"
+import { useTabStore } from "@/stores/tab-store"
 
 /** The most slash commands one extension may declare (the contract's
  *  `MAX_SLASH_COMMANDS`); the menu lists no more. */
@@ -114,48 +118,111 @@ export function useMountContext(
   }, [conversationId, folderId])
 }
 
+/** Where a panel is opened for (the shared {@link useOpenExtensionPanel}). */
+export interface OpenExtensionPanelTarget {
+  /** The folder the conversation, input or workspace is in; `null` = none. */
+  folderId: number | null
+  /** Makes the conversation the action is for the current one (run before a
+   *  panel opens, so the panel's context is that conversation). */
+  openConversation?: () => void
+}
+
 /**
- * Opens one of an extension's panels: as an aux tab when it offers the
- * `workspace` placement (and the input sits in the workbench), else as the
- * extension page when it offers `page`. Whether it opened; a panel that is
- * not contributed now, or offers neither, opens nothing. The same rules as
- * `ui-events.tsx`'s `openPanel` (which is not exported).
+ * Whether the aux panel shows a workspace tab for `folderId`: a known folder
+ * workspace, not chat mode (the aux panel's rule, `resolveAuxTabView`). A
+ * folder not loaded yet may turn out to be a chat: not counted.
+ */
+function showsWorkspaceTabs(folderId: number | null): boolean {
+  if (folderId == null) return false
+  const folder = useAppWorkspaceStore
+    .getState()
+    .allFolders.find((entry) => entry.id === folderId)
+  return folder != null && folder.kind !== "chat"
+}
+
+/**
+ * Opens one of an extension's panels, for every mount point (composer
+ * buttons and slash commands, session and workspace actions): as an aux tab
+ * when the panel offers `workspace`, the caller sits in the workbench (aux
+ * panel provider) and `target.folderId` is a folder workspace (not chat
+ * mode, which shows only Session Details in the aux panel); else as the
+ * extension page when it offers `page` and there is a workbench route.
+ * Returns whether it opens; a panel that is not contributed now, or can open
+ * neither way here, opens nothing (the caller says so).
+ *
+ * On a phone the sidebar drawer closes on the way out, as its own rows do.
+ * `target.openConversation` runs first, so the panel's context is the
+ * conversation the action was for; when that switches the active tab, the
+ * panel opens a task later, once the switch has settled (the route sync
+ * returns a newly active tab to the conversations, and the active folder
+ * follows the tab in an effect: opened in the same turn, the page would be
+ * left at once and an aux tab reset to Session Details while the previous
+ * folder still showed).
+ *
+ * The shell contexts are optional (an input may render outside the
+ * workbench) and read at call time, so the callback is stable and a late
+ * answer sees the current ones.
  */
 export function useOpenExtensionPanel(): (
   instance: InstanceId,
-  panel: string
+  panel: string,
+  target: OpenExtensionPanelTarget
 ) => boolean {
   const route = useOptionalWorkbenchRoute()
   const aux = useOptionalAuxPanelContext()
-  const latestRef = useRef({ route, aux })
-  useEffect(() => {
-    latestRef.current = { route, aux }
+  const sidebar = useOptionalSidebarContext()
+  const isMobile = useIsMobile()
+  const latestRef = useRef({ route, aux, sidebar, isMobile })
+  useLayoutEffect(() => {
+    latestRef.current = { route, aux, sidebar, isMobile }
   })
-  return useCallback((instance: InstanceId, panel: string) => {
-    const entry = selectPanel(
-      useExtensionsStore.getState().extensions,
-      formatPanelKey(instance, panel)
-    )
-    if (!entry) return false
-    const { placements } = entry.view.panel
-    const { route: currentRoute, aux: currentAux } = latestRef.current
-    const key = entry.view.key
-    if (
-      placements.includes("workspace") &&
-      currentAux &&
-      isExtensionAuxTab(key)
-    ) {
-      currentRoute?.openConversations()
-      currentAux.openTab(key)
+  return useCallback(
+    (instance: InstanceId, panel: string, target: OpenExtensionPanelTarget) => {
+      const entry = selectPanel(
+        useExtensionsStore.getState().extensions,
+        formatPanelKey(instance, panel)
+      )
+      if (!entry) return false
+      const {
+        route: currentRoute,
+        aux: currentAux,
+        sidebar: currentSidebar,
+        isMobile: phone,
+      } = latestRef.current
+      const key = entry.view.key
+      const { placements } = entry.view.panel
+      const tab =
+        currentAux != null &&
+        placements.includes("workspace") &&
+        showsWorkspaceTabs(target.folderId) &&
+        isExtensionAuxTab(key)
+          ? key
+          : null
+      if (tab == null && !(placements.includes("page") && currentRoute)) {
+        return false
+      }
+      if (phone && currentSidebar?.isOpen) currentSidebar.toggle()
+      const open = () => {
+        if (tab != null && currentAux != null) {
+          currentRoute?.openConversations()
+          currentAux.openTab(tab)
+          return
+        }
+        if (!currentRoute) return
+        useExtensionsStore.getState().openPage(key)
+        currentRoute.setRoute("extension")
+      }
+      const before = useTabStore.getState().activeTabId
+      target.openConversation?.()
+      if (useTabStore.getState().activeTabId !== before) {
+        window.setTimeout(open, 0)
+      } else {
+        open()
+      }
       return true
-    }
-    if (placements.includes("page") && currentRoute) {
-      useExtensionsStore.getState().openPage(key)
-      currentRoute.setRoute("extension")
-      return true
-    }
-    return false
-  }, [])
+    },
+    []
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +252,10 @@ export interface ExtensionSlashCommandRequest {
   /** Applies this request's draft result instead of the hook's `onResult`
    *  (each request carries its own insertion spot). */
   onResult?: (result: SlashCommandResult) => void
+  /** Called when the extension fails the request (an error answer, a
+   *  timeout, a transport failure) while the host is still current, after
+   *  the error toast: the input puts the removed `/name args` text back. */
+  onError?: () => void
 }
 
 /**
@@ -355,7 +426,12 @@ export function useExtensionSlashCommandRows({
             )
             return
           case "openPanel":
-            if (!openPanel(instance, result.panel)) {
+            if (
+              !openPanel(instance, result.panel, {
+                folderId:
+                  context.folderId == null ? null : Number(context.folderId),
+              })
+            ) {
               toast.error(t("panelUnavailable", { extension: extensionName }))
             }
             return
@@ -366,26 +442,36 @@ export function useExtensionSlashCommandRows({
             return
         }
       }
+      // Only the request's own failure (an error answer, a timeout, the
+      // transport) counts as the command failing; applying a result that
+      // came back is not undone.
       contribRequest({
         instance,
         kind: "slashCommand",
         id: row.command.id,
         input,
       })
-        .then((outcome) => {
-          if (!current()) return
-          apply(unwrapCallOutcome(outcome) as SlashCommandResult)
-        })
+        .then((outcome) => unwrapCallOutcome(outcome) as SlashCommandResult)
+        .then(
+          (result) => {
+            if (!current()) return
+            apply(result)
+          },
+          (error: unknown) => {
+            if (!current()) return
+            console.error("[Extensions] slash command failed:", error)
+            toast.error(
+              t("slashFailed", {
+                extension: extensionName,
+                name: row.command.name,
+              }),
+              { description: extensionCommandErrorMessage(error) }
+            )
+            request.onError?.()
+          }
+        )
         .catch((error: unknown) => {
-          if (!current()) return
-          console.error("[Extensions] slash command failed:", error)
-          toast.error(
-            t("slashFailed", {
-              extension: extensionName,
-              name: row.command.name,
-            }),
-            { description: extensionCommandErrorMessage(error) }
-          )
+          console.error("[Extensions] slash command result failed:", error)
         })
     },
     [context, nameOf, openPanel, t]

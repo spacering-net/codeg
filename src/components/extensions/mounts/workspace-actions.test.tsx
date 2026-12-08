@@ -53,9 +53,10 @@ vi.mock("@/contexts/aux-panel-context", () => {
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ isOpen: false, toggle: () => {} }),
 }))
-vi.mock("@/contexts/sidebar-context", () => ({
-  useSidebarContext: () => ({ isOpen: false, toggle: () => {} }),
-}))
+vi.mock("@/contexts/sidebar-context", () => {
+  const value = () => ({ isOpen: false, toggle: () => {} })
+  return { useSidebarContext: value, useOptionalSidebarContext: value }
+})
 vi.mock("@/components/workbench/workbench-content", () => ({
   WorkbenchRouteChromeActions: () => null,
 }))
@@ -94,6 +95,7 @@ import {
 } from "@/stores/extensions-store"
 
 import {
+  desktopActionLayout,
   ExtensionWorkspaceActions,
   NARROW_DESKTOP,
   SLOT_WIDTH,
@@ -521,14 +523,88 @@ describe("ExtensionWorkspaceActions", () => {
     ).toBeInTheDocument()
     one.unmount()
 
-    // Not even one (Windows/Linux): nothing, back when the panel closes.
+    // Not even one (Windows/Linux): still one menu, one slot.
     h.aux = { isOpen: true, minWidth: 130 }
-    expect(width()).toBe(0)
+    expect(width()).toBe(SLOT_WIDTH)
     const none = render(
       <Intl>
         <ExtensionWorkspaceActions />
       </Intl>
     )
-    expect(none.container).toBeEmptyDOMElement()
+    expect(shownKeys()).toEqual([])
+    expect(
+      screen.getByRole("button", { name: m.actionsMenu })
+    ).toBeInTheDocument()
+    none.unmount()
+  })
+
+  it("keeps one menu button over an aux panel too narrow for any slot", async () => {
+    // No slot fits: the layout keeps one menu rather than nothing.
+    expect(desktopActionLayout(3, false, 0)).toEqual({
+      buttons: 0,
+      menu: true,
+    })
+    expect(desktopActionLayout(1, false, 0)).toEqual({
+      buttons: 0,
+      menu: true,
+    })
+    expect(desktopActionLayout(0, false, 0)).toEqual({
+      buttons: 0,
+      menu: false,
+    })
+
+    // (130 - 116) / 28 = 0 slots, as on Windows/Linux at their minimum.
+    show([sentry, jira])
+    h.aux = { isOpen: true, minWidth: 130 }
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const view = render(
+      <Intl>
+        <ExtensionWorkspaceActions />
+      </Intl>
+    )
+    expect(width()).toBe(SLOT_WIDTH)
+    expect(shownKeys()).toEqual([])
+    await user.click(screen.getByRole("button", { name: m.actionsMenu }))
+    const items = screen.getAllByRole("menuitem")
+    expect(items.map((item) => item.dataset.extensionWorkspaceAction)).toEqual([
+      "acme.jira:sync",
+      "acme.jira:board",
+      "acme.sentry:errors",
+    ])
+    // Still runs from the menu with the folder id.
+    await user.click(items[0])
+    await waitFor(() =>
+      expect(backend.lastCall("extensions_command_invoke")?.args).toEqual({
+        instance: "acme.jira",
+        command: "sync",
+        args: { folderId: "7" },
+      })
+    )
+    view.unmount()
+
+    // A single action goes in the menu too (no slot for its own button).
+    show([sentry])
+    const single = render(
+      <Intl>
+        <ExtensionWorkspaceActions />
+      </Intl>
+    )
+    expect(width()).toBe(SLOT_WIDTH)
+    expect(shownKeys()).toEqual([])
+    expect(
+      screen.getByRole("button", { name: m.actionsMenu })
+    ).toBeInTheDocument()
+    single.unmount()
+
+    // The panel closed: the buttons are back.
+    show([sentry, jira])
+    h.aux = { isOpen: false, minWidth: 130 }
+    expect(width()).toBe(3 * SLOT_WIDTH)
+    render(
+      <Intl>
+        <ExtensionWorkspaceActions />
+      </Intl>
+    )
+    expect(shownKeys()).toHaveLength(3)
   })
 })

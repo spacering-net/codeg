@@ -14,6 +14,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -119,6 +120,7 @@ vi.mock("@/hooks/use-appearance", async (importOriginal) => ({
 }))
 
 import enMessages from "@/i18n/messages/en.json"
+import b1Messages from "@/i18n/extensions/B1.json"
 import x3Messages from "@/i18n/extensions/X3.json"
 import { useMessageQueue } from "@/hooks/use-message-queue"
 import { acpPrompt, acpPromptOutcome, submitSessionFeedback } from "@/lib/api"
@@ -135,8 +137,13 @@ import {
   createMockTransport,
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
+import type { ExtensionContributions } from "@/lib/extensions/types.gen"
 import { TurnBusyError } from "@/lib/turn-busy"
 import type { PromptCapabilitiesInfo, PromptInputBlock } from "@/lib/types"
+import {
+  resetExtensionsStore,
+  useExtensionsStore,
+} from "@/stores/extensions-store"
 
 import { MessageInput } from "./message-input"
 
@@ -153,6 +160,7 @@ const messages = {
     ...((enMessages as { extensions?: Record<string, unknown> }).extensions ??
       {}),
     X3: x3Messages.en,
+    B1: b1Messages.en,
   },
 }
 const MI = enMessages.Folder.chat.messageInput
@@ -173,6 +181,7 @@ afterEach(() => {
   cleanup()
   composerHandle.current = null
   __resetComposerDraftForTests()
+  resetExtensionsStore()
   vi.clearAllMocks()
 })
 
@@ -504,6 +513,76 @@ describe("MessageInput", () => {
     })
 
     // Filled, never sent.
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it("puts the removed slash command text back when the extension fails", async () => {
+    // One active extension with a `/issue` command (plan §8.5).
+    const jira = {
+      instance: "acme.jira",
+      activation: "a1",
+      revision: { kind: "installed", contentSha256: "0".repeat(64) },
+      version: "1.0.0",
+      title: { en: "Jira" },
+      media: {},
+      themes: [],
+      terminalThemes: [],
+      quickMessages: [],
+      automationTemplates: [],
+      commands: [],
+      panels: [],
+      statusBar: [],
+      navBadges: [],
+      mounts: {
+        slashCommands: [
+          { id: "issue", name: "issue", title: { en: "Insert issue" } },
+        ],
+      },
+    } as unknown as ExtensionContributions
+    useExtensionsStore.setState({
+      enabled: true,
+      phase: "ready",
+      extensions: new Map([[jira.instance, jira]]),
+    })
+    const failed = backend.defer("extensions_contrib_request")
+    const onSend = vi.fn()
+    const { editor } = await mount({ onSend, conversationId: 12 })
+    typeDraft(editor, "Fix /iss")
+
+    const row = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(
+        '[data-extension-slash-command="acme.jira/issue"]'
+      )
+      expect(found).not.toBeNull()
+      return found as HTMLElement
+    })
+    fireEvent.mouseDown(row)
+    // Removed first, then the extension is asked.
+    await waitFor(() => expect(failed.called).toBe(true))
+    expect(serializeDocToText(editor.state.doc)).not.toContain("/iss")
+    expect(failed.call?.args).toMatchObject({
+      instance: "acme.jira",
+      kind: "slashCommand",
+      id: "issue",
+      input: { args: "", draft: "Fix /iss", conversationId: "12" },
+    })
+
+    // The extension fails: the error is shown and the text is back.
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    await act(async () => {
+      failed.resolve({
+        kind: "error",
+        error: { code: -32603, message: "Jira is down" },
+      })
+    })
+    await waitFor(() =>
+      expect(serializeDocToText(editor.state.doc)).toBe("Fix /iss")
+    )
+    expect(toast.error).toHaveBeenCalledWith(
+      "Jira could not run /issue",
+      expect.objectContaining({ description: "Jira is down" })
+    )
+    error.mockRestore()
     expect(onSend).not.toHaveBeenCalled()
   })
 })
