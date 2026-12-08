@@ -14,6 +14,7 @@ use crate::acp::types::{
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::app_state::AppState;
 use crate::commands::acp as acp_commands;
+use crate::commands::agent_skills as agent_skill_commands;
 use crate::commands::custom_agents as custom_agent_commands;
 use crate::commands::deepseek_settings as deepseek_settings_commands;
 use crate::models::agent::AgentType;
@@ -304,7 +305,7 @@ pub struct AcpListAgentSkillsParams {
 pub async fn acp_list_agent_skills(
     Json(params): Json<AcpListAgentSkillsParams>,
 ) -> Result<Json<AgentSkillsListResult>, AppCommandError> {
-    let result = acp_commands::acp_list_agent_skills_with(
+    let result = agent_skill_commands::acp_list_agent_skills_with(
         params.agent_type,
         params.workspace_path,
         params.include_broken.unwrap_or(false),
@@ -318,7 +319,7 @@ pub async fn acp_list_agent_runtime_skills(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpListAgentSkillsParams>,
 ) -> Result<Json<AgentSkillsListResult>, AppCommandError> {
-    let result = acp_commands::acp_list_agent_runtime_skills_core(
+    let result = agent_skill_commands::acp_list_agent_runtime_skills_core(
         params.agent_type,
         params.workspace_path,
         &state.db,
@@ -340,7 +341,7 @@ pub struct AcpReadAgentSkillParams {
 pub async fn acp_read_agent_skill(
     Json(params): Json<AcpReadAgentSkillParams>,
 ) -> Result<Json<AgentSkillContent>, AppCommandError> {
-    let result = acp_commands::acp_read_agent_skill(
+    let result = agent_skill_commands::acp_read_agent_skill(
         params.agent_type,
         params.scope,
         params.skill_id,
@@ -369,7 +370,7 @@ pub async fn acp_save_agent_skill(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpSaveAgentSkillParams>,
 ) -> Result<Json<AgentSkillItem>, AppCommandError> {
-    let skill = acp_commands::acp_save_agent_skill_core(
+    let skill = agent_skill_commands::acp_save_agent_skill_core(
         &state.emitter,
         params.agent_type,
         params.scope,
@@ -402,14 +403,14 @@ pub struct AcpDeleteAgentSkillParams {
 pub async fn acp_delete_agent_skill(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpDeleteAgentSkillParams>,
-) -> Result<Json<acp_commands::SkillPageDeleteResult>, AppCommandError> {
-    let result = acp_commands::acp_delete_agent_skill_core(
+) -> Result<Json<agent_skill_commands::SkillPageDeleteResult>, AppCommandError> {
+    let result = agent_skill_commands::acp_delete_agent_skill_core(
         &state.emitter,
         params.agent_type,
         params.scope,
         params.skill_id,
         params.workspace_path,
-        acp_commands::SkillPageDeleteConfirm {
+        agent_skill_commands::SkillPageDeleteConfirm {
             preflight: params.preflight.unwrap_or(false),
             ack: params.ack,
         },
@@ -1719,7 +1720,7 @@ mod tests {
 
     /// The editor reopens what it just saved from this response, so the web
     /// endpoint must return the saved item as the desktop command does.
-    #[cfg(not(windows))] // a home of its own: `skills::tests::with_hermetic_home`
+    #[cfg(not(windows))] // a home of its own: `skills::test_support::hermetic_home_vars`
     #[tokio::test]
     async fn skill_save_returns_the_item_the_web_editor_needs() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1737,8 +1738,8 @@ mod tests {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let state = Arc::new(AppState::new_for_test(db, tmp.path().join("data")));
         let home = tempfile::tempdir().unwrap();
-        let response = crate::skills::tests::with_hermetic_home(
-            home.path(),
+        let response = temp_env::async_with_vars(
+            crate::skills::test_support::hermetic_home_vars(home.path()),
             acp_save_agent_skill(Extension(state), Json(params)),
         )
         .await

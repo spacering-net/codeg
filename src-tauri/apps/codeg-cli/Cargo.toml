@@ -1,0 +1,40 @@
+[package]
+name = "codeg-cli"
+description = "Run a prompt through a running codeg from a script or CI"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "codeg_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "codeg-cli"
+path = "src/main.rs"
+
+[dependencies]
+codeg-protocol = { workspace = true }
+clap = { workspace = true }
+dirs = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `--standalone` keeps its server's throwaway data directory in one.
+tempfile = { workspace = true }
+# On top of the workspace set: `time` (deadlines, polling), `signal`
+# (SIGINT / SIGTERM / Ctrl-C end a run with 130 / 143) and `io-std` (a prompt
+# read from stdin). In the app these came from other dependencies.
+tokio = { workspace = true, features = ["time", "signal", "io-std"] }
+uuid = { workspace = true }
+which = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,34 @@
+[package]
+name = "codeg-protocol"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+publish = false
+description = "The messages and values Codeg's programs exchange: CLI wire, delegation transport and frames, browser and computer-use requests, question specs, AgentType"
+
+[features]
+# Nothing is gated on it yet; the app's `test-utils` forwards to it.
+test-utils = []
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+hmac = { workspace = true }
+iana-time-zone = { workspace = true }
+rand = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

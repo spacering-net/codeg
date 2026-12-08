@@ -2,13 +2,14 @@ pub mod auth;
 pub mod browser_bridge;
 pub mod browser_tunnel;
 pub mod compression;
-pub mod event_bridge;
+pub use codeg_core::web::event_bridge;
 pub mod handlers;
 pub mod port_probe;
 pub mod proxy_auth;
 pub mod router;
 pub mod shutdown;
 pub mod socket_inherit;
+pub use codeg_core::web::upload_limit;
 pub mod ws;
 pub mod ws_attach;
 
@@ -905,11 +906,11 @@ pub(crate) async fn do_start_web_server_tauri(
         // The service and access the desktop built at startup, so a CLI
         // reaching this web service and one on the loopback see the same runs.
         cli_runs: app
-            .state::<Arc<crate::cli_run::CliRunService>>()
+            .state::<Arc<crate::cli_run::service::CliRunService>>()
             .inner()
             .clone(),
         cli_access: app
-            .state::<Arc<crate::cli_run::CliAccess>>()
+            .state::<Arc<crate::cli_run::listener::CliAccess>>()
             .inner()
             .clone(),
         db: crate::db::AppDatabase {

@@ -10,85 +10,16 @@
 //! so a client that keeps the higher revision of each row converges no matter
 //! which broadcasts it missed or in which order they arrived.
 
-use std::collections::BTreeMap;
-
 #[cfg(feature = "tauri-runtime")]
 use tauri::State;
 
 use crate::app_error::AppCommandError;
-use crate::db::service::assistant_service::{self, AssistantError};
+use crate::db::service::assistant_service;
 use crate::db::AppDatabase;
 use crate::models::{AssistantDraft, AssistantInfo, AssistantPatch};
 use crate::web::event_bridge::{
     emit_event, AssistantChange, EventEmitter, ASSISTANT_CHANGED_EVENT,
 };
-
-/// i18n keys the frontend resolves under its
-/// `AcpAgentSettings.multiAgent.assistants` namespace, so a refusal reads in
-/// the user's language instead of the English `message`.
-const I18N_EMPTY_NAME: &str = "errors.emptyName";
-const I18N_NAME_TOO_LONG: &str = "errors.nameTooLong";
-const I18N_DUPLICATE_NAME: &str = "errors.duplicateName";
-const I18N_DESCRIPTION_TOO_LONG: &str = "errors.descriptionTooLong";
-const I18N_INSTRUCTIONS_TOO_LONG: &str = "errors.instructionsTooLong";
-const I18N_INVALID_AVATAR: &str = "errors.invalidAvatar";
-const I18N_AVATAR_TOO_LARGE: &str = "errors.avatarTooLarge";
-const I18N_INVALID_AGENT_OPTIONS: &str = "errors.invalidAgentOptions";
-const I18N_NOT_FOUND: &str = "errors.notFound";
-
-fn no_params() -> BTreeMap<String, String> {
-    BTreeMap::new()
-}
-
-impl From<AssistantError> for AppCommandError {
-    fn from(err: AssistantError) -> Self {
-        let message = err.to_string();
-        match err {
-            AssistantError::Db(db) => AppCommandError::from(db),
-            AssistantError::EmptyName => {
-                AppCommandError::invalid_input(message).with_i18n(I18N_EMPTY_NAME, no_params())
-            }
-            AssistantError::NameTooLong => AppCommandError::invalid_input(message).with_i18n(
-                I18N_NAME_TOO_LONG,
-                BTreeMap::from([(
-                    "max".to_string(),
-                    assistant_service::MAX_NAME_CHARS.to_string(),
-                )]),
-            ),
-            AssistantError::DuplicateName(name) => AppCommandError::already_exists(message)
-                .with_i18n(
-                    I18N_DUPLICATE_NAME,
-                    BTreeMap::from([("name".to_string(), name)]),
-                ),
-            AssistantError::DescriptionTooLong => AppCommandError::invalid_input(message)
-                .with_i18n(
-                    I18N_DESCRIPTION_TOO_LONG,
-                    BTreeMap::from([(
-                        "max".to_string(),
-                        assistant_service::MAX_DESCRIPTION_CHARS.to_string(),
-                    )]),
-                ),
-            AssistantError::InstructionsTooLong => AppCommandError::invalid_input(message)
-                .with_i18n(
-                    I18N_INSTRUCTIONS_TOO_LONG,
-                    BTreeMap::from([(
-                        "max".to_string(),
-                        assistant_service::MAX_INSTRUCTIONS_CHARS.to_string(),
-                    )]),
-                ),
-            AssistantError::InvalidAvatar(_) => {
-                AppCommandError::invalid_input(message).with_i18n(I18N_INVALID_AVATAR, no_params())
-            }
-            AssistantError::AvatarTooLarge => AppCommandError::invalid_input(message)
-                .with_i18n(I18N_AVATAR_TOO_LARGE, no_params()),
-            AssistantError::InvalidAgentConfig(_) => AppCommandError::invalid_input(message)
-                .with_i18n(I18N_INVALID_AGENT_OPTIONS, no_params()),
-            AssistantError::NotFound(_) => {
-                AppCommandError::not_found(message).with_i18n(I18N_NOT_FOUND, no_params())
-            }
-        }
-    }
-}
 
 /// Writes run one at a time, from the database write through its broadcast,
 /// so broadcasts go out in commit order. Clients already keep the higher
@@ -345,24 +276,5 @@ mod tests {
         let evt = rx.try_recv().expect("broadcast once its turn came");
         assert_eq!(evt.payload["assistant"]["id"], saved.id);
         assert_eq!(assistant_list_core(&db).await.expect("list"), vec![saved]);
-    }
-
-    #[test]
-    fn refusals_carry_their_i18n_keys() {
-        let err: AppCommandError = AssistantError::DuplicateName("Reviewer".to_string()).into();
-        let json = serde_json::to_value(&err).unwrap();
-        assert_eq!(json["i18n_key"], "errors.duplicateName");
-        assert_eq!(json["i18n_params"]["name"], "Reviewer");
-
-        let err: AppCommandError = AssistantError::NameTooLong.into();
-        let json = serde_json::to_value(&err).unwrap();
-        assert_eq!(json["i18n_key"], "errors.nameTooLong");
-        assert_eq!(json["i18n_params"]["max"], "40");
-
-        let err: AppCommandError = AssistantError::NotFound(3).into();
-        assert_eq!(
-            serde_json::to_value(&err).unwrap()["i18n_key"],
-            "errors.notFound"
-        );
     }
 }

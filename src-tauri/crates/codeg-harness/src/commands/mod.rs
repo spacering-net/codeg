@@ -1,0 +1,30 @@
+//! `commands` in this crate: the parts of it that live here, and re-exports of the parts below (the module's own file is in codeg).
+
+pub use codeg_acp::commands::acp;
+pub mod agent_skills;
+pub use codeg_acp::commands::codex_catalog;
+pub use codeg_core::commands::config_sync;
+pub use codeg_core::commands::conversation_ops;
+pub mod custom_skills;
+pub mod experts;
+pub use codeg_core::commands::folders;
+pub mod generative_ui;
+pub mod harness;
+pub mod harness_mcp;
+pub mod harness_plugins;
+pub mod harness_skills;
+pub mod harness_updates;
+pub use codeg_core::commands::logging;
+pub use codeg_acp::commands::mcp;
+pub use codeg_acp::commands::mcp_engine;
+pub use codeg_acp::commands::model_provider;
+pub mod office_tools;
+pub use codeg_core::commands::officecli;
+pub use codeg_acp::commands::opencode_credentials;
+#[cfg(feature = "tauri-runtime")]
+pub use codeg_core::commands::notification;
+pub mod science;
+pub use codeg_core::commands::system_settings_store;
+pub use codeg_acp::commands::terminal;
+pub use codeg_core::commands::token_usage;
+pub use codeg_core::commands::worktree_convergence;

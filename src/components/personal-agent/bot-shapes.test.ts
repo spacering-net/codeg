@@ -24,7 +24,10 @@ import {
 } from "./bot-shapes"
 
 const rust = readFileSync(
-  join(process.cwd(), "src-tauri/src/models/personal_agent_bots.rs"),
+  join(
+    process.cwd(),
+    "src-tauri/crates/codeg-protocol/src/models/personal_agent_bots.rs"
+  ),
   "utf8"
 )
 

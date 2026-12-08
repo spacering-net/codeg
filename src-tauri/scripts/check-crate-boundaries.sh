@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+#
+# The workspace's dependency direction (the workspace section of `CLAUDE.md`).
+#
+# The crates split out below the app's middle layer (`crates/codeg-base`,
+# `codeg-protocol`, `codeg-db-schema`, `codeg-history`) and the programs
+# (`apps/`) may not reach the app's package `codeg`, the middle-layer crates
+# (`codeg-core` … `codeg-personal-agent`), the desktop runtime (`tauri*`,
+# `wry`), the web server (`axum*`) or the database layer (`sea-orm*`) —
+# except `codeg-db-schema`, which is the entities and migrations and so needs
+# sea-orm, and `codeg-history`, whose Hermes and OpenCode parsers read those
+# agents' own SQLite stores through it (never codeg's database). A dependency
+# on any of them would put that whole graph back into the small programs
+# (`codeg-mcp`, `codeg-cli`, `codeg-computer-helper`).
+#
+# The middle layer, bottom to top: codeg-core → codeg-acp → {codeg-work,
+# codeg-harness} → codeg-personal-agent → codeg. Cargo refuses cycles; this
+# also keeps the two crates of one level apart (work and harness do not see
+# each other, personal-agent does not see harness). They may use axum and
+# sea-orm, and tauri only as the optional dependency of their
+# `tauri-runtime` feature: the server build (`codeg-server`, without that
+# feature) must not contain tauri at all.
+#
+# Checks the normal and build dependencies (not dev-dependencies) of every
+# target platform, so a macOS- or Windows-only edge is caught on Linux too.
+# Only resolves the graph: nothing is compiled.
+#
+# Run from anywhere; CI runs it in the Linux `crates` cell.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+# `cargo tree --prefix none` prints one `name vX.Y.Z (...)` per line.
+mid='codeg(-core|-acp|-work|-harness|-personal-agent)? v'
+forbidden="^($mid|tauri|wry v|axum|sea-orm)"
+forbidden_with_sea_orm="^($mid|tauri|wry v|axum)"
+
+status=0
+
+check() {
+  local pkg="$1"
+  local pattern="$2"
+  local tree hits
+  tree="$(cargo tree --locked -p "$pkg" -e normal,build --target all --prefix none)"
+  hits="$(grep -E "$pattern" <<<"$tree" | sort -u || true)"
+  if [ -n "$hits" ]; then
+    echo "::error::${pkg} depends on crates it must not reach (see the workspace section of CLAUDE.md):"
+    echo "$hits"
+    status=1
+  else
+    echo "${pkg}: ok"
+  fi
+}
+
+for pkg in codeg-base codeg-protocol codeg-macros codeg-cli codeg-mcp codeg-computer-helper; do
+  check "$pkg" "$forbidden"
+done
+for pkg in codeg-db-schema codeg-history; do
+  check "$pkg" "$forbidden_with_sea_orm"
+done
+
+# The middle layer: no edge upward or sideways. Each pattern is what the
+# crate must not reach (its own line in `cargo tree` starts the tree, so the
+# crate itself is never in its pattern).
+check codeg-core '^codeg(-acp|-work|-harness|-personal-agent)? v'
+check codeg-acp '^codeg(-work|-harness|-personal-agent)? v'
+check codeg-work '^codeg(-harness|-personal-agent)? v'
+check codeg-harness '^codeg(-work|-personal-agent)? v'
+check codeg-personal-agent '^codeg(-harness)? v'
+
+# The server build: no tauri anywhere in it.
+server_tree="$(cargo tree --locked -p codeg --no-default-features --features server-bin -e normal,build --target all --prefix none)"
+tauri_hits="$(grep -E '^(tauri|wry v)' <<<"$server_tree" | sort -u || true)"
+if [ -n "$tauri_hits" ]; then
+  echo "::error::the server build (codeg --no-default-features --features server-bin) contains the desktop runtime:"
+  echo "$tauri_hits"
+  status=1
+else
+  echo "codeg (server build): ok"
+fi
+
+exit "$status"

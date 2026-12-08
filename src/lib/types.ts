@@ -1102,7 +1102,7 @@ export type ConversationStatus =
   | "completed"
   | "cancelled"
 
-/** Mirrors Rust `ConversationKind` (src-tauri/src/db/entities/conversation.rs).
+/** Mirrors Rust `ConversationKind` (src-tauri/crates/codeg-db-schema/src/db/entities/conversation.rs).
  *  `loop` rows belong to the Loop Engineering workbench and never appear in
  *  the sidebar list; `delegate` rows nest under their parent's tool-call view;
  *  `personal` rows are the personal agent's own session segments, shown on its
@@ -1120,7 +1120,7 @@ export type ConversationKind =
   | "ask"
   | "check"
 
-/** Mirrors Rust `FolderKind` (src-tauri/src/db/entities/folder.rs).
+/** Mirrors Rust `FolderKind` (src-tauri/crates/codeg-db-schema/src/db/entities/folder.rs).
  *  `personal` is the personal agent's working directory: hidden everywhere,
  *  like `chat`. `loop_worktree` is reserved for M2+ — add it here when the
  *  variant lands. */
