@@ -797,6 +797,9 @@
       "name": "invalid_state"
     }
   ],
+  "x-codeg-panel-host-actions": {
+    "$ref": "#/$defs/PanelHostAction"
+  },
   "$defs": {
     "AddTaskNoteParams": {
       "type": "object",
@@ -1397,6 +1400,10 @@
             "$ref": "#/$defs/MessageBlock"
           },
           "description": "Its content, block by block."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "Whether the host cut this message's text to fit the protocol's message\nlimit: its text, thinking and error blocks and tool previews share\n1 MB, and `text` is cut to 1 MB on its own (both on character\nboundaries). The 16 KB cut of each tool preview alone does not set it."
         }
       },
       "required": [
@@ -2371,6 +2378,46 @@
         "panel"
       ],
       "description": "Params of `ui/openPanel`."
+    },
+    "PanelHostAction": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "codeg.request",
+          "description": "`{name, input?, resultPath?}`: sends the process a `panel/request`\nnamed `name` with `input`; the result is written into the panel's\nstate at `resultPath` (a JSON Pointer) when given."
+        },
+        {
+          "type": "string",
+          "const": "codeg.openConversation",
+          "description": "`{conversationId}`: opens a conversation."
+        },
+        {
+          "type": "string",
+          "const": "codeg.openFolder",
+          "description": "`{folderId}`: opens a workspace folder."
+        },
+        {
+          "type": "string",
+          "const": "codeg.openTask",
+          "description": "`{taskId}`: opens a board task."
+        },
+        {
+          "type": "string",
+          "const": "codeg.draftMessage",
+          "description": "`{text, conversationId?}`: fills a message box (default: the current\nconversation's); never sends."
+        },
+        {
+          "type": "string",
+          "const": "codeg.openUrl",
+          "description": "`{url}`: opens an `http(s)`, `mailto` or `tel` URL outside Codeg."
+        },
+        {
+          "type": "string",
+          "const": "codeg.copy",
+          "description": "`{text}`: copies text to the clipboard."
+        }
+      ],
+      "description": "One of Codeg's actions a declarative panel's element can bind\n(`on: {press: {action: \"codeg.openUrl\", params: {url: …}}}`), next to\njson-render's own (`setState`, …). The names and params are the SDK's\n`HostAction` (`@codeg/extension/spec`). Params may read `$state` or\n`$item`; Codeg checks them after they are resolved. An action that is not\none of these is left to json-render."
     },
     "PanelPlacement": {
       "oneOf": [
@@ -3425,7 +3472,7 @@
         },
         "truncated": {
           "type": "boolean",
-          "description": "Whether the range held more records than one query sums: the numbers\nthen cover only the start of the range."
+          "description": "Whether the range held more records than one query sums: the numbers\nthen cover only the most recent part of the range, `range.start` is\nthe earliest turn summed, and other turns at that same millisecond\nmay be left out."
         }
       },
       "required": [

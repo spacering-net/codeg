@@ -147,13 +147,24 @@ function rootDefinitions(schemas, defs) {
   for (const { file, schema } of schemas) {
     if (!schema.title || !(schema.type || schema.properties)) continue
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(schema.title)) continue
-    if (schema.title in defs) {
-      throw new Error(`${file}: root type ${schema.title} is also in $defs`)
-    }
     const root = {}
     for (const [key, value] of Object.entries(schema)) {
       if (key === "$defs" || key === "$schema" || key.startsWith("x-")) continue
       root[key] = value
+    }
+    if (schema.title in defs) {
+      // Another file (frontend.schema.json) can carry the same type in its
+      // `$defs`; that is fine as long as both say the same thing.
+      const withoutTitle = ({ title: _title, ...rest }) => rest
+      if (
+        JSON.stringify(withoutTitle(root)) !==
+        JSON.stringify(withoutTitle(defs[schema.title]))
+      ) {
+        throw new Error(
+          `${file}: root type ${schema.title} differs from $defs/${schema.title}`
+        )
+      }
+      continue
     }
     roots[schema.title] = root
   }
@@ -179,8 +190,13 @@ async function generate({ schemaDir, out }) {
   const frontend = schemas.find((s) => s.file === "frontend.schema.json")
   Object.assign(defs, frontendMaps(frontend.schema))
 
+  // Every definition is named after its key: json-schema-to-typescript then
+  // declares it once and refers to it by name, which also ends a recursive
+  // type (`SourceSpec`, `ResolvedSource`) instead of expanding it forever.
   const sorted = Object.fromEntries(
-    Object.entries(defs).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    Object.entries(defs)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, def]) => [name, { ...def, title: name }])
   )
   const root = {
     $schema: "https://json-schema.org/draft/2020-12/schema",

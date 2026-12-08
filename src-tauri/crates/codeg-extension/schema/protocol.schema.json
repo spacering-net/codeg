@@ -1458,6 +1458,13 @@
           },
           "description": "In `migrate` mode: the keys of secret settings that have a value\n(their values are not sent)."
         },
+        "secretSettingKeys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingKey"
+          },
+          "description": "In `migrate` mode: the keys of every secret field of the new settings\nschema, whether or not it has a value, so the extension can refuse a\nmigration result that carries one. Omitted when empty."
+        },
         "locale": {
           "type": "string",
           "description": "Codeg's interface language, e.g. `zh-CN`."
@@ -1481,7 +1488,7 @@
         "platform",
         "mode"
       ],
-      "description": "Params of `initialize`, the first message the host sends.\n\nIn `migrate` mode the process is started only to migrate settings:\n`settings` holds no secret values (`setSecretKeys` lists the secret\nsettings that have one), the only request that follows is\n`settings/migrate`, and the only host methods it may call are `log` and\n`settings/get`."
+      "description": "Params of `initialize`, the first message the host sends.\n\nIn `migrate` mode the process is started only to migrate settings:\n`settings` holds no secret values (`setSecretKeys` lists the secret\nsettings that have one; `secretSettingKeys` lists every secret field of\nthe new settings schema), the only request that follows is\n`settings/migrate`, and the only host methods it may call are `log` and\n`settings/get`."
     },
     "InitializeResult": {
       "type": "object",
@@ -2572,6 +2579,11 @@
         }
       ],
       "description": "Why a session's agent is being started."
+    },
+    "SettingKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "description": "A setting or secret key: 1 to 128 letters, digits, `_`, `.` or `-`."
     },
     "SettingsMigrateParams": {
       "type": "object",

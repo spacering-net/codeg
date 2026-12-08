@@ -1120,7 +1120,7 @@
       "properties": {
         "archive": {
           "type": "string",
-          "description": "Download URL of the archive."
+          "description": "Download URL of the archive (`url` is read as another name for it)."
         },
         "sha256": {
           "type": "string",
@@ -1143,14 +1143,29 @@
             "type": "string"
           },
           "description": "Environment variables."
+        },
+        "url": {
+          "type": "string",
+          "description": "Another name for `archive`."
         }
       },
       "required": [
-        "archive",
         "sha256",
         "cmd"
       ],
-      "description": "One platform's archive of `distribution.binary`."
+      "description": "One platform's archive of `distribution.binary`.",
+      "oneOf": [
+        {
+          "required": [
+            "archive"
+          ]
+        },
+        {
+          "required": [
+            "url"
+          ]
+        }
+      ]
     },
     "BinaryGrant": {
       "type": "object",
@@ -4036,7 +4051,6 @@
         },
         "capabilities": {
           "type": "array",
-          "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/Capability"
           },
@@ -4073,10 +4087,8 @@
         {
           "type": "array",
           "items": {
-            "type": "string",
-            "minLength": 1
-          },
-          "uniqueItems": true
+            "type": "string"
+          }
         }
       ]
     },
