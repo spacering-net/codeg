@@ -12,6 +12,10 @@
  * frame id to the panel and activation it registered.
  */
 
+import {
+  isMountFrameMethod,
+  type MountFrameCallHandler,
+} from "@/components/extensions/mounts/frame-calls"
 import { toErrorMessage } from "@/lib/app-error"
 import { EXT_ERROR_CODES, extErrorOf } from "@/lib/extensions/errors"
 import type {
@@ -134,6 +138,13 @@ export interface FrameBridgeOptions {
    * the frame, even before the component has re-rendered.
    */
   isCurrent: () => boolean
+  /**
+   * The mount point's answers to its frame panel's mount calls
+   * (`MOUNT_FRAME_METHODS`: a file viewer's buffer, a timeline item):
+   * served in this window, never sent to the backend. Absent: every request
+   * goes to `call`, as before.
+   */
+  mountCalls?: MountFrameCallHandler
 }
 
 /** The error a command failure (not the extension's) answers with. */
@@ -243,17 +254,25 @@ export class FrameBridge {
     params: unknown
   ): Promise<void> {
     let answer: Record<string, unknown>
+    const mountCalls = this.options.mountCalls
     try {
-      const outcome = await this.options.call({
-        frameId: this.options.ready.frameId,
-        method,
-        params,
-        context: this.options.panelContext(),
-      })
-      answer =
-        outcome.kind === "ok"
-          ? { jsonrpc: JSONRPC, id, result: outcome.value ?? null }
-          : { jsonrpc: JSONRPC, id, error: outcome.error }
+      if (mountCalls && isMountFrameMethod(method)) {
+        // A mount call: answered by the window that shows the panel, never
+        // sent to the backend.
+        const value = await mountCalls(method, params)
+        answer = { jsonrpc: JSONRPC, id, result: value ?? null }
+      } else {
+        const outcome = await this.options.call({
+          frameId: this.options.ready.frameId,
+          method,
+          params,
+          context: this.options.panelContext(),
+        })
+        answer =
+          outcome.kind === "ok"
+            ? { jsonrpc: JSONRPC, id, result: outcome.value ?? null }
+            : { jsonrpc: JSONRPC, id, error: outcome.error }
+      }
     } catch (error) {
       answer = { jsonrpc: JSONRPC, id, error: commandFailure(error) }
     }

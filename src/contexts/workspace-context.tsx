@@ -318,6 +318,22 @@ export interface WorkspaceActionsValue {
   updateActiveFileContent: (content: string) => void
   updateFileTabContent: (tabId: string, content: string) => void
   saveActiveFile: (options?: { force?: boolean }) => Promise<boolean>
+  // Extension file viewers (plan §8.5 `fileViewers`). `fileTabBuffer`: a
+  // file tab's buffer with its revision (see `createFileTabBuffers`), or
+  // null for a tab that is not an open file. `tryUpdateFileTabContent`:
+  // writes through `updateFileTabContent` only when `baseRevision` is the
+  // current revision. `saveFileTab`: the save flow every save takes (the
+  // active file's `saveActiveFile` is this for the active tab).
+  fileTabBuffer: (tabId: string) => FileTabBuffer | null
+  tryUpdateFileTabContent: (
+    tabId: string,
+    baseRevision: number,
+    content: string
+  ) => FileTabBufferUpdate
+  saveFileTab: (
+    tabId: string,
+    options?: { force?: boolean }
+  ) => Promise<boolean>
   setFileTabComposing: (tabId: string, composing: boolean) => void
   reloadActiveFile: () => Promise<void>
   toggleFileTabPreview: (tabId: string) => void
@@ -626,6 +642,110 @@ async function withTimeout<T>(
   } finally {
     if (timer) clearTimeout(timer)
   }
+}
+
+/**
+ * A file tab's editor buffer as an extension file viewer sees it (plan §8.5
+ * `fileViewers`): its text, unsaved edits included, and a revision that moves
+ * whenever the text does.
+ */
+export interface FileTabBuffer {
+  /** The tab's absolute path. */
+  path: string
+  content: string
+  revision: number
+  readonly: boolean
+  /** A load or reload is in flight; a write is refused until it settles. */
+  loading: boolean
+}
+
+/** What {@link WorkspaceActionsValue.tryUpdateFileTabContent} did. */
+export type FileTabBufferUpdate =
+  | { ok: true; revision: number }
+  | { ok: false; reason: "conflict" | "readonly" | "loading" | "missing" }
+
+/** The two buffer operations {@link createFileTabBuffers} builds. */
+export interface FileTabBuffers {
+  read: (tabId: string) => FileTabBuffer | null
+  tryUpdate: (
+    tabId: string,
+    baseRevision: number,
+    content: string
+  ) => FileTabBufferUpdate
+}
+
+/**
+ * Buffer revisions for the extension file viewers, kept beside the tabs
+ * rather than in them so no existing path that changes a tab's content has
+ * to know about them: a read compares the tab's text with the text the last
+ * revision was given for, and a different text gets the next revision. An
+ * external reload, a keystroke and an extension's write all move it that
+ * way. Text that comes back to the very string a revision was given for
+ * keeps that revision (a write based on it loses nothing).
+ *
+ * Revisions come from one counter, so a tab id that is closed and opened
+ * again never sees a revision it had before. `update` is
+ * `updateFileTabContent`: it must apply the text synchronously to what
+ * `tabs()` returns. Everything here is synchronous: no await sits between
+ * the revision check and the write.
+ */
+export function createFileTabBuffers(deps: {
+  tabs: () => readonly FileWorkspaceTab[]
+  update: (tabId: string, content: string) => void
+}): FileTabBuffers {
+  const revisions = new Map<string, { content: string; revision: number }>()
+  let lastRevision = 0
+
+  const read = (tabId: string): FileTabBuffer | null => {
+    const tabs = deps.tabs()
+    // Forget the tabs that are gone.
+    for (const id of revisions.keys()) {
+      if (!tabs.some((tab) => tab.id === id)) revisions.delete(id)
+    }
+    const tab = tabs.find((candidate) => candidate.id === tabId)
+    if (!tab || tab.kind !== "file" || !tab.path) {
+      revisions.delete(tabId)
+      return null
+    }
+    let entry = revisions.get(tabId)
+    if (!entry || entry.content !== tab.content) {
+      lastRevision += 1
+      entry = { content: tab.content, revision: lastRevision }
+      revisions.set(tabId, entry)
+    }
+    return {
+      path: tab.path,
+      content: tab.content,
+      revision: entry.revision,
+      readonly: Boolean(tab.readonly),
+      loading: tab.loading,
+    }
+  }
+
+  const tryUpdate = (
+    tabId: string,
+    baseRevision: number,
+    content: string
+  ): FileTabBufferUpdate => {
+    const current = read(tabId)
+    if (!current) return { ok: false, reason: "missing" }
+    if (current.readonly) return { ok: false, reason: "readonly" }
+    if (current.revision !== baseRevision) {
+      return { ok: false, reason: "conflict" }
+    }
+    if (current.content === content) {
+      return { ok: true, revision: current.revision }
+    }
+    if (current.loading) return { ok: false, reason: "loading" }
+    deps.update(tabId, content)
+    const after = read(tabId)
+    if (!after || after.content !== content) {
+      return { ok: false, reason: "missing" }
+    }
+    return { ok: true, revision: after.revision }
+  }
+
+  return { read, tryUpdate }
 }
 
 interface WorkspaceProviderProps {
@@ -3110,6 +3230,29 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     saveFileTabRef.current = saveFileTab
   }, [saveFileTab])
 
+  // Extension file viewers' buffer revisions, built on first use (never
+  // during render). `updateFileTabContent` is stable, so the one captured
+  // here stays the live one.
+  const fileTabBuffersRef = useRef<FileTabBuffers | null>(null)
+  const getFileTabBuffers = useCallback((): FileTabBuffers => {
+    if (!fileTabBuffersRef.current) {
+      fileTabBuffersRef.current = createFileTabBuffers({
+        tabs: () => fileTabsRef.current,
+        update: updateFileTabContent,
+      })
+    }
+    return fileTabBuffersRef.current
+  }, [updateFileTabContent])
+  const fileTabBuffer = useCallback(
+    (tabId: string) => getFileTabBuffers().read(tabId),
+    [getFileTabBuffers]
+  )
+  const tryUpdateFileTabContent = useCallback(
+    (tabId: string, baseRevision: number, content: string) =>
+      getFileTabBuffers().tryUpdate(tabId, baseRevision, content),
+    [getFileTabBuffers]
+  )
+
   const setFileTabComposing = useCallback(
     (tabId: string, composing: boolean) => {
       if (composing) {
@@ -3631,6 +3774,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       updateActiveFileContent,
       updateFileTabContent,
       saveActiveFile,
+      fileTabBuffer,
+      tryUpdateFileTabContent,
+      saveFileTab,
       setFileTabComposing,
       reloadActiveFile,
       toggleFileTabPreview,
@@ -3665,6 +3811,9 @@ export function WorkspaceProvider({ children }: WorkspaceProviderProps) {
       updateActiveFileContent,
       updateFileTabContent,
       saveActiveFile,
+      fileTabBuffer,
+      tryUpdateFileTabContent,
+      saveFileTab,
       setFileTabComposing,
       reloadActiveFile,
       toggleFileTabPreview,
