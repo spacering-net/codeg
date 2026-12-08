@@ -13670,12 +13670,619 @@
         "needsNewerCodeg": "Este panel necesita una versión más reciente de Codeg."
       }
     },
-    "FR": {},
-    "U1": {},
-    "U3": {},
-    "U4": {},
-    "U5": {},
-    "U6": {},
-    "X3": {}
+    "FR": {
+      "loading": "Cargando panel…",
+      "loadFailed": "No se pudo cargar este panel",
+      "retry": "Reintentar",
+      "revoked": "Este panel se cerró porque la extensión se desactivó, se actualizó o se recargó.",
+      "openInBrowser": {
+        "title": "Abre este espacio de trabajo en un navegador",
+        "description": "En Windows, la ventana de escritorio todavía no puede mostrar este panel de extensión para un espacio de trabajo remoto. Abre el espacio de trabajo en un navegador para usarlo."
+      }
+    },
+    "U1": {
+      "common": {
+        "cancel": "Cancelar",
+        "close": "Cerrar",
+        "done": "Listo",
+        "loading": "Cargando…"
+      },
+      "section": {
+        "search": {
+          "label": "Buscar extensiones",
+          "placeholder": "Buscar por nombre o id"
+        },
+        "install": {
+          "button": "Instalar extensión",
+          "fromSource": "Instalar desde un origen…",
+          "fromSourceHint": "npm · GitHub · carpeta · URL",
+          "devFolder": "Cargar una carpeta local (desarrollo)…",
+          "sources": "Orígenes de extensiones…",
+          "sourcesHint": "Índices · registro"
+        },
+        "groups": {
+          "official": "Centro oficial de extensiones",
+          "selfInstalled": "Instaladas por ti",
+          "dev": "Desarrollo local"
+        },
+        "empty": {
+          "title": "Todavía no hay extensiones",
+          "hint": "Instala una desde un origen, carga una carpeta que estés desarrollando o busca una en Descubrir.",
+          "discover": "Ver Descubrir"
+        },
+        "noMatch": "Ninguna extensión coincide con «{query}»",
+        "pick": "Elige una extensión para ver sus detalles",
+        "loadFailed": "No se pudieron leer las extensiones.",
+        "refreshFailed": "No se pudieron volver a leer las extensiones: {message}",
+        "unsupported": "Este backend de Codeg aún no admite extensiones. Actualízalo para usarlas.",
+        "retry": "Reintentar"
+      },
+      "row": {
+        "version": "v{version}",
+        "dev": "dev",
+        "approved": "Aprobada",
+        "updateTo": "Actualizable a {version}",
+        "updateAvailable": "Hay una actualización"
+      },
+      "rowActions": {
+        "confirmDev": "Revisar",
+        "repair": "Corregir ajustes",
+        "restart": "Reiniciar",
+        "reinstall": "Reinstalar",
+        "update": "Actualizar"
+      },
+      "source": {
+        "official": "Centro oficial de extensiones",
+        "approved": "Un mantenedor aprobó esta revisión",
+        "notApproved": "Sin aprobar",
+        "notReviewed": "Sin revisión oficial",
+        "npm": "Desde npm",
+        "github": "Desde GitHub",
+        "directory": "Desde una carpeta local",
+        "archive": "Desde un enlace",
+        "index": "Desde el índice {name}",
+        "dev": "Desarrollo local",
+        "other": "Desde {kind}"
+      },
+      "status": {
+        "pendingCleanup": "Eliminando…",
+        "switching": "Cambiando…",
+        "switchingTo": "Actualizando a {version}…",
+        "stopping": "Deteniendo…",
+        "suspended": {
+          "itemUnavailable": "Retirada del centro oficial",
+          "revisionWithdrawn": "El centro oficial retiró esta revisión",
+          "approvalWithdrawn": "El centro oficial retiró su aprobación",
+          "advisory": "Pausada por el centro oficial (aviso {id})",
+          "other": "Pausada por el centro oficial"
+        },
+        "tampered": "Los archivos cambiaron; reinstálala",
+        "needsNewerCodeg": "Requiere Codeg {required}",
+        "unsupportedPlatform": "No disponible para esta plataforma",
+        "pausedForDevLink": "En pausa · se ejecuta un enlace de desarrollo",
+        "disabled": "Desactivada",
+        "settingsNeedRepair": "Hay que corregir los ajustes",
+        "needsNode": "Requiere Node.js {required}",
+        "needsNodeFound": "Requiere Node.js {required} (se encontró {found})",
+        "errored": "Error: {message}",
+        "unknown": "Estado desconocido"
+      },
+      "runtime": {
+        "notRunning": "Sin ejecutar",
+        "starting": "Iniciando…",
+        "running": "En ejecución",
+        "restarting": "Reiniciando (intento {attempt})",
+        "stopping": "Deteniendo…",
+        "errored": "Error: {message}",
+        "needsNode": "Requiere Node.js {required}",
+        "needsNodeFound": "Requiere Node.js {required} (se encontró {found})",
+        "unknown": "Estado desconocido"
+      },
+      "mode": {
+        "resident": "Residente",
+        "onDemand": "Bajo demanda"
+      },
+      "highImpact": {
+        "label": "Requiere atención",
+        "runsCode": "Ejecuta código",
+        "answersPermissions": "Puede responder permisos",
+        "rewritesPrompts": "Puede reescribir prompts",
+        "addsAgentTools": "Añade herramientas a los agentes"
+      },
+      "capabilities": {
+        "conversationsRead": "Leer conversaciones",
+        "conversationsWrite": "Iniciar conversaciones y enviar prompts",
+        "permissionsRespond": "Responder solicitudes de permiso",
+        "foldersRead": "Leer carpetas y su estado de git",
+        "tasksRead": "Leer tareas del tablero",
+        "tasksWrite": "Crear, iniciar y cancelar tareas del tablero",
+        "automationsRead": "Leer automatizaciones",
+        "automationsWrite": "Ejecutar y cambiar automatizaciones",
+        "notify": "Enviar notificaciones",
+        "agentsRead": "Leer la lista de agentes",
+        "usageRead": "Leer el uso",
+        "hooksSession": "Hook: antes de abrir una sesión",
+        "hooksPrompt": "Hook: antes de enviar un prompt",
+        "hooksPermission": "Hook: solicitudes de permiso",
+        "hooksHostTool": "Hook: antes de escribir archivos o ejecutar terminales",
+        "eventsSession": "Eventos: sesiones",
+        "eventsTurn": "Eventos: turnos",
+        "eventsTool": "Eventos: llamadas a herramientas",
+        "eventsPermission": "Eventos: solicitudes y respuestas de permiso",
+        "eventsTask": "Eventos: tareas del tablero",
+        "eventsAutomation": "Eventos: ejecuciones de automatizaciones",
+        "eventsGit": "Eventos: commits y pushes",
+        "eventsConversation": "Eventos: cambios en conversaciones"
+      },
+      "hooks": {
+        "sessionOpen": "Antes de abrir una sesión: puede activar o desactivar sus servidores MCP y añadir instrucciones",
+        "prompt": "Antes de enviar un prompt: puede reescribirlo, ampliarlo o detenerlo, incluidos los que escribes tú",
+        "permission": "Solicitudes de permiso: puede permitir o denegar acciones del agente por ti",
+        "hostTool": "Antes de escribir archivos o ejecutar terminales: puede detener lo que Codeg hace por el agente"
+      },
+      "surfaces": {
+        "runtime": "Un proceso en segundo plano",
+        "frameUi": "Paneles web",
+        "mcp": "Servidores MCP",
+        "agents": "Agentes",
+        "tools": "Herramientas para agentes"
+      },
+      "grants": {
+        "none": "No pide nada más que mostrar lo que aporta.",
+        "capabilities": "Permisos",
+        "hooks": "Hooks",
+        "events": "Eventos",
+        "execution": "Se ejecuta como",
+        "mcp": "Servidores MCP",
+        "agents": "Agentes",
+        "tools": "Herramientas para agentes",
+        "envKeys": "Entorno: {keys}",
+        "eventItem": "Evento {name}",
+        "mcpItem": "Servidor MCP {id}",
+        "agentItem": "Agente {id}",
+        "toolItem": "Herramienta {id}",
+        "otherItem": "Otro permiso"
+      },
+      "grantChanges": {
+        "added": "Añadido",
+        "changed": "Cambiado",
+        "removed": "Quitado",
+        "newHighImpact": "Nuevas capacidades que requieren atención",
+        "none": "Los permisos son los mismos; cambió el código."
+      },
+      "actions": {
+        "enabled": "Activada",
+        "disabled": "Desactivada",
+        "settings": "Ajustes",
+        "logs": "Registros",
+        "more": "Más",
+        "restart": "Reiniciar",
+        "checkUpdates": "Buscar actualizaciones",
+        "update": "Actualizar",
+        "replaceSource": "Cambiar el origen…",
+        "uninstall": "Desinstalar…",
+        "unlink": "Desvincular",
+        "upToDate": "Ya está al día ({version})",
+        "previewFailed": "No se pudo preparar la vista previa",
+        "noRecordedSource": "No hay un origen registrado desde el que volver a instalarla.",
+        "enableFailed": "No se pudo activar la extensión",
+        "disableFailed": "No se pudo desactivar la extensión",
+        "restartFailed": "No se pudo reiniciar la extensión",
+        "replaceMismatch": "Este origen contiene {found}, no {expected}. No se cambió nada."
+      },
+      "detail": {
+        "back": "Extensiones",
+        "loadFailed": "No se pudo leer esta extensión.",
+        "source": "Origen",
+        "from": "Desde",
+        "srnItem": "Elemento {ref} · revisión {revision}",
+        "integrity": {
+          "label": "Estado",
+          "intact": "Igual que al instalarla",
+          "tampered": "Los archivos cambiaron; reinstálala",
+          "notChecked": "Sin comprobar: una carpeta de desarrollo cambia mientras trabajas",
+          "treeHash": "Hash del árbol {hash}"
+        },
+        "updates": {
+          "label": "Actualizaciones",
+          "checking": "Comprobando…",
+          "failed": "La comprobación falló: {message}",
+          "never": "Aún no se ha comprobado",
+          "upToDate": "Al día",
+          "available": "Hay una actualización",
+          "availableVersion": "Está disponible la versión {version}",
+          "pinned": "Fijada a una versión exacta: no se ofrecen actualizaciones",
+          "notChecked": "Este origen no se comprueba en busca de actualizaciones",
+          "unknown": "Resultado desconocido",
+          "checkedAt": "Comprobado {time}",
+          "checkNow": "Comprobar ahora"
+        },
+        "grants": "Qué puede hacer",
+        "grantsHint": "Lo que aceptaste al instalarla",
+        "contrib": {
+          "title": "Aportaciones",
+          "none": "Nada en pantalla: trabaja en segundo plano.",
+          "panel": "Panel «{title}»",
+          "frameNote": "{where} · panel web",
+          "placement": {
+            "workspace": "Panel lateral del espacio de trabajo",
+            "page": "Página completa"
+          },
+          "nav": "Entrada de la barra lateral «{title}»",
+          "navBadge": "Con insignia de recuento",
+          "command": "Comando «{title}»",
+          "tools": "{count, plural, one {# herramienta para agentes} other {# herramientas para agentes}}",
+          "statusBar": "{count, plural, one {# elemento de la barra de estado} other {# elementos de la barra de estado}}",
+          "mcp": "Servidor MCP {id}",
+          "agent": "Agente «{name}»",
+          "theme": "Tema «{title}»",
+          "terminalTheme": "Colores de terminal «{title}»",
+          "quickMessage": "Mensaje rápido «{title}»",
+          "automation": "Plantilla de automatización «{title}»",
+          "settings": "{count, plural, one {# ajuste} other {# ajustes}}"
+        },
+        "more": "Más",
+        "settingsLabel": "Ajustes",
+        "settingsSummary": "{count, plural, one {# ajuste} other {# ajustes}}{secrets, plural, =0 {} one {, # de ellos secreto} other {, # de ellos secretos}}",
+        "noSettings": "Sin ajustes",
+        "data": "Datos",
+        "installedAt": "Instalada"
+      },
+      "install": {
+        "title": "Instalar extensión",
+        "sourceLabel": "Origen",
+        "placeholder": "npm:@scope/nombre, github:owner/repo, una ruta de carpeta o la URL de un archivo",
+        "recognizing": "Reconociendo…",
+        "preview": "Vista previa",
+        "previewing": "Preparando la vista previa…",
+        "previewFailed": "No se puede previsualizar este origen",
+        "githubAnonymous": "No hay ninguna cuenta de GitHub iniciada para este host: el acceso es anónimo y tiene límite de solicitudes, y los repositorios privados necesitan una cuenta.",
+        "githubProblem": "No se puede usar la cuenta de GitHub de este host: {problem}",
+        "kinds": {
+          "npm": "Paquete npm",
+          "github": "GitHub · rama predeterminada",
+          "githubRef": "GitHub · {ref}",
+          "dir": "Carpeta local",
+          "archive": "URL de archivo",
+          "srn": "Centro oficial de extensiones",
+          "index": "Entrada de índice",
+          "other": "Origen"
+        },
+        "notes": {
+          "npmExact": "Versión exacta: no se ofrecerán actualizaciones.",
+          "npmTag": "Instala «{tag}» y ofrece actualizaciones cuando cambie.",
+          "githubDefault": "Sin ref: se usa un codeg-extension.zip de la última versión publicada si lo hay; si no, el último commit de la rama predeterminada. Los commits nuevos se ofrecen como actualizaciones.",
+          "githubRef": "Instala exactamente esta ref.",
+          "dir": "La carpeta se copia como instantánea; los cambios posteriores no afectan a la copia instalada. Para usarla mientras la editas, cárgala como carpeta de desarrollo.",
+          "archive": "El hash de la descarga se fija al instalar.",
+          "archivePinned": "La descarga debe coincidir con el hash indicado."
+        },
+        "formats": {
+          "title": "Qué puedes escribir",
+          "npm": "npm:@scope/pkg, npm:@scope/pkg@1.2.3, npm:pkg@next o un nombre de paquete sin prefijo",
+          "github": "github:owner/repo[/subcarpeta][#ref], o una dirección https://github.com/owner/repo/tree/…",
+          "dir": "Una ruta absoluta en la máquina donde se ejecuta el backend de Codeg; se copia como instantánea",
+          "archive": "https://…/x.zip o .tgz (http también vale), con #sha256=… opcional"
+        }
+      },
+      "preview": {
+        "title": {
+          "install": "Instalar {title}",
+          "update": "Actualizar {title}",
+          "replaceSource": "Cambiar el origen de {title}",
+          "reinstall": "Reinstalar {title}"
+        },
+        "confirm": {
+          "install": "Instalar",
+          "update": "Aceptar y actualizar",
+          "replaceSource": "Aceptar y cambiar",
+          "reinstall": "Reinstalar"
+        },
+        "notNow": "Ahora no",
+        "repreview": "Volver a previsualizar",
+        "source": "Origen",
+        "replace": {
+          "title": "Origen",
+          "from": "Ahora",
+          "to": "Pasa a",
+          "keeps": "Se conservan sus datos, ajustes y secretos. Los ajustes conservados se validan con la nueva versión; si no pasan y no se pueden migrar, la extensión espera hasta que se corrijan."
+        },
+        "versionChange": "Versión {from} → {to}",
+        "agreeAgain": "Tienes que aceptarlo de nuevo: cambiaron los permisos o el código. Si no, se mantiene la versión actual.",
+        "runsCode": {
+          "title": "Ejecuta código.",
+          "body": "Inicia procesos en la máquina donde se ejecuta el backend de Codeg, con tu usuario. Codeg solo responde a sus llamadas dentro de los permisos de abajo, pero esto no es un aislamiento: sus procesos pueden acceder a todo lo que puedes acceder tú. Instala solo orígenes de confianza."
+        },
+        "attention": "Requiere atención",
+        "changes": "Cambios de permisos",
+        "grants": "Permisos que pide",
+        "notes": "Notas",
+        "fingerprint": "Huella de consentimiento {hash}",
+        "failed": "No se instaló.",
+        "refused": {
+          "previewExpired": "La vista previa caducó. Vuelve a previsualizar.",
+          "consentMismatch": "Lo que se instalaría ya no es lo que viste. Vuelve a previsualizar.",
+          "recordChanged": "La extensión cambió después de la vista previa. Vuelve a previsualizar.",
+          "selectorMoved": "El origen cambió después de la vista previa, así que no se instaló nada. Vuelve a previsualizar.",
+          "busy": "Hay otro cambio en curso en esta extensión. Inténtalo de nuevo en un momento."
+        },
+        "installed": "{title} está instalada",
+        "updated": "{title} se actualizó a {version}",
+        "settingsNeedRepair": "{title} espera a que se corrijan sus ajustes"
+      },
+      "uninstall": {
+        "title": "¿Desinstalar {title}?",
+        "removes": "Se eliminan sus archivos, sus datos, sus ajustes y sus secretos.",
+        "removesWithSize": "Se eliminan sus archivos, sus datos ({size}), sus ajustes y sus secretos.",
+        "afterwards": "Sus entradas de la barra lateral y sus paneles desaparecen al momento. Las sesiones en curso que llamen a sus herramientas reciben «la extensión está desactivada, inicia una sesión nueva»; las sesiones anteriores se siguen pudiendo leer.",
+        "confirm": "Desinstalar",
+        "failed": "No se desinstaló.",
+        "done": "{title} se desinstaló"
+      },
+      "settings": {
+        "title": "{title} · Ajustes",
+        "autoAnswer": "Responder permisos automáticamente",
+        "autoAnswerHint": "Permite que esta extensión responda por ti a las solicitudes de permiso de los agentes (cuentan su hook y permissions/respond). Desactivado: sus respuestas nunca tienen efecto y las solicitudes te llegan como siempre. Lo proporciona Codeg.",
+        "autoAnswerFailed": "No se pudo cambiar la respuesta automática de permisos"
+      },
+      "logs": {
+        "title": "Registros · {title}",
+        "runtimeWithPid": "{runtime} · pid {pid}",
+        "filter": "Mostrar",
+        "all": "Todo",
+        "warnings": "Avisos",
+        "errors": "Errores",
+        "follow": "Seguir",
+        "copy": "Copiar",
+        "copied": "Líneas copiadas",
+        "copyFailed": "No se pudieron copiar las líneas",
+        "label": "Líneas del registro",
+        "empty": "Todavía no hay líneas.",
+        "gap": "Se descartaron algunas líneas anteriores: solo se conservan las más recientes.",
+        "failed": "No se pudieron leer los registros.",
+        "retention": "Las últimas 500 líneas (256 KB) se guardan en memoria y también se escriben en el registro de Codeg."
+      },
+      "sources": {
+        "title": "Orígenes de extensiones",
+        "description": "Se guardan en este backend y los comparten todas las ventanas conectadas a él.",
+        "loadFailed": "No se pudieron leer los orígenes de extensiones.",
+        "refreshFailed": "No se pudo obtener el índice",
+        "removeFailed": "No se pudo quitar el índice",
+        "indexes": {
+          "title": "Índices",
+          "hint": "Aparecen en el selector de origen de Descubrir",
+          "none": "No hay índices añadidos.",
+          "insecure": "Sin cifrar",
+          "fetched": "{count, plural, one {# extensión} other {# extensiones}} · {time}",
+          "notFetched": "Aún no se ha obtenido",
+          "fetchFailed": "Falló la obtención: {message}",
+          "refresh": "Volver a obtener {name}",
+          "remove": "Quitar {name}",
+          "urlLabel": "URL del índice",
+          "placeholder": "https://…/index.json",
+          "add": "Añadir",
+          "addFailed": "No se añadió el índice."
+        },
+        "npm": {
+          "title": "npm",
+          "registry": "Registro",
+          "default": "Predeterminado",
+          "saveRegistry": "Guardar",
+          "useDefault": "Usar el predeterminado",
+          "registryFailed": "No se pudo cambiar el registro",
+          "token": "Token",
+          "tokenSet": "Configurado",
+          "tokenNotSet": "Sin configurar",
+          "setToken": "Configurar…",
+          "clearToken": "Borrar",
+          "saveToken": "Guardar",
+          "tokenFailed": "No se pudo cambiar el token",
+          "hint": "Un espejo puede no tener todas las versiones; si no encuentra una, vuelve al registro oficial. El token se guarda en el almacén de claves propio de Codeg, no en el de ninguna extensión."
+        },
+        "github": {
+          "title": "GitHub",
+          "none": "Todavía no hay hosts de GitHub.",
+          "signedIn": "Sesión iniciada como {username}",
+          "anonymous": "Sin sesión · acceso anónimo",
+          "problem": "No se puede usar la cuenta: {problem}",
+          "hint": "Las cuentas se gestionan en Ajustes › Control de versiones.",
+          "manage": "Gestionar"
+        }
+      },
+      "dev": {
+        "title": "Cargar una carpeta local (desarrollo)",
+        "relinkTitle": "Cambiaron los permisos de la extensión en desarrollo",
+        "folder": "Carpeta",
+        "placeholder": "/ruta/a/mi-extension",
+        "browse": "Elegir una carpeta",
+        "localHint": "Una carpeta de este equipo.",
+        "serverHint": "Una ruta en la máquina donde se ejecuta el backend de Codeg.",
+        "explain": "Cargar una carpeta ejecuta el código que contiene. Se reinicia cuando cambian los archivos sin volver a preguntar; solo se vuelve a preguntar cuando cambian sus permisos.",
+        "next": "Continuar",
+        "reading": "Leyendo lo que pide la carpeta…",
+        "trust": "Aceptas ejecutar el código de esta carpeta. Sus datos y secretos se guardan aparte como {instance} y no entran en las copias de seguridad.",
+        "pausesInstalled": "La copia instalada ({version}) se pausa mientras la carpeta está vinculada y se reanuda al desvincularla.",
+        "changes": "Qué cambió",
+        "stoppedUntilConfirmed": "Hasta que lo confirmes, esta extensión en desarrollo sigue detenida. Las herramientas nuevas solo llegan a sesiones nuevas.",
+        "changedAgain": "Los permisos volvieron a cambiar. Revísalos otra vez.",
+        "trustAndLoad": "Confiar y cargar",
+        "confirm": "Confirmar",
+        "linked": "Se cargó {instance}. Se recarga cuando cambia la carpeta.",
+        "pausedNote": "La copia instalada queda en pausa hasta que desvincules la carpeta.",
+        "failed": "No se cargó la carpeta.",
+        "consentRequired": "Cambiaron sus permisos: confírmalos para volver a ejecutarla",
+        "watching": "Vigilando cambios",
+        "unlinked": "La carpeta se desvinculó",
+        "unlinkedResumes": "La carpeta se desvinculó. Si había una copia instalada de esta extensión, vuelve a ejecutarse.",
+        "unlinkFailed": "No se pudo desvincular la carpeta"
+      },
+      "discover": {
+        "source": "Origen",
+        "official": "Oficial",
+        "kind": "Extensión",
+        "fromIndex": "Desde {name}",
+        "installed": "Instalada {version}",
+        "install": "Instalar",
+        "update": "Actualizar",
+        "noVersion": "Esta entrada no tiene ninguna versión para instalar",
+        "entries": "Extensiones de {name}",
+        "empty": "Este índice no tiene extensiones.",
+        "noMatch": "Ninguna extensión de este índice coincide con la búsqueda.",
+        "loadFailed": "No se pudo leer este índice.",
+        "switchOff": "Activa «Experimental: Extensiones» en Ajustes › General para instalar extensiones.",
+        "catalogOff": "En este Codeg solo está cerrado el centro oficial de extensiones. Las extensiones de un índice, npm, GitHub, un enlace o una carpeta local se pueden seguir instalando.",
+        "searchLabel": "Buscar en este índice",
+        "searchPlaceholder": "Buscar extensiones en este índice"
+      }
+    },
+    "U3": {
+      "devName": "{name} (desarrollo)",
+      "commandFailed": "{name} no pudo ejecutar el comando",
+      "palette": {
+        "title": "Paleta de comandos",
+        "placeholder": "Escribe un comando o el nombre de una extensión…",
+        "empty": "Ningún comando coincide",
+        "extensionCommands": "Comandos de extensiones",
+        "keybindingClash": "Choca con un atajo integrado, no está activo"
+      },
+      "badge": {
+        "attention": "{count, plural, one {# elemento requiere atención} other {# elementos requieren atención}}",
+        "error": "{count, plural, one {# error} other {# errores}}"
+      },
+      "nav": {
+        "group": "Extensiones"
+      },
+      "page": {
+        "untitled": "Extensión",
+        "unavailable": "Esta página no está disponible ahora."
+      },
+      "notify": {
+        "open": "Abrir",
+        "openFailed": "No se pudo abrir"
+      }
+    },
+    "U4": {
+      "loading": "Cargando la configuración…",
+      "loadFailed": "No se pudo cargar la configuración: {message}",
+      "retry": "Reintentar",
+      "noSettings": "Esta extensión no tiene configuración.",
+      "repair": {
+        "title": "La configuración necesita reparación",
+        "hint": "Corrige los campos de abajo y guarda. La extensión se vuelve a activar cuando su configuración es válida."
+      },
+      "issueAt": "{key}: {message}",
+      "changed": "La configuración cambió desde que abriste el formulario. Ahora muestra la configuración actual; revísala y guarda de nuevo.",
+      "fixFields": "Corrige los campos marcados antes de guardar.",
+      "saveFailed": "No se pudo guardar la configuración: {message}",
+      "resetFailed": "No se pudieron restaurar los valores predeterminados: {message}",
+      "busy": "Todavía se está guardando otro cambio.",
+      "choose": "Elegir…",
+      "actions": {
+        "save": "Guardar",
+        "reset": "Restaurar valores predeterminados",
+        "cancel": "Cancelar"
+      },
+      "range": {
+        "between": "{min}–{max}",
+        "atLeast": "Al menos {min}",
+        "atMost": "Como máximo {max}"
+      },
+      "type": {
+        "string": "texto",
+        "number": "número",
+        "integer": "número entero",
+        "boolean": "valor de activado o desactivado"
+      },
+      "problem": {
+        "notAnObject": "La configuración guardada no tiene un formato válido.",
+        "unknownKey": "Este ajuste ya no existe; al guardar se elimina.",
+        "secretInValues": "Se guardó un secreto como valor normal; al guardar se elimina.",
+        "wrongType": "Introduce un {type}.",
+        "notAllowed": "Elige uno de los valores de la lista.",
+        "belowMin": "Debe ser al menos {min}.",
+        "aboveMax": "Debe ser como máximo {max}.",
+        "required": "Obligatorio.",
+        "secretRequired": "Obligatorio. Establece un valor.",
+        "notANumber": "Introduce un número.",
+        "notAnInteger": "Introduce un número entero."
+      },
+      "secret": {
+        "badge": "Secreto",
+        "set": "Establecido",
+        "notSet": "Sin establecer",
+        "setAction": "Establecer…",
+        "replace": "Reemplazar…",
+        "clear": "Borrar",
+        "setLabel": "Establecer {title}",
+        "clearLabel": "Borrar {title}",
+        "dialogTitle": "Establecer {title}",
+        "dialogHint": "El valor se guarda de forma segura y no se vuelve a mostrar.",
+        "inputLabel": "Valor",
+        "cancel": "Cancelar",
+        "confirm": "Guardar",
+        "failed": "No se pudo guardar el secreto: {message}"
+      }
+    },
+    "U5": {
+      "loading": "Cargando el panel…",
+      "empty": "Todavía no hay nada que mostrar.",
+      "problem": {
+        "title": "No se puede mostrar este panel",
+        "invalid": "Su diseño no es uno que Codeg pueda dibujar.",
+        "invalidElement": "Su diseño no es uno que Codeg pueda dibujar: el elemento “{element}” está mal formado o hace referencia a un elemento que no existe.",
+        "forbidden": "Accede a una propiedad protegida: {path}",
+        "cycle": "Sus elementos se contienen entre sí en un bucle.",
+        "tooManyElements": "Tiene más de {max} elementos.",
+        "overBudget": "Dibujarlo requeriría demasiado trabajo (el límite es de {max} pasos).",
+        "crashed": "Se detuvo por un error.",
+        "loadFailed": "No se pudo cargar el código del panel. Si Codeg se acaba de actualizar, recarga la ventana.",
+        "retry": "Reintentar",
+        "reload": "Recargar la ventana"
+      },
+      "notice": {
+        "forbidden": "Se rechazó una actualización: accede a una propiedad protegida ({path}).",
+        "overBudget": "No se mostró una actualización: dibujar el panel requeriría demasiado trabajo.",
+        "dismiss": "Descartar"
+      },
+      "action": {
+        "invalid": "A la acción del panel le falta lo que necesita",
+        "failed": "La acción del panel falló",
+        "unavailable": "No se puede abrir aquí",
+        "noComposer": "No hay ningún cuadro de mensaje que rellenar",
+        "copied": "Copiado",
+        "copyFailed": "No se pudo copiar",
+        "unsupportedUrl": "No se puede abrir este enlace"
+      },
+      "confirm": {
+        "confirm": "Confirmar",
+        "cancel": "Cancelar"
+      }
+    },
+    "U6": {
+      "fromExtension": "De una extensión",
+      "themeGroupTitle": "De extensiones",
+      "terminalColors": {
+        "sectionTitle": "Colores del terminal",
+        "sectionDescription": "Los colores del texto y del fondo del terminal. Las extensiones pueden añadir esquemas de color.",
+        "label": "Esquema de color del terminal",
+        "follow": "Seguir el tema de la interfaz"
+      }
+    },
+    "X3": {
+      "sentBy": "Enviado por la extensión {name}",
+      "rewrittenBy": "Reescrito por la extensión {names}",
+      "viewOriginal": "Ver original",
+      "originalTitle": "Lo que escribiste",
+      "originalLoading": "Cargando…",
+      "originalUnavailable": "El original ya no está disponible.",
+      "appendedBy": "Contexto añadido por la extensión {name}",
+      "denied": "Una extensión no dejó salir este mensaje",
+      "deniedBy": "La extensión «{name}» no dejó salir este mensaje",
+      "deniedKept": "Tu mensaje vuelve a estar en el cuadro de mensaje.",
+      "steerDenied": "Una extensión no dejó salir este mensaje",
+      "noteDenied": "Una extensión no dejó salir esta nota",
+      "answerRefused": "La respuesta no se aceptó: {reason}",
+      "resendFailed": "No se pudo reenviar la nota"
+    }
   }
 }

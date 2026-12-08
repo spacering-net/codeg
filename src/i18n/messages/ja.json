@@ -13670,12 +13670,619 @@
         "needsNewerCodeg": "このパネルには新しいバージョンの Codeg が必要です。"
       }
     },
-    "FR": {},
-    "U1": {},
-    "U3": {},
-    "U4": {},
-    "U5": {},
-    "U6": {},
-    "X3": {}
+    "FR": {
+      "loading": "パネルを読み込んでいます…",
+      "loadFailed": "このパネルを読み込めませんでした",
+      "retry": "再試行",
+      "revoked": "拡張機能が無効化、更新、または再読み込みされたため、このパネルは閉じられました。",
+      "openInBrowser": {
+        "title": "このワークスペースをブラウザで開いてください",
+        "description": "Windows では、リモートワークスペースのこの拡張機能パネルをデスクトップウィンドウでまだ表示できません。ブラウザでワークスペースを開いて使用してください。"
+      }
+    },
+    "U1": {
+      "common": {
+        "cancel": "キャンセル",
+        "close": "閉じる",
+        "done": "完了",
+        "loading": "読み込み中…"
+      },
+      "section": {
+        "search": {
+          "label": "拡張機能を検索",
+          "placeholder": "名前または id で検索"
+        },
+        "install": {
+          "button": "拡張機能をインストール",
+          "fromSource": "ソースからインストール…",
+          "fromSourceHint": "npm · GitHub · フォルダー · URL",
+          "devFolder": "ローカルフォルダーを読み込む（開発）…",
+          "sources": "拡張機能のソース…",
+          "sourcesHint": "インデックス · レジストリ"
+        },
+        "groups": {
+          "official": "公式拡張機能センター",
+          "selfInstalled": "自分でインストール",
+          "dev": "ローカル開発"
+        },
+        "empty": {
+          "title": "拡張機能はまだありません",
+          "hint": "ソースからインストールするか、開発中のフォルダーを読み込むか、「見つける」で探してください。",
+          "discover": "「見つける」を開く"
+        },
+        "noMatch": "「{query}」に一致する拡張機能はありません",
+        "pick": "拡張機能を選ぶと詳細が表示されます",
+        "loadFailed": "拡張機能の一覧を読み込めませんでした。",
+        "refreshFailed": "拡張機能の一覧を再読み込みできませんでした：{message}",
+        "unsupported": "この Codeg バックエンドはまだ拡張機能に対応していません。使うには更新してください。",
+        "retry": "再試行"
+      },
+      "row": {
+        "version": "v{version}",
+        "dev": "dev",
+        "approved": "承認済み",
+        "updateTo": "{version} に更新可能",
+        "updateAvailable": "更新あり"
+      },
+      "rowActions": {
+        "confirmDev": "確認する",
+        "repair": "設定を直す",
+        "restart": "再起動",
+        "reinstall": "再インストール",
+        "update": "更新"
+      },
+      "source": {
+        "official": "公式拡張機能センター",
+        "approved": "このリビジョンはメンテナーが承認済み",
+        "notApproved": "未承認",
+        "notReviewed": "公式の審査なし",
+        "npm": "npm から",
+        "github": "GitHub から",
+        "directory": "ローカルフォルダーから",
+        "archive": "リンクから",
+        "index": "インデックス {name} から",
+        "dev": "ローカル開発",
+        "other": "{kind} から"
+      },
+      "status": {
+        "pendingCleanup": "削除中…",
+        "switching": "切り替え中…",
+        "switchingTo": "{version} に更新中…",
+        "stopping": "停止中…",
+        "suspended": {
+          "itemUnavailable": "公式センターから削除されました",
+          "revisionWithdrawn": "公式センターがこのリビジョンを取り下げました",
+          "approvalWithdrawn": "公式センターが承認を取り消しました",
+          "advisory": "公式センターが一時停止しました（アドバイザリー {id}）",
+          "other": "公式センターが一時停止しました"
+        },
+        "tampered": "ファイルが変更されています。再インストールしてください",
+        "needsNewerCodeg": "Codeg {required} が必要です",
+        "unsupportedPlatform": "このプラットフォームには対応していません",
+        "pausedForDevLink": "一時停止中 · 開発用リンクが代わりに動作中",
+        "disabled": "オフ",
+        "settingsNeedRepair": "設定の修正が必要です",
+        "needsNode": "Node.js {required} が必要です",
+        "needsNodeFound": "Node.js {required} が必要です（見つかったのは {found}）",
+        "errored": "エラー：{message}",
+        "unknown": "不明な状態"
+      },
+      "runtime": {
+        "notRunning": "停止中",
+        "starting": "起動中…",
+        "running": "実行中",
+        "restarting": "再起動中（{attempt} 回目）",
+        "stopping": "停止中…",
+        "errored": "エラー：{message}",
+        "needsNode": "Node.js {required} が必要です",
+        "needsNodeFound": "Node.js {required} が必要です（見つかったのは {found}）",
+        "unknown": "不明な状態"
+      },
+      "mode": {
+        "resident": "常駐",
+        "onDemand": "必要時のみ"
+      },
+      "highImpact": {
+        "label": "注意が必要",
+        "runsCode": "コードを実行",
+        "answersPermissions": "権限に自動応答できる",
+        "rewritesPrompts": "プロンプトを書き換えられる",
+        "addsAgentTools": "エージェントにツールを追加"
+      },
+      "capabilities": {
+        "conversationsRead": "会話を読む",
+        "conversationsWrite": "会話を作成し、プロンプトを送る",
+        "permissionsRespond": "権限リクエストに応答する",
+        "foldersRead": "フォルダーと git の状態を読む",
+        "tasksRead": "ボードのタスクを読む",
+        "tasksWrite": "ボードのタスクを作成・開始・キャンセルする",
+        "automationsRead": "自動化を読む",
+        "automationsWrite": "自動化を実行・変更する",
+        "notify": "通知を送る",
+        "agentsRead": "エージェントの一覧を読む",
+        "usageRead": "使用量を読む",
+        "hooksSession": "フック：セッションを開く前",
+        "hooksPrompt": "フック：プロンプトを送る前",
+        "hooksPermission": "フック：権限リクエスト",
+        "hooksHostTool": "フック：ファイル書き込み・ターミナル実行の前",
+        "eventsSession": "イベント：セッション",
+        "eventsTurn": "イベント：ターン",
+        "eventsTool": "イベント：ツール呼び出し",
+        "eventsPermission": "イベント：権限リクエストと応答",
+        "eventsTask": "イベント：ボードのタスク",
+        "eventsAutomation": "イベント：自動化の実行",
+        "eventsGit": "イベント：コミットとプッシュ",
+        "eventsConversation": "イベント：会話の変化"
+      },
+      "hooks": {
+        "sessionOpen": "セッションを開く前：その MCP の有効化・無効化や指示の追加ができる",
+        "prompt": "プロンプトを送る前：プロンプトの書き換え・追記・ブロックができる（あなたが入力したものも含む）",
+        "permission": "権限リクエスト：エージェントの操作をあなたの代わりに許可・拒否できる",
+        "hostTool": "ファイル書き込み・ターミナル実行の前：Codeg がエージェントの代わりに行う操作を止められる"
+      },
+      "surfaces": {
+        "runtime": "バックグラウンドプロセス",
+        "frameUi": "Web パネル",
+        "mcp": "MCP サーバー",
+        "agents": "エージェント",
+        "tools": "エージェント用ツール"
+      },
+      "grants": {
+        "none": "提供する内容の表示以外に、権限は求めません。",
+        "capabilities": "権限",
+        "hooks": "フック",
+        "events": "イベント",
+        "execution": "実行形態",
+        "mcp": "MCP サーバー",
+        "agents": "エージェント",
+        "tools": "エージェント用ツール",
+        "envKeys": "環境変数：{keys}",
+        "eventItem": "イベント {name}",
+        "mcpItem": "MCP サーバー {id}",
+        "agentItem": "エージェント {id}",
+        "toolItem": "ツール {id}",
+        "otherItem": "その他の権限"
+      },
+      "grantChanges": {
+        "added": "追加",
+        "changed": "変更",
+        "removed": "削除",
+        "newHighImpact": "新たに注意が必要な能力",
+        "none": "権限は同じで、コードが更新されました。"
+      },
+      "actions": {
+        "enabled": "オン",
+        "disabled": "オフ",
+        "settings": "設定",
+        "logs": "ログ",
+        "more": "その他",
+        "restart": "再起動",
+        "checkUpdates": "更新を確認",
+        "update": "更新",
+        "replaceSource": "ソースを置き換え…",
+        "uninstall": "アンインストール…",
+        "unlink": "リンクを解除",
+        "upToDate": "最新です（{version}）",
+        "previewFailed": "プレビューを準備できませんでした",
+        "noRecordedSource": "再インストールに使うソースの記録がありません。",
+        "enableFailed": "拡張機能をオンにできませんでした",
+        "disableFailed": "拡張機能をオフにできませんでした",
+        "restartFailed": "拡張機能を再起動できませんでした",
+        "replaceMismatch": "このソースの中身は {expected} ではなく {found} です。何も変更していません。"
+      },
+      "detail": {
+        "back": "拡張機能",
+        "loadFailed": "この拡張機能を読み込めませんでした。",
+        "source": "ソース",
+        "from": "入手元",
+        "srnItem": "項目 {ref} · リビジョン {revision}",
+        "integrity": {
+          "label": "状態",
+          "intact": "インストール時と同じ",
+          "tampered": "ファイルが変更されています。再インストールしてください",
+          "notChecked": "未確認：開発用フォルダーは作業中に変わります",
+          "treeHash": "ツリーハッシュ {hash}"
+        },
+        "updates": {
+          "label": "更新",
+          "checking": "確認中…",
+          "failed": "確認に失敗しました：{message}",
+          "never": "まだ確認していません",
+          "upToDate": "最新です",
+          "available": "更新があります",
+          "availableVersion": "{version} に更新できます",
+          "pinned": "バージョンを固定しているため、更新は案内しません",
+          "notChecked": "このソースは更新を確認しません",
+          "unknown": "不明な結果",
+          "checkedAt": "{time}に確認",
+          "checkNow": "今すぐ確認"
+        },
+        "grants": "できること",
+        "grantsHint": "インストール時に同意した範囲",
+        "contrib": {
+          "title": "提供するもの",
+          "none": "画面には何も追加せず、バックグラウンドで動きます。",
+          "panel": "パネル「{title}」",
+          "frameNote": "{where} · Web パネル",
+          "placement": {
+            "workspace": "ワークスペースのサイドパネル",
+            "page": "全画面"
+          },
+          "nav": "サイドバーの項目「{title}」",
+          "navBadge": "件数バッジ付き",
+          "command": "コマンド「{title}」",
+          "tools": "エージェント用ツール {count} 個",
+          "statusBar": "ステータスバー {count} 項目",
+          "mcp": "MCP サーバー {id}",
+          "agent": "エージェント「{name}」",
+          "theme": "テーマ「{title}」",
+          "terminalTheme": "ターミナル配色「{title}」",
+          "quickMessage": "クイックメッセージ「{title}」",
+          "automation": "自動化テンプレート「{title}」",
+          "settings": "設定 {count} 項目"
+        },
+        "more": "その他",
+        "settingsLabel": "設定",
+        "settingsSummary": "{count} 項目{secrets, plural, =0 {} other {（うちシークレット # 個）}}",
+        "noSettings": "設定はありません",
+        "data": "データ",
+        "installedAt": "インストール日時"
+      },
+      "install": {
+        "title": "拡張機能をインストール",
+        "sourceLabel": "ソース",
+        "placeholder": "npm:@scope/name、github:owner/repo、フォルダーのパス、またはアーカイブの URL",
+        "recognizing": "判別中…",
+        "preview": "プレビュー",
+        "previewing": "プレビューを準備中…",
+        "previewFailed": "このソースはプレビューできません",
+        "githubAnonymous": "このホストには GitHub アカウントでサインインしていません。匿名アクセスになり、GitHub のレート制限を受けます。プライベートリポジトリにはアカウントが必要です。",
+        "githubProblem": "このホストの GitHub アカウントは使えません：{problem}",
+        "kinds": {
+          "npm": "npm パッケージ",
+          "github": "GitHub · 既定のブランチ",
+          "githubRef": "GitHub · {ref}",
+          "dir": "ローカルフォルダー",
+          "archive": "アーカイブの URL",
+          "srn": "公式拡張機能センター",
+          "index": "インデックスの項目",
+          "other": "ソース"
+        },
+        "notes": {
+          "npmExact": "正確なバージョンを指定しているため、更新は案内しません。",
+          "npmTag": "「{tag}」をインストールし、それが動いたら更新を案内します。",
+          "githubDefault": "ref の指定なし：最新リリースに codeg-extension.zip があればそれを、なければ既定のブランチの最新コミットを使います。新しいコミットがあれば更新を案内します。",
+          "githubRef": "この ref が指すものをインストールします。",
+          "dir": "フォルダーをスナップショットとしてコピーしてインストールします。後でフォルダーを変更してもインストール済みのものには影響しません。編集しながら使うには、開発用フォルダーとして読み込んでください。",
+          "archive": "今回ダウンロードしたもののハッシュで固定します。",
+          "archivePinned": "ダウンロード内容は指定したハッシュと一致する必要があります。"
+        },
+        "formats": {
+          "title": "書ける形式",
+          "npm": "npm:@scope/pkg、npm:@scope/pkg@1.2.3、npm:pkg@next、またはプレフィックスなしのパッケージ名",
+          "github": "github:owner/repo[/サブフォルダー][#ref]、または https://github.com/owner/repo/tree/… のアドレス",
+          "dir": "Codeg のバックエンドが動くマシン上の絶対パス。スナップショットとしてコピーされます",
+          "archive": "https://…/x.zip または .tgz（http も可）。#sha256=… を付けられます"
+        }
+      },
+      "preview": {
+        "title": {
+          "install": "{title} をインストール",
+          "update": "{title} を更新",
+          "replaceSource": "{title} のソースを置き換え",
+          "reinstall": "{title} を再インストール"
+        },
+        "confirm": {
+          "install": "インストール",
+          "update": "同意して更新",
+          "replaceSource": "同意して置き換え",
+          "reinstall": "再インストール"
+        },
+        "notNow": "今はしない",
+        "repreview": "もう一度プレビュー",
+        "source": "ソース",
+        "replace": {
+          "title": "ソース",
+          "from": "現在",
+          "to": "変更後",
+          "keeps": "データ、設定、設定内のシークレットは残ります。残した設定は新しいバージョンのスキーマで検証され、通らず移行もできない場合は設定を直すまで待機します。"
+        },
+        "versionChange": "バージョン {from} → {to}",
+        "agreeAgain": "もう一度同意が必要です：権限かコードが変わりました。同意しなければ今のバージョンのままです。",
+        "runsCode": {
+          "title": "コードを実行します。",
+          "body": "Codeg のバックエンドが動くマシン上で、あなたの権限でプロセスを動かします。Codeg は下の範囲でしか呼び出しに応じませんが、これは隔離ではありません。プロセスはあなたがアクセスできるものにアクセスできます。信頼できるソースだけをインストールしてください。"
+        },
+        "attention": "注意が必要",
+        "changes": "権限の変更",
+        "grants": "求める権限",
+        "notes": "メモ",
+        "fingerprint": "同意フィンガープリント {hash}",
+        "failed": "インストールされませんでした。",
+        "refused": {
+          "previewExpired": "プレビューの期限が切れました。もう一度プレビューしてください。",
+          "consentMismatch": "インストールされる内容が確認したものと違います。もう一度プレビューしてください。",
+          "recordChanged": "プレビューの後で拡張機能が変更されました。もう一度プレビューしてください。",
+          "selectorMoved": "プレビューの後でソースが変わったため、インストールしませんでした。もう一度プレビューしてください。",
+          "busy": "この拡張機能では別の変更が進行中です。少し待ってからやり直してください。"
+        },
+        "installed": "{title} をインストールしました",
+        "updated": "{title} を {version} に更新しました",
+        "settingsNeedRepair": "{title} は設定を直すまで待機します"
+      },
+      "uninstall": {
+        "title": "{title} をアンインストールしますか？",
+        "removes": "ファイル、データ、設定、設定内のシークレットが削除されます。",
+        "removesWithSize": "ファイル、データ（{size}）、設定、設定内のシークレットが削除されます。",
+        "afterwards": "サイドバーの項目とパネルはすぐに消えます。実行中のセッションがそのツールを呼ぶと「拡張機能はオフです。新しいセッションを始めてください」と返ります。過去のセッションはそのまま読めます。",
+        "confirm": "アンインストール",
+        "failed": "アンインストールされませんでした。",
+        "done": "{title} をアンインストールしました"
+      },
+      "settings": {
+        "title": "{title} · 設定",
+        "autoAnswer": "権限に自動応答",
+        "autoAnswerHint": "この拡張機能が、エージェントの権限リクエストにあなたの代わりに応答できるようにします（フックと permissions/respond の両方）。オフにすると応答は一切反映されず、リクエストはいつも通りあなたに届きます。Codeg が提供します。",
+        "autoAnswerFailed": "権限の自動応答を変更できませんでした"
+      },
+      "logs": {
+        "title": "ログ · {title}",
+        "runtimeWithPid": "{runtime} · pid {pid}",
+        "filter": "表示",
+        "all": "すべて",
+        "warnings": "警告",
+        "errors": "エラー",
+        "follow": "追従",
+        "copy": "コピー",
+        "copied": "ログをコピーしました",
+        "copyFailed": "ログをコピーできませんでした",
+        "label": "ログ",
+        "empty": "ログはまだありません。",
+        "gap": "この前の行の一部は破棄されました。最新の行だけが保持されます。",
+        "failed": "ログを読み込めませんでした。",
+        "retention": "最新の 500 行（256 KB）をメモリに保持し、Codeg のログにも書き込みます。"
+      },
+      "sources": {
+        "title": "拡張機能のソース",
+        "description": "このバックエンドに保存され、接続しているすべてのウィンドウで共有されます。",
+        "loadFailed": "拡張機能のソースを読み込めませんでした。",
+        "refreshFailed": "インデックスを取得できませんでした",
+        "removeFailed": "インデックスを削除できませんでした",
+        "indexes": {
+          "title": "インデックス",
+          "hint": "「見つける」のソース切り替えに表示されます",
+          "none": "インデックスはまだありません。",
+          "insecure": "暗号化なし",
+          "fetched": "{count} 個 · {time}",
+          "notFetched": "まだ取得していません",
+          "fetchFailed": "取得に失敗しました：{message}",
+          "refresh": "{name} を再取得",
+          "remove": "{name} を削除",
+          "urlLabel": "インデックスの URL",
+          "placeholder": "https://…/index.json",
+          "add": "追加",
+          "addFailed": "インデックスは追加されませんでした。"
+        },
+        "npm": {
+          "title": "npm",
+          "registry": "レジストリ",
+          "default": "既定",
+          "saveRegistry": "保存",
+          "useDefault": "既定に戻す",
+          "registryFailed": "レジストリを変更できませんでした",
+          "token": "トークン",
+          "tokenSet": "設定済み",
+          "tokenNotSet": "未設定",
+          "setToken": "設定…",
+          "clearToken": "消去",
+          "saveToken": "保存",
+          "tokenFailed": "トークンを変更できませんでした",
+          "hint": "ミラーにはないバージョンがあるかもしれません。見つからない場合は公式レジストリに戻してください。トークンは拡張機能ではなく Codeg 自身のキーストアに保存されます。"
+        },
+        "github": {
+          "title": "GitHub",
+          "none": "GitHub のホストはまだありません。",
+          "signedIn": "{username} でサインイン中",
+          "anonymous": "未サインイン · 匿名アクセス",
+          "problem": "アカウントが使えません：{problem}",
+          "hint": "アカウントは 設定 › バージョン管理 で管理します。",
+          "manage": "管理する"
+        }
+      },
+      "dev": {
+        "title": "ローカルフォルダーを読み込む（開発）",
+        "relinkTitle": "開発中の拡張機能の権限が変わりました",
+        "folder": "フォルダー",
+        "placeholder": "/path/to/my-extension",
+        "browse": "フォルダーを選ぶ",
+        "localHint": "このコンピューター上のフォルダー。",
+        "serverHint": "Codeg のバックエンドが動くマシン上のパス。",
+        "explain": "フォルダーを読み込むと、その中のコードが実行されます。ファイルが変わると再起動し、改めて確認はしません。権限が変わったときだけもう一度確認します。",
+        "next": "次へ",
+        "reading": "フォルダーが求める権限を読み込み中…",
+        "trust": "このフォルダーのコードを実行することに同意します。データとシークレットは {instance} として分けて保持され、バックアップされません。",
+        "pausesInstalled": "インストール済みのもの（{version}）はリンク中は一時停止し、リンク解除で再開します。",
+        "changes": "変更点",
+        "stoppedUntilConfirmed": "確認するまで、この開発中の拡張機能は停止したままです。新しいツールは新しいセッションにだけ届きます。",
+        "changedAgain": "権限がまた変わりました。もう一度確認してください。",
+        "trustAndLoad": "信頼して読み込む",
+        "confirm": "確認",
+        "linked": "{instance} を読み込みました。フォルダーが変わると再読み込みします。",
+        "pausedNote": "インストール済みのものはリンクを解除するまで一時停止します。",
+        "failed": "フォルダーは読み込まれませんでした。",
+        "consentRequired": "権限が変わりました。確認すると再び動きます",
+        "watching": "変更を監視中",
+        "unlinked": "フォルダーのリンクを解除しました",
+        "unlinkedResumes": "フォルダーのリンクを解除しました。この拡張機能のインストール済みのものがあれば、再び動きます。",
+        "unlinkFailed": "フォルダーのリンクを解除できませんでした"
+      },
+      "discover": {
+        "source": "ソース",
+        "official": "公式",
+        "kind": "拡張機能",
+        "fromIndex": "{name} から",
+        "installed": "インストール済み {version}",
+        "install": "インストール",
+        "update": "更新",
+        "noVersion": "この項目にはインストールできるバージョンがありません",
+        "entries": "{name} の拡張機能",
+        "empty": "このインデックスには拡張機能がありません。",
+        "noMatch": "このインデックスに検索に一致する拡張機能はありません。",
+        "loadFailed": "このインデックスを読み込めませんでした。",
+        "switchOff": "拡張機能をインストールするには、設定 › 一般 で「試験運用：拡張機能」をオンにしてください。",
+        "catalogOff": "この Codeg で閉じているのは公式拡張機能センターだけです。インデックス、npm、GitHub、リンク、ローカルフォルダーからの拡張機能は引き続きインストールできます。",
+        "searchLabel": "このインデックスを検索",
+        "searchPlaceholder": "このインデックスの拡張機能を検索"
+      }
+    },
+    "U3": {
+      "devName": "{name}（開発）",
+      "commandFailed": "{name} はコマンドを実行できませんでした",
+      "palette": {
+        "title": "コマンドパレット",
+        "placeholder": "コマンドまたは拡張機能名を入力…",
+        "empty": "一致するコマンドはありません",
+        "extensionCommands": "拡張機能のコマンド",
+        "keybindingClash": "組み込みのショートカットと競合するため無効"
+      },
+      "badge": {
+        "attention": "{count, number} 件の対応待ち",
+        "error": "{count, number} 件のエラー"
+      },
+      "nav": {
+        "group": "拡張機能"
+      },
+      "page": {
+        "untitled": "拡張機能",
+        "unavailable": "このページは現在利用できません。"
+      },
+      "notify": {
+        "open": "開く",
+        "openFailed": "開けませんでした"
+      }
+    },
+    "U4": {
+      "loading": "設定を読み込んでいます…",
+      "loadFailed": "設定を読み込めませんでした: {message}",
+      "retry": "再試行",
+      "noSettings": "この拡張機能には設定がありません。",
+      "repair": {
+        "title": "設定の修正が必要です",
+        "hint": "下の項目を直して保存してください。設定が条件を満たすと拡張機能が再び有効になります。"
+      },
+      "issueAt": "{key}: {message}",
+      "changed": "フォームを開いた後に設定が変更されました。現在の設定を表示しているので、確認してからもう一度保存してください。",
+      "fixFields": "保存する前に、示された項目を直してください。",
+      "saveFailed": "設定を保存できませんでした: {message}",
+      "resetFailed": "既定値に戻せませんでした: {message}",
+      "busy": "別の変更を保存中です。",
+      "choose": "選択…",
+      "actions": {
+        "save": "保存",
+        "reset": "既定値に戻す",
+        "cancel": "キャンセル"
+      },
+      "range": {
+        "between": "{min}–{max}",
+        "atLeast": "{min} 以上",
+        "atMost": "{max} 以下"
+      },
+      "type": {
+        "string": "テキスト",
+        "number": "数値",
+        "integer": "整数",
+        "boolean": "オン/オフ"
+      },
+      "problem": {
+        "notAnObject": "保存された設定の形式が正しくありません。",
+        "unknownKey": "この設定項目はもうありません。保存すると削除されます。",
+        "secretInValues": "シークレットが通常の値として保存されています。保存すると削除されます。",
+        "wrongType": "{type}を入力してください。",
+        "notAllowed": "一覧の値から選んでください。",
+        "belowMin": "{min} 以上にしてください。",
+        "aboveMax": "{max} 以下にしてください。",
+        "required": "必須です。",
+        "secretRequired": "必須です。値を設定してください。",
+        "notANumber": "数値を入力してください。",
+        "notAnInteger": "整数を入力してください。"
+      },
+      "secret": {
+        "badge": "シークレット",
+        "set": "設定済み",
+        "notSet": "未設定",
+        "setAction": "設定…",
+        "replace": "置き換え…",
+        "clear": "消去",
+        "setLabel": "{title}を設定",
+        "clearLabel": "{title}を消去",
+        "dialogTitle": "{title}を設定",
+        "dialogHint": "値は安全に保存され、今後表示されることはありません。",
+        "inputLabel": "値",
+        "cancel": "キャンセル",
+        "confirm": "保存",
+        "failed": "シークレットを保存できませんでした: {message}"
+      }
+    },
+    "U5": {
+      "loading": "パネルを読み込んでいます…",
+      "empty": "まだ表示する内容がありません。",
+      "problem": {
+        "title": "このパネルは表示できません",
+        "invalid": "レイアウトが Codeg で描画できる形式ではありません。",
+        "invalidElement": "レイアウトが Codeg で描画できる形式ではありません：要素「{element}」の形式が正しくないか、存在しない要素を参照しています。",
+        "forbidden": "保護されたプロパティに触れています：{path}",
+        "cycle": "要素が互いを含み合い、ループになっています。",
+        "tooManyElements": "要素が {max} 個を超えています。",
+        "overBudget": "描画に必要な処理が多すぎます（上限は {max} ステップ）。",
+        "crashed": "エラーで停止しました。",
+        "loadFailed": "パネルのコードを読み込めませんでした。Codeg を更新した直後なら、ウィンドウを再読み込みしてください。",
+        "retry": "再試行",
+        "reload": "ウィンドウを再読み込み"
+      },
+      "notice": {
+        "forbidden": "更新を拒否しました：保護されたプロパティに触れています（{path}）。",
+        "overBudget": "更新を表示しませんでした：パネルの描画に必要な処理が多すぎます。",
+        "dismiss": "閉じる"
+      },
+      "action": {
+        "invalid": "パネルの操作に必要な情報が足りません",
+        "failed": "パネルの操作に失敗しました",
+        "unavailable": "ここでは開けません",
+        "noComposer": "入力できるメッセージ欄がありません",
+        "copied": "コピーしました",
+        "copyFailed": "コピーできませんでした",
+        "unsupportedUrl": "このリンクは開けません"
+      },
+      "confirm": {
+        "confirm": "確認",
+        "cancel": "キャンセル"
+      }
+    },
+    "U6": {
+      "fromExtension": "拡張機能から",
+      "themeGroupTitle": "拡張機能から",
+      "terminalColors": {
+        "sectionTitle": "ターミナルの配色",
+        "sectionDescription": "ターミナルの文字と背景の色です。拡張機能で配色を追加できます。",
+        "label": "ターミナルの配色",
+        "follow": "インターフェースのテーマに合わせる"
+      }
+    },
+    "X3": {
+      "sentBy": "拡張機能 {name} が送信",
+      "rewrittenBy": "拡張機能 {names} が書き換え",
+      "viewOriginal": "原文を表示",
+      "originalTitle": "入力した原文",
+      "originalLoading": "読み込み中…",
+      "originalUnavailable": "原文はもう取得できません。",
+      "appendedBy": "拡張機能 {name} が追加したコンテキスト",
+      "denied": "拡張機能がこのメッセージの送信を止めました",
+      "deniedBy": "拡張機能「{name}」がこのメッセージの送信を止めました",
+      "deniedKept": "原文は入力欄に戻してあります。",
+      "steerDenied": "拡張機能がこのメッセージの送信を止めました",
+      "noteDenied": "拡張機能がこのフィードバックの送信を止めました",
+      "answerRefused": "この応答は受け付けられませんでした：{reason}",
+      "resendFailed": "このフィードバックを再送できませんでした"
+    }
   }
 }

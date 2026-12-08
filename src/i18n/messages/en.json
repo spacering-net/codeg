@@ -13670,12 +13670,619 @@
         "needsNewerCodeg": "This panel needs a newer version of Codeg."
       }
     },
-    "FR": {},
-    "U1": {},
-    "U3": {},
-    "U4": {},
-    "U5": {},
-    "U6": {},
-    "X3": {}
+    "FR": {
+      "loading": "Loading panel…",
+      "loadFailed": "Could not load this panel",
+      "retry": "Try again",
+      "revoked": "This panel was closed because the extension was disabled, updated or reloaded.",
+      "openInBrowser": {
+        "title": "Open this workspace in a browser",
+        "description": "On Windows, the desktop window cannot show this extension panel for a remote workspace yet. Open the workspace in a browser to use it."
+      }
+    },
+    "U1": {
+      "common": {
+        "cancel": "Cancel",
+        "close": "Close",
+        "done": "Done",
+        "loading": "Loading…"
+      },
+      "section": {
+        "search": {
+          "label": "Search extensions",
+          "placeholder": "Search by name or id"
+        },
+        "install": {
+          "button": "Install extension",
+          "fromSource": "Install from a source…",
+          "fromSourceHint": "npm · GitHub · folder · URL",
+          "devFolder": "Load a local folder (development)…",
+          "sources": "Extension sources…",
+          "sourcesHint": "Indexes · registry"
+        },
+        "groups": {
+          "official": "Official extension center",
+          "selfInstalled": "Self-installed",
+          "dev": "Local development"
+        },
+        "empty": {
+          "title": "No extensions yet",
+          "hint": "Install one from a source, load a folder you are developing, or find one on Discover.",
+          "discover": "Browse Discover"
+        },
+        "noMatch": "No extension matches “{query}”",
+        "pick": "Select an extension to see its details",
+        "loadFailed": "Couldn't read the extensions.",
+        "refreshFailed": "Couldn't read the extensions again: {message}",
+        "unsupported": "This Codeg backend has no extensions yet. Update it to use them.",
+        "retry": "Try again"
+      },
+      "row": {
+        "version": "v{version}",
+        "dev": "dev",
+        "approved": "Approved",
+        "updateTo": "Update to {version}",
+        "updateAvailable": "Update available"
+      },
+      "rowActions": {
+        "confirmDev": "Review",
+        "repair": "Fix settings",
+        "restart": "Restart",
+        "reinstall": "Reinstall",
+        "update": "Update"
+      },
+      "source": {
+        "official": "Official extension center",
+        "approved": "Maintainer approved this revision",
+        "notApproved": "Not approved",
+        "notReviewed": "Not officially reviewed",
+        "npm": "From npm",
+        "github": "From GitHub",
+        "directory": "From a local folder",
+        "archive": "From a link",
+        "index": "From index {name}",
+        "dev": "Local development",
+        "other": "From {kind}"
+      },
+      "status": {
+        "pendingCleanup": "Removing…",
+        "switching": "Switching…",
+        "switchingTo": "Updating to {version}…",
+        "stopping": "Stopping…",
+        "suspended": {
+          "itemUnavailable": "Removed from the official center",
+          "revisionWithdrawn": "The official center withdrew this revision",
+          "approvalWithdrawn": "The official center withdrew its approval",
+          "advisory": "Paused by the official center (advisory {id})",
+          "other": "Paused by the official center"
+        },
+        "tampered": "Files changed, reinstall it",
+        "needsNewerCodeg": "Needs Codeg {required}",
+        "unsupportedPlatform": "Not available for this platform",
+        "pausedForDevLink": "Paused · a development link runs instead",
+        "disabled": "Off",
+        "settingsNeedRepair": "Settings need fixing",
+        "needsNode": "Needs Node.js {required}",
+        "needsNodeFound": "Needs Node.js {required} (found {found})",
+        "errored": "Error: {message}",
+        "unknown": "Unknown state"
+      },
+      "runtime": {
+        "notRunning": "Not running",
+        "starting": "Starting…",
+        "running": "Running",
+        "restarting": "Restarting (attempt {attempt})",
+        "stopping": "Stopping…",
+        "errored": "Error: {message}",
+        "needsNode": "Needs Node.js {required}",
+        "needsNodeFound": "Needs Node.js {required} (found {found})",
+        "unknown": "Unknown state"
+      },
+      "mode": {
+        "resident": "Resident",
+        "onDemand": "On demand"
+      },
+      "highImpact": {
+        "label": "Needs attention",
+        "runsCode": "Runs code",
+        "answersPermissions": "Can answer permissions",
+        "rewritesPrompts": "Can rewrite prompts",
+        "addsAgentTools": "Adds agent tools"
+      },
+      "capabilities": {
+        "conversationsRead": "Read conversations",
+        "conversationsWrite": "Start conversations and send prompts",
+        "permissionsRespond": "Answer permission requests",
+        "foldersRead": "Read folders and their git status",
+        "tasksRead": "Read board tasks",
+        "tasksWrite": "Create, start and cancel board tasks",
+        "automationsRead": "Read automations",
+        "automationsWrite": "Run and change automations",
+        "notify": "Send notifications",
+        "agentsRead": "Read the agent list",
+        "usageRead": "Read usage",
+        "hooksSession": "Hook in before a session opens",
+        "hooksPrompt": "Hook in before a prompt is sent",
+        "hooksPermission": "Hook in on permission requests",
+        "hooksHostTool": "Hook in before files are written or terminals run",
+        "eventsSession": "Hear about sessions",
+        "eventsTurn": "Hear about turns",
+        "eventsTool": "Hear about tool calls",
+        "eventsPermission": "Hear about permission requests",
+        "eventsTask": "Hear about board tasks",
+        "eventsAutomation": "Hear about automation runs",
+        "eventsGit": "Hear about commits and pushes",
+        "eventsConversation": "Hear about conversation changes"
+      },
+      "hooks": {
+        "sessionOpen": "Before a session opens: can turn its MCP servers on or off and add instructions",
+        "prompt": "Before a prompt is sent: can rewrite, add to or stop prompts, including the ones you type",
+        "permission": "Permission requests: can allow or deny agent actions for you",
+        "hostTool": "Before files are written or terminals run: can stop what Codeg does for the agent"
+      },
+      "surfaces": {
+        "runtime": "A background process",
+        "frameUi": "Web panels",
+        "mcp": "MCP servers",
+        "agents": "Agents",
+        "tools": "Agent tools"
+      },
+      "grants": {
+        "none": "It asks for nothing beyond showing what it contributes.",
+        "capabilities": "Permissions",
+        "hooks": "Hooks",
+        "events": "Events",
+        "execution": "Runs as",
+        "mcp": "MCP servers",
+        "agents": "Agents",
+        "tools": "Tools for agents",
+        "envKeys": "Environment: {keys}",
+        "eventItem": "Event {name}",
+        "mcpItem": "MCP server {id}",
+        "agentItem": "Agent {id}",
+        "toolItem": "Tool {id}",
+        "otherItem": "Another permission"
+      },
+      "grantChanges": {
+        "added": "Added",
+        "changed": "Changed",
+        "removed": "Removed",
+        "newHighImpact": "New abilities that need attention",
+        "none": "The permissions are the same; the code changed."
+      },
+      "actions": {
+        "enabled": "On",
+        "disabled": "Off",
+        "settings": "Settings",
+        "logs": "Logs",
+        "more": "More",
+        "restart": "Restart",
+        "checkUpdates": "Check for updates",
+        "update": "Update",
+        "replaceSource": "Replace source…",
+        "uninstall": "Uninstall…",
+        "unlink": "Unlink",
+        "upToDate": "Already up to date ({version})",
+        "previewFailed": "Couldn't prepare the preview",
+        "noRecordedSource": "There is no recorded source to install it from again.",
+        "enableFailed": "Couldn't turn the extension on",
+        "disableFailed": "Couldn't turn the extension off",
+        "restartFailed": "Couldn't restart the extension",
+        "replaceMismatch": "This source holds {found}, not {expected}. Nothing was changed."
+      },
+      "detail": {
+        "back": "Extensions",
+        "loadFailed": "Couldn't read this extension.",
+        "source": "Source",
+        "from": "From",
+        "srnItem": "Item {ref} · revision {revision}",
+        "integrity": {
+          "label": "State",
+          "intact": "Same as when it was installed",
+          "tampered": "Files changed, reinstall it",
+          "notChecked": "Not checked: a development folder changes as you work",
+          "treeHash": "Tree hash {hash}"
+        },
+        "updates": {
+          "label": "Updates",
+          "checking": "Checking…",
+          "failed": "The check failed: {message}",
+          "never": "Not checked yet",
+          "upToDate": "Up to date",
+          "available": "An update is available",
+          "availableVersion": "Version {version} is available",
+          "pinned": "Pinned to an exact version: no updates are offered",
+          "notChecked": "This source is not checked for updates",
+          "unknown": "Unknown result",
+          "checkedAt": "Checked {time}",
+          "checkNow": "Check now"
+        },
+        "grants": "What it can do",
+        "grantsHint": "What you agreed to when installing",
+        "contrib": {
+          "title": "Contributions",
+          "none": "Nothing on screen: it works in the background.",
+          "panel": "Panel “{title}”",
+          "frameNote": "{where} · web panel",
+          "placement": {
+            "workspace": "Workspace side panel",
+            "page": "Full page"
+          },
+          "nav": "Sidebar entry “{title}”",
+          "navBadge": "With a count badge",
+          "command": "Command “{title}”",
+          "tools": "{count, plural, one {# tool for agents} other {# tools for agents}}",
+          "statusBar": "{count, plural, one {# status bar item} other {# status bar items}}",
+          "mcp": "MCP server {id}",
+          "agent": "Agent “{name}”",
+          "theme": "Theme “{title}”",
+          "terminalTheme": "Terminal colors “{title}”",
+          "quickMessage": "Quick message “{title}”",
+          "automation": "Automation template “{title}”",
+          "settings": "{count, plural, one {# setting} other {# settings}}"
+        },
+        "more": "More",
+        "settingsLabel": "Settings",
+        "settingsSummary": "{count, plural, one {# setting} other {# settings}}{secrets, plural, =0 {} one {, # of them a secret} other {, # of them secrets}}",
+        "noSettings": "No settings",
+        "data": "Data",
+        "installedAt": "Installed"
+      },
+      "install": {
+        "title": "Install extension",
+        "sourceLabel": "Source",
+        "placeholder": "npm:@scope/name, github:owner/repo, a folder path or an archive URL",
+        "recognizing": "Recognizing…",
+        "preview": "Preview",
+        "previewing": "Preparing preview…",
+        "previewFailed": "This source can't be previewed",
+        "githubAnonymous": "No GitHub account is signed in for this host: access is anonymous and rate limited, and private repositories need an account.",
+        "githubProblem": "The GitHub account for this host can't be used: {problem}",
+        "kinds": {
+          "npm": "npm package",
+          "github": "GitHub · default branch",
+          "githubRef": "GitHub · {ref}",
+          "dir": "Local folder",
+          "archive": "Archive URL",
+          "srn": "Official extension center",
+          "index": "Index entry",
+          "other": "Source"
+        },
+        "notes": {
+          "npmExact": "An exact version: no updates will be offered.",
+          "npmTag": "Installs “{tag}” and offers updates as it moves.",
+          "githubDefault": "No ref: a codeg-extension.zip in the latest release is used if there is one, else the default branch's latest commit. New commits are offered as updates.",
+          "githubRef": "Installs exactly this ref.",
+          "dir": "The folder is copied as a snapshot; later changes to it do not affect the installed copy. To use it as you edit, load it as a development folder.",
+          "archive": "The download's hash is pinned at install.",
+          "archivePinned": "The download must match the given hash."
+        },
+        "formats": {
+          "title": "What you can write",
+          "npm": "npm:@scope/pkg, npm:@scope/pkg@1.2.3, npm:pkg@next, or a bare package name",
+          "github": "github:owner/repo[/subfolder][#ref], or a https://github.com/owner/repo/tree/… address",
+          "dir": "An absolute path on the machine Codeg's backend runs on; it is copied as a snapshot",
+          "archive": "https://…/x.zip or .tgz (http works too), optionally with #sha256=…"
+        }
+      },
+      "preview": {
+        "title": {
+          "install": "Install {title}",
+          "update": "Update {title}",
+          "replaceSource": "Replace the source of {title}",
+          "reinstall": "Reinstall {title}"
+        },
+        "confirm": {
+          "install": "Install",
+          "update": "Agree and update",
+          "replaceSource": "Agree and replace",
+          "reinstall": "Reinstall"
+        },
+        "notNow": "Not now",
+        "repreview": "Preview again",
+        "source": "Source",
+        "replace": {
+          "title": "Source",
+          "from": "Now",
+          "to": "Becomes",
+          "keeps": "Its data, settings and setting secrets are kept. The kept settings are checked against the new version; if they don't pass and can't be migrated, the extension waits until they are fixed."
+        },
+        "versionChange": "Version {from} → {to}",
+        "agreeAgain": "You need to agree again: the permissions or the code changed. If you don't, the current version stays.",
+        "runsCode": {
+          "title": "Runs code.",
+          "body": "It starts processes on the machine Codeg's backend runs on, as you. Codeg only answers its calls within the permissions below, but this is not a sandbox: its processes can reach whatever you can. Install only sources you trust."
+        },
+        "attention": "Needs attention",
+        "changes": "Permission changes",
+        "grants": "Permissions it asks for",
+        "notes": "Notes",
+        "fingerprint": "Consent fingerprint {hash}",
+        "failed": "It wasn't installed.",
+        "refused": {
+          "previewExpired": "The preview expired. Preview again.",
+          "consentMismatch": "What would be installed is no longer what you saw. Preview again.",
+          "recordChanged": "The extension changed since the preview. Preview again.",
+          "selectorMoved": "The source moved since the preview, so nothing was installed. Preview again.",
+          "busy": "Another change to this extension is in progress. Try again in a moment."
+        },
+        "installed": "{title} is installed",
+        "updated": "{title} is updated to {version}",
+        "settingsNeedRepair": "{title} waits for its settings to be fixed"
+      },
+      "uninstall": {
+        "title": "Uninstall {title}?",
+        "removes": "Its files, its data, its settings and its setting secrets are deleted.",
+        "removesWithSize": "Its files, its data ({size}), its settings and its setting secrets are deleted.",
+        "afterwards": "Its sidebar entries and panels go at once. Sessions already running get “the extension is off, start a new session” when they call its tools; past sessions stay readable.",
+        "confirm": "Uninstall",
+        "failed": "It wasn't uninstalled.",
+        "done": "{title} is uninstalled"
+      },
+      "settings": {
+        "title": "{title} · Settings",
+        "autoAnswer": "Answer permissions automatically",
+        "autoAnswerHint": "Lets this extension answer agents' permission requests for you (its hook and permissions/respond both count). Off: its answers never take effect and requests come to you as usual. Provided by Codeg.",
+        "autoAnswerFailed": "Couldn't change automatic permission answers"
+      },
+      "logs": {
+        "title": "Logs · {title}",
+        "runtimeWithPid": "{runtime} · pid {pid}",
+        "filter": "Show",
+        "all": "All",
+        "warnings": "Warnings",
+        "errors": "Errors",
+        "follow": "Follow",
+        "copy": "Copy",
+        "copied": "Log lines copied",
+        "copyFailed": "Couldn't copy the log lines",
+        "label": "Log lines",
+        "empty": "No log lines yet.",
+        "gap": "Some lines were dropped before these: only the latest lines are kept.",
+        "failed": "Couldn't read the logs.",
+        "retention": "The latest 500 lines (256 KB) are kept in memory and also written to Codeg's log."
+      },
+      "sources": {
+        "title": "Extension sources",
+        "description": "Stored on this backend and shared by every window connected to it.",
+        "loadFailed": "Couldn't read the extension sources.",
+        "refreshFailed": "Couldn't fetch the index",
+        "removeFailed": "Couldn't remove the index",
+        "indexes": {
+          "title": "Indexes",
+          "hint": "They appear in Discover's source switch",
+          "none": "No indexes added.",
+          "insecure": "Not encrypted",
+          "fetched": "{count, plural, one {# extension} other {# extensions}} · {time}",
+          "notFetched": "Not fetched yet",
+          "fetchFailed": "Fetch failed: {message}",
+          "refresh": "Fetch {name} again",
+          "remove": "Remove {name}",
+          "urlLabel": "Index URL",
+          "placeholder": "https://…/index.json",
+          "add": "Add",
+          "addFailed": "The index wasn't added."
+        },
+        "npm": {
+          "title": "npm",
+          "registry": "Registry",
+          "default": "Default",
+          "saveRegistry": "Save",
+          "useDefault": "Use the default",
+          "registryFailed": "Couldn't change the registry",
+          "token": "Token",
+          "tokenSet": "Set",
+          "tokenNotSet": "Not set",
+          "setToken": "Set…",
+          "clearToken": "Clear",
+          "saveToken": "Save",
+          "tokenFailed": "Couldn't change the token",
+          "hint": "A mirror may miss versions; switch back to the official registry if one can't be found. The token is kept in Codeg's own key store, not in any extension's."
+        },
+        "github": {
+          "title": "GitHub",
+          "none": "No GitHub hosts yet.",
+          "signedIn": "Signed in as {username}",
+          "anonymous": "Not signed in · anonymous access",
+          "problem": "The account can't be used: {problem}",
+          "hint": "Accounts are managed in Settings › Version control.",
+          "manage": "Manage"
+        }
+      },
+      "dev": {
+        "title": "Load a local folder (development)",
+        "relinkTitle": "The development extension's permissions changed",
+        "folder": "Folder",
+        "placeholder": "/path/to/my-extension",
+        "browse": "Choose a folder",
+        "localHint": "A folder on this computer.",
+        "serverHint": "A path on the machine Codeg's backend runs on.",
+        "explain": "Loading a folder runs the code in it. It restarts as files change, without asking again; you are asked again only when its permissions change.",
+        "next": "Continue",
+        "reading": "Reading what the folder asks for…",
+        "trust": "You agree to run the code in this folder. Its data and secrets are kept apart as {instance} and are not backed up.",
+        "pausesInstalled": "The installed copy ({version}) is paused while the folder is linked, and resumes when it is unlinked.",
+        "changes": "What changed",
+        "stoppedUntilConfirmed": "Until you confirm, this development extension stays stopped. New tools reach new sessions only.",
+        "changedAgain": "The permissions changed again. Look them over once more.",
+        "trustAndLoad": "Trust and load",
+        "confirm": "Confirm",
+        "linked": "Loaded {instance}. It reloads as the folder changes.",
+        "pausedNote": "The installed copy is paused until you unlink the folder.",
+        "failed": "The folder wasn't loaded.",
+        "consentRequired": "Its permissions changed: confirm to run it again",
+        "watching": "Watching for changes",
+        "unlinked": "The folder is unlinked",
+        "unlinkedResumes": "The folder is unlinked. The installed copy of this extension, if any, runs again.",
+        "unlinkFailed": "Couldn't unlink the folder"
+      },
+      "discover": {
+        "source": "Source",
+        "official": "Official",
+        "kind": "Extension",
+        "fromIndex": "From {name}",
+        "installed": "Installed {version}",
+        "install": "Install",
+        "update": "Update",
+        "noVersion": "This entry has no version to install",
+        "entries": "Extensions in {name}",
+        "empty": "This index lists no extensions.",
+        "noMatch": "No extension in this index matches the search.",
+        "loadFailed": "Couldn't read this index.",
+        "switchOff": "Turn on “Experimental: Extensions” in Settings › General to install extensions.",
+        "catalogOff": "Only the official extension center is closed on this Codeg. Extensions from an index, npm, GitHub, a link or a local folder can still be installed.",
+        "searchLabel": "Search this index",
+        "searchPlaceholder": "Search extensions in this index"
+      }
+    },
+    "U3": {
+      "devName": "{name} (dev)",
+      "commandFailed": "{name} could not run the command",
+      "palette": {
+        "title": "Command palette",
+        "placeholder": "Type a command or extension name…",
+        "empty": "No matching commands",
+        "extensionCommands": "Extension commands",
+        "keybindingClash": "Clashes with a built-in shortcut, not active"
+      },
+      "badge": {
+        "attention": "{count, plural, one {# item needs attention} other {# items need attention}}",
+        "error": "{count, plural, one {# error} other {# errors}}"
+      },
+      "nav": {
+        "group": "Extensions"
+      },
+      "page": {
+        "untitled": "Extension",
+        "unavailable": "This page is not available right now."
+      },
+      "notify": {
+        "open": "Open",
+        "openFailed": "Could not open it"
+      }
+    },
+    "U4": {
+      "loading": "Loading settings…",
+      "loadFailed": "Could not load the settings: {message}",
+      "retry": "Try again",
+      "noSettings": "This extension has no settings.",
+      "repair": {
+        "title": "Settings need repair",
+        "hint": "Fix the fields below and save. The extension is enabled again once its settings fit."
+      },
+      "issueAt": "{key}: {message}",
+      "changed": "The settings changed since you opened them. The form now shows the current settings; check them and save again.",
+      "fixFields": "Fix the highlighted fields before saving.",
+      "saveFailed": "Could not save the settings: {message}",
+      "resetFailed": "Could not restore the defaults: {message}",
+      "busy": "Another change is still being saved.",
+      "choose": "Choose…",
+      "actions": {
+        "save": "Save",
+        "reset": "Restore defaults",
+        "cancel": "Cancel"
+      },
+      "range": {
+        "between": "{min}–{max}",
+        "atLeast": "At least {min}",
+        "atMost": "At most {max}"
+      },
+      "type": {
+        "string": "text",
+        "number": "number",
+        "integer": "whole number",
+        "boolean": "on or off"
+      },
+      "problem": {
+        "notAnObject": "The stored settings are not in a usable form.",
+        "unknownKey": "This setting no longer exists; saving removes it.",
+        "secretInValues": "A secret was stored as a plain value; saving removes it.",
+        "wrongType": "Enter a {type}.",
+        "notAllowed": "Choose one of the listed values.",
+        "belowMin": "Must be at least {min}.",
+        "aboveMax": "Must be at most {max}.",
+        "required": "Required.",
+        "secretRequired": "Required. Set a value.",
+        "notANumber": "Enter a number.",
+        "notAnInteger": "Enter a whole number."
+      },
+      "secret": {
+        "badge": "Secret",
+        "set": "Set",
+        "notSet": "Not set",
+        "setAction": "Set…",
+        "replace": "Replace…",
+        "clear": "Clear",
+        "setLabel": "Set {title}",
+        "clearLabel": "Clear {title}",
+        "dialogTitle": "Set {title}",
+        "dialogHint": "The value is stored securely and never shown again.",
+        "inputLabel": "Value",
+        "cancel": "Cancel",
+        "confirm": "Save",
+        "failed": "Could not save the secret: {message}"
+      }
+    },
+    "U5": {
+      "loading": "Loading the panel…",
+      "empty": "Nothing to show yet.",
+      "problem": {
+        "title": "This panel can't be shown",
+        "invalid": "Its layout is not one Codeg can draw.",
+        "invalidElement": "Its layout is not one Codeg can draw: element “{element}” is malformed or names an element that is not there.",
+        "forbidden": "It reaches into a protected property: {path}",
+        "cycle": "Its elements contain each other in a loop.",
+        "tooManyElements": "It has more than {max} elements.",
+        "overBudget": "It would take too much work to draw (the limit is {max} steps).",
+        "crashed": "It stopped with an error.",
+        "loadFailed": "The panel's code could not be loaded. If Codeg was just updated, reload the window.",
+        "retry": "Try again",
+        "reload": "Reload window"
+      },
+      "notice": {
+        "forbidden": "An update was refused: it reaches into a protected property ({path}).",
+        "overBudget": "An update was not shown: the panel would take too much work to draw.",
+        "dismiss": "Dismiss"
+      },
+      "action": {
+        "invalid": "The panel's action is missing what it needs",
+        "failed": "The panel's action failed",
+        "unavailable": "This can't be opened here",
+        "noComposer": "There is no message box to fill",
+        "copied": "Copied",
+        "copyFailed": "Could not copy",
+        "unsupportedUrl": "This link can't be opened"
+      },
+      "confirm": {
+        "confirm": "Confirm",
+        "cancel": "Cancel"
+      }
+    },
+    "U6": {
+      "fromExtension": "From extension",
+      "themeGroupTitle": "From extensions",
+      "terminalColors": {
+        "sectionTitle": "Terminal colors",
+        "sectionDescription": "The colors the terminal draws text and its background in. Extensions can add color schemes.",
+        "label": "Terminal color scheme",
+        "follow": "Follow the interface theme"
+      }
+    },
+    "X3": {
+      "sentBy": "Sent by extension {name}",
+      "rewrittenBy": "Rewritten by extension {names}",
+      "viewOriginal": "View original",
+      "originalTitle": "What you typed",
+      "originalLoading": "Loading…",
+      "originalUnavailable": "The original is no longer available.",
+      "appendedBy": "Context added by extension {name}",
+      "denied": "An extension did not let this message go out",
+      "deniedBy": "Extension “{name}” did not let this message go out",
+      "deniedKept": "Your message is back in the message box.",
+      "steerDenied": "An extension did not let this message go out",
+      "noteDenied": "An extension did not let this note go out",
+      "answerRefused": "The answer was not accepted: {reason}",
+      "resendFailed": "Could not resend the note"
+    }
   }
 }

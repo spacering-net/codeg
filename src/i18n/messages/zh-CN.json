@@ -13670,12 +13670,619 @@
         "needsNewerCodeg": "这个面板需要更新版本的 Codeg。"
       }
     },
-    "FR": {},
-    "U1": {},
-    "U3": {},
-    "U4": {},
-    "U5": {},
-    "U6": {},
-    "X3": {}
+    "FR": {
+      "loading": "正在加载面板…",
+      "loadFailed": "无法加载此面板",
+      "retry": "重试",
+      "revoked": "扩展已停用、更新或重新加载，此面板已关闭。",
+      "openInBrowser": {
+        "title": "请在浏览器里打开此工作区",
+        "description": "在 Windows 上，桌面窗口暂时无法为远端工作区显示这个扩展面板。请在浏览器里打开此工作区来使用它。"
+      }
+    },
+    "U1": {
+      "common": {
+        "cancel": "取消",
+        "close": "关闭",
+        "done": "完成",
+        "loading": "正在读取…"
+      },
+      "section": {
+        "search": {
+          "label": "搜索扩展",
+          "placeholder": "按名称或 id 搜索"
+        },
+        "install": {
+          "button": "安装扩展",
+          "fromSource": "从来源安装…",
+          "fromSourceHint": "npm · GitHub · 目录 · URL",
+          "devFolder": "加载本地文件夹（开发）…",
+          "sources": "扩展来源…",
+          "sourcesHint": "索引 · registry"
+        },
+        "groups": {
+          "official": "官方扩展中心",
+          "selfInstalled": "自行安装",
+          "dev": "本地开发"
+        },
+        "empty": {
+          "title": "还没有扩展",
+          "hint": "从来源安装一个、加载正在开发的文件夹，或者去「发现」里找。",
+          "discover": "去发现页看看"
+        },
+        "noMatch": "没有扩展匹配「{query}」",
+        "pick": "选一个扩展查看详情",
+        "loadFailed": "读取扩展列表失败。",
+        "refreshFailed": "重新读取扩展列表失败：{message}",
+        "unsupported": "这个 Codeg 后端还不支持扩展，更新后才能使用。",
+        "retry": "重试"
+      },
+      "row": {
+        "version": "v{version}",
+        "dev": "dev",
+        "approved": "已批准",
+        "updateTo": "可更新到 {version}",
+        "updateAvailable": "有更新"
+      },
+      "rowActions": {
+        "confirmDev": "去确认",
+        "repair": "去修复",
+        "restart": "重启",
+        "reinstall": "重装",
+        "update": "更新"
+      },
+      "source": {
+        "official": "官方扩展中心",
+        "approved": "维护者已批准此修订",
+        "notApproved": "未获批准",
+        "notReviewed": "未经官方审核",
+        "npm": "来自 npm",
+        "github": "来自 GitHub",
+        "directory": "来自本机目录",
+        "archive": "来自链接",
+        "index": "来自索引 {name}",
+        "dev": "本地开发",
+        "other": "来自 {kind}"
+      },
+      "status": {
+        "pendingCleanup": "正在清理…",
+        "switching": "正在切换…",
+        "switchingTo": "正在更新到 {version}…",
+        "stopping": "正在停止…",
+        "suspended": {
+          "itemUnavailable": "官方已下架",
+          "revisionWithdrawn": "官方已撤回此修订",
+          "approvalWithdrawn": "官方已撤回批准",
+          "advisory": "官方已暂停此修订（公告 {id}）",
+          "other": "官方已暂停此修订"
+        },
+        "tampered": "文件被改动，请重装",
+        "needsNewerCodeg": "需要 Codeg {required}",
+        "unsupportedPlatform": "不支持这个平台",
+        "pausedForDevLink": "已暂停 · 本地开发链接中",
+        "disabled": "已停用",
+        "settingsNeedRepair": "设置需要修复",
+        "needsNode": "需要 Node.js {required}",
+        "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
+        "errored": "出错：{message}",
+        "unknown": "未知状态"
+      },
+      "runtime": {
+        "notRunning": "未运行",
+        "starting": "正在启动…",
+        "running": "运行中",
+        "restarting": "正在重启（第 {attempt} 次）",
+        "stopping": "正在停止…",
+        "errored": "出错：{message}",
+        "needsNode": "需要 Node.js {required}",
+        "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
+        "unknown": "未知状态"
+      },
+      "mode": {
+        "resident": "常驻",
+        "onDemand": "按需"
+      },
+      "highImpact": {
+        "label": "需要留意",
+        "runsCode": "运行代码",
+        "answersPermissions": "可自动应答权限",
+        "rewritesPrompts": "可改写提示词",
+        "addsAgentTools": "给 agent 加工具"
+      },
+      "capabilities": {
+        "conversationsRead": "读取会话",
+        "conversationsWrite": "新建会话、发提示词",
+        "permissionsRespond": "应答权限请求",
+        "foldersRead": "读取文件夹和 git 状态",
+        "tasksRead": "读取看板任务",
+        "tasksWrite": "新建、启动、取消看板任务",
+        "automationsRead": "读取自动化",
+        "automationsWrite": "运行和修改自动化",
+        "notify": "发送通知",
+        "agentsRead": "读取 agent 列表",
+        "usageRead": "读取用量",
+        "hooksSession": "钩子：会话打开之前",
+        "hooksPrompt": "钩子：提示词发出之前",
+        "hooksPermission": "钩子：权限请求",
+        "hooksHostTool": "钩子：写文件、开终端之前",
+        "eventsSession": "事件：会话",
+        "eventsTurn": "事件：回合",
+        "eventsTool": "事件：工具调用",
+        "eventsPermission": "事件：权限请求和应答",
+        "eventsTask": "事件：看板任务",
+        "eventsAutomation": "事件：自动化运行",
+        "eventsGit": "事件：提交和推送",
+        "eventsConversation": "事件：会话变化"
+      },
+      "hooks": {
+        "sessionOpen": "会话打开之前：可以启用、停用它的 MCP，追加指令",
+        "prompt": "提示词发出之前：可以改写、追加或拦下提示词，包括你亲手输入的",
+        "permission": "权限请求：可以替你允许或拒绝 agent 的操作",
+        "hostTool": "写文件、开终端之前：可以拦下 Codeg 代 agent 执行的操作"
+      },
+      "surfaces": {
+        "runtime": "后台进程",
+        "frameUi": "网页面板",
+        "mcp": "MCP server",
+        "agents": "agent",
+        "tools": "给 agent 的工具"
+      },
+      "grants": {
+        "none": "除了显示它贡献的内容，没有要求别的权限。",
+        "capabilities": "权限",
+        "hooks": "钩子",
+        "events": "事件",
+        "execution": "运行方式",
+        "mcp": "MCP server",
+        "agents": "agent",
+        "tools": "给 agent 的工具",
+        "envKeys": "环境变量：{keys}",
+        "eventItem": "事件 {name}",
+        "mcpItem": "MCP server {id}",
+        "agentItem": "agent {id}",
+        "toolItem": "工具 {id}",
+        "otherItem": "其他权限"
+      },
+      "grantChanges": {
+        "added": "新增",
+        "changed": "有变化",
+        "removed": "去掉",
+        "newHighImpact": "新增的需要留意的能力",
+        "none": "权限没变，代码更新了。"
+      },
+      "actions": {
+        "enabled": "已启用",
+        "disabled": "已停用",
+        "settings": "设置",
+        "logs": "日志",
+        "more": "更多",
+        "restart": "重启",
+        "checkUpdates": "检查更新",
+        "update": "更新",
+        "replaceSource": "替换来源…",
+        "uninstall": "卸载…",
+        "unlink": "解除链接",
+        "upToDate": "已是最新版本（{version}）",
+        "previewFailed": "准备预览失败",
+        "noRecordedSource": "没有记录可以重新安装的来源。",
+        "enableFailed": "启用扩展失败",
+        "disableFailed": "停用扩展失败",
+        "restartFailed": "重启扩展失败",
+        "replaceMismatch": "这个来源里是 {found}，不是 {expected}，没有做任何改动。"
+      },
+      "detail": {
+        "back": "扩展",
+        "loadFailed": "读取这个扩展失败。",
+        "source": "来源",
+        "from": "来自",
+        "srnItem": "条目 {ref} · 修订号 {revision}",
+        "integrity": {
+          "label": "状态",
+          "intact": "与安装时一致",
+          "tampered": "文件被改动，请重装",
+          "notChecked": "未检查：本地开发的文件夹随时在变",
+          "treeHash": "树哈希 {hash}"
+        },
+        "updates": {
+          "label": "更新",
+          "checking": "正在检查…",
+          "failed": "检查失败：{message}",
+          "never": "还没检查过",
+          "upToDate": "已是最新版本",
+          "available": "有更新",
+          "availableVersion": "可更新到 {version}",
+          "pinned": "写的是确切版本，不提示更新",
+          "notChecked": "这种来源不检查更新",
+          "unknown": "未知结果",
+          "checkedAt": "{time}检查过",
+          "checkNow": "立即检查"
+        },
+        "grants": "它能做什么",
+        "grantsHint": "安装时你同意过的范围",
+        "contrib": {
+          "title": "贡献",
+          "none": "界面上没有贡献，只在后台工作。",
+          "panel": "面板「{title}」",
+          "frameNote": "{where} · 网页面板",
+          "placement": {
+            "workspace": "工作区侧面板",
+            "page": "全页"
+          },
+          "nav": "侧栏入口「{title}」",
+          "navBadge": "带计数徽章",
+          "command": "命令「{title}」",
+          "tools": "给 agent 的工具 {count} 个",
+          "statusBar": "状态栏 {count} 项",
+          "mcp": "MCP server {id}",
+          "agent": "agent「{name}」",
+          "theme": "主题「{title}」",
+          "terminalTheme": "终端配色「{title}」",
+          "quickMessage": "快捷消息「{title}」",
+          "automation": "自动化模板「{title}」",
+          "settings": "设置 {count} 项"
+        },
+        "more": "其他",
+        "settingsLabel": "设置",
+        "settingsSummary": "{count} 项{secrets, plural, =0 {} other {，其中 # 个密钥}}",
+        "noSettings": "没有设置项",
+        "data": "数据",
+        "installedAt": "安装于"
+      },
+      "install": {
+        "title": "安装扩展",
+        "sourceLabel": "来源",
+        "placeholder": "npm:@scope/name、github:owner/repo、目录路径或压缩包 URL",
+        "recognizing": "正在识别…",
+        "preview": "预览",
+        "previewing": "正在准备预览…",
+        "previewFailed": "这个来源无法预览",
+        "githubAnonymous": "这个主机没有登录 GitHub 账号，按匿名访问，会受 GitHub 的频率限制；私有仓库必须登录。",
+        "githubProblem": "这个主机的 GitHub 账号用不了：{problem}",
+        "kinds": {
+          "npm": "npm 包",
+          "github": "GitHub · 默认分支",
+          "githubRef": "GitHub · {ref}",
+          "dir": "本机目录",
+          "archive": "压缩包 URL",
+          "srn": "官方扩展中心",
+          "index": "索引条目",
+          "other": "来源"
+        },
+        "notes": {
+          "npmExact": "写了确切版本，之后不提示更新。",
+          "npmTag": "装「{tag}」，之后按它提示更新。",
+          "githubDefault": "没写 ref：最新 Release 里有 codeg-extension.zip 就用它，否则用默认分支的最新提交，之后有新提交时提示更新。",
+          "githubRef": "装这个 ref 指向的版本。",
+          "dir": "会把这个目录复制成一份快照再安装，之后改目录里的文件不影响已安装的这份。想边改边用，请用「加载本地文件夹（开发）」。",
+          "archive": "以这次下载算出的哈希为准并钉死。",
+          "archivePinned": "下载的内容必须和给出的哈希一致。"
+        },
+        "formats": {
+          "title": "支持的写法",
+          "npm": "npm:@scope/pkg、npm:@scope/pkg@1.2.3、npm:pkg@next，不带前缀的包名也认",
+          "github": "github:owner/repo[/子目录][#ref]，或粘贴 https://github.com/owner/repo/tree/…",
+          "dir": "Codeg 后端那台机器上的绝对路径，会复制成快照",
+          "archive": "https://…/x.zip 或 .tgz（http 也可以），可带 #sha256=…"
+        }
+      },
+      "preview": {
+        "title": {
+          "install": "安装 {title}",
+          "update": "更新 {title}",
+          "replaceSource": "替换 {title} 的来源",
+          "reinstall": "重新安装 {title}"
+        },
+        "confirm": {
+          "install": "安装",
+          "update": "同意并更新",
+          "replaceSource": "同意并替换",
+          "reinstall": "重新安装"
+        },
+        "notNow": "暂不",
+        "repreview": "重新预览",
+        "source": "来源",
+        "replace": {
+          "title": "来源",
+          "from": "现在",
+          "to": "换成",
+          "keeps": "数据目录、设置和设置里的密钥都保留。保留的设置先按新版本的 schema 校验，通不过又没法迁移时，扩展停在「设置需要修复」。"
+        },
+        "versionChange": "版本 {from} → {to}",
+        "agreeAgain": "需要你重新同意：权限或代码有变化。不同意就保持现在的版本。",
+        "runsCode": {
+          "title": "会运行代码。",
+          "body": "它在 Codeg 后端那台机器上以你的身份运行进程。Codeg 只按下面的范围响应它的调用，但这不是隔离：它的进程能访问你能访问的文件。请只安装你信任的来源。"
+        },
+        "attention": "需要留意",
+        "changes": "权限变化",
+        "grants": "它要求的权限",
+        "notes": "说明",
+        "fingerprint": "同意指纹 {hash}",
+        "failed": "没有安装。",
+        "refused": {
+          "previewExpired": "预览已过期，请重新预览。",
+          "consentMismatch": "要安装的内容已经和你看到的不一样，请重新预览。",
+          "recordChanged": "预览之后这个扩展被改动过，请重新预览。",
+          "selectorMoved": "点「安装」时来源已经变了，所以没有安装。请重新预览。",
+          "busy": "这个扩展正在进行另一项操作，请稍后再试。"
+        },
+        "installed": "已安装 {title}",
+        "updated": "{title} 已更新到 {version}",
+        "settingsNeedRepair": "{title} 的设置需要修复，修好后才会启用"
+      },
+      "uninstall": {
+        "title": "卸载 {title}？",
+        "removes": "会删除扩展文件、它的数据目录、设置和设置里的密钥。",
+        "removesWithSize": "会删除扩展文件、它的数据目录（{size}）、设置和设置里的密钥。",
+        "afterwards": "侧栏入口和面板立刻撤下；正在跑的会话里再调用它的工具，会收到「扩展已停用，请新开会话」；历史会话照常可读。",
+        "confirm": "卸载",
+        "failed": "没有卸载。",
+        "done": "已卸载 {title}"
+      },
+      "settings": {
+        "title": "{title} · 设置",
+        "autoAnswer": "自动应答权限",
+        "autoAnswerHint": "允许这个扩展替你应答 agent 的权限请求（钩子和 permissions/respond 都算）。关掉后它的决定一律不生效，请求照常交给你。由 Codeg 提供。",
+        "autoAnswerFailed": "更改自动应答权限失败"
+      },
+      "logs": {
+        "title": "日志 · {title}",
+        "runtimeWithPid": "{runtime} · pid {pid}",
+        "filter": "筛选",
+        "all": "全部",
+        "warnings": "警告",
+        "errors": "错误",
+        "follow": "跟随",
+        "copy": "复制",
+        "copied": "已复制日志",
+        "copyFailed": "复制日志失败",
+        "label": "日志内容",
+        "empty": "还没有日志。",
+        "gap": "这些行之前有一部分被丢弃了：只保留最近的行。",
+        "failed": "读取日志失败。",
+        "retention": "内存里保留最近 500 行（256 KB），同时写进 Codeg 日志。"
+      },
+      "sources": {
+        "title": "扩展来源",
+        "description": "存在后端，每台后端一份，连上它的各个窗口看到的一样。",
+        "loadFailed": "读取扩展来源失败。",
+        "refreshFailed": "拉取索引失败",
+        "removeFailed": "删除索引失败",
+        "indexes": {
+          "title": "索引",
+          "hint": "在「发现」页的来源切换里出现",
+          "none": "还没有添加索引。",
+          "insecure": "未加密",
+          "fetched": "{count} 个 · {time}",
+          "notFetched": "还没拉取过",
+          "fetchFailed": "拉取失败：{message}",
+          "refresh": "重新拉取 {name}",
+          "remove": "删除 {name}",
+          "urlLabel": "索引 URL",
+          "placeholder": "https://…/index.json",
+          "add": "添加",
+          "addFailed": "没有添加索引。"
+        },
+        "npm": {
+          "title": "npm",
+          "registry": "Registry",
+          "default": "默认",
+          "saveRegistry": "保存",
+          "useDefault": "换回默认",
+          "registryFailed": "更改 registry 失败",
+          "token": "令牌",
+          "tokenSet": "已设置",
+          "tokenNotSet": "未设置",
+          "setToken": "设置…",
+          "clearToken": "清除",
+          "saveToken": "保存",
+          "tokenFailed": "更改令牌失败",
+          "hint": "换成镜像时可能缺版本，取不到请换回官方源。令牌存在 Codeg 自己的密钥库，不放进扩展的密钥空间。"
+        },
+        "github": {
+          "title": "GitHub",
+          "none": "还没有 GitHub 主机。",
+          "signedIn": "已登录 {username}",
+          "anonymous": "未登录 · 匿名访问",
+          "problem": "账号用不了：{problem}",
+          "hint": "账号在 设置 → 代码托管 里管理。",
+          "manage": "去管理"
+        }
+      },
+      "dev": {
+        "title": "加载本地文件夹（开发）",
+        "relinkTitle": "开发扩展的权限变了",
+        "folder": "文件夹",
+        "placeholder": "/path/to/my-extension",
+        "browse": "选择文件夹",
+        "localHint": "这台电脑上的文件夹。",
+        "serverHint": "Codeg 后端那台机器上的路径。",
+        "explain": "加载文件夹就会运行里面的代码。文件一变就重启进程、刷新面板，改代码不用重新确认；权限有变化会再问你。",
+        "next": "继续",
+        "reading": "正在读取这个文件夹要求的权限…",
+        "trust": "你同意的是「运行这个文件夹里的代码」。数据和密钥用单独的 {instance}，不进备份。",
+        "pausesInstalled": "已安装的那份（{version}）在链接期间会暂停，解除链接后恢复。",
+        "changes": "变化",
+        "stoppedUntilConfirmed": "确认之前，这个开发扩展保持停止。新工具只有新开的会话才会带上。",
+        "changedAgain": "权限又变了，请再看一遍。",
+        "trustAndLoad": "信任并加载",
+        "confirm": "确认",
+        "linked": "已加载 {instance}，文件夹一变就会重载。",
+        "pausedNote": "已安装的那份暂停到解除链接为止。",
+        "failed": "没有加载文件夹。",
+        "consentRequired": "权限变了，确认后才会再运行",
+        "watching": "监视中",
+        "unlinked": "已解除链接",
+        "unlinkedResumes": "已解除链接。如果装过这个扩展，已安装的那份恢复运行。",
+        "unlinkFailed": "解除链接失败"
+      },
+      "discover": {
+        "source": "来源",
+        "official": "官方",
+        "kind": "扩展",
+        "fromIndex": "来自 {name}",
+        "installed": "已安装 {version}",
+        "install": "安装",
+        "update": "更新",
+        "noVersion": "这个条目没有可安装的版本",
+        "entries": "{name} 里的扩展",
+        "empty": "这个索引里没有扩展。",
+        "noMatch": "这个索引里没有扩展匹配搜索。",
+        "loadFailed": "读取这个索引失败。",
+        "switchOff": "在 设置 › 通用 里打开「实验性：扩展」后才能安装扩展。",
+        "catalogOff": "这个 Codeg 上只关闭了官方扩展中心。索引、npm、GitHub、链接或本机目录里的扩展仍可安装。",
+        "searchLabel": "在这个索引里搜索",
+        "searchPlaceholder": "搜索这个索引里的扩展"
+      }
+    },
+    "U3": {
+      "devName": "{name}（开发）",
+      "commandFailed": "{name} 没能执行这个命令",
+      "palette": {
+        "title": "命令面板",
+        "placeholder": "输入命令或扩展名…",
+        "empty": "没有匹配的命令",
+        "extensionCommands": "扩展命令",
+        "keybindingClash": "与内置快捷键冲突，未生效"
+      },
+      "badge": {
+        "attention": "{count, number} 项需要处理",
+        "error": "{count, number} 个错误"
+      },
+      "nav": {
+        "group": "扩展"
+      },
+      "page": {
+        "untitled": "扩展",
+        "unavailable": "这个页面现在不可用。"
+      },
+      "notify": {
+        "open": "打开",
+        "openFailed": "没能打开"
+      }
+    },
+    "U4": {
+      "loading": "正在读取设置…",
+      "loadFailed": "读取设置失败：{message}",
+      "retry": "重试",
+      "noSettings": "这个扩展没有设置项。",
+      "repair": {
+        "title": "设置需要修复",
+        "hint": "改好下面的字段并保存。设置符合要求后扩展会重新启用。"
+      },
+      "issueAt": "{key}：{message}",
+      "changed": "打开表单后设置有变化。表单已换成当前的设置，请核对后再保存。",
+      "fixFields": "请先改好标出的字段再保存。",
+      "saveFailed": "保存设置失败：{message}",
+      "resetFailed": "恢复默认失败：{message}",
+      "busy": "另一项改动还在保存中。",
+      "choose": "请选择…",
+      "actions": {
+        "save": "保存",
+        "reset": "恢复默认",
+        "cancel": "取消"
+      },
+      "range": {
+        "between": "{min}–{max}",
+        "atLeast": "至少 {min}",
+        "atMost": "至多 {max}"
+      },
+      "type": {
+        "string": "文本",
+        "number": "数字",
+        "integer": "整数",
+        "boolean": "开关值"
+      },
+      "problem": {
+        "notAnObject": "保存的设置格式不对，无法使用。",
+        "unknownKey": "这个设置项已不存在，保存时会删掉。",
+        "secretInValues": "密钥被存成了普通值，保存时会删掉。",
+        "wrongType": "请输入{type}。",
+        "notAllowed": "请从列出的值里选一个。",
+        "belowMin": "不能小于 {min}。",
+        "aboveMax": "不能大于 {max}。",
+        "required": "必填。",
+        "secretRequired": "必填，请设置一个值。",
+        "notANumber": "请输入数字。",
+        "notAnInteger": "请输入整数。"
+      },
+      "secret": {
+        "badge": "密钥",
+        "set": "已设置",
+        "notSet": "未设置",
+        "setAction": "设置…",
+        "replace": "更换…",
+        "clear": "清除",
+        "setLabel": "设置{title}",
+        "clearLabel": "清除{title}",
+        "dialogTitle": "设置{title}",
+        "dialogHint": "值会安全保存，之后不再显示。",
+        "inputLabel": "值",
+        "cancel": "取消",
+        "confirm": "保存",
+        "failed": "保存密钥失败：{message}"
+      }
+    },
+    "U5": {
+      "loading": "正在加载面板…",
+      "empty": "暂时没有内容。",
+      "problem": {
+        "title": "这个面板无法显示",
+        "invalid": "它的布局不是 Codeg 能绘制的格式。",
+        "invalidElement": "它的布局不是 Codeg 能绘制的格式：元素“{element}”格式不对，或引用了不存在的元素。",
+        "forbidden": "它触及了受保护的属性：{path}",
+        "cycle": "它的元素互相包含，形成了循环。",
+        "tooManyElements": "它的元素超过了 {max} 个。",
+        "overBudget": "绘制它的工作量太大（上限为 {max} 步）。",
+        "crashed": "它运行出错，已停止。",
+        "loadFailed": "面板的代码没能加载。如果 Codeg 刚刚更新过，请重新加载窗口。",
+        "retry": "重试",
+        "reload": "重新加载窗口"
+      },
+      "notice": {
+        "forbidden": "一次更新被拒绝：它触及了受保护的属性（{path}）。",
+        "overBudget": "一次更新没有显示：面板绘制的工作量会太大。",
+        "dismiss": "关闭"
+      },
+      "action": {
+        "invalid": "面板的操作缺少必要的参数",
+        "failed": "面板的操作失败",
+        "unavailable": "这里无法打开",
+        "noComposer": "没有可填写的输入框",
+        "copied": "已复制",
+        "copyFailed": "复制失败",
+        "unsupportedUrl": "无法打开这个链接"
+      },
+      "confirm": {
+        "confirm": "确认",
+        "cancel": "取消"
+      }
+    },
+    "U6": {
+      "fromExtension": "来自扩展",
+      "themeGroupTitle": "来自扩展",
+      "terminalColors": {
+        "sectionTitle": "终端配色",
+        "sectionDescription": "终端里文字和背景使用的颜色。扩展可以添加配色。",
+        "label": "终端配色",
+        "follow": "跟随界面主题"
+      }
+    },
+    "X3": {
+      "sentBy": "由扩展 {name} 发送",
+      "rewrittenBy": "扩展 {names} 改写",
+      "viewOriginal": "查看原文",
+      "originalTitle": "你输入的原文",
+      "originalLoading": "正在读取…",
+      "originalUnavailable": "原文已经取不到了。",
+      "appendedBy": "扩展 {name} 附加的上下文",
+      "denied": "扩展没有让这条消息发出去",
+      "deniedBy": "扩展「{name}」没有让这条消息发出去",
+      "deniedKept": "原文保留在输入框里。",
+      "steerDenied": "扩展没有让这条消息发出去",
+      "noteDenied": "扩展没有让这条反馈发出去",
+      "answerRefused": "这次应答没有生效：{reason}",
+      "resendFailed": "这条反馈没有重发成功"
+    }
   }
 }
