@@ -62,18 +62,21 @@ for name in codeg-server srn fixtures-http fake-npm fake-github; do
     i=$((i + 1))
   done
   if group_alive "$pid"; then
-    say "$name (process group $pid) did not stop: KILL"
-    kill -KILL -- "-$pid" 2>/dev/null
+    if [ "$(ps -p "$pid" -o lstart= 2>/dev/null || true)" = "$recorded" ]; then
+      say "$name (process group $pid) did not stop: KILL"
+      kill -KILL -- "-$pid" 2>/dev/null
+    else
+      say "$name: its leader $pid is gone but the group still runs: left alone (see the list below)"
+    fi
   else
     say "stopped $name (process group $pid)"
   fi
 done
 
-# literal matches on the command line (the paths are not patterns); the paths
-# reach awk through its environment, so its own command line does not match
-left="$(ps -axo pid=,command= 2>/dev/null \
-  | FX_DATA="$E2E_ROOT/data/" FX_HOME="$E2E_ROOT/home/" awk 'index($0, ENVIRON["FX_DATA"]) || index($0, ENVIRON["FX_HOME"]) { print $1 }' \
-  | grep -v "^$$\$" || true)"
+# pgrep (it leaves out itself and, on macOS, its callers) with the root
+# escaped into a literal regular expression
+ROOT_RE="$(printf '%s' "$E2E_ROOT" | sed 's/[][\\.*^$+?(){}|]/\\&/g')"
+left="$(pgrep -f -- "$ROOT_RE/(data|home)/" 2>/dev/null | grep -v "^$$\$" || true)"
 if [ -n "$left" ]; then
   if [ "$SWEEP" -eq 1 ]; then
     say "ending processes still mentioning $E2E_ROOT/data or /home:"
