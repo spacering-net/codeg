@@ -110,11 +110,27 @@ interface AnsweredBadges {
   badges: Map<number, ShownWorkspaceBadge>
 }
 
-/** The last round sent to an extension: its activation and the rows. */
+/** The last round sent to an extension: its activation, declaration and
+ *  the rows (each with the mount it was asked for). */
 interface SentRound {
   activation: ActivationId
+  id: string
   rows: string
 }
+
+/** A visible row and its mount: a row that scrolled away and back is a new
+ *  mount, so an answer asked for the old one does not apply to it. */
+interface VisibleRow {
+  folderId: number
+  mount: number
+}
+
+/**
+ * The request out to each extension, across batchers: closing the sidebar
+ * unmounts the list (and its batcher) while a request may still be out; the
+ * batcher of the reopened list waits for it instead of sending a second.
+ */
+const outstanding = new Map<InstanceId, Promise<unknown>>()
 
 const NO_BADGES: readonly ShownWorkspaceBadge[] = []
 
@@ -223,6 +239,9 @@ function badgesOfAnswer(value: unknown): Record<string, unknown> | null {
 export class WorkspaceBadgeBatcher {
   /** Folder id → how many mounted badge components show it. */
   private readonly mounted = new Map<number, number>()
+  /** Folder id → its current mount (new each time it goes from 0 to 1). */
+  private readonly mounts = new Map<number, number>()
+  private mountCounter = 0
   private readonly answered = new Map<InstanceId, AnsweredBadges>()
   private readonly sent = new Map<InstanceId, SentRound>()
   private readonly inFlight = new Set<InstanceId>()
@@ -275,7 +294,11 @@ export class WorkspaceBadgeBatcher {
   register(folderId: number): () => void {
     const count = this.mounted.get(folderId) ?? 0
     this.mounted.set(folderId, count + 1)
-    if (count === 0) this.schedule()
+    if (count === 0) {
+      this.mountCounter += 1
+      this.mounts.set(folderId, this.mountCounter)
+      this.schedule()
+    }
     let registered = true
     return () => {
       if (!registered) return
@@ -286,6 +309,7 @@ export class WorkspaceBadgeBatcher {
         return
       }
       this.mounted.delete(folderId)
+      this.mounts.delete(folderId)
       this.schedule()
     }
   }
@@ -320,37 +344,64 @@ export class WorkspaceBadgeBatcher {
         for (const row of answer.badges.keys()) rows.add(row)
       }
     }
-    for (const instance of [...this.sent.keys()]) {
+    for (const [instance, last] of [...this.sent]) {
       const declared = next.find((entry) => entry.instance === instance)
       if (
         !declared ||
-        declared.activation !== this.sent.get(instance)?.activation
+        declared.activation !== last.activation ||
+        declared.id !== last.id
       ) {
         this.sent.delete(instance)
       }
     }
     this.declared = next
     this.refresh(rows)
-    if (this.needsRound()) this.schedule()
+    // Most store changes are other contributions' deltas: a debounce
+    // already pending is left to run rather than pushed back, so a busy
+    // panel cannot starve the badges.
+    if (this.timer === null && this.needsRound()) this.schedule()
   }
 
   /** The visible rows, as the request sends them (ascending). */
-  private visibleRows(): number[] {
-    return [...this.mounted.keys()].sort((a, b) => a - b)
+  private visibleRows(): VisibleRow[] {
+    return [...this.mounted.keys()]
+      .sort((a, b) => a - b)
+      .map((folderId) => ({
+        folderId,
+        mount: this.mounts.get(folderId) ?? 0,
+      }))
+  }
+
+  /** The rows and their mounts, as one string. */
+  private static signature(rows: readonly VisibleRow[]): string {
+    return rows.map((row) => `${row.folderId}@${row.mount}`).join(",")
+  }
+
+  /** Whether the row is still mounted as it was when it was asked for. */
+  private stillMounted(row: VisibleRow): boolean {
+    return this.mounts.get(row.folderId) === row.mount
+  }
+
+  /** Whether the round sent last to `declared` covers `rows`. */
+  private covered(declared: DeclaredBadge, rows: string): boolean {
+    const last = this.sent.get(declared.instance)
+    return (
+      last !== undefined &&
+      last.activation === declared.activation &&
+      last.id === declared.id &&
+      last.rows === rows
+    )
   }
 
   /** Whether some idle extension has not been asked for these rows under
    *  its current activation. */
   private needsRound(): boolean {
     if (this.mounted.size === 0) return false
-    const rows = this.visibleRows().join(",")
-    return this.declared.some((declared) => {
-      if (this.inFlight.has(declared.instance)) return false
-      const last = this.sent.get(declared.instance)
-      return (
-        !last || last.activation !== declared.activation || last.rows !== rows
-      )
-    })
+    const rows = WorkspaceBadgeBatcher.signature(this.visibleRows())
+    return this.declared.some(
+      (declared) =>
+        !this.inFlight.has(declared.instance) && !this.covered(declared, rows)
+    )
   }
 
   private schedule(): void {
@@ -366,23 +417,33 @@ export class WorkspaceBadgeBatcher {
     if (!this.attached) return
     const rows = this.visibleRows()
     if (rows.length === 0) return
-    const signature = rows.join(",")
+    const signature = WorkspaceBadgeBatcher.signature(rows)
     for (const declared of this.declared) {
       if (this.inFlight.has(declared.instance)) continue
-      const last = this.sent.get(declared.instance)
-      if (
-        last &&
-        last.activation === declared.activation &&
-        last.rows === signature
-      ) {
+      if (this.covered(declared, signature)) continue
+      const busy = outstanding.get(declared.instance)
+      if (busy) {
+        // Another list's request (this sidebar before it was closed) is
+        // still out: ask once it has settled.
+        const generation = this.generation
+        void busy.then(
+          () => this.retryAfter(generation),
+          () => this.retryAfter(generation)
+        )
         continue
       }
       this.sent.set(declared.instance, {
         activation: declared.activation,
+        id: declared.id,
         rows: signature,
       })
       void this.round(declared, rows)
     }
+  }
+
+  private retryAfter(generation: number): void {
+    if (generation !== this.generation || this.timer !== null) return
+    if (this.needsRound()) this.schedule()
   }
 
   /** Whether an answer to a request made for `declared` still applies. */
@@ -401,25 +462,40 @@ export class WorkspaceBadgeBatcher {
   }
 
   /** Ask one extension for `rows`, a batch at a time. */
-  private async round(declared: DeclaredBadge, rows: number[]): Promise<void> {
+  private async round(
+    declared: DeclaredBadge,
+    rows: readonly VisibleRow[]
+  ): Promise<void> {
     const generation = this.generation
     this.inFlight.add(declared.instance)
     try {
       for (let start = 0; start < rows.length; start += MAX_BADGE_BATCH) {
-        const batch = rows.slice(start, start + MAX_BADGE_BATCH)
-        const input: WorkspaceBadgesInput = { folderIds: batch.map(String) }
+        // Rows that scrolled away during the earlier batches are not asked.
+        const batch = rows
+          .slice(start, start + MAX_BADGE_BATCH)
+          .filter((row) => this.stillMounted(row))
+        if (batch.length === 0) continue
+        const input: WorkspaceBadgesInput = {
+          folderIds: batch.map((row) => String(row.folderId)),
+        }
         let outcome: CallOutcome | null = null
+        const request = contribRequest({
+          instance: declared.instance,
+          kind: "workspaceBadges",
+          id: declared.id,
+          input,
+        })
+        outstanding.set(declared.instance, request)
         try {
-          outcome = await contribRequest({
-            instance: declared.instance,
-            kind: "workspaceBadges",
-            id: declared.id,
-            input,
-          })
+          outcome = await request
         } catch (error) {
           // The command was refused (extensions just switched off, a
           // backend switch, an older server): badges stay as they are.
           console.debug("[Extensions] workspace badges refused:", error)
+        } finally {
+          if (outstanding.get(declared.instance) === request) {
+            outstanding.delete(declared.instance)
+          }
         }
         if (!this.stillCurrent(declared, generation)) return
         if (outcome?.kind === "ok") {
@@ -440,10 +516,11 @@ export class WorkspaceBadgeBatcher {
     }
   }
 
-  /** Take one answer for `batch`: only the rows still visible. */
+  /** Take one answer for `batch`: only the rows still mounted as they were
+   *  when asked for. */
   private apply(
     declared: DeclaredBadge,
-    batch: number[],
+    batch: readonly VisibleRow[],
     value: unknown
   ): void {
     const badges = badgesOfAnswer(value)
@@ -462,9 +539,11 @@ export class WorkspaceBadgeBatcher {
       this.answered.set(declared.instance, answer)
     }
     const rows = new Set<number>()
-    for (const row of batch) {
-      // Scrolled away since the request: its part of the answer is dropped.
-      if (!this.mounted.has(row)) continue
+    for (const asked of batch) {
+      // Scrolled away since the request (even if back by now): its part of
+      // the answer is dropped.
+      if (!this.stillMounted(asked)) continue
+      const row = asked.folderId
       const key = String(row)
       const badge = Object.prototype.hasOwnProperty.call(badges, key)
         ? badgeFrom(declared, badges[key])

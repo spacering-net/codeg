@@ -314,6 +314,44 @@ describe("ExtensionWorkspaceBadge", () => {
     expect(folderIdsOf(1)).toEqual(["1", "2"])
   })
 
+  it("asks again for a row that scrolled away and back while its request was out", async () => {
+    const held = backend.defer(COMMAND)
+    show([issues])
+    const view = render(<Rows ids={[1, 2]} />)
+    await settle()
+
+    // Away and back before the answer: a new mount of row 2.
+    view.rerender(<Rows ids={[1]} />)
+    view.rerender(<Rows ids={[1, 2]} />)
+    backend.answer(COMMAND, ok({ "2": { text: "fresh" } }))
+    await act(async () => {
+      held.resolve(ok({ "2": { text: "old" } }))
+    })
+    await flush()
+    expect(screen.queryByText("old")).toBeNull()
+
+    await settle()
+    expect(requests()).toHaveLength(2)
+    expect(folderIdsOf(1)).toEqual(["1", "2"])
+    expect(screen.getByTitle("Open issues: fresh")).toBeInTheDocument()
+  })
+
+  it("is not held back by other contributions changing meanwhile", async () => {
+    backend.answer(COMMAND, ok({}))
+    show([issues])
+    render(<Rows ids={[1]} />)
+    // A panel posting every 200 ms replaces the store's maps each time.
+    for (let tick = 0; tick < 3; tick += 1) {
+      await settle(200)
+      act(() => {
+        useExtensionsStore.setState({
+          extensions: new Map([[issues.instance, { ...issues }]]),
+        })
+      })
+    }
+    expect(requests()).toHaveLength(1)
+  })
+
   it("drops a badge whose text is longer than 12 characters", async () => {
     backend.answer(
       COMMAND,
