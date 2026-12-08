@@ -83,7 +83,7 @@ impl MigrationTrait for Migration {
         // the same values.
         let db = manager.get_connection();
         let rows = db
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT id, api_url, agent_type, agent_types_json, model FROM model_provider"
                     .to_string(),
@@ -106,7 +106,7 @@ impl MigrationTrait for Migration {
             } else {
                 Some(serde_json::to_string(&models).map_err(|e| DbErr::Custom(e.to_string()))?)
             };
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "UPDATE model_provider SET endpoints_json = ?, models_json = ? WHERE id = ?",
                 [
@@ -119,7 +119,7 @@ impl MigrationTrait for Migration {
 
             // The bindings keep what their provider had.
             let protocol = legacy::protocol(&agent_type).map(str::to_string);
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "UPDATE agent_setting SET model_provider_protocol = ?, model_provider_model = ? \
                  WHERE model_provider_id = ?",
@@ -436,7 +436,7 @@ mod tests {
     }
 
     async fn one_string(db: &DatabaseConnection, query: &str) -> Option<String> {
-        db.query_one(sql(query))
+        db.query_one_raw(sql(query))
             .await
             .unwrap()
             .and_then(|row| row.try_get::<Option<String>>("", "v").unwrap())
@@ -447,7 +447,7 @@ mod tests {
     #[tokio::test]
     async fn a_run_cut_short_is_retried() {
         let db = db_before_this_migration().await;
-        db.execute(sql(
+        db.execute_raw(sql(
             "ALTER TABLE model_provider ADD COLUMN endpoints_json TEXT NOT NULL DEFAULT '[]'",
         ))
         .await
@@ -484,7 +484,7 @@ mod tests {
              VALUES ('\"gemini\"', 'gemini', 1, 2, NULL, '2026-01-01', '2026-01-01')"
                 .to_string(),
         ] {
-            db.execute(sql(&statement)).await.unwrap();
+            db.execute_raw(sql(&statement)).await.unwrap();
         }
 
         Migrator::up(&db, None).await.unwrap();

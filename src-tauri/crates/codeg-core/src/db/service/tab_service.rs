@@ -270,7 +270,7 @@ async fn retarget_rows<C: ConnectionTrait>(
     opened_tab::Entity::update_many()
         .col_expr(
             opened_tab::Column::UpdatedAt,
-            sea_orm::sea_query::Expr::col(opened_tab::Column::UpdatedAt).into(),
+            sea_orm::sea_query::Expr::col(opened_tab::Column::UpdatedAt),
         )
         .filter(opened_tab::Column::ConversationId.is_in(conversation_ids.to_vec()))
         .exec(conn)

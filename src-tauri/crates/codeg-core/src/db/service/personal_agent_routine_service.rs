@@ -8,6 +8,7 @@
 //! bring it back; an assistant deleted takes its routines with it.
 
 use chrono::{DateTime, Utc};
+use sea_orm::ExprTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait,

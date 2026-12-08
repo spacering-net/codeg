@@ -202,13 +202,13 @@ mod tests {
     }
 
     async fn exec(conn: &DatabaseConnection, s: &str) {
-        conn.execute(sql(s))
+        conn.execute_raw(sql(s))
             .await
             .unwrap_or_else(|e| panic!("{s}: {e}"));
     }
 
     async fn strings(conn: &DatabaseConnection, query: &str) -> Vec<Option<String>> {
-        conn.query_all(sql(query))
+        conn.query_all_raw(sql(query))
             .await
             .expect("query")
             .into_iter()
@@ -295,7 +295,7 @@ mod tests {
         );
         // The settings row carries over (order, env) with the stale probe cleared.
         let rows = conn
-            .query_all(sql(
+            .query_all_raw(sql(
                 "SELECT agent_type, sort_order, installed_version, env_json FROM agent_setting",
             ))
             .await
@@ -417,7 +417,7 @@ mod tests {
             [Some("2:kiro".into())]
         );
         let rows = conn
-            .query_all(sql(
+            .query_all_raw(sql(
                 "SELECT agent_type, enabled, sort_order, env_json FROM agent_setting",
             ))
             .await

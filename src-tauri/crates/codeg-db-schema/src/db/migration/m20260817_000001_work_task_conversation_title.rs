@@ -39,7 +39,7 @@ impl MigrationTrait for Migration {
                AND EXISTS (SELECT 1 FROM work_task AS wt \
                             WHERE wt.conversation_id = conversation.id \
                               AND trim(wt.title) <> '')";
-        conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+        conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
             .await?;
         Ok(())
     }
@@ -106,7 +106,7 @@ mod tests {
             .expect("run migration up");
 
         let rows = conn
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT id, title, title_locked FROM conversation ORDER BY id".to_owned(),
             ))
@@ -180,7 +180,7 @@ mod tests {
             .expect("run migration up");
 
         let rows = conn
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT title FROM conversation WHERE id = 1".to_owned(),
             ))

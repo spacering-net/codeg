@@ -60,9 +60,9 @@ prost = { version = "0.13" }
 rand = { version = "0.8" }
 regex = { version = "1" }
 reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli"] }
-rusqlite = { version = "0.32", features = ["backup"] }
-sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
-sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
+rusqlite = { version = "0.43", features = ["backup"] }
+sea-orm = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
+sea-orm-migration = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha1 = { version = "0.10" }
@@ -113,7 +113,7 @@ tauri-plugin-notification = { version = "2" }
 tauri-plugin-opener = { version = "2" }
 tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
 toml = { version = "0.8" }
-zip = { version = "2" }
+zip = { version = "9" }
 
 # Tauri boxes an async command's future before spawning it only when tauri
 # itself is compiled with debug assertions (`InvokeResolver::
@@ -340,7 +340,7 @@ bzip2 = "0.5"
 # only decodes (`zstd::stream::decode_all` walks concatenated frames to EOF).
 zstd = "0.13"
 tar = "0.4"
-zip = "2"
+zip = "9"
 regex = "1"
 portable-pty = "0.8"
 urlencoding = "2"
@@ -349,17 +349,19 @@ urlencoding = "2"
 # (the terminal that prints a dev server's address exists in both).
 url = "2"
 fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", version = "0.0.0", optional = true }
-sea-orm = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
-sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
+sea-orm = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
+sea-orm-migration = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
 # Synchronous read-only access to agent-native SQLite session stores (the
 # Cursor parser reads ~/.cursor/chats/*/store.db from the sync AgentParser
-# trait, where sqlx's async pool doesn't fit). Pinned to the rusqlite line
-# whose libsqlite3-sys (0.30) matches sqlx-sqlite's, so both link the same
-# bundled SQLite.
+# trait, where sqlx's async pool doesn't fit). libsqlite3-sys is `links =
+# "sqlite3"`, so rusqlite and sqlx-sqlite must agree on one version: rusqlite
+# 0.43 takes libsqlite3-sys 0.40, inside sqlx-sqlite 0.9.1's `>=0.30.1,
+# <0.41`, and both link the same bundled SQLite (0.40 is past
+# RUSTSEC-2026-0459, fixed in 0.39).
 # `backup` = the online page-copy API, used to snapshot a third-party agent's
 # session store into a self-contained single file. Pure Rust-side feature; it
 # does not move libsqlite3-sys off the version sqlx-sqlite links.
-rusqlite = { version = "0.32", features = ["backup"] }
+rusqlite = { version = "0.43", features = ["backup"] }
 toml = "0.8"
 # Format-preserving TOML editing for surgical scalar merges into user config
 # files (e.g. the Grok settings panel writing [ui]/[models] keys without

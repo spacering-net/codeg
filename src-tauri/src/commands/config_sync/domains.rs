@@ -463,7 +463,7 @@ async fn legacy_provider_landed(
 ) -> Result<Option<model_provider::Model>, AppCommandError> {
     ensure_legacy_provider_map(tx).await?;
     let row = tx
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             format!(
                 "SELECT provider_id FROM {LEGACY_PROVIDER_MAP} WHERE agent_type = ? AND name = ?"
@@ -602,7 +602,7 @@ fn apply_model_providers<'a>(
                 landed.insert((legacy_key.clone(), written.name.clone()), written.id);
                 // The last row filed under a key wins, as it did in the older
                 // build, which wrote each over the one before.
-                tx.execute(Statement::from_sql_and_values(
+                tx.execute_raw(Statement::from_sql_and_values(
                     DbBackend::Sqlite,
                     format!(
                         "INSERT OR REPLACE INTO {LEGACY_PROVIDER_MAP} (agent_type, name, provider_id) \

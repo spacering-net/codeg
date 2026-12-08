@@ -20,13 +20,13 @@ pub async fn fresh_disk_db(dir: &Path) -> AppDatabase {
     let path = dir.join("source.db");
     let url = format!("sqlite:{}?mode=rwc", path.to_string_lossy());
     let conn = Database::connect(url).await.expect("open disk db");
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         DbBackend::Sqlite,
         "PRAGMA journal_mode=WAL;".to_owned(),
     ))
     .await
     .expect("wal pragma");
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         DbBackend::Sqlite,
         "PRAGMA foreign_keys=ON;".to_owned(),
     ))
@@ -44,7 +44,7 @@ pub async fn fresh_in_memory_db() -> AppDatabase {
         .await
         .expect("open in-memory sqlite");
     // Match the production pragma set as closely as needed for migrations.
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         DbBackend::Sqlite,
         "PRAGMA foreign_keys=ON;".to_owned(),
     ))

@@ -3,6 +3,7 @@
 //! dispatch's bundle goes through as more are added to it.
 
 use chrono::{DateTime, Utc};
+use sea_orm::ExprTrait;
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
     ActiveValue::{NotSet, Set},
@@ -146,7 +147,7 @@ pub async fn append_sources(
 ) -> Result<AppendOutcome, DbError> {
     let txn = conn.begin().await?;
     let res = txn
-        .execute(Statement::from_sql_and_values(
+        .execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "UPDATE personal_agent_dispatch \
                 SET bundle_version = bundle_version + 1, updated_at = ? \
@@ -303,13 +304,13 @@ pub async fn settle_sending(
         Settle::Delivered => {
             q = q.col_expr(
                 dispatch::Column::DeliveredVersion,
-                Expr::col(dispatch::Column::SendingVersion).into(),
+                Expr::col(dispatch::Column::SendingVersion),
             );
         }
         Settle::Failed => {
             q = q.col_expr(
                 dispatch::Column::SendFailedVersion,
-                Expr::col(dispatch::Column::SendingVersion).into(),
+                Expr::col(dispatch::Column::SendingVersion),
             );
         }
         Settle::Again => {}

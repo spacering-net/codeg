@@ -65,14 +65,14 @@ mod tests {
         Migrator::up(&conn, Some(idx as u32))
             .await
             .expect("legacy migrations");
-        conn.execute(sql(
+        conn.execute_raw(sql(
             "INSERT INTO folder (id, name, path, last_opened_at, created_at, updated_at) VALUES \
              (1, 'repo', '/tmp/repo', '2026-10-01 00:00:00', '2026-10-01 00:00:00', \
               '2026-10-01 00:00:00')",
         ))
         .await
         .expect("legacy folder");
-        conn.execute(sql(
+        conn.execute_raw(sql(
             "INSERT INTO conversation (id, folder_id, title_locked, agent_type, status, kind, \
              message_count, created_at, updated_at) VALUES \
              (7, 1, 0, 'codex', 'completed', 'regular', 1, \

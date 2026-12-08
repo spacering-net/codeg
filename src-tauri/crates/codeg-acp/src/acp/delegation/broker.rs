@@ -11146,7 +11146,7 @@ mod tests {
 
         for broken in ["'{'", "NULL"] {
             db.conn
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     format!(
                         "UPDATE conversation SET assistant_snapshot = {broken} \

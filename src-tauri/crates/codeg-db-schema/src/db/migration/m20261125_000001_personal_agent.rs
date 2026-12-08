@@ -649,7 +649,7 @@ pub(super) async fn add_column(
     decl: &str,
 ) -> Result<(), DbErr> {
     let there = conn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
             [table.into(), column.into()],
@@ -677,7 +677,7 @@ pub(super) async fn add_column(
 /// already is not again.
 async fn convert_assistants(conn: &DatabaseTransaction) -> Result<(), DbErr> {
     let rows = conn
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DbBackend::Sqlite,
             "SELECT id, uid, name, description, agent_type, agent_options, label_snapshot, \
              instructions, enabled, sort_order FROM assistant \
@@ -703,7 +703,7 @@ async fn convert_assistants(conn: &DatabaseTransaction) -> Result<(), DbErr> {
             .filter(|d| !d.is_empty())
             .map(str::to_string);
         let instructions = Some(instructions).filter(|i| !i.trim().is_empty());
-        conn.execute(Statement::from_sql_and_values(
+        conn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             r#"INSERT INTO personal_agent (
                 name, avatar, agent_type, agent_options, label_snapshot, settings,
@@ -824,7 +824,7 @@ mod tests {
     }
 
     async fn names(conn: &sea_orm::DatabaseConnection, sql: &str) -> Vec<String> {
-        conn.query_all(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
+        conn.query_all_raw(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
             .await
             .expect("query")
             .iter()

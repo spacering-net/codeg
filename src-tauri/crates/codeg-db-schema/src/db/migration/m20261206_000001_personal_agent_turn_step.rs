@@ -84,7 +84,7 @@ mod tests {
         .expect("row");
         Migrator::up(&conn, None).await.expect("upgrade");
         let row = conn
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT turn_reply_id IS NULL AND turn_step IS NULL FROM personal_agent_timeline WHERE id = 7"
                     .to_owned(),

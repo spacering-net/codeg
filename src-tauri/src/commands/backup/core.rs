@@ -217,7 +217,7 @@ pub(crate) async fn snapshot_db_to(
     }
     let dest_lit = dest.to_string_lossy().replace('\'', "''");
     let sql = format!("VACUUM INTO '{dest_lit}';");
-    conn.execute(Statement::from_string(DbBackend::Sqlite, sql))
+    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
         .await
         .map_err(|e| AppCommandError::database_error("VACUUM INTO failed").with_detail(e.to_string()))?;
     Ok(())
@@ -336,7 +336,7 @@ mod tests {
         let url = format!("sqlite:{}?mode=ro", db_path.to_string_lossy());
         let conn = Database::connect(url).await.expect("open restored db");
         let row = conn
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT COUNT(*) AS c FROM folder;".to_owned(),
             ))

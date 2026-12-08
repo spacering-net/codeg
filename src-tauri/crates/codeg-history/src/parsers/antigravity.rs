@@ -295,7 +295,7 @@ pub fn copy_legacy_sqlite_db(src: &Path, dest: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(dest);
         let conn = Connection::open_with_flags(src, flags)?;
         let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-        conn.backup(rusqlite::DatabaseName::Main, dest, None)
+        conn.backup(rusqlite::MAIN_DB, dest, rusqlite::backup::NO_PROGRESS)
     };
 
     let backup_err = match try_backup(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)

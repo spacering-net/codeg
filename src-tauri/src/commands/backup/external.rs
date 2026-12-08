@@ -326,7 +326,7 @@ fn page_copy_readonly(src: &Path, dest: &Path) -> Result<(), rusqlite::Error> {
         src,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.backup(rusqlite::DatabaseName::Main, dest, None)
+    conn.backup(rusqlite::MAIN_DB, dest, rusqlite::backup::NO_PROGRESS)
 }
 
 /// Byte-level identity of a store *group*, used to prove the main file and its
@@ -451,7 +451,7 @@ fn recover_on_private_copy(
 fn recover_and_page_copy(copy_db: &Path, dest: &Path) -> Result<(), rusqlite::Error> {
     let _ = std::fs::remove_file(dest);
     let conn = Connection::open(copy_db)?;
-    conn.backup(rusqlite::DatabaseName::Main, dest, None)
+    conn.backup(rusqlite::MAIN_DB, dest, rusqlite::backup::NO_PROGRESS)
 }
 
 /// Scan a (plaintext) backup ZIP for external entries whose live target already

@@ -106,7 +106,7 @@ impl MigrationTrait for Migration {
         // ASCII; the service layer's check folds the rest, and this index is the
         // backstop for two writers racing past that check.
         let conn = manager.get_connection();
-        conn.execute(Statement::from_string(
+        conn.execute_raw(Statement::from_string(
             DbBackend::Sqlite,
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_assistant_live_name \
              ON assistant (name COLLATE NOCASE) WHERE deleted_at IS NULL"
