@@ -1,6 +1,5 @@
 import { act, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/lib/transport", async () =>
