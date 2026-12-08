@@ -12,7 +12,8 @@
 #   sdk          (--with-sdk) SDK: sync the schema from this codeg commit, commit,
 #                pnpm pack → .pack/codeg-extension-cp<n>.tgz (never overwritten), sha256
 #   examples     (--with-sdk) examples: depend on that pack (sha256 checked), install,
-#                commit package.json + lockfile; build; commit the build to fixtures/cp-<n>
+#                commit package.json + lockfile; build; commit the build to fixtures/cp-<n>,
+#                with index.json's #fixtures/cp-<k> refs pointed at cp-<n> (that commit only)
 #   record    *  checkpoints/CP-<n>.md and .json in the coord repo (exact commits, pack
 #                sha256, coord commit, merged streams, remaining markers)
 #   tag       *  local tag cp/<n> on every recorded commit (examples: cp/<n>/src, cp/<n>/fixture)
@@ -267,7 +268,7 @@ step_sdk() {
 }
 
 step_examples() {
-  local b want got changed dists d gitdir idx tree commit fb t existing
+  local b want got changed dists d gitdir idx tree commit fb t existing newidx idxmsg blob line
   if ! is_git_repo "$EXAMPLES"; then
     STEP_NOTE="没有示例仓库 $EXAMPLES"
     say "✗ $STEP_NOTE"
@@ -309,6 +310,14 @@ step_examples() {
   fi
   if [ "$DRY_RUN" = 1 ]; then
     say "+ 把 */dist 强制加进临时索引，commit-tree 到 refs/heads/${fb}（父提交是 $EXAMPLES_BRANCH 的 HEAD），不动工作区"
+    # Read-only: lists the sources it would point at this checkpoint.
+    idxmsg="$(py fixture-index --examples "$EXAMPLES" --cp "$CP" --out /dev/null --dry-run)" || return 1
+    if [ -n "$idxmsg" ]; then
+      say "+ 测试分支的提交里 index.json 改指 #fixtures/cp-$CP（$EXAMPLES_BRANCH 不改）："
+      while IFS= read -r line; do say "    $line"; done <<<"$idxmsg"
+    else
+      say "  index.json 不用改（没有或已经指向 #fixtures/cp-$CP）"
+    fi
     for t in "${FIXTURE_TAGS[@]}"; do
       say "+ git -C $(shq "$EXAMPLES") tag $(shq "$t") <测试分支的提交>"
     done
@@ -324,10 +333,29 @@ step_examples() {
     return 1
   fi
   gitdir="$(git -C "$EXAMPLES" rev-parse --absolute-git-dir)" || return 1
+  # index.json on the fixture branch names that branch: its #fixtures/cp-<k>
+  # refs are rewritten to cp-<n> in the fixture commit only (the source
+  # branch keeps its copy).
+  newidx="$gitdir/cp-fixture-index-json-$CP"
+  rm -f "$newidx"
+  if ! idxmsg="$(py fixture-index --examples "$EXAMPLES" --cp "$CP" --out "$newidx")"; then
+    rm -f "$newidx"
+    STEP_NOTE="index.json 没改写成，测试分支没建"
+    say "✗ $STEP_NOTE"
+    return 1
+  fi
+  blob=""
+  if [ -f "$newidx" ]; then
+    blob="$(git -C "$EXAMPLES" hash-object -w --no-filters -- "$newidx")"
+    local hrc=$?
+    rm -f "$newidx"
+    [ "$hrc" = 0 ] && [ -n "$blob" ] || { STEP_NOTE="改写后的 index.json 没写进对象库"; say "✗ $STEP_NOTE"; return 1; }
+  fi
   idx="$gitdir/cp-fixture-index-$CP"
   rm -f "$idx"
   GIT_INDEX_FILE="$idx" git -C "$EXAMPLES" read-tree HEAD &&
     GIT_INDEX_FILE="$idx" git -C "$EXAMPLES" add -f -- "${dists[@]}" &&
+    { [ -z "$blob" ] || GIT_INDEX_FILE="$idx" git -C "$EXAMPLES" update-index --add --cacheinfo "100644,$blob,index.json"; } &&
     tree="$(GIT_INDEX_FILE="$idx" git -C "$EXAMPLES" write-tree)" &&
     commit="$(git -C "$EXAMPLES" commit-tree "$tree" -p HEAD -m "test: build fixtures for CP-$CP")" &&
     git -C "$EXAMPLES" update-ref "refs/heads/$fb" "$commit" ""
@@ -335,6 +363,10 @@ step_examples() {
   rm -f "$idx"
   [ "$rc" = 0 ] || { STEP_NOTE="测试分支 $fb 没建成"; return 1; }
   say "  测试分支 $fb → ${commit:0:12}（${dists[*]}）"
+  if [ -n "$idxmsg" ]; then
+    say "  测试分支里 index.json 改指 #fixtures/cp-$CP："
+    while IFS= read -r line; do say "    $line"; done <<<"$idxmsg"
+  fi
   for t in "${FIXTURE_TAGS[@]}"; do
     existing="$(git -C "$EXAMPLES" rev-parse -q --verify "refs/tags/$t^{commit}")"
     if [ -n "$existing" ] && [ "$existing" != "$commit" ]; then

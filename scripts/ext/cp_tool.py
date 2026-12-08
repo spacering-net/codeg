@@ -8,6 +8,7 @@ Subcommands used by cp-prepare.sh:
   record        write checkpoints/CP-<n>.json and CP-<n>.md in the coord repo
   tag           tag the recorded commits cp/<n> (examples: cp/<n>/src, cp/<n>/fixture)
   set-sdk-dep   point the examples' @codeg/extension at the checkpoint's SDK pack
+  fixture-index the examples' index.json with its #fixtures/cp-<k> refs at this checkpoint
   sha256        sha256 of a file
 Used by checkpoint.sh:
   cargo-filter  split `cargo … --message-format=json 2>&1` into <step>.json and <step>.log
@@ -609,6 +610,52 @@ def cmd_set_sdk_dep(args) -> int:
     return 0
 
 
+# A GitHub source's ref naming a checkpoint's fixture branch, as the whole
+# tail of the JSON string ("…/jira/dist#fixtures/cp-1"; not "…/cp-1-next").
+FIXTURE_REF = re.compile(r'#fixtures/cp-[0-9][0-9.]*(?=")')
+
+
+def fixture_index_text(text: str, cp: str) -> tuple:
+    """`index.json` text with every `#fixtures/cp-<k>` ref pointed at `cp`
+    (only those bytes change), and the sources that changed as
+    `(id, version, before, after)`."""
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", cp):
+        raise ToolError(f"检查点编号要像 3 或 2.0：{cp!r}")
+    new = FIXTURE_REF.sub(f"#fixtures/cp-{cp}", text)
+    try:
+        before, after = json.loads(text), json.loads(new)
+    except ValueError as e:
+        raise ToolError(f"index.json 不是合法的 JSON：{e}") from e
+    changed = []
+    old_entries = before.get("extensions") if isinstance(before, dict) else None
+    new_entries = after.get("extensions") if isinstance(after, dict) else None
+    for old_entry, new_entry in zip(old_entries or [], new_entries or []):
+        if not isinstance(old_entry, dict) or not isinstance(new_entry, dict):
+            continue
+        for old_v, new_v in zip(old_entry.get("versions") or [], new_entry.get("versions") or []):
+            if not isinstance(old_v, dict) or not isinstance(new_v, dict):
+                continue
+            a = (old_v.get("source") or {}).get("github")
+            b = (new_v.get("source") or {}).get("github")
+            if a != b:
+                changed.append((old_entry.get("id"), old_v.get("version"), a, b))
+    return new, changed
+
+
+def cmd_fixture_index(args) -> int:
+    path = os.path.join(os.path.abspath(args.examples), "index.json")
+    if not os.path.isfile(path):
+        return 0
+    with open(path, encoding="utf-8", newline="") as f:
+        text = f.read()
+    new, changed = fixture_index_text(text, args.cp)
+    for entry_id, version, a, b in changed:
+        say(f"{entry_id} {version}：{a} → {b}")
+    if new != text and not args.dry_run:
+        common.write_atomic(os.path.abspath(args.out), new)
+    return 0
+
+
 # ── record ─────────────────────────────────────────────────────────────────
 
 
@@ -1126,6 +1173,13 @@ def main(argv=None) -> int:
     p.add_argument("--pack", required=True)
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_set_sdk_dep)
+
+    p = sub.add_parser("fixture-index", help="示例 index.json 的 #fixtures/cp-<k> 改成这次的号")
+    p.add_argument("--examples", default=common.EXAMPLES)
+    p.add_argument("--cp", required=True)
+    p.add_argument("--out", required=True, help="改写后的 index.json 写到这里（没有变化时不写）")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_fixture_index)
 
     p = sub.add_parser("sha256")
     p.add_argument("file")
