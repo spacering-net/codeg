@@ -463,7 +463,6 @@ function useApply({
   target,
   draftKey,
   rememberValue,
-  forgetValue,
   currentRevision,
   advanceRevision,
   onApplyPatch,
@@ -504,12 +503,8 @@ function useApply({
       setBusy(false)
       // The form moved on while the extension thought: the answer (patch or
       // error) was for a draft that is gone.
-      if (currentRevision() !== revision) {
-        forgetValue(item.id)
-        return "dropped"
-      }
+      if (currentRevision() !== revision) return "dropped"
       if (outcome.kind === "error") {
-        forgetValue(item.id)
         setError(t("applyFailed", { message: outcome.error.message }))
         return "failed"
       }
@@ -527,7 +522,6 @@ function useApply({
       target,
       draftKey,
       rememberValue,
-      forgetValue,
       currentRevision,
       advanceRevision,
       onApplyPatch,
@@ -599,7 +593,7 @@ function ItemFrame({
 
 /** A drop-down of the options the extension lists for the draft now. */
 function SelectItemField(props: ItemFieldProps) {
-  const { item, instance, draftKey, currentValues } = props
+  const { item, instance, draftKey, currentValues, forgetValue } = props
   const t = useTranslations("extensions.B6")
   const text = useExtensionText()
   const controlId = useId()
@@ -645,11 +639,8 @@ function SelectItemField(props: ItemFieldProps) {
         (outcome) => {
           if (!keep()) return
           if (outcome.kind === "error") {
-            setAnswer((previous) => ({
-              draftKey,
-              options: previous?.options ?? [],
-              error: outcome.error.message,
-            }))
+            // The old list was for other fields: never offer it again.
+            setAnswer({ draftKey, options: [], error: outcome.error.message })
             return
           }
           const result = outcome.value as NewWorkspaceOptionsResult | null
@@ -657,11 +648,7 @@ function SelectItemField(props: ItemFieldProps) {
         },
         (err: unknown) => {
           if (!keep()) return
-          setAnswer((previous) => ({
-            draftKey,
-            options: previous?.options ?? [],
-            error: failureText(err),
-          }))
+          setAnswer({ draftKey, options: [], error: failureText(err) })
         }
       )
     }, delay)
@@ -697,13 +684,19 @@ function SelectItemField(props: ItemFieldProps) {
         // Radix wants string values: an option is its index in the list.
         value={chosenIndex >= 0 ? String(chosenIndex) : ""}
         onValueChange={(index) => {
+          // A menu left open while the fields changed lists options for the
+          // old fields: ignore a pick from it.
+          if (loading) return
           const option = options[Number(index)]
           if (!option) return
           setChosen({ value: option.value })
           void apply(option.value).then((result) => {
-            // The choice did not stick: clear it so choosing the same
-            // option again asks again (Radix reports only changes).
-            if (result === "dropped" || result === "failed") setChosen(null)
+            // The choice did not stick: clear it (and its value) so the
+            // same option can be chosen again (Radix reports only changes).
+            if (result === "dropped" || result === "failed") {
+              forgetValue(item.id)
+              setChosen(null)
+            }
           })
         }}
         // The list shown is for the form as it was while a newer one loads:
