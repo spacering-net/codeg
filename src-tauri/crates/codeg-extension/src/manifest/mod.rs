@@ -21,10 +21,12 @@
 //! - [`theme`]: UI themes and terminal color schemes with their strict value
 //!   syntax;
 //! - [`keybinding`]: the keyboard shortcut syntax;
+//! - [`mounts`]: the phase-two mount point declarations (plan §8.5);
 //! - [`validate`]: parsing, the rules, and the issue types the UI shows.
 
 pub mod contributes;
 pub mod keybinding;
+pub mod mounts;
 pub mod theme;
 pub mod validate;
 
@@ -54,6 +56,14 @@ pub use contributes::{
     DEFAULT_HOOK_TIMEOUT_MS, MAX_HOOK_TIMEOUT_MS, MAX_STATUS_BAR_ITEMS,
 };
 pub use keybinding::{Keybinding, KeybindingError};
+pub use mounts::{
+    AttachmentSourceContribution, ComposerActionContribution, ComposerMenuItem,
+    FileViewerContribution, MountAction, NewWorkspaceControl, NewWorkspaceItemContribution,
+    NewWorkspaceTarget, SessionActionContribution, SessionActionPlacement, SidebarViewContribution,
+    SlashCommandContribution, SlashCommandScope, TimelineItemContribution, ToolRenderPhase,
+    ToolRendererContribution, UsageSourceContribution, WorkspaceActionContribution,
+    WorkspaceBadgeContribution,
+};
 pub use theme::{
     TerminalColors, TerminalThemeContribution, ThemeContribution, ThemeTokens, TERMINAL_COLOR_KEYS,
     THEME_TOKENS,
@@ -61,8 +71,8 @@ pub use theme::{
 pub use validate::{
     load_package, parse_manifest, parse_manifest_value, validate_manifest, validate_package,
     AgentIssue, ExtensionLimits, HostCompat, IssueSeverity, LoadedPackage, ManifestError,
-    ManifestIssue, ManifestProblem, McpIssue, PackageRules, RuntimeOnly, SettingFieldIssue,
-    ToolSchemaKind, UnknownItem, ValidationReport,
+    ManifestIssue, ManifestProblem, McpIssue, MountIssue, PackageRules, RuntimeOnly,
+    SettingFieldIssue, ToolSchemaKind, UnknownItem, ValidationReport,
 };
 
 /// The manifest's file name, directly in the package root.

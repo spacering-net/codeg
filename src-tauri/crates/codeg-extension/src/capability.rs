@@ -11,8 +11,9 @@
 //! (plan §3.3), and adding a variant later never moves existing ones.
 //!
 //! Phase-two names (`timeline:write`, `hooks:workspace`, `events:workspace`,
-//! the §7.6 hooks and events) are deliberately absent: a phase-one host must
-//! refuse them. Stream K2 adds them.
+//! the §7.6 hooks and events) were added after the phase-one contract
+//! (`ext-contract-v1`) froze, at the end of every list: a phase-one host
+//! refuses them with "needs a newer Codeg", this one knows them.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -167,6 +168,19 @@ pub enum Capability {
     /// `events:conversation`: `conversation.changed`.
     #[serde(rename = "events:conversation")]
     EventsConversation,
+    /// `timeline:write`: add, update and remove the extension's own items in
+    /// a conversation's timeline.
+    #[serde(rename = "timeline:write")]
+    TimelineWrite,
+    /// `hooks:workspace`: handle `worktree.create.before`,
+    /// `workspace.open.before` and `conversation.create.before`.
+    #[serde(rename = "hooks:workspace")]
+    HooksWorkspace,
+    /// `events:workspace`: `workspace.opened`, `workspace.closed`,
+    /// `workspace.archived`, `worktree.created`, `worktree.archived`,
+    /// `conversation.created`.
+    #[serde(rename = "events:workspace")]
+    EventsWorkspace,
 }
 
 impl Capability {
@@ -195,6 +209,9 @@ impl Capability {
         Capability::EventsAutomation,
         Capability::EventsGit,
         Capability::EventsConversation,
+        Capability::TimelineWrite,
+        Capability::HooksWorkspace,
+        Capability::EventsWorkspace,
     ];
 
     /// The name in manifests and on the wire.
@@ -223,6 +240,9 @@ impl Capability {
             Capability::EventsAutomation => "events:automation",
             Capability::EventsGit => "events:git",
             Capability::EventsConversation => "events:conversation",
+            Capability::TimelineWrite => "timeline:write",
+            Capability::HooksWorkspace => "hooks:workspace",
+            Capability::EventsWorkspace => "events:workspace",
         }
     }
 
@@ -234,6 +254,7 @@ impl Capability {
                 | Capability::HooksPrompt
                 | Capability::HooksPermission
                 | Capability::HooksHostTool
+                | Capability::HooksWorkspace
         )
     }
 
@@ -249,6 +270,7 @@ impl Capability {
                 | Capability::EventsAutomation
                 | Capability::EventsGit
                 | Capability::EventsConversation
+                | Capability::EventsWorkspace
         )
     }
 }
@@ -280,6 +302,21 @@ pub enum HookEvent {
     /// agent's behalf. Needs `hooks:hostTool`.
     #[serde(rename = "hostTool.before")]
     HostToolBefore,
+    /// `worktree.create.before`: before Codeg creates a git worktree (from
+    /// the branch menu, a board task, an automation run or `codeg-cli run
+    /// --worktree`), before any directory or branch exists. Needs
+    /// `hooks:workspace`.
+    #[serde(rename = "worktree.create.before")]
+    WorktreeCreateBefore,
+    /// `workspace.open.before`: before a folder is opened in Codeg by its
+    /// path. Needs `hooks:workspace`.
+    #[serde(rename = "workspace.open.before")]
+    WorkspaceOpenBefore,
+    /// `conversation.create.before`: before a new conversation is saved,
+    /// including one created automatically when a prompt is sent. Needs
+    /// `hooks:workspace`.
+    #[serde(rename = "conversation.create.before")]
+    ConversationCreateBefore,
 }
 
 impl HookEvent {
@@ -289,6 +326,9 @@ impl HookEvent {
         HookEvent::PromptBefore,
         HookEvent::PermissionRequest,
         HookEvent::HostToolBefore,
+        HookEvent::WorktreeCreateBefore,
+        HookEvent::WorkspaceOpenBefore,
+        HookEvent::ConversationCreateBefore,
     ];
 
     /// The name in manifests and on the wire.
@@ -298,6 +338,9 @@ impl HookEvent {
             HookEvent::PromptBefore => "prompt.before",
             HookEvent::PermissionRequest => "permission.request",
             HookEvent::HostToolBefore => "hostTool.before",
+            HookEvent::WorktreeCreateBefore => "worktree.create.before",
+            HookEvent::WorkspaceOpenBefore => "workspace.open.before",
+            HookEvent::ConversationCreateBefore => "conversation.create.before",
         }
     }
 
@@ -308,6 +351,9 @@ impl HookEvent {
             HookEvent::PromptBefore => Capability::HooksPrompt,
             HookEvent::PermissionRequest => Capability::HooksPermission,
             HookEvent::HostToolBefore => Capability::HooksHostTool,
+            HookEvent::WorktreeCreateBefore
+            | HookEvent::WorkspaceOpenBefore
+            | HookEvent::ConversationCreateBefore => Capability::HooksWorkspace,
         }
     }
 }
@@ -366,6 +412,24 @@ pub enum EventName {
     /// `conversation.changed`. Needs `events:conversation`.
     #[serde(rename = "conversation.changed")]
     ConversationChanged,
+    /// `workspace.opened`. Needs `events:workspace`.
+    #[serde(rename = "workspace.opened")]
+    WorkspaceOpened,
+    /// `workspace.closed`. Needs `events:workspace`.
+    #[serde(rename = "workspace.closed")]
+    WorkspaceClosed,
+    /// `workspace.archived`. Needs `events:workspace`.
+    #[serde(rename = "workspace.archived")]
+    WorkspaceArchived,
+    /// `worktree.created`. Needs `events:workspace`.
+    #[serde(rename = "worktree.created")]
+    WorktreeCreated,
+    /// `worktree.archived`. Needs `events:workspace`.
+    #[serde(rename = "worktree.archived")]
+    WorktreeArchived,
+    /// `conversation.created`. Needs `events:workspace`.
+    #[serde(rename = "conversation.created")]
+    ConversationCreated,
 }
 
 impl EventName {
@@ -385,6 +449,12 @@ impl EventName {
         EventName::GitCommitted,
         EventName::GitPushed,
         EventName::ConversationChanged,
+        EventName::WorkspaceOpened,
+        EventName::WorkspaceClosed,
+        EventName::WorkspaceArchived,
+        EventName::WorktreeCreated,
+        EventName::WorktreeArchived,
+        EventName::ConversationCreated,
     ];
 
     /// The name in manifests and on the wire.
@@ -404,6 +474,12 @@ impl EventName {
             EventName::GitCommitted => "git.committed",
             EventName::GitPushed => "git.pushed",
             EventName::ConversationChanged => "conversation.changed",
+            EventName::WorkspaceOpened => "workspace.opened",
+            EventName::WorkspaceClosed => "workspace.closed",
+            EventName::WorkspaceArchived => "workspace.archived",
+            EventName::WorktreeCreated => "worktree.created",
+            EventName::WorktreeArchived => "worktree.archived",
+            EventName::ConversationCreated => "conversation.created",
         }
     }
 
@@ -424,6 +500,12 @@ impl EventName {
             }
             EventName::GitCommitted | EventName::GitPushed => Capability::EventsGit,
             EventName::ConversationChanged => Capability::EventsConversation,
+            EventName::WorkspaceOpened
+            | EventName::WorkspaceClosed
+            | EventName::WorkspaceArchived
+            | EventName::WorktreeCreated
+            | EventName::WorktreeArchived
+            | EventName::ConversationCreated => Capability::EventsWorkspace,
         }
     }
 }
@@ -510,9 +592,9 @@ mod tests {
 
     #[test]
     fn capability_names_agree_across_serde_display_and_from_str() {
-        assert_eq!(assert_wire_names_agree!(Capability), 23);
-        assert_eq!(assert_wire_names_agree!(HookEvent), 4);
-        assert_eq!(assert_wire_names_agree!(EventName), 14);
+        assert_eq!(assert_wire_names_agree!(Capability), 26);
+        assert_eq!(assert_wire_names_agree!(HookEvent), 7);
+        assert_eq!(assert_wire_names_agree!(EventName), 20);
         assert_eq!(assert_wire_names_agree!(ExecutionSurface), 5);
     }
 
@@ -545,6 +627,9 @@ mod tests {
                 "events:automation",
                 "events:git",
                 "events:conversation",
+                "timeline:write",
+                "hooks:workspace",
+                "events:workspace",
             ]
         );
         let hooks: Vec<&str> = HookEvent::ALL.iter().map(|h| h.as_str()).collect();
@@ -554,7 +639,10 @@ mod tests {
                 "session.open.before",
                 "prompt.before",
                 "permission.request",
-                "hostTool.before"
+                "hostTool.before",
+                "worktree.create.before",
+                "workspace.open.before",
+                "conversation.create.before",
             ]
         );
         let events: Vec<&str> = EventName::ALL.iter().map(|e| e.as_str()).collect();
@@ -575,6 +663,12 @@ mod tests {
                 "git.committed",
                 "git.pushed",
                 "conversation.changed",
+                "workspace.opened",
+                "workspace.closed",
+                "workspace.archived",
+                "worktree.created",
+                "worktree.archived",
+                "conversation.created",
             ]
         );
     }
@@ -582,9 +676,9 @@ mod tests {
     #[test]
     fn capability_unknown_names_are_rejected_not_mapped() {
         for unknown in [
-            "timeline:write",
-            "hooks:workspace",
-            "events:workspace",
+            "timeline:read",
+            "hooks:worktree",
+            "events:folder",
             "Notify",
             "",
         ] {
@@ -593,8 +687,8 @@ mod tests {
             assert_eq!(error.value, unknown);
             assert!(serde_json::from_value::<Capability>(json!(unknown)).is_err());
         }
-        assert!("workspace.opened".parse::<EventName>().is_err());
-        assert!("worktree.create.before".parse::<HookEvent>().is_err());
+        assert!("workspace.renamed".parse::<EventName>().is_err());
+        assert!("worktree.remove.before".parse::<HookEvent>().is_err());
         assert!(serde_json::from_value::<HookEvent>(json!("prompt.after")).is_err());
         assert!(serde_json::from_value::<EventName>(json!("turn.started")).is_err());
         assert!("frame".parse::<ExecutionSurface>().is_err());
@@ -650,6 +744,12 @@ mod tests {
                 EventName::ConversationChanged,
                 Capability::EventsConversation,
             ),
+            (EventName::WorkspaceOpened, Capability::EventsWorkspace),
+            (EventName::WorkspaceClosed, Capability::EventsWorkspace),
+            (EventName::WorkspaceArchived, Capability::EventsWorkspace),
+            (EventName::WorktreeCreated, Capability::EventsWorkspace),
+            (EventName::WorktreeArchived, Capability::EventsWorkspace),
+            (EventName::ConversationCreated, Capability::EventsWorkspace),
         ];
         assert_eq!(expected.len(), EventName::ALL.len());
         for (event, capability) in expected {
@@ -663,8 +763,8 @@ mod tests {
     fn capability_groups_partition_the_list() {
         let hooks = Capability::ALL.iter().filter(|c| c.is_hook()).count();
         let events = Capability::ALL.iter().filter(|c| c.is_event()).count();
-        assert_eq!(hooks, 4);
-        assert_eq!(events, 8);
+        assert_eq!(hooks, 5);
+        assert_eq!(events, 9);
         for capability in Capability::ALL.iter().copied() {
             assert_eq!(
                 capability.is_hook(),

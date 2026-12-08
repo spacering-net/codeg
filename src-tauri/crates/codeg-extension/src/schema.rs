@@ -5,9 +5,9 @@
 //! |---|---|---|
 //! | `manifest.schema.json` | the manifest (`codeg-extension.json`) | — |
 //! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes), `x-codeg-panel-host-actions` (the actions a declarative panel can bind) |
-//! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events` |
-//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call) |
-//! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result) |
+//! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events`, `x-codeg-contrib-kinds` (phase two: every `contrib/request` kind) |
+//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-file-viewer` (phase two: a file viewer panel's calls) |
+//! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result), `x-codeg-contrib-kinds`, `x-codeg-file-viewer` |
 //!
 //! Every file is a JSON Schema draft 2020-12 document; named types are under
 //! `$defs`, sorted, and every `$ref` points into the same file. A type that
@@ -25,6 +25,7 @@ use schemars::generate::SchemaSettings;
 use schemars::{Schema, SchemaGenerator};
 use serde_json::{json, Map, Value};
 
+use crate::api::timeline::TimelineItem;
 use crate::api::{surface_name, ApiVersion, MethodKind, METHODS};
 use crate::capability::{EventName, HookEvent};
 use crate::cli_wire::{
@@ -45,8 +46,10 @@ use crate::frame::{
     FRAME_READY, FRAME_REQUEST, FRAME_RESIZE, FRAME_REVOKED, MAX_FRAME_HEIGHT,
 };
 use crate::hooks::{
-    HostToolBeforeInput, HostToolBeforeOutput, PermissionRequestInput, PermissionRequestOutput,
-    PromptBeforeInput, PromptBeforeOutput, SessionOpenInput, SessionOpenOutput,
+    ConversationCreateInput, ConversationCreateOutput, HostToolBeforeInput, HostToolBeforeOutput,
+    PermissionRequestInput, PermissionRequestOutput, PromptBeforeInput, PromptBeforeOutput,
+    SessionOpenInput, SessionOpenOutput, WorkspaceOpenInput, WorkspaceOpenOutput,
+    WorktreeCreateInput, WorktreeCreateOutput,
 };
 use crate::ids::{ConsentSha256, ExtensionId, InstanceId, PanelKey};
 use crate::install::{
@@ -54,6 +57,15 @@ use crate::install::{
     IndexStatus, SourceSpec,
 };
 use crate::manifest::Manifest;
+use crate::mounts::{
+    AttachmentResolveInput, AttachmentResolveResult, AttachmentSearchInput, AttachmentSearchResult,
+    ContribKind, FileViewerDocument, FileViewerReadParams, FileViewerWriteParams,
+    FileViewerWriteResult, NewWorkspaceApplyInput, NewWorkspaceApplyResult,
+    NewWorkspaceOptionsInput, NewWorkspaceOptionsResult, SlashCommandInput, SlashCommandResult,
+    TimelineChanged, ToolRenderInput, ToolRenderResult, UsageReportInput, UsageReportResult,
+    WorkspaceBadgesInput, WorkspaceBadgesResult, FILE_VIEWER_READ, FILE_VIEWER_WRITE,
+    TIMELINE_CHANGED_EVENT,
+};
 use crate::protocol::{
     Direction, Message, PanelContext, JSONRPC_VERSION, MAX_MESSAGE_BYTES, PROTOCOL_METHODS,
 };
@@ -235,7 +247,94 @@ fn hook_schemas(event: HookEvent, generator: &mut SchemaGenerator) -> (Value, Va
             named::<HostToolBeforeInput>(generator),
             named::<HostToolBeforeOutput>(generator),
         ),
+        HookEvent::WorktreeCreateBefore => (
+            named::<WorktreeCreateInput>(generator),
+            named::<WorktreeCreateOutput>(generator),
+        ),
+        HookEvent::WorkspaceOpenBefore => (
+            named::<WorkspaceOpenInput>(generator),
+            named::<WorkspaceOpenOutput>(generator),
+        ),
+        HookEvent::ConversationCreateBefore => (
+            named::<ConversationCreateInput>(generator),
+            named::<ConversationCreateOutput>(generator),
+        ),
     }
+}
+
+/// The input and result schemas of a `contrib/request` kind.
+fn contrib_kind_schemas(kind: ContribKind, generator: &mut SchemaGenerator) -> (Value, Value) {
+    match kind {
+        ContribKind::ToolRender => (
+            named::<ToolRenderInput>(generator),
+            named::<ToolRenderResult>(generator),
+        ),
+        ContribKind::SlashCommand => (
+            named::<SlashCommandInput>(generator),
+            named::<SlashCommandResult>(generator),
+        ),
+        ContribKind::AttachmentSearch => (
+            named::<AttachmentSearchInput>(generator),
+            named::<AttachmentSearchResult>(generator),
+        ),
+        ContribKind::AttachmentResolve => (
+            named::<AttachmentResolveInput>(generator),
+            named::<AttachmentResolveResult>(generator),
+        ),
+        ContribKind::WorkspaceBadges => (
+            named::<WorkspaceBadgesInput>(generator),
+            named::<WorkspaceBadgesResult>(generator),
+        ),
+        ContribKind::NewWorkspaceOptions => (
+            named::<NewWorkspaceOptionsInput>(generator),
+            named::<NewWorkspaceOptionsResult>(generator),
+        ),
+        ContribKind::NewWorkspaceApply => (
+            named::<NewWorkspaceApplyInput>(generator),
+            named::<NewWorkspaceApplyResult>(generator),
+        ),
+        ContribKind::UsageReport => (
+            named::<UsageReportInput>(generator),
+            named::<UsageReportResult>(generator),
+        ),
+    }
+}
+
+/// `x-codeg-contrib-kinds` (phase two): every `contrib/request` kind, which
+/// declarations it serves, and its input and result.
+fn contrib_kinds(generator: &mut SchemaGenerator) -> Value {
+    let mut kinds = Vec::with_capacity(ContribKind::ALL.len());
+    for kind in ContribKind::ALL.iter().copied() {
+        let (input, result) = contrib_kind_schemas(kind, generator);
+        kinds.push(json!({
+            "kind": kind.as_str(),
+            "contribution": serde_json::to_value(kind.contribution()).unwrap_or(Value::Null),
+            "input": input,
+            "result": result,
+        }));
+    }
+    Value::Array(kinds)
+}
+
+/// `x-codeg-file-viewer` (phase two): the two frame bridge calls a file
+/// viewer panel makes, served by the window hosting it.
+fn file_viewer_calls(generator: &mut SchemaGenerator) -> Value {
+    json!([
+        {
+            "name": FILE_VIEWER_READ,
+            "direction": "frameToHost",
+            "kind": "request",
+            "params": named::<FileViewerReadParams>(generator),
+            "result": named::<FileViewerDocument>(generator),
+        },
+        {
+            "name": FILE_VIEWER_WRITE,
+            "direction": "frameToHost",
+            "kind": "request",
+            "params": named::<FileViewerWriteParams>(generator),
+            "result": named::<FileViewerWriteResult>(generator),
+        },
+    ])
 }
 
 /// `protocol.schema.json`: one protocol line, and the protocol's own
@@ -317,6 +416,7 @@ pub fn protocol_schema() -> Value {
             ("x-codeg-methods", Value::Array(methods)),
             ("x-codeg-hooks", Value::Array(hooks)),
             ("x-codeg-events", Value::Array(events)),
+            ("x-codeg-contrib-kinds", contrib_kinds(&mut generator)),
         ],
     )
 }
@@ -382,6 +482,7 @@ pub fn frame_schema() -> Value {
             ),
             ("x-codeg-methods", Value::Array(methods)),
             ("x-codeg-host-methods", json!(frame_methods())),
+            ("x-codeg-file-viewer", file_viewer_calls(&mut generator)),
         ],
     )
 }
@@ -482,8 +583,20 @@ fn frontend_commands(g: &mut SchemaGenerator) -> Vec<Value> {
         ),
         command(
             "extensions_frame_open",
-            vec![param::<PanelKey>(g, "key")],
+            // CCR FR2-1: `resourceBase` (P7b) is optional; without it the
+            // document is P7a's single file.
+            vec![
+                param::<PanelKey>(g, "key"),
+                optional_param::<String>(g, "resourceBase"),
+            ],
             named::<FrameDocument>(g),
+        ),
+        // CCR FR2-1: desktop only (no Web route): this process's resource
+        // origin for a frame, for the local workspace or a remote connection.
+        command(
+            "extensions_frame_resource_base",
+            vec![optional_param::<i32>(g, "connectionId")],
+            named::<String>(g),
         ),
         command(
             "extensions_frame_call",
@@ -656,6 +769,23 @@ fn frontend_commands(g: &mut SchemaGenerator) -> Vec<Value> {
             vec![param::<ExtensionId>(g, "id")],
             named::<DevUnlinkResponse>(g),
         ),
+        // Phase two (plan §8.5): the mount points' requests and the
+        // conversation timeline's extension items.
+        command(
+            "extensions_contrib_request",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<ContribKind>(g, "kind"),
+                param::<String>(g, "id"),
+                optional_param::<Value>(g, "input"),
+            ],
+            named::<CallOutcome>(g),
+        ),
+        command(
+            "extensions_timeline_items",
+            vec![param::<String>(g, "conversationId")],
+            named::<Vec<TimelineItem>>(g),
+        ),
     ]
 }
 
@@ -685,7 +815,13 @@ pub fn frontend_schema() -> Value {
             "name": INSTALLS_CHANGED_EVENT,
             "payload": named::<InstallsChanged>(&mut generator),
         }),
+        json!({
+            "name": TIMELINE_CHANGED_EVENT,
+            "payload": named::<TimelineChanged>(&mut generator),
+        }),
     ];
+    let contrib_kinds = contrib_kinds(&mut generator);
+    let file_viewer = file_viewer_calls(&mut generator);
     let snapshot = named::<ContributionSnapshot>(&mut generator);
     let deltas_query = named::<ContributionDeltasQuery>(&mut generator);
     let deltas = named::<ContributionDeltas>(&mut generator);
@@ -707,6 +843,8 @@ pub fn frontend_schema() -> Value {
                 }),
             ),
             ("x-codeg-commands", Value::Array(commands)),
+            ("x-codeg-contrib-kinds", contrib_kinds),
+            ("x-codeg-file-viewer", file_viewer),
         ],
     )
 }
@@ -883,7 +1021,7 @@ mod tests {
             send["result"],
             json!({ "$ref": "#/$defs/SendPromptResult" })
         );
-        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 0 }));
+        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 1 }));
         assert_eq!(
             document["x-codeg-errors"].as_array().map(Vec::len),
             Some(ExtErrorCode::KNOWN.len())
@@ -921,8 +1059,10 @@ mod tests {
     fn schema_frontend_document_lists_every_command() {
         let document = frontend_schema();
         let commands = document["x-codeg-commands"].as_array().expect("commands");
-        // contract-draft/commands.md §2 (7) and §3 (26).
-        assert_eq!(commands.len(), 33);
+        // contract-draft/commands.md §2 (7, and CCR FR2-1's desktop-only
+        // `extensions_frame_resource_base`), §3 (26), and the two of phase two
+        // (§2b).
+        assert_eq!(commands.len(), 36);
         let mut names = std::collections::BTreeSet::new();
         for entry in commands {
             let name = entry["name"].as_str().expect("name");

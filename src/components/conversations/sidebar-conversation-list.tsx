@@ -212,6 +212,7 @@ import {
 import { cn } from "@/lib/utils"
 import { FolderAliasLabel } from "./folder-alias-label"
 import { toErrorMessage } from "@/lib/app-error"
+import { ExtensionWorkspaceBadge } from "@/components/extensions/mounts/workspace-badges"
 
 // Layout effect on the client (so the sticky overlay is positioned before
 // paint) but a no-op-safe passive effect during the static-export prerender.
@@ -600,6 +601,9 @@ const FolderHeader = memo(function FolderHeader({
                       />
                     )}
                   </span>
+                  {/* Extension badges (plan §8.5); nothing while extensions
+                      are off. */}
+                  <ExtensionWorkspaceBadge folderId={folderId} />
                   {/* Live-activity badge: the number of RUNNING sessions in this
                       group, and nothing at all when none are. Amber (not the
                       primary tint the old total-count chip used) is the same

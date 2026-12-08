@@ -30,6 +30,8 @@ import type {
   PackageVersion,
   SettingType,
   SettingsSchema,
+  PanelSpec,
+  StatusBarTone,
 } from "./types.gen"
 
 /** An install record's generation. */
@@ -536,4 +538,336 @@ export interface IndexListingEntry {
   entry: IndexEntry
   latest?: SourceSpec | null
   installedVersion?: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Phase two (K2, `ext-contract-v2`): plan §7.6, §8.5. Written by hand from
+// `codeg-extension` (`manifest/mounts.rs`, `mounts.rs`, `api/timeline.rs`,
+// `hooks/workspace.rs`, `events.rs`); CP2.0 regenerates `types.gen.ts`, after
+// which these entries are shadowed and can go. `ExtensionContributions`
+// gains `mounts?: MountDeclarations | null` and `Capability`, `HookEvent`,
+// `EventName`, `ContributionKind` gain the phase-two names only through the
+// regenerated file. CCR FR2-1 (`extensions_frame_open`'s `resourceBase`,
+// `extensions_frame_resource_base`) adds no type: both are strings.
+// ---------------------------------------------------------------------------
+
+/** What choosing a mount point's button or item does: one target. */
+export interface MountAction {
+  command?: string | null
+  args?: unknown
+  panel?: string | null
+  insertText?: string | null
+}
+
+export interface TimelineItemContribution {
+  id: string
+  title: LocalizedText
+  spec?: string | null
+  panel?: string | null
+}
+
+export type ToolRenderPhase = "running" | "completed"
+
+export interface ToolRendererContribution {
+  id: string
+  tools?: string[]
+  kinds?: string[]
+  phases?: ToolRenderPhase[]
+}
+
+export type SlashCommandScope = "any" | "workspace" | "conversation"
+
+export interface SlashCommandContribution {
+  id: string
+  name: string
+  title: LocalizedText
+  description?: LocalizedText | null
+  scope?: SlashCommandScope
+}
+
+export interface AttachmentSourceContribution {
+  id: string
+  title: LocalizedText
+  icon?: string | null
+  placeholder?: LocalizedText | null
+}
+
+export interface ComposerMenuItem {
+  id: string
+  title: LocalizedText
+  action: MountAction
+}
+
+export interface ComposerActionContribution {
+  id: string
+  title: LocalizedText
+  icon?: string | null
+  action?: MountAction | null
+  menu?: ComposerMenuItem[]
+}
+
+export type SessionActionPlacement = "header" | "menu"
+
+export interface SessionActionContribution {
+  id: string
+  title: LocalizedText
+  icon?: string | null
+  placements?: SessionActionPlacement[]
+  action: MountAction
+}
+
+export interface WorkspaceActionContribution {
+  id: string
+  title: LocalizedText
+  icon?: string | null
+  action: MountAction
+}
+
+export interface WorkspaceBadgeContribution {
+  id: string
+  title: LocalizedText
+}
+
+export interface FileViewerContribution {
+  id: string
+  title: LocalizedText
+  patterns: string[]
+  panel: string
+  writable?: boolean
+}
+
+export interface SidebarViewContribution {
+  id: string
+  title: LocalizedText
+  icon?: string | null
+  panel: string
+}
+
+export type NewWorkspaceControl = "select" | "toggle" | "search"
+export type NewWorkspaceTarget = "workspace" | "worktree"
+
+export interface NewWorkspaceItemContribution {
+  id: string
+  title: LocalizedText
+  description?: LocalizedText | null
+  control: NewWorkspaceControl
+  targets?: NewWorkspaceTarget[]
+}
+
+export interface UsageSourceContribution {
+  id: string
+  title: LocalizedText
+  icon?: string | null
+}
+
+/** One extension's phase-two mount point declarations (snapshot). */
+export interface MountDeclarations {
+  timelineItems?: TimelineItemContribution[]
+  toolRenderers?: ToolRendererContribution[]
+  slashCommands?: SlashCommandContribution[]
+  attachmentSources?: AttachmentSourceContribution[]
+  composerActions?: ComposerActionContribution[]
+  sessionActions?: SessionActionContribution[]
+  workspaceActions?: WorkspaceActionContribution[]
+  workspaceBadges?: WorkspaceBadgeContribution[]
+  fileViewers?: FileViewerContribution[]
+  sidebarViews?: SidebarViewContribution[]
+  newWorkspaceItems?: NewWorkspaceItemContribution[]
+  usageSources?: UsageSourceContribution[]
+}
+
+/** A `contrib/request` kind (`extensions_contrib_request`). */
+export type ContribKind =
+  | "toolRender"
+  | "slashCommand"
+  | "attachmentSearch"
+  | "attachmentResolve"
+  | "workspaceBadges"
+  | "newWorkspaceOptions"
+  | "newWorkspaceApply"
+  | "usageReport"
+
+export interface ToolRenderCall {
+  name?: string | null
+  kind: string
+  title: string
+  status: string
+  rawInput?: unknown
+  rawInputTruncated?: boolean
+  output?: string | null
+  outputTruncated?: boolean
+}
+
+export interface ToolRenderInput {
+  conversationId: string
+  toolCallId: string
+  phase: ToolRenderPhase
+  tool: ToolRenderCall
+}
+
+export type ToolRenderResult =
+  | { kind: "keep" }
+  | { kind: "omit" }
+  | { kind: "replace"; spec: PanelSpec }
+
+export interface SlashCommandInput {
+  args: string
+  draft: string
+  conversationId?: string | null
+  folderId?: string | null
+}
+
+export type SlashCommandResult =
+  | { kind: "clear" }
+  | { kind: "insertText"; text: string }
+  | { kind: "replaceDraft"; text: string }
+  | { kind: "runCommand"; command: string; args?: unknown }
+  | { kind: "openPanel"; panel: string }
+
+export interface AttachmentSearchInput {
+  query: string
+  conversationId?: string | null
+  folderId?: string | null
+}
+
+export interface AttachmentItem {
+  id: string
+  title: string
+  description?: string | null
+}
+
+export interface AttachmentSearchResult {
+  items: AttachmentItem[]
+}
+
+export interface AttachmentResolveInput {
+  itemId: string
+  conversationId?: string | null
+  folderId?: string | null
+}
+
+export interface AttachmentResolveResult {
+  name: string
+  text: string
+  mimeType?: string | null
+}
+
+export interface WorkspaceBadgesInput {
+  folderIds: string[]
+}
+
+export interface WorkspaceBadge {
+  text: string
+  tone?: StatusBarTone
+  tooltip?: string | null
+}
+
+export interface WorkspaceBadgesResult {
+  badges: { [folderId: string]: WorkspaceBadge }
+}
+
+export interface NewWorkspaceDraft {
+  target: NewWorkspaceTarget
+  path?: string | null
+  branch?: string | null
+  baseRef?: string | null
+  repositoryPath?: string | null
+  values?: { [itemId: string]: unknown }
+}
+
+export interface NewWorkspaceOptionsInput {
+  draft: NewWorkspaceDraft
+  query?: string | null
+}
+
+export interface NewWorkspaceOption {
+  value: unknown
+  title: string
+  description?: string | null
+}
+
+export interface NewWorkspaceOptionsResult {
+  options: NewWorkspaceOption[]
+}
+
+export interface NewWorkspaceApplyInput {
+  draft: NewWorkspaceDraft
+  value: unknown
+}
+
+export interface NewWorkspacePatch {
+  path?: string | null
+  branch?: string | null
+  baseRef?: string | null
+}
+
+export interface NewWorkspaceApplyResult {
+  patch?: NewWorkspacePatch
+}
+
+export interface ExtensionUsageWindow {
+  id: string
+  label: string
+  usedPercent: number
+  resetsAt?: number | null
+  durationMins?: number | null
+}
+
+export interface ExtensionUsageBalance {
+  id: string
+  label: string
+  unit: string
+  used?: number | null
+  remaining?: number | null
+  limit?: number | null
+}
+
+export interface ExtensionUsageAccount {
+  id: string
+  label: string
+  plan?: string | null
+  windows?: ExtensionUsageWindow[]
+  balances?: ExtensionUsageBalance[]
+}
+
+export type UsageReportInput = Record<string, never>
+
+export interface UsageReportResult {
+  accounts: ExtensionUsageAccount[]
+}
+
+/** One extension item of a conversation's timeline. */
+export interface TimelineItem {
+  conversationId: string
+  instance: InstanceId
+  kind: string
+  id: string
+  data: unknown
+  createdAt: number
+  updatedAt: number
+}
+
+/** Payload of `extensions://timeline-changed`. */
+export interface TimelineChanged {
+  conversationId: string
+}
+
+/** `fileViewer/read`'s result (a file viewer frame panel's call). */
+export interface FileViewerDocument {
+  path: string
+  content: string
+  revision: number
+  writable: boolean
+}
+
+export type FileViewerReadParams = Record<string, never>
+
+export interface FileViewerWriteParams {
+  content: string
+  baseRevision: number
+  save?: boolean
+}
+
+export interface FileViewerWriteResult {
+  revision: number
 }

@@ -157,6 +157,9 @@ import type { Editor, JSONContent } from "@tiptap/core"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
+import { ExtensionAttachmentSourceItems } from "@/components/extensions/mounts/attachment-sources"
+import { ExtensionComposerActions } from "@/components/extensions/mounts/composer-actions"
+import { ExtensionSlashCommandRows } from "@/components/extensions/mounts/slash-commands"
 import { ComposerImageThumbnails } from "@/components/chat/composer/composer-image-thumbnails"
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
@@ -2190,6 +2193,13 @@ export function MessageInput({
                 </button>
               )
             })}
+            {/* Extension slash commands (plan §8.5); nothing while
+                extensions are off. */}
+            <ExtensionSlashCommandRows
+              filter={slashFilter}
+              conversationId={conversationId ?? null}
+              folderPath={defaultPath ?? null}
+            />
           </div>
         </div>
       )}
@@ -2315,6 +2325,12 @@ export function MessageInput({
                     slashCommands={slashCommands}
                     onAddFeedback={onAddFeedback}
                     feedbackAddDisabled={feedbackAddDisabled}
+                    extensionItems={
+                      <ExtensionAttachmentSourceItems
+                        conversationId={conversationId ?? null}
+                        folderPath={defaultPath ?? null}
+                      />
+                    }
                   />
                   {hasAnySelector && (
                     <SessionSettingsPicker
@@ -2330,6 +2346,13 @@ export function MessageInput({
                       onChange={handleSessionSettingChange}
                     />
                   )}
+                  {/* Extension composer buttons (plan §8.5); nothing while
+                      extensions are off. */}
+                  <ExtensionComposerActions
+                    conversationId={conversationId ?? null}
+                    folderPath={defaultPath ?? null}
+                    disabled={disabled}
+                  />
                 </div>
                 <div className="shrink-0">{actionButtons}</div>
               </div>

@@ -1,6 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useTranslations } from "next-intl"
 import {
   Command,
@@ -71,6 +78,9 @@ export interface ComposerAddMenuProps {
   onAddFeedback?: () => void
   feedbackAddDisabled?: boolean
   triggerClassName?: string
+  /** Extension attachment sources (plan §8.5), after the attach entries.
+   *  Only the conversation composer passes them. */
+  extensionItems?: ReactNode
 }
 
 /**
@@ -91,6 +101,7 @@ export function ComposerAddMenu({
   onAddFeedback,
   feedbackAddDisabled,
   triggerClassName,
+  extensionItems = null,
 }: ComposerAddMenuProps) {
   const shortcuts = attachOnly ? null : shortcutsProp
   const t = useTranslations("Folder.chat.messageInput")
@@ -189,6 +200,7 @@ export function ComposerAddMenu({
             </>
           )
         ) : null}
+        {attachments ? extensionItems : null}
         {shortcuts ? (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>

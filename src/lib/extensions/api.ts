@@ -20,6 +20,7 @@ import { getTransport, type UnsubscribeFn } from "@/lib/transport"
 import type {
   CallOutcome,
   ConsentSha256,
+  ContribKind,
   ContributionDelta,
   ContributionDeltas,
   ContributionSnapshot,
@@ -47,6 +48,8 @@ import type {
   SettingsTarget,
   SettingsView,
   SourceSpec,
+  TimelineChanged,
+  TimelineItem,
   UninstallResponse,
   UpdatePreviewResponse,
 } from "./types.gen"
@@ -67,6 +70,9 @@ export const NOTIFY_EVENT = "extensions://notify"
 /** The extensions list changed (installed, removed, enabled, its status or
  *  runtime state). Payload: `InstallsChanged`. */
 export const INSTALLS_CHANGED_EVENT = "extensions://installs-changed"
+/** A conversation's extension timeline items changed (phase two). Payload:
+ *  `TimelineChanged`. */
+export const TIMELINE_CHANGED_EVENT = "extensions://timeline-changed"
 
 // ---------------------------------------------------------------------------
 // Timeouts. Web defaults to 60 s and the remote-desktop proxy to 30 s; these
@@ -471,6 +477,43 @@ export async function unlinkDevFolder(
 }
 
 // ---------------------------------------------------------------------------
+// Phase two (plan §8.5, `ext-contract-v2`)
+// ---------------------------------------------------------------------------
+
+/**
+ * 34. A phase-two mount point's request to an extension's process
+ * (`contrib/request`): slash commands, attachment sources, tool renderers,
+ * workspace badges, new-workspace items, usage. The `ok` value is already
+ * validated against the kind's result type (`SlashCommandResult`, …).
+ */
+export async function contribRequest(args: {
+  instance: InstanceId
+  kind: ContribKind
+  id: string
+  input?: unknown
+}): Promise<CallOutcome> {
+  return getTransport().call<CallOutcome>(
+    "extensions_contrib_request",
+    {
+      instance: args.instance,
+      kind: args.kind,
+      id: args.id,
+      input: args.input ?? null,
+    },
+    { timeoutMs: EXTENSION_CALL_TIMEOUT_MS }
+  )
+}
+
+/** 35. A conversation's extension timeline items, oldest first. */
+export async function listTimelineItems(
+  conversationId: string
+): Promise<TimelineItem[]> {
+  return getTransport().call<TimelineItem[]>("extensions_timeline_items", {
+    conversationId,
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Events. Each resolves once the subscription is live (Web: after the
 // server's `__ready__`); subscribe first, read the snapshot second.
 // ---------------------------------------------------------------------------
@@ -519,6 +562,15 @@ export async function onExperimentalSettingsChanged(
 ): Promise<UnsubscribeFn> {
   return getTransport().subscribe<ExperimentalSettings>(
     EXPERIMENTAL_SETTINGS_CHANGED_EVENT,
+    handler
+  )
+}
+
+export async function onTimelineChanged(
+  handler: (payload: TimelineChanged) => void
+): Promise<UnsubscribeFn> {
+  return getTransport().subscribe<TimelineChanged>(
+    TIMELINE_CHANGED_EVENT,
     handler
   )
 }

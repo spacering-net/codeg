@@ -8,7 +8,7 @@
 //! Which file has which methods (OUTLINE §5): `conversations` (M1, with
 //! `permissions/respond`); `folders`, `tasks`, `automations` (M2); `notify`
 //! (with `log`), `ui`, `storage`, `settings`, `secrets`, `agents`, `usage`
-//! (M3).
+//! (M3); `timeline` (B2, phase two).
 
 pub mod agents;
 pub mod automations;
@@ -19,6 +19,7 @@ pub mod secrets;
 pub mod settings;
 pub mod storage;
 pub mod tasks;
+pub mod timeline;
 pub mod ui;
 pub mod usage;
 
@@ -74,6 +75,12 @@ pub async fn dispatch_request(cx: &MethodContext<'_>, call: HostCall) -> ExtResu
         HostCall::SecretsDelete(params) => to_value(secrets::delete(cx, params).await),
         HostCall::AgentsList(params) => to_value(agents::list(cx, params).await),
         HostCall::UsageSummary(params) => to_value(usage::summary(cx, params).await),
+        HostCall::ConversationsAppendTimelineItem(params) => {
+            to_value(timeline::append(cx, params).await)
+        }
+        HostCall::ConversationsRemoveTimelineItem(params) => {
+            to_value(timeline::remove(cx, params).await)
+        }
         call @ (HostCall::UiPanelPost(_)
         | HostCall::UiStatusBar(_)
         | HostCall::UiNavBadge(_)

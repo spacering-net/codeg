@@ -15,6 +15,7 @@ pub mod conversation_tag_link;
 pub mod custom_agent;
 pub mod extension_conversation_origin;
 pub mod extension_storage;
+pub mod extension_timeline_items;
 pub mod folder;
 pub mod folder_command;
 pub mod folder_group;

@@ -49,6 +49,7 @@ use crate::manifest::{
     PanelPlacement, QuickMessageContribution, SettingsSchema, StatusBarAlignment,
     TerminalThemeContribution, ThemeContribution,
 };
+use crate::mounts::MountDeclarations;
 use crate::runtime::{Revision, RevokeReason};
 use crate::text::LocalizedText;
 
@@ -378,6 +379,10 @@ pub struct ExtensionContributions {
     pub status_bar: Vec<StatusBarItem>,
     /// Navigation badges.
     pub nav_badges: Vec<NavBadge>,
+    /// The phase-two mount point declarations (plan §8.5); left out when
+    /// there are none.
+    #[serde(default, skip_serializing_if = "MountDeclarations::is_empty")]
+    pub mounts: MountDeclarations,
 }
 
 /// A panel and what it shows now.

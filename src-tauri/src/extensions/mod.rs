@@ -50,6 +50,7 @@
 
 pub mod agent_catalog;
 pub mod agent_launch;
+pub mod contrib_request;
 pub mod contributions;
 pub mod events;
 pub mod frame;
@@ -60,7 +61,9 @@ pub mod late;
 pub mod mcp_relay;
 pub mod runtime;
 pub mod settings_form;
+pub mod timeline;
 pub mod tools;
+pub mod usage_sources;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -559,6 +562,18 @@ impl ExtensionHost {
             );
         }
         codeg_extension::events::install_backend_event_sink(self.backend_event_sink());
+        // Phase two (plan §7.6, §8.5): the workspace hooks for the seams
+        // below `codeg-acp`, on the same gate as the ACP bridge.
+        let workspace = codeg_extension::hooks::workspace::WorkspaceHookBridge {
+            hooks: hooks::workspace::WorkspaceHookChain::new(Arc::clone(&self.hooks)),
+            gate: Arc::clone(&self.gate),
+        };
+        if codeg_extension::hooks::workspace::install_workspace_hook_bridge(workspace).is_err() {
+            tracing::warn!(
+                target: "codeg_lib::extensions",
+                "[extensions] the workspace hook bridge was already installed; keeping the first"
+            );
+        }
     }
 
     // -- startup and shutdown -------------------------------------------------
@@ -575,6 +590,12 @@ impl ExtensionHost {
     /// switch is off it starts nothing else. Idempotent. Failures are
     /// returned for the caller to log; Codeg keeps running either way.
     pub async fn start(self: &Arc<Self>) -> Result<(), HostError> {
+        // Phase two (plan §8.5): the usage limits service asks the
+        // extensions' usage sources through this. It holds the host weakly;
+        // the first host of the process wins.
+        let _ = codeg_extension::mounts::install_usage_sources(
+            usage_sources::ExtensionUsageReports::new(self),
+        );
         self.spawn_switch_watcher();
         let _transition = self.transition.lock().await;
         if self.is_shutting_down() {

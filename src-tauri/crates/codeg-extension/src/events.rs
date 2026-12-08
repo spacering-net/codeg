@@ -42,7 +42,8 @@ use crate::api::TokenUsage;
 use crate::capability::{Capability, EventName};
 use crate::error::ExtError;
 use crate::hooks::{
-    Origin, PermissionOption, PermissionOptionKind, PermissionToolCall, ToolLocation,
+    ConversationCreateKind, Origin, PermissionOption, PermissionOptionKind, PermissionToolCall,
+    ToolLocation,
 };
 
 /// Longest raw tool input an event carries, in bytes of its JSON text.
@@ -390,6 +391,69 @@ pub struct ConversationChangedEvent {
     pub status: Option<ConversationStatus>,
 }
 
+/// Payload of `workspace.opened`, `workspace.closed` and `workspace.archived`
+/// (phase two): a workspace folder was opened in Codeg, closed (removed from
+/// the open workspace), or archived (removed from the folder history).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEvent {
+    /// The folder's id.
+    pub folder_id: String,
+    /// Its absolute path.
+    pub path: String,
+    /// Who did it, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
+/// Payload of `worktree.created` and `worktree.archived` (phase two): Codeg
+/// created a git worktree (and registered it as a folder), or removed one it
+/// had created. Worktrees made or removed by `git` outside Codeg are not
+/// reported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeEvent {
+    /// The worktree's folder, once registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// The workspace folder it was made from, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_folder_id: Option<String>,
+    /// The worktree's absolute path.
+    pub path: String,
+    /// Its branch, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Who asked for it: a person, a board task, an automation run, or
+    /// `codeg-cli run --worktree`.
+    pub origin: Origin,
+}
+
+/// Payload of `conversation.created` (phase two): a conversation was saved,
+/// including one created automatically when a prompt was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationCreatedEvent {
+    /// The conversation's id.
+    pub conversation_id: String,
+    /// Its workspace folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// Its agent's id.
+    pub agent: String,
+    /// What kind of conversation.
+    pub kind: ConversationCreateKind,
+    /// The parent conversation, for a delegated child.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_conversation_id: Option<String>,
+    /// Its title, when it has one yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Who created it, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+}
+
 // ---------------------------------------------------------------------------
 // The event union
 // ---------------------------------------------------------------------------
@@ -443,6 +507,24 @@ pub enum ExtensionEvent {
     /// `conversation.changed`.
     #[serde(rename = "conversation.changed")]
     ConversationChanged(ConversationChangedEvent),
+    /// `workspace.opened` (phase two).
+    #[serde(rename = "workspace.opened")]
+    WorkspaceOpened(WorkspaceEvent),
+    /// `workspace.closed` (phase two).
+    #[serde(rename = "workspace.closed")]
+    WorkspaceClosed(WorkspaceEvent),
+    /// `workspace.archived` (phase two).
+    #[serde(rename = "workspace.archived")]
+    WorkspaceArchived(WorkspaceEvent),
+    /// `worktree.created` (phase two).
+    #[serde(rename = "worktree.created")]
+    WorktreeCreated(WorktreeEvent),
+    /// `worktree.archived` (phase two).
+    #[serde(rename = "worktree.archived")]
+    WorktreeArchived(WorktreeEvent),
+    /// `conversation.created` (phase two).
+    #[serde(rename = "conversation.created")]
+    ConversationCreated(ConversationCreatedEvent),
 }
 
 impl ExtensionEvent {
@@ -463,6 +545,12 @@ impl ExtensionEvent {
             ExtensionEvent::GitCommitted(_) => EventName::GitCommitted,
             ExtensionEvent::GitPushed(_) => EventName::GitPushed,
             ExtensionEvent::ConversationChanged(_) => EventName::ConversationChanged,
+            ExtensionEvent::WorkspaceOpened(_) => EventName::WorkspaceOpened,
+            ExtensionEvent::WorkspaceClosed(_) => EventName::WorkspaceClosed,
+            ExtensionEvent::WorkspaceArchived(_) => EventName::WorkspaceArchived,
+            ExtensionEvent::WorktreeCreated(_) => EventName::WorktreeCreated,
+            ExtensionEvent::WorktreeArchived(_) => EventName::WorktreeArchived,
+            ExtensionEvent::ConversationCreated(_) => EventName::ConversationCreated,
         }
     }
 
@@ -506,6 +594,13 @@ pub fn event_payload_schema(name: EventName, generator: &mut SchemaGenerator) ->
         EventName::GitCommitted => generator.subschema_for::<GitCommittedEvent>(),
         EventName::GitPushed => generator.subschema_for::<GitPushedEvent>(),
         EventName::ConversationChanged => generator.subschema_for::<ConversationChangedEvent>(),
+        EventName::WorkspaceOpened | EventName::WorkspaceClosed | EventName::WorkspaceArchived => {
+            generator.subschema_for::<WorkspaceEvent>()
+        }
+        EventName::WorktreeCreated | EventName::WorktreeArchived => {
+            generator.subschema_for::<WorktreeEvent>()
+        }
+        EventName::ConversationCreated => generator.subschema_for::<ConversationCreatedEvent>(),
     }
 }
 
@@ -603,6 +698,68 @@ pub enum BackendEvent {
         /// Its stored status (`in_progress`, …), for a status change.
         status: Option<String>,
     },
+    /// A folder was opened in the workspace (`workspace.opened`, phase two).
+    WorkspaceOpened {
+        /// The folder's id.
+        folder_id: i32,
+        /// Its path.
+        path: String,
+        /// Who opened it, when the emitter knows.
+        origin: Option<Origin>,
+    },
+    /// A folder was removed from the open workspace (`workspace.closed`,
+    /// phase two).
+    WorkspaceClosed {
+        /// The folder's id.
+        folder_id: i32,
+        /// Its path, when the emitter has it at hand; the sink reads the row
+        /// otherwise.
+        path: Option<String>,
+    },
+    /// A folder was removed from the folder history (`workspace.archived`,
+    /// phase two).
+    WorkspaceArchived {
+        /// The folder's id, when the emitter has it.
+        folder_id: Option<i32>,
+        /// Its path.
+        path: String,
+    },
+    /// Codeg created a git worktree (`worktree.created`, phase two). Emitted
+    /// once the worktree is registered as a folder.
+    WorktreeCreated {
+        /// The worktree's folder.
+        folder_id: Option<i32>,
+        /// The workspace folder it was made from.
+        repository_folder_id: Option<i32>,
+        /// The worktree's path.
+        path: String,
+        /// Its branch.
+        branch: Option<String>,
+        /// Who asked for it.
+        origin: Origin,
+    },
+    /// Codeg removed a git worktree it had created (`worktree.archived`,
+    /// phase two).
+    WorktreeArchived {
+        /// The worktree's folder, when it was registered.
+        folder_id: Option<i32>,
+        /// The workspace folder it was made from.
+        repository_folder_id: Option<i32>,
+        /// The worktree's path.
+        path: String,
+        /// Its branch.
+        branch: Option<String>,
+        /// Who removed it.
+        origin: Origin,
+    },
+    /// A conversation row was created (`conversation.created`, phase two).
+    /// Emitted next to the `conversation.changed` of the creation.
+    ConversationCreated {
+        /// The conversation's id.
+        conversation_id: i32,
+        /// Who created it, when the emitter knows.
+        origin: Option<Origin>,
+    },
 }
 
 impl BackendEvent {
@@ -615,6 +772,12 @@ impl BackendEvent {
             BackendEvent::GitCommitted { .. } => EventName::GitCommitted,
             BackendEvent::GitPushed { .. } => EventName::GitPushed,
             BackendEvent::ConversationChanged { .. } => EventName::ConversationChanged,
+            BackendEvent::WorkspaceOpened { .. } => EventName::WorkspaceOpened,
+            BackendEvent::WorkspaceClosed { .. } => EventName::WorkspaceClosed,
+            BackendEvent::WorkspaceArchived { .. } => EventName::WorkspaceArchived,
+            BackendEvent::WorktreeCreated { .. } => EventName::WorktreeCreated,
+            BackendEvent::WorktreeArchived { .. } => EventName::WorktreeArchived,
+            BackendEvent::ConversationCreated { .. } => EventName::ConversationCreated,
         }
     }
 }
@@ -820,6 +983,24 @@ mod tests {
         assert_eq!(back.name(), EventName::SessionClosed);
     }
 
+    fn workspace() -> WorkspaceEvent {
+        WorkspaceEvent {
+            folder_id: "3".to_owned(),
+            path: "/work/repo".to_owned(),
+            origin: Some(Origin::User),
+        }
+    }
+
+    fn worktree() -> WorktreeEvent {
+        WorktreeEvent {
+            folder_id: Some("9".to_owned()),
+            repository_folder_id: Some("3".to_owned()),
+            path: "/work/repo-task-7".to_owned(),
+            branch: Some("task/7".to_owned()),
+            origin: Origin::Task,
+        }
+    }
+
     #[test]
     fn events_every_name_has_a_payload_type_and_its_capability() {
         let samples = [
@@ -914,6 +1095,26 @@ mod tests {
                 conversation_id: "12".to_owned(),
                 change: ConversationChangeKind::StatusChanged,
                 status: Some(ConversationStatus::PendingReview),
+            }),
+            ExtensionEvent::WorkspaceOpened(workspace()),
+            ExtensionEvent::WorkspaceClosed(workspace()),
+            ExtensionEvent::WorkspaceArchived(WorkspaceEvent {
+                origin: None,
+                ..workspace()
+            }),
+            ExtensionEvent::WorktreeCreated(worktree()),
+            ExtensionEvent::WorktreeArchived(WorktreeEvent {
+                folder_id: None,
+                ..worktree()
+            }),
+            ExtensionEvent::ConversationCreated(ConversationCreatedEvent {
+                conversation_id: "13".to_owned(),
+                folder_id: Some("3".to_owned()),
+                agent: "codex".to_owned(),
+                kind: ConversationCreateKind::Delegation,
+                parent_conversation_id: Some("12".to_owned()),
+                title: None,
+                origin: Some(Origin::Delegation),
             }),
         ];
         let names: Vec<EventName> = samples.iter().map(ExtensionEvent::name).collect();

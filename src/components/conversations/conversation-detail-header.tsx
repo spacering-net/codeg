@@ -64,6 +64,10 @@ import {
 import { SessionDetailsDialog } from "./session-details-dialog"
 import { ConversationHeaderTags } from "./conversation-tag-picker"
 import { useIsMobile } from "@/hooks/use-mobile"
+import {
+  ExtensionSessionHeaderActions,
+  ExtensionSessionMenuItems,
+} from "@/components/extensions/mounts/session-actions"
 
 interface ConversationDetailHeaderProps {
   tabId: string
@@ -298,6 +302,12 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
+        {/* Extension session actions (plan §8.5); nothing while extensions
+            are off. */}
+        <ExtensionSessionHeaderActions
+          conversationId={conversationId}
+          folderId={folderId}
+        />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -364,6 +374,11 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
               <Trash2 className="h-4 w-4" />
               {t("delete")}
             </DropdownMenuItem>
+            <ExtensionSessionMenuItems
+              variant="dropdown"
+              conversationId={conversationId}
+              folderId={folderId}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

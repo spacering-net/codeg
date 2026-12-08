@@ -224,11 +224,33 @@ const CASES: Array<{
     command: "extensions_dev_unlink",
     args: { id: "acme.board" },
   },
+  // Phase two.
+  {
+    run: () =>
+      api.contribRequest({
+        instance: "acme.board",
+        kind: "slashCommand",
+        id: "issue",
+      }),
+    command: "extensions_contrib_request",
+    args: {
+      instance: "acme.board",
+      kind: "slashCommand",
+      id: "issue",
+      input: null,
+    },
+  },
+  {
+    run: () => api.listTimelineItems("12"),
+    command: "extensions_timeline_items",
+    args: { conversationId: "12" },
+  },
 ]
 
 describe("extension commands", () => {
   it("covers all 33 extension commands and the 2 switch commands", () => {
-    expect(new Set(CASES.map((c) => c.command)).size).toBe(35)
+    // 33 + 2 switch commands, and the 2 of phase two.
+    expect(new Set(CASES.map((c) => c.command)).size).toBe(37)
   })
 
   for (const { run, command, args } of CASES) {

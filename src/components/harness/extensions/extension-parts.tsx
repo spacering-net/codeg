@@ -66,6 +66,10 @@ const CAPABILITY_KEYS = {
   "events:automation": "eventsAutomation",
   "events:git": "eventsGit",
   "events:conversation": "eventsConversation",
+  // Phase two (ext-contract-v2).
+  "timeline:write": "timelineWrite",
+  "hooks:workspace": "hooksWorkspace",
+  "events:workspace": "eventsWorkspace",
 } as const satisfies Record<Capability, string>
 
 type CapabilityKey = (typeof CAPABILITY_KEYS)[Capability]
@@ -75,6 +79,10 @@ const HOOK_KEYS = {
   "prompt.before": "prompt",
   "permission.request": "permission",
   "hostTool.before": "hostTool",
+  // Phase two (ext-contract-v2).
+  "worktree.create.before": "worktreeCreate",
+  "workspace.open.before": "workspaceOpen",
+  "conversation.create.before": "conversationCreate",
 } as const satisfies Record<HookEvent, string>
 
 type HookKey = (typeof HOOK_KEYS)[HookEvent]

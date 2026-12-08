@@ -131,13 +131,19 @@
       "eventsTask": "Hear about board tasks",
       "eventsAutomation": "Hear about automation runs",
       "eventsGit": "Hear about commits and pushes",
-      "eventsConversation": "Hear about conversation changes"
+      "eventsConversation": "Hear about conversation changes",
+      "timelineWrite": "Add items to conversation timelines",
+      "hooksWorkspace": "Hook in before worktrees, folders and conversations are created or opened",
+      "eventsWorkspace": "Hear about workspaces, worktrees and new conversations"
     },
     "hooks": {
       "sessionOpen": "Before a session opens: can turn its MCP servers on or off and add instructions",
       "prompt": "Before a prompt is sent: can rewrite, add to or stop prompts, including the ones you type",
       "permission": "Permission requests: can allow or deny agent actions for you",
-      "hostTool": "Before files are written or terminals run: can stop what Codeg does for the agent"
+      "hostTool": "Before files are written or terminals run: can stop what Codeg does for the agent",
+      "worktreeCreate": "Before a worktree is created: can move it elsewhere or stop it",
+      "workspaceOpen": "Before a folder is opened: can open another path or stop it",
+      "conversationCreate": "Before a conversation is created: can give it a title"
     },
     "surfaces": {
       "runtime": "A background process",
@@ -586,13 +592,19 @@
       "eventsTask": "事件：看板任务",
       "eventsAutomation": "事件：自动化运行",
       "eventsGit": "事件：提交和推送",
-      "eventsConversation": "事件：会话变化"
+      "eventsConversation": "事件：会话变化",
+      "timelineWrite": "往会话时间线里添加条目",
+      "hooksWorkspace": "钩子：创建工作树、打开文件夹、新建会话之前",
+      "eventsWorkspace": "事件：工作区、工作树和新会话"
     },
     "hooks": {
       "sessionOpen": "会话打开之前：可以启用、停用它的 MCP，追加指令",
       "prompt": "提示词发出之前：可以改写、追加或拦下提示词，包括你亲手输入的",
       "permission": "权限请求：可以替你允许或拒绝 agent 的操作",
-      "hostTool": "写文件、开终端之前：可以拦下 Codeg 代 agent 执行的操作"
+      "hostTool": "写文件、开终端之前：可以拦下 Codeg 代 agent 执行的操作",
+      "worktreeCreate": "创建工作树之前：可以换个位置或拦下",
+      "workspaceOpen": "打开文件夹之前：可以换个路径或拦下",
+      "conversationCreate": "新建会话之前：可以给它起标题"
     },
     "surfaces": {
       "runtime": "后台进程",
@@ -1041,13 +1053,19 @@
       "eventsTask": "事件：看板任務",
       "eventsAutomation": "事件：自動化執行",
       "eventsGit": "事件：提交和推送",
-      "eventsConversation": "事件：對話變化"
+      "eventsConversation": "事件：對話變化",
+      "timelineWrite": "在對話時間軸中加入項目",
+      "hooksWorkspace": "鉤子：建立工作樹、開啟資料夾、新建對話之前",
+      "eventsWorkspace": "事件：工作區、工作樹和新對話"
     },
     "hooks": {
       "sessionOpen": "對話開啟之前：可以啟用、停用它的 MCP，追加指令",
       "prompt": "提示詞送出之前：可以改寫、追加或攔下提示詞，包括你親手輸入的",
       "permission": "權限請求：可以替你允許或拒絕智慧體的操作",
-      "hostTool": "寫入檔案、開啟終端機之前：可以攔下 Codeg 代智慧體執行的操作"
+      "hostTool": "寫入檔案、開啟終端機之前：可以攔下 Codeg 代智慧體執行的操作",
+      "worktreeCreate": "建立工作樹之前：可以換個位置或攔下",
+      "workspaceOpen": "開啟資料夾之前：可以換個路徑或攔下",
+      "conversationCreate": "新建對話之前：可以替它命名"
     },
     "surfaces": {
       "runtime": "背景程序",
@@ -1496,13 +1514,19 @@
       "eventsTask": "イベント：ボードのタスク",
       "eventsAutomation": "イベント：自動化の実行",
       "eventsGit": "イベント：コミットとプッシュ",
-      "eventsConversation": "イベント：会話の変化"
+      "eventsConversation": "イベント：会話の変化",
+      "timelineWrite": "会話のタイムラインに項目を追加",
+      "hooksWorkspace": "フック：ワークツリー作成・フォルダーを開く・会話作成の前",
+      "eventsWorkspace": "イベント：ワークスペース、ワークツリー、新しい会話"
     },
     "hooks": {
       "sessionOpen": "セッションを開く前：その MCP の有効化・無効化や指示の追加ができる",
       "prompt": "プロンプトを送る前：プロンプトの書き換え・追記・ブロックができる（あなたが入力したものも含む）",
       "permission": "権限リクエスト：エージェントの操作をあなたの代わりに許可・拒否できる",
-      "hostTool": "ファイル書き込み・ターミナル実行の前：Codeg がエージェントの代わりに行う操作を止められる"
+      "hostTool": "ファイル書き込み・ターミナル実行の前：Codeg がエージェントの代わりに行う操作を止められる",
+      "worktreeCreate": "ワークツリーを作る前：場所の変更や作成の中止ができる",
+      "workspaceOpen": "フォルダーを開く前：別のパスを開く、または中止できる",
+      "conversationCreate": "会話を作る前：タイトルを付けられる"
     },
     "surfaces": {
       "runtime": "バックグラウンドプロセス",
@@ -1951,13 +1975,19 @@
       "eventsTask": "이벤트: 보드 작업",
       "eventsAutomation": "이벤트: 자동화 실행",
       "eventsGit": "이벤트: 커밋과 푸시",
-      "eventsConversation": "이벤트: 대화 변경"
+      "eventsConversation": "이벤트: 대화 변경",
+      "timelineWrite": "대화 타임라인에 항목 추가",
+      "hooksWorkspace": "훅: 워크트리 생성, 폴더 열기, 대화 생성 전",
+      "eventsWorkspace": "이벤트: 워크스페이스, 워크트리, 새 대화"
     },
     "hooks": {
       "sessionOpen": "세션을 열기 전: 해당 MCP를 켜거나 끄고 지시를 추가할 수 있음",
       "prompt": "프롬프트를 보내기 전: 직접 입력한 것을 포함해 프롬프트를 수정, 추가, 차단할 수 있음",
       "permission": "권한 요청: 에이전트의 작업을 대신 허용하거나 거부할 수 있음",
-      "hostTool": "파일 쓰기, 터미널 실행 전: Codeg가 에이전트 대신 하는 작업을 막을 수 있음"
+      "hostTool": "파일 쓰기, 터미널 실행 전: Codeg가 에이전트 대신 하는 작업을 막을 수 있음",
+      "worktreeCreate": "워크트리를 만들기 전: 위치를 바꾸거나 막을 수 있음",
+      "workspaceOpen": "폴더를 열기 전: 다른 경로를 열거나 막을 수 있음",
+      "conversationCreate": "대화를 만들기 전: 제목을 붙일 수 있음"
     },
     "surfaces": {
       "runtime": "백그라운드 프로세스",
@@ -2406,13 +2436,19 @@
       "eventsTask": "Eventos: tareas del tablero",
       "eventsAutomation": "Eventos: ejecuciones de automatizaciones",
       "eventsGit": "Eventos: commits y pushes",
-      "eventsConversation": "Eventos: cambios en conversaciones"
+      "eventsConversation": "Eventos: cambios en conversaciones",
+      "timelineWrite": "Añadir elementos a la línea de tiempo de las conversaciones",
+      "hooksWorkspace": "Hook: antes de crear worktrees, abrir carpetas o crear conversaciones",
+      "eventsWorkspace": "Eventos: espacios de trabajo, worktrees y conversaciones nuevas"
     },
     "hooks": {
       "sessionOpen": "Antes de abrir una sesión: puede activar o desactivar sus servidores MCP y añadir instrucciones",
       "prompt": "Antes de enviar un prompt: puede reescribirlo, ampliarlo o detenerlo, incluidos los que escribes tú",
       "permission": "Solicitudes de permiso: puede permitir o denegar acciones del agente por ti",
-      "hostTool": "Antes de escribir archivos o ejecutar terminales: puede detener lo que Codeg hace por el agente"
+      "hostTool": "Antes de escribir archivos o ejecutar terminales: puede detener lo que Codeg hace por el agente",
+      "worktreeCreate": "Antes de crear un worktree: puede moverlo a otro sitio o impedirlo",
+      "workspaceOpen": "Antes de abrir una carpeta: puede abrir otra ruta o impedirlo",
+      "conversationCreate": "Antes de crear una conversación: puede ponerle título"
     },
     "surfaces": {
       "runtime": "Un proceso en segundo plano",
@@ -2861,13 +2897,19 @@
       "eventsTask": "Ereignisse: Board-Aufgaben",
       "eventsAutomation": "Ereignisse: Automatisierungsläufe",
       "eventsGit": "Ereignisse: Commits und Pushes",
-      "eventsConversation": "Ereignisse: Änderungen an Unterhaltungen"
+      "eventsConversation": "Ereignisse: Änderungen an Unterhaltungen",
+      "timelineWrite": "Einträge zur Zeitleiste von Unterhaltungen hinzufügen",
+      "hooksWorkspace": "Hook: bevor Worktrees erstellt, Ordner geöffnet oder Unterhaltungen angelegt werden",
+      "eventsWorkspace": "Ereignisse: Arbeitsbereiche, Worktrees und neue Unterhaltungen"
     },
     "hooks": {
       "sessionOpen": "Bevor eine Sitzung öffnet: kann ihre MCP-Server ein- oder ausschalten und Anweisungen ergänzen",
       "prompt": "Bevor ein Prompt gesendet wird: kann Prompts umschreiben, ergänzen oder stoppen, auch die, die du tippst",
       "permission": "Berechtigungsanfragen: kann Aktionen des Agenten für dich erlauben oder ablehnen",
-      "hostTool": "Bevor Dateien geschrieben oder Terminals gestartet werden: kann stoppen, was Codeg für den Agenten tut"
+      "hostTool": "Bevor Dateien geschrieben oder Terminals gestartet werden: kann stoppen, was Codeg für den Agenten tut",
+      "worktreeCreate": "Bevor ein Worktree erstellt wird: kann ihn woanders anlegen oder stoppen",
+      "workspaceOpen": "Bevor ein Ordner geöffnet wird: kann einen anderen Pfad öffnen oder es stoppen",
+      "conversationCreate": "Bevor eine Unterhaltung angelegt wird: kann ihr einen Titel geben"
     },
     "surfaces": {
       "runtime": "Ein Hintergrundprozess",
@@ -3316,13 +3358,19 @@
       "eventsTask": "Événements : tâches du tableau",
       "eventsAutomation": "Événements : exécutions d’automatisations",
       "eventsGit": "Événements : commits et pushs",
-      "eventsConversation": "Événements : changements de conversation"
+      "eventsConversation": "Événements : changements de conversation",
+      "timelineWrite": "Ajouter des éléments à la chronologie des conversations",
+      "hooksWorkspace": "Hook : avant la création de worktrees, l’ouverture de dossiers ou la création de conversations",
+      "eventsWorkspace": "Événements : espaces de travail, worktrees et nouvelles conversations"
     },
     "hooks": {
       "sessionOpen": "Avant l’ouverture d’une session : peut activer ou désactiver ses serveurs MCP et ajouter des instructions",
       "prompt": "Avant l’envoi d’un prompt : peut réécrire, compléter ou bloquer les prompts, y compris ceux que vous tapez",
       "permission": "Demandes d’autorisation : peut autoriser ou refuser des actions de l’agent à votre place",
-      "hostTool": "Avant l’écriture de fichiers ou l’ouverture de terminaux : peut arrêter ce que Codeg fait pour l’agent"
+      "hostTool": "Avant l’écriture de fichiers ou l’ouverture de terminaux : peut arrêter ce que Codeg fait pour l’agent",
+      "worktreeCreate": "Avant la création d’un worktree : peut le placer ailleurs ou l’empêcher",
+      "workspaceOpen": "Avant l’ouverture d’un dossier : peut ouvrir un autre chemin ou l’empêcher",
+      "conversationCreate": "Avant la création d’une conversation : peut lui donner un titre"
     },
     "surfaces": {
       "runtime": "Un processus en arrière-plan",
@@ -3771,13 +3819,19 @@
       "eventsTask": "Eventos: tarefas do quadro",
       "eventsAutomation": "Eventos: execuções de automações",
       "eventsGit": "Eventos: commits e pushes",
-      "eventsConversation": "Eventos: mudanças em conversas"
+      "eventsConversation": "Eventos: mudanças em conversas",
+      "timelineWrite": "Adicionar itens à linha do tempo das conversas",
+      "hooksWorkspace": "Hook: antes de criar worktrees, abrir pastas ou criar conversas",
+      "eventsWorkspace": "Eventos: espaços de trabalho, worktrees e novas conversas"
     },
     "hooks": {
       "sessionOpen": "Antes de abrir uma sessão: pode ligar ou desligar seus servidores MCP e acrescentar instruções",
       "prompt": "Antes de enviar um prompt: pode reescrever, complementar ou barrar prompts, inclusive os que você digita",
       "permission": "Pedidos de permissão: pode permitir ou negar ações do agente por você",
-      "hostTool": "Antes de gravar arquivos ou executar terminais: pode barrar o que o Codeg faz pelo agente"
+      "hostTool": "Antes de gravar arquivos ou executar terminais: pode barrar o que o Codeg faz pelo agente",
+      "worktreeCreate": "Antes de criar um worktree: pode colocá-lo em outro lugar ou barrá-lo",
+      "workspaceOpen": "Antes de abrir uma pasta: pode abrir outro caminho ou barrá-lo",
+      "conversationCreate": "Antes de criar uma conversa: pode dar um título a ela"
     },
     "surfaces": {
       "runtime": "Um processo em segundo plano",
@@ -4226,13 +4280,19 @@
       "eventsTask": "أحداث: مهام اللوحة",
       "eventsAutomation": "أحداث: تشغيلات الأتمتة",
       "eventsGit": "أحداث: الإيداعات والدفع",
-      "eventsConversation": "أحداث: تغييرات المحادثات"
+      "eventsConversation": "أحداث: تغييرات المحادثات",
+      "timelineWrite": "إضافة عناصر إلى الخط الزمني للمحادثات",
+      "hooksWorkspace": "خطاف: قبل إنشاء أشجار العمل أو فتح المجلدات أو إنشاء المحادثات",
+      "eventsWorkspace": "أحداث: مساحات العمل وأشجار العمل والمحادثات الجديدة"
     },
     "hooks": {
       "sessionOpen": "قبل فتح جلسة: يمكنه تشغيل خوادم ⁦MCP⁩ الخاصة به أو إيقافها وإضافة تعليمات",
       "prompt": "قبل إرسال مطالبة: يمكنه إعادة صياغة المطالبات أو الإضافة إليها أو منعها، بما فيها ما تكتبه بنفسك",
       "permission": "طلبات الأذونات: يمكنه السماح بإجراءات الوكيل أو رفضها نيابةً عنك",
-      "hostTool": "قبل كتابة الملفات أو تشغيل الطرفيات: يمكنه إيقاف ما يفعله ⁦Codeg⁩ للوكيل"
+      "hostTool": "قبل كتابة الملفات أو تشغيل الطرفيات: يمكنه إيقاف ما يفعله ⁦Codeg⁩ للوكيل",
+      "worktreeCreate": "قبل إنشاء شجرة عمل: يمكنه نقلها إلى مكان آخر أو منعها",
+      "workspaceOpen": "قبل فتح مجلد: يمكنه فتح مسار آخر أو منعه",
+      "conversationCreate": "قبل إنشاء محادثة: يمكنه إعطاؤها عنوانًا"
     },
     "surfaces": {
       "runtime": "عملية في الخلفية",

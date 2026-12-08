@@ -17,6 +17,7 @@ pub use super::conversation_tag_link::Entity as ConversationTagLink;
 pub use super::custom_agent::Entity as CustomAgent;
 pub use super::extension_conversation_origin::Entity as ExtensionConversationOrigin;
 pub use super::extension_storage::Entity as ExtensionStorage;
+pub use super::extension_timeline_items::Entity as ExtensionTimelineItems;
 pub use super::folder::Entity as Folder;
 pub use super::folder_command::Entity as FolderCommand;
 pub use super::folder_group::Entity as FolderGroup;

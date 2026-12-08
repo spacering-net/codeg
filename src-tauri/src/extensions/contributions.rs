@@ -1281,6 +1281,7 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
         panels,
         status_bar,
         nav_badges: Vec::new(),
+        mounts: codeg_extension::mounts::MountDeclarations::from_contributes(&manifest.contributes),
     }
 }
 

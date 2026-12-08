@@ -2,6 +2,7 @@
 
 pub mod config_sync;
 pub mod conversation_ops;
+pub mod ext_workspace;
 pub mod folders;
 pub mod logging;
 pub mod officecli;

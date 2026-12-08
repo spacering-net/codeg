@@ -41,7 +41,7 @@ use crate::commands::conversation_ops::{
     get_folder_conversation_core,
 };
 use crate::commands::folders::{
-    emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add,
+    emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add_at,
     open_worktree_folder_core, resolve_git_head,
 };
 use crate::db::entities::conversation::{self, ConversationStatus};
@@ -2228,7 +2228,10 @@ impl TaskEngine {
         // commits sit stranded on a branch nothing points to. Only when the
         // branch cannot be re-checked-out does the fresh mint below take over
         // (re-recording base + branch).
-        if let Some(wt) = self.recreate_worktree_from_branch(task, root, settings).await {
+        if let Some(wt) = self
+            .recreate_worktree_from_branch(task, root, settings)
+            .await?
+        {
             return Ok(wt);
         }
 
@@ -2280,10 +2283,25 @@ impl TaskEngine {
         // A configured root that does not exist yet (the folder's first task)
         // needs no `mkdir`: `git worktree add` creates the leading directories
         // along with the checkout.
-        let mut wt_path = worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir);
+        // Extensions' `worktree.create.before` (plan §7.6) for each candidate,
+        // before anything is created: the path to use, or a refusal that
+        // fails the setup (final: not a collision, no retry). The candidate
+        // itself while extensions are off.
+        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+            codeg_core::commands::ext_workspace::WorktreeCandidate {
+                folder_id: Some(root.id),
+                repository_path: root.path.clone(),
+                path: worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir),
+                branch: branch.clone(),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        )
+        .await
+        .map_err(|denied| denied.to_string())?;
+        let mut wt_path = admitted.path;
         let mut branch_used = branch.clone();
 
-        if let Err(e) = git_worktree_add(
+        if let Err(e) = git_worktree_add_at(
             root.path.clone(),
             branch.clone(),
             wt_path.clone(),
@@ -2291,16 +2309,31 @@ impl TaskEngine {
         )
         .await
         {
+            // A path an extension chose is not retried under another name.
+            if admitted.chosen_by_extension {
+                return Err(format!("worktree add failed: {e}"));
+            }
             // A leftover from a prior attempt may collide — retry once with a
             // generation-scoped suffix.
             let suffix = format!("r{}b", task.run_seq);
             branch_used = format!("{branch}-{suffix}");
-            wt_path = worktree_path_in(
-                &root.path,
-                settings.worktree_root.as_deref(),
-                &format!("{dir}-{suffix}"),
-            );
-            git_worktree_add(
+            wt_path = codeg_core::commands::ext_workspace::worktree_create_before(
+                codeg_core::commands::ext_workspace::WorktreeCandidate {
+                    folder_id: Some(root.id),
+                    repository_path: root.path.clone(),
+                    path: worktree_path_in(
+                        &root.path,
+                        settings.worktree_root.as_deref(),
+                        &format!("{dir}-{suffix}"),
+                    ),
+                    branch: branch_used.clone(),
+                    origin: codeg_extension::hooks::Origin::Task,
+                },
+            )
+            .await
+            .map_err(|denied| denied.to_string())?
+            .path;
+            git_worktree_add_at(
                 root.path.clone(),
                 branch_used.clone(),
                 wt_path.clone(),
@@ -2472,25 +2505,32 @@ impl TaskEngine {
     /// the recorded folder's path — or the standard naming when that row is
     /// gone. `None` when the branch is gone too, the path is occupied, or git
     /// refuses (e.g. the branch is checked out elsewhere) — the caller then
-    /// mints a fresh worktree.
+    /// mints a fresh worktree. `Err` only when an extension refused the
+    /// worktree (`worktree.create.before`, plan §7.6), which is final, or
+    /// chose a path that is taken.
     async fn recreate_worktree_from_branch(
         &self,
         task: &crate::db::entities::work_task::Model,
         root: &crate::models::FolderDetail,
         settings: &WorkTaskFolderSettings,
-    ) -> Option<WorktreeRef> {
-        let branch = task.work_branch.as_deref()?;
+    ) -> Result<Option<WorktreeRef>, String> {
+        let Some(branch) = task.work_branch.as_deref() else {
+            return Ok(None);
+        };
         // The recorded base stays authoritative for the branch's history; the
         // three are only ever written together, but a row missing them must
         // fall through to the fresh mint that records them.
-        let base_branch = task.base_branch.as_deref()?;
-        let base_sha = task.base_sha.as_deref()?;
+        let (Some(base_branch), Some(base_sha)) =
+            (task.base_branch.as_deref(), task.base_sha.as_deref())
+        else {
+            return Ok(None);
+        };
         // The LOCAL branch specifically — an unqualified lookup would let a
         // same-name tag answer here and the add below would check out a
         // detached HEAD instead of the branch.
         match task_git::local_branch_tip(&root.path, branch).await {
             Ok(Some(_)) => {}
-            _ => return None, // branch gone too — nothing to continue from
+            _ => return Ok(None), // branch gone too — nothing to continue from
         }
         // Prefer the recorded folder row's path so the row binds back to the
         // same workspace entry; fall back to the standard naming.
@@ -2506,7 +2546,27 @@ impl TaskEngine {
             )
         });
         if Path::new(&path).exists() {
-            return None; // something else lives there now
+            return Ok(None); // something else lives there now
+        }
+        // Extensions' `worktree.create.before` (plan §7.6) before re-creating
+        // it: a refusal is final (no fresh mint instead); a path an extension
+        // chose must be free. The path itself while extensions are off.
+        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+            codeg_core::commands::ext_workspace::WorktreeCandidate {
+                folder_id: Some(root.id),
+                repository_path: root.path.clone(),
+                path,
+                branch: branch.to_owned(),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        )
+        .await
+        .map_err(|denied| denied.to_string())?;
+        let path = admitted.path;
+        if admitted.chosen_by_extension && Path::new(&path).exists() {
+            return Err(format!(
+                "worktree add failed: {path} (chosen by an extension) is taken"
+            ));
         }
         if let Err(e) = task_git::worktree_add_existing_branch(&root.path, &path, branch).await {
             tracing::info!(target: "codeg_lib::work_task::engine", 
@@ -2514,7 +2574,7 @@ impl TaskEngine {
                  {branch}: {e}",
                 task.id
             );
-            return None;
+            return Ok(None);
         }
         let wt = match open_worktree_folder_core(&self.db, path.clone(), task.folder_id).await {
             Ok(wt) => wt,
@@ -2527,7 +2587,7 @@ impl TaskEngine {
                      its folder: {e}",
                     task.id
                 );
-                return None;
+                return Ok(None);
             }
         };
         // Re-attach under the ORIGINAL base: the branch's history is diffed
@@ -2548,10 +2608,10 @@ impl TaskEngine {
                 task.id
             );
         }
-        Some(WorktreeRef {
+        Ok(Some(WorktreeRef {
             folder_id: wt.id,
             path: wt.path,
-        })
+        }))
     }
 
     /// The task's recorded worktree, required to exist on disk — the merge

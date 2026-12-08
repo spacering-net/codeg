@@ -3780,8 +3780,10 @@ export async function gitWorktreeAdd(
   path: string,
   branchName: string,
   worktreePath: string
-): Promise<void> {
-  return getTransport().call("git_worktree_add", {
+): Promise<string> {
+  // The path the worktree was created at: an extension's
+  // `worktree.create.before` may choose another (extensions plan §7.6).
+  return getTransport().call<string>("git_worktree_add", {
     path,
     branchName,
     worktreePath,

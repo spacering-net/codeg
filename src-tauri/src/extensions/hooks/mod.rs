@@ -34,6 +34,7 @@ pub mod host_tool;
 pub mod permission;
 pub mod prompt;
 pub mod session;
+pub mod workspace;
 
 use std::sync::Arc;
 

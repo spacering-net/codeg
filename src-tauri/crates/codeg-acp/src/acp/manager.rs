@@ -2232,6 +2232,47 @@ impl ConnectionManager {
             None => None,
         };
 
+        // Extensions' `conversation.create.before` (plan §7.6): when this send
+        // may create the conversation row, its title is asked for here,
+        // before `prompt_lock`; under the lock it is only used (or dropped
+        // for the default title), never asked again. Skipped outright while
+        // no extension handles the hook: no lock, no await.
+        let mut title_admission = None;
+        if conversation_id.is_none()
+            && folder_id.is_some()
+            && codeg_extension::hooks::workspace::workspace_hook_bridge_installed()
+            && codeg_extension::hooks::workspace::workspace_hook_bridge()
+                .wants(codeg_extension::capability::HookEvent::ConversationCreateBefore)
+        {
+            let agent = self
+                .connections
+                .lock()
+                .await
+                .get(conn_id)
+                .map(|conn| conn.agent_type);
+            if let Some(agent) = agent {
+                let shown = admission
+                    .as_ref()
+                    .map_or(blocks.as_slice(), |admitted| admitted.visible.as_slice());
+                title_admission = codeg_core::commands::ext_workspace::conversation_create_before(
+                    codeg_core::commands::ext_workspace::ConversationCandidate {
+                        agent,
+                        folder_id,
+                        kind: if delegation.is_some() {
+                            codeg_extension::hooks::ConversationCreateKind::Delegation
+                        } else {
+                            codeg_extension::hooks::ConversationCreateKind::Regular
+                        },
+                        parent_conversation_id: delegation
+                            .as_ref()
+                            .map(|link| link.parent_conversation_id),
+                        title: delegation_child_title_seed(shown),
+                    },
+                )
+                .await;
+            }
+        }
+
         // Acquire the per-connection prompt lock for the entire link-check
         // + DB write + emit + cmd_tx.send sequence. Two concurrent prompts
         // (multiple browser tabs of the same conversation; chat-channel
@@ -2469,6 +2510,15 @@ impl ConnectionManager {
             }
         };
 
+        // The extensions' title for the row created below (plan §7.6), if
+        // the activations it came from are all still current; `None` keeps
+        // the default title. Synchronous: only the gate is checked.
+        let ext_title = if already_linked {
+            None
+        } else {
+            codeg_core::commands::ext_workspace::use_conversation_title(title_admission.take())
+        };
+
         // CANCELLATION SHIELD around the first link, same shape and for the same
         // reason as `fork_session` below.
         //
@@ -2507,7 +2557,9 @@ impl ConnectionManager {
             // Computed out here so `blocks` stays with the caller for the
             // actual prompt.
             let seed_title = if delegation.is_some() {
-                delegation_child_title_seed(&blocks)
+                ext_title
+                    .clone()
+                    .or_else(|| delegation_child_title_seed(&blocks))
             } else {
                 None
             };
@@ -2771,7 +2823,7 @@ impl ConnectionManager {
         // (session_info_update) replace this later via refresh_auto_title.
         // Delegation children are already seeded at row create.
         let first_prompt_title = if delegation.is_none() {
-            delegation_child_title_seed(&blocks)
+            ext_title.or_else(|| delegation_child_title_seed(&blocks))
         } else {
             None
         };

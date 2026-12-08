@@ -721,6 +721,18 @@ pub async fn create_conversation_core(
     agent_type: AgentType,
     title: Option<String>,
 ) -> Result<i32, AppCommandError> {
+    // Extensions' `conversation.create.before` (plan §7.6): no lock is held
+    // here. The title as given while extensions are off.
+    let title =
+        super::ext_workspace::conversation_title(super::ext_workspace::ConversationCandidate {
+            agent: agent_type,
+            folder_id: Some(folder_id),
+            kind: codeg_extension::hooks::ConversationCreateKind::Regular,
+            parent_conversation_id: None,
+            title: title.clone(),
+        })
+        .await
+        .or(title);
     let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
