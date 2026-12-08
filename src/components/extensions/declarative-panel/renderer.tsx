@@ -585,11 +585,12 @@ function PanelConfirmation({
       pendingConfirmation.action.action,
       pendingConfirmation.action.params
     )
-  useLayoutEffect(() => {
-    if (duplicate && pendingConfirmation !== shelved) {
-      setShelved(pendingConfirmation)
-    }
-  }, [duplicate, pendingConfirmation, shelved])
+  // Remembered during render (React's "storing information from previous
+  // renders"): the duplicate is shelved before anything is committed, so it is
+  // never drawn, not even for one frame.
+  if (duplicate && pendingConfirmation !== shelved) {
+    setShelved(pendingConfirmation)
+  }
   const shown =
     pendingConfirmation != null && !duplicate && pendingConfirmation !== shelved
   const asked = shown ? pendingConfirmation?.action.confirm : undefined

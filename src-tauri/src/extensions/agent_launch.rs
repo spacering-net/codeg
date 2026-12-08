@@ -2310,7 +2310,7 @@ mod tests {
             return;
         }
 
-        let package_json = serde_json::json!({
+        let declared = serde_json::json!({
             "name": "acme-helper",
             "version": "1.2.3",
             "bin": { "acme-helper": "bin/helper.js" },
@@ -2321,7 +2321,7 @@ mod tests {
         });
         let script: &[u8] =
             b"#!/usr/bin/env -S NODE_OPTIONS=--no-warnings node --max-old-space-size=256\nconsole.log('hi')\n";
-        let manifest_bytes = package_json.to_string().into_bytes();
+        let manifest_bytes = declared.to_string().into_bytes();
         let tarball = tgz(&[
             ("package/package.json", manifest_bytes.as_slice(), 0o644),
             ("package/bin/helper.js", script, 0o755),
@@ -2337,7 +2337,7 @@ mod tests {
         };
         let shasum =
             tree_hash::hex_lower(<sha1::Sha1 as sha1::Digest>::digest(&tarball).as_slice());
-        let mut version = package_json.clone();
+        let mut version = declared.clone();
         version["dist"] = serde_json::json!({
             "tarball": format!("{}/acme-helper/-/acme-helper-1.2.3.tgz", server.base),
             "integrity": integrity,

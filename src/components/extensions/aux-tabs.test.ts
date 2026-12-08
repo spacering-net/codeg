@@ -113,11 +113,11 @@ function show(list: ExtensionContributions[], enabled = true) {
 }
 
 function wrapper({ children }: { children: ReactNode }) {
-  return createElement(NextIntlClientProvider, {
-    locale: "en",
-    messages: {},
-    children,
-  })
+  return createElement(
+    NextIntlClientProvider,
+    { locale: "en", messages: {} },
+    children
+  )
 }
 
 beforeEach(() => {

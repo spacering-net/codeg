@@ -5,11 +5,18 @@ import { createInterface } from "node:readline"
 
 type Id = string | number | null
 
+/** The params this server reads; anything else is ignored. */
+interface Params {
+  protocolVersion?: string
+  name?: unknown
+  arguments?: { name?: unknown }
+}
+
 interface Message {
   jsonrpc: "2.0"
   id?: Id
   method?: string
-  params?: any
+  params?: Params
 }
 
 const PROTOCOL_VERSION = "2025-06-18"

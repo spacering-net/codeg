@@ -1,4 +1,3 @@
-/* eslint-disable */
 /**
  * PROVISIONAL: wire types the extension commands answer that the exported
  * schemas do not contain yet (CCR K0b-rt-1 asks `frontend.schema.json` to

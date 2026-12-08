@@ -2900,12 +2900,13 @@ const ConversationTabView = memo(function ConversationTabView({
   )
   const renderUserTurnFooter = useMemo(() => {
     if (!promptTraces.promptRewrites?.size && !hasAppendedText) return null
-    return (group: ResolvedMessageGroup) => (
+    const renderFooter = (group: ResolvedMessageGroup) => (
       <UserTurnExtensionNotes
         conversationId={effectiveConversationId}
         turnId={group.id}
       />
     )
+    return renderFooter
   }, [promptTraces.promptRewrites, hasAppendedText, effectiveConversationId])
 
   const messageListNode = (

@@ -1360,7 +1360,6 @@ fn read_package_file(
 mod tests {
     use super::*;
 
-    use base64::Engine as _;
     use codeg_extension::contrib::PanelStatePatch;
     use codeg_extension::gate::ExpectedActivation;
     use codeg_extension::testing::{

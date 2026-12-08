@@ -12,7 +12,9 @@ describe("mock-transport", () => {
     const backend = createMockTransport()
     backend.answer("extensions_list", [])
     backend.answerOnce("extensions_list", [{ instance: "acme.board" }])
-    backend.answer("extensions_get", (args) => ({ echoed: args.instance }))
+    backend.answer("extensions_get", (args: Record<string, unknown>) => ({
+      echoed: args.instance,
+    }))
     expect(await backend.call("extensions_list")).toEqual([
       { instance: "acme.board" },
     ])

@@ -215,7 +215,11 @@ function rootDefinitions(schemas, defs) {
     if (schema.title in defs) {
       // Another file (frontend.schema.json) can carry the same type in its
       // `$defs`; that is fine as long as both say the same thing.
-      const withoutTitle = ({ title: _title, ...rest }) => rest
+      const withoutTitle = (value) => {
+        const rest = { ...value }
+        delete rest.title
+        return rest
+      }
       if (
         JSON.stringify(withoutTitle(root)) !==
         JSON.stringify(withoutTitle(defs[schema.title]))
