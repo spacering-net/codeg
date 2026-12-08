@@ -1908,24 +1908,21 @@ pub async fn create_ask_conversation_core(
     // Extensions' `conversation.create.before` (plan §7.6): an ask is a
     // conversation of its own (no parent shown, as in `conversation.created`).
     // No lock is held here; the title as given while extensions are off.
-    // Read right before the insert; the guard is held until it is done.
+    // Asked before anything is placed; read right before the insert (after
+    // the parent and folder checks), the guard held until it is done.
     let ext_title = codeg_core::commands::ext_workspace::new_conversation_title(
         agent_type,
         Some(folder_id),
         title.as_deref(),
     )
     .await;
+    let placement = conversation_service::prepare_ask(conn, parent_conversation_id, folder_id)
+        .await
+        .map_err(AppCommandError::from)?;
     let title = codeg_core::commands::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model = conversation_service::create_ask(
-        conn,
-        parent_conversation_id,
-        folder_id,
-        agent_type,
-        title,
-        git_branch,
-    )
-    .await
-    .map_err(AppCommandError::from)?;
+    let model = conversation_service::insert_ask(conn, placement, agent_type, title, git_branch)
+        .await
+        .map_err(AppCommandError::from)?;
     drop(ext_title);
     // A new conversation for extensions too: an ask is opened by the user,
     // from a selection in a conversation they are looking at.

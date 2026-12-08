@@ -175,7 +175,8 @@ pub async fn create_with_delegation(
 /// ask hangs off the ask it was asked from, the one conversation the user can
 /// still see it under.
 ///
-/// A retired hidden chat folder is revived rather than refused (see the body).
+/// A retired hidden chat folder is revived rather than refused (see
+/// [`prepare_ask`]).
 #[codeg_macros::boxed_async]
 pub async fn create_ask(
     conn: &DatabaseConnection,
@@ -185,6 +186,31 @@ pub async fn create_ask(
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
+    let placement = prepare_ask(conn, parent_conversation_id, folder_id).await?;
+    insert_ask(conn, placement, agent_type, title, git_branch).await
+}
+
+/// Where an ask conversation goes, as [`create_ask`] settles it before the
+/// insert: [`prepare_ask`] then [`insert_ask`], for a caller with something
+/// to settle right before the row is written (extensions' title, read at
+/// the insert).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskPlacement {
+    folder_id: i32,
+    // The conversation the ask hangs off.
+    root_id: i32,
+    in_chat_folder: bool,
+}
+
+/// The first half of [`create_ask`]: checks the parent and the folder,
+/// picks the conversation the ask hangs off, and revives a retired hidden
+/// chat folder. Writes no conversation row.
+#[codeg_macros::boxed_async]
+pub async fn prepare_ask(
+    conn: &DatabaseConnection,
+    parent_conversation_id: i32,
+    folder_id: i32,
+) -> Result<AskPlacement, DbError> {
     let parent = conversation::Entity::find_by_id(parent_conversation_id)
         .filter(conversation::Column::DeletedAt.is_null())
         .one(conn)
@@ -220,6 +246,28 @@ pub async fn create_ask(
         }
         crate::db::service::folder_service::revive_chat_folder(conn, folder_id).await?;
     }
+    Ok(AskPlacement {
+        folder_id,
+        root_id,
+        in_chat_folder,
+    })
+}
+
+/// The second half of [`create_ask`]: writes the ask row where
+/// [`prepare_ask`] placed it. The row's first statement is the insert.
+#[codeg_macros::boxed_async]
+pub async fn insert_ask(
+    conn: &DatabaseConnection,
+    placement: AskPlacement,
+    agent_type: AgentType,
+    title: Option<String>,
+    git_branch: Option<String>,
+) -> Result<conversation::Model, DbError> {
+    let AskPlacement {
+        folder_id,
+        root_id,
+        in_chat_folder,
+    } = placement;
     let row = create_inner(
         conn,
         folder_id,
@@ -232,10 +280,10 @@ pub async fn create_ask(
     )
     .await?;
     // The same race against the chat folder's retirement: a retirement that
-    // ran between the revive above and the insert found the folder empty. One
-    // that runs after the insert sees this row and leaves the folder alone
-    // (`retire_folder_if_unused` is a single conditional statement), so one
-    // more revive settles it.
+    // ran between the revive in `prepare_ask` and the insert found the folder
+    // empty. One that runs after the insert sees this row and leaves the
+    // folder alone (`retire_folder_if_unused` is a single conditional
+    // statement), so one more revive settles it.
     if in_chat_folder {
         crate::db::service::folder_service::revive_chat_folder(conn, folder_id).await?;
     }
