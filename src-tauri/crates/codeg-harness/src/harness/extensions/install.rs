@@ -521,7 +521,19 @@ async fn commit(
     let lease = transition::acquire(ctx, &instance, op).await?;
     // Before anything is written or drained (E2Efix5): the hook chain waits
     // for the instance while nothing of it is current, for the hooks the
-    // staged manifest declares and its grants allow.
+    // staged manifest declares and its grants allow. Only when it is meant
+    // to run afterwards (a fresh install, or an enabled record without a
+    // stop intent or a suspension): an update of a stopped extension starts
+    // nothing, and its policy must not stop anything meanwhile.
+    let runs = match store::load_records(ctx).await {
+        Ok(records) => match records.get(&pending.staged.manifest.id) {
+            None => true,
+            Some(record) => {
+                record.enabled && record.stop_intent.is_none() && record.suspension.is_none()
+            }
+        },
+        Err(_) => false,
+    };
     let coming = ActivationSpec {
         instance: instance.clone(),
         revision: Revision::Installed {
@@ -536,7 +548,9 @@ async fn commit(
         settings: LaunchSettings::default(),
         mode: RunMode::Normal,
     };
-    transition::note_switch(ctx, &lease, Some(&coming));
+    if runs {
+        transition::note_switch(ctx, &lease, Some(&coming));
+    }
     transition::set_switch_target(ctx, &lease, pending.staged.manifest.version.to_string());
     transition::announce(ctx, Some(&instance));
     // Reinstalling the same tree may replace a damaged directory: what runs

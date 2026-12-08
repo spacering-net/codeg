@@ -776,11 +776,12 @@ pub(super) async fn drain(
             instance: instance.to_string(),
         });
     }
-    if !is_stop_reason(reason) {
-        // A reload, restart, update or settings drain is followed by a new
-        // start (or ends the switch): noted before the revocation, so the
-        // hook chain never finds the instance missing in between, and a
-        // failure until something runs again (E2Efix5).
+    if !is_stop_reason(reason) && current_activation(ctx, instance).is_some() {
+        // A reload, restart, update or settings drain of what runs is
+        // followed by a new start (or ends the switch): noted before the
+        // revocation, so the hook chain never finds the instance missing in
+        // between, and a failure until something runs again (E2Efix5).
+        // Nothing running: nothing to take down, nothing to note.
         note_switch(ctx, lease, None);
         settle_switch(lease, SwitchEnd::Failed);
     }

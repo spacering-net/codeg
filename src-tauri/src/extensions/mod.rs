@@ -439,6 +439,12 @@ impl ExtensionHost {
                 coordinator.switch_failed(instance, serial)
             })
         };
+        let switch_came_back: SwitchFailedLookup = {
+            let coordinator = Arc::clone(&coordinator);
+            Arc::new(move |instance: &codeg_extension::InstanceId, serial: u64| {
+                coordinator.switch_came_back(instance, serial)
+            })
+        };
         // With the switch on, the extensions start right after construction
         // (`start`): until then nobody knows who will take part.
         let (booting, booting_now) = watch::channel(switch.is_on());
@@ -453,6 +459,7 @@ impl ExtensionHost {
             stopped,
             switching,
             switch_failed,
+            switch_came_back,
             booting: booting_now,
             auto_answer: Arc::clone(&auto_answer),
             logs: Arc::clone(&log_sink),

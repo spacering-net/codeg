@@ -362,8 +362,9 @@ pub(super) struct StandIn {
 /// Of the state switches a chain waited for (`seen`), those that take part
 /// through their stand-in, given the activations it took (`set`, read
 /// before this): one `set` has no entry for that ended
-/// `SwitchEnd::Failed`, or that is still noted now that the wait is over
-/// (plan §7.1: waited for at most 5 s, then `onError`). One that ended
+/// `SwitchEnd::Failed`, or that is still noted, or whose start published
+/// only after the snapshot (and was not stopped since), now that the wait
+/// is over (plan §7.1: waited for at most 5 s, then `onError`). One that ended
 /// otherwise (a stop took it over, the eligibility check refused it) takes
 /// no part; one whose instance `set` has (the old activation, the new start
 /// or the new activation) takes part as that. A switch without a stand-in
@@ -394,11 +395,12 @@ fn switch_failures(
         {
             continue;
         }
-        // Still noted: not through in time. (One that came back after the
-        // snapshot moved the board, and the snapshot was taken again.)
+        // Still noted, or back only after the chain's snapshot (whether or
+        // not it was released since): not through in time.
         let message = if noted
             .iter()
             .any(|now| now.instance == instance && now.serial == serial)
+            || (deps.switch_came_back.as_ref())(&instance, serial)
         {
             format!(
                 "the extension was restarting (reload, update or enable) and did not start again within {} s",
@@ -962,28 +964,18 @@ impl ChainRun {
         let auto_answer_only = self.auto_answer_only;
         let instance = participant.active.instance();
         let admit = move || !auto_answer_only || chain.auto_answers(instance);
-        // A stand-in (E2Efix5): whatever of its instance is current at its
-        // turn decides (the policy in force now, a dependency like any);
-        // nothing current, it fails while its switch still stands, else it
-        // takes no part.
-        let current: Participant;
-        let (participant, stand_in_failure) = match self
+        // A stand-in (E2Efix5): never asked; it fails while its switch still
+        // stands (with its own `onError`), else it takes no part.
+        let stand_in_failure = match self
             .stand_ins
             .iter()
             .find(|stand_in| stand_in.activation == participant.active.activation)
         {
-            None => (participant, None),
-            Some(stand_in) => match current_participant(chain.deps(), instance, payload.event()) {
-                Some(Some(found)) => {
-                    current = found;
-                    (&current, None)
-                }
-                Some(None) => return Step::Skipped,
-                None if stand_in_holds(chain.deps(), instance, stand_in) => {
-                    (participant, Some(stand_in.message.clone()))
-                }
-                None => return Step::Skipped,
-            },
+            None => None,
+            Some(stand_in) if stand_in_holds(chain.deps(), instance, stand_in) => {
+                Some(stand_in.message.clone())
+            }
+            Some(_) => return Step::Skipped,
         };
         let activation = &participant.active.activation;
         let pending = self.pending.contains(activation);
@@ -1070,31 +1062,19 @@ impl ChainRun {
     }
 }
 
-/// Whether `stand_in`'s failure still stands at its turn (nothing of
-/// `instance` is current then): its switch is still noted, or ended
-/// failed. One ended `Done` with nothing current was ended by a stop (or
-/// refused by the eligibility check) after the wait: the stand-in takes no
-/// part.
+/// Whether `stand_in`'s failure still stands at its turn: its switch is
+/// still noted, or ended failed, or came back late (its start published and
+/// no stop ended that activation since: it was not there within the wait,
+/// so its `onError` applies, plan §7.1). One ended otherwise — a stop took
+/// it over, or the eligibility check refused it — takes no part. All of it
+/// is about this switch (by serial), never a later activation of the
+/// instance.
 fn stand_in_holds(deps: &HookChainDeps, instance: &InstanceId, stand_in: &StandIn) -> bool {
     (deps.switching.as_ref())()
         .iter()
         .any(|switch| switch.instance == *instance && switch.serial == stand_in.serial)
         || (deps.switch_failed.as_ref())(instance, stand_in.serial)
-}
-
-/// The activation of `instance` current now (on the board and valid in the
-/// gate), as a participant of `event` (`Some(None)` when it does not take
-/// part); `None` when nothing of it is current.
-fn current_participant(
-    deps: &HookChainDeps,
-    instance: &InstanceId,
-    event: HookEvent,
-) -> Option<Option<Participant>> {
-    let set = deps.activations.current();
-    let active = set
-        .get(instance)
-        .filter(|active| deps.gate.is_valid(&active.activation))?;
-    Some(participant_of(Arc::clone(active), event, &deps.handlers))
+        || (deps.switch_came_back.as_ref())(instance, stand_in.serial)
 }
 
 #[cfg(test)]

@@ -119,6 +119,10 @@ pub struct HookChainDeps {
     /// Which of the switches a chain waited for ended failed: their
     /// `onError` applies.
     pub switch_failed: SwitchFailedLookup,
+    /// Which of the switches a chain waited for came back (their start
+    /// published an activation no stop ended since), maybe too late for it:
+    /// past the wait, their `onError` applies (`Coordinator::switch_came_back`).
+    pub switch_came_back: SwitchFailedLookup,
     /// `true` while Codeg's own start of the enabled extensions runs (the
     /// installer's startup, which activates them one after another): a chain
     /// that begins meanwhile waits for it, at most
@@ -367,6 +371,7 @@ mod tests {
         stopped: Arc<Mutex<Vec<ActivationRef>>>,
         switching: Arc<Mutex<Vec<SwitchInProgress>>>,
         failed_switches: Arc<Mutex<Vec<(InstanceId, u64)>>>,
+        came_back: Arc<Mutex<Vec<(InstanceId, u64)>>>,
         last_switch: Mutex<u64>,
         booting: watch::Sender<bool>,
         pub(super) chain: Arc<HookChain>,
@@ -396,6 +401,8 @@ mod tests {
             let lookup_switching = Arc::clone(&switching);
             let failed_switches: Arc<Mutex<Vec<(InstanceId, u64)>>> = Arc::default();
             let lookup_failed_switches = Arc::clone(&failed_switches);
+            let came_back: Arc<Mutex<Vec<(InstanceId, u64)>>> = Arc::default();
+            let lookup_came_back = Arc::clone(&came_back);
             let (booting, booting_now) = watch::channel(false);
             let chain = HookChain::new(HookChainDeps {
                 switch: switch.clone(),
@@ -418,6 +425,11 @@ mod tests {
                         .iter()
                         .any(|(failed, at)| failed == instance && *at == serial)
                 }),
+                switch_came_back: Arc::new(move |instance: &InstanceId, serial: u64| -> bool {
+                    lock(&lookup_came_back)
+                        .iter()
+                        .any(|(back, at)| back == instance && *at == serial)
+                }),
                 booting: booting_now,
                 auto_answer: Arc::new(move |instance: &InstanceId| -> bool {
                     !lock(&lookup_off).contains(instance)
@@ -437,6 +449,7 @@ mod tests {
                 stopped,
                 switching,
                 failed_switches,
+                came_back,
                 last_switch: Mutex::new(0),
                 booting,
                 chain,
@@ -512,6 +525,12 @@ mod tests {
             if failed {
                 lock(&self.failed_switches).push((instance.clone(), serial));
             }
+        }
+
+        /// The switch `serial` of `instance` published its start (as the
+        /// coordinator records it).
+        pub(super) fn switch_came_back(&self, instance: &InstanceId, serial: u64) {
+            lock(&self.came_back).push((instance.clone(), serial));
         }
 
         /// Whether Codeg's own start of the extensions runs.
@@ -1539,7 +1558,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn hooks_switch_back_after_the_wait_is_asked_at_its_turn() {
+    async fn hooks_switch_back_only_after_the_wait_counts_by_on_error() {
         let fx = Fixture::new();
         let a = fx.add(prompt_ext("acme.a"));
         fx.runtime(&a)
@@ -1550,7 +1569,8 @@ mod tests {
 
         let chain = Arc::clone(&fx.chain);
         let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
-        // Not through in five seconds; it comes back while acme.a works.
+        // Not through in five seconds; it comes back (and is released)
+        // while acme.a works.
         tokio::time::sleep(Duration::from_millis(5500)).await;
         let next = next_of(&old);
         assert!(fx
@@ -1558,20 +1578,18 @@ mod tests {
             .publish(next.activation.clone(), || Ok::<(), ()>(()))
             .is_ok());
         let next = fx.add(next);
-        fx.runtime(&next)
-            .reply(HOOK_RUN, json!({ "deny": { "reason": "blocked" } }));
+        fx.switch_came_back(&instance, serial);
         fx.end_switch(&instance, serial, false);
         let result = running.await.expect("the chain task");
 
-        // What is current at its turn decides, and the result hangs on it.
+        // Too late for this chain: its `onError` applies, and the result
+        // does not hang on the activation the chain never asked.
         assert_eq!(
-            result.deny,
-            Some(HookDenial {
-                instance: instance.clone(),
-                reason: "blocked".to_owned(),
-            })
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&instance)
         );
-        assert!(result.deps.contains(&next));
+        assert!(fx.runtime(&next).requests().is_empty());
+        assert!(!result.deps.contains(&next));
         assert!(!result.deps.contains(&old.activation));
     }
 
