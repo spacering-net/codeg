@@ -94,6 +94,15 @@ pub struct WorkTaskInfo {
     /// `None` = no draft (the comment is then the outcome line alone).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub writeback_drafts: Option<std::collections::BTreeMap<i64, String>>,
+    /// The extension instance that created this task with `tasks/create`
+    /// (`InstanceId`'s display form: `acme.board`, `dev:acme.board`). `None`
+    /// = not an extension's task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ext_instance: Option<String>,
+    /// What the creating extension said the task is about (an issue key and
+    /// its address), parsed from the row's JSON. Display only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ext_source: Option<WorkTaskExtSource>,
     /// Latest `agent_progress` milestone OF THIS GENERATION (filled by `list`
     /// for live tasks only — the card's realtime progress line). Scoped by
     /// `run_seq`: a retry, a follow-up and a merge each start a new one, and
@@ -191,6 +200,35 @@ impl WorkTaskSource {
     }
 }
 
+/// What an extension said a task it created is about: `WEB-142 · Jira`,
+/// linking to the issue. Validated by the extension gateway before it is
+/// stored (label up to 40 characters, key up to 80 printable ones, an
+/// http(s) url up to 2 KB); shown on the card and the detail, and named in
+/// one line of the pull request body. Mirrors `src/lib/types.ts`
+/// (`WorkTaskExtSource`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkTaskExtSource {
+    /// What the source is called (`Jira`).
+    pub label: String,
+    /// The item's key there (`WEB-142`).
+    pub key: String,
+    /// Where the item is (http or https).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Internal-only extension provenance handed to
+/// `work_task_service::create_for_extension` by the extension gateway. Not a
+/// wire type: no request DTO carries it, so neither the board nor an
+/// extension can mint or omit it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkTaskExtOrigin {
+    /// The calling extension instance (`InstanceId`'s display form).
+    pub instance: String,
+    /// What the extension said the task is about, validated.
+    pub source: Option<WorkTaskExtSource>,
+}
+
 /// Wire DTO for a saved task template: a display name plus the title seed and
 /// the same opaque `WorkTaskConfig` snapshot a task row stores.
 #[derive(Debug, Clone, Serialize)]
@@ -266,6 +304,40 @@ pub struct WorkTaskConfig {
     /// it from a client payload.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_config_frozen: bool,
+    /// The start of the task's work branch an extension asked for
+    /// (`tasks/create.branchHint`, validated there): the worktree branch is
+    /// `{branch_hint}-{branch_suffix}` instead of `task/{id}`. `None` — every
+    /// other task — keeps `task/{id}`. Like `deliverable`, no editor shows it
+    /// and an edit that omits it keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_hint: Option<String>,
+    /// Six random `[a-z0-9]` characters drawn once when a task with a
+    /// `branch_hint` is created and fixed from then on (retries and edits
+    /// keep it), so two installations handling the same issue never push the
+    /// same branch. Not the task id: ids are per database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_suffix: Option<String>,
+}
+
+impl WorkTaskConfig {
+    /// The work branch a task with this config asks for: `{hint}-{suffix}`
+    /// when an extension gave a branch hint, else `task/{id}`.
+    pub fn work_branch_name(&self, task_id: i32) -> String {
+        let hint = self
+            .branch_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty());
+        let suffix = self
+            .branch_suffix
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (hint, suffix) {
+            (Some(hint), Some(suffix)) => format!("{hint}-{suffix}"),
+            _ => format!("task/{task_id}"),
+        }
+    }
 }
 
 /// What [`WorkTaskInfo::conversation_selection`] reports.

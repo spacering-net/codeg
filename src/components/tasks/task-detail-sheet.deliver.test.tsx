@@ -237,4 +237,31 @@ describe("task drawer pull-request delivery", () => {
       screen.getByTitle("https://gitlab.com/acme/app/-/merge_requests/5")
     ).toBeInTheDocument()
   })
+
+  // An extension's task is an ordinary local task to the delivery; the drawer
+  // names what it is about, out to it, and which extension made it.
+  it("treats an extension's task as an ordinary one and names its source", async () => {
+    folderForgeRemote.mockResolvedValue(remote())
+    mount(
+      task({
+        ext_instance: "acme.jira",
+        ext_source: {
+          label: "Jira",
+          key: "WEB-142",
+          url: "https://acme.atlassian.net/browse/WEB-142",
+        },
+      })
+    )
+    await waitFor(() => expect(button("Open pull request")).not.toBeNull())
+    const link = screen.getByTitle("https://acme.atlassian.net/browse/WEB-142")
+    expect(link).toHaveAttribute(
+      "href",
+      "https://acme.atlassian.net/browse/WEB-142"
+    )
+    expect(link).toHaveTextContent("WEB-142")
+    expect(link).toHaveTextContent("Jira")
+    expect(
+      screen.getByText("Created by the extension acme.jira")
+    ).toBeInTheDocument()
+  })
 })

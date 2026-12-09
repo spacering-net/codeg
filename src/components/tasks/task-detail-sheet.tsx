@@ -1412,6 +1412,44 @@ export function TaskDetailSheet({
                       </ul>
                     </InfoRow>
                   ) : null}
+                  {/* What the extension that created the task said it is
+                      about, out to it when it gave an address. */}
+                  {task.ext_source ? (
+                    <InfoRow label={t("detailSource")}>
+                      <span className="flex min-w-0 flex-col gap-0.5">
+                        {task.ext_source.url ? (
+                          <BrowserLink
+                            href={task.ext_source.url}
+                            className="inline-flex max-w-full items-baseline gap-1.5 underline-offset-2 hover:underline"
+                            title={task.ext_source.url}
+                          >
+                            <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
+                              {task.ext_source.key}
+                            </span>
+                            <span className="truncate">
+                              {task.ext_source.label}
+                            </span>
+                          </BrowserLink>
+                        ) : (
+                          <span className="inline-flex max-w-full items-baseline gap-1.5">
+                            <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
+                              {task.ext_source.key}
+                            </span>
+                            <span className="truncate">
+                              {task.ext_source.label}
+                            </span>
+                          </span>
+                        )}
+                        {task.ext_instance ? (
+                          <span className="truncate text-[0.6875rem] text-muted-foreground">
+                            {t("detailExtSourceBy", {
+                              extension: task.ext_instance,
+                            })}
+                          </span>
+                        ) : null}
+                      </span>
+                    </InfoRow>
+                  ) : null}
                   {task.work_branch ? (
                     <InfoRow label={t("detailBranch")}>
                       <span className="inline-flex min-w-0 max-w-full items-center gap-1 font-mono text-[0.6875rem]">

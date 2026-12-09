@@ -6725,6 +6725,7 @@
     "detailInfo": "Details",
     "detailBranch": "Branch",
     "detailSource": "Quelle",
+    "detailExtSourceBy": "Von der Erweiterung {extension} erstellt",
     "detailMergeCommit": "Merge-Commit",
     "detailChanges": "Änderungen",
     "detailScheduled": "Geplanter Start",
@@ -13785,6 +13786,14 @@
         "description": "Seine Seite hat innerhalb von {seconds} Sekunden keine Verbindung zu Codeg geöffnet. Ein Panel, das diese Verbindung nicht nutzt, kann diesen Hinweis ignorieren.",
         "proxyHint": "Wenn Codeg hinter einem authentifizierenden Proxy (etwa Cloudflare Access) läuft, blockiert der Proxy möglicherweise die Dateien des Panels. Lass GET-Anfragen an {path} ohne die Anmeldung des Proxys durch: Jede trägt ihr eigenes kurzlebiges Zugriffstoken, und die Antworten sind in einer Sandbox isoliert.",
         "dismiss": "Ausblenden"
+      },
+      "openUrl": {
+        "title": "Diesen Link öffnen?",
+        "description": "{name} möchte diese Adresse außerhalb von Codeg öffnen:",
+        "always": "Öffnen von {origin} immer erlauben",
+        "open": "Öffnen",
+        "cancel": "Abbrechen",
+        "rememberFailed": "Diese Website konnte nicht gespeichert werden; beim nächsten Mal wird erneut gefragt"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "Ort",
         "about": "Info",
         "readmeMore": "Alles anzeigen",
-        "readmeLess": "Weniger anzeigen"
+        "readmeLess": "Weniger anzeigen",
+        "allowedSites": {
+          "label": "Erlaubte Websites",
+          "hint": "Seine Panels öffnen Links zu diesen Websites ohne Nachfrage.",
+          "remove": "{origin} nicht mehr erlauben",
+          "removeFailed": "Die Website konnte nicht entfernt werden"
+        }
       },
       "install": {
         "title": "Erweiterung installieren",
@@ -14387,7 +14402,9 @@
         "noComposer": "Es gibt kein Nachrichtenfeld zum Ausfüllen",
         "copied": "Kopiert",
         "copyFailed": "Kopieren fehlgeschlagen",
-        "unsupportedUrl": "Dieser Link lässt sich nicht öffnen"
+        "unsupportedUrl": "Dieser Link lässt sich nicht öffnen",
+        "launchTooLarge": "Die Startdaten des Panels sind zu groß (höchstens 4 KB)",
+        "launchFailed": "Dieses Panel kann hier nicht geöffnet werden"
       },
       "confirm": {
         "confirm": "Bestätigen",

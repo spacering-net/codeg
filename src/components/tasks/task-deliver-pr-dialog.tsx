@@ -685,6 +685,7 @@ export function TaskDeliverPrDialog({
                               closes: several
                                 ? new Set(fixedCloses ?? pickedCloses)
                                 : new Set(items.map((item) => item.number)),
+                              source: task.ext_source ?? null,
                             })
                           : null}
                       </pre>

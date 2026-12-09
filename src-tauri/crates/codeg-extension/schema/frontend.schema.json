@@ -521,6 +521,48 @@
       }
     },
     {
+      "name": "extensions_open_url_origins",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        }
+      },
+      "required": [
+        "instance"
+      ],
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "extensions_set_open_url_origin",
+      "params": {
+        "instance": {
+          "$ref": "#/$defs/InstanceId"
+        },
+        "origin": {
+          "type": "string"
+        },
+        "allowed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "instance",
+        "origin",
+        "allowed"
+      ],
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    {
       "name": "extensions_sources_get",
       "params": {},
       "required": [],

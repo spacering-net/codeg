@@ -6725,6 +6725,7 @@
     "detailInfo": "Details",
     "detailBranch": "Branch",
     "detailSource": "Source",
+    "detailExtSourceBy": "Created by the extension {extension}",
     "detailMergeCommit": "Merge commit",
     "detailChanges": "Changes",
     "detailScheduled": "Scheduled start",
@@ -13785,6 +13786,14 @@
         "description": "Its page has not opened its connection to Codeg within {seconds} seconds. A panel that does not use the connection can ignore this.",
         "proxyHint": "If Codeg is behind an authenticating proxy (such as Cloudflare Access), the proxy may be blocking the panel's files. Let GET requests to {path} through without the proxy's sign-in: each one carries its own short-lived access token, and the responses are sandboxed.",
         "dismiss": "Dismiss"
+      },
+      "openUrl": {
+        "title": "Open this link?",
+        "description": "{name} wants to open this address outside Codeg:",
+        "always": "Always allow opening {origin}",
+        "open": "Open",
+        "cancel": "Cancel",
+        "rememberFailed": "Could not remember this site; it will be asked again next time"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "Location",
         "about": "About",
         "readmeMore": "Show all",
-        "readmeLess": "Show less"
+        "readmeLess": "Show less",
+        "allowedSites": {
+          "label": "Allowed sites",
+          "hint": "Its panels open links to these sites without asking.",
+          "remove": "Stop allowing {origin}",
+          "removeFailed": "Could not remove the site"
+        }
       },
       "install": {
         "title": "Install extension",
@@ -14387,7 +14402,9 @@
         "noComposer": "There is no message box to fill",
         "copied": "Copied",
         "copyFailed": "Could not copy",
-        "unsupportedUrl": "This link can't be opened"
+        "unsupportedUrl": "This link can't be opened",
+        "launchTooLarge": "The panel's launch data is too large (at most 4 KB)",
+        "launchFailed": "That panel can't be opened here"
       },
       "confirm": {
         "confirm": "Confirm",

@@ -341,10 +341,13 @@ impl EventProjection {
                 previous_status,
                 deleted,
             } => {
+                // Read in every case: the row also says which extension made
+                // the task (`createdBy`, `source`): one primary-key lookup.
+                let row = self.read_task(task_id).await;
                 let (folder_id, status) = match (folder_id, status) {
                     (Some(folder_id), Some(status)) => (folder_id, status),
                     (folder_id, status) => {
-                        let row = self.read_task(task_id).await?;
+                        let row = row.as_ref()?;
                         if !deleted && row.deleted_at.is_some() {
                             return None;
                         }
@@ -355,6 +358,15 @@ impl EventProjection {
                 };
                 // The stored `canceled` maps to `cancelled` here.
                 let status = TaskStatus::from_internal(&status)?;
+                let (source, created_by) = row
+                    .as_ref()
+                    .map(|row| {
+                        crate::extensions::gateway::methods::tasks::row_extension_origin(
+                            row.ext_instance.as_deref(),
+                            row.ext_source.as_deref(),
+                        )
+                    })
+                    .unwrap_or_default();
                 Some(ExtensionEvent::TaskChanged(TaskChangedEvent {
                     task_id: task_id.to_string(),
                     folder_id: folder_id.to_string(),
@@ -367,6 +379,8 @@ impl EventProjection {
                     previous_status: previous_status
                         .as_deref()
                         .and_then(TaskStatus::from_internal),
+                    source,
+                    created_by,
                 }))
             }
             BackendEvent::AutomationRunStarted {
@@ -2551,6 +2565,8 @@ mod tests {
                 change: TaskChangeKind::Updated,
                 status: TaskStatus::Todo,
                 previous_status: Some(TaskStatus::Cancelled),
+                source: None,
+                created_by: None,
             }))
         );
 
@@ -2566,6 +2582,89 @@ mod tests {
             })
             .await;
         assert_eq!(missing, None);
+    }
+
+    /// A task an extension created says so on every change — also when the
+    /// engine already named the folder and status — so the extension can
+    /// pick out its own without a `tasks/get` each time.
+    #[tokio::test]
+    async fn events_backend_task_changed_names_the_creating_extension() {
+        let h = harness(true).await;
+        let folder_id = seed_folder(&h.db, "/tmp/codeg-ev-ext-task").await;
+        let task = crate::db::service::work_task_service::create_for_extension(
+            &h.db.conn,
+            crate::models::WorkTaskDraft {
+                folder_id,
+                title: "WEB-142 fix".to_owned(),
+                config: json!({
+                    "display_text": "do the thing",
+                    "prompt_blocks": [{ "type": "text", "text": "do the thing" }],
+                }),
+            },
+            &crate::models::WorkTaskExtOrigin {
+                instance: "dev:acme.jira".to_owned(),
+                source: Some(crate::models::WorkTaskExtSource {
+                    label: "Jira".to_owned(),
+                    key: "WEB-142".to_owned(),
+                    url: Some("https://acme.atlassian.net/browse/WEB-142".to_owned()),
+                }),
+            },
+        )
+        .await
+        .expect("task");
+
+        let projected = h
+            .projection
+            .project_backend(BackendEvent::TaskChanged {
+                task_id: task.id,
+                folder_id: Some(folder_id),
+                status: Some("running".to_owned()),
+                previous_status: Some("preparing".to_owned()),
+                deleted: false,
+            })
+            .await;
+        let Some(ExtensionEvent::TaskChanged(event)) = projected else {
+            panic!("a task.changed event, got {projected:?}");
+        };
+        assert_eq!(
+            serde_json::to_value(&event).expect("serialize")["createdBy"],
+            json!({ "extension": "acme.jira", "instance": "dev:acme.jira" })
+        );
+        assert_eq!(
+            serde_json::to_value(&event).expect("serialize")["source"],
+            json!({
+                "label": "Jira",
+                "key": "WEB-142",
+                "url": "https://acme.atlassian.net/browse/WEB-142"
+            })
+        );
+
+        // A task made any other way carries neither.
+        let plain = crate::db::service::work_task_service::create(
+            &h.db.conn,
+            crate::models::WorkTaskDraft {
+                folder_id,
+                title: "plain".to_owned(),
+                config: json!({ "display_text": "x", "prompt_blocks": [] }),
+            },
+        )
+        .await
+        .expect("plain task");
+        let projected = h
+            .projection
+            .project_backend(BackendEvent::TaskChanged {
+                task_id: plain.id,
+                folder_id: Some(folder_id),
+                status: Some("todo".to_owned()),
+                previous_status: None,
+                deleted: false,
+            })
+            .await;
+        let Some(ExtensionEvent::TaskChanged(event)) = projected else {
+            panic!("a task.changed event, got {projected:?}");
+        };
+        assert_eq!(event.source, None);
+        assert_eq!(event.created_by, None);
     }
 
     #[tokio::test]

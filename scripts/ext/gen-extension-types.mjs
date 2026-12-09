@@ -12,8 +12,11 @@
 // `frontend.schema.json` lists the extension commands (`x-codeg-commands`:
 // `{name, params, result}`) and the frontend events (`x-codeg-events`:
 // `{name, payload}`), they also become `ExtensionCommandMap` and
-// `ExtensionEventMap`. The output is formatted with the repository's
-// Prettier settings, so `--check` compares like with like.
+// `ExtensionEventMap`. Two constants come along: `CODEG_API_VERSION`
+// (`api.schema.json`'s `x-codeg-api`) and `FRAME_WINDOW_METHODS` (the names
+// in `frame.schema.json`'s `x-codeg-window-calls`). The output is formatted
+// with the repository's Prettier settings, so `--check` compares like with
+// like.
 
 import { access, readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -200,6 +203,27 @@ function frontendMaps(frontend) {
   return extra
 }
 
+/** The contract's constants the frontend needs at run time. */
+function contractConstants(schemas) {
+  const schemaOf = (file) => schemas.find((s) => s.file === file)?.schema ?? {}
+  const api = schemaOf("api.schema.json")["x-codeg-api"]
+  const calls = schemaOf("frame.schema.json")["x-codeg-window-calls"] ?? []
+  let out = ""
+  if (api) {
+    out +=
+      "\n/** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR`" +
+      " and `API_MINOR`. */\n" +
+      `export const CODEG_API_VERSION: ApiVersion = ${JSON.stringify(api)}\n`
+  }
+  out +=
+    "\n/** The methods the Codeg window answers for a frame itself" +
+    " (`x-codeg-window-calls`). */\n" +
+    `export const FRAME_WINDOW_METHODS = ${JSON.stringify(
+      calls.map((call) => call.name)
+    )} as const\n`
+  return out
+}
+
 /** A file whose root is itself a type (manifest.schema.json's `Manifest`)
  *  contributes that type under its `title`. */
 function rootDefinitions(schemas, defs) {
@@ -291,7 +315,8 @@ async function generate({ schemaDir, out }) {
     ? '\n// Not exported by the schemas yet.\nexport type * from "./types.pending"\n'
     : ""
   const config = (await prettier.resolveConfig(out)) ?? {}
-  return prettier.format(`${BANNER}\n${withoutRoot}${tail}`, {
+  const constants = contractConstants(schemas)
+  return prettier.format(`${BANNER}\n${withoutRoot}${constants}${tail}`, {
     ...config,
     filepath: out,
   })

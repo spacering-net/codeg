@@ -40,8 +40,8 @@ use codeg_extension::ids::{ActivationRef, ContentSha256, ExtensionId, InstanceId
 use codeg_extension::mounts::{TimelineChanged, TIMELINE_CHANGED_EVENT};
 // CCR(K0b-rt-1): `ExtensionListItem` is in `codeg_extension::install::view`.
 use codeg_extension::install::{
-    now_ms, CleanupReplay, ExtensionListItem, InstallRecord, InstallRecords, PreviousRevision,
-    StopIntent, Suspension,
+    now_ms, web_origin, CleanupReplay, ExtensionListItem, InstallRecord, InstallRecords,
+    PreviousRevision, StopIntent, Suspension,
 };
 use codeg_extension::runtime::{
     ActivationSpec, LaunchSettings, LifecycleError, Revision, RevokeOutcome, RevokeReason, RunMode,
@@ -1788,6 +1788,58 @@ pub fn auto_answer_permissions(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) 
     }
 }
 
+/// See `ExtensionInstaller::open_url_origins`.
+pub async fn open_url_origins(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+) -> Result<Vec<String>, InstallError> {
+    let origins = match instance {
+        InstanceId::Installed(id) => store::load_records(ctx)
+            .await?
+            .get(id)
+            .map(|record| record.open_url_origins.clone()),
+        InstanceId::Dev(id) => dev_link::open_url_origins(ctx, id),
+    };
+    origins
+        .map(|origins| origins.into_iter().collect())
+        .ok_or_else(|| InstallError::NotFound {
+            instance: instance.to_string(),
+        })
+}
+
+/// See `ExtensionInstaller::set_open_url_origin`.
+pub async fn set_open_url_origin(
+    ctx: &Arc<ExtensionsCtx>,
+    instance: &InstanceId,
+    origin: &str,
+    allowed: bool,
+) -> Result<Vec<String>, InstallError> {
+    let Some(normalized) = web_origin(origin) else {
+        return Err(InstallError::InvalidRequest {
+            message: format!("{origin:?} is not a web site (http(s)://host[:port])"),
+        });
+    };
+    let origins = match instance {
+        InstanceId::Installed(id) => {
+            store::modify_record(ctx, id, move |record| {
+                if allowed {
+                    record.open_url_origins.insert(normalized);
+                } else {
+                    record.open_url_origins.remove(&normalized);
+                }
+                Ok(())
+            })
+            .await?
+            .open_url_origins
+        }
+        InstanceId::Dev(id) => dev_link::set_open_url_origin(ctx, id, normalized, allowed)
+            .ok_or_else(|| InstallError::NotFound {
+                instance: instance.to_string(),
+            })?,
+    };
+    Ok(origins.into_iter().collect())
+}
+
 /// Shared scaffolding of the installer's unit tests: an installer over a
 /// temporary root with the contract's doubles (sources, lifecycle) and an
 /// in-memory secret store; never the real home, keychain or SRN.
@@ -2240,6 +2292,7 @@ pub(super) mod test_kit {
                 source: srn_provenance(item_id, revision),
                 enabled: true,
                 auto_answer_permissions: true,
+                open_url_origins: Default::default(),
                 stop_intent: None,
                 suspension: None,
                 settings: None,
@@ -2344,6 +2397,7 @@ pub(super) mod test_kit {
             },
             enabled: true,
             auto_answer_permissions: true,
+            open_url_origins: Default::default(),
             stop_intent: None,
             suspension: None,
             settings: None,
@@ -3095,6 +3149,53 @@ mod tests {
         );
         restarted.startup().await.expect("startup");
         assert!(!restarted.auto_answer_permissions(&board));
+        restarted.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn transition_open_url_origins_are_kept_with_the_record() {
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        assert!(kit
+            .installer
+            .open_url_origins(&board)
+            .await
+            .expect("origins")
+            .is_empty());
+        let allowed = kit
+            .installer
+            .set_open_url_origin(&board, "https://Acme.atlassian.net", true)
+            .await
+            .expect("allow");
+        assert_eq!(allowed, ["https://acme.atlassian.net"]);
+        let raw = std::fs::read_to_string(kit.layout().records_file()).expect("records");
+        assert!(raw.contains("https://acme.atlassian.net"));
+        // Only web origins.
+        for refused in ["https://acme.net/path", "mailto:me@acme.net", "null"] {
+            assert!(matches!(
+                kit.installer
+                    .set_open_url_origin(&board, refused, true)
+                    .await,
+                Err(InstallError::InvalidRequest { .. })
+            ));
+        }
+        let restarted = kit.reopen().await;
+        restarted.startup().await.expect("startup");
+        assert_eq!(
+            restarted.open_url_origins(&board).await.expect("origins"),
+            ["https://acme.atlassian.net"]
+        );
+        let removed = restarted
+            .set_open_url_origin(&board, "https://acme.atlassian.net", false)
+            .await
+            .expect("remove");
+        assert!(removed.is_empty());
+        assert!(matches!(
+            restarted.open_url_origins(&instance("acme.nope")).await,
+            Err(InstallError::NotFound { .. })
+        ));
         restarted.shutdown().await;
     }
 

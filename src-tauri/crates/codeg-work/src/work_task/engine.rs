@@ -61,9 +61,9 @@ use crate::forge::{
 };
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
 use crate::models::{
-    AgentType, FollowUpIntent, WorkTaskConfig, WorkTaskFolderSettings, WorkTaskMergeOp,
-    WorkTaskMergeState, WorkTaskPreflight, WorkTaskQueuedMerge, DELIVERABLE_REPORT,
-    STAGE_PROMPT_ALL,
+    AgentType, FollowUpIntent, WorkTaskConfig, WorkTaskExtSource, WorkTaskFolderSettings,
+    WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight, WorkTaskQueuedMerge,
+    DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
 };
 use crate::web::event_bridge::{
     emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT,
@@ -2235,7 +2235,7 @@ impl TaskEngine {
             return Ok(wt);
         }
 
-        let branch = format!("task/{}", task.id);
+        let branch = task_branch_name(task);
         let dir = format!("{}-task-{}", basename(&root.path), task.id);
         // Extensions' `worktree.create.before` (plan §7.6) for each candidate,
         // before anything is created: the path to use, or a refusal that
@@ -6137,6 +6137,11 @@ impl TaskEngine {
         let ctx = source.ctx(&self.db.conn, &self.data_dir);
         let expected_head = state.expected_head.clone().unwrap_or_default();
         let title = state.pr_title.clone().unwrap_or_else(|| task.title.clone());
+        // What an extension's task is about, as the gateway checked it.
+        let ext_source = task
+            .ext_source
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<WorkTaskExtSource>(s).ok());
         let open = || {
             self.push_and_open(
                 &ctx,
@@ -6146,7 +6151,11 @@ impl TaskEngine {
                 &expected_head,
                 &title,
                 state.draft,
-                source.pull_request_body(task_id, state.pr_body.as_deref()),
+                source.pull_request_body(
+                    task_id,
+                    ext_source.as_ref(),
+                    state.pr_body.as_deref(),
+                ),
             )
         };
         let attempt = match into {
@@ -8274,7 +8283,10 @@ fn auto_merge_candidate(
     // by arbitrary external users, so landing without a human review would be
     // an injection -> main-branch pipeline. A hard rule, deliberately not a
     // setting — the user's explicit merge click on the card is unaffected.
-    if task.source_kind.is_some() {
+    // The same holds for a task an extension created (`ext_instance`): its
+    // prompt typically carries an external system's issue text (a Jira
+    // issue's description), with the same risk.
+    if task.source_kind.is_some() || task.ext_instance.is_some() {
         return false;
     }
     // Delivered to a pull request it stayed in review after: its user chose
@@ -8537,8 +8549,14 @@ impl DeliverySource {
 
     /// Body of the pull request a delivery of this task opens: the
     /// description the user approved (`free`), then the references and the
-    /// provenance line codeg always writes.
-    fn pull_request_body(&self, task_id: i32, free: Option<&str>) -> String {
+    /// provenance line codeg always writes — for a task an extension created,
+    /// followed by the `Source:` line naming what it is about.
+    fn pull_request_body(
+        &self,
+        task_id: i32,
+        ext_source: Option<&WorkTaskExtSource>,
+        free: Option<&str>,
+    ) -> String {
         match self {
             // Several issues: the closing list fixed at the first delivery,
             // which `closing_list` has always filled in by the time a body is
@@ -8558,7 +8576,7 @@ impl DeliverySource {
             // A pull-request task never opens one; the local body is the one
             // that claims nothing.
             DeliverySource::Pull(_) | DeliverySource::Local { .. } => {
-                local_pull_request_body(task_id, free)
+                local_pull_request_body(task_id, ext_source, free)
             }
         }
     }
@@ -8807,6 +8825,17 @@ fn launch_mode_for(task: &crate::db::entities::work_task::Model) -> LaunchMode {
 /// choice is no choice: the editor writes the empty string for "the project
 /// folder's current branch", which is also what every task predating the
 /// field carries.
+/// The work branch a task's fresh worktree is created on: `task/{id}`, or
+/// `{hint}-{suffix}` for a task an extension gave a branch hint (the suffix
+/// was drawn once at creation, so every mint of this task asks for the same
+/// name). A collision with a leftover branch takes the generation-scoped
+/// fallback in `ensure_worktree`, as for any task.
+fn task_branch_name(task: &crate::db::entities::work_task::Model) -> String {
+    serde_json::from_str::<WorkTaskConfig>(&task.config)
+        .unwrap_or_default()
+        .work_branch_name(task.id)
+}
+
 fn chosen_base_branch(task: &crate::db::entities::work_task::Model) -> Option<String> {
     serde_json::from_str::<WorkTaskConfig>(&task.config)
         .ok()?
@@ -10274,6 +10303,32 @@ mod tests {
         assert!(matches!(launch_mode_for(&task), LaunchMode::Retry));
     }
 
+    /// A fresh worktree's branch: `task/{id}` unless an extension gave a
+    /// hint, then `{hint}-{suffix}` — the same name on every mint, since the
+    /// suffix is in the stored config. A hint without its suffix (never
+    /// written by Codeg) or an unreadable config keeps `task/{id}`.
+    #[test]
+    fn task_branch_name_uses_the_hint_and_its_fixed_suffix() {
+        let mut task = task_row();
+        assert_eq!(task_branch_name(&task), "task/7");
+
+        task.config = serde_json::json!({
+            "display_text": "x",
+            "branch_hint": "WEB-142-fix-login",
+            "branch_suffix": "k3x9qa",
+        })
+        .to_string();
+        assert_eq!(task_branch_name(&task), "WEB-142-fix-login-k3x9qa");
+        // A retry reads the same row: the same name.
+        task.run_seq = 3;
+        assert_eq!(task_branch_name(&task), "WEB-142-fix-login-k3x9qa");
+
+        task.config = serde_json::json!({ "branch_hint": "WEB-142" }).to_string();
+        assert_eq!(task_branch_name(&task), "task/7");
+        task.config = "not json".to_string();
+        assert_eq!(task_branch_name(&task), "task/7");
+    }
+
     /// The sweep's row-level gate: exactly the tasks whose merge button the
     /// board would show — and whose light is green — land unattended.
     #[test]
@@ -10308,6 +10363,17 @@ mod tests {
             "forge-sourced tasks must never be unattended-merge candidates"
         );
         task.source_kind = None;
+        assert!(auto_merge_candidate(&task, &settings));
+
+        // The same red line for a task an extension created, whose prompt
+        // carries an external system's issue text: flipping only
+        // `ext_instance` blocks it, clearing it restores the candidate.
+        task.ext_instance = Some("acme.jira".into());
+        assert!(
+            !auto_merge_candidate(&task, &settings),
+            "extension-created tasks must never be unattended-merge candidates"
+        );
+        task.ext_instance = None;
         assert!(auto_merge_candidate(&task, &settings));
 
         // A task the personal agent dispatched lands as the board's settings
@@ -10578,6 +10644,8 @@ mod tests {
             delivery: None,
             personal_agent_dispatch_id: None,
             writeback_drafts: None,
+            ext_instance: None,
+            ext_source: None,
             created_at: now,
             updated_at: now,
             started_at: None,

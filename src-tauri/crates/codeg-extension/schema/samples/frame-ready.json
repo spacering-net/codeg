@@ -4,7 +4,7 @@
   "params": {
     "api": {
       "major": 1,
-      "minor": 0
+      "minor": 2
     },
     "instance": "acme.jira",
     "panel": "board",
@@ -13,14 +13,23 @@
       "conversations/create",
       "conversations/sendPrompt",
       "storage/get",
-      "storage/set"
+      "storage/set",
+      "ui/openUrl",
+      "ui/open",
+      "ui/launchPanel"
     ],
     "context": {
       "theme": {
         "mode": "dark",
         "variables": {
           "--background": "oklch(0.145 0 0)",
-          "--foreground": "oklch(0.985 0 0)"
+          "--foreground": "oklch(0.985 0 0)",
+          "--font-sans": "\"Inter Variable\", sans-serif"
+        },
+        "zoom": 110,
+        "font": {
+          "family": "Inter Variable",
+          "data": "data:font/woff2;base64,d09GMgABAAAAAA=="
         }
       },
       "locale": "en",

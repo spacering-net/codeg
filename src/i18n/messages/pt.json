@@ -6725,6 +6725,7 @@
     "detailInfo": "Detalhes",
     "detailBranch": "Branch",
     "detailSource": "Origem",
+    "detailExtSourceBy": "Criada pela extensão {extension}",
     "detailMergeCommit": "Commit de merge",
     "detailChanges": "Alterações",
     "detailScheduled": "Início agendado",
@@ -13785,6 +13786,14 @@
         "description": "A página dele não abriu a conexão com o Codeg em {seconds} segundos. Um painel que não usa essa conexão pode ignorar este aviso.",
         "proxyHint": "Se o Codeg estiver atrás de um proxy de autenticação (como o Cloudflare Access), o proxy pode estar bloqueando os arquivos do painel. Deixe passar sem o login do proxy as solicitações GET para {path}: cada uma leva seu próprio token de acesso de curta duração, e as respostas ficam isoladas em sandbox.",
         "dismiss": "Dispensar"
+      },
+      "openUrl": {
+        "title": "Abrir este link?",
+        "description": "{name} quer abrir este endereço fora do Codeg:",
+        "always": "Sempre permitir abrir {origin}",
+        "open": "Abrir",
+        "cancel": "Cancelar",
+        "rememberFailed": "Não foi possível lembrar este site; a pergunta será feita novamente da próxima vez"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "Local",
         "about": "Sobre",
         "readmeMore": "Mostrar tudo",
-        "readmeLess": "Mostrar menos"
+        "readmeLess": "Mostrar menos",
+        "allowedSites": {
+          "label": "Sites permitidos",
+          "hint": "Os painéis dele abrem links para estes sites sem perguntar.",
+          "remove": "Deixar de permitir {origin}",
+          "removeFailed": "Não foi possível remover o site"
+        }
       },
       "install": {
         "title": "Instalar extensão",
@@ -14387,7 +14402,9 @@
         "noComposer": "Não há caixa de mensagem para preencher",
         "copied": "Copiado",
         "copyFailed": "Não foi possível copiar",
-        "unsupportedUrl": "Não é possível abrir este link"
+        "unsupportedUrl": "Não é possível abrir este link",
+        "launchTooLarge": "Os dados de abertura do painel são grandes demais (no máximo 4 KB)",
+        "launchFailed": "Esse painel não pode ser aberto aqui"
       },
       "confirm": {
         "confirm": "Confirmar",

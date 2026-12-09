@@ -29,8 +29,6 @@ import { toast } from "sonner"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { toErrorMessage } from "@/lib/app-error"
-import { personalAgentConversationTarget } from "@/lib/api"
-import { isExtensionAuxTab } from "@/lib/aux-panel-tab-order"
 import { getDesktopNotificationPrefs } from "@/lib/desktop-notification-prefs"
 import { onExtensionNotification, onOpenPanel } from "@/lib/extensions/api"
 import { formatPanelKey } from "@/lib/extensions/ids"
@@ -41,12 +39,15 @@ import type {
   OpenPanelRequest,
 } from "@/lib/extensions/types.gen"
 import { openInSystemBrowser } from "@/lib/link-open"
-import { requestTasksFocus } from "@/lib/workbench-focus"
 import { deliverSystemNotification } from "@/lib/notification"
 import { isDesktop, type UnsubscribeFn } from "@/lib/transport"
-import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { selectPanel, useExtensionsStore } from "@/stores/extensions-store"
+import { useExtensionsStore } from "@/stores/extensions-store"
 
+import {
+  openConversationById,
+  openExtensionPanel,
+  showTaskOnBoard,
+} from "./open-target"
 import { useExtensionName, useExtensionUiEnabled } from "./use-extension-ui"
 
 /** Only web pages open from a notification. */
@@ -82,57 +83,8 @@ export function ExtensionUiEvents(): null {
 
     /** Open `request`'s panel; whether it was. */
     const openPanel = (request: OpenPanelRequest): boolean => {
-      const current = latestRef.current
-      const entry = selectPanel(
-        useExtensionsStore.getState().extensions,
-        request.key
-      )
-      if (!entry) {
-        console.warn("[ExtensionUiEvents] no such panel now:", request.key)
-        return false
-      }
-      const { placements } = entry.view.panel
-      const placement = request.placement ?? placements[0]
-      if (!placement || !placements.includes(placement)) {
-        console.warn(
-          "[ExtensionUiEvents] panel not offered there:",
-          request.key,
-          placement
-        )
-        return false
-      }
-      if (placement === "page") {
-        if (!current.route) return false
-        useExtensionsStore.getState().openPage(entry.view.key)
-        current.route.setRoute("extension")
-        return true
-      }
-      const key = entry.view.key
-      if (!current.aux || !isExtensionAuxTab(key)) return false
-      if (request.folderId != null) {
-        const shown = useAppWorkspaceStore.getState().activeFolderId
-        if (shown == null || String(shown) !== request.folderId) return false
-      }
-      current.route?.openConversations()
-      current.aux.openTab(key)
-      return true
-    }
-
-    const openConversation = async (id: number) => {
-      const target = await personalAgentConversationTarget(id)
-      // Loaded on use, as `useOpenTaskConversation` does: the tab store pulls
-      // in the whole workspace store.
-      const { useTabStore } = await import("@/stores/tab-store")
-      latestRef.current.route?.openConversations()
-      useTabStore
-        .getState()
-        .openTab(
-          target.folder_id,
-          target.conversation_id,
-          target.agent_type,
-          false,
-          target.title ?? undefined
-        )
+      const { route, aux } = latestRef.current
+      return openExtensionPanel(request, { route, aux })
     }
 
     const openTarget = (instance: InstanceId, target: NotifyTarget) => {
@@ -155,15 +107,16 @@ export function ExtensionUiEvents(): null {
           // screen hears the request too).
           const id = Number(target.taskId)
           if (Number.isSafeInteger(id)) {
-            requestTasksFocus({ folderId: null, taskId: id })
+            showTaskOnBoard(current.route, null, id)
+          } else {
+            current.route.setRoute("tasks")
           }
-          current.route.setRoute("tasks")
           return
         }
         case "conversation": {
           const id = Number(target.conversationId)
           if (!Number.isSafeInteger(id)) return
-          openConversation(id).catch((error: unknown) => {
+          openConversationById(current.route, id).catch((error: unknown) => {
             toast.error(current.t("notify.openFailed"), {
               description: toErrorMessage(error),
             })

@@ -780,6 +780,59 @@ pub async fn extensions_set_auto_answer_permissions(
 
 // ---------------------------------------------------------------------------
 
+/// `extensions_open_url_origins`: the web sites an extension's iframe panels
+/// may open with `ui/openUrl` without asking (sorted).
+pub async fn extensions_open_url_origins_core(
+    host: &ExtensionHost,
+    instance: InstanceId,
+) -> Result<Vec<String>, AppCommandError> {
+    require_enabled(host)?;
+    host.installer()
+        .open_url_origins(&instance)
+        .await
+        .map_err(install_error)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn extensions_open_url_origins(
+    host: tauri::State<'_, Arc<ExtensionHost>>,
+    instance: InstanceId,
+) -> Result<Vec<String>, AppCommandError> {
+    extensions_open_url_origins_core(host.inner(), instance).await
+}
+
+// ---------------------------------------------------------------------------
+
+/// `extensions_set_open_url_origin`: always allow (`allowed`) one web site
+/// (`http(s)://host[:port]`) for `ui/openUrl`, or stop allowing it; answers
+/// the new list.
+pub async fn extensions_set_open_url_origin_core(
+    host: &ExtensionHost,
+    instance: InstanceId,
+    origin: String,
+    allowed: bool,
+) -> Result<Vec<String>, AppCommandError> {
+    require_enabled(host)?;
+    host.installer()
+        .set_open_url_origin(&instance, &origin, allowed)
+        .await
+        .map_err(install_error)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn extensions_set_open_url_origin(
+    host: tauri::State<'_, Arc<ExtensionHost>>,
+    instance: InstanceId,
+    origin: String,
+    allowed: bool,
+) -> Result<Vec<String>, AppCommandError> {
+    extensions_set_open_url_origin_core(host.inner(), instance, origin, allowed).await
+}
+
+// ---------------------------------------------------------------------------
+
 /// `extensions_sources_get`: The "extension sources" settings (§10.4).
 pub async fn extensions_sources_get_core(
     host: &ExtensionHost,
@@ -1308,6 +1361,12 @@ mod tests {
             Some("s3cret".to_owned())
         ));
         refused!(extensions_set_auto_answer_permissions_core(inst(), true));
+        refused!(extensions_open_url_origins_core(inst()));
+        refused!(extensions_set_open_url_origin_core(
+            inst(),
+            "https://acme.atlassian.net".to_owned(),
+            true
+        ));
         refused!(extensions_sources_get_core());
         refused!(extensions_index_add_core(index_url()));
         refused!(extensions_index_remove_core(index_url()));
@@ -1335,7 +1394,7 @@ mod tests {
         assert!(called.insert("extensions_set_shown_locale_core".to_owned()));
 
         assert_eq!(called, core_functions_in_this_file());
-        assert_eq!(called.len(), 36);
+        assert_eq!(called.len(), 38);
 
         // Nothing reached the installer: no records, lock, secret index,
         // development link or update status appeared.

@@ -4,18 +4,22 @@
  * A ```spec fence from an assistant reply, rendered as json-render UI.
  *
  * Loaded on demand (see `ai-elements/json-render-pre.tsx`): json-render, zod
- * and the 36 shadcn components weigh about 200 KB gzipped, and most replies
+ * and the 36 components weigh about 200 KB gzipped, and most replies
  * never contain a spec.
  *
- * Everything here is json-render's own — its compiler, its provider and
- * renderer, its shadcn components — wired the way its chat examples wire
- * them. Codeg swaps two components. `Link`: json-render's is a bare
- * `<a href>`, and Codeg's main window has no navigation guard, so a click on
- * it would navigate the whole app away. Codeg's own Markdown link opens it
- * the way every other link in the chat opens. `Card`, for one without
- * a shadow. And `Table`, for one that scrolls sideways under the chat's own
- * overlay scrollbar instead of the platform's. The one thing Codeg adds is charts, which json-render leaves to
- * each app (`./json-render-charts.tsx`).
+ * The compiler, the provider and the renderer are json-render's own, wired
+ * the way its chat examples wire them. Every catalog component with a
+ * counterpart in `components/ui` is drawn with Codeg's
+ * (`./json-render-codeg-components.tsx`, json-render's props, bindings and
+ * events kept); the rest — layout, text, images, alerts — stays
+ * json-render's shadcn one. Three more are Codeg's own here. `Link`:
+ * json-render's is a bare `<a href>`, and Codeg's main window has no
+ * navigation guard, so a click on it would navigate the whole app away.
+ * Codeg's own Markdown link opens it the way every other link in the chat
+ * opens. `Card`, for one without a shadow. And `Table`, for one that
+ * scrolls sideways under the chat's own overlay scrollbar instead of the
+ * platform's. The one thing Codeg adds is charts, which json-render leaves
+ * to each app (`./json-render-charts.tsx`).
  */
 
 import {
@@ -37,6 +41,7 @@ import type { Spec } from "@json-render/core"
 import { StreamdownContext } from "streamdown"
 
 import { MarkdownLink } from "@/components/ai-elements/markdown-link"
+import { codegJsonRenderComponents } from "@/components/message/json-render-codeg-components"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { jsonRenderCatalog } from "@/lib/json-render/catalog"
@@ -192,6 +197,7 @@ function chart(type: ChartType) {
  *  Button and Link. */
 export const jsonRenderComponents = {
   ...shadcnComponents,
+  ...codegJsonRenderComponents,
   Card,
   Link,
   Table,

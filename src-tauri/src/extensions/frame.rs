@@ -1364,13 +1364,21 @@ mod tests {
     async fn frame_methods_outside_the_frame_list_never_reach_the_gateway() {
         let fx = fixture(&[], &[]);
         let document = fx.registry.open(&fx.key("board")).await.expect("open");
+        // The window methods (`ui/openUrl`, …) are the window's to answer:
+        // sent here they are refused like any other.
+        let window_methods = codeg_extension::frame::WINDOW_METHODS
+            .iter()
+            .map(|spec| spec.name);
         for method in [
             "secrets/get",
             "settings/get",
             "ui/panelPost",
             "log",
             "nope/nope",
-        ] {
+        ]
+        .into_iter()
+        .chain(window_methods)
+        {
             let outcome = fx
                 .registry
                 .call(&document.frame_id, method, Some(json!({})), None)

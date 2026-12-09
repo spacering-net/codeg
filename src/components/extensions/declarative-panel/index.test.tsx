@@ -50,6 +50,13 @@ vi.mock("@/stores/tab-store", () => ({
     openTab: mocks.openTab,
     openNewConversationTab: mocks.openNewConversationTab,
   }),
+  // The shared openers (`../open-target`) load it on use.
+  useTabStore: {
+    getState: () => ({
+      openTab: mocks.openTab,
+      openNewConversationTab: mocks.openNewConversationTab,
+    }),
+  },
 }))
 vi.mock("@/stores/app-workspace-store", () => ({
   useAppWorkspaceStore: {
@@ -73,6 +80,10 @@ vi.mock("@json-render/react", async (importOriginal) => {
 })
 
 import { ExtensionPanel } from "@/components/extensions/declarative-panel"
+import {
+  resetFrameLaunches,
+  takeFrameLaunch,
+} from "@/components/extensions/frame/launch"
 import {
   createPanelStore,
   mergeProcessState,
@@ -98,6 +109,10 @@ import type {
   PanelView,
 } from "@/lib/extensions/types.gen"
 import { clearTasksFocus, peekTasksFocus } from "@/lib/workbench-focus"
+import {
+  resetExtensionsStore,
+  useExtensionsStore,
+} from "@/stores/extensions-store"
 
 const m = fragment.en
 const messages = { extensions: { U5: fragment.en } }
@@ -233,6 +248,8 @@ beforeEach(() => {
 afterEach(() => {
   __resetComposerDraftForTests()
   clearTasksFocus(peekTasksFocus())
+  resetExtensionsStore()
+  resetFrameLaunches()
   delete (Object.prototype as Record<string, unknown>).polluted
 })
 
@@ -869,6 +886,63 @@ describe("json-render panel", () => {
     )
     expect(mocks.openInSystemBrowser).toHaveBeenCalledTimes(1)
     expect(mocks.openWithOsHandler).not.toHaveBeenCalled()
+  })
+
+  it("opens the extension's own panel with launchPanel on a press", async () => {
+    const board: PanelView = {
+      key: "ext:acme.jira:board",
+      panel: {
+        id: "board",
+        title: { en: "Board" },
+        placements: ["page"],
+        ui: "frame",
+        entry: "ui/board.html",
+      },
+    }
+    useExtensionsStore.setState({
+      extensions: new Map([["acme.jira", { ...extension, panels: [board] }]]),
+    })
+    renderPanel(
+      panelView(
+        buttonsSpec([
+          {
+            label: "Open board",
+            action: "codeg.launchPanel",
+            params: { panel: "board", launch: { issue: "PROJ-123" } },
+          },
+          {
+            label: "Open missing",
+            action: "codeg.launchPanel",
+            params: { panel: "missing" },
+          },
+          {
+            label: "Open huge",
+            action: "codeg.launchPanel",
+            params: { panel: "board", launch: { text: "x".repeat(4100) } },
+          },
+        ])
+      )
+    )
+
+    fireEvent.click(await screen.findByRole("button", { name: "Open board" }))
+    await waitFor(() =>
+      expect(screen.getByTestId("route")).toHaveTextContent("extension")
+    )
+    expect(useExtensionsStore.getState().pageTarget).toBe(board.key)
+    expect(takeFrameLaunch(board.key, "page")).toEqual({
+      id: expect.any(String),
+      data: { issue: "PROJ-123" },
+    })
+
+    fireEvent.click(screen.getByRole("button", { name: "Open missing" }))
+    await waitFor(() =>
+      expect(mocks.toast.error).toHaveBeenCalledWith(m.action.launchFailed)
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Open huge" }))
+    await waitFor(() =>
+      expect(mocks.toast.error).toHaveBeenCalledWith(m.action.launchTooLarge)
+    )
+    expect(takeFrameLaunch(board.key, "page")).toBeNull()
   })
 
   it("copies text with the copy host action", async () => {

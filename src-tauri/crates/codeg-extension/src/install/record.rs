@@ -143,6 +143,12 @@ pub struct InstallRecord {
     /// Missing reads as on (the default).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub auto_answer_permissions: bool,
+    /// The web sites (`http(s)` origins, as [`web_origin`] writes them) the
+    /// user always allows the extension's iframe panels to open with
+    /// `ui/openUrl` without asking. Codeg's own: the extension can neither
+    /// read nor change it.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub open_url_origins: BTreeSet<String>,
     /// A stop that was decided and written but not yet carried out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_intent: Option<StopIntent>,
@@ -169,6 +175,23 @@ pub struct InstallRecord {
 
 fn default_true() -> bool {
     true
+}
+
+/// `origin` as an `http(s)` origin (`https://acme.atlassian.net`,
+/// `http://127.0.0.1:8080`): lowercase, scheme and host (and port), nothing
+/// more; `None` for anything else (a path, a user, another scheme). What a
+/// browser's `URL.origin` gives for a web address passes unchanged.
+pub fn web_origin(origin: &str) -> Option<String> {
+    let lower = origin.trim().to_ascii_lowercase();
+    let host = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    let valid = !host.is_empty()
+        && host.len() <= 300
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
+    valid.then_some(lower)
 }
 
 // serde's `skip_serializing_if` passes a reference.
@@ -414,6 +437,7 @@ mod tests {
             },
             enabled: true,
             auto_answer_permissions: true,
+            open_url_origins: BTreeSet::new(),
             stop_intent: None,
             suspension: None,
             settings: None,
@@ -423,6 +447,50 @@ mod tests {
             updated_at_ms: 2,
             extra: Map::new(),
         }
+    }
+
+    #[test]
+    fn record_web_origins() {
+        assert_eq!(
+            web_origin("https://Acme.atlassian.net").as_deref(),
+            Some("https://acme.atlassian.net")
+        );
+        assert_eq!(
+            web_origin("http://127.0.0.1:8080").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            web_origin("http://[::1]:3000").as_deref(),
+            Some("http://[::1]:3000")
+        );
+        for refused in [
+            "",
+            "https://",
+            "https://acme.net/browse",
+            "https://me@acme.net",
+            "mailto:me@acme.net",
+            "javascript:alert(1)",
+            "null",
+            "ftp://acme.net",
+            "https://acme.net?x",
+        ] {
+            assert_eq!(web_origin(refused), None, "{refused}");
+        }
+        // Missing in an older record, left out when empty.
+        let entry = record();
+        let wire = serde_json::to_value(&entry).expect("serialize");
+        assert!(wire.get("openUrlOrigins").is_none());
+        let mut allowed = entry.clone();
+        allowed
+            .open_url_origins
+            .insert("https://acme.atlassian.net".to_owned());
+        let wire = serde_json::to_value(&allowed).expect("serialize");
+        assert_eq!(
+            wire["openUrlOrigins"],
+            json!(["https://acme.atlassian.net"])
+        );
+        let back: InstallRecord = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(back, allowed);
     }
 
     #[test]

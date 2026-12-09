@@ -424,6 +424,30 @@ export async function setAutoAnswerPermissions(
   })
 }
 
+/** The web sites `instance`'s iframe panels may open with `ui/openUrl`
+ *  without asking (sorted). */
+export async function getOpenUrlOrigins(
+  instance: InstanceId
+): Promise<string[]> {
+  return getTransport().call<string[]>("extensions_open_url_origins", {
+    instance,
+  })
+}
+
+/** Always allow (`allowed`) one web site (`https://host[:port]`) for
+ *  `ui/openUrl`, or stop allowing it; answers the new list. */
+export async function setOpenUrlOrigin(
+  instance: InstanceId,
+  origin: string,
+  allowed: boolean
+): Promise<string[]> {
+  return getTransport().call<string[]>("extensions_set_open_url_origin", {
+    instance,
+    origin,
+    allowed,
+  })
+}
+
 /** 25. The "extension sources" settings. */
 export async function getExtensionSources(): Promise<ExtensionSourcesView> {
   return getTransport().call<ExtensionSourcesView>("extensions_sources_get")

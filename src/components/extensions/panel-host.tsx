@@ -36,6 +36,8 @@ export interface ExtensionPanelHostProps {
   placement: PanelPlacement
   /** The window's workspace folder and conversation, if any. */
   context?: PanelContext | null
+  /** Where a launch opens the panel (`ExtensionPanelRenderProps`). */
+  launchTarget?: boolean
   className?: string
 }
 
@@ -61,6 +63,7 @@ export function ExtensionPanelHost({
   panelKey,
   placement,
   context = null,
+  launchTarget = false,
   className,
 }: ExtensionPanelHostProps) {
   const enabled = useExtensionsEnabled()
@@ -96,6 +99,7 @@ export function ExtensionPanelHost({
           extension={extension}
           placement={placement}
           context={context}
+          launchTarget={launchTarget}
           className={className}
         />
       )

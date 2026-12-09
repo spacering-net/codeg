@@ -13,8 +13,9 @@ use crate::db::error::DbError;
 use crate::db::service::work_task_service;
 use crate::db::AppDatabase;
 use crate::models::{
-    FollowUpIntent, WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo, WorkTaskFolderSettings,
-    WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo, WorkTaskUncommittedFile,
+    FollowUpIntent, WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo, WorkTaskExtOrigin,
+    WorkTaskFolderSettings, WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
+    WorkTaskUncommittedFile,
 };
 use crate::web::event_bridge::{
     emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT,
@@ -288,6 +289,28 @@ pub async fn work_task_create_core(
     draft: WorkTaskDraft,
 ) -> Result<WorkTaskInfo, DbError> {
     let info = work_task_service::create(&db.conn, draft).await?;
+    announce_created(emitter, &info);
+    Ok(info)
+}
+
+/// `tasks/create` from an extension: the task carries the calling instance
+/// (and the source it named) from its insert on — see
+/// [`work_task_service::create_for_extension`].
+#[codeg_macros::boxed_async]
+pub async fn work_task_create_for_extension_core(
+    emitter: &EventEmitter,
+    db: &AppDatabase,
+    draft: WorkTaskDraft,
+    origin: WorkTaskExtOrigin,
+) -> Result<WorkTaskInfo, DbError> {
+    let info = work_task_service::create_for_extension(&db.conn, draft, &origin).await?;
+    announce_created(emitter, &info);
+    Ok(info)
+}
+
+/// What every create tells the rest of the app: extensions, the board, and
+/// the folder's pump (an auto-processing folder may claim the task at once).
+fn announce_created(emitter: &EventEmitter, info: &WorkTaskInfo) {
     codeg_extension::events::emit_backend_event(
         codeg_extension::events::BackendEvent::TaskChanged {
             task_id: info.id,
@@ -303,7 +326,6 @@ pub async fn work_task_create_core(
         WorkTaskChange::Upsert { id: info.id },
     );
     nudge_pump(info.folder_id);
-    Ok(info)
 }
 
 #[codeg_macros::boxed_async]

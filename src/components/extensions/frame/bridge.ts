@@ -18,15 +18,17 @@ import {
 } from "@/components/extensions/mounts/frame-calls"
 import { toErrorMessage } from "@/lib/app-error"
 import { EXT_ERROR_CODES, extErrorOf } from "@/lib/extensions/errors"
-import type {
-  ApiVersion,
-  CallOutcome,
-  ExtError,
-  FrameContext,
-  FrameReadyParams,
-  FrameRevokeReason,
-  PanelContext,
-  PanelPlacement,
+import {
+  CODEG_API_VERSION,
+  FRAME_WINDOW_METHODS,
+  type ApiVersion,
+  type CallOutcome,
+  type ExtError,
+  type FrameContext,
+  type FrameReadyParams,
+  type FrameRevokeReason,
+  type PanelContext,
+  type PanelPlacement,
 } from "@/lib/extensions/types.gen"
 
 /** `codeg_extension::frame::FRAME_PROTOCOL_VERSION`. */
@@ -67,11 +69,39 @@ export const PANEL_MAX_HEIGHT: Record<PanelPlacement, number> = {
 
 /**
  * The host API version for `frame/ready`: `codeg_extension::api::API_MAJOR`
- * and `API_MINOR`. The generated types carry no constants, so this is kept
- * by hand; keep it equal to the Rust constants (or take it from
- * `FrameDocument` once the backend sends it).
+ * and `API_MINOR`, as the contract exports them (`x-codeg-api`).
  */
-export const FRAME_API_VERSION: ApiVersion = { major: 1, minor: 0 }
+export const FRAME_API_VERSION: ApiVersion = CODEG_API_VERSION
+
+/** A window method's name (`x-codeg-window-calls`). */
+export type FrameWindowMethod = (typeof FRAME_WINDOW_METHODS)[number]
+
+/** Whether `method` is one of the window methods
+ *  (`FRAME_WINDOW_METHODS`): `ui/openUrl`, `ui/open`, `ui/launchPanel`. */
+export function isFrameWindowMethod(
+  method: string
+): method is FrameWindowMethod {
+  return (FRAME_WINDOW_METHODS as readonly string[]).includes(method)
+}
+
+/** Answers one window call (`./window-calls`); rejects with an
+ *  `ExtError`. `live` says whether the frame may still act (not revoked,
+ *  its activation current), for a call that awaits before acting. */
+export type FrameWindowCallHandler = (
+  method: FrameWindowMethod,
+  params: unknown,
+  live: () => boolean
+) => Promise<unknown>
+
+/** `methods` with the window methods added (once each), for
+ *  `frame/ready`. */
+export function withWindowMethods(methods: readonly string[]): string[] {
+  const merged = [...methods]
+  for (const method of FRAME_WINDOW_METHODS) {
+    if (!merged.includes(method)) merged.push(method)
+  }
+  return merged
+}
 
 const JSONRPC = "2.0"
 
@@ -145,6 +175,12 @@ export interface FrameBridgeOptions {
    * goes to `call`, as before.
    */
   mountCalls?: MountFrameCallHandler
+  /**
+   * The window's answers to the window methods (`ui/openUrl`, `ui/open`,
+   * `ui/launchPanel`): looked up first, served in this window, never sent
+   * to the backend. Absent: they go to `call` (which refuses them).
+   */
+  windowCalls?: FrameWindowCallHandler
 }
 
 /** The error a command failure (not the extension's) answers with. */
@@ -255,8 +291,22 @@ export class FrameBridge {
   ): Promise<void> {
     let answer: Record<string, unknown>
     const mountCalls = this.options.mountCalls
+    const windowCalls = this.options.windowCalls
     try {
-      if (mountCalls && isMountFrameMethod(method)) {
+      if (windowCalls && isFrameWindowMethod(method)) {
+        // A window call: it acts on this window only, and not for a frame
+        // of an activation that moved on.
+        if (!this.options.isCurrent()) {
+          this.revoke("deactivated")
+          return
+        }
+        const value = await windowCalls(
+          method,
+          params,
+          () => !this.revokedFlag && this.options.isCurrent()
+        )
+        answer = { jsonrpc: JSONRPC, id, result: value ?? null }
+      } else if (mountCalls && isMountFrameMethod(method)) {
         // A mount call: answered by the window that shows the panel, never
         // sent to the backend. It may change the file, so a frame of an
         // activation that moved on does not get to make it at all.

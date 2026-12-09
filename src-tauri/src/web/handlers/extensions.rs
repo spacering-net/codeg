@@ -480,6 +480,44 @@ pub async fn extensions_set_auto_answer_permissions(
     Ok(Json(Value::Null))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenUrlOriginsParams {
+    pub instance: InstanceId,
+}
+
+/// `POST /api/extensions_open_url_origins`.
+pub async fn extensions_open_url_origins(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<OpenUrlOriginsParams>,
+) -> Result<Json<Vec<String>>, AppCommandError> {
+    let result = core::extensions_open_url_origins_core(&state.extensions, params.instance).await?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetOpenUrlOriginParams {
+    pub instance: InstanceId,
+    pub origin: String,
+    pub allowed: bool,
+}
+
+/// `POST /api/extensions_set_open_url_origin`.
+pub async fn extensions_set_open_url_origin(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SetOpenUrlOriginParams>,
+) -> Result<Json<Vec<String>>, AppCommandError> {
+    let result = core::extensions_set_open_url_origin_core(
+        &state.extensions,
+        params.instance,
+        params.origin,
+        params.allowed,
+    )
+    .await?;
+    Ok(Json(result))
+}
+
 /// `POST /api/extensions_sources_get`.
 pub async fn extensions_sources_get(
     Extension(state): Extension<Arc<AppState>>,

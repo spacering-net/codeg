@@ -4729,6 +4729,13 @@ export interface WorkTask {
    *  the task is accepted. Absent = no draft: the comment is then the outcome
    *  line alone. */
   writeback_drafts?: Record<string, string> | null
+  /** The extension instance that created this task with `tasks/create`
+   *  (`acme.jira`, `dev:acme.jira`). Absent = not an extension's task. Such a
+   *  task never merges unattended; otherwise it is a plain local task. */
+  ext_instance?: string | null
+  /** What the creating extension said the task is about (`WEB-142 · Jira`).
+   *  Display only (mirrors Rust WorkTaskExtSource). */
+  ext_source?: WorkTaskExtSource | null
   /** Latest agent_progress milestone OF THIS GENERATION — present on live
    *  (preparing/running/awaiting/merging) rows only. Scoped by run_seq, so a
    *  merge in flight never narrates the work round it is landing. */
@@ -4751,6 +4758,16 @@ export interface WorkTask {
   started_at: string | null
   settled_at: string | null
   finished_at: string | null
+}
+
+/** What an extension said a task it created is about: an item in another
+ *  system, linking to it when `url` is given. Checked by the extension gateway
+ *  (label ≤ 40 characters, key ≤ 80, an http(s) url ≤ 2 KB). Mirrors Rust
+ *  `WorkTaskExtSource`. */
+export interface WorkTaskExtSource {
+  label: string
+  key: string
+  url?: string | null
 }
 
 /** What a run held open past its turn's end is waiting for. */

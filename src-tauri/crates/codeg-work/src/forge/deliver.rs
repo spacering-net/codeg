@@ -33,6 +33,7 @@ use super::{
     ForgeItemKind, ForgeProvider,
 };
 use crate::app_error::AppCommandError;
+use crate::models::WorkTaskExtSource;
 
 /// Flatten a classified git failure into one line, git's own words included.
 ///
@@ -931,15 +932,62 @@ fn and_list(parts: &[String]) -> String {
 /// reaches a forge unless its user puts it there.
 ///
 /// `free` is the description the user approved (see [`with_description`]).
-pub fn local_pull_request_body(task_id: i32, free: Option<&str>) -> String {
-    with_description(
-        free,
-        format!(
-            "Prepared by [codeg]({CODEG_HOME}) work task {}.",
-            task_ref(task_id)
+///
+/// A task an extension created may name what it is about (`ext_source`): one
+/// more line after the provenance, [`source_line`] — two short fields the
+/// extension gateway checked, escaped, never free text.
+pub fn local_pull_request_body(
+    task_id: i32,
+    ext_source: Option<&WorkTaskExtSource>,
+    free: Option<&str>,
+) -> String {
+    let mut fixed = format!(
+        "Prepared by [codeg]({CODEG_HOME}) work task {}.",
+        task_ref(task_id)
+    );
+    if let Some(source) = ext_source {
+        fixed.push_str("\n\n");
+        fixed.push_str(&source_line(source));
+    }
+    with_description(free, fixed, 0)
+}
+
+/// `Source: Jira [WEB-142](https://…/browse/WEB-142)` — the line naming what
+/// an extension's task is about in its pull request body (`Source: Jira
+/// WEB-142` without a url). Label and key are escaped as Markdown text and
+/// the url as a link destination, so neither can open a link, an image, a
+/// mention or markup of its own. The delivery dialog's preview builds the
+/// same line (`src/components/tasks/pr-body-preview.ts`); the two are held
+/// together by `pr-source-line.fixture.json`.
+pub fn source_line(source: &WorkTaskExtSource) -> String {
+    let label = escape_markdown(&source.label, MARKDOWN_TEXT_SPECIALS);
+    let key = escape_markdown(&source.key, MARKDOWN_TEXT_SPECIALS);
+    match source.url.as_deref() {
+        Some(url) => format!(
+            "Source: {label} [{key}]({})",
+            escape_markdown(url, MARKDOWN_URL_SPECIALS)
         ),
-        0,
-    )
+        None => format!("Source: {label} {key}"),
+    }
+}
+
+/// What [`source_line`] escapes in text: inline Markdown (code, emphasis,
+/// strikethrough, links, raw HTML, entities, tables, math) and the forges'
+/// references and mentions.
+const MARKDOWN_TEXT_SPECIALS: &str = "\\`*_[]<>&~|$#@";
+/// What [`source_line`] escapes in a link destination.
+const MARKDOWN_URL_SPECIALS: &str = "\\()<>";
+
+/// `text` with a backslash before each of `specials`.
+fn escape_markdown(text: &str, specials: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if specials.contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Most characters of description a pull request codeg opens carries. Far
@@ -1715,10 +1763,47 @@ mod tests {
     /// author — and its id is written the same unlinkable way.
     #[test]
     fn local_body_names_the_task_and_references_nothing() {
-        let body = local_pull_request_body(12, None);
+        let body = local_pull_request_body(12, None, None);
         assert!(body.contains("work task `12`"), "{body}");
         assert!(!body.contains('#'), "no reference of any kind: {body}");
         assert!(!body.contains("Closes"), "{body}");
+    }
+
+    /// The `Source:` line of an extension's task, and the body around it,
+    /// exactly as the delivery dialog's preview builds them — both sides read
+    /// the same fixture (`pr-body-preview.test.ts` is the other).
+    #[test]
+    fn source_line_matches_the_preview_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../src/components/tasks/pr-source-line.fixture.json"
+        ))
+        .expect("fixture");
+        let source_of = |value: &serde_json::Value| WorkTaskExtSource {
+            label: value["label"].as_str().expect("label").to_string(),
+            key: value["key"].as_str().expect("key").to_string(),
+            url: value["url"].as_str().map(str::to_string),
+        };
+        let lines = fixture["lines"].as_array().expect("lines");
+        assert!(!lines.is_empty());
+        for case in lines {
+            assert_eq!(
+                source_line(&source_of(case)),
+                case["line"].as_str().expect("line"),
+                "{case}"
+            );
+        }
+        let bodies = fixture["bodies"].as_array().expect("bodies");
+        assert!(!bodies.is_empty());
+        for case in bodies {
+            let source = (!case["source"].is_null()).then(|| source_of(&case["source"]));
+            let task_id = i32::try_from(case["taskId"].as_i64().expect("taskId")).expect("i32");
+            let free = case["description"].as_str().expect("description");
+            assert_eq!(
+                local_pull_request_body(task_id, source.as_ref(), Some(free)),
+                case["body"].as_str().expect("body"),
+                "{case}"
+            );
+        }
     }
 
     /// The trigger gate answers one question: when the agent finishes, is
@@ -1965,10 +2050,13 @@ mod tests {
                 pull_request_body(url, 7, 12, blank),
                 pull_request_body(url, 7, 12, None)
             );
-            assert_eq!(local_pull_request_body(12, blank), local_pull_request_body(12, None));
+            assert_eq!(
+                local_pull_request_body(12, None, blank),
+                local_pull_request_body(12, None, None)
+            );
         }
 
-        let local = local_pull_request_body(12, Some("Adds a cache."));
+        let local = local_pull_request_body(12, None, Some("Adds a cache."));
         assert!(local.starts_with("Adds a cache.\n\n---\n\nPrepared by"), "{local}");
 
         let items = [

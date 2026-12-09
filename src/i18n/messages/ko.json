@@ -6725,6 +6725,7 @@
     "detailInfo": "상세 정보",
     "detailBranch": "브랜치",
     "detailSource": "출처",
+    "detailExtSourceBy": "확장 {extension}에서 생성",
     "detailMergeCommit": "병합 커밋",
     "detailChanges": "변경 사항",
     "detailScheduled": "시작 예정",
@@ -13785,6 +13786,14 @@
         "description": "패널 페이지가 {seconds}초 안에 Codeg와의 연결을 열지 않았습니다. 이 연결을 쓰지 않는 패널이라면 무시해도 됩니다.",
         "proxyHint": "Codeg 앞에 인증 프록시(예: Cloudflare Access)가 있다면 프록시가 패널 파일을 막고 있을 수 있습니다. {path}에 대한 GET 요청은 프록시 로그인 없이 통과시키세요. 요청마다 자체 단기 액세스 토큰이 있고 응답은 샌드박스로 격리됩니다.",
         "dismiss": "닫기"
+      },
+      "openUrl": {
+        "title": "이 링크를 열까요?",
+        "description": "{name}이(가) Codeg 밖에서 이 주소를 열려고 합니다:",
+        "always": "{origin} 열기를 항상 허용",
+        "open": "열기",
+        "cancel": "취소",
+        "rememberFailed": "이 사이트를 기억하지 못했습니다. 다음에 다시 묻습니다"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "위치",
         "about": "설명",
         "readmeMore": "모두 보기",
-        "readmeLess": "접기"
+        "readmeLess": "접기",
+        "allowedSites": {
+          "label": "허용한 사이트",
+          "hint": "패널이 이 사이트의 링크를 묻지 않고 엽니다.",
+          "remove": "{origin} 허용 해제",
+          "removeFailed": "사이트를 제거하지 못했습니다"
+        }
       },
       "install": {
         "title": "확장 설치",
@@ -14387,7 +14402,9 @@
         "noComposer": "채울 메시지 입력란이 없습니다",
         "copied": "복사했습니다",
         "copyFailed": "복사하지 못했습니다",
-        "unsupportedUrl": "이 링크는 열 수 없습니다"
+        "unsupportedUrl": "이 링크는 열 수 없습니다",
+        "launchTooLarge": "패널의 실행 데이터가 너무 큽니다(최대 4KB)",
+        "launchFailed": "그 패널은 여기에서 열 수 없습니다"
       },
       "confirm": {
         "confirm": "확인",

@@ -37,7 +37,7 @@ use serde_json::Value;
 
 use crate::api::automations::AutomationRunStatus;
 use crate::api::conversations::{truncate_utf8, ConversationStatus};
-use crate::api::tasks::TaskStatus;
+use crate::api::tasks::{TaskCreatedBy, TaskSource, TaskStatus};
 use crate::api::TokenUsage;
 use crate::capability::{Capability, EventName};
 use crate::error::ExtError;
@@ -291,6 +291,15 @@ pub struct TaskChangedEvent {
     /// where.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_status: Option<TaskStatus>,
+    /// What the extension that created it said it is about (as
+    /// `Task.source`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TaskSource>,
+    /// The extension that created it with `tasks/create` (as
+    /// `Task.createdBy`): an extension can pick out its own tasks without a
+    /// `tasks/get` per event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<TaskCreatedBy>,
 }
 
 /// Payload of `automation.run.started`: an automation run started.
@@ -1090,6 +1099,8 @@ mod tests {
                 change: TaskChangeKind::Updated,
                 status: TaskStatus::Review,
                 previous_status: Some(TaskStatus::Running),
+                source: None,
+                created_by: None,
             }),
             ExtensionEvent::AutomationRunStarted(AutomationRunStartedEvent {
                 automation_id: "2".to_owned(),

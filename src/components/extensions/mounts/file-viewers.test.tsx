@@ -550,13 +550,17 @@ describe("ExtensionFileViewer", () => {
     installWorkspace([fileTab({ content: "x,y\n", isDirty: true })])
     const port = await openViewer()
 
-    // The frame learns it may make the mount calls.
+    // The frame learns it may make the mount calls (and the window calls
+    // every frame has).
     const ready = port.sent.find((message) => message.method === "frame/ready")
     expect((ready?.params as { methods: string[] }).methods).toEqual([
       "storage/get",
       "fileViewer/read",
       "fileViewer/write",
       "timelineItem/read",
+      "ui/openUrl",
+      "ui/open",
+      "ui/launchPanel",
     ])
 
     // The buffer's text, unsaved edit included.

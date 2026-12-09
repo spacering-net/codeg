@@ -42,9 +42,9 @@ pub use index::{
 };
 pub use overrides::SourceOverrides;
 pub use record::{
-    now_ms, DevLinkRecord, ExtensionStatus, InstallChannel, InstallRecord, InstallRecords,
-    PreviousRevision, SettingsBinding, SettingsRepair, StopIntent, Suspension, SuspensionReason,
-    RECORDS_FORMAT,
+    now_ms, web_origin, DevLinkRecord, ExtensionStatus, InstallChannel, InstallRecord,
+    InstallRecords, PreviousRevision, SettingsBinding, SettingsRepair, StopIntent, Suspension,
+    SuspensionReason, RECORDS_FORMAT,
 };
 pub use source::{
     parse_source_input, GitRefResolution, IndexExpectation, Integrity, NpmSelector, ReleaseAsset,

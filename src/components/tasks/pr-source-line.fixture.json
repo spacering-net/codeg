@@ -1,0 +1,63 @@
+{
+  "_comment": "Shared by forge/deliver.rs (Rust) and pr-body-preview.test.ts: the Source line a pull request body of an extension's task ends with, and the body around it. Both sides must produce these exactly.",
+  "lines": [
+    {
+      "label": "Jira",
+      "key": "WEB-142",
+      "url": "https://acme.atlassian.net/browse/WEB-142",
+      "line": "Source: Jira [WEB-142](https://acme.atlassian.net/browse/WEB-142)"
+    },
+    {
+      "label": "Jira",
+      "key": "WEB-142",
+      "url": null,
+      "line": "Source: Jira WEB-142"
+    },
+    {
+      "label": "Lin*ear_",
+      "key": "[x](y)",
+      "url": "https://x.test/a_(b)?q=<1>",
+      "line": "Source: Lin\\*ear\\_ [\\[x\\](y)](https://x.test/a_\\(b\\)?q=\\<1\\>)"
+    },
+    {
+      "label": "<b>&amp;",
+      "key": "`k`~|$#@\\",
+      "url": "https://x.test/wiki/A\\B",
+      "line": "Source: \\<b\\>\\&amp; [\\`k\\`\\~\\|\\$\\#\\@\\\\](https://x.test/wiki/A\\\\B)"
+    },
+    {
+      "label": "Jira DC",
+      "key": "PROJ-7",
+      "url": "http://jira.local:8080/jira/browse/PROJ-7",
+      "line": "Source: Jira DC [PROJ-7](http://jira.local:8080/jira/browse/PROJ-7)"
+    }
+  ],
+  "bodies": [
+    {
+      "taskId": 12,
+      "description": "",
+      "source": {
+        "label": "Jira",
+        "key": "WEB-142",
+        "url": "https://acme.atlassian.net/browse/WEB-142"
+      },
+      "body": "Prepared by [codeg](https://github.com/spacering-net/codeg) work task `12`.\n\nSource: Jira [WEB-142](https://acme.atlassian.net/browse/WEB-142)"
+    },
+    {
+      "taskId": 12,
+      "description": "  Fixes the login loop.\n",
+      "source": {
+        "label": "Jira",
+        "key": "WEB-142",
+        "url": "https://acme.atlassian.net/browse/WEB-142"
+      },
+      "body": "Fixes the login loop.\n\n---\n\nPrepared by [codeg](https://github.com/spacering-net/codeg) work task `12`.\n\nSource: Jira [WEB-142](https://acme.atlassian.net/browse/WEB-142)"
+    },
+    {
+      "taskId": 12,
+      "description": "Fixes it.",
+      "source": null,
+      "body": "Fixes it.\n\n---\n\nPrepared by [codeg](https://github.com/spacering-net/codeg) work task `12`."
+    }
+  ]
+}

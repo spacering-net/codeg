@@ -6725,6 +6725,7 @@
     "detailInfo": "Détails",
     "detailBranch": "Branche",
     "detailSource": "Source",
+    "detailExtSourceBy": "Créée par l'extension {extension}",
     "detailMergeCommit": "Commit de fusion",
     "detailChanges": "Modifications",
     "detailScheduled": "Démarrage prévu",
@@ -13785,6 +13786,14 @@
         "description": "Sa page n'a pas ouvert sa connexion à Codeg en {seconds} secondes. Un panneau qui n'utilise pas cette connexion peut ignorer ce message.",
         "proxyHint": "Si Codeg est derrière un proxy d'authentification (comme Cloudflare Access), le proxy bloque peut-être les fichiers du panneau. Laissez passer sans la connexion du proxy les requêtes GET vers {path} : chacune porte son propre jeton d'accès de courte durée, et les réponses sont isolées dans un bac à sable.",
         "dismiss": "Masquer"
+      },
+      "openUrl": {
+        "title": "Ouvrir ce lien ?",
+        "description": "{name} veut ouvrir cette adresse en dehors de Codeg :",
+        "always": "Toujours autoriser l’ouverture de {origin}",
+        "open": "Ouvrir",
+        "cancel": "Annuler",
+        "rememberFailed": "Impossible de mémoriser ce site ; la question sera reposée la prochaine fois"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "Emplacement",
         "about": "À propos",
         "readmeMore": "Tout afficher",
-        "readmeLess": "Afficher moins"
+        "readmeLess": "Afficher moins",
+        "allowedSites": {
+          "label": "Sites autorisés",
+          "hint": "Ses panneaux ouvrent les liens vers ces sites sans demander.",
+          "remove": "Ne plus autoriser {origin}",
+          "removeFailed": "Impossible de retirer le site"
+        }
       },
       "install": {
         "title": "Installer une extension",
@@ -14387,7 +14402,9 @@
         "noComposer": "Aucune zone de message à remplir",
         "copied": "Copié",
         "copyFailed": "Impossible de copier",
-        "unsupportedUrl": "Impossible d’ouvrir ce lien"
+        "unsupportedUrl": "Impossible d’ouvrir ce lien",
+        "launchTooLarge": "Les données de lancement du panneau sont trop volumineuses (4 Ko au maximum)",
+        "launchFailed": "Ce panneau ne peut pas être ouvert ici"
       },
       "confirm": {
         "confirm": "Confirmer",

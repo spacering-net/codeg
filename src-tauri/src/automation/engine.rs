@@ -425,6 +425,8 @@ impl AutomationEngine {
             executor_name: None,
             // The automation's captured tuple is the task's own.
             agent_config_frozen: true,
+            branch_hint: None,
+            branch_suffix: None,
         };
         let draft = crate::models::WorkTaskDraft {
             folder_id,

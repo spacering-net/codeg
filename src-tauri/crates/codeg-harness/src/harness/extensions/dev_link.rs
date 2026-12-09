@@ -23,7 +23,7 @@
 //! - [`unlink`]: takes ownership over, drains `dev:<id>`, forgets the link,
 //!   resumes the paused installed copy (clears its intent, activates it).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,6 +54,10 @@ pub struct DevLinkState {
     pub reloaded_at_ms: Option<u64>,
     /// The "answer permissions automatically" switch of `dev:<id>`.
     pub auto_answer_permissions: bool,
+    /// The web sites `dev:<id>` may open without asking (`ui/openUrl`), as
+    /// `InstallRecord::open_url_origins` for an installed extension; kept in
+    /// memory with the link.
+    pub open_url_origins: BTreeSet<String>,
 }
 
 /// Every development link, by extension id.
@@ -162,13 +166,44 @@ pub(super) fn set_auto_answer(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId, enable
     }
 }
 
+/// The web sites the link of `id` may open without asking; `None` when there
+/// is no link.
+pub(super) fn open_url_origins(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+) -> Option<BTreeSet<String>> {
+    hold(&ctx.dev_links.links)
+        .get(id)
+        .map(|state| state.open_url_origins.clone())
+}
+
+/// Adds (`allowed`) or removes `origin` among the web sites the link of `id`
+/// may open without asking; the new set, or `None` when there is no link.
+pub(super) fn set_open_url_origin(
+    ctx: &Arc<ExtensionsCtx>,
+    id: &ExtensionId,
+    origin: String,
+    allowed: bool,
+) -> Option<BTreeSet<String>> {
+    let mut links = hold(&ctx.dev_links.links);
+    let state = links.get_mut(id)?;
+    if allowed {
+        state.open_url_origins.insert(origin);
+    } else {
+        state.open_url_origins.remove(&origin);
+    }
+    Some(state.open_url_origins.clone())
+}
+
 /// Puts `record` in place of any link of its id (keeping the auto-answer
-/// switch of the one it replaces).
+/// switch and the allowed web sites of the one it replaces).
 fn insert_link(ctx: &Arc<ExtensionsCtx>, record: DevLinkRecord) {
     let mut links = hold(&ctx.dev_links.links);
-    let auto_answer_permissions = links
-        .get(&record.id)
-        .is_none_or(|previous| previous.auto_answer_permissions);
+    let previous = links.get(&record.id);
+    let auto_answer_permissions = previous.is_none_or(|previous| previous.auto_answer_permissions);
+    let open_url_origins = previous
+        .map(|previous| previous.open_url_origins.clone())
+        .unwrap_or_default();
     links.insert(
         record.id.clone(),
         DevLinkState {
@@ -176,6 +211,7 @@ fn insert_link(ctx: &Arc<ExtensionsCtx>, record: DevLinkRecord) {
             consent_required: false,
             reloaded_at_ms: None,
             auto_answer_permissions,
+            open_url_origins,
         },
     );
 }

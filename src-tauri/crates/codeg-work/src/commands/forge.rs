@@ -1730,6 +1730,8 @@ pub async fn create_forge_task(
         // Frozen by the service create path (an explicit agent verbatim, else
         // the folder's task settings as they are now).
         agent_config_frozen: false,
+        branch_hint: None,
+        branch_suffix: None,
     };
     let task_draft = WorkTaskDraft {
         folder_id: draft.folder_id,
@@ -2049,6 +2051,8 @@ pub async fn create_forge_issues_task(
         // Frozen by the service create path (an explicit agent verbatim, else
         // the folder's task settings as they are now).
         agent_config_frozen: false,
+        branch_hint: None,
+        branch_suffix: None,
     };
     let numbers: Vec<i64> = listed.iter().map(|item| item.number).collect();
     let task_draft = WorkTaskDraft {

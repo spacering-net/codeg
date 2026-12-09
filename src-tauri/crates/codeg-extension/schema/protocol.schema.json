@@ -3881,6 +3881,28 @@
             }
           ],
           "description": "Its status before, when the change moved it and Codeg knows from\nwhere."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the extension that created it said it is about (as\n`Task.source`)."
+        },
+        "createdBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskCreatedBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The extension that created it with `tasks/create` (as\n`Task.createdBy`): an extension can pick out its own tasks without a\n`tasks/get` per event."
         }
       },
       "required": [
@@ -3890,6 +3912,53 @@
         "status"
       ],
       "description": "Payload of `task.changed`: a board task was created, changed or deleted."
+    },
+    "TaskCreatedBy": {
+      "type": "object",
+      "properties": {
+        "extension": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The extension's id."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Which copy of it: the installed one, or the development link."
+        }
+      },
+      "required": [
+        "extension",
+        "instance"
+      ],
+      "description": "The extension that created a task."
+    },
+    "TaskSource": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "What the system is called (`Jira`), 1 to 40 characters.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "key": {
+          "type": "string",
+          "description": "The item's key there (`WEB-142`), 1 to 80 printable characters.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Where the item is: an `http` or `https` URL of at most 2048 bytes."
+        }
+      },
+      "required": [
+        "label",
+        "key"
+      ],
+      "description": "What a task created by an extension is about: an item in another system\n(`WEB-142` in Jira). Shown on the task's card and detail, and named in\nthe description of a pull request its delivery opens."
     },
     "TaskStatus": {
       "oneOf": [

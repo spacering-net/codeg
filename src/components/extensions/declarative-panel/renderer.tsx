@@ -4,9 +4,10 @@
  * A json-render panel's body, loaded on demand (`./index.tsx`): json-render,
  * zod and the components weigh about 200 KB gzipped.
  *
- * The components are the chat cards' (`jsonRenderComponents`: json-render's
- * shadcn set with Codeg's `Link`, which never navigates the main window, plus
- * the charts), each wrapped to end every event's promise here. The state
+ * The components are the chat cards' (`jsonRenderComponents`: Codeg's own
+ * components where Codeg has one, json-render's shadcn set for the rest,
+ * Codeg's `Link`, which never navigates the main window, and the charts),
+ * each wrapped to end every event's promise here. The state
  * lives in the panel's own store (`./panel-store`), which checks every
  * spec, state and write before the renderer sees it.
  *
@@ -57,6 +58,7 @@ import {
 import {
   HOST_ACTION,
   HOST_ACTION_NAMES,
+  LAUNCH_PANEL_UNPRESSED,
   actionKey,
   idParam,
   isGiven,
@@ -70,6 +72,12 @@ import {
   type PanelProblem,
   type PanelStore,
 } from "@/components/extensions/declarative-panel/panel-store"
+import {
+  launchExtensionPanel,
+  openConversationById,
+  openFolderById,
+  openTaskById,
+} from "@/components/extensions/open-target"
 import type { ExtensionPanelRenderProps } from "@/components/extensions/panel-props"
 import { jsonRenderComponents } from "@/components/message/json-render-block"
 import {
@@ -82,9 +90,9 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
-import { personalAgentConversationTarget, workTaskGet } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { panelRequest } from "@/lib/extensions/api"
 import {
@@ -96,9 +104,6 @@ import type { PanelContext } from "@/lib/extensions/types.gen"
 import { jsonRenderCatalog } from "@/lib/json-render/catalog"
 import { openInSystemBrowser, openWithOsHandler } from "@/lib/link-open"
 import { copyTextToClipboard } from "@/lib/utils"
-import { requestTasksFocus } from "@/lib/workbench-focus"
-import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { useTabActions } from "@/stores/tab-store"
 
 /** Where an event's actions end: a failure was shown where it happened (a
  *  toast), a cancelled confirmation needs nothing. */
@@ -217,6 +222,7 @@ export default function DeclarativePanelRenderer({
     spec: status.spec,
     onScreen,
   })
+  const panelKey = view.key
   const actionsRef = useRef(actions)
   // A layout effect: every layout effect runs before any passive one, so a
   // child's `watch` never acts on the panel as it was a render ago.
@@ -228,18 +234,17 @@ export default function DeclarativePanelRenderer({
       actionsRef.current.isRunning(name, params),
     []
   )
-  const handlers = useMemo(
-    () =>
-      Object.fromEntries(
-        HOST_ACTION_NAMES.map(
-          (name): [string, (params: Params) => Promise<void>] => [
-            name,
-            (params: Params) => actionsRef.current.run(name, params ?? {}),
-          ]
-        )
-      ),
-    []
-  )
+  const handlers = useMemo(() => {
+    const entries = HOST_ACTION_NAMES.map(
+      (name): [string, (params: Params) => Promise<void>] => [
+        name,
+        (params: Params) => actionsRef.current.run(name, params ?? {}),
+      ]
+    )
+    // `codeg.launchPanel` bound to anything but a press.
+    entries.push([LAUNCH_PANEL_UNPRESSED, () => refuseUnpressed(panelKey)])
+    return Object.fromEntries(entries)
+  }, [panelKey])
 
   if (status.problem) return <ProblemNote problem={status.problem} />
   if (!status.spec) {
@@ -286,6 +291,15 @@ interface PanelActions {
   isRunning: (name: string, params: Params) => boolean
 }
 
+/** `codeg.launchPanel` from a `watch` or a follow-up: refused. */
+function refuseUnpressed(panelKey: string): Promise<void> {
+  console.warn(
+    "[Extensions] codeg.launchPanel runs only when pressed; refused from",
+    panelKey
+  )
+  return Promise.reject(new PanelActionRefused())
+}
+
 function sameContext(a: PanelContext | null, b: PanelContext | null): boolean {
   return (
     (a?.folderId ?? null) === (b?.folderId ?? null) &&
@@ -308,7 +322,7 @@ function usePanelActions({
 }: PanelActionsInput): PanelActions {
   const t = useTranslations("extensions.U5")
   const route = useOptionalWorkbenchRoute()
-  const { openTab, openNewConversationTab } = useTabActions()
+  const aux = useOptionalAuxPanelContext()
   // The actions running now, by what they were asked: the same one again
   // (a second click, the same selection) waits for nothing. One set per
   // spec: a new spec's actions are its own, whatever an old one still waits
@@ -376,39 +390,51 @@ function usePanelActions({
   const openConversation = async (params: Params) => {
     const id = idParam(params.conversationId)
     if (id === null) throw invalid()
-    const workbench = needRoute()
-    const target = await personalAgentConversationTarget(id)
-    workbench.openConversations()
-    openTab(
-      target.folder_id,
-      target.conversation_id,
-      target.agent_type,
-      false,
-      target.title ?? undefined
-    )
+    await openConversationById(needRoute(), id)
   }
 
   const openFolder = async (params: Params) => {
     const id = idParam(params.folderId)
     if (id === null) throw invalid()
-    const workbench = needRoute()
-    // As a new worktree opens (`branch-dropdown.tsx`): into the workspace,
-    // then a draft conversation in it.
-    const folder = await useAppWorkspaceStore
-      .getState()
-      .addFolderToWorkspaceById(id)
-    workbench.openConversations()
-    openNewConversationTab(folder.id, folder.path)
+    await openFolderById(needRoute(), id)
   }
 
   const openTask = async (params: Params) => {
     const id = idParam(params.taskId)
     if (id === null) throw invalid()
-    const workbench = needRoute()
-    const task = await workTaskGet(id)
     // The board opens on the task's project, with the task's detail open.
-    requestTasksFocus({ folderId: task.folder_id, taskId: task.id })
-    workbench.setRoute("tasks")
+    await openTaskById(needRoute(), id)
+  }
+
+  // Only this extension's own panels; only from a press
+  // (`LAUNCH_PANEL_UNPRESSED` otherwise).
+  const launchPanel = (params: Params) => {
+    const panel = typeof params.panel === "string" ? params.panel.trim() : ""
+    if (!panel) throw invalid()
+    const { placement } = params
+    if (
+      isGiven(placement) &&
+      placement !== "workspace" &&
+      placement !== "page"
+    ) {
+      throw invalid()
+    }
+    const refusal = launchExtensionPanel(
+      instance,
+      {
+        panel,
+        placement:
+          placement === "workspace" || placement === "page"
+            ? placement
+            : undefined,
+        launch: params.launch,
+      },
+      { route, aux }
+    )
+    if (refusal === "tooLarge") {
+      throw new PanelActionError(t("action.launchTooLarge"))
+    }
+    if (refusal !== null) throw new PanelActionError(t("action.launchFailed"))
   }
 
   const draftMessage = (params: Params) => {
@@ -481,6 +507,8 @@ function usePanelActions({
           return await openUrl(params)
         case HOST_ACTION.copy:
           return await copy(params)
+        case HOST_ACTION.launchPanel:
+          return launchPanel(params)
       }
     } catch (error) {
       if (error instanceof PanelActionDiscarded) return discarded()

@@ -6725,6 +6725,7 @@
     "detailInfo": "詳情",
     "detailBranch": "分支",
     "detailSource": "來源",
+    "detailExtSourceBy": "由擴充 {extension} 建立",
     "detailMergeCommit": "合併提交",
     "detailChanges": "變更",
     "detailScheduled": "預計開始",
@@ -13785,6 +13786,14 @@
         "description": "它的頁面在 {seconds} 秒內沒有開啟與 Codeg 的連線。不使用這個連線的面板可以忽略此提示。",
         "proxyHint": "如果 Codeg 前面有認證代理（例如 Cloudflare Access），代理可能擋下了面板的檔案。請讓代理對 {path} 的 GET 請求免登入放行：每個請求都帶著自己的短期存取權杖，回應也是沙箱化的。",
         "dismiss": "關閉提示"
+      },
+      "openUrl": {
+        "title": "開啟這個連結？",
+        "description": "{name} 想在 Codeg 之外開啟這個位址：",
+        "always": "總是允許開啟 {origin}",
+        "open": "開啟",
+        "cancel": "取消",
+        "rememberFailed": "沒能記住這個網站，下次還會詢問"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "位置",
         "about": "說明",
         "readmeMore": "展開全部",
-        "readmeLess": "收合"
+        "readmeLess": "收合",
+        "allowedSites": {
+          "label": "已允許的網站",
+          "hint": "它的面板開啟這些網站的連結時不再詢問。",
+          "remove": "不再允許 {origin}",
+          "removeFailed": "沒能移除這個網站"
+        }
       },
       "install": {
         "title": "安裝擴充",
@@ -14387,7 +14402,9 @@
         "noComposer": "沒有可填寫的輸入框",
         "copied": "已複製",
         "copyFailed": "複製失敗",
-        "unsupportedUrl": "無法開啟這個連結"
+        "unsupportedUrl": "無法開啟這個連結",
+        "launchTooLarge": "面板的啟動資料太大（最多 4 KB）",
+        "launchFailed": "無法在這裡開啟那個面板"
       },
       "confirm": {
         "confirm": "確認",

@@ -9,8 +9,9 @@
 
 import { useEffect, useState, type ReactNode } from "react"
 import dynamic from "next/dynamic"
-import { ArrowLeft, MoreHorizontal, RotateCw } from "lucide-react"
+import { ArrowLeft, MoreHorizontal, RotateCw, X } from "lucide-react"
 import { useFormatter, useTranslations } from "next-intl"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -33,6 +34,8 @@ import {
 import { MachineText } from "@/components/harness/machine-text"
 import { FailureNote } from "@/components/harness/skills/skill-bits"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { toErrorMessage } from "@/lib/app-error"
+import { getOpenUrlOrigins, setOpenUrlOrigin } from "@/lib/extensions/api"
 import { themeContributionTokens } from "@/lib/extensions/declarative-contributions"
 import { extensionIdOf, isDevInstance } from "@/lib/extensions/ids"
 import { useExtensionText } from "@/lib/extensions/text"
@@ -355,6 +358,62 @@ function ContributionList({ contributes }: { contributes: Contributes }) {
         </li>
       ))}
     </ul>
+  )
+}
+
+/**
+ * The web sites the extension's iframe panels open without asking
+ * (`ui/openUrl`'s "always allow"), each removable. Nothing while there are
+ * none.
+ */
+function AllowedSites({ instance }: { instance: InstanceId }) {
+  const t = useTranslations("extensions.U1")
+  const [origins, setOrigins] = useState<string[]>([])
+  useEffect(() => {
+    let live = true
+    getOpenUrlOrigins(instance).then(
+      (list) => {
+        if (live) setOrigins(list)
+      },
+      // Nothing to show then; the frame's question still works.
+      (error: unknown) => {
+        console.debug("[Extensions] allowed sites unread:", error)
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [instance])
+  if (origins.length === 0) return null
+  const remove = (origin: string) => {
+    setOpenUrlOrigin(instance, origin, false).then(setOrigins, (error) => {
+      toast.error(t("detail.allowedSites.removeFailed"), {
+        description: toErrorMessage(error),
+      })
+    })
+  }
+  return (
+    <Row label={t("detail.allowedSites.label")}>
+      <p className="text-xs text-muted-foreground">
+        {t("detail.allowedSites.hint")}
+      </p>
+      <ul aria-label={t("detail.allowedSites.label")} className="space-y-1">
+        {origins.map((origin) => (
+          <li key={origin} className="flex min-w-0 items-center gap-2">
+            <MachineText>{origin}</MachineText>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("detail.allowedSites.remove", { origin })}
+              onClick={() => remove(origin)}
+            >
+              <X aria-hidden="true" />
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Row>
   )
 }
 
@@ -769,6 +828,7 @@ export function ExtensionDetailPane({
                 <p className="tabular-nums">{labels.bytes(detail.dataBytes)}</p>
               </Row>
             )}
+            <AllowedSites instance={instance} />
             {detail.installedAtMs != null && (
               <Row label={t("detail.installedAt")}>
                 <p>

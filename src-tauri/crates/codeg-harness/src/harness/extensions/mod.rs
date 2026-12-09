@@ -481,6 +481,37 @@ impl ExtensionInstaller {
         transition::auto_answer_permissions(&self.ctx, instance)
     }
 
+    /// The web sites `instance`'s iframe panels may open with `ui/openUrl`
+    /// without asking (`extensions_open_url_origins`), sorted: the record's
+    /// (installed) or the link's (development). No lock.
+    ///
+    /// Errors: [`InstallError::NotFound`], reading the records.
+    #[codeg_macros::boxed_async]
+    pub async fn open_url_origins(
+        &self,
+        instance: &InstanceId,
+    ) -> Result<Vec<String>, InstallError> {
+        transition::open_url_origins(&self.ctx, instance).await
+    }
+
+    /// Always allows (`allowed`) or stops allowing one web site for
+    /// `ui/openUrl` (`extensions_set_open_url_origin`); answers the new list.
+    /// Persisted with the record (installed) or kept with the link
+    /// (development). Under `extensions.lock` for an installed extension.
+    ///
+    /// Errors: [`InstallError::InvalidRequest`] for an `origin` that is not
+    /// `http(s)://host[:port]`, [`InstallError::NotFound`], those of the
+    /// records.
+    #[codeg_macros::boxed_async]
+    pub async fn set_open_url_origin(
+        &self,
+        instance: &InstanceId,
+        origin: &str,
+        allowed: bool,
+    ) -> Result<Vec<String>, InstallError> {
+        transition::set_open_url_origin(&self.ctx, instance, origin, allowed).await
+    }
+
     // ── Updates and the official channel ───────────────────────────────
 
     /// Checks for updates now (`extensions_check_updates`): one installed

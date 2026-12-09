@@ -19,6 +19,9 @@
 //!      forwarded to the extension process as `panel/request`), and the host
 //!      API methods callable from a frame ([`frame_methods`]), all through
 //!      the gateway;
+//!    - frame → host requests answered by the Codeg window itself, never by
+//!      the gateway ([`WINDOW_METHODS`]: `ui/openUrl`, `ui/open`,
+//!      `ui/launchPanel`): they act on that window only;
 //!    - frame → host notification: `frame/resize` ([`FrameResizeParams`]);
 //!    - host → frame notifications: `frame/context` ([`FrameContext`]) when
 //!      the theme, language, workspace or conversation changes (the iframe is
@@ -31,12 +34,13 @@
 
 use std::collections::BTreeMap;
 
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::api::{ApiVersion, CallSurface, METHODS};
+use crate::api::{ApiVersion, CallSurface, EmptyResult, SchemaFn, METHODS};
 use crate::ids::{ActivationId, InstanceId};
+use crate::manifest::PanelPlacement;
 
 /// The version of the frame bridge described here.
 pub const FRAME_PROTOCOL_VERSION: u32 = 1;
@@ -76,6 +80,74 @@ pub fn frame_methods() -> Vec<&'static str> {
         .filter(|spec| spec.allows_surface(CallSurface::Frame))
         .map(|spec| spec.name)
         .collect()
+}
+
+/// `ui/openUrl` (frame → window, request): opens a web, `mailto:` or `tel:`
+/// address outside Codeg, after the user agreed.
+pub const UI_OPEN_URL: &str = "ui/openUrl";
+
+/// `ui/open` (frame → window, request): shows a conversation, task or folder
+/// in the window.
+pub const UI_OPEN: &str = "ui/open";
+
+/// `ui/launchPanel` (frame → window, request): opens one of the extension's
+/// own panels in the window, optionally handing it a `launch` value.
+pub const UI_LAUNCH_PANEL: &str = "ui/launchPanel";
+
+/// The largest `launch` value of `ui/launchPanel` (and `codeg.launchPanel`),
+/// as compact JSON, in bytes.
+pub const MAX_FRAME_LAUNCH_BYTES: usize = 4096;
+
+fn schema_of<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<T>()
+}
+
+/// One method a frame calls on the Codeg window that shows it.
+#[derive(Debug, Clone, Copy)]
+pub struct WindowMethodSpec {
+    /// The method name on the wire.
+    pub name: &'static str,
+    /// One line for the SDK's doc comment and the method reference.
+    pub summary: &'static str,
+    /// The API minor version (of [`crate::api::API_MAJOR`]) that added it.
+    pub since: u32,
+    /// The params' schema.
+    pub params_schema: SchemaFn,
+    /// The result's schema.
+    pub result_schema: SchemaFn,
+}
+
+/// The methods a frame calls on the window that shows it. They are not host
+/// API methods ([`METHODS`]): the window answers them itself (a backend
+/// event would reach every window), the gateway refuses them, and they need
+/// no capability. Every frame may call them; `frame/ready` lists them.
+pub static WINDOW_METHODS: &[WindowMethodSpec] = &[
+    WindowMethodSpec {
+        name: UI_OPEN_URL,
+        summary: "Opens an http(s), mailto or tel URL outside Codeg once the user agrees (they may always allow a web site).",
+        since: 2,
+        params_schema: schema_of::<OpenUrlParams>,
+        result_schema: schema_of::<OpenUrlResult>,
+    },
+    WindowMethodSpec {
+        name: UI_OPEN,
+        summary: "Shows a conversation, task or folder in the Codeg window.",
+        since: 2,
+        params_schema: schema_of::<OpenTargetParams>,
+        result_schema: schema_of::<EmptyResult>,
+    },
+    WindowMethodSpec {
+        name: UI_LAUNCH_PANEL,
+        summary: "Opens one of the extension's own panels in the Codeg window, handing an iframe panel `launch` (FrameContext.launch).",
+        since: 2,
+        params_schema: schema_of::<LaunchPanelParams>,
+        result_schema: schema_of::<EmptyResult>,
+    },
+];
+
+/// The window method named `name`, if any.
+pub fn window_method(name: &str) -> Option<&'static WindowMethodSpec> {
+    WINDOW_METHODS.iter().find(|spec| spec.name == name)
 }
 
 // Doc comments on wire types become the descriptions of the published JSON
@@ -146,8 +218,9 @@ pub struct FrameReadyParams {
     pub panel: String,
     /// This iframe's id (changes when the iframe is rebuilt).
     pub frame_id: String,
-    /// The host API methods this frame may call (the frame-callable methods
-    /// the extension holds the capabilities for).
+    /// The methods this frame may call: the frame-callable host API methods
+    /// the extension holds the capabilities for, and the window methods
+    /// (`ui/openUrl`, `ui/open`, `ui/launchPanel`).
     pub methods: Vec<String>,
     /// The panel's context.
     pub context: FrameContext,
@@ -168,6 +241,22 @@ pub struct FrameContext {
     /// The conversation the window shows, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<FrameConversation>,
+    /// What the panel was last launched with (`ui/launchPanel`,
+    /// `codeg.launchPanel`), if it was. Each launch has a new `id`: act on
+    /// an `id` once, however often it comes again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<FrameLaunch>,
+}
+
+/// A launch of the panel: the `launch` value of `ui/launchPanel` or
+/// `codeg.launchPanel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameLaunch {
+    /// This launch's id, new for every launch.
+    pub id: String,
+    /// The `launch` value, as the caller sent it.
+    pub data: Value,
 }
 
 /// Codeg's theme, for the panel to match.
@@ -177,8 +266,36 @@ pub struct FrameTheme {
     /// Light or dark.
     pub mode: ThemeMode,
     /// Codeg's CSS custom properties and their current values, e.g.
-    /// `{"--background": "oklch(1 0 0)"}`.
+    /// `{"--background": "oklch(1 0 0)"}`. Includes `--font-sans` (the
+    /// interface font) and, only while Codeg shows a workspace background,
+    /// `--ws-surface-alpha` (the panels' opacity, 0.3–1).
     pub variables: BTreeMap<String, String>,
+    /// Codeg's zoom, in percent (80–300; 100 is the default): set the
+    /// document's root font size to `16px * zoom / 100`. Absent from older
+    /// Codeg versions: treat as 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 80, max = 300))]
+    pub zoom: Option<u16>,
+    /// The interface font's file, when it is one of Codeg's built-in fonts
+    /// (the panel cannot load Codeg's copy itself). Register it under its
+    /// `family` with `FontFace` (the SDK's `applyTheme` does), and
+    /// `--font-sans` uses it. Absent when the interface font is a system or
+    /// user-installed one (the panel has it already), and from older Codeg
+    /// versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<FrameFont>,
+}
+
+/// One of Codeg's built-in interface fonts, for the panel to register.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameFont {
+    /// The CSS family name Codeg uses for it, the first family of
+    /// `--font-sans`, e.g. `Inter Variable`.
+    pub family: String,
+    /// The font's Latin subset (variable weight) as a
+    /// `data:font/woff2;base64,…` URL.
+    pub data: String,
 }
 
 /// Light or dark.
@@ -256,6 +373,66 @@ pub enum FrameRevokeReason {
     Replaced,
     /// The panel was closed.
     Closed,
+}
+
+/// Params of `ui/openUrl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenUrlParams {
+    /// The address: `http:`, `https:`, `mailto:` or `tel:`. Codeg shows it in
+    /// full and asks the user first, unless they always allow its web site
+    /// for this extension (`mailto:` and `tel:` are asked every time). Other
+    /// schemes are refused.
+    pub url: String,
+}
+
+/// Result of `ui/openUrl`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenUrlResult {
+    /// `true` when it was opened; `false` when the user said no, or a newer
+    /// `ui/openUrl` from the same frame took the question's place.
+    pub opened: bool,
+}
+
+/// What `ui/open` shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenTargetKind {
+    /// A conversation, in its folder's tab.
+    Conversation,
+    /// A board task, with its detail open.
+    Task,
+    /// A workspace folder, with a new conversation in it.
+    Folder,
+}
+
+/// Params of `ui/open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTargetParams {
+    /// What to show.
+    pub kind: OpenTargetKind,
+    /// Its id (`conversationId`, `taskId` or `folderId`).
+    pub id: String,
+}
+
+/// Params of `ui/launchPanel` (and of the declarative action
+/// `codeg.launchPanel`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchPanelParams {
+    /// The panel's `id` in this extension's manifest (only the extension's
+    /// own panels).
+    pub panel: String,
+    /// Where to open it (one of its placements); omitted = its first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<PanelPlacement>,
+    /// Handed to an iframe panel as `FrameContext.launch.data` (at most
+    /// 4096 bytes as JSON): in `frame/ready` when the panel opens, in a
+    /// `frame/context` when it is open already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Value>,
 }
 
 #[cfg(test)]
@@ -342,6 +519,11 @@ mod tests {
                     "--background".to_owned(),
                     "oklch(0.2 0 0)".to_owned(),
                 )]),
+                zoom: Some(110),
+                font: Some(FrameFont {
+                    family: "Inter Variable".to_owned(),
+                    data: "data:font/woff2;base64,d09GMg==".to_owned(),
+                }),
             },
             locale: "en".to_owned(),
             workspace: Some(FrameWorkspace {
@@ -350,17 +532,102 @@ mod tests {
                 path: "/work/codeg".to_owned(),
             }),
             conversation: None,
+            launch: Some(FrameLaunch {
+                id: "l1".to_owned(),
+                data: json!({ "key": "WEB-142" }),
+            }),
         };
         let wire = serde_json::to_value(&context).expect("serialize");
         assert_eq!(
             wire,
             json!({
-                "theme": { "mode": "dark", "variables": { "--background": "oklch(0.2 0 0)" } },
+                "theme": {
+                    "mode": "dark",
+                    "variables": { "--background": "oklch(0.2 0 0)" },
+                    "zoom": 110,
+                    "font": {
+                        "family": "Inter Variable",
+                        "data": "data:font/woff2;base64,d09GMg=="
+                    }
+                },
                 "locale": "en",
-                "workspace": { "folderId": "3", "name": "codeg", "path": "/work/codeg" }
+                "workspace": { "folderId": "3", "name": "codeg", "path": "/work/codeg" },
+                "launch": { "id": "l1", "data": { "key": "WEB-142" } }
             })
         );
         let back: FrameContext = serde_json::from_value(wire).expect("deserialize");
         assert_eq!(back, context);
+
+        // What an older Codeg sent (no zoom, no font, no launch) still reads.
+        let old: FrameContext = serde_json::from_value(json!({
+            "theme": { "mode": "light", "variables": {} },
+            "locale": "en"
+        }))
+        .expect("deserialize");
+        assert_eq!(old.theme.zoom, None);
+        assert_eq!(old.theme.font, None);
+        assert_eq!(old.launch, None);
+    }
+
+    #[test]
+    fn frame_window_methods_are_not_host_methods() {
+        let names: Vec<&str> = WINDOW_METHODS.iter().map(|spec| spec.name).collect();
+        assert_eq!(names, [UI_OPEN_URL, UI_OPEN, UI_LAUNCH_PANEL]);
+        assert_eq!(names, ["ui/openUrl", "ui/open", "ui/launchPanel"]);
+        let frame_callable = frame_methods();
+        for spec in WINDOW_METHODS {
+            // Never dispatched by the gateway, never offered as a host call.
+            assert!(
+                crate::api::Method::from_name(spec.name).is_none(),
+                "{}",
+                spec.name
+            );
+            assert!(
+                crate::api::HostCall::parse(spec.name, None).is_err(),
+                "{}",
+                spec.name
+            );
+            assert!(!frame_callable.contains(&spec.name), "{}", spec.name);
+            assert!(
+                crate::protocol::protocol_method(spec.name).is_none(),
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                window_method(spec.name).map(|found| found.name),
+                Some(spec.name)
+            );
+            assert!(spec.since <= crate::api::API_MINOR, "{}", spec.name);
+        }
+        assert!(window_method("ui/openPanel").is_none());
+    }
+
+    #[test]
+    fn frame_window_method_params_wire_form() {
+        let open: OpenTargetParams =
+            serde_json::from_value(json!({ "kind": "task", "id": "9" })).expect("deserialize");
+        assert_eq!(open.kind, OpenTargetKind::Task);
+        assert!(
+            serde_json::from_value::<OpenTargetParams>(json!({ "kind": "file", "id": "9" }))
+                .is_err()
+        );
+        let launch: LaunchPanelParams = serde_json::from_value(json!({
+            "panel": "page",
+            "placement": "page",
+            "launch": { "key": "WEB-1" }
+        }))
+        .expect("deserialize");
+        assert_eq!(launch.placement, Some(PanelPlacement::Page));
+        assert_eq!(launch.launch, Some(json!({ "key": "WEB-1" })));
+        let bare: LaunchPanelParams =
+            serde_json::from_value(json!({ "panel": "page" })).expect("deserialize");
+        assert_eq!(
+            serde_json::to_value(&bare).expect("serialize"),
+            json!({ "panel": "page" })
+        );
+        assert_eq!(
+            serde_json::to_value(OpenUrlResult { opened: true }).expect("serialize"),
+            json!({ "opened": true })
+        );
     }
 }

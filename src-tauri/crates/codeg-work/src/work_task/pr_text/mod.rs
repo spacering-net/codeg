@@ -465,6 +465,8 @@ mod tests {
             delivery: None,
             personal_agent_dispatch_id: None,
             writeback_drafts: None,
+            ext_instance: None,
+            ext_source: None,
             created_at: now,
             updated_at: now,
             started_at: None,

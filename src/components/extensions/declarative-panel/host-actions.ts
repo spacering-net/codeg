@@ -22,6 +22,9 @@ export const HOST_ACTION = {
   openUrl: "codeg.openUrl",
   /** `{text}` */
   copy: "codeg.copy",
+  /** `{panel, placement?, launch?}`: one of the extension's own panels, in
+   *  this window (API 1.2). Only from a press ({@link withHostItemValues}). */
+  launchPanel: "codeg.launchPanel",
 } as const
 
 export type HostActionName = (typeof HOST_ACTION)[keyof typeof HOST_ACTION]
@@ -34,7 +37,16 @@ export const HOST_ACTION_NAMES: readonly HostActionName[] = [
   HOST_ACTION.draftMessage,
   HOST_ACTION.openUrl,
   HOST_ACTION.copy,
+  HOST_ACTION.launchPanel,
 ]
+
+/**
+ * What a `codeg.launchPanel` binding becomes anywhere but an element's own
+ * `on.press` (a `watch`, another event, a follow-up `onSuccess` /
+ * `onError`): an action that refuses. Opening a panel takes the user's
+ * press; state changes do not open one.
+ */
+export const LAUNCH_PANEL_UNPRESSED = "codeg.launchPanel:unpressed"
 
 /**
  * A Codeg database id from a param: the SDK types ids as strings, and a
@@ -164,16 +176,39 @@ function withItemValues(binding: unknown): unknown {
   return { ...binding, params: resolved }
 }
 
-/** An element's `on` / `watch` map with {@link withItemValues} applied. */
-function bindingMapWithItemValues(map: unknown): unknown {
+/**
+ * The binding with `codeg.launchPanel` turned into
+ * {@link LAUNCH_PANEL_UNPRESSED} unless `pressed` (the binding is an
+ * element's own `on.press`), in its follow-ups (`onSuccess`, `onError`)
+ * always. Copies what it changes.
+ */
+function launchOnlyOnPress(binding: unknown, pressed: boolean): unknown {
+  if (!isRecord(binding)) return binding
+  let next = binding
+  if (!pressed && binding.action === HOST_ACTION.launchPanel) {
+    next = { ...next, action: LAUNCH_PANEL_UNPRESSED }
+  }
+  for (const key of ["onSuccess", "onError"]) {
+    const follow = binding[key]
+    if (!isRecord(follow)) continue
+    const rewritten = launchOnlyOnPress(follow, false)
+    if (rewritten !== follow) next = { ...next, [key]: rewritten }
+  }
+  return next
+}
+
+/** An element's `on` (`kind: "on"`) or `watch` map with
+ *  {@link withItemValues} and {@link launchOnlyOnPress} applied. */
+function bindingMapWithItemValues(map: unknown, kind: "on" | "watch"): unknown {
   if (!isRecord(map)) return map
   let changed = false
   const next = Object.fromEntries(
     Object.keys(map).map((event): [string, unknown] => {
       const bound = map[event]
-      const rewritten = Array.isArray(bound)
-        ? bound.map(withItemValues)
-        : withItemValues(bound)
+      const pressed = kind === "on" && event === "press"
+      const shape = (entry: unknown) =>
+        launchOnlyOnPress(withItemValues(entry), pressed)
+      const rewritten = Array.isArray(bound) ? bound.map(shape) : shape(bound)
       if (
         Array.isArray(bound) && Array.isArray(rewritten)
           ? rewritten.some((entry, index) => entry !== bound[index])
@@ -189,8 +224,9 @@ function bindingMapWithItemValues(map: unknown): unknown {
 
 /**
  * A spec's elements with Codeg's actions reading repeat items as values
- * (see {@link withItemValues}). Copies what it changes; the store's spec is
- * never written to.
+ * (see {@link withItemValues}), and `codeg.launchPanel` refused wherever it
+ * is not bound to a press (see {@link launchOnlyOnPress}). Copies what it
+ * changes; the store's spec is never written to.
  */
 export function withHostItemValues(
   elements: Record<string, unknown>
@@ -200,8 +236,8 @@ export function withHostItemValues(
     Object.keys(elements).map((key): [string, unknown] => {
       const element = elements[key]
       if (!isRecord(element)) return [key, element]
-      const on = bindingMapWithItemValues(element.on)
-      const watch = bindingMapWithItemValues(element.watch)
+      const on = bindingMapWithItemValues(element.on, "on")
+      const watch = bindingMapWithItemValues(element.watch, "watch")
       if (on === element.on && watch === element.watch) return [key, element]
       changed = true
       return [

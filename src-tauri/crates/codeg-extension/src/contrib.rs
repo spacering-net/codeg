@@ -169,11 +169,17 @@ pub enum PanelHostAction {
     /// `{text}`: copies text to the clipboard.
     #[serde(rename = "codeg.copy")]
     Copy,
+    /// `{panel, placement?, launch?}` (API 1.2): opens one of the extension's
+    /// own panels in the window, as `ui/launchPanel` does (`launch` reaches an
+    /// iframe panel as `FrameContext.launch`). Only when pressed: bound
+    /// anywhere else (`watch`, a follow-up) it is refused.
+    #[serde(rename = "codeg.launchPanel")]
+    LaunchPanel,
 }
 
 impl PanelHostAction {
     /// Every action, in the SDK's order.
-    pub const ALL: [PanelHostAction; 7] = [
+    pub const ALL: [PanelHostAction; 8] = [
         PanelHostAction::Request,
         PanelHostAction::OpenConversation,
         PanelHostAction::OpenFolder,
@@ -181,6 +187,7 @@ impl PanelHostAction {
         PanelHostAction::DraftMessage,
         PanelHostAction::OpenUrl,
         PanelHostAction::Copy,
+        PanelHostAction::LaunchPanel,
     ];
 
     /// The name an `action` binding uses, e.g. `codeg.openUrl`.
@@ -193,6 +200,7 @@ impl PanelHostAction {
             PanelHostAction::DraftMessage => "codeg.draftMessage",
             PanelHostAction::OpenUrl => "codeg.openUrl",
             PanelHostAction::Copy => "codeg.copy",
+            PanelHostAction::LaunchPanel => "codeg.launchPanel",
         }
     }
 
@@ -937,6 +945,7 @@ mod tests {
             "codeg.draftMessage",
             "codeg.openUrl",
             "codeg.copy",
+            "codeg.launchPanel",
         ];
         let names: Vec<&str> = PanelHostAction::ALL
             .iter()

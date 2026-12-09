@@ -4,7 +4,7 @@
   "description": "Every method an extension can call on Codeg (`x-codeg-methods`), with the schemas of its params and result. Params are always an object; results are always an object. Ids are strings, times are Unix epoch milliseconds, lists are paged with an opaque `cursor`.",
   "x-codeg-api": {
     "major": 1,
-    "minor": 1
+    "minor": 2
   },
   "x-codeg-methods": [
     {
@@ -1692,6 +1692,37 @@
             "null"
           ],
           "description": "The branch its worktree starts from and its work lands on; omitted =\nwhatever the folder has checked out when the task starts."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the task is about (an issue in another system), shown on its\ncard and detail and named in the pull request its delivery opens.\nCodeg records which extension created the task either way\n(`Task.createdBy`)."
+        },
+        "branchHint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The start of its work branch's name, at most 80 characters, only\nASCII letters, digits, `.`, `_`, `/` and `-`, and valid in a git\nbranch name. Codeg appends `-` and six random characters\n(`WEB-142-fix-login-k3x9qa`), drawn once and kept, so another Codeg\nhandling the same issue is very unlikely to push the same branch.\nThe name used\nis `Task.workBranch`. Omitted = `task/<id>`.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "deliverable": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskDeliverable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its work order produces; omitted = `changes`. A `report` task's\nagent is told to answer in its reply and not to commit."
         }
       },
       "required": [
@@ -1717,6 +1748,12 @@
     "EmptyResult": {
       "type": "object",
       "description": "Success, with nothing more to say: `{}`."
+    },
+    "ExtensionId": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens."
     },
     "Folder": {
       "type": "object",
@@ -2493,6 +2530,11 @@
           "type": "string",
           "const": "codeg.copy",
           "description": "`{text}`: copies text to the clipboard."
+        },
+        {
+          "type": "string",
+          "const": "codeg.launchPanel",
+          "description": "`{panel, placement?, launch?}` (API 1.2): opens one of the extension's\nown panels in the window, as `ui/launchPanel` does (`launch` reaches an\niframe panel as `FrameContext.launch`). Only when pressed: bound\nanywhere else (`watch`, a follow-up) it is refused."
         }
       ],
       "description": "One of Codeg's actions a declarative panel's element can bind\n(`on: {press: {action: \"codeg.openUrl\", params: {url: …}}}`), next to\njson-render's own (`setState`, …). The names and params are the SDK's\n`HostAction` (`@spacering-net/codeg-extension/spec`). Params may read `$state` or\n`$item`; Codeg checks them after they are resolved. An action that is not\none of these is left to json-render."
@@ -3304,6 +3346,62 @@
           ],
           "format": "int64",
           "description": "When it finished (Unix epoch milliseconds)."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the extension that created it said it is about (`tasks/create`\n`source`)."
+        },
+        "createdBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskCreatedBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The extension that created it with `tasks/create`; absent for a task\nmade any other way. Recorded by Codeg, not by the extension."
+        },
+        "pullRequest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskPullRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The pull request its work went into: for a task in review, the one its\nnext delivery pushes into; for a finished one, the one it finished in\n(or opened before it was landed another way)."
+        },
+        "completion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskCompletion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it was completed (status `done`); absent while it is not, and on\ntasks completed before Codeg recorded it."
+        },
+        "mergeCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The commit its work was merged as (completion `merged`)."
+        },
+        "deliverable": {
+          "$ref": "#/$defs/TaskDeliverable",
+          "description": "What its work order produces: code changes, or a report in the reply.\nOlder Codeg versions leave it out; read that as `changes`.",
+          "default": "changes"
         }
       },
       "required": [
@@ -3317,6 +3415,59 @@
         "updatedAt"
       ],
       "description": "A board task: a work order an agent runs in its own git worktree."
+    },
+    "TaskCompletion": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "merged",
+          "description": "Its work was merged into the base branch in Codeg."
+        },
+        {
+          "type": "string",
+          "const": "deliveredPr",
+          "description": "Its work was delivered as a pull request."
+        },
+        {
+          "type": "string",
+          "const": "acceptedWithoutMerge",
+          "description": "Accepted without anything merged."
+        }
+      ],
+      "description": "How a task was completed."
+    },
+    "TaskCreatedBy": {
+      "type": "object",
+      "properties": {
+        "extension": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The extension's id."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Which copy of it: the installed one, or the development link."
+        }
+      },
+      "required": [
+        "extension",
+        "instance"
+      ],
+      "description": "The extension that created a task."
+    },
+    "TaskDeliverable": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "changes",
+          "description": "Code changes, committed on its branch."
+        },
+        {
+          "type": "string",
+          "const": "report",
+          "description": "A report in the agent's reply: the agent is told not to commit."
+        }
+      ],
+      "description": "What a task's work order produces."
     },
     "TaskList": {
       "type": "object",
@@ -3340,6 +3491,57 @@
         "tasks"
       ],
       "description": "One page of `tasks/list`."
+    },
+    "TaskPullRequest": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Its web address."
+        },
+        "number": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Its number, when Codeg recorded it."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "description": "A pull request (or merge request) a task's work went into."
+    },
+    "TaskSource": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "What the system is called (`Jira`), 1 to 40 characters.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "key": {
+          "type": "string",
+          "description": "The item's key there (`WEB-142`), 1 to 80 printable characters.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Where the item is: an `http` or `https` URL of at most 2048 bytes."
+        }
+      },
+      "required": [
+        "label",
+        "key"
+      ],
+      "description": "What a task created by an extension is about: an item in another system\n(`WEB-142` in Jira). Shown on the task's card and detail, and named in\nthe description of a pull request its delivery opens."
     },
     "TaskStatus": {
       "oneOf": [

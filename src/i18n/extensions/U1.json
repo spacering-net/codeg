@@ -260,7 +260,13 @@
       "location": "Location",
       "about": "About",
       "readmeMore": "Show all",
-      "readmeLess": "Show less"
+      "readmeLess": "Show less",
+      "allowedSites": {
+        "label": "Allowed sites",
+        "hint": "Its panels open links to these sites without asking.",
+        "remove": "Stop allowing {origin}",
+        "removeFailed": "Could not remove the site"
+      }
     },
     "install": {
       "title": "Install extension",
@@ -742,7 +748,13 @@
       "location": "位置",
       "about": "说明",
       "readmeMore": "展开全部",
-      "readmeLess": "收起"
+      "readmeLess": "收起",
+      "allowedSites": {
+        "label": "已允许的网站",
+        "hint": "它的面板打开这些网站的链接时不再询问。",
+        "remove": "不再允许 {origin}",
+        "removeFailed": "没能移除这个网站"
+      }
     },
     "install": {
       "title": "安装扩展",
@@ -1224,7 +1236,13 @@
       "location": "位置",
       "about": "說明",
       "readmeMore": "展開全部",
-      "readmeLess": "收合"
+      "readmeLess": "收合",
+      "allowedSites": {
+        "label": "已允許的網站",
+        "hint": "它的面板開啟這些網站的連結時不再詢問。",
+        "remove": "不再允許 {origin}",
+        "removeFailed": "沒能移除這個網站"
+      }
     },
     "install": {
       "title": "安裝擴充",
@@ -1706,7 +1724,13 @@
       "location": "場所",
       "about": "説明",
       "readmeMore": "すべて表示",
-      "readmeLess": "折りたたむ"
+      "readmeLess": "折りたたむ",
+      "allowedSites": {
+        "label": "許可したサイト",
+        "hint": "このパネルはこれらのサイトへのリンクを確認せずに開きます。",
+        "remove": "{origin} の許可を取り消す",
+        "removeFailed": "サイトを削除できませんでした"
+      }
     },
     "install": {
       "title": "拡張機能をインストール",
@@ -2188,7 +2212,13 @@
       "location": "위치",
       "about": "설명",
       "readmeMore": "모두 보기",
-      "readmeLess": "접기"
+      "readmeLess": "접기",
+      "allowedSites": {
+        "label": "허용한 사이트",
+        "hint": "패널이 이 사이트의 링크를 묻지 않고 엽니다.",
+        "remove": "{origin} 허용 해제",
+        "removeFailed": "사이트를 제거하지 못했습니다"
+      }
     },
     "install": {
       "title": "확장 설치",
@@ -2670,7 +2700,13 @@
       "location": "Ubicación",
       "about": "Acerca de",
       "readmeMore": "Ver todo",
-      "readmeLess": "Ver menos"
+      "readmeLess": "Ver menos",
+      "allowedSites": {
+        "label": "Sitios permitidos",
+        "hint": "Sus paneles abren enlaces a estos sitios sin preguntar.",
+        "remove": "Dejar de permitir {origin}",
+        "removeFailed": "No se pudo quitar el sitio"
+      }
     },
     "install": {
       "title": "Instalar extensión",
@@ -3152,7 +3188,13 @@
       "location": "Ort",
       "about": "Info",
       "readmeMore": "Alles anzeigen",
-      "readmeLess": "Weniger anzeigen"
+      "readmeLess": "Weniger anzeigen",
+      "allowedSites": {
+        "label": "Erlaubte Websites",
+        "hint": "Seine Panels öffnen Links zu diesen Websites ohne Nachfrage.",
+        "remove": "{origin} nicht mehr erlauben",
+        "removeFailed": "Die Website konnte nicht entfernt werden"
+      }
     },
     "install": {
       "title": "Erweiterung installieren",
@@ -3634,7 +3676,13 @@
       "location": "Emplacement",
       "about": "À propos",
       "readmeMore": "Tout afficher",
-      "readmeLess": "Afficher moins"
+      "readmeLess": "Afficher moins",
+      "allowedSites": {
+        "label": "Sites autorisés",
+        "hint": "Ses panneaux ouvrent les liens vers ces sites sans demander.",
+        "remove": "Ne plus autoriser {origin}",
+        "removeFailed": "Impossible de retirer le site"
+      }
     },
     "install": {
       "title": "Installer une extension",
@@ -4116,7 +4164,13 @@
       "location": "Local",
       "about": "Sobre",
       "readmeMore": "Mostrar tudo",
-      "readmeLess": "Mostrar menos"
+      "readmeLess": "Mostrar menos",
+      "allowedSites": {
+        "label": "Sites permitidos",
+        "hint": "Os painéis dele abrem links para estes sites sem perguntar.",
+        "remove": "Deixar de permitir {origin}",
+        "removeFailed": "Não foi possível remover o site"
+      }
     },
     "install": {
       "title": "Instalar extensão",
@@ -4598,7 +4652,13 @@
       "location": "الموقع",
       "about": "حول",
       "readmeMore": "عرض الكل",
-      "readmeLess": "عرض أقل"
+      "readmeLess": "عرض أقل",
+      "allowedSites": {
+        "label": "المواقع المسموح بها",
+        "hint": "تفتح لوحاته روابط هذه المواقع دون سؤال.",
+        "remove": "إيقاف السماح بـ {origin}",
+        "removeFailed": "تعذّرت إزالة الموقع"
+      }
     },
     "install": {
       "title": "تثبيت امتداد",

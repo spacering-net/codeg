@@ -18,5 +18,10 @@ export interface ExtensionPanelRenderProps {
   placement: PanelPlacement
   /** The window's workspace folder and conversation, sent with requests. */
   context: PanelContext | null
+  /** Whether this is where a launch (`ui/launchPanel`, `codeg.launchPanel`)
+   *  opens the panel — the side panel's tab, the extension page — so its
+   *  frame takes the launches for its placement; not the same panel shown
+   *  elsewhere (a sidebar view, a timeline item, a file viewer). */
+  launchTarget?: boolean
   className?: string
 }

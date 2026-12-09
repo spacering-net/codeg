@@ -27,7 +27,9 @@
       "noComposer": "There is no message box to fill",
       "copied": "Copied",
       "copyFailed": "Could not copy",
-      "unsupportedUrl": "This link can't be opened"
+      "unsupportedUrl": "This link can't be opened",
+      "launchTooLarge": "The panel's launch data is too large (at most 4 KB)",
+      "launchFailed": "That panel can't be opened here"
     },
     "confirm": {
       "confirm": "Confirm",
@@ -62,7 +64,9 @@
       "noComposer": "没有可填写的输入框",
       "copied": "已复制",
       "copyFailed": "复制失败",
-      "unsupportedUrl": "无法打开这个链接"
+      "unsupportedUrl": "无法打开这个链接",
+      "launchTooLarge": "面板的启动数据太大（最多 4 KB）",
+      "launchFailed": "无法在这里打开那个面板"
     },
     "confirm": {
       "confirm": "确认",
@@ -97,7 +101,9 @@
       "noComposer": "沒有可填寫的輸入框",
       "copied": "已複製",
       "copyFailed": "複製失敗",
-      "unsupportedUrl": "無法開啟這個連結"
+      "unsupportedUrl": "無法開啟這個連結",
+      "launchTooLarge": "面板的啟動資料太大（最多 4 KB）",
+      "launchFailed": "無法在這裡開啟那個面板"
     },
     "confirm": {
       "confirm": "確認",
@@ -132,7 +138,9 @@
       "noComposer": "入力できるメッセージ欄がありません",
       "copied": "コピーしました",
       "copyFailed": "コピーできませんでした",
-      "unsupportedUrl": "このリンクは開けません"
+      "unsupportedUrl": "このリンクは開けません",
+      "launchTooLarge": "パネルの起動データが大きすぎます（最大 4 KB）",
+      "launchFailed": "そのパネルはここでは開けません"
     },
     "confirm": {
       "confirm": "確認",
@@ -167,7 +175,9 @@
       "noComposer": "채울 메시지 입력란이 없습니다",
       "copied": "복사했습니다",
       "copyFailed": "복사하지 못했습니다",
-      "unsupportedUrl": "이 링크는 열 수 없습니다"
+      "unsupportedUrl": "이 링크는 열 수 없습니다",
+      "launchTooLarge": "패널의 실행 데이터가 너무 큽니다(최대 4KB)",
+      "launchFailed": "그 패널은 여기에서 열 수 없습니다"
     },
     "confirm": {
       "confirm": "확인",
@@ -202,7 +212,9 @@
       "noComposer": "No hay ningún cuadro de mensaje que rellenar",
       "copied": "Copiado",
       "copyFailed": "No se pudo copiar",
-      "unsupportedUrl": "No se puede abrir este enlace"
+      "unsupportedUrl": "No se puede abrir este enlace",
+      "launchTooLarge": "Los datos de inicio del panel son demasiado grandes (4 KB como máximo)",
+      "launchFailed": "Ese panel no se puede abrir aquí"
     },
     "confirm": {
       "confirm": "Confirmar",
@@ -237,7 +249,9 @@
       "noComposer": "Es gibt kein Nachrichtenfeld zum Ausfüllen",
       "copied": "Kopiert",
       "copyFailed": "Kopieren fehlgeschlagen",
-      "unsupportedUrl": "Dieser Link lässt sich nicht öffnen"
+      "unsupportedUrl": "Dieser Link lässt sich nicht öffnen",
+      "launchTooLarge": "Die Startdaten des Panels sind zu groß (höchstens 4 KB)",
+      "launchFailed": "Dieses Panel kann hier nicht geöffnet werden"
     },
     "confirm": {
       "confirm": "Bestätigen",
@@ -272,7 +286,9 @@
       "noComposer": "Aucune zone de message à remplir",
       "copied": "Copié",
       "copyFailed": "Impossible de copier",
-      "unsupportedUrl": "Impossible d’ouvrir ce lien"
+      "unsupportedUrl": "Impossible d’ouvrir ce lien",
+      "launchTooLarge": "Les données de lancement du panneau sont trop volumineuses (4 Ko au maximum)",
+      "launchFailed": "Ce panneau ne peut pas être ouvert ici"
     },
     "confirm": {
       "confirm": "Confirmer",
@@ -307,7 +323,9 @@
       "noComposer": "Não há caixa de mensagem para preencher",
       "copied": "Copiado",
       "copyFailed": "Não foi possível copiar",
-      "unsupportedUrl": "Não é possível abrir este link"
+      "unsupportedUrl": "Não é possível abrir este link",
+      "launchTooLarge": "Os dados de abertura do painel são grandes demais (no máximo 4 KB)",
+      "launchFailed": "Esse painel não pode ser aberto aqui"
     },
     "confirm": {
       "confirm": "Confirmar",
@@ -342,7 +360,9 @@
       "noComposer": "لا يوجد مربع رسالة لملئه",
       "copied": "تم النسخ",
       "copyFailed": "تعذّر النسخ",
-      "unsupportedUrl": "لا يمكن فتح هذا الرابط"
+      "unsupportedUrl": "لا يمكن فتح هذا الرابط",
+      "launchTooLarge": "بيانات تشغيل اللوحة كبيرة جدًا (4 كيلوبايت كحد أقصى)",
+      "launchFailed": "لا يمكن فتح تلك اللوحة هنا"
     },
     "confirm": {
       "confirm": "تأكيد",

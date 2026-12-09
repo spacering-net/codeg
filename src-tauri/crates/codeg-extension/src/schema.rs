@@ -6,7 +6,7 @@
 //! | `manifest.schema.json` | the manifest (`codeg-extension.json`) | — |
 //! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes), `x-codeg-panel-host-actions` (the actions a declarative panel can bind) |
 //! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events`, `x-codeg-contrib-kinds` (phase two: every `contrib/request` kind) |
-//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-mount-calls` (phase two: the calls of a file viewer's or a timeline item's frame panel) |
+//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-window-calls` (API 1.2: the methods the Codeg window answers for any frame), `x-codeg-mount-calls` (phase two: the calls of a file viewer's or a timeline item's frame panel) |
 //! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result), `x-codeg-contrib-kinds`, `x-codeg-mount-calls` |
 //!
 //! Every file is a JSON Schema draft 2020-12 document; named types are under
@@ -44,6 +44,7 @@ use crate::frame::{
     FrameRequestParams, FrameResizeParams, FrameRevokedParams, FrameWindowMessage,
     FRAME_BOOTSTRAP_ELEMENT_ID, FRAME_CONTEXT, FRAME_HELLO_TYPE, FRAME_PROTOCOL_VERSION,
     FRAME_READY, FRAME_REQUEST, FRAME_RESIZE, FRAME_REVOKED, MAX_FRAME_HEIGHT,
+    MAX_FRAME_LAUNCH_BYTES, WINDOW_METHODS,
 };
 use crate::hooks::{
     ConversationCreateInput, ConversationCreateOutput, HostToolBeforeInput, HostToolBeforeOutput,
@@ -345,6 +346,28 @@ fn mount_frame_calls(generator: &mut SchemaGenerator) -> Value {
     ])
 }
 
+/// `x-codeg-window-calls` (API 1.2): the methods a frame calls on the Codeg
+/// window that shows it ([`WINDOW_METHODS`]), answered there and never by the
+/// gateway.
+fn window_calls(generator: &mut SchemaGenerator) -> Value {
+    Value::Array(
+        WINDOW_METHODS
+            .iter()
+            .map(|spec| {
+                json!({
+                    "name": spec.name,
+                    "direction": "frameToHost",
+                    "kind": "request",
+                    "summary": spec.summary,
+                    "since": spec.since,
+                    "params": (spec.params_schema)(generator).to_value(),
+                    "result": (spec.result_schema)(generator).to_value(),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// `protocol.schema.json`: one protocol line, and the protocol's own
 /// methods, hooks and events.
 pub fn protocol_schema() -> Value {
@@ -472,10 +495,11 @@ pub fn frame_schema() -> Value {
         }),
     ];
     let mount_calls = mount_frame_calls(&mut generator);
+    let window_calls = window_calls(&mut generator);
     document(
         &mut generator,
         "Codeg extension iframe bridge",
-        "How an iframe panel and the Codeg window talk: the bootstrap the host injects (element id in `x-codeg-frame`), the hello the frame posts to its parent with a MessagePort, and the JSON-RPC 2.0 messages on that port. Host API methods a frame may call are listed in `x-codeg-host-methods`; their schemas are in api.schema.json.",
+        "How an iframe panel and the Codeg window talk: the bootstrap the host injects (element id in `x-codeg-frame`), the hello the frame posts to its parent with a MessagePort, and the JSON-RPC 2.0 messages on that port. Host API methods a frame may call are listed in `x-codeg-host-methods`; their schemas are in api.schema.json. The methods the Codeg window answers itself for every frame are in `x-codeg-window-calls`.",
         None,
         vec![
             (
@@ -485,6 +509,7 @@ pub fn frame_schema() -> Value {
                     "bootstrapElementId": FRAME_BOOTSTRAP_ELEMENT_ID,
                     "helloType": FRAME_HELLO_TYPE,
                     "maxHeight": MAX_FRAME_HEIGHT,
+                    "maxLaunchBytes": MAX_FRAME_LAUNCH_BYTES,
                     "bootstrap": bootstrap,
                     "hello": hello,
                     "portMessage": message,
@@ -492,6 +517,7 @@ pub fn frame_schema() -> Value {
             ),
             ("x-codeg-methods", Value::Array(methods)),
             ("x-codeg-host-methods", json!(frame_methods())),
+            ("x-codeg-window-calls", window_calls),
             ("x-codeg-mount-calls", mount_calls),
         ],
     )
@@ -737,6 +763,20 @@ fn frontend_commands(g: &mut SchemaGenerator) -> Vec<Value> {
                 param::<bool>(g, "enabled"),
             ],
             unit_result(),
+        ),
+        command(
+            "extensions_open_url_origins",
+            vec![param::<InstanceId>(g, "instance")],
+            named::<Vec<String>>(g),
+        ),
+        command(
+            "extensions_set_open_url_origin",
+            vec![
+                param::<InstanceId>(g, "instance"),
+                param::<String>(g, "origin"),
+                param::<bool>(g, "allowed"),
+            ],
+            named::<Vec<String>>(g),
         ),
         command(
             "extensions_sources_get",
@@ -1038,11 +1078,53 @@ mod tests {
             send["result"],
             json!({ "$ref": "#/$defs/SendPromptResult" })
         );
-        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 1 }));
+        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 2 }));
         assert_eq!(
             document["x-codeg-errors"].as_array().map(Vec::len),
             Some(ExtErrorCode::KNOWN.len())
         );
+    }
+
+    #[test]
+    fn schema_frame_document_lists_the_window_calls() {
+        let document = frame_schema();
+        let calls = document["x-codeg-window-calls"]
+            .as_array()
+            .expect("window calls");
+        let names: Vec<&str> = calls
+            .iter()
+            .map(|entry| entry["name"].as_str().expect("name"))
+            .collect();
+        assert_eq!(names, ["ui/openUrl", "ui/open", "ui/launchPanel"]);
+        for entry in calls {
+            assert_eq!(entry["since"], json!(2));
+            assert!(entry["params"]["$ref"].is_string(), "{entry}");
+            assert!(entry["result"]["$ref"].is_string(), "{entry}");
+        }
+        assert_eq!(
+            calls[0]["result"],
+            json!({ "$ref": "#/$defs/OpenUrlResult" })
+        );
+        // Not host methods: not in the frame's host method list.
+        let host = document["x-codeg-host-methods"]
+            .as_array()
+            .expect("host methods");
+        for name in names {
+            assert!(!host.contains(&json!(name)), "{name}");
+        }
+        assert_eq!(
+            document["x-codeg-frame"]["maxLaunchBytes"],
+            json!(MAX_FRAME_LAUNCH_BYTES)
+        );
+        let definitions = document["$defs"].as_object().expect("$defs");
+        for name in [
+            "FrameFont",
+            "FrameLaunch",
+            "LaunchPanelParams",
+            "OpenTargetParams",
+        ] {
+            assert!(definitions.contains_key(name), "{name}");
+        }
     }
 
     #[test]
@@ -1078,8 +1160,9 @@ mod tests {
         let commands = document["x-codeg-commands"].as_array().expect("commands");
         // contract-draft/commands.md §2 (7, and CCR FR2-1's desktop-only
         // `extensions_frame_resource_base`), §3 (26), the two of phase two
-        // (§2b), and `extensions_set_shown_locale`.
-        assert_eq!(commands.len(), 37);
+        // (§2b), `extensions_set_shown_locale`, and the two of `ui/openUrl`'s
+        // always-allowed web sites.
+        assert_eq!(commands.len(), 39);
         let mut names = std::collections::BTreeSet::new();
         for entry in commands {
             let name = entry["name"].as_str().expect("name");

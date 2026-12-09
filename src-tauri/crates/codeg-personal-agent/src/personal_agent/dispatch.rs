@@ -1318,6 +1318,8 @@ impl PersonalAgentEngine {
             executor_name: Some(work.name.clone()),
             // The assistant's work tuple, as it is now, is the task's own.
             agent_config_frozen: true,
+            branch_hint: None,
+            branch_suffix: None,
         };
         let draft = WorkTaskDraft {
             folder_id,

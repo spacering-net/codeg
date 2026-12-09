@@ -943,6 +943,7 @@ mod tests {
             },
             enabled: true,
             auto_answer_permissions: true,
+            open_url_origins: Default::default(),
             stop_intent: None,
             suspension: None,
             settings: None,

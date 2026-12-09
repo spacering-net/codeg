@@ -466,6 +466,9 @@ export function TaskCard({
   // a count — rather than only the one its snapshot leads with.
   const combinedItems =
     source?.items != null && source.items.length > 1 ? source.items : null
+  // What the extension that created the task said it is about.
+  const extSource = task.ext_source ?? null
+  const extSourceUrl = extSource?.url ?? null
 
   // Words the "create PR" beside "merge" (PR vs MR) for a task with no forge
   // record of its own — read once per project, shared by its cards.
@@ -603,6 +606,27 @@ export function TaskCard({
           >
             #{source.number} · {source.owner_repo}
           </BrowserLink>
+        </div>
+      ) : null}
+
+      {/* An extension's source — `WEB-142 · Jira` — on its own row like the
+          forge one, linking to the item when the extension gave its url. */}
+      {extSource ? (
+        <div className="mt-1 min-w-0">
+          {extSourceUrl ? (
+            <BrowserLink
+              href={extSourceUrl}
+              onClick={(e) => e.stopPropagation()}
+              className="inline-block max-w-full truncate align-bottom font-mono text-[0.625rem] text-primary/80 hover:underline"
+              title={extSourceUrl}
+            >
+              {extSource.key} · {extSource.label}
+            </BrowserLink>
+          ) : (
+            <span className="inline-block max-w-full truncate align-bottom font-mono text-[0.625rem] text-muted-foreground">
+              {extSource.key} · {extSource.label}
+            </span>
+          )}
         </div>
       ) : null}
 

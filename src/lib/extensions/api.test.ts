@@ -184,6 +184,21 @@ const CASES: Array<{
     args: { instance: "acme.guard", enabled: false },
   },
   {
+    run: () => api.getOpenUrlOrigins("acme.jira"),
+    command: "extensions_open_url_origins",
+    args: { instance: "acme.jira" },
+  },
+  {
+    run: () =>
+      api.setOpenUrlOrigin("acme.jira", "https://acme.atlassian.net", true),
+    command: "extensions_set_open_url_origin",
+    args: {
+      instance: "acme.jira",
+      origin: "https://acme.atlassian.net",
+      allowed: true,
+    },
+  },
+  {
     run: () => api.getExtensionSources(),
     command: "extensions_sources_get",
     args: {},
@@ -253,10 +268,11 @@ const CASES: Array<{
 ]
 
 describe("extension commands", () => {
-  it("covers all 36 extension commands and the 2 switch commands", () => {
+  it("covers all 38 extension commands and the 2 switch commands", () => {
     // 33 of phase one, FR2's resource base (CCR FR2-1), the 2 of phase
-    // two, and the 2 switch commands.
-    expect(new Set(CASES.map((c) => c.command)).size).toBe(38)
+    // two, the 2 of `ui/openUrl`'s allowed sites, and the 2 switch
+    // commands.
+    expect(new Set(CASES.map((c) => c.command)).size).toBe(40)
   })
 
   for (const { run, command, args } of CASES) {

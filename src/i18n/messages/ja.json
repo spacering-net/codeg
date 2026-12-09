@@ -6725,6 +6725,7 @@
     "detailInfo": "詳細",
     "detailBranch": "ブランチ",
     "detailSource": "ソース",
+    "detailExtSourceBy": "拡張機能 {extension} が作成",
     "detailMergeCommit": "マージコミット",
     "detailChanges": "変更",
     "detailScheduled": "開始予定",
@@ -13785,6 +13786,14 @@
         "description": "パネルのページが {seconds} 秒以内に Codeg との接続を開きませんでした。この接続を使わないパネルであれば無視してかまいません。",
         "proxyHint": "Codeg の前段に認証プロキシ（Cloudflare Access など）がある場合、プロキシがパネルのファイルをブロックしている可能性があります。{path} への GET リクエストはプロキシのサインインなしで通してください。各リクエストは専用の短期アクセストークンを持ち、レスポンスはサンドボックス化されています。",
         "dismiss": "閉じる"
+      },
+      "openUrl": {
+        "title": "このリンクを開きますか？",
+        "description": "{name} が Codeg の外でこのアドレスを開こうとしています：",
+        "always": "{origin} を常に開くことを許可",
+        "open": "開く",
+        "cancel": "キャンセル",
+        "rememberFailed": "このサイトを記憶できませんでした。次回もう一度確認します"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "場所",
         "about": "説明",
         "readmeMore": "すべて表示",
-        "readmeLess": "折りたたむ"
+        "readmeLess": "折りたたむ",
+        "allowedSites": {
+          "label": "許可したサイト",
+          "hint": "このパネルはこれらのサイトへのリンクを確認せずに開きます。",
+          "remove": "{origin} の許可を取り消す",
+          "removeFailed": "サイトを削除できませんでした"
+        }
       },
       "install": {
         "title": "拡張機能をインストール",
@@ -14387,7 +14402,9 @@
         "noComposer": "入力できるメッセージ欄がありません",
         "copied": "コピーしました",
         "copyFailed": "コピーできませんでした",
-        "unsupportedUrl": "このリンクは開けません"
+        "unsupportedUrl": "このリンクは開けません",
+        "launchTooLarge": "パネルの起動データが大きすぎます（最大 4 KB）",
+        "launchFailed": "そのパネルはここでは開けません"
       },
       "confirm": {
         "confirm": "確認",

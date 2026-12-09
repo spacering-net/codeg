@@ -392,6 +392,42 @@ describe("TaskCard forge provenance", () => {
   })
 })
 
+describe("TaskCard extension source", () => {
+  const fromJira = (url: string | null) =>
+    task({
+      ext_instance: "acme.jira",
+      ext_source: { label: "Jira", key: "WEB-142", url },
+    })
+
+  it("names the item an extension's task is about, out to it", async () => {
+    const onOpen = vi.fn()
+    renderCard(fromJira("https://acme.atlassian.net/browse/WEB-142"), {
+      onOpen,
+    })
+    const link = screen.getByRole("link", { name: "WEB-142 · Jira" })
+    expect(link).toHaveAttribute(
+      "href",
+      "https://acme.atlassian.net/browse/WEB-142"
+    )
+    await userEvent.click(link)
+    expect(openUrl).toHaveBeenCalledWith(
+      "https://acme.atlassian.net/browse/WEB-142"
+    )
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it("names it without a link when the extension gave no address", () => {
+    renderCard(fromJira(null))
+    expect(screen.getByText("WEB-142 · Jira")).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: "WEB-142 · Jira" })).toBeNull()
+  })
+
+  it("draws no such row for any other task", () => {
+    renderCard(task())
+    expect(screen.queryByText(/WEB-142/)).toBeNull()
+  })
+})
+
 describe("TaskCard live note", () => {
   it("explains a card that is parked on its context compaction", () => {
     // Card and row share `liveNote`, so this is the card's half of the same

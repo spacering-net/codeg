@@ -5,13 +5,23 @@
     "theme": {
       "mode": "light",
       "variables": {
-        "--background": "oklch(1 0 0)"
-      }
+        "--background": "oklch(1 0 0)",
+        "--ws-surface-alpha": "0.6"
+      },
+      "zoom": 100
     },
     "locale": "zh-CN",
     "conversation": {
       "conversationId": "12",
       "title": "Fix login"
+    },
+    "launch": {
+      "id": "3f1c2a9e-launch",
+      "data": {
+        "siteId": "cloud-1",
+        "key": "WEB-142",
+        "action": "start"
+      }
     }
   }
 }

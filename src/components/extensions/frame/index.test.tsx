@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -10,6 +17,29 @@ vi.mock("@/lib/transport", async () =>
 vi.mock("@/hooks/use-platform", () => ({
   detectPlatform: () => platform.name,
   usePlatform: () => platform.name,
+}))
+// Where the window calls (`ui/openUrl`, `ui/open`, `ui/launchPanel`) land.
+const links = vi.hoisted(() => ({
+  browser: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
+  os: vi.fn<(url: string) => Promise<void>>(() => Promise.resolve()),
+}))
+vi.mock("@/lib/link-open", () => ({
+  openInSystemBrowser: links.browser,
+  openWithOsHandler: links.os,
+}))
+const nav = vi.hoisted(() => ({
+  route: null as {
+    routeId: string
+    isConversations: boolean
+    setRoute: (id: string) => void
+    openConversations: () => void
+  } | null,
+}))
+vi.mock("@/contexts/workbench-route-context", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/contexts/workbench-route-context")
+  >()),
+  useOptionalWorkbenchRoute: () => nav.route,
 }))
 
 import fragment from "@/i18n/extensions/FR.json"
@@ -44,7 +74,13 @@ import {
   watchesFrameStart,
 } from "@/components/extensions/frame"
 import { FRAME_THEME_SETTLE_MS } from "@/components/extensions/frame/frame-context"
+import {
+  postFrameLaunch,
+  resetFrameLaunches,
+  takeFrameLaunch,
+} from "@/components/extensions/frame/launch"
 import { MountFrameCallsProvider } from "@/components/extensions/mounts/frame-calls"
+import { clearTasksFocus, peekTasksFocus } from "@/lib/workbench-focus"
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -91,6 +127,9 @@ const DOC: FrameDocument = {
 }
 
 const PANEL_CONTEXT: PanelContext = { folderId: "3", conversationId: "12" }
+
+/** The window methods, as `frame/ready` lists them after the others. */
+const WINDOW_METHODS = ["ui/openUrl", "ui/open", "ui/launchPanel"]
 
 type Locale = keyof typeof fragment
 
@@ -145,9 +184,11 @@ class FakePort {
 function Panel({
   locale = "en",
   placement = "page",
+  launchTarget = true,
 }: {
   locale?: Locale
   placement?: PanelPlacement
+  launchTarget?: boolean
 }) {
   return (
     <NextIntlClientProvider
@@ -159,6 +200,7 @@ function Panel({
         extension={jira}
         placement={placement}
         context={PANEL_CONTEXT}
+        launchTarget={launchTarget}
       />
     </NextIntlClientProvider>
   )
@@ -190,6 +232,17 @@ function frameElement(): HTMLIFrameElement {
 function connect(port = new FakePort()): FakePort {
   postToWindow(frameElement().contentWindow, hello(), port)
   return port
+}
+
+/** The `onClick` React has on `element` now: what a click landing on it
+ *  before React draws it again runs. */
+function reactOnClick(element: Element): () => void {
+  const key = Object.keys(element).find((name) =>
+    name.startsWith("__reactProps$")
+  )
+  if (!key) throw new Error("not a React element")
+  return (element as unknown as Record<string, { onClick: () => void }>)[key]
+    .onClick
 }
 
 async function flush() {
@@ -231,11 +284,28 @@ function installBackend(mode: MockTransportMode = "tauri") {
         ? `${LOOPBACK}/frame/`
         : `${LOOPBACK}/remote/${String(args.connectionId)}/`
   )
+  // The sites always allowed for `ui/openUrl`, kept as the host keeps them.
+  backend.answer("extensions_open_url_origins", () => [...allowedSites])
+  backend.answer(
+    "extensions_set_open_url_origin",
+    (args: Record<string, unknown>) => {
+      const origin = String(args.origin)
+      if (args.allowed) allowedSites.add(origin)
+      else allowedSites.delete(origin)
+      return [...allowedSites]
+    }
+  )
   return backend
 }
 
+const allowedSites = new Set<string>()
+
 beforeEach(() => {
   platform.name = "macos"
+  allowedSites.clear()
+  nav.route = null
+  links.browser.mockClear()
+  links.os.mockClear()
   installBackend()
   useExtensionsStore.setState({
     extensions: new Map([["acme.jira", jira]]),
@@ -251,6 +321,8 @@ beforeEach(() => {
 afterEach(() => {
   resetExtensionsStore()
   resetAppWorkspaceStore()
+  resetFrameLaunches()
+  clearTasksFocus(peekTasksFocus())
   document.documentElement.classList.remove("dark")
   document.documentElement.removeAttribute("style")
 })
@@ -270,6 +342,8 @@ describe("iframe panel", () => {
     expect(iframe.getAttribute("srcdoc")).toBe(DOC.html)
     expect(iframe.hasAttribute("src")).toBe(false)
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-forms")
+    // Copying from the frame is up to the browser, on the user's gesture.
+    expect(iframe.getAttribute("allow")).toBe("clipboard-write")
     const tokens = (iframe.getAttribute("sandbox") ?? "").split(/\s+/)
     expect(tokens).not.toContain("allow-same-origin")
     expect(tokens).not.toContain("allow-top-navigation")
@@ -333,11 +407,11 @@ describe("iframe panel", () => {
       jsonrpc: "2.0",
       method: "frame/ready",
       params: {
-        api: { major: 1, minor: 0 },
+        api: { major: 1, minor: 2 },
         instance: "acme.jira",
         panel: "board",
         frameId: "f-1",
-        methods: ["conversations/list", "storage/get"],
+        methods: ["conversations/list", "storage/get", ...WINDOW_METHODS],
         context: {
           theme: {
             mode: "light",
@@ -814,11 +888,11 @@ describe("iframe panel mount calls", () => {
     await screen.findByTitle("Board")
     const port = connect()
 
-    // `frame/ready` lists only the document's methods.
+    // `frame/ready` lists the document's methods (and the window's own).
     expect(
       (port.notifications("frame/ready")[0].params as { methods: string[] })
         .methods
-    ).toEqual(DOC.methods)
+    ).toEqual([...DOC.methods, ...WINDOW_METHODS])
 
     // A mount call goes to the backend like any other (which refuses it).
     backend.answerOnce("extensions_frame_call", {
@@ -882,6 +956,7 @@ describe("iframe panel mount calls", () => {
       "fileViewer/read",
       "fileViewer/write",
       "timelineItem/read",
+      ...WINDOW_METHODS,
     ])
 
     port.receive({
@@ -965,5 +1040,527 @@ describe("iframe panel mount calls", () => {
     expect(port.sent.some((message) => message.id === 1)).toBe(false)
     expect(port.notifications("frame/revoked")).toHaveLength(1)
     expect(backend.callsTo("extensions_frame_call")).toHaveLength(0)
+  })
+})
+
+describe("iframe panel window calls", () => {
+  const JIRA_URL = "https://acme.atlassian.net/browse/WEB-142"
+  const JIRA_SITE = "https://acme.atlassian.net"
+  const m = fragment.en.openUrl
+
+  /** The frame calls window method `method`. */
+  function windowCall(
+    port: FakePort,
+    id: number,
+    method: string,
+    params: unknown
+  ) {
+    port.receive({ jsonrpc: "2.0", id, method, params })
+  }
+
+  /** The answer the frame got to call `id`. */
+  function answerTo(port: FakePort, id: number) {
+    return port.sent.find((message) => message.id === id)
+  }
+
+  async function connected(): Promise<FakePort> {
+    render(<Panel />)
+    await screen.findByTitle("Board")
+    return connect()
+  }
+
+  function withRoute() {
+    const route = {
+      routeId: "conversations",
+      isConversations: true,
+      setRoute: vi.fn(),
+      openConversations: vi.fn(),
+    }
+    nav.route = route
+    return route
+  }
+
+  it("asks before opening a web address, and opens it only on Open", async () => {
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: JIRA_URL })
+
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog.textContent).toContain(m.title)
+    expect(dialog.textContent).toContain(
+      m.description.replace("{name}", "Jira")
+    )
+    expect(dialog.textContent).toContain(JIRA_URL)
+    expect(dialog.textContent).toContain(
+      m.always.replace("{origin}", JIRA_SITE)
+    )
+    await flush()
+    expect(links.browser).not.toHaveBeenCalled()
+    expect(answerTo(port, 1)).toBeUndefined()
+
+    fireEvent.click(screen.getByRole("button", { name: m.open }))
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { opened: true },
+      })
+    )
+    expect(links.browser).toHaveBeenCalledWith(JIRA_URL)
+    expect(links.os).not.toHaveBeenCalled()
+    // Not ticked: nothing is remembered.
+    expect(backend.callsTo("extensions_set_open_url_origin")).toHaveLength(0)
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+  })
+
+  it("answers opened: false on Cancel", async () => {
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: JIRA_URL })
+    await screen.findByRole("alertdialog")
+
+    fireEvent.click(screen.getByRole("button", { name: m.cancel }))
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { opened: false },
+      })
+    )
+    expect(links.browser).not.toHaveBeenCalled()
+  })
+
+  it("opens an always-allowed site at once, and still asks for another", async () => {
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: JIRA_URL })
+    await screen.findByRole("alertdialog")
+    fireEvent.click(screen.getByRole("checkbox"))
+    fireEvent.click(screen.getByRole("button", { name: m.open }))
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toMatchObject({ result: { opened: true } })
+    )
+    await waitFor(() =>
+      expect(backend.lastCall("extensions_set_open_url_origin")?.args).toEqual({
+        instance: "acme.jira",
+        origin: JIRA_SITE,
+        allowed: true,
+      })
+    )
+
+    // The same site: no question.
+    windowCall(port, 2, "ui/openUrl", {
+      url: `${JIRA_SITE}/browse/WEB-7`,
+    })
+    await waitFor(() =>
+      expect(answerTo(port, 2)).toMatchObject({ result: { opened: true } })
+    )
+    expect(links.browser).toHaveBeenLastCalledWith(`${JIRA_SITE}/browse/WEB-7`)
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+
+    // Another site (another port is another site, too): asked again.
+    windowCall(port, 3, "ui/openUrl", {
+      url: "https://acme.atlassian.net:8443/",
+    })
+    await screen.findByRole("alertdialog")
+    expect(answerTo(port, 3)).toBeUndefined()
+    expect(links.browser).toHaveBeenCalledTimes(2)
+  })
+
+  it("asks every time for mailto and tel, without always-allow, and hands them to the system", async () => {
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: "mailto:dev@acme.test" })
+    await screen.findByRole("alertdialog")
+    expect(screen.queryByRole("checkbox")).toBeNull()
+    // Nothing to look up for them.
+    expect(backend.callsTo("extensions_open_url_origins")).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole("button", { name: m.open }))
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toMatchObject({ result: { opened: true } })
+    )
+    expect(links.os).toHaveBeenCalledWith("mailto:dev@acme.test")
+    expect(links.browser).not.toHaveBeenCalled()
+
+    windowCall(port, 2, "ui/openUrl", { url: "tel:+15550100" })
+    await screen.findByRole("alertdialog")
+    expect(screen.queryByRole("checkbox")).toBeNull()
+  })
+
+  it("keeps one question per frame: a newer one answers the older opened: false", async () => {
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: "https://a.example/one" })
+    await screen.findByRole("alertdialog")
+    windowCall(port, 2, "ui/openUrl", { url: "https://b.example/two" })
+
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { opened: false },
+      })
+    )
+    const dialogs = screen.getAllByRole("alertdialog")
+    expect(dialogs).toHaveLength(1)
+    await waitFor(() =>
+      expect(dialogs[0].textContent).toContain("https://b.example/two")
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: m.open }))
+    await waitFor(() =>
+      expect(answerTo(port, 2)).toMatchObject({ result: { opened: true } })
+    )
+    expect(links.browser).toHaveBeenCalledTimes(1)
+    expect(links.browser).toHaveBeenCalledWith("https://b.example/two")
+  })
+
+  it("answers only the question on screen: Open on one a newer question replaced opens nothing", async () => {
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: "https://a.example/one" })
+    await screen.findByRole("alertdialog")
+    fireEvent.click(screen.getByRole("checkbox"))
+    // The Open button as drawn for a.example's question, ticked: what a
+    // click landing before the newer question is drawn runs.
+    const staleOpen = reactOnClick(screen.getByRole("button", { name: m.open }))
+
+    windowCall(port, 2, "ui/openUrl", { url: "https://b.example/two" })
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toMatchObject({ result: { opened: false } })
+    )
+    await waitFor(() =>
+      expect(screen.getByRole("alertdialog").textContent).toContain(
+        "https://b.example/two"
+      )
+    )
+
+    act(() => staleOpen())
+    await flush()
+    expect(links.browser).not.toHaveBeenCalled()
+    expect(backend.callsTo("extensions_set_open_url_origin")).toHaveLength(0)
+    expect(answerTo(port, 2)).toBeUndefined()
+    // The question on screen still stands.
+    expect(screen.getByRole("alertdialog").textContent).toContain(
+      "https://b.example/two"
+    )
+  })
+
+  it("opens nothing and asks nothing when the frame goes away while the allowed sites are read", async () => {
+    const port = await connected()
+    const allowedLookup = backend.defer("extensions_open_url_origins")
+    const otherLookup = backend.defer("extensions_open_url_origins")
+    windowCall(port, 1, "ui/openUrl", { url: JIRA_URL })
+    windowCall(port, 2, "ui/openUrl", { url: "https://b.example/two" })
+    await waitFor(() => expect(otherLookup.called).toBe(true))
+
+    setActivation("a2")
+    expect(port.notifications("frame/revoked")).toHaveLength(1)
+    // An allowed site and another one, read back after the revocation.
+    allowedLookup.resolve([JIRA_SITE])
+    otherLookup.resolve([JIRA_SITE])
+    await flush()
+    expect(links.browser).not.toHaveBeenCalled()
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+  })
+
+  it("refuses other schemes and missing urls with invalidParams", async () => {
+    const port = await connected()
+    const urls = ["javascript:alert(1)", "file:///etc/passwd", "acme", 42]
+    urls.forEach((url, index) =>
+      windowCall(port, index + 1, "ui/openUrl", { url })
+    )
+    windowCall(port, 9, "ui/openUrl", null)
+
+    for (const id of [1, 2, 3, 4, 9]) {
+      await waitFor(() =>
+        expect(answerTo(port, id)).toMatchObject({
+          error: { code: -32602 },
+        })
+      )
+    }
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(links.browser).not.toHaveBeenCalled()
+    expect(links.os).not.toHaveBeenCalled()
+  })
+
+  it("does nothing for a revoked frame, and closes its open question", async () => {
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: JIRA_URL })
+    await screen.findByRole("alertdialog")
+
+    setActivation("a2")
+    expect(port.notifications("frame/revoked")).toHaveLength(1)
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    await flush()
+    expect(answerTo(port, 1)).toBeUndefined()
+
+    withRoute()
+    const sentBefore = port.sent.length
+    windowCall(port, 2, "ui/openUrl", { url: JIRA_URL })
+    windowCall(port, 3, "ui/open", { kind: "task", id: "7" })
+    windowCall(port, 4, "ui/launchPanel", { panel: "board" })
+    await flush()
+    expect(port.sent).toHaveLength(sentBefore)
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    expect(links.browser).not.toHaveBeenCalled()
+    expect(backend.callsTo("work_task_get")).toHaveLength(0)
+  })
+
+  it("never sends a window method to the backend", async () => {
+    withRoute()
+    const port = await connected()
+    windowCall(port, 1, "ui/openUrl", { url: "ftp://acme.test" })
+    windowCall(port, 2, "ui/open", { kind: "nope", id: "1" })
+    windowCall(port, 3, "ui/launchPanel", { panel: "nope" })
+    for (const id of [1, 2, 3]) {
+      await waitFor(() =>
+        expect(answerTo(port, id)).toMatchObject({ error: expect.anything() })
+      )
+    }
+    expect(backend.callsTo("extensions_frame_call")).toHaveLength(0)
+  })
+
+  it("shows a task on its project's board with ui/open", async () => {
+    const route = withRoute()
+    const port = await connected()
+    backend.answer("work_task_get", { id: 7, folder_id: 3 })
+
+    windowCall(port, 1, "ui/open", { kind: "task", id: "7" })
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toEqual({ jsonrpc: "2.0", id: 1, result: {} })
+    )
+    expect(backend.lastCall("work_task_get")?.args).toEqual({ id: 7 })
+    expect(peekTasksFocus()).toEqual({ folderId: 3, taskId: 7 })
+    expect(route.setRoute).toHaveBeenCalledWith("tasks")
+  })
+
+  it("refuses ui/open with bad params, or where the window cannot show it", async () => {
+    const port = await connected()
+    // No workbench in this window.
+    windowCall(port, 1, "ui/open", { kind: "task", id: "7" })
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toMatchObject({ error: { code: -32004 } })
+    )
+
+    withRoute()
+    windowCall(port, 2, "ui/open", { kind: "issue", id: "7" })
+    windowCall(port, 3, "ui/open", { kind: "task", id: "seven" })
+    windowCall(port, 4, "ui/open", "task")
+    for (const id of [2, 3, 4]) {
+      await waitFor(() =>
+        expect(answerTo(port, id)).toMatchObject({ error: { code: -32602 } })
+      )
+    }
+    expect(backend.callsTo("work_task_get")).toHaveLength(0)
+  })
+
+  describe("ui/launchPanel", () => {
+    const reportView: PanelView = {
+      key: "ext:acme.jira:report",
+      panel: {
+        id: "report",
+        title: { en: "Report" },
+        placements: ["page"],
+        ui: "frame",
+        entry: "ui/report.html",
+      },
+    }
+    const otherView: PanelView = {
+      key: "ext:acme.other:inbox",
+      panel: {
+        id: "inbox",
+        title: { en: "Inbox" },
+        placements: ["page"],
+        ui: "frame",
+        entry: "ui/inbox.html",
+      },
+    }
+
+    beforeEach(() => {
+      useExtensionsStore.setState({
+        extensions: new Map([
+          ["acme.jira", { ...jira, panels: [boardView, reportView] }],
+          [
+            "acme.other",
+            { ...jira, instance: "acme.other", panels: [otherView] },
+          ],
+        ]),
+      })
+    })
+
+    it("opens the extension's own panel and leaves the launch for it", async () => {
+      const route = withRoute()
+      const port = await connected()
+
+      windowCall(port, 1, "ui/launchPanel", {
+        panel: "report",
+        launch: { issue: "WEB-142" },
+      })
+      await waitFor(() =>
+        expect(answerTo(port, 1)).toEqual({ jsonrpc: "2.0", id: 1, result: {} })
+      )
+      expect(useExtensionsStore.getState().pageTarget).toBe(reportView.key)
+      expect(route.setRoute).toHaveBeenCalledWith("extension")
+      expect(takeFrameLaunch(reportView.key, "page")).toEqual({
+        id: expect.any(String),
+        data: { issue: "WEB-142" },
+      })
+    })
+
+    it("opens no other extension's panel", async () => {
+      const route = withRoute()
+      const port = await connected()
+
+      for (const [id, panel] of [
+        [1, "inbox"],
+        [2, "acme.other:inbox"],
+        [3, otherView.key],
+        [4, "missing"],
+      ] as const) {
+        windowCall(port, id, "ui/launchPanel", { panel, launch: { a: 1 } })
+        await waitFor(() =>
+          expect(answerTo(port, id)).toMatchObject({ error: { code: -32002 } })
+        )
+      }
+      expect(route.setRoute).not.toHaveBeenCalled()
+      expect(useExtensionsStore.getState().pageTarget).toBeNull()
+      expect(takeFrameLaunch(otherView.key, "page")).toBeNull()
+    })
+
+    it("refuses a launch over 4 KB, a bad placement, and a placement the window lacks", async () => {
+      const port = await connected()
+
+      // No workbench: the page cannot open here; the launch is not left.
+      windowCall(port, 1, "ui/launchPanel", { panel: "report", launch: 1 })
+      await waitFor(() =>
+        expect(answerTo(port, 1)).toMatchObject({ error: { code: -32004 } })
+      )
+      expect(takeFrameLaunch(reportView.key, "page")).toBeNull()
+
+      const route = withRoute()
+      windowCall(port, 2, "ui/launchPanel", {
+        panel: "report",
+        launch: { text: "x".repeat(4100) },
+      })
+      windowCall(port, 3, "ui/launchPanel", {
+        panel: "report",
+        placement: "sidebar",
+      })
+      windowCall(port, 4, "ui/launchPanel", {})
+      for (const id of [2, 3, 4]) {
+        await waitFor(() =>
+          expect(answerTo(port, id)).toMatchObject({ error: { code: -32602 } })
+        )
+      }
+      expect(route.setRoute).not.toHaveBeenCalled()
+      expect(takeFrameLaunch(reportView.key, "page")).toBeNull()
+    })
+
+    it("gives a frame that connects after the launch the launch in frame/ready", async () => {
+      const launch = postFrameLaunch(boardView.key, "page", { issue: "WEB-1" })
+      const port = await connected()
+
+      const ready = port.notifications("frame/ready")[0].params as {
+        context: { launch?: unknown }
+      }
+      expect(ready.context.launch).toEqual(launch)
+      await flush()
+      // Taken once: no frame/context repeats it, nothing is left.
+      expect(port.notifications("frame/context")).toHaveLength(0)
+      expect(takeFrameLaunch(boardView.key, "page")).toBeNull()
+    })
+
+    it("gives a connected frame each launch in one frame/context, under a new id", async () => {
+      withRoute()
+      const port = await connected()
+
+      windowCall(port, 1, "ui/launchPanel", {
+        panel: "board",
+        placement: "page",
+        launch: { issue: "WEB-1" },
+      })
+      await waitFor(() =>
+        expect(port.notifications("frame/context")).toHaveLength(1)
+      )
+      const first = (
+        port.notifications("frame/context")[0].params as {
+          launch: { id: string; data: unknown }
+        }
+      ).launch
+      expect(first).toEqual({
+        id: expect.any(String),
+        data: { issue: "WEB-1" },
+      })
+
+      windowCall(port, 2, "ui/launchPanel", {
+        panel: "board",
+        placement: "page",
+        launch: { issue: "WEB-1" },
+      })
+      await waitFor(() =>
+        expect(port.notifications("frame/context")).toHaveLength(2)
+      )
+      const second = (
+        port.notifications("frame/context")[1].params as {
+          launch: { id: string; data: unknown }
+        }
+      ).launch
+      expect(second.data).toEqual({ issue: "WEB-1" })
+      expect(second.id).not.toBe(first.id)
+      expect(takeFrameLaunch(boardView.key, "page")).toBeNull()
+    })
+
+    it("leaves a launch for the panel where it opens, not the same panel elsewhere", async () => {
+      // The panel in the side panel, connected; the launch opens its page.
+      withRoute()
+      render(<Panel placement="workspace" />)
+      await screen.findByTitle("Board")
+      const port = connect()
+      windowCall(port, 1, "ui/launchPanel", {
+        panel: "board",
+        placement: "page",
+        launch: { issue: "WEB-1" },
+      })
+      await waitFor(() =>
+        expect(answerTo(port, 1)).toEqual({ jsonrpc: "2.0", id: 1, result: {} })
+      )
+      await flush()
+      expect(port.notifications("frame/context")).toHaveLength(0)
+      expect(takeFrameLaunch(boardView.key, "workspace")).toBeNull()
+      expect(takeFrameLaunch(boardView.key, "page")).toEqual({
+        id: expect.any(String),
+        data: { issue: "WEB-1" },
+      })
+
+      // The same panel and placement where launches do not open it (a
+      // sidebar view, a file viewer): it takes none.
+      cleanup()
+      const launch = postFrameLaunch(boardView.key, "page", { issue: "WEB-2" })
+      render(<Panel launchTarget={false} />)
+      await screen.findByTitle("Board")
+      const other = connect()
+      const ready = other.notifications("frame/ready")[0].params as {
+        context: { launch?: unknown }
+      }
+      expect(ready.context.launch).toBeUndefined()
+      await flush()
+      expect(other.notifications("frame/context")).toHaveLength(0)
+      expect(takeFrameLaunch(boardView.key, "page")).toBe(launch)
+    })
+
+    it("delivers the launch as the JSON its size was measured on", async () => {
+      withRoute()
+      const port = await connected()
+
+      // 8 KiB a port would carry as it is; as JSON, `{}`.
+      windowCall(port, 1, "ui/launchPanel", {
+        panel: "report",
+        launch: { buf: new ArrayBuffer(8192), at: new Date(0) },
+      })
+      await waitFor(() =>
+        expect(answerTo(port, 1)).toEqual({ jsonrpc: "2.0", id: 1, result: {} })
+      )
+      const launch = takeFrameLaunch(reportView.key, "page")
+      expect(launch?.data).toEqual({ buf: {}, at: "1970-01-01T00:00:00.000Z" })
+      expect((launch?.data as { buf: unknown }).buf).not.toBeInstanceOf(
+        ArrayBuffer
+      )
+    })
   })
 })

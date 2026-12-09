@@ -21,7 +21,8 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use codeg_extension::api::tasks::{
     AddTaskNoteParams, CancelTaskParams, CreateTaskParams, GetTaskParams, ListTasksParams,
-    StartTaskParams, Task, TaskList, TaskStatus,
+    StartTaskParams, Task, TaskCompletion, TaskCreatedBy, TaskDeliverable, TaskList,
+    TaskPullRequest, TaskSource, TaskStatus,
 };
 use codeg_extension::api::EmptyResult;
 use codeg_extension::gate::InFlightKind;
@@ -29,13 +30,16 @@ use codeg_extension::{ExtError, ExtResult};
 
 use crate::acp::types::PromptInputBlock;
 use crate::commands::work_task::{
-    work_task_add_note_core, work_task_cancel_core, work_task_create_core, work_task_get_core,
-    work_task_list_core, work_task_start_core,
+    work_task_add_note_core, work_task_cancel_core, work_task_create_for_extension_core,
+    work_task_get_core, work_task_list_core, work_task_start_core,
 };
 use crate::db::error::DbError;
 use crate::db::service::{folder_service, work_task_service};
 use crate::extensions::gateway::MethodContext;
-use crate::models::{AgentType, WorkTaskConfig, WorkTaskDraft, WorkTaskInfo, WorkTaskStatus};
+use crate::models::{
+    AgentType, WorkTaskConfig, WorkTaskDraft, WorkTaskExtOrigin, WorkTaskExtSource, WorkTaskInfo,
+    WorkTaskStatus, DELIVERABLE_REPORT,
+};
 
 /// `tasks/list` page size when the caller names none.
 const DEFAULT_LIMIT: u32 = 50;
@@ -48,6 +52,15 @@ const CURSOR_PREFIX: &str = "o:";
 /// The `config_values` key the board (and every agent's option list) keeps
 /// the model under.
 const MODEL_OPTION: &str = "model";
+
+/// Most characters of `source.label`.
+const SOURCE_LABEL_MAX: usize = 40;
+/// Most characters of `source.key`.
+const SOURCE_KEY_MAX: usize = 80;
+/// Most bytes of `source.url`.
+const SOURCE_URL_MAX: usize = 2048;
+/// Most characters of `branchHint`.
+const BRANCH_HINT_MAX: usize = 80;
 
 /// What `codeg-work` says when this process does not hold the task engine.
 const ENGINE_NOT_RUNNING: &str = "task engine not running";
@@ -108,18 +121,26 @@ pub async fn get(cx: &MethodContext<'_>, params: GetTaskParams) -> ExtResult<Tas
     Ok(to_task(info))
 }
 
-/// `tasks/create`. Creates a task (its origin is not recorded yet, see below).
+/// `tasks/create`. Creates a task, recorded as the calling extension's.
 ///
 /// The task lands in the to-do column of a project folder, with a one-block
 /// text prompt. An omitted agent takes the folder's task settings (resolved
 /// and fixed now, as for any new task), with an explicit `mode`/`model` laid
-/// over them. `model` is stored as the `model` option value. The origin is
-/// not recorded yet: `WorkTaskDraft` has no source field on purpose (see the
-/// stream M2 report).
+/// over them. `model` is stored as the `model` option value.
+///
+/// Every task made here carries the calling instance (`Task.createdBy`),
+/// written in the same insert by `work_task_service::create_for_extension`:
+/// the extension can neither leave it out nor name another. `source` (what
+/// the task is about) is checked and stored beside it, display only. Such a
+/// task never merges unattended; to delivery, write-back and folder moves it
+/// is a plain local task. `branchHint` becomes `{hint}-{6 random
+/// characters}` as the work branch; `deliverable: "report"` is stored as the
+/// board's report deliverable.
 ///
 /// Errors: `invalid_params` (non-decimal `folderId`, empty title or prompt,
 /// unknown agent, a `mode`/`model` with no agent to inherit, a worktree
-/// folder), `not_found` (no such folder), `internal`.
+/// folder, a bad `source` or `branchHint`), `not_found` (no such folder),
+/// `internal`.
 pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResult<Task> {
     let folder_id = parse_id(&params.folder_id, "folderId")?;
     if params.title.trim().is_empty() {
@@ -128,6 +149,11 @@ pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResu
     if params.prompt.trim().is_empty() {
         return Err(ExtError::invalid_params("prompt is required"));
     }
+    let source = params.source.map(check_source).transpose()?;
+    let branch_hint = params
+        .branch_hint
+        .map(|hint| check_branch_hint(&hint).map(|()| hint))
+        .transpose()?;
     let agent = match params.agent.as_deref() {
         Some(raw) => Some(
             AgentType::from_wire(raw)
@@ -155,6 +181,10 @@ pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResu
         mode_id: params.mode.filter(|mode| !mode.is_empty()),
         config_values,
         base_branch: params.base_branch.filter(|branch| !branch.is_empty()),
+        deliverable: (params.deliverable == Some(TaskDeliverable::Report))
+            .then(|| DELIVERABLE_REPORT.to_owned()),
+        // The suffix is drawn by `create_for_extension`.
+        branch_hint,
         // `agent_config_frozen` stays false: `work_task_service::create`
         // resolves and freezes the selector tuple itself.
         ..WorkTaskConfig::default()
@@ -170,10 +200,104 @@ pub async fn create(cx: &MethodContext<'_>, params: CreateTaskParams) -> ExtResu
         title: params.title,
         config,
     };
-    let info = work_task_create_core(&cx.deps.services.emitter, db, draft)
+    let origin = WorkTaskExtOrigin {
+        instance: cx.instance().to_string(),
+        source,
+    };
+    let info = work_task_create_for_extension_core(&cx.deps.services.emitter, db, draft, origin)
         .await
         .map_err(db_error)?;
     Ok(to_task(info))
+}
+
+/// `source` checked as stored: label 1–40 characters and key 1–80, neither
+/// with control characters (both surrounding blanks trimmed); url, when
+/// given, an absolute `http`/`https` URL of at most 2 KB without blanks or
+/// control characters.
+fn check_source(source: TaskSource) -> ExtResult<WorkTaskExtSource> {
+    fn text(value: &str, field: &str, max: usize) -> ExtResult<String> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(ExtError::invalid_params(format!("{field} is required")));
+        }
+        if value.chars().count() > max {
+            return Err(ExtError::invalid_params(format!(
+                "{field} is longer than {max} characters"
+            )));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(ExtError::invalid_params(format!(
+                "{field} has control characters"
+            )));
+        }
+        Ok(value.to_owned())
+    }
+    let label = text(&source.label, "source.label", SOURCE_LABEL_MAX)?;
+    let key = text(&source.key, "source.key", SOURCE_KEY_MAX)?;
+    let url = match source.url {
+        None => None,
+        Some(url) => {
+            if url.len() > SOURCE_URL_MAX {
+                return Err(ExtError::invalid_params(format!(
+                    "source.url is longer than {SOURCE_URL_MAX} bytes"
+                )));
+            }
+            if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(ExtError::invalid_params(
+                    "source.url has blanks or control characters",
+                ));
+            }
+            let parsed = url::Url::parse(&url)
+                .map_err(|e| ExtError::invalid_params(format!("source.url is not a URL: {e}")))?;
+            if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+                return Err(ExtError::invalid_params(
+                    "source.url must be an http or https address",
+                ));
+            }
+            Some(url)
+        }
+    };
+    Ok(WorkTaskExtSource { label, key, url })
+}
+
+/// `branchHint` checked: at most 80 characters, only ASCII letters, digits
+/// and `._/-` (the branch name reaches git commands and the agent-assisted
+/// merge instructions as it is, so nothing a shell reads specially), a valid
+/// start of a git branch name (`git check-ref-format --branch`: no `..` or
+/// `//`; no `/` or `.` at either end or at the start of a component, no
+/// component ending in `.lock`), and one Codeg's delivery may push
+/// (`ensure_pushable_branch_name`).
+fn check_branch_hint(hint: &str) -> ExtResult<()> {
+    fn bad(why: &str) -> ExtError {
+        ExtError::invalid_params(format!("branchHint {why}"))
+    }
+    if hint.is_empty() {
+        return Err(bad("is empty"));
+    }
+    if hint.chars().count() > BRANCH_HINT_MAX {
+        return Err(bad(&format!("is longer than {BRANCH_HINT_MAX} characters")));
+    }
+    if !hint
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+    {
+        return Err(bad(
+            "may only have ASCII letters, digits, `.`, `_`, `/` and `-`",
+        ));
+    }
+    let malformed = hint.contains("..")
+        || hint.contains("//")
+        || hint.starts_with('/')
+        || hint.ends_with('/')
+        || hint.ends_with('.')
+        || hint
+            .split('/')
+            .any(|part| part.starts_with('.') || part.ends_with(".lock"));
+    if malformed {
+        return Err(bad("is not a valid git branch name"));
+    }
+    crate::commands::folders::ensure_pushable_branch_name(hint)
+        .map_err(|_| bad("is not a branch name Codeg can push"))
 }
 
 /// A `mode` or `model` without an `agent`: `work_task_service::create`
@@ -417,10 +541,63 @@ fn count(value: Option<i32>) -> Option<u32> {
     value.and_then(|n| u32::try_from(n).ok())
 }
 
+/// `Task.source` and `Task.createdBy` of a task row: its `ext_source` JSON
+/// and `ext_instance`. Shared with the `task.changed` projection, which reads
+/// the row rather than a `WorkTaskInfo`.
+pub(crate) fn row_extension_origin(
+    instance: Option<&str>,
+    source: Option<&str>,
+) -> (Option<TaskSource>, Option<TaskCreatedBy>) {
+    let source = source
+        .and_then(|json| serde_json::from_str::<WorkTaskExtSource>(json).ok())
+        .map(wire_source);
+    (source, instance.and_then(TaskCreatedBy::from_instance))
+}
+
+fn wire_source(source: WorkTaskExtSource) -> TaskSource {
+    TaskSource {
+        label: source.label,
+        key: source.key,
+        url: source.url,
+    }
+}
+
+/// The pull request a task's work went into — the board's own rule
+/// (`taskPullRequestUrl` in `src/components/tasks/task-acceptance.ts`): a
+/// forge-sourced task's `source_meta.result_pr`, any other task's
+/// `delivery.pr_url`; nothing on a `done` task that finished before Codeg
+/// recorded how (its snapshot was never kept current).
+fn task_pull_request(info: &WorkTaskInfo) -> Option<TaskPullRequest> {
+    let from_source = info.source_meta.as_ref().and_then(|meta| {
+        let url = meta.get("result_pr")?.as_str()?;
+        Some((url, meta.get("result_pr_number")))
+    });
+    let from_delivery = || {
+        info.delivery.as_ref().and_then(|delivery| {
+            let url = delivery.get("pr_url")?.as_str()?;
+            Some((url, delivery.get("pr_number")))
+        })
+    };
+    let (url, number) = from_source.or_else(from_delivery)?;
+    if info.status == WorkTaskStatus::Done && info.completion_kind.is_none() {
+        return None;
+    }
+    Some(TaskPullRequest {
+        url: url.to_owned(),
+        number: number.and_then(serde_json::Value::as_u64),
+    })
+}
+
 /// `WorkTaskInfo` on the wire: ids as decimal strings, times in Unix
 /// milliseconds, the prompt from the config's display text.
 fn to_task(info: WorkTaskInfo) -> Task {
     let config: WorkTaskConfig = serde_json::from_value(info.config.clone()).unwrap_or_default();
+    let pull_request = task_pull_request(&info);
+    let deliverable = if config.deliverable.as_deref() == Some(DELIVERABLE_REPORT) {
+        TaskDeliverable::Report
+    } else {
+        TaskDeliverable::Changes
+    };
     Task {
         id: info.id.to_string(),
         folder_id: info.folder_id.to_string(),
@@ -450,6 +627,18 @@ fn to_task(info: WorkTaskInfo) -> Task {
         updated_at: millis(info.updated_at),
         started_at: info.started_at.map(millis),
         finished_at: info.finished_at.map(millis),
+        source: info.ext_source.map(wire_source),
+        created_by: info
+            .ext_instance
+            .as_deref()
+            .and_then(TaskCreatedBy::from_instance),
+        pull_request,
+        completion: info
+            .completion_kind
+            .as_deref()
+            .and_then(TaskCompletion::from_internal),
+        merge_commit: info.merge_commit,
+        deliverable,
     }
 }
 
@@ -481,6 +670,17 @@ mod tests {
             model: Some("gpt-5".to_owned()),
             mode: None,
             base_branch: Some("main".to_owned()),
+            source: None,
+            branch_hint: None,
+            deliverable: None,
+        }
+    }
+
+    fn jira_source() -> TaskSource {
+        TaskSource {
+            label: "Jira".to_owned(),
+            key: "WEB-142".to_owned(),
+            url: Some("https://acme.atlassian.net/browse/WEB-142".to_owned()),
         }
     }
 
@@ -507,6 +707,16 @@ mod tests {
         assert_eq!(created.base_branch.as_deref(), Some("main"));
         assert!(!created.archived);
         assert!(created.created_at > 0);
+        // Recorded as the caller's even without a source; nothing delivered.
+        assert_eq!(
+            created.created_by,
+            TaskCreatedBy::from_instance("acme.board")
+        );
+        assert_eq!(created.source, None);
+        assert_eq!(created.pull_request, None);
+        assert_eq!(created.completion, None);
+        assert_eq!(created.merge_commit, None);
+        assert_eq!(created.deliverable, TaskDeliverable::Changes);
 
         let listed = list(
             &cx,
@@ -531,6 +741,7 @@ mod tests {
         assert_eq!(got.id, created.id);
         assert_eq!(got.title, "Fix the login");
         assert_eq!(got.status, TaskStatus::Todo);
+        assert_eq!(got.created_by, created.created_by);
 
         let missing = get(
             &cx,
@@ -782,5 +993,396 @@ mod tests {
             &engine_error(DbError::NotFound("work task 3".to_owned())),
             ExtErrorCode::NotFound,
         );
+    }
+    /// `source` is stored as checked and read back; the creator is always the
+    /// calling instance — a development link is its own creator — and the
+    /// stored row says so too.
+    #[tokio::test]
+    async fn methods_tasks_create_records_the_extension_and_its_source() {
+        let fx = fixture().await;
+        let activation = fx.activate("dev:acme.jira", CAPS);
+        let call = fx.call(&activation);
+        let cx = fx.method_cx(&call);
+        let folder_id = add_folder(&fx, "/work/jira").await;
+
+        let mut params = create_params(&folder_id, "WEB-142 Fix the login");
+        params.source = Some(TaskSource {
+            label: "  Jira ".to_owned(),
+            ..jira_source()
+        });
+        let created = create(&cx, params).await.expect("create");
+        assert_eq!(
+            created.source,
+            Some(jira_source()),
+            "trimmed and stored as checked"
+        );
+        let by = created.created_by.clone().expect("created by");
+        assert_eq!(by.extension.as_str(), "acme.jira");
+        assert_eq!(by.instance.to_string(), "dev:acme.jira");
+        assert_eq!(
+            serde_json::to_value(&created).expect("serialize")["createdBy"],
+            serde_json::json!({ "extension": "acme.jira", "instance": "dev:acme.jira" })
+        );
+
+        let id: i32 = created.id.parse().expect("id");
+        let row = work_task_service::get(&cx.deps.services.db.conn, id)
+            .await
+            .expect("row");
+        assert_eq!(row.ext_instance.as_deref(), Some("dev:acme.jira"));
+        assert_eq!(row.source_kind, None, "not a forge task");
+
+        let got = get(&cx, GetTaskParams { id: created.id })
+            .await
+            .expect("get");
+        assert_eq!(got.source, Some(jira_source()));
+        assert_eq!(got.created_by, Some(by));
+    }
+
+    #[tokio::test]
+    async fn methods_tasks_create_checks_the_source() {
+        let fx = fixture().await;
+        let activation = fx.activate("acme.jira", CAPS);
+        let call = fx.call(&activation);
+        let cx = fx.method_cx(&call);
+        let folder_id = add_folder(&fx, "/work/jira").await;
+
+        let bad_sources = [
+            TaskSource {
+                label: " ".to_owned(),
+                ..jira_source()
+            },
+            TaskSource {
+                label: "x".repeat(41),
+                ..jira_source()
+            },
+            TaskSource {
+                key: String::new(),
+                ..jira_source()
+            },
+            TaskSource {
+                key: "k".repeat(81),
+                ..jira_source()
+            },
+            TaskSource {
+                key: "WEB-1\n42".to_owned(),
+                ..jira_source()
+            },
+            TaskSource {
+                url: Some("javascript:alert(1)".to_owned()),
+                ..jira_source()
+            },
+            TaskSource {
+                url: Some("file:///etc/passwd".to_owned()),
+                ..jira_source()
+            },
+            TaskSource {
+                url: Some("https://acme.atlassian.net/browse/WEB 142".to_owned()),
+                ..jira_source()
+            },
+            TaskSource {
+                url: Some(format!("https://acme.atlassian.net/{}", "a".repeat(2048))),
+                ..jira_source()
+            },
+        ];
+        for source in bad_sources {
+            let mut params = create_params(&folder_id, "Bad source");
+            params.source = Some(source);
+            let err = create(&cx, params).await.expect_err("a bad source");
+            assert_code(&err, ExtErrorCode::InvalidParams);
+        }
+
+        // The limits themselves pass; a source without a url is fine.
+        let mut params = create_params(&folder_id, "At the limits");
+        params.source = Some(TaskSource {
+            label: "ä".repeat(40),
+            key: "k".repeat(80),
+            url: None,
+        });
+        let created = create(&cx, params).await.expect("within the limits");
+        assert_eq!(created.source.expect("source").url, None);
+    }
+
+    #[test]
+    fn methods_tasks_branch_hint_follows_git_rules_in_a_safe_charset() {
+        let longest = "x".repeat(80);
+        let too_long = "x".repeat(81);
+        for good in [
+            "WEB-142",
+            "WEB-142-fix-login-redirect",
+            "feature/WEB-142",
+            "a.b_c",
+            longest.as_str(),
+        ] {
+            assert!(check_branch_hint(good).is_ok(), "{good:?}");
+        }
+        for bad in [
+            "",
+            "a..b",
+            "a@{b",
+            "a b",
+            "a\tb",
+            "a~1",
+            "a^",
+            "a:b",
+            "a?",
+            "a*",
+            "a[b",
+            "a\\b",
+            "/a",
+            "a/",
+            ".a",
+            "a.",
+            "a/.b",
+            "a//b",
+            "a.lock",
+            "a.lock/b",
+            "@",
+            "-a",
+            "+a",
+            "a\u{7f}",
+            // Fine to git, but not in the charset: a shell reads them.
+            "release&notes",
+            "a;b",
+            "a|b",
+            "$(x)",
+            "a`b`",
+            "a'b",
+            "a\"b",
+            "a<b",
+            "a!b",
+            "a@b",
+            "a#b",
+            "a%b",
+            "a+b",
+            "a,b",
+            "a=b",
+            "WEB-142-é",
+            too_long.as_str(),
+        ] {
+            let err = check_branch_hint(bad).expect_err(bad);
+            assert_code(&err, ExtErrorCode::InvalidParams);
+        }
+    }
+
+    /// The hint becomes `{hint}-{6 random [a-z0-9]}` in the config (the
+    /// engine's branch name), a report deliverable is stored as the board's
+    /// own, and both read back on the task.
+    #[tokio::test]
+    async fn methods_tasks_create_takes_a_branch_hint_and_a_deliverable() {
+        let fx = fixture().await;
+        let activation = fx.activate("acme.jira", CAPS);
+        let call = fx.call(&activation);
+        let cx = fx.method_cx(&call);
+        let folder_id = add_folder(&fx, "/work/jira").await;
+
+        let mut params = create_params(&folder_id, "WEB-142 Plan first");
+        params.branch_hint = Some("WEB-142-plan".to_owned());
+        params.deliverable = Some(TaskDeliverable::Report);
+        let created = create(&cx, params).await.expect("create");
+        assert_eq!(created.deliverable, TaskDeliverable::Report);
+        // No worktree yet: no work branch.
+        assert_eq!(created.work_branch, None);
+
+        let id: i32 = created.id.parse().expect("id");
+        let info = work_task_service::get(&cx.deps.services.db.conn, id)
+            .await
+            .expect("row");
+        let config: WorkTaskConfig = serde_json::from_value(info.config).expect("config");
+        assert_eq!(config.deliverable.as_deref(), Some(DELIVERABLE_REPORT));
+        assert_eq!(config.branch_hint.as_deref(), Some("WEB-142-plan"));
+        let suffix = config.branch_suffix.clone().expect("a suffix");
+        assert_eq!(suffix.len(), 6);
+        assert!(suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+        assert_eq!(
+            config.work_branch_name(id),
+            format!("WEB-142-plan-{suffix}")
+        );
+
+        // `changes` is the default and stores nothing.
+        let mut params = create_params(&folder_id, "WEB-143 Fix");
+        params.deliverable = Some(TaskDeliverable::Changes);
+        let created = create(&cx, params).await.expect("create");
+        assert_eq!(created.deliverable, TaskDeliverable::Changes);
+        let id: i32 = created.id.parse().expect("id");
+        let info = work_task_service::get(&cx.deps.services.db.conn, id)
+            .await
+            .expect("row");
+        let config: WorkTaskConfig = serde_json::from_value(info.config).expect("config");
+        assert_eq!(config.deliverable, None);
+        assert_eq!(config.branch_suffix, None);
+        assert_eq!(config.work_branch_name(id), format!("task/{id}"));
+
+        let mut params = create_params(&folder_id, "Bad hint");
+        params.branch_hint = Some("WEB 142".to_owned());
+        let err = create(&cx, params).await.expect_err("a bad hint");
+        assert_code(&err, ExtErrorCode::InvalidParams);
+    }
+
+    fn info_with(status: WorkTaskStatus, completion: Option<&str>) -> WorkTaskInfo {
+        let now = Utc::now();
+        WorkTaskInfo {
+            id: 9,
+            folder_id: 1,
+            title: "t".to_owned(),
+            config: serde_json::json!({ "display_text": "do it" }),
+            status,
+            failure_reason: None,
+            last_error: None,
+            run_seq: 1,
+            sort_order: 0,
+            worktree_folder_id: None,
+            worktree_missing: false,
+            agent_type: None,
+            conversation_id: None,
+            connection_id: None,
+            base_branch: Some("main".to_owned()),
+            base_sha: None,
+            work_branch: Some("WEB-142-fix-k3x9qa".to_owned()),
+            cleanup_state: None,
+            verdict: None,
+            result_summary: None,
+            files_changed: None,
+            additions: None,
+            deletions: None,
+            merge_commit: None,
+            completion_kind: completion.map(str::to_owned),
+            preflight: None,
+            merge_queued: None,
+            archived_at: None,
+            scheduled_at: None,
+            deferred_at: None,
+            source_kind: None,
+            source_key: None,
+            source_meta: None,
+            delivery: None,
+            personal_agent_dispatch_id: None,
+            writeback_drafts: None,
+            ext_instance: None,
+            ext_source: None,
+            latest_progress: None,
+            compacting: false,
+            background_wait: None,
+            conversation_selection: None,
+            created_at: now,
+            updated_at: now,
+            started_at: None,
+            settled_at: None,
+            finished_at: None,
+        }
+    }
+
+    /// `pullRequest` follows the board's rule, `completion` maps each stored
+    /// ending, `mergeCommit` comes along, and `deliverable` reads the config.
+    #[test]
+    fn methods_tasks_to_task_reports_delivery() {
+        // A local task in review whose delivery opened a pull request.
+        let mut info = info_with(WorkTaskStatus::Review, None);
+        info.delivery = Some(serde_json::json!({
+            "provider": "github",
+            "server_host": "github.com",
+            "account_id": "a",
+            "owner_repo": "acme/app",
+            "pr_url": "https://github.com/acme/app/pull/12",
+            "pr_number": 12
+        }));
+        let task = to_task(info);
+        assert_eq!(
+            task.pull_request,
+            Some(TaskPullRequest {
+                url: "https://github.com/acme/app/pull/12".to_owned(),
+                number: Some(12),
+            })
+        );
+        assert_eq!(task.completion, None);
+        assert_eq!(task.work_branch.as_deref(), Some("WEB-142-fix-k3x9qa"));
+
+        // Delivered: done through its pull request.
+        let mut info = info_with(WorkTaskStatus::Done, Some("delivered_pr"));
+        info.delivery = Some(serde_json::json!({
+            "pr_url": "https://github.com/acme/app/pull/12",
+            "pr_number": 12
+        }));
+        let task = to_task(info);
+        assert_eq!(task.completion, Some(TaskCompletion::DeliveredPr));
+        assert_eq!(
+            task.pull_request.map(|pr| pr.url),
+            Some("https://github.com/acme/app/pull/12".to_owned())
+        );
+
+        // A forge task's pull request is in its source snapshot; one recorded
+        // without a number has none.
+        let mut info = info_with(WorkTaskStatus::Done, Some("delivered_pr"));
+        info.source_kind = Some("forge_issue".to_owned());
+        info.source_meta = Some(serde_json::json!({
+            "url": "https://github.com/acme/app/issues/3",
+            "result_pr": "https://github.com/acme/app/pull/14"
+        }));
+        let task = to_task(info);
+        assert_eq!(
+            task.pull_request,
+            Some(TaskPullRequest {
+                url: "https://github.com/acme/app/pull/14".to_owned(),
+                number: None,
+            })
+        );
+
+        // Merged: the commit comes along; no pull request.
+        let mut info = info_with(WorkTaskStatus::Done, Some("merged"));
+        info.merge_commit = Some("abc123".to_owned());
+        let task = to_task(info);
+        assert_eq!(task.completion, Some(TaskCompletion::Merged));
+        assert_eq!(task.merge_commit.as_deref(), Some("abc123"));
+        assert_eq!(task.pull_request, None);
+
+        // Accepted without a merge, after an earlier delivery opened one: the
+        // pull request it opened still shows.
+        let mut info = info_with(WorkTaskStatus::Done, Some("accepted_without_merge"));
+        info.delivery = Some(serde_json::json!({
+            "pr_url": "https://github.com/acme/app/pull/15",
+            "pr_number": 15
+        }));
+        let task = to_task(info);
+        assert_eq!(task.completion, Some(TaskCompletion::AcceptedWithoutMerge));
+        assert_eq!(task.pull_request.map(|pr| pr.number), Some(Some(15)));
+
+        // Done before Codeg recorded how: silent, as on the board.
+        let mut info = info_with(WorkTaskStatus::Done, None);
+        info.delivery = Some(serde_json::json!({
+            "pr_url": "https://github.com/acme/app/pull/16",
+            "pr_number": 16
+        }));
+        let task = to_task(info);
+        assert_eq!(task.pull_request, None);
+        assert_eq!(task.completion, None);
+
+        // Deliverable from the config.
+        assert_eq!(
+            to_task(info_with(WorkTaskStatus::Todo, None)).deliverable,
+            TaskDeliverable::Changes
+        );
+        let mut info = info_with(WorkTaskStatus::Todo, None);
+        info.config = serde_json::json!({ "display_text": "do it", "deliverable": "report" });
+        assert_eq!(to_task(info).deliverable, TaskDeliverable::Report);
+        let mut info = info_with(WorkTaskStatus::Todo, None);
+        info.config = serde_json::json!({ "display_text": "do it", "deliverable": "other" });
+        assert_eq!(to_task(info).deliverable, TaskDeliverable::Changes);
+
+        // An extension's task, as the projection reads it from a row.
+        let (source, by) = row_extension_origin(
+            Some("acme.jira"),
+            Some(r#"{"label":"Jira","key":"WEB-142"}"#),
+        );
+        assert_eq!(
+            source,
+            Some(TaskSource {
+                label: "Jira".to_owned(),
+                key: "WEB-142".to_owned(),
+                url: None,
+            })
+        );
+        assert_eq!(by, TaskCreatedBy::from_instance("acme.jira"));
+        assert_eq!(row_extension_origin(None, None), (None, None));
     }
 }

@@ -1,12 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Codeg extension iframe bridge",
-  "description": "How an iframe panel and the Codeg window talk: the bootstrap the host injects (element id in `x-codeg-frame`), the hello the frame posts to its parent with a MessagePort, and the JSON-RPC 2.0 messages on that port. Host API methods a frame may call are listed in `x-codeg-host-methods`; their schemas are in api.schema.json.",
+  "description": "How an iframe panel and the Codeg window talk: the bootstrap the host injects (element id in `x-codeg-frame`), the hello the frame posts to its parent with a MessagePort, and the JSON-RPC 2.0 messages on that port. Host API methods a frame may call are listed in `x-codeg-host-methods`; their schemas are in api.schema.json. The methods the Codeg window answers itself for every frame are in `x-codeg-window-calls`.",
   "x-codeg-frame": {
     "version": 1,
     "bootstrapElementId": "codeg-frame-bootstrap",
     "helloType": "codeg-frame-hello",
     "maxHeight": 10000,
+    "maxLaunchBytes": 4096,
     "bootstrap": {
       "$ref": "#/$defs/FrameBootstrap"
     },
@@ -91,6 +92,47 @@
     "agents/list",
     "usage/summary"
   ],
+  "x-codeg-window-calls": [
+    {
+      "name": "ui/openUrl",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Opens an http(s), mailto or tel URL outside Codeg once the user agrees (they may always allow a web site).",
+      "since": 2,
+      "params": {
+        "$ref": "#/$defs/OpenUrlParams"
+      },
+      "result": {
+        "$ref": "#/$defs/OpenUrlResult"
+      }
+    },
+    {
+      "name": "ui/open",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Shows a conversation, task or folder in the Codeg window.",
+      "since": 2,
+      "params": {
+        "$ref": "#/$defs/OpenTargetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "ui/launchPanel",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Opens one of the extension's own panels in the Codeg window, handing an iframe panel `launch` (FrameContext.launch).",
+      "since": 2,
+      "params": {
+        "$ref": "#/$defs/LaunchPanelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    }
+  ],
   "x-codeg-mount-calls": [
     {
       "name": "fileViewer/read",
@@ -148,6 +190,10 @@
         "minor"
       ],
       "description": "A host API version: major and minor."
+    },
+    "EmptyResult": {
+      "type": "object",
+      "description": "Success, with nothing more to say: `{}`."
     },
     "ExtError": {
       "type": "object",
@@ -296,6 +342,17 @@
             }
           ],
           "description": "The conversation the window shows, if any."
+        },
+        "launch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameLaunch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the panel was last launched with (`ui/launchPanel`,\n`codeg.launchPanel`), if it was. Each launch has a new `id`: act on\nan `id` once, however often it comes again."
         }
       },
       "required": [
@@ -324,6 +381,41 @@
       ],
       "description": "A conversation, as a frame sees it."
     },
+    "FrameFont": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "type": "string",
+          "description": "The CSS family name Codeg uses for it, the first family of\n`--font-sans`, e.g. `Inter Variable`."
+        },
+        "data": {
+          "type": "string",
+          "description": "The font's Latin subset (variable weight) as a\n`data:font/woff2;base64,…` URL."
+        }
+      },
+      "required": [
+        "family",
+        "data"
+      ],
+      "description": "One of Codeg's built-in interface fonts, for the panel to register."
+    },
+    "FrameLaunch": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "This launch's id, new for every launch."
+        },
+        "data": {
+          "description": "The `launch` value, as the caller sent it."
+        }
+      },
+      "required": [
+        "id",
+        "data"
+      ],
+      "description": "A launch of the panel: the `launch` value of `ui/launchPanel` or\n`codeg.launchPanel`."
+    },
     "FrameReadyParams": {
       "type": "object",
       "properties": {
@@ -348,7 +440,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The host API methods this frame may call (the frame-callable methods\nthe extension holds the capabilities for)."
+          "description": "The methods this frame may call: the frame-callable host API methods\nthe extension holds the capabilities for, and the window methods\n(`ui/openUrl`, `ui/open`, `ui/launchPanel`)."
         },
         "context": {
           "$ref": "#/$defs/FrameContext",
@@ -442,7 +534,28 @@
           "additionalProperties": {
             "type": "string"
           },
-          "description": "Codeg's CSS custom properties and their current values, e.g.\n`{\"--background\": \"oklch(1 0 0)\"}`."
+          "description": "Codeg's CSS custom properties and their current values, e.g.\n`{\"--background\": \"oklch(1 0 0)\"}`. Includes `--font-sans` (the\ninterface font) and, only while Codeg shows a workspace background,\n`--ws-surface-alpha` (the panels' opacity, 0.3–1)."
+        },
+        "zoom": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 80,
+          "maximum": 300,
+          "description": "Codeg's zoom, in percent (80–300; 100 is the default): set the\ndocument's root font size to `16px * zoom / 100`. Absent from older\nCodeg versions: treat as 100."
+        },
+        "font": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameFont"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The interface font's file, when it is one of Codeg's built-in fonts\n(the panel cannot load Codeg's copy itself). Register it under its\n`family` with `FontFace` (the SDK's `applyTheme` does), and\n`--font-sans` uses it. Absent when the interface font is a system or\nuser-installed one (the panel has it already), and from older Codeg\nversions."
         }
       },
       "required": [
@@ -509,6 +622,33 @@
       "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
       "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
     },
+    "LaunchPanelParams": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in this extension's manifest (only the extension's\nown panels)."
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where to open it (one of its placements); omitted = its first one."
+        },
+        "launch": {
+          "description": "Handed to an iframe panel as `FrameContext.launch.data` (at most\n4096 bytes as JSON): in `frame/ready` when the panel opens, in a\n`frame/context` when it is open already."
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "description": "Params of `ui/launchPanel` (and of the declarative action\n`codeg.launchPanel`)."
+    },
     "Message": {
       "description": "One line of the protocol: a request, a notification or a response.",
       "anyOf": [
@@ -544,6 +684,85 @@
         "method"
       ],
       "description": "A notification: a call without an `id`, which gets no response."
+    },
+    "OpenTargetKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "conversation",
+          "description": "A conversation, in its folder's tab."
+        },
+        {
+          "type": "string",
+          "const": "task",
+          "description": "A board task, with its detail open."
+        },
+        {
+          "type": "string",
+          "const": "folder",
+          "description": "A workspace folder, with a new conversation in it."
+        }
+      ],
+      "description": "What `ui/open` shows."
+    },
+    "OpenTargetParams": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/OpenTargetKind",
+          "description": "What to show."
+        },
+        "id": {
+          "type": "string",
+          "description": "Its id (`conversationId`, `taskId` or `folderId`)."
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "description": "Params of `ui/open`."
+    },
+    "OpenUrlParams": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The address: `http:`, `https:`, `mailto:` or `tel:`. Codeg shows it in\nfull and asks the user first, unless they always allow its web site\nfor this extension (`mailto:` and `tel:` are asked every time). Other\nschemes are refused."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "description": "Params of `ui/openUrl`."
+    },
+    "OpenUrlResult": {
+      "type": "object",
+      "properties": {
+        "opened": {
+          "type": "boolean",
+          "description": "`true` when it was opened; `false` when the user said no, or a newer\n`ui/openUrl` from the same frame took the question's place."
+        }
+      },
+      "required": [
+        "opened"
+      ],
+      "description": "Result of `ui/openUrl`."
+    },
+    "PanelPlacement": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "A tab of the workspace side panel."
+        },
+        {
+          "type": "string",
+          "const": "page",
+          "description": "A full page."
+        }
+      ],
+      "description": "Where a panel can appear."
     },
     "Request": {
       "type": "object",

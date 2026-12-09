@@ -6725,6 +6725,7 @@
     "detailInfo": "详情",
     "detailBranch": "分支",
     "detailSource": "来源",
+    "detailExtSourceBy": "由扩展 {extension} 创建",
     "detailMergeCommit": "合并提交",
     "detailChanges": "变更",
     "detailScheduled": "计划开始",
@@ -13785,6 +13786,14 @@
         "description": "它的页面在 {seconds} 秒内没有打开与 Codeg 的连接。不使用这个连接的面板可以忽略此提示。",
         "proxyHint": "如果 Codeg 前面有认证代理（例如 Cloudflare Access），代理可能拦下了面板的文件。请让代理对 {path} 的 GET 请求免登录放行：每个请求都带着自己的短期访问令牌，响应也是沙箱化的。",
         "dismiss": "关闭提示"
+      },
+      "openUrl": {
+        "title": "打开这个链接？",
+        "description": "{name} 想在 Codeg 之外打开这个地址：",
+        "always": "总是允许打开 {origin}",
+        "open": "打开",
+        "cancel": "取消",
+        "rememberFailed": "没能记住这个网站，下次还会询问"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "位置",
         "about": "说明",
         "readmeMore": "展开全部",
-        "readmeLess": "收起"
+        "readmeLess": "收起",
+        "allowedSites": {
+          "label": "已允许的网站",
+          "hint": "它的面板打开这些网站的链接时不再询问。",
+          "remove": "不再允许 {origin}",
+          "removeFailed": "没能移除这个网站"
+        }
       },
       "install": {
         "title": "安装扩展",
@@ -14387,7 +14402,9 @@
         "noComposer": "没有可填写的输入框",
         "copied": "已复制",
         "copyFailed": "复制失败",
-        "unsupportedUrl": "无法打开这个链接"
+        "unsupportedUrl": "无法打开这个链接",
+        "launchTooLarge": "面板的启动数据太大（最多 4 KB）",
+        "launchFailed": "无法在这里打开那个面板"
       },
       "confirm": {
         "confirm": "确认",

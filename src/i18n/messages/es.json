@@ -6725,6 +6725,7 @@
     "detailInfo": "Detalles",
     "detailBranch": "Rama",
     "detailSource": "Origen",
+    "detailExtSourceBy": "Creada por la extensión {extension}",
     "detailMergeCommit": "Commit de fusión",
     "detailChanges": "Cambios",
     "detailScheduled": "Inicio programado",
@@ -13785,6 +13786,14 @@
         "description": "Su página no abrió su conexión con Codeg en {seconds} segundos. Un panel que no usa esa conexión puede ignorar este aviso.",
         "proxyHint": "Si Codeg está detrás de un proxy de autenticación (como Cloudflare Access), el proxy puede estar bloqueando los archivos del panel. Deja pasar sin el inicio de sesión del proxy las solicitudes GET a {path}: cada una lleva su propio token de acceso de corta duración y las respuestas están aisladas en un sandbox.",
         "dismiss": "Descartar"
+      },
+      "openUrl": {
+        "title": "¿Abrir este enlace?",
+        "description": "{name} quiere abrir esta dirección fuera de Codeg:",
+        "always": "Permitir siempre abrir {origin}",
+        "open": "Abrir",
+        "cancel": "Cancelar",
+        "rememberFailed": "No se pudo recordar este sitio; se volverá a preguntar la próxima vez"
       }
     },
     "U1": {
@@ -14048,7 +14057,13 @@
         "location": "Ubicación",
         "about": "Acerca de",
         "readmeMore": "Ver todo",
-        "readmeLess": "Ver menos"
+        "readmeLess": "Ver menos",
+        "allowedSites": {
+          "label": "Sitios permitidos",
+          "hint": "Sus paneles abren enlaces a estos sitios sin preguntar.",
+          "remove": "Dejar de permitir {origin}",
+          "removeFailed": "No se pudo quitar el sitio"
+        }
       },
       "install": {
         "title": "Instalar extensión",
@@ -14387,7 +14402,9 @@
         "noComposer": "No hay ningún cuadro de mensaje que rellenar",
         "copied": "Copiado",
         "copyFailed": "No se pudo copiar",
-        "unsupportedUrl": "No se puede abrir este enlace"
+        "unsupportedUrl": "No se puede abrir este enlace",
+        "launchTooLarge": "Los datos de inicio del panel son demasiado grandes (4 KB como máximo)",
+        "launchFailed": "Ese panel no se puede abrir aquí"
       },
       "confirm": {
         "confirm": "Confirmar",

@@ -404,7 +404,9 @@ fn collect_scripts(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 /// The host method names `source` calls: `.call("ns/m"`, `.notify("ns/m"`
-/// (any quote) and `.ns.m(`, for `ns` in `namespaces`.
+/// (any quote) and `x.ns.m(`, for `ns` in `namespaces`. A namespace word
+/// after a call or an index (`list()).folders.filter(`) is a result's field,
+/// not the client's namespace.
 fn method_calls(source: &str, namespaces: &BTreeSet<&'static str>) -> BTreeSet<String> {
     let bytes = source.as_bytes();
     let mut found = BTreeSet::new();
@@ -426,7 +428,14 @@ fn method_calls(source: &str, namespaces: &BTreeSet<&'static str>) -> BTreeSet<S
                 }
             }
         }
-        if namespaces.contains(word) && bytes.get(after_word) == Some(&b'.') {
+        // What the `.` follows, across a line break: a name (`codeg.tasks`)
+        // or optional chaining (`codeg?.tasks`).
+        let before = bytes[..at]
+            .iter()
+            .rev()
+            .find(|byte| !byte.is_ascii_whitespace());
+        let on_a_name = before.is_some_and(|&byte| is_identifier_byte(byte) || byte == b'?');
+        if on_a_name && namespaces.contains(word) && bytes.get(after_word) == Some(&b'.') {
             let (member, after_member) = identifier(source, after_word + 1);
             if !member.is_empty() && next_non_space(bytes, after_member) == Some(b'(') {
                 let name = format!("{word}/{member}");
@@ -724,13 +733,23 @@ mod tests {
         let found = method_calls(
             "a.call('tasks/get'); b.notify(`tasks/x`); c.call(`tasks/${n}`); \
              d.call(name); e.tasks .start(); f.tasks.cancel (1); g.other.thing(); \
-             h.call(\"frame/resize\"); \"conversations/list\"; i.settings.get({})",
+             h.call(\"frame/resize\"); \"conversations/list\"; i.settings.get({}); \
+             (await c.tasks.list()).tasks.filter(x); r[0].tasks.map(y); \
+             codeg?.tasks.start(); codeg\n  .conversations.get(1)",
             &namespaces,
         );
         let found: Vec<&str> = found.iter().map(String::as_str).collect();
         assert_eq!(
             found,
-            vec!["settings/get", "tasks/cancel", "tasks/get", "tasks/x"]
+            vec![
+                "conversations/get",
+                "settings/get",
+                "tasks/cancel",
+                "tasks/get",
+                "tasks/list",
+                "tasks/start",
+                "tasks/x"
+            ]
         );
     }
 }

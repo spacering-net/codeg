@@ -530,6 +530,8 @@ impl ChatAuthoringAccess for DbChatAuthoring {
             executor_name: None,
             // Frozen by `work_task_service::create`.
             agent_config_frozen: false,
+            branch_hint: None,
+            branch_suffix: None,
         };
         let config = match serde_json::to_value(&config) {
             Ok(v) => v,

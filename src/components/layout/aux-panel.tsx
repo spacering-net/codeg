@@ -532,6 +532,7 @@ function ExtensionAuxTabContent({
           panelKey={tab.key}
           placement="workspace"
           context={context}
+          launchTarget
           className="h-full min-h-0"
         />
       ) : null}

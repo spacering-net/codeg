@@ -2674,6 +2674,14 @@ pub fn build_router_with_srn(
             post(handlers::extensions::extensions_set_auto_answer_permissions),
         )
         .route(
+            "/extensions_open_url_origins",
+            post(handlers::extensions::extensions_open_url_origins),
+        )
+        .route(
+            "/extensions_set_open_url_origin",
+            post(handlers::extensions::extensions_set_open_url_origin),
+        )
+        .route(
             "/extensions_sources_get",
             post(handlers::extensions::extensions_sources_get),
         )

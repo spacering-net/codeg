@@ -63,6 +63,7 @@ export function ExtensionPage() {
         panelKey={key}
         placement="page"
         context={context}
+        launchTarget
         className="min-h-0 flex-1"
       />
     </div>

@@ -163,6 +163,19 @@ pub struct Model {
     /// accepted. Cleared by every claim of a new run. NULL = no draft.
     #[sea_orm(column_type = "Text")]
     pub writeback_drafts: Option<String>,
+    /// The extension instance that created this task with `tasks/create`
+    /// (`InstanceId`'s display form: `acme.board`, `dev:acme.board`); NULL
+    /// otherwise. Written once at creation by the extension gateway — never
+    /// by the extension itself, never by the public create/update DTO paths.
+    /// Whether a task is an extension's is this column alone; such a task
+    /// never lands unattended (auto-merge), and is a plain local task to the
+    /// delivery, the write-back and the folder move, which read `source_kind`.
+    pub ext_instance: Option<String>,
+    /// JSON `{label, key, url?}`: what the creating extension said the task
+    /// is about (validated by the gateway). Display only: the card, the
+    /// detail, and one line of the pull request body.
+    #[sea_orm(column_type = "Text")]
+    pub ext_source: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
     pub started_at: Option<DateTimeUtc>,

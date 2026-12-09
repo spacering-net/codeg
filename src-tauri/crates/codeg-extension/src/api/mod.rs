@@ -70,11 +70,13 @@ use crate::runtime::{CallContext, RunMode};
 /// `api`; the SDK's major version follows it.
 pub const API_MAJOR: u32 = 1;
 
-/// Minor version of the host API: the highest `since` in [`METHODS`].
+/// Minor version of the host API: the highest `since` in [`METHODS`] and
+/// [`crate::frame::WINDOW_METHODS`].
 ///
 /// 0: the phase-one methods. 1: `conversations/appendTimelineItem` and
-/// `conversations/removeTimelineItem` (phase two).
-pub const API_MINOR: u32 = 1;
+/// `conversations/removeTimelineItem` (phase two). 2: the window methods a
+/// frame calls (`ui/openUrl`, `ui/open`, `ui/launchPanel`).
+pub const API_MINOR: u32 = 2;
 
 /// Default page size of paged lists.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -1079,7 +1081,14 @@ mod tests {
                 "conversations/removeTimelineItem"
             ]
         );
-        assert_eq!(METHODS.iter().map(|spec| spec.since).max(), Some(API_MINOR));
+        // The newest method of either table (host methods, window methods)
+        // is the current minor.
+        let newest = METHODS
+            .iter()
+            .map(|spec| spec.since)
+            .chain(crate::frame::WINDOW_METHODS.iter().map(|spec| spec.since))
+            .max();
+        assert_eq!(newest, Some(API_MINOR));
 
         let notifications: Vec<&str> = METHODS
             .iter()
@@ -1460,7 +1469,7 @@ mod tests {
 
     #[test]
     fn api_version_and_page_size() {
-        assert_eq!(ApiVersion::CURRENT.to_string(), "1.1");
+        assert_eq!(ApiVersion::CURRENT.to_string(), "1.2");
         assert_eq!(
             serde_json::to_value(ApiVersion::new(1, 2)).expect("serialize"),
             json!({ "major": 1, "minor": 2 })
