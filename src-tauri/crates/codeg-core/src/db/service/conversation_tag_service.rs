@@ -433,10 +433,11 @@ pub async fn update_conversation_tags(
                             .do_nothing()
                             .to_owned(),
                         )
-                        // Every link already present inserts nothing, which
-                        // SeaORM reports as `RecordNotInserted`; that is the
-                        // idempotent outcome we want, not a failure.
-                        .do_nothing()
+                        // Every link already present inserts nothing. A plain
+                        // insert reports that as `DbErr::RecordNotInserted`;
+                        // `try_insert` maps it to `Ok(TryInsertResult::
+                        // Conflicted)`, the idempotent outcome we want.
+                        .try_insert()
                         .exec(txn)
                         .await?;
                 }
@@ -583,7 +584,7 @@ pub async fn copy_conversation_tags<C: ConnectionTrait>(
             .do_nothing()
             .to_owned(),
         )
-        .do_nothing()
+        .try_insert()
         .exec(conn)
         .await?;
     Ok(())

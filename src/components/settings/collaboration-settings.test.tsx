@@ -75,7 +75,9 @@ describe("CollaborationSettings", () => {
     }
 
     expect(screen.getByLabelText("Enable delegation")).toBeInTheDocument()
-    expect(screen.getByLabelText("Live Feedback")).toBeInTheDocument()
+    expect(
+      screen.getByLabelText("Live Feedback (Steering)")
+    ).toBeInTheDocument()
     expect(screen.getByLabelText("Ask user question")).toBeInTheDocument()
     expect(screen.getByLabelText("Get session info")).toBeInTheDocument()
     expect(screen.getByLabelText("Create automations")).toBeInTheDocument()

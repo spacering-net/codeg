@@ -261,11 +261,12 @@ export const SHEET_ROW_HOVER =
   "hover:bg-[color-mix(in_oklab,var(--foreground)_2.5%,transparent)] active:bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] focus-visible:bg-[color-mix(in_oklab,var(--foreground)_2.5%,transparent)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
 
 /** The title of a card under a brief (an assistant's brief, last night's
- *  tidy-ups): a band of its own across the card, the title centred in it
- *  — as much room over it as under it — a hairline under it. An
+ *  tidy-ups): a band of its own across the card on a wash of the card's
+ *  colour (`pa-card-head`), the title centred in it — as much room over it as
+ *  under it — a hairline under it. An
  *  assistant's card draws its title so too (`OUTER_CARD`). */
 export const CARD_TITLE_BAND =
-  "flex min-w-0 items-center gap-1.5 border-b border-border/60 px-3 py-3 text-sm leading-5 font-semibold"
+  "pa-card-head flex min-w-0 items-center gap-1.5 border-b border-border/60 px-3 py-3 text-sm leading-5 font-semibold"
 
 /** A card's body on a bubble: what a native card says and its buttons on
  *  one white sheet under its heading, as an assistant's own card is drawn —
@@ -282,6 +283,25 @@ export function PaSheet({ className, ...props }: React.ComponentProps<"div">) {
   return <div data-pa-surface className={cn(PA_SHEET, className)} {...props} />
 }
 
+/** A card's kind as a colour (globals.css `[data-pa-card-tone]`), one per
+ *  kind so a card is told at a glance: amber what waits on the owner's
+ *  answer, orange a reminder, green an acceptance, cyan a check, sky a
+ *  plan, blue a brief, indigo what is done on a forge, violet what the
+ *  assistant keeps of itself (memories, skills, tidy-ups), fuchsia a rule's
+ *  proposal, rose getting to know each other, teal a routine. */
+export type CardTone =
+  | "amber"
+  | "orange"
+  | "rose"
+  | "fuchsia"
+  | "violet"
+  | "indigo"
+  | "blue"
+  | "sky"
+  | "cyan"
+  | "teal"
+  | "emerald"
+
 /**
  * A card that is a message of its own — no bubble round it: what codeg
  * writes in the conversation (an acceptance, a suggestion, a work's news)
@@ -294,15 +314,21 @@ export function PaSheet({ className, ...props }: React.ComponentProps<"div">) {
  */
 export function CardMessage({
   head,
+  tone,
   children,
   className,
   ...props
-}: { head?: React.ReactNode } & React.ComponentProps<"div">) {
+}: {
+  head?: React.ReactNode
+  /** Its kind's colour: its head band a wash of it (globals.css). */
+  tone?: CardTone
+} & React.ComponentProps<"div">) {
   const corners = useMessageCorners()
   return (
     <PaSheet
       data-bubble
       data-pa-card-message
+      data-pa-card-tone={tone}
       className={cn("w-full text-sm", corners, className)}
       {...props}
     >
@@ -315,7 +341,8 @@ export function CardMessage({
 }
 
 /** A card's small heading — the kind's icon, what it is, whose — its
- *  header: a band of its own, a hairline under it as under every band. */
+ *  header: a band of its own on a wash of the card's colour, in its ink
+ *  (`pa-card-head`), a hairline under it as under every band. */
 export function SheetHead({
   className,
   ...props
@@ -324,7 +351,7 @@ export function SheetHead({
     <div
       data-pa-sheet-head
       className={cn(
-        "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-2.5 text-xs leading-4 text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0",
+        "pa-card-head flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 px-3 py-2.5 text-xs leading-4 [&_svg]:size-3.5 [&_svg]:shrink-0",
         className
       )}
       {...props}

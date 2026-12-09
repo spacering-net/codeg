@@ -49,7 +49,7 @@ export const STATUS_BAR_CAPSULE =
  * figures to show it is each account's most strained window, in the agents'
  * order and as many as fit, one capsule; a click opens a bubble listing every
  * account in the same order; without (no account yet,
- * or none read) it is "Limits", and a click opens the Limits tab. While it
+ * or none read) it is "Limits", and a click opens the limits page. While it
  * shows it counts as someone looking, so the figures refresh as they do on
  * the page. Nothing when the reads or the summary are switched off.
  */
@@ -60,7 +60,6 @@ export function UsageLimitsStatusSummary() {
   const ensure = useUsageLimitsStore((s) => s.ensure)
   const watch = useUsageLimitsStore((s) => s.watch)
   const readout = useUsageViewPrefs((s) => s.readout)
-  const setTab = useUsageViewPrefs((s) => s.setTab)
   const { setRoute } = useWorkbenchRoute()
   const [open, setOpen] = useState(false)
   const problemText = useProblemText()
@@ -119,8 +118,7 @@ export function UsageLimitsStatusSummary() {
 
   const openPage = () => {
     setOpen(false)
-    setTab("limits")
-    setRoute("tokenUsage")
+    setRoute("usageLimits")
   }
 
   if (reports.length === 0) {
@@ -267,7 +265,7 @@ export function UsageLimitsStatusSummary() {
         <button
           type="button"
           onClick={openPage}
-          className="-mx-3 mt-3 -mb-1 flex w-[calc(100%+1.5rem)] items-center border-t border-border px-3 pt-2 text-xs text-muted-foreground hover:text-foreground"
+          className="-mx-3 mt-3 -mb-3 flex w-[calc(100%+1.5rem)] items-center rounded-b-2xl border-t border-border px-3 py-2.5 text-xs text-muted-foreground outline-hidden transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
         >
           {t("openLimitsPage")}
           <ChevronRight className="ms-auto size-3.5 rtl:rotate-180" />

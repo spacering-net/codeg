@@ -469,7 +469,14 @@ pub fn extract(
                 break;
             }
         };
-        let name = entry.name().to_string();
+        // Neither UTF-8 nor CP437: the archive is malformed, same as above.
+        let name = match entry.name() {
+            Ok(name) => name.into_owned(),
+            Err(error) => {
+                issues.push(Reason::new(codes::ARCHIVE_UNREADABLE).detail(error.to_string()));
+                break;
+            }
+        };
         let special = entry.is_symlink()
             || entry
                 .unix_mode()

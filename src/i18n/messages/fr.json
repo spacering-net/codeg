@@ -4347,7 +4347,6 @@
         "expand": "Développer",
         "currentMessage": "Message actuel",
         "scrollToCurrent": "Faire défiler jusqu’au message actuel (#{ordinal})",
-        "running": "En cours",
         "total": "{count, plural, one {# message} other {# messages}}"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "Création d’une tâche",
         "resumeDelegation": "Reprise de la tâche {task}",
         "resumeDelegationNoId": "Reprise d'une tâche déléguée",
+        "steerDelegation": "Pilotage de la tâche déléguée : {message}",
+        "steerDelegationNoMessage": "Pilotage d'une tâche déléguée",
         "promptLabel": "Instruction",
         "attachmentsLabel": "Pièces jointes",
         "ackRecorded": "Enregistré dans la tâche",
@@ -4474,6 +4475,7 @@
         "compacted": "Contexte compacté",
         "compactedTokens": "Contexte compacté · {before} → {after} tokens",
         "failed": "Échec de la compaction du contexte",
+        "cancelled": "Compression du contexte annulée",
         "summary": "Résumé",
         "triggerManual": "Déclenchée manuellement",
         "triggerAutomatic": "Déclenchée automatiquement",
@@ -5571,6 +5573,8 @@
         "skipped": "{count} fichier(s) existant(s) ont été conservés",
         "refused": "{count} base(s) de sessions n'ont pas été réécrites",
         "refusedHint": "Elles proviennent d'une sauvegarde ancienne qui stockait la base et son journal d'écriture anticipée séparément, et rien ne prouve qu'ils se correspondent. Tes bases existantes n'ont pas été touchées — restaure vers un dossier annexe pour récupérer les fichiers bruts.",
+        "unsupportedNames": "{count} fichier(s) n'ont pas été restaurés, car leurs noms ne sont pas utilisables sur ce système",
+        "unsupportedNamesHint": "Ils ont été sauvegardés sur un autre système d'exploitation, dont les noms de fichiers admettent des caractères que celui-ci refuse (comme \\ ou :). Tout le reste est restauré normalement.",
         "restartNow": "Redémarrer maintenant",
         "later": "Plus tard"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "L'archive de sauvegarde est corrompue.",
         "unknownFormat": "Ce fichier n'est pas une sauvegarde codeg reconnue.",
         "newerVersion": "Cette sauvegarde a été créée par codeg {backupVersion}, plus récent que cette version ({appVersion}).",
-        "alreadyPending": "Une restauration est déjà préparée. Redémarrez pour l'appliquer avant d'en préparer une autre."
+        "alreadyPending": "Une restauration est déjà préparée. Redémarrez pour l'appliquer avant d'en préparer une autre.",
+        "unsupportedNames": "Plus de {limit} fichiers de cette sauvegarde ont des noms inutilisables sur ce système : elle ne peut pas être restaurée ici."
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "Permet à un agent de confier une sous-tâche autonome à un autre agent, qui l'exécute dans sa propre session et rend compte. Le reste — profondeur d'imbrication, agent chargé de l'exécuter — se règle dans la section juste au-dessus."
     },
     "feedback": {
-      "label": "Retour en direct",
+      "label": "Retour en direct (Pilotage)",
       "short": "Ajoute des notes sans interrompre le tour.",
       "hint": "Envoyez des notes et corrections à un agent pendant qu'il travaille. Si l'agent prend en charge l'insertion instantanée, votre note est insérée immédiatement dans le tour en cours ; sinon, l'agent reçoit un outil pour consulter vos retours — ces agents ne le consultent généralement que si vous le mentionnez dans votre prompt, par exemple ajoutez « vérifie régulièrement mon feedback en direct » à votre message."
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Vues de l’utilisation des tokens",
-    "tabUsage": "Utilisation",
     "tabLimits": "Limites",
     "readoutLabel": "Afficher les limites en",
     "readoutUsed": "Utilisé",
@@ -13662,6 +13665,8 @@
     "refreshAll": "Tout actualiser",
     "refresh": "Actualiser",
     "refreshManual": "Vérifier maintenant (actualise le quota une fois chez Google)",
+    "refreshWaitSeconds": "Vérifié il y a un instant. Actualisez à nouveau dans {seconds} s.",
+    "refreshWaitMinutes": "Vérifié il y a un instant. Actualisez à nouveau dans {minutes} min.",
     "settingsTitle": "Réglages des limites",
     "badgeProvider": "Fournisseur de modèles",
     "badgeLive": "En direct",
@@ -13707,7 +13712,6 @@
     "notFetched": "Pas encore vérifié.",
     "notFetchedManual": "Appuyez sur actualiser pour vérifier. Chaque vérification actualise le quota une fois chez Google.",
     "naTitle": "Aucune limite disponible",
-    "naHint": "codeg ne peut lire aucune limite pour ces agents activés.",
     "na": {
       "apiKey": "Utilise une clé d’API ou une passerelle ({var}), pas les limites d’abonnement",
       "providerWithoutBalance": "Associé au fournisseur de modèles « {name} », sans point d’accès de solde vérifié",
@@ -13740,8 +13744,8 @@
     "relMinutes": "dans {minutes} min",
     "viewLimits": "Voir les limites",
     "summaryTitle": "Limites de l’abonnement",
-    "summaryLabel": "Limites de l’abonnement — ouvrir l’onglet Limites",
-    "openLimitsPage": "Ouvrir l’onglet Limites",
+    "summaryLabel": "Limites de l’abonnement — ouvrir la page des limites",
+    "openLimitsPage": "Ouvrir la page des limites",
     "viewAllLimits": "Voir toutes les limites",
     "composerReset": "{window} · réinitialisation à {time}",
     "statusBarTitle": "Afficher un résumé dans la barre d’état",

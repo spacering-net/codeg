@@ -469,8 +469,10 @@ function Pill({
   dismissLabel?: string
   children: React.ReactNode
 } & Record<`data-${string}`, string | boolean>) {
+  // Over the row under the pointer, which goes up to z-10 (`ListContainer`) and,
+  // drawn after it, would cover it at the same height.
   const look =
-    "motion-pill pointer-events-auto absolute start-1/2 z-10 flex -translate-x-1/2 items-center rounded-full border border-border bg-background/95 text-xs shadow-md backdrop-blur rtl:translate-x-1/2"
+    "motion-pill pointer-events-auto absolute start-1/2 z-20 flex -translate-x-1/2 items-center rounded-full border border-border bg-background/95 text-xs shadow-md backdrop-blur rtl:translate-x-1/2"
   const state = {
     "data-state": shown ? "open" : "closed",
     "aria-hidden": !shown || undefined,
@@ -1768,7 +1770,7 @@ export function MessageList({
             above says more when there is). */}
         {far && !newBelow && shown ? (
           <ScrollToLatestButton
-            className="z-10"
+            className="z-20"
             onClick={() => toBottom(true)}
             title={tp("toBottom")}
             aria-label={tp("toBottom")}

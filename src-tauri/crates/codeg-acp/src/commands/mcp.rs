@@ -4725,26 +4725,31 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 // from `~/.cursor/mcp.json` — a JSON file with a top-level `mcpServers`
 // object. The CLI (checked against 2026.10.22-27dcf5f; 2026.11.05-86047df,
 // 2026.11.11-b912975, 2026.11.13-eacade1, 2026.11.22-e9042b2,
-// 2026.11.30-6facbbb and 2026.12.02-5c6ebdc start, list and reject the same
-// entries) parses each entry with a Zod union: stdio when it has a `command`
-// and its optional `type` is `"stdio"`, otherwise remote when it has a `url`
-// and its optional `type` is `"http"` or `"sse"`. A remote entry tries
+// 2026.11.30-6facbbb, 2026.12.02-5c6ebdc and 2026.12.04-3564be9 start, list
+// and reject the same entries, but for `executionTarget` below) parses each
+// entry with a Zod union: stdio when it has a `command` and its optional
+// `type` is `"stdio"`, otherwise remote when it has a `url` and its optional
+// `type` is `"http"` or `"sse"`. A remote entry tries
 // streamable HTTP first and falls back to SSE unless it says `type: "sse"`,
 // which goes straight to SSE.
 // Unknown keys are stripped, but an entry that fits neither branch, or a
 // field Cursor knows with the wrong shape, fails the WHOLE file, and Cursor
 // then loads none of its servers.
 //
-// Besides the canonical fields, Cursor models `envFile` and
-// `startupTimeoutSec` (stdio), `auth`, `tls` and `placement` (remote), and
-// `enabledTools` and `skills` (both). `skills` is one of `"approve"`,
-// `"auto"` or `"disabled"`; the 2026.12.02-5c6ebdc CLI validates it but never
-// reads it (likely the IDE's, which shares the file). The writer emits the
-// canonical fields plus those, each validated to the shape Cursor takes
-// (`is_cursor_extension_field`), and writes `type` only for SSE. A field
-// Cursor knows with the wrong shape fails the whole file, `skills` included
-// (an unknown mode, or `null`). The scan folds Cursor's own copies back into a
-// server another agent claimed first (`merge_cursor_extension_fields`), a
+// Besides the canonical fields, Cursor models `envFile` (stdio), `auth`,
+// `tls` and `placement` (remote), and `enabledTools`, `startupTimeoutSec`,
+// `executionTarget` and `skills` (both). `skills` is one of `"approve"`,
+// `"auto"` or `"disabled"`, and `executionTarget` one of `"box"` or
+// `"desktop"`; the 2026.12.04-3564be9 CLI validates both but reads neither
+// (likely the IDE's, which shares the file), and reads `startupTimeoutSec`
+// only for a stdio server. `executionTarget`, and `startupTimeoutSec` on a
+// remote entry, are new in 3564be9: 5c6ebdc stripped them as unknown keys.
+// The writer emits the canonical fields plus those, each validated to the
+// shape Cursor takes (`is_cursor_extension_field`), and writes `type` only
+// for SSE. A field Cursor knows with the wrong shape fails the whole file,
+// `skills` and `executionTarget` included (an unknown value, or `null`). The
+// scan folds Cursor's own copies back into a server another agent claimed
+// first (`merge_cursor_extension_fields`), a
 // save from the editor keeps Cursor's value for every field the user left
 // alone (`upsert_cursor_server_at`), and no other agent's config receives
 // them (`without_cursor_only_fields`).
@@ -4847,6 +4852,7 @@ pub fn fits_cursor_stdio(entry: &Map<String, Value>) -> bool {
         && absent_or("envFile", Value::is_string)
         && absent_or("cwd", Value::is_string)
         && absent_or("enabledTools", is_string_array)
+        && absent_or("executionTarget", is_cursor_execution_target)
         && absent_or("skills", is_cursor_skills_mode)
 }
 
@@ -4863,12 +4869,18 @@ pub fn fits_cursor_remote(entry: &Map<String, Value>) -> bool {
             matches!(value.as_str(), Some("server" | "client"))
         })
         && absent_or("enabledTools", is_string_array)
+        && absent_or("executionTarget", is_cursor_execution_target)
         && absent_or("skills", is_cursor_skills_mode)
 }
 
 /// Cursor's per-server `skills` mode.
 fn is_cursor_skills_mode(value: &Value) -> bool {
     matches!(value.as_str(), Some("approve" | "auto" | "disabled"))
+}
+
+/// Cursor's per-server `executionTarget` (from 2026.12.04-3564be9).
+fn is_cursor_execution_target(value: &Value) -> bool {
+    matches!(value.as_str(), Some("box" | "desktop"))
 }
 
 fn is_string_map(value: &Value) -> bool {
@@ -4884,6 +4896,7 @@ const CURSOR_EXTENSION_KEYS: &[&str] = &[
     "auth",
     "tls",
     "placement",
+    "executionTarget",
     "enabledTools",
     "skills",
 ];
@@ -4900,12 +4913,13 @@ const CURSOR_EXTENSION_KEYS: &[&str] = &[
 fn is_cursor_extension_field(key: &str, value: &Value, stdio: bool) -> bool {
     match key {
         "envFile" => stdio && value.is_string(),
-        "startupTimeoutSec" => stdio && value.as_f64().is_some_and(|secs| secs > 0.0),
+        "startupTimeoutSec" => value.as_f64().is_some_and(|secs| secs > 0.0),
         "auth" => !stdio && is_cursor_style_auth(value) && is_cursor_auth(value),
         "tls" => !stdio && is_cursor_tls(value),
         "placement" => !stdio && matches!(value.as_str(), Some("server" | "client")),
         "enabledTools" => is_string_array(value),
         "skills" => is_cursor_skills_mode(value),
+        "executionTarget" => is_cursor_execution_target(value),
         _ => false,
     }
 }
@@ -5018,7 +5032,8 @@ fn without_cursor_only_fields(app: McpAppType, spec: &Value) -> Value {
     }
     if let Some(obj) = spec.as_object_mut() {
         obj.retain(|key, value| match key.as_str() {
-            "envFile" | "startupTimeoutSec" | "tls" | "placement" | "skills" => false,
+            "envFile" | "startupTimeoutSec" | "tls" | "placement" | "skills"
+            | "executionTarget" => false,
             "enabledTools" => app == McpAppType::KimiCode,
             "auth" => !is_cursor_style_auth(value),
             _ => true,
@@ -7997,6 +8012,7 @@ mod tests {
             "cwd": "/srv",
             "enabledTools": ["resolve", "get-docs"],
             "startupTimeoutSec": 90,
+            "executionTarget": "desktop",
             "skills": "disabled"
         });
         let remote = json!({
@@ -8007,6 +8023,8 @@ mod tests {
             "tls": {"caBundle": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----"},
             "placement": "client",
             "enabledTools": [],
+            "startupTimeoutSec": 45,
+            "executionTarget": "box",
             "skills": "auto"
         });
         let http = json!({"type": "http", "url": "https://mcp.example.com/mcp"});
@@ -8087,6 +8105,7 @@ mod tests {
             ("type", json!(null)),
             ("enabledTools", json!("all")),
             ("skills", json!("Auto")),
+            ("executionTarget", json!("cloud")),
         ] {
             let mut entry = json!({"command": "node", "url": "https://h/mcp"});
             entry[key] = broken;
@@ -8140,6 +8159,7 @@ mod tests {
             "enabledTools": ["ok", 2],
             "placement": "client",
             "skills": "Auto",
+            "executionTarget": "Desktop",
             "disabled": true
         }));
         assert_eq!(stdio, json!({"command": "npx"}));
@@ -8151,8 +8171,9 @@ mod tests {
             "tls": {"caBundle": "PEM", "verify": false},
             "placement": "edge",
             "skills": null,
+            "executionTarget": null,
             "envFile": ".env",
-            "startupTimeoutSec": 30
+            "startupTimeoutSec": 0
         }));
         assert_eq!(remote, json!({"url": "https://h/mcp"}));
 
@@ -8546,7 +8567,7 @@ mod tests {
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
             "auth": {"CLIENT_ID": "id"}, "tls": {"caBundle": "PEM"}, "placement": "client",
             "enabledTools": ["read"], "envFile": ".env", "startupTimeoutSec": 30,
-            "skills": "approve", "headersHelper": "/bin/headers"
+            "skills": "approve", "executionTarget": "box", "headersHelper": "/bin/headers"
         });
         let plain = json!({
             "type": "http", "url": "https://h/mcp", "headers": {"A": "b"},
@@ -8593,6 +8614,7 @@ mod tests {
                 "placement" => (json!("server"), false),
                 "enabledTools" => (json!(["a"]), true),
                 "skills" => (json!("auto"), false),
+                "executionTarget" => (json!("desktop"), true),
                 other => panic!("{other:?} was listed with no sample value here"),
             };
             assert!(

@@ -1,4 +1,5 @@
 use chrono::Utc;
+use sea_orm::ExprTrait;
 use sea_orm::DatabaseConnection;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, ConnectionTrait, DbBackend, EntityTrait,
@@ -43,7 +44,7 @@ async fn next_sort_order(conn: &DatabaseConnection) -> Result<i32, DbError> {
         .await?
         .map(|m| m.sort_order)
         .unwrap_or(0);
-    Ok(max_folder.max(max_group) + 1)
+    Ok(std::cmp::max(max_folder, max_group) + 1)
 }
 
 fn to_entry(m: folder::Model) -> FolderHistoryEntry {
@@ -814,7 +815,7 @@ pub async fn assign_folder_positions(
          group_id = CASE id {group_case} END, \
          updated_at = '{now_str}' WHERE id IN ({id_list})"
     );
-    conn.execute(Statement::from_string(DbBackend::Sqlite, sql))
+    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
         .await?;
 
     Ok(())

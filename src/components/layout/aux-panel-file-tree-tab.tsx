@@ -2636,7 +2636,7 @@ export function FileTreeTab() {
 
         const selected = directoryGitSelectedPaths.has(node.path)
         return (
-          // No padding override: the row keeps the primitive's own px-2 so the
+          // No padding override: the row keeps the primitive's own indent so the
           // checkbox lands in the column a sibling folder spends on its chevron.
           <FileTreeFile
             key={node.path}

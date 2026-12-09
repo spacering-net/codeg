@@ -4347,7 +4347,6 @@
         "expand": "展開",
         "currentMessage": "目前訊息",
         "scrollToCurrent": "捲動到目前訊息（#{ordinal}）",
-        "running": "進行中",
         "total": "共 {count} 則"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "建立待辦任務",
         "resumeDelegation": "恢復任務 {task}",
         "resumeDelegationNoId": "恢復委派任務",
+        "steerDelegation": "引導委派任務：{message}",
+        "steerDelegationNoMessage": "引導委派任務",
         "promptLabel": "指令",
         "attachmentsLabel": "附件",
         "ackRecorded": "已記錄到待辦任務",
@@ -4474,6 +4475,7 @@
         "compacted": "上下文已壓縮",
         "compactedTokens": "上下文已壓縮 · {before} → {after} tokens",
         "failed": "上下文壓縮失敗",
+        "cancelled": "上下文壓縮已取消",
         "summary": "摘要",
         "triggerManual": "手動觸發",
         "triggerAutomatic": "自動觸發",
@@ -5571,6 +5573,8 @@
         "skipped": "保留了 {count} 個已存在的檔案",
         "refused": "有 {count} 個工作階段資料庫未寫回",
         "refusedHint": "它們來自舊版備份，資料庫與其預寫日誌是分開儲存的，無法證明兩者相符。你現有的資料庫未被更動——選擇還原到旁路資料夾即可取得原始檔案。",
+        "unsupportedNames": "有 {count} 個檔案因檔名在本系統上無法使用而未還原",
+        "unsupportedNamesHint": "它們來自另一種作業系統，檔名含有本系統不允許的字元（如 \\ 或 :）。其餘內容照常還原。",
         "restartNow": "立即重新啟動",
         "later": "稍後"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "備份封存檔已損毀。",
         "unknownFormat": "此檔案不是可識別的 codeg 備份。",
         "newerVersion": "此備份由 codeg {backupVersion} 建立，比目前版本（{appVersion}）更新。",
-        "alreadyPending": "已有一個還原在等待生效。請先重新啟動套用它，再暫存新的還原。"
+        "alreadyPending": "已有一個還原在等待生效。請先重新啟動套用它，再暫存新的還原。",
+        "unsupportedNames": "這份備份中有超過 {limit} 個檔案的檔名在本系統上無法使用，無法在此還原。"
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "允許代理把一個自洽的子任務交給另一個代理，後者在自己的工作階段裡跑完再回報。其餘設定——最多能巢狀幾層、由哪個代理來跑——在上面那一節。"
     },
     "feedback": {
-      "label": "即時回饋",
+      "label": "即時回饋（引導）",
       "short": "回合進行中補充說明，不打斷執行。",
       "hint": "在智慧代理工作時向它傳送備註與修正。支援即時插入的代理會立刻在目前回合中看到你的備註；其他代理則透過檢查回饋的工具讀取——這類代理通常只有在提示中提到時才會檢查，例如在訊息中加上「定期檢查我的即時回饋」。"
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Token 用量檢視",
-    "tabUsage": "用量",
     "tabLimits": "額度",
     "readoutLabel": "額度讀法",
     "readoutUsed": "已用",
@@ -13662,6 +13665,8 @@
     "refreshAll": "全部重新整理",
     "refresh": "重新整理",
     "refreshManual": "查詢（會在 Google 端重新整理一次額度）",
+    "refreshWaitSeconds": "剛檢查過，{seconds} 秒後可再重新整理。",
+    "refreshWaitMinutes": "剛檢查過，{minutes} 分鐘後可再重新整理。",
     "settingsTitle": "額度設定",
     "badgeProvider": "模型供應商",
     "badgeLive": "即時",
@@ -13707,7 +13712,6 @@
     "notFetched": "還沒有查詢。",
     "notFetchedManual": "點重新整理查詢。每次查詢都會在 Google 端重新整理一次額度。",
     "naTitle": "未提供額度資訊",
-    "naHint": "這些已啟用的 agent 查不到額度。",
     "na": {
       "apiKey": "使用 API key 或閘道（{var}），不消耗訂閱額度",
       "providerWithoutBalance": "綁定了模型供應商「{name}」，該供應商沒有已核實的餘額介面",

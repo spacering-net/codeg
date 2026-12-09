@@ -61,6 +61,8 @@ export function TidyLines({
       data-pa-brief-tidied
       // A card of its own: its buttons their own colours, as a card's are.
       data-pa-surface={framed ? "" : undefined}
+      // The colour of what the assistant keeps of itself (`CardTone`).
+      data-pa-card-tone={framed ? "violet" : undefined}
       className={cn(
         "flex min-w-0 flex-col",
         // On a card of their own: its title a band across it, as an
@@ -83,7 +85,10 @@ export function TidyLines({
         }
       >
         <Sparkles
-          className="size-3.5 shrink-0 text-muted-foreground"
+          className={cn(
+            "size-3.5 shrink-0",
+            framed ? "text-(--pa-card-ink)" : "text-muted-foreground"
+          )}
           aria-hidden
         />
         {t("lines")}

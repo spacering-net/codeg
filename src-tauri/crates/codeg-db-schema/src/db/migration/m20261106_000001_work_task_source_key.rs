@@ -86,7 +86,7 @@ impl MigrationTrait for Migration {
         // ever had a task" counts them, and has to keep counting them.
         manager
             .get_connection()
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "INSERT INTO work_task_source_key (task_id, source_key, position) \
                  SELECT id, source_key, 0 FROM work_task WHERE source_key IS NOT NULL"
@@ -150,7 +150,7 @@ mod tests {
             let key = key.map_or("NULL".to_string(), |k| format!("'{k}'"));
             let kind = if key == "NULL" { "NULL" } else { "'forge_issue'" };
             let deleted = if deleted { "'2026-11-01T00:00:00Z'" } else { "NULL" };
-            conn.execute(Statement::from_string(
+            conn.execute_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 format!(
                     "INSERT INTO work_task (folder_id, title, config, source_kind, source_key, \

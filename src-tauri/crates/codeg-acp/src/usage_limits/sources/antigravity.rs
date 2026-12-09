@@ -215,8 +215,14 @@ pub fn parse_output(stdout: &str) -> Result<UsageFigures, Failure> {
                 label: format!("{group_label} · {period}"),
                 scope_label: Some(group_label.clone()),
                 used_percent: clamp_percent((1.0 - left) * 100.0),
-                // An untouched bucket reports the Unix epoch: not started.
-                resets_at: time(bucket.get("reset_time")),
+                // An untouched bucket has not started: older agy reports the
+                // Unix epoch, 1.5.25 "now + the window" (a time that moves on
+                // with every read). Neither is a reset to show.
+                resets_at: if left >= 1.0 {
+                    None
+                } else {
+                    time(bucket.get("reset_time"))
+                },
                 duration_mins: mins,
                 model_scope: Vec::new(),
             });
@@ -265,6 +271,22 @@ mod tests {
         assert!(first.resets_at.is_some());
         // The epoch means the window has not started.
         assert!(figures.windows[2].resets_at.is_none());
+    }
+
+    #[test]
+    fn an_untouched_bucket_has_no_reset() {
+        // agy 1.5.25: a full bucket's reset is "now + a week", moving on with
+        // every read.
+        let figures = parse_output(
+            r#"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[
+                {"id":"gemini-weekly","window":"weekly","remaining_fraction":1,"reset_time":"2026-12-15T14:00:11Z"},
+                {"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-08T18:00:00Z"}
+            ]}]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(figures.windows[0].label, "Gemini · Weekly");
+        assert!(figures.windows[0].resets_at.is_none());
+        assert!(figures.windows[1].resets_at.is_some());
     }
 
     #[test]

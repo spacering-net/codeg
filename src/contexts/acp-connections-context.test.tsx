@@ -4472,6 +4472,148 @@ describe("out-of-turn wire guard + background activity", () => {
       resetConversationRuntimeStore()
     }
   })
+
+  // A hidden page (minimised or tray-hidden window, background tab) runs no
+  // frames, so a stopped turn's closing report can still be waiting for one
+  // when a queued follow-up starts the next turn. It is the stopped turn's.
+  it("settles a stopped turn's card with a report no frame flushed before the next prompt", async () => {
+    const { useConversationRuntimeStore, resetConversationRuntimeStore } =
+      await import("@/stores/conversation-runtime-store")
+    const originalRaf = globalThis.requestAnimationFrame
+    const originalCancelRaf = globalThis.cancelAnimationFrame
+    // No frame ever runs: the page is hidden.
+    vi.stubGlobal("requestAnimationFrame", () => 1)
+    vi.stubGlobal("cancelAnimationFrame", () => {})
+    try {
+      resetConversationRuntimeStore()
+      const runtime = useConversationRuntimeStore.getState().actions
+      runtime.setExternalId(-9, "sess-1")
+      const handlers = await mountOwnerConnection()
+      let seq = 0
+      const prompting = () =>
+        emitAcpEvent(handlers, {
+          seq: ++seq,
+          connection_id: "spawned-conn",
+          type: "status_changed",
+          status: "prompting",
+        })
+      emitAcpEvent(handlers, {
+        seq: ++seq,
+        connection_id: "spawned-conn",
+        type: "session_started",
+        session_id: "sess-1",
+      })
+      prompting()
+      emitAcpEvent(handlers, {
+        seq: ++seq,
+        connection_id: "spawned-conn",
+        type: "tool_call",
+        tool_call_id: "toolu_hidden",
+        title: "sleep 30",
+        kind: "execute",
+        status: "pending",
+        content: null,
+        raw_input: JSON.stringify({ command: "sleep 30" }),
+        raw_output: null,
+      })
+      emitAcpEvent(handlers, {
+        seq: ++seq,
+        connection_id: "spawned-conn",
+        type: "turn_complete",
+        session_id: "sess-1",
+        stop_reason: "cancelled",
+      })
+      runtime.setLiveMessage(-9, h.store!.getConnection(TAB)!.liveMessage, true)
+      runtime.completeTurn(-9)
+      emitAcpEvent(handlers, {
+        seq: ++seq,
+        connection_id: "spawned-conn",
+        type: "tool_call_update",
+        tool_call_id: "toolu_hidden",
+        title: null,
+        status: "failed",
+        content: "The user doesn't want to proceed with this tool use.",
+        raw_input: null,
+        raw_output: null,
+      })
+      prompting()
+
+      const promoted = (
+        useConversationRuntimeStore.getState().byConversationId.get(-9)
+          ?.localTurns ?? []
+      )
+        .flatMap((turn) => turn.blocks)
+        .filter(
+          (b) =>
+            (b.type === "tool_use" || b.type === "tool_result") &&
+            b.tool_use_id === "toolu_hidden"
+        )
+      expect(promoted).toMatchObject([
+        { type: "tool_use", status: "failed" },
+        { type: "tool_result", is_error: true },
+      ])
+      expect(h.store!.getConnection(TAB)!.liveMessage?.content).toEqual([])
+    } finally {
+      vi.stubGlobal("requestAnimationFrame", originalRaf)
+      vi.stubGlobal("cancelAnimationFrame", originalCancelRaf)
+      resetConversationRuntimeStore()
+    }
+  })
+
+  it("lands tool-call updates on a hidden page that runs no frames", async () => {
+    const originalRaf = globalThis.requestAnimationFrame
+    const originalCancelRaf = globalThis.cancelAnimationFrame
+    vi.stubGlobal("requestAnimationFrame", () => 1)
+    vi.stubGlobal("cancelAnimationFrame", () => {})
+    try {
+      const handlers = await mountOwnerConnection()
+      emitAcpEvent(handlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "prompting",
+      })
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "tool_call",
+        tool_call_id: "toolu_bg",
+        title: "build",
+        kind: "execute",
+        status: "pending",
+        content: null,
+        raw_input: JSON.stringify({ command: "build" }),
+        raw_output: null,
+      })
+      emitAcpEvent(handlers, {
+        seq: 3,
+        connection_id: "spawned-conn",
+        type: "tool_call_update",
+        tool_call_id: "toolu_bg",
+        title: null,
+        status: "in_progress",
+        content: null,
+        raw_input: null,
+        raw_output: "compiling\n",
+      })
+      const statusOf = () => {
+        const block = h
+          .store!.getConnection(TAB)!
+          .liveMessage?.content.find(
+            (b) => b.type === "tool_call" && b.info.tool_call_id === "toolu_bg"
+          )
+        return block?.type === "tool_call" ? block.info.status : null
+      }
+      expect(statusOf()).toBe("pending")
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400))
+      })
+      expect(statusOf()).toBe("in_progress")
+    } finally {
+      vi.stubGlobal("requestAnimationFrame", originalRaf)
+      vi.stubGlobal("cancelAnimationFrame", originalCancelRaf)
+    }
+  })
 })
 
 describe("streaming flush window widens with the run it re-renders", () => {
@@ -8759,6 +8901,72 @@ describe("AcpConnectionsProvider retry banner (turn_retrying)", () => {
     })
 
     expect(h.store!.getConnection(TAB)?.claudeApiRetry?.attempt).toBe(1)
+  })
+
+  // Antigravity tells a transient executor failure as an ordinary reply chunk
+  // before codeg asks it to continue: the retry cuts those words out of the
+  // reply, so the continued run's reply does not follow them.
+  it("cuts the account a retried failure streamed as reply text", async () => {
+    const handlers = await connectOwner()
+    const account =
+      "Agent execution error: NOT_FOUND (code 404): Requested entity was not found."
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: `Working on it.${account}`,
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "turn_retrying",
+      message: account,
+      error_status: 404,
+      attempt: 1,
+      max_retries: 3,
+      retry_delay_ms: 2000,
+      echoed_in_reply: true,
+    })
+
+    const conn = h.store!.getConnection(TAB)!
+    // What is left ends a paragraph: the continued reply streams on into this
+    // block and must not run into it (nor onto a closing code fence).
+    expect(conn.liveMessage!.content).toEqual([
+      { type: "text", text: "Working on it.\n\n" },
+    ])
+    expect(conn.claudeApiRetry?.error).toBe(account)
+  })
+
+  it("leaves reply text alone for a retry that did not stream it", async () => {
+    const handlers = await connectOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: "Set the banner to: stream disconnected",
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "turn_retrying",
+      message: "stream disconnected",
+    })
+
+    expect(h.store!.getConnection(TAB)!.liveMessage!.content).toEqual([
+      { type: "text", text: "Set the banner to: stream disconnected" },
+    ])
   })
 })
 

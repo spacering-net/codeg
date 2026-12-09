@@ -15,7 +15,7 @@ use crate::acp::event_stream::{
     images_slice_size, json_str_len, json_value_size, opt_json_size, opt_str_size,
     ConnectionEventStream, RecentEventsBuffer,
 };
-use crate::acp::feedback::{FeedbackItem, FeedbackStatus};
+use crate::acp::feedback::{FeedbackItem, FeedbackStatus, NativeSteering};
 pub use crate::acp::pending_permission::PendingPermissionState;
 use crate::acp::plan_approval::PendingPlanApprovalState;
 use crate::acp::question::PendingQuestionState;
@@ -361,10 +361,12 @@ pub struct SessionState {
     /// a client attaching mid-episode can list WHICH background sub-agents
     /// still run, not just how many. `apply_event` is the only writer.
     pub background_outstanding_tasks: Vec<BackgroundOutstandingTask>,
-    /// Instant of the most recent `BackgroundActivity` event. Bounds the sweep
-    /// exemption: if the watcher stops reporting (task died, bug) the
-    /// exemption lapses after `background_keepalive_max_age()` instead of
-    /// pinning the connection alive forever. Backend-internal; not serialized.
+    /// Instant of the most recent `BackgroundActivity` event, or of the last
+    /// output the watcher saw a tracked task write. Bounds the sweep
+    /// exemption: if the watcher stops reporting and the tasks stop writing
+    /// (task died, bug) the exemption lapses after
+    /// `background_keepalive_max_age()` instead of pinning the connection
+    /// alive forever. Backend-internal; not serialized.
     pub background_activity_at: Option<DateTime<Utc>>,
     /// The last answer Claude Code wrote in a turn it started on its own (the
     /// follow-up to a `<task-notification>`), with when it was read. Those
@@ -524,8 +526,9 @@ pub struct SessionState {
     pub prompt_suggestion: Option<String>,
     /// Whether this connection's sessions ask the agent to predict the next
     /// prompt, which costs one request after every turn: claude-agent-acp's
-    /// `promptSuggestions` (see `connection::claude_raw_sdk_session_meta`) and
-    /// codex-acp's (see `connection::apply_codex_prompt_suggestion_policy`).
+    /// `promptSuggestions` (see `connection::claude_raw_sdk_session_meta`), and
+    /// codex-acp's and deepseek-acp's (see
+    /// `connection::apply_prompt_suggestion_env_policy`).
     /// Fixed at creation by [`owner_composes_prompts`]. Backend-internal — not
     /// serialized, not carried on `to_snapshot()`.
     pub wants_prompt_suggestions: bool,
@@ -704,16 +707,9 @@ pub struct SessionState {
     /// releases wait for the next successful read (bounded if the DB is lost).
     pub antigravity_reconcile_at: Option<DateTime<Utc>>,
 
-    /// Whether live-feedback notes for THIS session go over the native ACP
-    /// `_session/steering` push channel instead of the `check_user_feedback`
-    /// pull tool. Synthesized ONCE at initialize from three gates (extension
-    /// advertised + registry policy + `agent_info.version` runtime proof — see
-    /// `connection.rs::init_advertises_steering`) so every consumer reads one
-    /// authoritative bool and the frontend never re-derives it from agent
-    /// type. Downgraded to `false` for the rest of the session if a steer ever
-    /// comes back `startedNewTurn` (adapter ignored the `promptRequired`
-    /// opt-in), rerouting subsequent notes to the MCP pull path.
-    pub native_steering_available: bool,
+    /// Native input protocol negotiated at initialize. Exposed to clients as a
+    /// single capability. An extension that returns `startedNewTurn` loses it.
+    pub native_steering: Option<NativeSteering>,
 
     /// Which generation of codex-acp's `request_user_input` bridge this
     /// connection is talking to — 1.12.0 swapped the question and the tab
@@ -1130,7 +1126,7 @@ impl SessionState {
             antigravity_skip_cancels_turn: false,
             antigravity_sessions_dir: None,
             antigravity_reconcile_at: None,
-            native_steering_available: false,
+            native_steering: None,
             codex_user_input_shape: None,
             agent_info: None,
             neutral_goal_channel: false,
@@ -2086,10 +2082,16 @@ impl SessionState {
                 // the write lock; this re-apply is for replay/attach nodes) is
                 // skipped. Order-independent and safe to apply more than once.
                 for f in self.feedback.iter_mut() {
-                    if f.status == FeedbackStatus::Pending && ids.contains(&f.id) {
+                    if matches!(f.status, FeedbackStatus::Pending | FeedbackStatus::Sent) && ids.contains(&f.id) {
                         f.status = FeedbackStatus::Delivered;
                         f.delivered_at = Some(*delivered_at);
                     }
+                }
+            }
+            AcpEvent::FeedbackFailed { id, message } => {
+                if let Some(note) = self.feedback.iter_mut().find(|f| f.id == *id && f.status == FeedbackStatus::Sent) {
+                    note.status = FeedbackStatus::Failed;
+                    note.delivery_error = Some(message.clone());
                 }
             }
             AcpEvent::BackgroundActivity {
@@ -2136,7 +2138,7 @@ impl SessionState {
                     // the same way for the clients already watching).
                     if record.echoed_in_reply && record.severity == "error" {
                         if let Some(live) = self.live_message.as_mut() {
-                            drop_echoed_failure_text(&mut live.content, &record.title);
+                            drop_echoed_failure_text(&mut live.content, &record.title, false);
                         }
                     }
                     // A terminal record told during the turn closes it: the
@@ -2195,6 +2197,19 @@ impl SessionState {
                 // on this connection, which is the only thing the keep-alive
                 // window asks.
                 self.async_task_activity_at = Some(Utc::now());
+            }
+            AcpEvent::TurnRetrying {
+                message,
+                echoed_in_reply: true,
+                ..
+            } => {
+                // The banner itself stays out of the snapshot (below), but the
+                // reply chunk that told the failure is no reply: cut the same
+                // way as a terminal record's echo, and as the frontend reducer
+                // does for the clients already watching.
+                if let Some(live) = self.live_message.as_mut() {
+                    drop_echoed_failure_text(&mut live.content, message, true);
+                }
             }
             AcpEvent::ClaudeSdkMessage { .. }
             | AcpEvent::ConfigOptionRejected { .. }
@@ -2286,17 +2301,17 @@ impl SessionState {
     /// change); this window is what catches the ones nobody predicted.
     ///
     /// Refreshed by ANY async-task delta, so a task that keeps reporting keeps
-    /// its exemption for as long as it runs.
+    /// its exemption for as long as it runs — and, past a window with no
+    /// frame, by the task's own output: a live row whose `output_file_path`
+    /// changed within the window still counts. The window runs from the last
+    /// sign of work, never from the launch, so a long run that keeps writing
+    /// (a dev server, a test suite) is kept however long it takes, while a row
+    /// whose terminal frame went missing still lapses once its file goes quiet.
     ///
-    /// That clause is claude-only in practice. codex-acp publishes no
-    /// `async_task_progress` channel at all (only `_spawned` and
-    /// `_state_update`), so a codex background terminal stamps the clock ONCE at
-    /// its announcement and then goes quiet — its exemption expires one window
-    /// after it started, however long the process actually runs. Deliberately
-    /// left alone: before this capability was advertised a codex background
-    /// terminal had no exemption whatsoever, and inventing a refresh here would
-    /// mean pinning a connection open on a liveness claim nothing re-verifies —
-    /// the exact failure this age bound exists to prevent.
+    /// codex-acp publishes no `async_task_progress` channel at all (only
+    /// `_spawned` and `_state_update`), so a codex background terminal stamps
+    /// the clock once at its announcement; it is kept past that window only
+    /// through an output file it names.
     pub fn has_live_async_task(&self, now: DateTime<Utc>) -> bool {
         if !self
             .async_tasks
@@ -2305,10 +2320,30 @@ impl SessionState {
         {
             return false;
         }
-        match self.async_task_activity_at {
-            Some(at) => now.signed_duration_since(at) < background_keepalive_max_age(),
-            None => false,
+        let max_age = background_keepalive_max_age();
+        if self
+            .async_task_activity_at
+            .is_some_and(|at| now.signed_duration_since(at) < max_age)
+        {
+            return true;
         }
+        self.latest_async_task_output()
+            .is_some_and(|at| now.signed_duration_since(at) < max_age)
+    }
+
+    /// When a running async-task row's output file last changed — the newest
+    /// across the rows that name one. Read from the files on every call: the
+    /// rows' own frames say nothing while a task only writes.
+    pub fn latest_async_task_output(&self) -> Option<DateTime<Utc>> {
+        self.async_tasks
+            .values()
+            .filter(|t| !crate::acp::types::async_task_state_is_terminal(&t.state))
+            .filter_map(|t| {
+                let path = t.output_file_path.as_deref()?;
+                let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+                Some(DateTime::<Utc>::from(modified))
+            })
+            .max()
     }
 
     /// Claim the next turn for one the agent is starting on its own, unless a
@@ -2931,7 +2966,7 @@ impl SessionState {
             background_outstanding: self.background_outstanding,
             background_outstanding_tasks: self.background_outstanding_tasks.clone(),
             feedback_tool_available: self.feedback_tool_available,
-            native_steering_available: self.native_steering_available,
+            native_steering_available: self.native_steering.is_some(),
             modes: self.modes.clone(),
             current_mode: self.current_mode.clone(),
             config_options: self.config_options.clone(),
@@ -2992,8 +3027,17 @@ pub fn owner_composes_prompts(owner_window_label: &str) -> bool {
 /// (Antigravity's citation notice) stays — and the block goes once nothing is
 /// left. `false` when no such occurrence exists.
 ///
+/// With `continued` (a retry: the agent is about to be asked to continue,
+/// and its reply streams on into this block) what is left ends a paragraph,
+/// so the continued reply neither runs into the text before it nor lands on
+/// a line it would break (a closing code fence).
+///
 /// The frontend's `dropEchoedFailureText` is the same rule; keep them in step.
-fn drop_echoed_failure_text(content: &mut Vec<LiveContentBlock>, title: &str) -> bool {
+fn drop_echoed_failure_text(
+    content: &mut Vec<LiveContentBlock>,
+    title: &str,
+    continued: bool,
+) -> bool {
     let title = title.trim();
     if title.is_empty() {
         return false;
@@ -3024,6 +3068,8 @@ fn drop_echoed_failure_text(content: &mut Vec<LiveContentBlock>, title: &str) ->
     };
     if rest.is_empty() {
         content.remove(index);
+    } else if continued {
+        *text = format!("{}\n\n", rest.trim_end());
     } else {
         *text = rest;
     }
@@ -3051,7 +3097,9 @@ fn last_assistant_reply(turns: &[crate::models::message::MessageTurn]) -> Option
 
 /// Max age of the background keep-alive: how long a connection with
 /// launched-but-unresolved background work stays exempt from the idle sweeps
-/// after the LAST `BackgroundActivity` event. Configurable via
+/// after the LAST sign of that work — a background event, or output a task
+/// wrote. Never counted from the launch: work that keeps writing is kept
+/// however long it runs. Configurable via
 /// `CODEG_ACP_BACKGROUND_KEEPALIVE_MAX_SECS` (seconds; invalid → default 3600;
 /// `0` disables the exemption entirely). Read once per process.
 pub fn background_keepalive_max_age() -> chrono::Duration {
@@ -3150,8 +3198,8 @@ pub struct LiveSessionSnapshot {
     /// it. Always serialized (a plain bool) so the frontend can rely on it.
     #[serde(default)]
     pub feedback_tool_available: bool,
-    /// Whether feedback notes ride the native `_session/steering` push channel
-    /// (see `SessionState.native_steering_available`). `#[serde(default)]` so
+    /// Whether feedback notes can be sent directly into the running turn
+    /// (see `SessionState.native_steering`). `#[serde(default)]` so
     /// older payloads deserialize to `false`; always serialized (plain bool)
     /// like `feedback_tool_available` so the frontend can rely on it.
     #[serde(default)]
@@ -3737,6 +3785,52 @@ mod tests {
         assert!(s.has_active_background_work(Utc::now()));
     }
 
+    /// Past a window with no frame, a running row is still kept while its
+    /// output file keeps changing — the window counts from the last output,
+    /// not from the launch — and lapses once the file has been quiet for the
+    /// whole window.
+    #[test]
+    fn a_running_async_task_writing_output_keeps_deferring_the_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("t1.output");
+        std::fs::write(&output, "booting\n").unwrap();
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                output_file_path: Some(output.display().to_string()),
+                ..async_task_delta("t1", true)
+            },
+        });
+        let window = background_keepalive_max_age();
+        let past_window = Utc::now() + window + chrono::Duration::seconds(1);
+
+        let set_modified = |at: DateTime<Utc>| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&output)
+                .unwrap()
+                .set_modified(at.into())
+                .unwrap();
+        };
+        // Wrote a moment before `past_window`: still at work.
+        set_modified(past_window - chrono::Duration::seconds(5));
+        assert!(s.has_active_background_work(past_window));
+
+        // Quiet for longer than the window.
+        set_modified(past_window - window - chrono::Duration::seconds(1));
+        assert!(!s.has_active_background_work(past_window));
+
+        // A settled row is not kept by its file.
+        set_modified(past_window - chrono::Duration::seconds(5));
+        s.apply_event(&AcpEvent::AsyncTask {
+            delta: AsyncTaskDelta {
+                state: Some("completed".into()),
+                ..async_task_delta("t1", false)
+            },
+        });
+        assert!(!s.has_active_background_work(past_window));
+    }
+
     /// A fork attaches to a NEW session id on the same process. The old
     /// session's task rows can never settle here again — their terminal frames
     /// are published on the id the `AgentSession` router has stopped routing to
@@ -3934,6 +4028,65 @@ mod tests {
         s.apply_event(&text("Let me look.Not eligible.\n\nSources: x"));
         s.apply_event(&failure("a:3", true));
         assert_eq!(texts(&s), vec!["Let me look.\n\nSources: x".to_string()]);
+    }
+
+    /// A transient failure Antigravity is about to be asked to continue past
+    /// (`TurnRetrying::echoed_in_reply`): its words leave the reply, which
+    /// ends a paragraph for the continued run to stream on into, past a
+    /// closing code fence too. The banner itself is no snapshot state.
+    #[test]
+    fn a_retried_echoed_failure_leaves_the_reply_for_the_continued_run() {
+        let text = |text: &str| AcpEvent::ContentDelta {
+            text: text.into(),
+            parent_tool_use_id: None,
+        };
+        let retrying = |echoed: bool| AcpEvent::TurnRetrying {
+            message: "Agent execution error: NOT_FOUND.".into(),
+            error_status: Some(404),
+            attempt: Some(1),
+            max_retries: Some(3),
+            retry_delay_ms: Some(2_000),
+            echoed_in_reply: echoed,
+        };
+        let texts = |s: &SessionState| -> Vec<String> {
+            s.live_message
+                .as_ref()
+                .map(|live| {
+                    live.content
+                        .iter()
+                        .filter_map(|block| match block {
+                            LiveContentBlock::Text { text, .. } => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.turn_in_flight = true;
+        s.apply_event(&text("```\nok\n```\nAgent execution error: NOT_FOUND."));
+        // Not marked: prose that says the same words is the model's.
+        s.apply_event(&retrying(false));
+        assert_eq!(
+            texts(&s),
+            vec!["```\nok\n```\nAgent execution error: NOT_FOUND.".to_string()]
+        );
+        s.apply_event(&retrying(true));
+        s.apply_event(&text("## Done"));
+        assert_eq!(texts(&s), vec!["```\nok\n```\n\n## Done".to_string()]);
+
+        // All the reply said: nothing is left of it.
+        let mut s = fresh_state();
+        s.apply_event(&AcpEvent::StatusChanged {
+            status: ConnectionStatus::Prompting,
+        });
+        s.turn_in_flight = true;
+        s.apply_event(&text("Agent execution error: NOT_FOUND."));
+        s.apply_event(&retrying(true));
+        assert!(texts(&s).is_empty(), "{:?}", texts(&s));
     }
 
     #[test]

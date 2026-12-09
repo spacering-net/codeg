@@ -100,6 +100,7 @@ function snapshot(windows: UsageWindow[], agents = ["claude_code"]) {
     live_at: null,
     refresh: "auto",
     retry_at: null,
+    next_read_at: null,
     fetching: false,
     rejections: [],
   }

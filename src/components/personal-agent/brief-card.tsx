@@ -489,6 +489,7 @@ export function BriefCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: row.body || null, at: row.created_at }}
     >
       <CardMessage
+        tone="blue"
         data-pa-brief-card
         head={
           <>

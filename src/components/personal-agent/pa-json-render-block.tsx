@@ -459,6 +459,8 @@ const CardDepth = createContext(0)
  *  the card's gap), so it reads as that part's. A card inside it is one
  *  thing on it: the list items' wash, tighter, with a smaller title. */
 const OUTER_CARD = cn(
+  // Its header on the faint wash a codeg card's head has (globals.css).
+  "pa-outer-card",
   // A bubble's room (`p-3`) from its edges, so it lines up with one.
   "gap-3 py-3",
   "[&>[data-slot=card-header]]:px-3 [&>[data-slot=card-content]]:px-3",
@@ -469,6 +471,9 @@ const OUTER_CARD = cn(
   "has-[>[data-slot=card-header]]:pt-0",
   "[&>[data-slot=card-header]]:flex [&>[data-slot=card-header]]:flex-col [&>[data-slot=card-header]]:gap-1 [&>[data-slot=card-header]]:py-3",
   "[&>[data-slot=card-header]]:border-b [&>[data-slot=card-header]]:border-border/60",
+  // Its corners the card's: the json-render card clips nothing, so its
+  // header's wash (globals.css) would square off the rounded top.
+  "[&>[data-slot=card-header]]:rounded-t-[inherit]",
   "[&>[data-slot=card-header]>[data-slot=card-title]]:text-sm [&>[data-slot=card-header]>[data-slot=card-title]]:leading-5",
   "[&_[data-slot=card-content]_:is(h1,h2,h3,h4)]:mt-0",
   "[&>[data-slot=card-content]>:is(h1,h2,h3,h4):not(:first-child)]:mt-2",

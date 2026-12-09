@@ -5768,6 +5768,9 @@ export interface UsageReport {
   live_at: string | null
   refresh: "auto" | "manual"
   retry_at: string | null
+  /** The minimum interval after the last read: a refresh pressed before this
+   *  does nothing. */
+  next_read_at: string | null
   fetching: boolean
   /** The latest times a session of this account was turned away by a
    *  limit: the window each hit and when it resets. Newest last. */
@@ -6201,6 +6204,10 @@ export type AcpEvent =
       attempt?: number
       max_retries?: number
       retry_delay_ms?: number
+      // `message` also streamed as reply text, which the reducers cut out of
+      // the live message (Antigravity, before codeg asks it to continue past
+      // a transient failure — same rule as `SessionFailureRecord.echoed_in_reply`).
+      echoed_in_reply?: boolean
     }
   | {
       // JetBrains AIR typed session failure upsert
@@ -6429,6 +6436,7 @@ export type AcpEvent =
       ids: string[]
       delivered_at: string
     }
+  | { type: "feedback_failed"; id: string; message: string }
   /**
    * An agent called `ask_user_question`: a blocking multiple-choice prompt the
    * user must answer. Broadcast so every client renders the interactive card
@@ -6645,7 +6653,7 @@ export interface ActiveDelegationState {
 }
 
 /** Lifecycle of a live-feedback note (mirror of Rust `FeedbackStatus`). */
-export type FeedbackStatus = "pending" | "delivered"
+export type FeedbackStatus = "pending" | "sent" | "delivered" | "failed"
 
 /**
  * A user-submitted live-feedback ("steering") note (mirror of Rust
@@ -6657,6 +6665,7 @@ export interface FeedbackItem {
   text: string
   created_at: string
   status: FeedbackStatus
+  delivery_error?: string | null
   delivered_at?: string | null
   /** What the user actually sent, when the note carried more than plain text
    *  (image attachments). Absent for a text-only note — every pull-channel one,

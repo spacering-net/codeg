@@ -89,7 +89,7 @@ impl OpenCodeParser {
             .sqlx_logging(false);
 
         let conn = Database::connect(opts).await?;
-        conn.execute(Statement::from_string(
+        conn.execute_raw(Statement::from_string(
             DbBackend::Sqlite,
             "PRAGMA busy_timeout=3000;".to_owned(),
         ))
@@ -157,7 +157,7 @@ impl OpenCodeParser {
         let mut copies = Vec::new();
         for store in session_stores(&conn).await? {
             let rows = conn
-                .query_all(Statement::from_string(
+                .query_all_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     summary_sql(store, "ORDER BY s.time_created DESC"),
                 ))
@@ -196,7 +196,7 @@ impl OpenCodeParser {
         let mut copies = Vec::with_capacity(2);
         for store in session_stores(conn).await? {
             let row = conn
-                .query_one(Statement::from_sql_and_values(
+                .query_one_raw(Statement::from_sql_and_values(
                     DbBackend::Sqlite,
                     summary_sql(store, "WHERE s.id = ? LIMIT 1"),
                     [conversation_id.into()],
@@ -355,7 +355,7 @@ impl OpenCodeParser {
         conversation_id: &str,
     ) -> Result<LoadedMessages, ParseError> {
         let rows = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT id, time_created, data
@@ -513,7 +513,7 @@ impl OpenCodeParser {
         conversation_id: &str,
     ) -> Vec<String> {
         let rows = match conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT DISTINCT json_extract(p.data, '$.state.metadata.sessionId') AS sid
@@ -545,7 +545,7 @@ impl OpenCodeParser {
         subagent_tools: &HashMap<String, Vec<AgentToolCall>>,
     ) -> Result<(Vec<ContentBlock>, Option<TurnUsage>), ParseError> {
         let rows = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT id, data
@@ -849,7 +849,8 @@ impl OpenCodeParser {
     /// OpenCode wrote for the model; they are read only for the results of
     /// background work, which arrive as one: a sub-agent's
     /// ([`background_subagent_child`]), and a command's or an image job's
-    /// ([`background_job_notice_key`]).
+    /// ([`background_job_notice_key`]), and for the goal cards that the
+    /// `/goal` plugin's notices mark ([`V2GoalRuns`]).
     /// The rest are text for the model too (`system`, such as the "the
     /// available tools have changed" notice its 1.x migration appends to a
     /// session that called a renamed tool, or a code-mode catalog update;
@@ -864,7 +865,7 @@ impl OpenCodeParser {
         conversation_id: &str,
     ) -> Result<LoadedMessages, ParseError> {
         let rows = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 r#"
                 SELECT id, type, time_created, data
@@ -936,6 +937,7 @@ impl OpenCodeParser {
         }
         let subagent_tools = batch_load_v2_subagent_tool_calls(conn, &subagent_session_ids).await;
         let media = load_media_blobs(conn, &media_hashes).await;
+        let mut goals = V2GoalRuns::new(load_v2_goal_state(conn, conversation_id).await);
 
         let mut messages = Vec::with_capacity(entries.len());
         let mut latest_model = None;
@@ -946,6 +948,20 @@ impl OpenCodeParser {
                 .and_then(|c| c.as_i64())
                 .unwrap_or(row_time_created);
             let timestamp = millis_to_datetime(created_ms);
+            let goal_notice = V2GoalRuns::notice_goal_id(&value);
+            if msg_type == "synthetic" {
+                if let Some(goal_id) = goal_notice {
+                    goals.on_notice(goal_id, &value, timestamp, &mut messages);
+                }
+                continue;
+            }
+            if matches!(msg_type.as_str(), "user" | "shell") {
+                // The user's own message or command ends the stretch the
+                // goal's rounds fill (a goal's kickoff sent as the user's
+                // message too); a later round of the same goal opens a new
+                // card.
+                goals.end_stretch();
+            }
 
             let (role, content, usage, model) = match msg_type.as_str() {
                 "assistant" => {
@@ -981,7 +997,15 @@ impl OpenCodeParser {
                     )
                 }
                 "user" => {
-                    let blocks = v2_user_blocks(&value, &media);
+                    // A goal's kickoff sent as the user's message reads as the
+                    // objective the user set, not the plugin's prompt around it.
+                    let goal_kickoff = goal_notice.as_ref().and_then(|_| {
+                        let objective = v2_goal_objective(&value)?;
+                        let mut kickoff = value.clone();
+                        kickoff["text"] = serde_json::Value::String(objective);
+                        Some(kickoff)
+                    });
+                    let blocks = v2_user_blocks(goal_kickoff.as_ref().unwrap_or(&value), &media);
                     if blocks.is_empty() {
                         continue;
                     }
@@ -1038,7 +1062,14 @@ impl OpenCodeParser {
                 completed_at,
                 agent_message_id: None,
             });
+            goals.note_message(messages.len(), timestamp);
+            // A goal set with attachments kicks off as the user's message
+            // (the plugin sends it as a prompt): its card follows it.
+            if let Some(goal_id) = goal_notice {
+                goals.on_notice(goal_id, &value, timestamp, &mut messages);
+            }
         }
+        goals.finish(&mut messages);
 
         Ok(LoadedMessages {
             messages,
@@ -1159,7 +1190,7 @@ struct StoredSummary {
 /// instead of failing every read with `no such table`.
 async fn session_stores(conn: &DatabaseConnection) -> Result<Vec<SessionStore>, ParseError> {
     let rows = conn
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DbBackend::Sqlite,
             r#"
             SELECT name
@@ -1263,7 +1294,7 @@ fn reconcile_session_copies(
 /// `time_updated` by that write. `None` for a database it never migrated —
 /// one without the `kv` table, as 1.x left it — or is still migrating.
 async fn v1_migration_completed_at(conn: &DatabaseConnection) -> Option<i64> {
-    conn.query_one(Statement::from_string(
+    conn.query_one_raw(Statement::from_string(
         DbBackend::Sqlite,
         "SELECT time_updated FROM kv \
          WHERE key = 'migration.v1-v2' \
@@ -2356,7 +2387,7 @@ async fn session_created_ms(
         SessionStore::Legacy => "session",
         SessionStore::V2 => "session_v2",
     };
-    conn.query_one(Statement::from_sql_and_values(
+    conn.query_one_raw(Statement::from_sql_and_values(
         DbBackend::Sqlite,
         format!("SELECT time_created FROM {table} WHERE id = ? LIMIT 1"),
         [session_id.into()],
@@ -2420,7 +2451,7 @@ async fn stored_rows(
         ),
     };
     let Ok(rows) = conn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             sql,
             [session_id.into()],
@@ -2486,7 +2517,7 @@ async fn descendant_session_ids(conn: &DatabaseConnection, session_id: &str) -> 
     let mut found: Vec<String> = Vec::new();
     for table in ["session", "session_v2"] {
         let Ok(rows) = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 format!(
                     "WITH RECURSIVE descendants(id) AS ( \
@@ -2652,7 +2683,7 @@ async fn batch_load_subagent_tool_calls(
     let values: Vec<sea_orm::Value> = session_ids.iter().map(|s| s.as_str().into()).collect();
 
     let rows = match conn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             &sql,
             values,
@@ -2874,7 +2905,7 @@ async fn load_media_blobs(conn: &DatabaseConnection, hashes: &[String]) -> Media
         );
         let values: Vec<sea_orm::Value> = batch.iter().map(|hash| (*hash).into()).collect();
         let Ok(rows) = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 &sql,
                 values,
@@ -2928,7 +2959,7 @@ async fn load_v2_session_parts(
         );
         let values: Vec<sea_orm::Value> = batch.iter().map(|id| (*id).into()).collect();
         let Ok(rows) = conn
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 &sql,
                 values,
@@ -3137,6 +3168,303 @@ fn background_job_notice_key(message: &serde_json::Value) -> Option<String> {
         "generate_video" => Some(format!("video:{job}")),
         _ => None,
     }
+}
+
+/// The `/goal` plugin's id, whose storage holds each session's goal.
+const OPENCODE_GOAL_PLUGIN: &str = "opencode.goal";
+
+/// The `kv` key OpenCode 2.4.6 keeps a session's goal under: the plugin's
+/// storage namespace (`plugin:` and its id as 4-digit UTF-16 hex,
+/// `storage` in `core/src/plugin/host.ts`) and the goal plugin's
+/// `session:<id>` (`core/src/plugin/goal.ts`).
+fn v2_goal_state_key(session_id: &str) -> String {
+    let plugin: String = OPENCODE_GOAL_PLUGIN
+        .encode_utf16()
+        .map(|unit| format!("{unit:04x}"))
+        .collect();
+    format!("plugin:{plugin}:session:{session_id}")
+}
+
+/// A session's goal as OpenCode stores it now (`Goal.State`: `id`,
+/// `objective`, `status` `active`/`paused`/`complete`, `reason`, `rounds`,
+/// ...), or `None` when it has none — never set, or cleared — or the store
+/// predates the `kv` table.
+async fn load_v2_goal_state(
+    conn: &DatabaseConnection,
+    session_id: &str,
+) -> Option<serde_json::Value> {
+    let row = conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "SELECT value FROM kv WHERE key = ?",
+            [v2_goal_state_key(session_id).into()],
+        ))
+        .await
+        .ok()??;
+    let value: String = row.try_get("", "value").ok()?;
+    serde_json::from_str(&value).ok()
+}
+
+/// The objective a goal's round notice quotes, unescaped the way the goal
+/// plugin escaped it (`escape` in `core/src/plugin/goal.ts`).
+fn v2_goal_objective(notice: &serde_json::Value) -> Option<String> {
+    let text = notice.get("text")?.as_str()?;
+    let start = text.find("<untrusted_objective>")? + "<untrusted_objective>".len();
+    let end = start + text[start..].find("</untrusted_objective>")?;
+    let objective = text[start..end]
+        .trim()
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    (!objective.is_empty()).then_some(objective)
+}
+
+/// One goal card message, the shape the Codex parser gives a goal transition
+/// (a `create_goal` / `update_goal` tool call and its result, see
+/// [`crate::acp::codex_goal`]).
+fn goal_card_message(
+    id: String,
+    marker: crate::acp::codex_goal::CodexGoalMarker,
+    timestamp: DateTime<Utc>,
+) -> UnifiedMessage {
+    let tool_use_id = format!("opencode-{id}");
+    UnifiedMessage {
+        id,
+        role: MessageRole::Assistant,
+        content: vec![
+            ContentBlock::ToolUse {
+                tool_use_id: Some(tool_use_id.clone()),
+                tool_name: marker.tool_name.to_string(),
+                input_preview: Some(marker.input_json),
+                status: None,
+                meta: None,
+            },
+            ContentBlock::ToolResult {
+                tool_use_id: Some(tool_use_id),
+                output_preview: Some(marker.output_json),
+                is_error: false,
+                agent_stats: None,
+                images: Vec::new(),
+                exit_code: None,
+            },
+        ],
+        timestamp,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: Some(timestamp),
+        agent_message_id: None,
+    }
+}
+
+/// The goal cards of an OpenCode 2.4.6+ session's history.
+///
+/// OpenCode records no goal transition in the conversation: its `/goal`
+/// command is not stored, and the goal itself lives in the plugin's storage,
+/// overwritten on each change and removed when cleared. What the conversation
+/// does hold are the plugin's notices to the model, tagged
+/// `metadata: {source: "goal", goalID}`: the kickoff when a goal is set (a
+/// `synthetic` row, or a `user` one when the command carried attachments), a
+/// continuation per round, and one when it is resumed. So a goal's card opens
+/// at its first notice and closes after the last reply of its rounds, before
+/// the user's next message: with the stored goal's status when the stored goal
+/// is this one and no longer active, as `complete` when a later goal replaced
+/// it or it was cleared. An active stored goal leaves its card open.
+///
+/// A goal's rounds that come back after a message of the user's (it was
+/// resumed, or worked on across the user's turn) open a card of their own
+/// there, since the user's message ends the reply the first card is in; the
+/// first one closes as `paused` when the notice is the resume one, and is
+/// otherwise left as it was, active. Pauses that no resume followed are not
+/// recorded, and are not shown.
+///
+/// Every card carries the goal's `id`, which tells the same objective set
+/// twice apart (`groupGoalRuns` in the frontend).
+struct V2GoalRuns {
+    /// The session's goal as stored now.
+    stored: Option<serde_json::Value>,
+    /// The goal whose card is open.
+    open: Option<OpenGoalCard>,
+    /// Whether messages arriving now are the open goal's rounds.
+    in_stretch: bool,
+    /// Cards opened so far, for unique message ids.
+    cards: usize,
+    /// Closing cards to insert once the messages are complete, by position.
+    closes: Vec<(usize, UnifiedMessage)>,
+}
+
+struct OpenGoalCard {
+    goal_id: String,
+    objective: String,
+    /// Where the card closes: after the last message of its rounds, with that
+    /// message's time.
+    tail: usize,
+    at: DateTime<Utc>,
+}
+
+impl V2GoalRuns {
+    fn new(stored: Option<serde_json::Value>) -> Self {
+        Self {
+            stored,
+            open: None,
+            in_stretch: false,
+            cards: 0,
+            closes: Vec::new(),
+        }
+    }
+
+    fn stored_goal_id(&self) -> Option<&str> {
+        self.stored.as_ref()?.get("id")?.as_str()
+    }
+
+    /// The goal a row is a notice of, if it is one.
+    fn notice_goal_id(row: &serde_json::Value) -> Option<String> {
+        let metadata = row.get("metadata");
+        if pick_str(metadata, &["source"]) != Some("goal") {
+            return None;
+        }
+        pick_str(metadata, &["goalID"]).map(str::to_string)
+    }
+
+    /// A goal notice at the end of `messages` (after it, for a `user` row
+    /// already pushed).
+    fn on_notice(
+        &mut self,
+        goal_id: String,
+        notice: &serde_json::Value,
+        timestamp: DateTime<Utc>,
+        messages: &mut Vec<UnifiedMessage>,
+    ) {
+        let resumed_after_break = match self.open.as_mut() {
+            Some(open) if open.goal_id == goal_id => {
+                if self.in_stretch {
+                    open.tail = messages.len();
+                    open.at = timestamp;
+                    return;
+                }
+                // The user spoke since: this card's reply is over.
+                Some(v2_goal_notice_resumes(notice))
+            }
+            _ => None,
+        };
+        self.in_stretch = true;
+        match resumed_after_break {
+            Some(true) => self.close_open("paused"),
+            Some(false) => self.open = None,
+            None => self.close_open("complete"),
+        }
+        // The stored goal's objective is the one the user set; the notice's
+        // quotes it escaped.
+        let objective = self
+            .stored
+            .as_ref()
+            .filter(|_| self.stored_goal_id() == Some(goal_id.as_str()))
+            .and_then(|goal| goal.get("objective")?.as_str())
+            .map(str::to_string)
+            .or_else(|| v2_goal_objective(notice));
+        let Some(objective) = objective else {
+            return;
+        };
+        let Some(marker) = v2_goal_marker(&goal_id, &objective, "active") else {
+            return;
+        };
+        self.cards += 1;
+        messages.push(goal_card_message(
+            format!("goal-{goal_id}-{}", self.cards),
+            marker,
+            timestamp,
+        ));
+        self.open = Some(OpenGoalCard {
+            goal_id,
+            objective,
+            tail: messages.len(),
+            at: timestamp,
+        });
+    }
+
+    /// A message was added at `len - 1`; a reply in the open goal's stretch
+    /// moves where its card closes.
+    fn note_message(&mut self, len: usize, timestamp: DateTime<Utc>) {
+        if !self.in_stretch {
+            return;
+        }
+        if let Some(open) = self.open.as_mut() {
+            open.tail = len;
+            open.at = timestamp;
+        }
+    }
+
+    fn end_stretch(&mut self) {
+        self.in_stretch = false;
+    }
+
+    /// Close the open card as `status`.
+    fn close_open(&mut self, status: &str) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
+        if let Some(marker) = v2_goal_marker(&open.goal_id, &open.objective, status) {
+            self.push_close(open, marker);
+        }
+    }
+
+    fn push_close(&mut self, open: OpenGoalCard, marker: crate::acp::codex_goal::CodexGoalMarker) {
+        self.closes.push((
+            open.tail,
+            goal_card_message(
+                format!("goal-{}-{}-end", open.goal_id, self.cards),
+                marker,
+                open.at,
+            ),
+        ));
+    }
+
+    fn finish(mut self, messages: &mut Vec<UnifiedMessage>) {
+        let last_is_stored = matches!(
+            (&self.open, self.stored_goal_id()),
+            (Some(open), Some(stored_id)) if open.goal_id == stored_id
+        );
+        if last_is_stored {
+            let open = self.open.take().expect("checked above");
+            let marker = self
+                .stored
+                .as_ref()
+                .and_then(crate::acp::codex_goal::goal_marker)
+                .filter(|marker| marker.tool_name == "update_goal");
+            if let Some(marker) = marker {
+                self.push_close(open, marker);
+            }
+        } else {
+            self.close_open("complete");
+        }
+        // Later positions first, so an insert does not move the next one.
+        self.closes.sort_by_key(|close| std::cmp::Reverse(close.0));
+        for (position, message) in self.closes {
+            messages.insert(position.min(messages.len()), message);
+        }
+    }
+}
+
+/// A goal card's marker, carrying the goal's `id`.
+fn v2_goal_marker(
+    goal_id: &str,
+    objective: &str,
+    status: &str,
+) -> Option<crate::acp::codex_goal::CodexGoalMarker> {
+    crate::acp::codex_goal::goal_marker(&serde_json::json!({
+        "id": goal_id,
+        "objective": objective,
+        "status": status,
+    }))
+}
+
+/// Whether a goal notice is the one `/goal resume` sends: the continuation
+/// with "The user resumed the goal." as its feedback (`core/src/plugin/goal.ts`).
+fn v2_goal_notice_resumes(notice: &serde_json::Value) -> bool {
+    notice
+        .get("text")
+        .and_then(|text| text.as_str())
+        .is_some_and(|text| text.contains("The user resumed the goal."))
 }
 
 /// The text of a background job's notice without the tag around it: through
@@ -3550,7 +3878,7 @@ async fn batch_load_v2_subagent_tool_calls(
     let values: Vec<sea_orm::Value> = session_ids.iter().map(|s| s.as_str().into()).collect();
 
     let rows = match conn
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             &sql,
             values,
@@ -4702,7 +5030,7 @@ mod tests {
                         .await
                         .expect("open sqlite");
                 for statement in self.statements {
-                    conn.execute(statement).await.expect("fixture statement");
+                    conn.execute_raw(statement).await.expect("fixture statement");
                 }
                 conn.close().await.expect("close sqlite");
             });
@@ -4743,6 +5071,258 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// OpenCode 2.4.6 keeps no `/goal` transition in the conversation, only the
+    /// plugin's notices to the model and the goal as it stands now; history
+    /// shows a card per goal from its first notice to its last round's reply.
+    #[test]
+    fn goal_notices_read_as_goal_cards() {
+        use crate::parsers::AgentParser;
+
+        let t0: i64 = 1_796_736_981_000;
+        let model = serde_json::json!({ "id": "test-model", "providerID": "test" });
+        let notice = |goal: &str, objective: &str, kickoff: bool| {
+            let head = if kickoff {
+                "A goal is now active for this session."
+            } else {
+                "Continue working toward the active goal."
+            };
+            serde_json::json!({
+                "metadata": { "source": "goal", "goalID": goal },
+                "time": { "created": t0 },
+                "text": format!(
+                    "{head}\n\n<untrusted_objective>\n{objective}\n</untrusted_objective>\n\nStart now."
+                ),
+            })
+        };
+        let reply = |text: &str| {
+            serde_json::json!({
+                "time": { "created": t0, "completed": t0 + 5 },
+                "agent": "build",
+                "model": model,
+                "content": [{ "type": "text", "text": text }],
+            })
+        };
+
+        let mut fx = DbFixture::new(&V2_TABLES);
+        fx.exec(
+            "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, \
+             time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
+            [],
+        );
+        fx.v2_session("ses_goal", None, Some("ship it"), t0, t0 + 900);
+        fx.v2_message("ses_goal", "m0", 0, "synthetic", t0 + 1, notice("g1", "ship &lt;it&gt; &amp; test", true));
+        fx.v2_message("ses_goal", "m1", 1, "assistant", t0 + 2, reply("round 0"));
+        fx.v2_message("ses_goal", "m2", 2, "synthetic", t0 + 3, notice("g1", "ship &lt;it&gt; &amp; test", false));
+        fx.v2_message("ses_goal", "m3", 3, "assistant", t0 + 4, reply("round 1"));
+        fx.v2_message(
+            "ses_goal",
+            "m4",
+            4,
+            "user",
+            t0 + 5,
+            serde_json::json!({ "time": { "created": t0 + 5 }, "text": "say hi", "files": [] }),
+        );
+        fx.v2_message("ses_goal", "m5", 5, "assistant", t0 + 6, reply("hi"));
+        fx.v2_message("ses_goal", "m6", 6, "synthetic", t0 + 7, notice("g2", "second", true));
+        fx.v2_message("ses_goal", "m7", 7, "assistant", t0 + 8, reply("on it"));
+        fx.exec(
+            "INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)",
+            [
+                super::v2_goal_state_key("ses_goal").into(),
+                serde_json::json!({
+                    "id": "g2", "objective": "second", "status": "paused",
+                    "reason": "Paused by the user", "rounds": 1, "maxRounds": 50,
+                    "boot": "b", "updatedAt": t0 + 9
+                })
+                .to_string()
+                .into(),
+                t0.into(),
+                t0.into(),
+            ],
+        );
+        let (_dir, parser) = fx.build();
+
+        let detail = parser.get_conversation("ses_goal").expect("detail");
+        let seen: Vec<String> = detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.clone()),
+                ContentBlock::ToolUse {
+                    tool_name,
+                    input_preview: Some(input),
+                    ..
+                } => {
+                    let input: serde_json::Value = serde_json::from_str(input.as_str()).ok()?;
+                    Some(format!(
+                        "{tool_name} {} {}",
+                        input["status"].as_str().unwrap_or("-"),
+                        input["objective"].as_str().unwrap_or("-")
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                "create_goal - ship <it> & test",
+                "round 0",
+                "round 1",
+                "update_goal complete ship <it> & test",
+                "say hi",
+                "hi",
+                "create_goal - second",
+                "on it",
+                "update_goal paused second",
+            ],
+        );
+        // The stored goal's own fields reach its card.
+        let paused = detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult {
+                    output_preview: Some(output),
+                    ..
+                } => serde_json::from_str::<serde_json::Value>(output.as_str()).ok(),
+                _ => None,
+            })
+            .next_back()
+            .expect("closing card");
+        assert_eq!(paused["goal"]["reason"], "Paused by the user");
+
+        // Resumed after the user spoke, then the same objective set again
+        // with an attachment (a `user` kickoff).
+        let mut fx = DbFixture::new(&V2_TABLES);
+        fx.exec(
+            "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, \
+             time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
+            [],
+        );
+        fx.v2_session("ses_again", None, None, t0, t0 + 900);
+        let user = |text: &str| {
+            serde_json::json!({ "time": { "created": t0 }, "text": text, "files": [] })
+        };
+        let mut resume = notice("g5", "again", false);
+        resume["text"] = serde_json::Value::String(format!(
+            "{}\nThe user resumed the goal.\n",
+            resume["text"].as_str().unwrap()
+        ));
+        let mut attached = notice("g6", "again", true);
+        attached["files"] = serde_json::json!([]);
+        fx.v2_message("ses_again", "a0", 0, "synthetic", t0 + 1, notice("g5", "again", true));
+        fx.v2_message("ses_again", "a1", 1, "assistant", t0 + 2, reply("a1"));
+        fx.v2_message("ses_again", "a2", 2, "user", t0 + 3, user("hello"));
+        fx.v2_message("ses_again", "a3", 3, "assistant", t0 + 4, reply("hey"));
+        fx.v2_message("ses_again", "a4", 4, "synthetic", t0 + 5, resume);
+        fx.v2_message("ses_again", "a5", 5, "assistant", t0 + 6, reply("a2"));
+        fx.v2_message("ses_again", "a6", 6, "user", t0 + 7, attached);
+        fx.v2_message("ses_again", "a7", 7, "assistant", t0 + 8, reply("a3"));
+        fx.exec(
+            "INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)",
+            [
+                super::v2_goal_state_key("ses_again").into(),
+                serde_json::json!({
+                    "id": "g6", "objective": "again", "status": "complete",
+                    "rounds": 1, "maxRounds": 50, "boot": "b", "updatedAt": t0
+                })
+                .to_string()
+                .into(),
+                t0.into(),
+                t0.into(),
+            ],
+        );
+        let (_dir, parser) = fx.build();
+        let detail = parser.get_conversation("ses_again").expect("detail");
+        let seen: Vec<String> = detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.clone()),
+                ContentBlock::ToolResult {
+                    output_preview: Some(output),
+                    ..
+                } => {
+                    let output: serde_json::Value = serde_json::from_str(output.as_str()).ok()?;
+                    let goal = &output["goal"];
+                    Some(format!(
+                        "{} {}",
+                        goal["id"].as_str().unwrap_or("-"),
+                        goal["status"].as_str().unwrap_or("-")
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                "g5 active",
+                "a1",
+                "g5 paused",
+                "hello",
+                "hey",
+                "g5 active",
+                "a2",
+                "g5 complete",
+                "again",
+                "g6 active",
+                "a3",
+                "g6 complete",
+            ],
+        );
+
+        // Still active: the card stays open.
+        let mut fx = DbFixture::new(&V2_TABLES);
+        fx.exec(
+            "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, \
+             time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)",
+            [],
+        );
+        fx.v2_session("ses_run", None, None, t0, t0 + 900);
+        fx.v2_message("ses_run", "r0", 0, "synthetic", t0 + 1, notice("g9", "keep going", true));
+        fx.v2_message("ses_run", "r1", 1, "assistant", t0 + 2, reply("working"));
+        fx.exec(
+            "INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)",
+            [
+                super::v2_goal_state_key("ses_run").into(),
+                serde_json::json!({
+                    "id": "g9", "objective": "keep going", "status": "active",
+                    "rounds": 0, "maxRounds": 50, "boot": "b", "updatedAt": t0
+                })
+                .to_string()
+                .into(),
+                t0.into(),
+                t0.into(),
+            ],
+        );
+        let (_dir, parser) = fx.build();
+        let detail = parser.get_conversation("ses_run").expect("detail");
+        let tools: Vec<&str> = detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse { tool_name, .. } => Some(tool_name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools, ["create_goal"]);
+    }
+
+    #[test]
+    fn goal_state_key_is_the_plugin_storage_key() {
+        // As OpenCode 2.4.6 wrote it for a probe session.
+        assert_eq!(
+            super::v2_goal_state_key("ses_daa22bb5bffeasPG3LxWttpRIj"),
+            "plugin:006f00700065006e0063006f00640065002e0067006f0061006c:session:ses_daa22bb5bffeasPG3LxWttpRIj"
+        );
     }
 
     /// A fresh 2.x install has no legacy tables at all — the database every
@@ -7037,7 +7617,7 @@ mod tests {
             let conn = sea_orm::Database::connect(format!("sqlite:{}?mode=rwc", db_path.display()))
                 .await
                 .expect("open sqlite");
-            conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
+            conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
                 .await
                 .expect("statement");
             conn.close().await.expect("close sqlite");

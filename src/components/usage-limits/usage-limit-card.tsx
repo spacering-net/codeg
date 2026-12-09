@@ -526,10 +526,10 @@ export function UsageLimitCard({
       className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
     >
       <header className="flex items-start gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
+        <span className="flex size-9 shrink-0 items-center justify-center">
           <UsageReportIcon
             report={report}
-            className={iconAgent ? "size-4.5" : "size-4"}
+            className={iconAgent ? "size-7" : "size-6"}
           />
         </span>
         <div className="min-w-0 flex-1">

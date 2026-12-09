@@ -484,6 +484,7 @@ function ActionCard({
       }}
     >
       <CardMessage
+        tone="amber"
         data-pa-notice={state}
         head={<CardHead icon={Icon} settle={settle} heading={heading} />}
       >
@@ -666,6 +667,7 @@ function CardFrame({
       actions={{ rowId: row.id, text, at: row.created_at }}
     >
       <CardMessage
+        tone="amber"
         data-pa-notice={str(row.data, "state") ?? "open"}
         head={<CardHead icon={icon} settle={settle} heading={heading} />}
       >

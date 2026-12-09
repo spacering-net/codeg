@@ -1062,6 +1062,59 @@ fn not_resumable_report(
     }
 }
 
+/// `error_code` of a `steer_delegation` whose message did not reach the child.
+pub const NOT_STEERED_CODE: &str = "not_steered";
+
+/// Opens every message a delegating agent steers into its child, on the
+/// message's first line. The child reads it where it reads a person's live feedback — pushed
+/// into its turn as a user message, or listed by `check_user_feedback` — so
+/// without it the agent that delegated would speak in the user's voice.
+pub const PARENT_STEER_HEAD: &str = "[Message from the agent that delegated this task to you]";
+
+/// Where a `steer_delegation` message goes, as [`DelegationBroker::steer_target`]
+/// finds it.
+pub enum SteerTarget {
+    /// The task is running: its child's connection, and the task's running
+    /// report to answer with.
+    Running {
+        child_connection_id: String,
+        report: DelegationTaskReport,
+    },
+    /// The task is not running (or not the caller's): the answer as it stands.
+    Refused(DelegationTaskReport),
+}
+
+/// A steer that did not reach the child: the task's report with
+/// `error_code: "not_steered"` and a message opening "Not delivered:". Its
+/// result text is dropped — the caller asked to send, not to read, and
+/// `get_delegation_status` is where a finished task's result is read.
+pub fn not_steered_report(mut report: DelegationTaskReport, why: &str) -> DelegationTaskReport {
+    report.text = None;
+    report.error_code = Some(NOT_STEERED_CODE.to_string());
+    report.message = Some(format!("Not delivered: {why}"));
+    report.blocked_on = None;
+    report
+}
+
+/// Why a task that is not running cannot be steered, by its status.
+fn not_running_steer_reason(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Completed => {
+            "the task has already finished; read its result with get_delegation_status. \
+             Follow-up work is a new delegate_to_agent call."
+        }
+        TaskStatus::Failed => {
+            "the task has already failed; see get_delegation_status. Follow-up work is a \
+             new delegate_to_agent call."
+        }
+        TaskStatus::Canceled => "the task was canceled, so nothing is running to take the message.",
+        // A running row nothing drives: a crash left it mid-run.
+        TaskStatus::Running | TaskStatus::Unknown => {
+            "the task was interrupted and nothing is running it, so nothing can take the message."
+        }
+    }
+}
+
 /// How long [`DelegationBroker::get_task_status`] may block before returning the
 /// current (possibly still-running) snapshot. Derived by the listener from the
 /// MCP tool's `wait_ms`: omitted → [`Immediate`], an explicit `0` → [`Infinite`],
@@ -4124,6 +4177,52 @@ impl DelegationBroker {
             }
             None => self.status_from_db(parent_conversation_id, task_id).await,
         }
+    }
+
+    /// Backs `steer_delegation`: the running child a message for `task_id`
+    /// goes to — or, for a task that is not running (finished, failed,
+    /// canceled, interrupted), the refusal saying so. Scoped like
+    /// [`Self::cancel_task_by_id`]: another parent's task, or one never seen,
+    /// reads as unknown.
+    ///
+    /// Only the lookup: delivery is the caller's, through the child's own
+    /// live-feedback channel. The task may still end between this answer and
+    /// that delivery, which the channel then refuses as having no turn.
+    pub async fn steer_target(
+        &self,
+        parent_connection_id: &str,
+        parent_conversation_id: Option<i32>,
+        task_id: &str,
+    ) -> SteerTarget {
+        let ended = {
+            let inner = self.pending.inner.lock().await;
+            if let Some(c) = inner.completed.get(task_id) {
+                if c.parent_connection_id != parent_connection_id {
+                    return SteerTarget::Refused(unknown_report(task_id));
+                }
+                Some(completed_report(task_id, c))
+            } else {
+                match inner.running.get(task_id) {
+                    Some(r) if r.parent_connection_id == parent_connection_id => {
+                        return SteerTarget::Running {
+                            child_connection_id: r.child_connection_id.clone(),
+                            report: running_report(task_id, r),
+                        };
+                    }
+                    Some(_) => return SteerTarget::Refused(unknown_report(task_id)),
+                    None => None,
+                }
+            }
+        };
+        let report = match ended {
+            Some(report) => report,
+            None => self.status_from_db(parent_conversation_id, task_id).await,
+        };
+        if report.status == TaskStatus::Unknown {
+            return SteerTarget::Refused(report);
+        }
+        let why = not_running_steer_reason(report.status);
+        SteerTarget::Refused(not_steered_report(report, why))
     }
 
     /// DB status fallback for a task evicted from / never in the in-memory maps.
@@ -11146,7 +11245,7 @@ mod tests {
 
         for broken in ["'{'", "NULL"] {
             db.conn
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     format!(
                         "UPDATE conversation SET assistant_snapshot = {broken} \

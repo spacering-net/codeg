@@ -44,10 +44,9 @@ export interface TranscriptNavInsights {
   running: TranscriptRunningRound | null
 }
 
-/** The round under way: its message, and since when (ms since the epoch). */
+/** The round under way: its message. */
 export interface TranscriptRunningRound {
   turnId: string
-  startedAt: number | null
 }
 
 export interface TranscriptPlanInsights {
@@ -260,13 +259,7 @@ function sameRunning(
   a: TranscriptRunningRound | null,
   b: TranscriptRunningRound | null
 ): boolean {
-  return (
-    a === b ||
-    (a != null &&
-      b != null &&
-      a.turnId === b.turnId &&
-      a.startedAt === b.startedAt)
-  )
+  return a === b || (a != null && b != null && a.turnId === b.turnId)
 }
 
 function mergeNav(

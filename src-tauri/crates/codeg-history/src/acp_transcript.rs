@@ -145,6 +145,12 @@ pub enum EntryKind {
     /// replays notifications only — where boundaries fall back to user message
     /// chunks.
     TurnEnd,
+    /// Retracts a provisional steered [`EntryKind::Prompt`] whose RPC was later
+    /// rejected by an adapter without early receipts (the Antigravity CLI).
+    /// Payload: `{"id": "<steer_id>"}`. [`parse_transcript`] drops both this
+    /// record and the matching provisional prompt so a rejected steer never
+    /// leaves a phantom user turn in custom-agent history.
+    SteerRejected,
 }
 
 /// One recorded line.
@@ -162,6 +168,11 @@ pub struct TranscriptEntry {
     /// reader that predates it sees an ordinary prompt.
     #[serde(rename = "s", default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
+    /// On a provisional steered [`EntryKind::Prompt`]: pairs it with a later
+    /// [`EntryKind::SteerRejected`] record if the adapter rejects the RPC.
+    /// Absent everywhere else so legacy readers and transcripts are unaffected.
+    #[serde(rename = "sid", default, skip_serializing_if = "Option::is_none")]
+    pub steer_id: Option<String>,
 }
 
 /// A parsed transcript: its header (when present and readable) plus every
@@ -264,7 +275,10 @@ impl PendingRecord {
     fn is_boundary(&self) -> bool {
         match self {
             PendingRecord::Header(_) => true,
-            PendingRecord::Entry(e) => matches!(e.k, EntryKind::Prompt | EntryKind::TurnEnd),
+            PendingRecord::Entry(e) => matches!(
+                e.k,
+                EntryKind::Prompt | EntryKind::TurnEnd | EntryKind::SteerRejected
+            ),
         }
     }
 }
@@ -693,7 +707,7 @@ fn compact_batch(pending: &[Queued], compactable: bool) -> (String, bool) {
                     match e.k {
                         EntryKind::Prompt => compactable = true,
                         EntryKind::TurnEnd => compactable = false,
-                        EntryKind::Update => {}
+                        EntryKind::Update | EntryKind::SteerRejected => {}
                     }
                 }
                 push_line(&mut out, &other.to_line());
@@ -902,6 +916,7 @@ pub fn record_entry_in(
         k: kind,
         p: payload,
         steer: false,
+        steer_id: None,
     };
     queue_for(root, agent_dir, session_id, PendingRecord::Entry(entry))
 }
@@ -934,6 +949,76 @@ pub fn record_steer_in(
         k: EntryKind::Prompt,
         p: payload,
         steer: true,
+        steer_id: None,
+    };
+    queue_for(root, agent_dir, session_id, PendingRecord::Entry(entry))
+}
+
+/// Record a provisional steered prompt before an adapter without early receipts
+/// answers the RPC. Paired with [`record_steer_rejected`] via `steer_id` so a
+/// later rejection removes the prompt on read without losing its chronological
+/// position when accepted.
+pub fn record_provisional_steer(
+    agent_dir: &str,
+    session_id: &str,
+    steer_id: &str,
+    payload: serde_json::Value,
+) -> tokio::sync::oneshot::Receiver<()> {
+    record_provisional_steer_in(
+        &codeg_base::paths::codeg_acp_transcripts_root(),
+        agent_dir,
+        session_id,
+        steer_id,
+        payload,
+    )
+}
+
+/// Root-injectable core of [`record_provisional_steer`].
+pub fn record_provisional_steer_in(
+    root: &Path,
+    agent_dir: &str,
+    session_id: &str,
+    steer_id: &str,
+    payload: serde_json::Value,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let entry = TranscriptEntry {
+        t: now_epoch_ms(),
+        k: EntryKind::Prompt,
+        p: payload,
+        steer: true,
+        steer_id: Some(steer_id.to_string()),
+    };
+    queue_for(root, agent_dir, session_id, PendingRecord::Entry(entry))
+}
+
+/// Retract a provisional steer previously recorded with
+/// [`record_provisional_steer`] after the adapter rejected its RPC.
+pub fn record_steer_rejected(
+    agent_dir: &str,
+    session_id: &str,
+    steer_id: &str,
+) -> tokio::sync::oneshot::Receiver<()> {
+    record_steer_rejected_in(
+        &codeg_base::paths::codeg_acp_transcripts_root(),
+        agent_dir,
+        session_id,
+        steer_id,
+    )
+}
+
+/// Root-injectable core of [`record_steer_rejected`].
+pub fn record_steer_rejected_in(
+    root: &Path,
+    agent_dir: &str,
+    session_id: &str,
+    steer_id: &str,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let entry = TranscriptEntry {
+        t: now_epoch_ms(),
+        k: EntryKind::SteerRejected,
+        p: serde_json::json!({ "id": steer_id }),
+        steer: false,
+        steer_id: None,
     };
     queue_for(root, agent_dir, session_id, PendingRecord::Entry(entry))
 }
@@ -1038,6 +1123,22 @@ pub fn parse_transcript(content: &str) -> Transcript {
         if let Ok(entry) = serde_json::from_str::<TranscriptEntry>(line) {
             out.entries.push(entry);
         }
+    }
+    if out.entries.iter().any(|e| e.k == EntryKind::SteerRejected) {
+        let rejected: std::collections::HashSet<String> = out
+            .entries
+            .iter()
+            .filter(|e| e.k == EntryKind::SteerRejected)
+            .filter_map(|e| e.p.get("id").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        out.entries.retain(|e| {
+            e.k != EntryKind::SteerRejected
+                && !e
+                    .steer_id
+                    .as_deref()
+                    .is_some_and(|id| rejected.contains(id))
+        });
     }
     out
 }
@@ -1340,6 +1441,7 @@ mod tests {
             t: 1_750_000_000_001,
             k: kind,
             steer: false,
+            steer_id: None,
             p: payload,
         })
         .unwrap()
@@ -1857,6 +1959,7 @@ mod tests {
             t,
             k: EntryKind::Update,
             steer: false,
+            steer_id: None,
             p: serde_json::json!({
                 "sessionUpdate": kind,
                 "content": { "type": "text", "text": text }
@@ -1869,6 +1972,7 @@ mod tests {
             t,
             k: EntryKind::Prompt,
             steer: false,
+            steer_id: None,
             p: serde_json::json!([{ "type": "text", "text": text }]),
         })
     }
@@ -1878,6 +1982,7 @@ mod tests {
             t,
             k: EntryKind::TurnEnd,
             steer: false,
+            steer_id: None,
             p: serde_json::json!({ "stopReason": "end_turn" }),
         })
     }
@@ -1901,6 +2006,7 @@ mod tests {
                 t,
                 k: EntryKind::Update,
                 steer: false,
+                steer_id: None,
                 p: serde_json::json!({
                     "sessionUpdate": "tool_call", "toolCallId": id,
                     "title": "Bash", "kind": "execute", "status": status
@@ -1912,6 +2018,7 @@ mod tests {
                 t,
                 k: EntryKind::Update,
                 steer: false,
+                steer_id: None,
                 p: serde_json::json!({
                     "sessionUpdate": "agent_message_chunk",
                     "content": {"type": "image", "data": "AAA", "mimeType": "image/png"}
@@ -1923,6 +2030,7 @@ mod tests {
                 t,
                 k: EntryKind::Update,
                 steer: false,
+                steer_id: None,
                 p: serde_json::json!({
                     "sessionUpdate": "agent_message_chunk",
                     "content": {"type": "resource_link", "uri": "file:///a", "name": "a"}
@@ -2117,6 +2225,7 @@ mod tests {
                 t,
                 k: EntryKind::Update,
                 steer: false,
+                steer_id: None,
                 p: serde_json::json!({
                     "sessionUpdate": "agent_message_chunk",
                     "content": {"type": "text", "text": "x"},
@@ -2156,7 +2265,10 @@ mod tests {
                 "messageId": id,
             })).unwrap();
             PendingRecord::Entry(TranscriptEntry {
-                t, k: EntryKind::Update, steer: false,
+                t,
+                k: EntryKind::Update,
+                steer: false,
+                steer_id: None,
                 p: serde_json::to_value(update).unwrap(),
             })
         };
@@ -2452,6 +2564,124 @@ mod tests {
         assert!(
             has_entries_in(&root, "goose", "gate"),
             "a sent prompt must be visible to the replay gate immediately"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn rejected_provisional_steer_is_dropped_while_accepted_steer_stays_in_order() {
+        let root = temp_root();
+        record_header_in(
+            &root,
+            "agy-custom",
+            &TranscriptHeader::new("custom:agy-custom", "s1", "/repo", 1),
+        )
+        .await
+        .unwrap();
+        record_entry_in(
+            &root,
+            "agy-custom",
+            "s1",
+            EntryKind::Prompt,
+            serde_json::json!([{ "type": "text", "text": "start" }]),
+        )
+        .await
+        .unwrap();
+        record_entry_in(
+            &root,
+            "agy-custom",
+            "s1",
+            EntryKind::Update,
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Part 1. " }
+            }),
+        )
+        .await
+        .unwrap();
+        record_provisional_steer_in(
+            &root,
+            "agy-custom",
+            "s1",
+            "steer-bad",
+            serde_json::json!([{ "type": "text", "text": "rejected steer" }]),
+        )
+        .await
+        .unwrap();
+        record_steer_rejected_in(&root, "agy-custom", "s1", "steer-bad")
+            .await
+            .unwrap();
+        record_entry_in(
+            &root,
+            "agy-custom",
+            "s1",
+            EntryKind::Update,
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Part 2." }
+            }),
+        )
+        .await
+        .unwrap();
+        record_provisional_steer_in(
+            &root,
+            "agy-custom",
+            "s1",
+            "steer-good",
+            serde_json::json!([{ "type": "text", "text": "accepted steer" }]),
+        )
+        .await
+        .unwrap();
+        record_entry_in(
+            &root,
+            "agy-custom",
+            "s1",
+            EntryKind::Update,
+            serde_json::json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "After steer." }
+            }),
+        )
+        .await
+        .unwrap();
+        record_entry_in(
+            &root,
+            "agy-custom",
+            "s1",
+            EntryKind::TurnEnd,
+            serde_json::json!({ "stopReason": "end_turn" }),
+        )
+        .await
+        .unwrap();
+
+        let transcript = read_transcript_in(&root, "agy-custom", "s1");
+        assert!(
+            transcript.entries.iter().all(|e| e.k != EntryKind::SteerRejected),
+            "tombstones are filtered out on read"
+        );
+        let turns = crate::parsers::acp_native::project_turns(&transcript.entries);
+        let texts: Vec<String> = turns
+            .iter()
+            .map(|turn| {
+                turn.blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        crate::models::ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "start",
+                "Part 1. Part 2.",
+                "accepted steer",
+                "After steer.",
+            ],
+            "a rejected steer must not split the surrounding assistant reply"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -627,7 +627,9 @@ pub fn fresh_fields(app: McpAppType, definition: &McpDefinition) -> Vec<(String,
 fn stdio_only_extras(app: McpAppType) -> &'static [&'static str] {
     match family(app) {
         Family::Codex => &["cwd", "env_vars"],
-        Family::Cursor => &["envFile", "startupTimeoutSec"],
+        // `startupTimeoutSec` stays: from 2026.12.04-3564be9 Cursor takes it on
+        // a remote entry too.
+        Family::Cursor => &["envFile"],
         Family::Kimi => &["runtime_id", "environment_id", "executor"],
         Family::OpenCode => &["cwd"],
         _ => &[],
@@ -1137,6 +1139,20 @@ mod tests {
         assert_eq!(refused.definition, Some(http("https://x.test", &[])));
         assert_eq!(codes_of(&refused), [codes::REJECTED_BY_AGENT]);
 
+        // Cursor: from 2026.12.04-3564be9 a bad `executionTarget` fails both
+        // branches, and with them the whole file.
+        let cursor = read(
+            McpAppType::Cursor,
+            json!({"command": "x", "executionTarget": "desktop"}),
+        );
+        assert_eq!(cursor.definition, Some(stdio("x", &[], &[])));
+        assert!(codes_of(&cursor).is_empty());
+        let cursor_bad = read(
+            McpAppType::Cursor,
+            json!({"command": "x", "executionTarget": "cloud"}),
+        );
+        assert_eq!(codes_of(&cursor_bad), [codes::REJECTED_BY_AGENT]);
+
         // Gemini: `httpUrl` is streamable HTTP and wins.
         let gemini = read(
             McpAppType::Gemini,
@@ -1395,6 +1411,19 @@ mod tests {
             json!({"deferred": true, "transport": "http", "url": "https://x.test/mcp"})
         );
         assert_eq!(patch.dropped, ["environment_id"]);
+
+        // Cursor: the timeout fits either shape (2026.12.04-3564be9), the
+        // env file only a stdio one.
+        let (after, patch) = patched(
+            McpAppType::Cursor,
+            json!({"command": "npx", "envFile": ".env", "startupTimeoutSec": 30}),
+            &http("https://x.test/mcp", &[]),
+        );
+        assert_eq!(
+            after,
+            json!({"startupTimeoutSec": 30, "url": "https://x.test/mcp"})
+        );
+        assert_eq!(patch.dropped, ["envFile"]);
 
         // Hermes: SSE back to HTTP drops the `transport` that said SSE.
         let (after, _) = patched(

@@ -50,7 +50,6 @@ export function ComposerUsageLimits({
   const ensure = useUsageLimitsStore((s) => s.ensure)
   const offer = useUsageLimitsStore((s) => s.offer)
   const readout = useUsageViewPrefs((s) => s.readout)
-  const setTab = useUsageViewPrefs((s) => s.setTab)
   const route = useOptionalWorkbenchRoute()
   const label = useWindowLabel()
   const problemText = useProblemText()
@@ -147,10 +146,7 @@ export function ComposerUsageLimits({
         <button
           type="button"
           className="mt-1.5 text-[0.6875rem] text-primary hover:underline"
-          onClick={() => {
-            setTab("limits")
-            route.setRoute("tokenUsage")
-          }}
+          onClick={() => route.setRoute("usageLimits")}
         >
           {t("viewAllLimits")}
         </button>

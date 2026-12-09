@@ -3,15 +3,17 @@
 import { Gauge, RefreshCw, SlidersHorizontal } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { useEffect, useMemo, useState } from "react"
+import { toast } from "sonner"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { SegmentedFilter } from "@/components/token-usage/token-usage-filters"
 import { Button } from "@/components/ui/button"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { usageLimitsRefresh } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import type { AgentUsageRow } from "@/lib/types"
-import { sortReports, timeAgo } from "@/lib/usage-limits/format"
+import { refreshWait, sortReports, timeAgo } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
 import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
@@ -20,11 +22,11 @@ import { UsageLimitCard } from "./usage-limit-card"
 import { UsageLimitsSettingsDialog } from "./usage-limits-settings-dialog"
 
 /**
- * The "Limits" tab of the Token usage page: one card per account the
+ * The Subscription limits page's body: one card per account the
  * enabled agents draw on, the agents that have none, and the page's own
  * toolbar (used / left, last update, refresh all, settings).
  *
- * Reads happen only while someone looks: this tab watches while on screen
+ * Reads happen only while someone looks: this page watches while on screen
  * (`useUsageLimitsStore.watch`), and the backend reads whatever is due.
  */
 export function UsageLimitsPanel() {
@@ -42,10 +44,26 @@ export function UsageLimitsPanel() {
 
   useEffect(() => watch(), [watch])
 
+  // The backend skips a location read too recently (or told to wait), and
+  // answers with nothing changed: when none of the asked-for ones started,
+  // say why and for how long rather than look dead.
   const refresh = (ids?: string[]) => {
     usageLimitsRefresh({ ids, manual: true })
-      .then(offer)
-      .catch(() => {})
+      .then((next) => {
+        offer(next)
+        const asked = next.reports.filter((r) => !ids || ids.includes(r.id))
+        if (asked.length === 0 || asked.some((r) => r.fetching)) return
+        const at = Date.now()
+        const wait = Math.min(...asked.map((r) => refreshWait(r, at)))
+        if (wait <= 0) return
+        const seconds = Math.ceil(wait / 1000)
+        toast.info(
+          seconds < 120
+            ? t("refreshWaitSeconds", { seconds })
+            : t("refreshWaitMinutes", { minutes: Math.ceil(seconds / 60) })
+        )
+      })
+      .catch((error) => toast.error(toErrorMessage(error)))
   }
 
   // Only agents this window lists, enabled and installed.
@@ -72,8 +90,10 @@ export function UsageLimitsPanel() {
     return <div className="h-full" aria-busy="true" />
   }
 
+  // The toolbar keeps the list's scrollbar gutter, so the centred column
+  // stays lined up with the cards whether or not the list has a scrollbar.
   const toolbar = (
-    <div className="shrink-0 p-4">
+    <div className="shrink-0 overflow-hidden p-4 [scrollbar-gutter:stable]">
       <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-2">
         <SegmentedFilter
           ariaLabel={t("readoutLabel")}
@@ -84,7 +104,7 @@ export function UsageLimitsPanel() {
             { value: "left", label: t("readoutLeft") },
           ]}
         />
-        <div className="ms-auto flex items-center gap-2">
+        <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
           {lastUpdate ? (
             <span className="text-xs text-muted-foreground">
               {t("updatedAgo", { ago: timeAgo(lastUpdate, now, locale) })}
@@ -102,14 +122,11 @@ export function UsageLimitsPanel() {
           </Button>
           <Button
             type="button"
-            size="icon"
-            variant="ghost"
-            className="size-8 rounded-full bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground"
+            className="h-8 rounded-full px-3 text-[0.8125rem]"
             onClick={() => setSettingsOpen(true)}
-            title={t("settingsTitle")}
-            aria-label={t("settingsTitle")}
           >
-            <SlidersHorizontal className="size-4" />
+            <SlidersHorizontal />
+            {t("settingsTitle")}
           </Button>
         </div>
       </div>
@@ -119,7 +136,7 @@ export function UsageLimitsPanel() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {toolbar}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 [scrollbar-gutter:stable]">
         <div className="mx-auto w-full max-w-6xl">
           {!snapshot.settings.enabled ? (
             <EmptyState
@@ -177,9 +194,10 @@ function NotApplicableList({
   const t = useTranslations("UsageLimits")
   return (
     <section className="mt-6" data-testid="usage-limits-not-applicable">
-      <h2 className="text-[0.8125rem] font-semibold">{t("naTitle")}</h2>
-      <p className="mt-0.5 text-xs text-muted-foreground">{t("naHint")}</p>
-      <div className="mt-2 divide-y divide-border rounded-xl border border-border bg-card">
+      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+        <h2 className="bg-muted/50 px-3 py-2 text-[0.8125rem] font-semibold">
+          {t("naTitle")}
+        </h2>
         {rows.map((row) => (
           <div
             key={row.agent_type}

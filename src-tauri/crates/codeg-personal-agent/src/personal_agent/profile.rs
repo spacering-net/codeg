@@ -636,9 +636,9 @@ pub async fn graded_between(
     for chunk in ids.chunks(500) {
         for r in round_entity::Entity::find()
             .filter(
-                round_entity::Column::DispatchId
-                    .is_in(chunk.to_vec())
-                    .or(round_entity::Column::CheckDispatchId.is_in(chunk.to_vec())),
+                sea_orm::Condition::any()
+                    .add(round_entity::Column::DispatchId.is_in(chunk.to_vec()))
+                    .add(round_entity::Column::CheckDispatchId.is_in(chunk.to_vec())),
             )
             .all(&db.conn)
             .await

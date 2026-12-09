@@ -284,6 +284,9 @@ fn ensure_windows_undecorated(_window: &tauri::WebviewWindow) {}
 /// Apply platform-specific post-creation setup.
 pub(crate) fn post_window_setup(window: &tauri::WebviewWindow) {
     ensure_windows_undecorated(window);
+    // Keep WebView2's own visibility in step with the window (minimise, tray
+    // hide, restore). See `crate::webview_visibility` for why wry does not.
+    crate::webview_visibility::watch(window);
     #[cfg(target_os = "windows")]
     renderer_recovery::watch(window);
 }
@@ -1117,6 +1120,9 @@ pub(crate) fn show_and_focus_window(app: &AppHandle, label: &str) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    // Showing sends no resize, so nothing else would tell WebView2 that this
+    // window is on screen again.
+    crate::webview_visibility::sync(&window);
     // A `main` hidden to the tray is back, so the next launch reopens it too.
     // Not left to the focus event: `set_focus` is skipped where the app is not
     // allowed to take focus, and the window is open all the same.

@@ -134,20 +134,26 @@ describe("useSessionFeedback", () => {
     const first = await mountWith([note("n1", "use pnpm")])
     act(() => first.result.current.resendNote("n1"))
     await waitFor(() =>
-      expect(first.onResendAsPrompt).toHaveBeenCalledWith({
-        handle: null,
-        display: textDisplay("use pnpm"),
-      })
+      expect(first.onResendAsPrompt).toHaveBeenCalledWith(
+        {
+          handle: null,
+          display: textDisplay("use pnpm"),
+        },
+        undefined
+      )
     )
 
     // With the switch off nothing is exchanged: the note's own text goes, at
     // once, exactly as before extensions.
     const off = await mountWith([note("n2", "and run the tests")], false)
     act(() => off.result.current.resendNote("n2"))
-    expect(off.onResendAsPrompt).toHaveBeenCalledWith({
-      handle: null,
-      display: textDisplay("and run the tests"),
-    })
+    expect(off.onResendAsPrompt).toHaveBeenCalledWith(
+      {
+        handle: null,
+        display: textDisplay("and run the tests"),
+      },
+      undefined
+    )
     expect(backend.callsTo("exchange_session_feedback_handle")).toHaveLength(1)
 
     // No handle this time: the display text is never resent in the

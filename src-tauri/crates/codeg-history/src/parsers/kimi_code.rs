@@ -942,17 +942,33 @@ fn tool_args_preview(event: &Value) -> Option<String> {
     }
 }
 
-/// `tool.result.result.output` is usually a string; rich outputs (e.g. images)
-/// arrive as an array/object, which is serialized as a fallback.
+/// `tool.result.result.output` is usually a string. A tool that failed before
+/// it ran (an unknown tool; from 2.9.1 also arguments Kimi refused) records a
+/// list of text parts, read as their joined text as Kimi shows it over ACP;
+/// other rich outputs (e.g. images) are serialized as a fallback.
 fn tool_result_preview(result: &Value) -> Option<String> {
     let output = result.get("output")?;
     if let Some(text) = output.as_str() {
         (!text.is_empty()).then(|| text.to_string())
     } else if output.is_null() {
         None
+    } else if let Some(text) = text_parts(output) {
+        (!text.is_empty()).then_some(text)
     } else {
         serde_json::to_string(output).ok()
     }
+}
+
+/// The joined text of an output made only of `{type: "text", text}` parts.
+fn text_parts(output: &Value) -> Option<String> {
+    output
+        .as_array()?
+        .iter()
+        .map(|part| match part.get("type")?.as_str()? {
+            "text" => part.get("text")?.as_str(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Kimi Code's plan-review tool.
@@ -1794,6 +1810,54 @@ mod tests {
 
         // "New Session" placeholder title falls back to the first user prompt.
         assert_eq!(detail.summary.title.as_deref(), Some("run it"));
+    }
+
+    /// From 2.9.1 a call Kimi refused for its arguments is recorded, and like
+    /// any tool that fails before it runs its `tool.result` output is a list
+    /// of text parts; history shows their text, as Kimi does over ACP.
+    #[test]
+    fn a_text_parts_output_reads_as_its_text() {
+        let root = unique_root("textparts");
+        let sid = "sess-textparts";
+        write_session(
+            &root,
+            "wd_app_deadbeef",
+            sid,
+            &json!({"title":"New Session"}),
+            &[
+                json!({"type":"turn.prompt","input":[{"type":"text","text":"run it"}],"origin":{"kind":"user"},"time":1782276649227i64}),
+                json!({"type":"context.append_loop_event","event":{"type":"tool.call","toolCallId":"call_1","name":"Bash","args":{},"argsRaw":"{}","argumentsError":"Tool arguments are not valid JSON"},"time":1782276650000i64}),
+                json!({"type":"context.append_loop_event","event":{"type":"tool.result","toolCallId":"call_1","result":{"output":[{"type":"text","text":"Invalid args for tool \"Bash\": bad"}],"isError":true}},"time":1782276651000i64}),
+                json!({"type":"context.append_loop_event","event":{"type":"tool.call","toolCallId":"call_2","name":"Probe","args":{}},"time":1782276652000i64}),
+                json!({"type":"context.append_loop_event","event":{"type":"tool.result","toolCallId":"call_2","result":{"output":[{"type":"text","text":"a"},{"type":"image_url","imageUrl":{"url":"x"}}]}},"time":1782276653000i64}),
+            ],
+        );
+
+        let parser = KimiCodeParser::with_base_dir(root.clone());
+        let detail = parser.get_conversation(sid).expect("detail");
+        let outputs: Vec<(Option<String>, bool)> = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .filter_map(|b| match b {
+                ContentBlock::ToolResult {
+                    output_preview,
+                    is_error,
+                    ..
+                } => Some((output_preview.clone(), *is_error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs.len(), 2, "{outputs:?}");
+        assert_eq!(
+            outputs[0],
+            (Some("Invalid args for tool \"Bash\": bad".to_string()), true)
+        );
+        // Anything but text parts keeps the JSON fallback.
+        assert!(
+            outputs[1].0.as_deref().is_some_and(|s| s.starts_with('[')),
+            "{outputs:?}"
+        );
     }
 
     /// Kimi Code 2.6.0 writes every answered plan review's `tool.result` with

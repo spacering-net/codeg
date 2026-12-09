@@ -1324,7 +1324,7 @@ mod tests {
         let staging = dir.path().join("staging");
         fs::create_dir_all(&staging).expect("staging");
         let cancel = CancellationToken::new();
-        archive::extract_all(
+        let skipped = archive::extract_all(
             &zip,
             &staging,
             &manifest,
@@ -1332,7 +1332,7 @@ mod tests {
             &mut archive::null_progress(),
         )
         .expect("extract");
-        archive::verify_checksums(&staging, &manifest, &cancel).expect("checksums");
+        archive::verify_checksums(&staging, &manifest, &skipped, &cancel).expect("checksums");
 
         let reference = dir.path().join("reference");
         drop(File::create(&reference).expect("reference"));

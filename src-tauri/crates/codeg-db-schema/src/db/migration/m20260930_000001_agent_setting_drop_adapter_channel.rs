@@ -22,7 +22,7 @@ impl MigrationTrait for Migration {
             WHERE CASE WHEN json_valid(env_json) \
                 THEN json_type(env_json, '$.CODEG_ADAPTER_CHANNEL') IS NOT NULL \
                 ELSE 0 END";
-        conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+        conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
             .await?;
         Ok(())
     }
@@ -79,7 +79,7 @@ mod tests {
             (8, Some(""), Some("")),
         ];
         for (id, env_json, _) in &rows {
-            conn.execute(Statement::from_sql_and_values(
+            conn.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "INSERT INTO agent_setting (id, env_json) VALUES (?, ?)",
                 [(*id).into(), env_json.map(str::to_owned).into()],
@@ -95,7 +95,7 @@ mod tests {
 
         for (id, _, expected) in &rows {
             let row = conn
-                .query_one(Statement::from_sql_and_values(
+                .query_one_raw(Statement::from_sql_and_values(
                     DbBackend::Sqlite,
                     "SELECT env_json FROM agent_setting WHERE id = ?",
                     [(*id).into()],

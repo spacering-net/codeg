@@ -101,6 +101,8 @@ export const ReasoningMarkdown = memo(function ReasoningMarkdown({
       // bulleted, the marker inside the text column — outside it, a bullet
       // would sit on the timeline's rail beside a thought.
       dir="auto"
+      // Tables grow to their full height, as in MessageResponse.
+      tableMaxHeight={0}
       className="[&_ul]:list-inside [&_ol]:list-inside [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:ps-2 [&_ol]:ps-2 [&_li]:text-start"
       // The link icon + safety override, and the diagram blocks.
       components={reasoningComponents}

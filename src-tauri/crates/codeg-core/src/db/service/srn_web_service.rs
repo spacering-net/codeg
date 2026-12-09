@@ -14,8 +14,8 @@ use crate::db::entities::{srn_web_login, srn_web_session};
 use crate::db::error::DbError;
 
 /// `delete`, as one `DELETE … RETURNING` statement: the rows it removed.
-/// (SeaORM's own `exec_with_returning` needs a feature for SQLite that this
-/// build leaves off; SQLite itself has had `RETURNING` since 3.35.)
+/// (SQLite has had `RETURNING` since 3.35; SeaORM 2 enables it for
+/// `exec_with_returning` by default, this builds the statement directly.)
 async fn deleted<E: EntityTrait, C: ConnectionTrait>(
     conn: &C,
     delete: DeleteMany<E>,

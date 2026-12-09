@@ -158,7 +158,9 @@ export type ResetPhrase =
 
 /**
  * When a window resets, as a reader wants it: "in 1 h 48 min" within a day,
- * else the weekday and time within a week, else the date.
+ * the weekday and time within six days, the date and time within a week, else
+ * the date. Six, not seven: from six days on the weekday is today's again, and
+ * "Tue 21:32" on a Tuesday reads as today — already past.
  */
 export function resetPhrase(
   resetsAt: string,
@@ -179,14 +181,33 @@ export function resetPhrase(
   }
   const date = new Date(at)
   const text =
-    left < 7 * DAY
+    left < 6 * DAY
       ? date.toLocaleString(locale, {
           weekday: "short",
           hour: "2-digit",
           minute: "2-digit",
         })
-      : date.toLocaleDateString(locale, { month: "numeric", day: "numeric" })
+      : left < 7 * DAY
+        ? date.toLocaleString(locale, {
+            month: "numeric",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : date.toLocaleDateString(locale, { month: "numeric", day: "numeric" })
   return { kind: "at", text }
+}
+
+/**
+ * How long until `report` may be read again, in ms (0 when it may now): the
+ * minimum interval after its last read, or a wait the endpoint asked for. A
+ * refresh pressed before then is skipped by the backend.
+ */
+export function refreshWait(report: UsageReport, now: number): number {
+  const until = [report.next_read_at, report.retry_at]
+    .map((at) => (at ? Date.parse(at) : NaN))
+    .filter((at) => !Number.isNaN(at))
+  return Math.max(0, ...until.map((at) => at - now))
 }
 
 /** Wall-clock time of a reset, with the day when it is not today. */

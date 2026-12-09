@@ -2060,13 +2060,32 @@
   border-bottom: 1px solid var(--border);
 }
 /* 全屏表格（2.7 的 table-fullscreen）：滚动容器是 flex-1 + p-4 pt-0，上面那条卡片边框会沿着
-   整块屏幕画框、表格缩在框里。改成贴着表格：去掉内边距换成外边距，按内容高度收缩、超出
-   屏幕时在卡片内滚动。 */
+   整块屏幕画框、表格缩在框里。改成贴着表格：去掉内边距换成外边距，按内容高度撑开。
+   高度不设上限（行内表格的 tableMaxHeight 同样关掉）：卡片不再缩到一屏、在卡片内竖向滚动，
+   而是整个全屏层竖向滚动；卡片只管横向滚动。工具条（复制/下载/退出）贴在顶部不随之滚走。
+   表头的 sticky 以卡片为滚动容器，卡片不再竖向滚动后表头随表格一起滚走。 */
+[data-streamdown="table-fullscreen"] {
+  overflow-y: auto;
+}
+/* flex: none——否则它在全屏层（flex 列）里会被压回 100% 高，表格溢出它，粘顶的工具条
+   随它的底边一起滚走。 */
+[data-streamdown="table-fullscreen"] > [data-streamdown="table-wrapper"] {
+  flex: none;
+  height: auto;
+  min-height: 100%;
+}
+[data-streamdown="table-fullscreen"]
+  > [data-streamdown="table-wrapper"]
+  > div:first-child:has(button) {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background-color: var(--background);
+}
 [data-streamdown="table-fullscreen"]
   > [data-streamdown="table-wrapper"]
   > div:has(> [data-streamdown="table"]) {
-  flex: 0 1 auto;
-  min-height: 0;
+  flex: none;
   margin: 0 1rem 1rem;
   padding: 0;
 }
@@ -4755,6 +4774,27 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   --primary: var(--pa-own-ink);
 }
 
+/* Personal agent: a card's main button is filled in its assistant's colour
+   (its face's body, the words in its eyes') — a card in its conversation
+   (codeg's `data-pa-surface`, an assistant's json-render card), and an
+   activity card of its (`ActivityCard`'s `face`). One with a picture for a
+   face, or of no assistant, keeps the theme's. Only the button's own
+   colours: a main button drawn outlined (`QUIET_MAIN`) stays so. A button
+   by its element, not its `data-slot`: one a tooltip or a popover opens
+   from (`asChild`) carries the trigger's slot. */
+[data-pa-face]
+  [data-pa-list]
+  :is([data-pa-surface], [data-slot="card"])
+  :is(button, a)[data-variant="default"]:not(
+    .pa-owner-bubble *,
+    [data-slot="badge"]
+  ),
+[data-pa-shape="card"][data-pa-face]
+  :is(button, a)[data-variant="default"]:not([data-slot="badge"]) {
+  --primary: var(--pa-body);
+  --primary-foreground: var(--pa-eyes);
+}
+
 /* Personal agent: the bubbles on the assistants' side — the personal
    agent's replies, and the news of the work it handed out — are a plain
    grey with no border, whatever the theme's colour: the theme's own text
@@ -4817,6 +4857,130 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   --pa-inset: color-mix(in oklab, var(--foreground) 5%, transparent);
   --pa-inset-hover: color-mix(in oklab, var(--foreground) 9%, transparent);
   --pa-inset-active: color-mix(in oklab, var(--foreground) 12%, transparent);
+}
+/* A card's colour by its kind (`CardMessage`'s `tone`: what needs an
+   answer amber, an acceptance green, a routine teal…): its head band
+   (`.pa-card-head`: `SheetHead`, `CARD_TITLE_BAND`; an assistant's
+   json-render card's header, `.pa-outer-card`) a faint wash of it, the
+   kind's icon and the small heading in its ink. An assistant's own card
+   (a brief, a report) is blue, as codeg's brief is, unless it sits in a
+   card of a kind. A
+   wash, not a colour of its own: over a workspace background image it
+   stays as see-through as the card under it. What a head says in a colour
+   of its own (a state's) keeps it, set on the words inside the head: these
+   rules are outside Tailwind's layers, so on the head itself they win over
+   any utility. */
+[data-pa-card-tone="amber"] {
+  --pa-card-tone: var(--color-amber-500);
+  --pa-card-ink: var(--color-amber-700);
+}
+.dark [data-pa-card-tone="amber"] {
+  --pa-card-tone: var(--color-amber-400);
+  --pa-card-ink: var(--color-amber-300);
+}
+[data-pa-card-tone="orange"] {
+  --pa-card-tone: var(--color-orange-500);
+  --pa-card-ink: var(--color-orange-700);
+}
+.dark [data-pa-card-tone="orange"] {
+  --pa-card-tone: var(--color-orange-400);
+  --pa-card-ink: var(--color-orange-300);
+}
+[data-pa-card-tone="rose"] {
+  --pa-card-tone: var(--color-rose-500);
+  --pa-card-ink: var(--color-rose-700);
+}
+.dark [data-pa-card-tone="rose"] {
+  --pa-card-tone: var(--color-rose-400);
+  --pa-card-ink: var(--color-rose-300);
+}
+[data-pa-card-tone="fuchsia"] {
+  --pa-card-tone: var(--color-fuchsia-500);
+  --pa-card-ink: var(--color-fuchsia-700);
+}
+.dark [data-pa-card-tone="fuchsia"] {
+  --pa-card-tone: var(--color-fuchsia-400);
+  --pa-card-ink: var(--color-fuchsia-300);
+}
+[data-pa-card-tone="violet"] {
+  --pa-card-tone: var(--color-violet-500);
+  --pa-card-ink: var(--color-violet-700);
+}
+.dark [data-pa-card-tone="violet"] {
+  --pa-card-tone: var(--color-violet-400);
+  --pa-card-ink: var(--color-violet-300);
+}
+[data-pa-card-tone="indigo"] {
+  --pa-card-tone: var(--color-indigo-500);
+  --pa-card-ink: var(--color-indigo-700);
+}
+.dark [data-pa-card-tone="indigo"] {
+  --pa-card-tone: var(--color-indigo-400);
+  --pa-card-ink: var(--color-indigo-300);
+}
+[data-pa-card-tone="blue"] {
+  --pa-card-tone: var(--color-blue-500);
+  --pa-card-ink: var(--color-blue-700);
+}
+.dark [data-pa-card-tone="blue"] {
+  --pa-card-tone: var(--color-blue-400);
+  --pa-card-ink: var(--color-blue-300);
+}
+[data-pa-card-tone="sky"] {
+  --pa-card-tone: var(--color-sky-500);
+  --pa-card-ink: var(--color-sky-700);
+}
+.dark [data-pa-card-tone="sky"] {
+  --pa-card-tone: var(--color-sky-400);
+  --pa-card-ink: var(--color-sky-300);
+}
+[data-pa-card-tone="cyan"] {
+  --pa-card-tone: var(--color-cyan-500);
+  --pa-card-ink: var(--color-cyan-700);
+}
+.dark [data-pa-card-tone="cyan"] {
+  --pa-card-tone: var(--color-cyan-400);
+  --pa-card-ink: var(--color-cyan-300);
+}
+[data-pa-card-tone="teal"] {
+  --pa-card-tone: var(--color-teal-500);
+  --pa-card-ink: var(--color-teal-700);
+}
+.dark [data-pa-card-tone="teal"] {
+  --pa-card-tone: var(--color-teal-400);
+  --pa-card-ink: var(--color-teal-300);
+}
+[data-pa-card-tone="emerald"] {
+  --pa-card-tone: var(--color-emerald-500);
+  --pa-card-ink: var(--color-emerald-700);
+}
+.dark [data-pa-card-tone="emerald"] {
+  --pa-card-tone: var(--color-emerald-400);
+  --pa-card-ink: var(--color-emerald-300);
+}
+:root {
+  --pa-card-tone-own: var(--color-blue-500);
+}
+.dark {
+  --pa-card-tone-own: var(--color-blue-400);
+}
+:where(.pa-card-head, .pa-outer-card > [data-slot="card-header"]) {
+  background-color: color-mix(
+    in oklab,
+    var(--pa-card-tone, var(--pa-card-tone-own)) 9%,
+    transparent
+  );
+}
+:where(.dark)
+  :where(.pa-card-head, .pa-outer-card > [data-slot="card-header"]) {
+  background-color: color-mix(
+    in oklab,
+    var(--pa-card-tone, var(--pa-card-tone-own)) 14%,
+    transparent
+  );
+}
+:where([data-pa-sheet-head]) {
+  color: var(--pa-card-ink, var(--muted-foreground));
 }
 [data-workspace-bg="on"] .pa-agent-bubble {
   background-color: color-mix(in oklab, var(--muted) 58%, transparent);
@@ -5215,6 +5379,15 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
    buttons; the bar's strip stays unmasked. `data-fade` is kept by the box. */
 .pa-composer .codeg-composer-scroll {
   scrollbar-gutter: stable;
+}
+/* Personal agent: the input box in its assistant's colour, as the owner's
+   bubbles are — its border while it has the focus, its send button (the
+   words in its eyes' colour), the line round what is dragged onto it. One
+   with a picture for a face keeps the theme's. */
+[data-pa-face] .pa-composer {
+  --primary: var(--pa-body);
+  --primary-foreground: var(--pa-eyes);
+  --ring: var(--pa-body);
 }
 .pa-composer .codeg-composer-scroll::-webkit-scrollbar {
   width: 10px;

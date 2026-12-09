@@ -147,6 +147,7 @@ export function CheckCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: row.body || null, at: row.created_at }}
     >
       <CardMessage
+        tone="cyan"
         data-pa-check-card={state}
         data-pa-check-verdict={verdict ?? undefined}
         head={

@@ -1019,6 +1019,28 @@ export function BackupSettings({ pane }: { pane: DataSyncPane }) {
                     </ul>
                   </details>
                 )}
+                {!!staged?.skippedUnsupportedNames?.length && (
+                  <details>
+                    <summary className="cursor-pointer text-amber-500">
+                      {t("restore.result.unsupportedNames", {
+                        count: staged.skippedUnsupportedNames.length,
+                      })}
+                    </summary>
+                    <p className="pt-1 text-muted-foreground">
+                      {t("restore.result.unsupportedNamesHint")}
+                    </p>
+                    {/* Every one, not the first 20: the backend caps the list
+                        (more fails the restore instead), and these files are
+                        gone from the restored data, so each is worth naming. */}
+                    <ul className="pt-1 space-y-0.5 text-muted-foreground max-h-40 overflow-y-auto">
+                      {staged.skippedUnsupportedNames.map((name) => (
+                        <li key={name} className="truncate" title={name}>
+                          {name}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>

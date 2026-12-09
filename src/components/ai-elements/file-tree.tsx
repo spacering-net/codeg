@@ -43,28 +43,59 @@ export function fileTreeRowElementId(treeId: string, path: string): string {
   return `${treeId}-row-${encodeURIComponent(path)}`
 }
 
-// Row indentation is driven by an explicit `depth` passed from the tree renderer
-// (a pure-CSS accumulating variable would have to reference itself, which CSS
-// treats as a cycle → invalid → zero padding). When a caller provides `depth`,
-// the row stays FULL-WIDTH and indents only its CONTENT via padding-left, so the
-// hover / selection / drop highlight spans the whole row at any depth. When
-// `depth` is omitted (callers that nest purely via <FileTreeFolder> children),
-// the classic margin/border/padding wrapper indentation is used.
+// Every row is FULL-WIDTH and indents only its CONTENT via padding-left, so the
+// hover / selection / drop highlight spans the whole tree at any depth. The
+// depth comes from the `depth` prop when a renderer passes one, and otherwise
+// from the enclosing <FileTreeFolder> (a pure-CSS accumulating variable would
+// have to reference itself, which CSS treats as a cycle → invalid → zero
+// padding), so every tree in the app shares one geometry:
 //
-// One step == one leading-glyph width (the chevron / file icon column), which
-// keeps a deep tree readable inside a narrow panel. The wrapper path below is
-// built to match: `ml-2` + `pl-2` around its 1px guide border, i.e. 17px — a
-// hair wider than this 1rem, and uniform within any one tree.
+//   [0.5rem inset][depth × 1rem][1rem leading slot][gap][name]
+//
+// The leading slot holds a folder's chevron or a file's icon (or a checkbox),
+// centered, so names line up across folders and files at every depth. One
+// indent step == one leading slot, which keeps a deep tree readable inside a
+// narrow panel and puts a child's glyph just under its parent's name.
 const FILE_TREE_INDENT_STEP_REM = 1
-function rowPaddingLeftStyle(
-  depth: number | undefined,
-  base: CSSProperties | undefined
-): CSSProperties | undefined {
-  if (depth == null) return base
+const FILE_TREE_INSET_REM = 0.5
+const FILE_TREE_LEADING_SLOT_REM = 1
+
+/** Padding-left that indents a row's content to `depth`. */
+export function fileTreeRowIndentStyle(
+  depth: number,
+  base?: CSSProperties
+): CSSProperties {
   return {
-    paddingLeft: `calc(${depth} * ${FILE_TREE_INDENT_STEP_REM}rem + 0.5rem)`,
+    paddingLeft: `calc(${depth} * ${FILE_TREE_INDENT_STEP_REM}rem + ${FILE_TREE_INSET_REM}rem)`,
     ...base,
   }
+}
+
+// Depth a row rendered at this point of the tree sits at: 0 at the top level,
+// and one more than the enclosing folder's row inside its children.
+const FileTreeDepthContext = createContext(0)
+
+/**
+ * Depth for a custom row (one that isn't a FileTreeFile / FileTreeFolder)
+ * rendered among a folder's children; pair it with
+ * {@link fileTreeRowIndentStyle} so the row starts in its siblings' column.
+ */
+export function useFileTreeDepth(): number {
+  return useContext(FileTreeDepthContext)
+}
+
+// An expanded folder draws a 1px guide down the left of its children, centered
+// under its own chevron (half a slot past the row's content start, less half
+// the line), so the guide visibly hangs from the folder it belongs to. Drawn as
+// a positioned pseudo-element of the children wrapper: it spans exactly the
+// subtree, takes no layout space (the rows stay full-width), and paints over
+// the rows' hover / selection tints rather than being covered by them.
+const GUIDE_CLASS_NAME =
+  "relative before:pointer-events-none before:absolute before:inset-y-0 before:left-[var(--file-tree-guide-x)] before:w-px before:bg-border"
+function guideStyle(depth: number): CSSProperties {
+  return {
+    "--file-tree-guide-x": `calc(${depth} * ${FILE_TREE_INDENT_STEP_REM}rem + ${FILE_TREE_INSET_REM + FILE_TREE_LEADING_SLOT_REM / 2}rem - 0.5px)`,
+  } as CSSProperties
 }
 
 // Default noop for context default value
@@ -236,10 +267,9 @@ export type FileTreeFolderProps = HTMLAttributes<HTMLDivElement> & {
    */
   dropTargetDir?: string
   /**
-   * Nesting depth (0 = top level). When provided, the row is rendered
-   * full-width and its content is indented via padding-left instead of an
-   * inset children wrapper, so the row highlight spans the whole tree at any
-   * depth. When omitted, the classic wrapper indentation is used unchanged.
+   * Nesting depth (0 = top level). Defaults to the depth implied by the
+   * enclosing folders, so a tree built purely by nesting needs none; pass it
+   * when the renderer tracks depth itself.
    */
   depth?: number
 }
@@ -274,6 +304,8 @@ export const FileTreeFolder = ({
     treeId,
     keyboardNavigation,
   } = useContext(FileTreeContext)
+  const inheritedDepth = useContext(FileTreeDepthContext)
+  const rowDepth = depth ?? inheritedDepth
   const isExpanded = expandedPaths.has(path)
   const isSelected = selectedPath === path
 
@@ -308,7 +340,6 @@ export const FileTreeFolder = ({
       <button
         className={cn(
           "flex w-max items-center gap-1 rounded py-1 text-left transition-colors",
-          depth == null ? "pl-2" : null,
           // `grow` keeps the click target covering the row's empty right side —
           // without it the header shrinks to its name and clicking beside a
           // folder stops expanding it. `flex-grow` alone (not `flex-1`, whose
@@ -318,7 +349,7 @@ export const FileTreeFolder = ({
             ? "grow"
             : cn("min-w-full pr-2", highlightClassName, rowClassName)
         )}
-        style={rowPaddingLeftStyle(depth, rowStyle)}
+        style={fileTreeRowIndentStyle(rowDepth, rowStyle)}
         onClick={handleSelect}
         type="button"
         // Scroll target for keyboard navigation: the header button (not the
@@ -389,12 +420,13 @@ export const FileTreeFolder = ({
             header
           )}
           <CollapsibleContent>
-            {/* With explicit `depth`, descendants indent themselves via
-                padding, so this wrapper adds NO left inset (keeping their
-                highlights full-width). Without it, fall back to the classic
-                margin/border/padding inset. */}
-            <div className={depth == null ? "ml-2 border-l pl-2" : undefined}>
-              {children}
+            {/* Descendants indent themselves via padding, so this wrapper adds
+                NO left inset (keeping their highlights full-width); it only
+                carries the guide line and the children's depth. */}
+            <div className={GUIDE_CLASS_NAME} style={guideStyle(rowDepth)}>
+              <FileTreeDepthContext.Provider value={rowDepth + 1}>
+                {children}
+              </FileTreeDepthContext.Provider>
             </div>
           </CollapsibleContent>
         </div>
@@ -417,8 +449,7 @@ export type FileTreeFileProps = HTMLAttributes<HTMLDivElement> & {
   path: string
   name: string
   icon?: ReactNode
-  /** Nesting depth (0 = top level). See {@link FileTreeFolderProps.depth}: when
-   *  provided the row is full-width and indents its content via padding. */
+  /** Nesting depth (0 = top level). See {@link FileTreeFolderProps.depth}. */
   depth?: number
   /**
    * Right-aligned trailing widget (e.g. a "more" menu button). Rendered
@@ -443,6 +474,7 @@ export const FileTreeFile = ({
 }: FileTreeFileProps) => {
   const { selectedPath, onSelect, treeId, keyboardNavigation } =
     useContext(FileTreeContext)
+  const inheritedDepth = useContext(FileTreeDepthContext)
   const isSelected = selectedPath === path
 
   const handleClick = useCallback(() => {
@@ -464,14 +496,13 @@ export const FileTreeFile = ({
     <FileTreeFileContext.Provider value={fileContextValue}>
       <div
         className={cn(
-          "group/file-tree-row flex w-max min-w-full cursor-pointer items-center gap-1 rounded py-1 transition-colors",
-          depth == null ? "px-2" : "pr-2",
+          "group/file-tree-row flex w-max min-w-full cursor-pointer items-center gap-1 rounded py-1 pr-2 transition-colors",
           // Selected rows keep a static tint (no hover change); idle rows show
           // the hover affordance.
           isSelected ? "bg-muted-foreground/20" : "hover:bg-muted/50",
           className
         )}
-        style={rowPaddingLeftStyle(depth, style)}
+        style={fileTreeRowIndentStyle(depth ?? inheritedDepth, style)}
         id={fileTreeRowElementId(treeId, path)}
         data-tree-row-path={path}
         onClick={handleClick}
@@ -500,12 +531,22 @@ export const FileTreeFile = ({
 
 export type FileTreeIconProps = HTMLAttributes<HTMLSpanElement>
 
+/**
+ * The row's leading slot: one indent step wide, its glyph centered, so a file
+ * icon of any size sits on the same axis as a sibling folder's chevron.
+ */
 export const FileTreeIcon = ({
   className,
   children,
   ...props
 }: FileTreeIconProps) => (
-  <span className={cn("shrink-0", className)} {...props}>
+  <span
+    className={cn(
+      "flex size-4 shrink-0 items-center justify-center",
+      className
+    )}
+    {...props}
+  >
     {children}
   </span>
 )

@@ -305,6 +305,7 @@ export function ChoiceCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: question, at: row.created_at }}
     >
       <CardMessage
+        tone="amber"
         data-pa-notice={answered ? "answered" : "open"}
         data-pa-choice-card
         tabIndex={answered ? undefined : 0}

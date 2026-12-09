@@ -7414,6 +7414,12 @@ export interface StagedRestore {
   restoredExternalPath?: string | null
   skippedConflicts: string[]
   refusedExternal?: RefusedExternal[]
+  /**
+   * Archive files not restored because their names can't be file names on
+   * this system (a Linux backup restored on Windows), as the archive names
+   * them. Absent when there were none.
+   */
+  skippedUnsupportedNames?: string[]
   /** Set when the requested external mode could not be honored. */
   externalDowngraded?: ExternalDowngrade | null
 }

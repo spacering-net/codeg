@@ -527,6 +527,25 @@ describe("inferLiveToolName meta.claudeCode.toolName override", () => {
         meta: { "x.ai/tool": { name: "use_tool" } },
       })
     ).toBe("cancel_delegation")
+    // steer_delegation's {task_id, message} is read the same way.
+    expect(
+      inferLiveToolName({
+        title: "codeg-mcp__steer_delegation",
+        kind: "other",
+        rawInput: JSON.stringify({ task_id: "t1", message: "use v2" }),
+        meta: { "x.ai/tool": { name: "use_tool" } },
+      })
+    ).toBe("steer_delegation")
+    expect(
+      inferLiveToolName({
+        title: "mcp__codeg-mcp__steer_delegation",
+        kind: "other",
+        rawInput: JSON.stringify({ task_id: "t1", message: "use v2" }),
+        meta: {
+          claudeCode: { toolName: "mcp__codeg-mcp__steer_delegation" },
+        },
+      })
+    ).toBe("steer_delegation")
     // Siblings stay correct too.
     expect(
       inferLiveToolName({

@@ -326,7 +326,7 @@ fn page_copy_readonly(src: &Path, dest: &Path) -> Result<(), rusqlite::Error> {
         src,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.backup(rusqlite::DatabaseName::Main, dest, None)
+    conn.backup(rusqlite::MAIN_DB, dest, rusqlite::backup::NO_PROGRESS)
 }
 
 /// Byte-level identity of a store *group*, used to prove the main file and its
@@ -451,7 +451,7 @@ fn recover_on_private_copy(
 fn recover_and_page_copy(copy_db: &Path, dest: &Path) -> Result<(), rusqlite::Error> {
     let _ = std::fs::remove_file(dest);
     let conn = Connection::open(copy_db)?;
-    conn.backup(rusqlite::DatabaseName::Main, dest, None)
+    conn.backup(rusqlite::MAIN_DB, dest, rusqlite::backup::NO_PROGRESS)
 }
 
 /// Scan a (plaintext) backup ZIP for external entries whose live target already
@@ -472,13 +472,18 @@ fn scan_external_conflicts_with_sources(
     let mut conflicts = Vec::new();
     for i in 0..ar.len() {
         let entry = ar.by_index(i).map_err(|_| unknown_format_error())?;
-        if entry.is_dir() {
-            continue;
-        }
-        let Some(rel) = entry.enclosed_name() else {
+        // The name as stored, judged as restore judges it
+        // (`archive::extract_all`): one this system cannot use is skipped
+        // there, so it can conflict with nothing here. A directory entry
+        // (trailing `/`) has an empty last segment and is passed over too —
+        // `entry.is_dir()` would also take a Unix file whose name ends in `\`.
+        let Ok(name) = entry.name() else {
             continue;
         };
-        let rel_str = to_slash(&rel);
+        let rel_str = name.into_owned();
+        if super::archive::host_rel_path(&rel_str).is_none() {
+            continue;
+        }
         let Some((agent, base, target)) = map_external_to_target(&rel_str, sources) else {
             continue;
         };
@@ -539,21 +544,48 @@ pub struct ExternalRestoreReport {
 /// Write already-extracted `external/<agent>/…` files from `staged_external`
 /// back to their original CLI locations, honoring `policy`. Never overwrites a
 /// conflicting file under `SkipExisting`.
+///
+/// `unextracted` lists the archive entries staging skipped because their names
+/// cannot be files on this system (`archive::extract_all`): they are absent
+/// from `staged_external` but were in the archive, which matters to the checks
+/// below that ask what the archive carried.
 pub fn restore_external_from_staging(
     staged_external: &Path,
+    unextracted: &[String],
     policy: ConflictPolicy,
     cancel: &CancellationToken,
 ) -> Result<ExternalRestoreReport, AppCommandError> {
-    restore_external_with_sources(staged_external, &external_transcript_sources(), policy, cancel)
+    restore_external_with(
+        staged_external,
+        &external_transcript_sources(),
+        unextracted,
+        policy,
+        cancel,
+    )
 }
 
+#[cfg(test)]
 fn restore_external_with_sources(
     staged_external: &Path,
     sources: &[ExternalSource],
     policy: ConflictPolicy,
     cancel: &CancellationToken,
 ) -> Result<ExternalRestoreReport, AppCommandError> {
+    restore_external_with(staged_external, sources, &[], policy, cancel)
+}
+
+fn restore_external_with(
+    staged_external: &Path,
+    sources: &[ExternalSource],
+    unextracted: &[String],
+    policy: ConflictPolicy,
+    cancel: &CancellationToken,
+) -> Result<ExternalRestoreReport, AppCommandError> {
     let mut report = ExternalRestoreReport::default();
+    // Lowercased: on a case-insensitive staging volume `Run/` and `run/` from
+    // the archive land in one directory, and the walk below spells it however
+    // the first one did. Over-matching only refuses more, which is safe.
+    let unextracted: HashSet<String> = unextracted.iter().map(|n| n.to_lowercase()).collect();
 
     for entry in walkdir::WalkDir::new(staged_external).follow_links(false) {
         if cancel.is_cancelled() {
@@ -597,7 +629,11 @@ fn restore_external_with_sources(
         // header does not record the current WAL's salt), so refuse: the live
         // store keeps its own good copy, and SideLocation hands the raw files
         // over for the user to decide about.
-        if sqlite_store && sidecar_of(entry.path(), "-wal").exists() {
+        // The `-wal` counts as packed when staging skipped it for its name (it
+        // is one character longer, so it can be the only one over a length
+        // limit): the pair is just as unprovable, only half of it is missing.
+        let wal_unextracted = unextracted.contains(&format!("{archive_path}-wal").to_lowercase());
+        if sqlite_store && (sidecar_of(entry.path(), "-wal").exists() || wal_unextracted) {
             report.refused.push(RefusedExternal {
                 archive_path,
                 target_path: target.to_string_lossy().into_owned(),
@@ -2179,6 +2215,41 @@ mod tests {
             RefusalReason::LegacyUnprovableSqlitePair
         );
         assert!(report.refused[0].archive_path.ends_with("store.db"));
+    }
+
+    /// Staging skipped the pair's `-wal` for its name, so only the `.db` was
+    /// extracted: the pair is still refused, not restored half.
+    #[test]
+    fn legacy_pair_with_an_unextracted_wal_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("external");
+        let chats = staged.join("cursor").join("abc");
+        std::fs::create_dir_all(&chats).unwrap();
+        std::fs::write(chats.join("store.db"), b"ARCHIVE-DB").unwrap();
+
+        let live_root = dir.path().join("live");
+        let live_db = live_root.join("abc").join("store.db");
+        std::fs::create_dir_all(live_db.parent().unwrap()).unwrap();
+        std::fs::write(&live_db, b"MINE").unwrap();
+
+        let sources = vec![sqlite_dir_source("cursor", live_root.clone())];
+        // Spelled as the archive had it; staging merged it into `abc/`.
+        let unextracted = vec!["external/cursor/ABC/store.db-wal".to_string()];
+        let report = restore_external_with(
+            &staged,
+            &sources,
+            &unextracted,
+            ConflictPolicy::Overwrite,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(std::fs::read(&live_db).unwrap(), b"MINE");
+        assert_eq!(report.refused.len(), 1, "{report:?}");
+        assert_eq!(
+            report.refused[0].reason,
+            RefusalReason::LegacyUnprovableSqlitePair
+        );
     }
 
     /// The refusal is per entry, not per source: a store in the same legacy

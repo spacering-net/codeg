@@ -527,6 +527,7 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                 // one, so nothing may be appended to its trailing block.
                 user_prose_open = false;
             }
+            EntryKind::SteerRejected => {}
             EntryKind::TurnEnd => {
                 if let Some(p) = pending.as_mut() {
                     // After a steer, the part being closed started at the
@@ -1169,6 +1170,7 @@ mod tests {
             k,
             p,
             steer: false,
+            steer_id: None,
         }
     }
 

@@ -4347,7 +4347,6 @@
         "expand": "展開",
         "currentMessage": "現在のメッセージ",
         "scrollToCurrent": "現在のメッセージ（#{ordinal}）へスクロール",
-        "running": "実行中",
         "total": "全 {count} 件"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "作業タスクを作成中",
         "resumeDelegation": "タスク {task} を再開中",
         "resumeDelegationNoId": "委任タスクを再開中",
+        "steerDelegation": "委任タスクをステアリング：{message}",
+        "steerDelegationNoMessage": "委任タスクをステアリング中",
         "promptLabel": "プロンプト",
         "attachmentsLabel": "添付ファイル",
         "ackRecorded": "作業タスクに記録しました",
@@ -4474,6 +4475,7 @@
         "compacted": "コンテキストを圧縮しました",
         "compactedTokens": "コンテキストを圧縮 · {before} → {after} トークン",
         "failed": "コンテキストの圧縮に失敗しました",
+        "cancelled": "コンテキスト圧縮をキャンセルしました",
         "summary": "要約",
         "triggerManual": "手動で実行",
         "triggerAutomatic": "自動で実行",
@@ -5571,6 +5573,8 @@
         "skipped": "既存のファイル {count} 件をそのまま残しました",
         "refused": "{count} 件のセッションデータベースは書き戻されませんでした",
         "refusedHint": "古いバックアップのもので、データベースと先行書き込みログが別々に保存されており、両者が対応することを証明できません。既存のデータベースは変更していません — 別フォルダーへの復元を選べば元のファイルを取得できます。",
+        "unsupportedNames": "ファイル名がこのシステムで使えないため、{count} 件のファイルは復元されませんでした",
+        "unsupportedNamesHint": "別の OS でバックアップされたファイルで、このシステムでは使えない文字（\\ や : など）が名前に含まれています。それ以外は通常どおり復元されます。",
         "restartNow": "今すぐ再起動",
         "later": "あとで"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "バックアップアーカイブが破損しています。",
         "unknownFormat": "このファイルは認識可能な codeg バックアップではありません。",
         "newerVersion": "このバックアップは codeg {backupVersion} で作成されており、現在のバージョン（{appVersion}）より新しいです。",
-        "alreadyPending": "適用待ちの復元が既にあります。先に再起動して適用してから、新しい復元を準備してください。"
+        "alreadyPending": "適用待ちの復元が既にあります。先に再起動して適用してから、新しい復元を準備してください。",
+        "unsupportedNames": "このバックアップには、このシステムで使えない名前のファイルが {limit} 件を超えて含まれているため、ここでは復元できません。"
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "エージェントが自己完結したサブタスクを別のエージェントに渡し、そちらが自分のセッションで実行して結果を返せるようにします。入れ子の深さや担当エージェントなど、残りの設定はすぐ上のセクションです。"
     },
     "feedback": {
-      "label": "ライブフィードバック",
+      "label": "ライブフィードバック（ステアリング）",
       "short": "実行を止めずに補足を送れます。",
       "hint": "作業中のエージェントにメモや修正を送れます。即時ステアリングに対応したエージェントでは、メモは実行中のターンへ即座に挿入されます。それ以外のエージェントはフィードバック確認ツールで読み取りますが、通常はプロンプトで言及した場合にのみ確認します。例：「ライブフィードバックを定期的に確認して」とメッセージに追加してください。"
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "トークン使用量の表示",
-    "tabUsage": "使用量",
     "tabLimits": "上限",
     "readoutLabel": "上限の表示方法",
     "readoutUsed": "使用済み",
@@ -13662,6 +13665,8 @@
     "refreshAll": "すべて更新",
     "refresh": "更新",
     "refreshManual": "今すぐ確認（Google 側で上限が 1 回更新されます）",
+    "refreshWaitSeconds": "確認したばかりです。{seconds} 秒後に再度更新できます。",
+    "refreshWaitMinutes": "確認したばかりです。{minutes} 分後に再度更新できます。",
     "settingsTitle": "上限の設定",
     "badgeProvider": "モデルプロバイダー",
     "badgeLive": "ライブ",
@@ -13707,7 +13712,6 @@
     "notFetched": "まだ確認していません。",
     "notFetchedManual": "更新を押すと確認します。確認のたびに Google 側で上限が 1 回更新されます。",
     "naTitle": "上限情報なし",
-    "naHint": "これらの有効なエージェントは上限を取得できません。",
     "na": {
       "apiKey": "API キーまたはゲートウェイ（{var}）を使用しており、サブスクリプション上限は消費しません",
       "providerWithoutBalance": "モデルプロバイダー「{name}」に紐付いていますが、確認済みの残高 API がありません",
@@ -13740,8 +13744,8 @@
     "relMinutes": "{minutes} 分後",
     "viewLimits": "上限を表示",
     "summaryTitle": "サブスクリプションの利用枠",
-    "summaryLabel": "サブスクリプションの利用枠 — 利用枠タブを開く",
-    "openLimitsPage": "利用枠タブを開く",
+    "summaryLabel": "サブスクリプションの利用枠 — 利用枠ページを開く",
+    "openLimitsPage": "利用枠ページを開く",
     "viewAllLimits": "すべての利用枠を見る",
     "composerReset": "{window}・{time} にリセット",
     "statusBarTitle": "ステータスバーに概要を表示",

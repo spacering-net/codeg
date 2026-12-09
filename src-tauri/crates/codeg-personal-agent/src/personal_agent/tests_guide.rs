@@ -138,7 +138,7 @@ async fn running_work_takes_guidance_into_its_turn_when_its_agent_can() {
     let (id, mut rx, st, _) = running_round(&engine, &tmp, "g-2").await;
     {
         let mut s = st.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.agent_info = Some(("claude-agent-acp".into(), "0.101.0".into()));
     }
     let n = st.read().await.turns_completed;

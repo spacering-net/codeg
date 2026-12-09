@@ -61,6 +61,7 @@ function report(
     live_at: null,
     refresh: "auto",
     retry_at: null,
+    next_read_at: null,
     fetching: false,
     rejections: [],
   }
@@ -100,7 +101,7 @@ describe("UsageLimitsStatusSummary", () => {
     h.agents.mockResolvedValue([])
     localStorage.clear()
     useUsageLimitsStore.setState({ snapshot: null })
-    useUsageViewPrefs.setState({ tab: "usage", readout: "used" })
+    useUsageViewPrefs.setState({ readout: "used" })
   })
 
   it("lists the accounts in the agents' order; a click opens the bubble", async () => {
@@ -133,10 +134,9 @@ describe("UsageLimitsStatusSummary", () => {
     expect(h.setRoute).not.toHaveBeenCalled()
 
     await userEvent.click(
-      screen.getByRole("button", { name: "Open the Limits tab" })
+      screen.getByRole("button", { name: "Open the limits page" })
     )
-    expect(useUsageViewPrefs.getState().tab).toBe("limits")
-    expect(h.setRoute).toHaveBeenCalledWith("tokenUsage")
+    expect(h.setRoute).toHaveBeenCalledWith("usageLimits")
   })
 
   it("puts an extension's account after the agents' and names it by its source", async () => {
@@ -179,7 +179,7 @@ describe("UsageLimitsStatusSummary", () => {
     expect(accounts[3]).toHaveTextContent("Weekly quota")
   })
 
-  it("says Limits without accounts, opens the tab, and keeps looking for logins", async () => {
+  it("says Limits without accounts, opens the page, and keeps looking for logins", async () => {
     const empty = { ...snapshotWith(true), reports: [] }
     h.snapshot.mockResolvedValue(empty)
     h.refresh.mockResolvedValue(empty)
@@ -189,8 +189,7 @@ describe("UsageLimitsStatusSummary", () => {
     expect(summary).toHaveTextContent("Limits")
 
     await userEvent.click(summary)
-    expect(useUsageViewPrefs.getState().tab).toBe("limits")
-    expect(h.setRoute).toHaveBeenCalledWith("tokenUsage")
+    expect(h.setRoute).toHaveBeenCalledWith("usageLimits")
   })
 
   it("is gone, and asks for no reads, when switched off", async () => {

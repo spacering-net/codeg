@@ -156,7 +156,7 @@ mod tests {
 
     async fn kind_of(conn: &sea_orm::DatabaseConnection, table: &str, id: i32) -> String {
         let row = conn
-            .query_one(sql(&format!("SELECT kind FROM {table} WHERE id = {id}")))
+            .query_one_raw(sql(&format!("SELECT kind FROM {table} WHERE id = {id}")))
             .await
             .expect("query")
             .expect("row");
@@ -186,14 +186,14 @@ mod tests {
 
         let folder_cols = "(id, name, path, last_opened_at, created_at, updated_at, \
                            is_open, sort_order, color, is_chat)";
-        conn.execute(sql(&format!(
+        conn.execute_raw(sql(&format!(
             "INSERT INTO folder {folder_cols} VALUES \
              (1, 'repo', '/tmp/repo', '2026-01-01 00:00:00', '2026-01-01 00:00:00', \
               '2026-01-01 00:00:00', 1, 1, 'inherit', 0)"
         )))
         .await
         .expect("regular folder");
-        conn.execute(sql(&format!(
+        conn.execute_raw(sql(&format!(
             "INSERT INTO folder {folder_cols} VALUES \
              (2, 'Chat', '/tmp/chat', '2026-01-01 00:00:00', '2026-01-01 00:00:00', \
               '2026-01-01 00:00:00', 1, 2, 'inherit', 1)"
@@ -204,7 +204,7 @@ mod tests {
         let conv_cols = "(id, folder_id, agent_type, status, message_count, \
                          title_locked, created_at, updated_at, parent_id)";
         // regular conversation in the regular folder
-        conn.execute(sql(&format!(
+        conn.execute_raw(sql(&format!(
             "INSERT INTO conversation {conv_cols} VALUES \
              (1, 1, 'claude_code', 'completed', 0, 0, '2026-01-01 00:00:00', \
               '2026-01-01 00:00:00', NULL)"
@@ -212,7 +212,7 @@ mod tests {
         .await
         .expect("regular conversation");
         // top-level chat conversation in the chat folder
-        conn.execute(sql(&format!(
+        conn.execute_raw(sql(&format!(
             "INSERT INTO conversation {conv_cols} VALUES \
              (2, 2, 'claude_code', 'completed', 0, 0, '2026-01-01 00:00:00', \
               '2026-01-01 00:00:00', NULL)"
@@ -220,7 +220,7 @@ mod tests {
         .await
         .expect("chat conversation");
         // delegation child living in the chat folder (delegate wins over chat)
-        conn.execute(sql(&format!(
+        conn.execute_raw(sql(&format!(
             "INSERT INTO conversation {conv_cols} VALUES \
              (3, 2, 'codex', 'completed', 0, 0, '2026-01-01 00:00:00', \
               '2026-01-01 00:00:00', 2)"
@@ -238,7 +238,7 @@ mod tests {
 
         // is_chat is gone from folder
         let row = conn
-            .query_one(sql("SELECT COUNT(*) AS n FROM pragma_table_info('folder') \
+            .query_one_raw(sql("SELECT COUNT(*) AS n FROM pragma_table_info('folder') \
                             WHERE name = 'is_chat'"))
             .await
             .expect("pragma")

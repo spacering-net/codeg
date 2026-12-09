@@ -306,6 +306,7 @@ export function AskCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: row.body, at: row.created_at }}
     >
       <CardMessage
+        tone="amber"
         data-pa-ask={state}
         head={
           <>

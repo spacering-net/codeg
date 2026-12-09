@@ -1079,7 +1079,7 @@ pub(super) async fn remove_timeline_items(
         .into_query();
     query.returning_col(extension_timeline_items::Column::ConversationId);
     let statement = ctx.db.get_database_backend().build(&query);
-    let rows = match ctx.db.query_all(statement).await {
+    let rows = match ctx.db.query_all_raw(statement).await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(

@@ -4347,7 +4347,6 @@
         "expand": "펼치기",
         "currentMessage": "현재 메시지",
         "scrollToCurrent": "현재 메시지(#{ordinal})로 스크롤",
-        "running": "진행 중",
         "total": "총 {count}개"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "작업 항목 생성 중",
         "resumeDelegation": "작업 {task} 재개 중",
         "resumeDelegationNoId": "위임 작업 재개 중",
+        "steerDelegation": "위임 작업 스티어링: {message}",
+        "steerDelegationNoMessage": "위임 작업 스티어링 중",
         "promptLabel": "프롬프트",
         "attachmentsLabel": "첨부 파일",
         "ackRecorded": "작업 항목에 기록됨",
@@ -4474,6 +4475,7 @@
         "compacted": "컨텍스트 압축 완료",
         "compactedTokens": "컨텍스트 압축 완료 · {before} → {after} 토큰",
         "failed": "컨텍스트 압축 실패",
+        "cancelled": "컨텍스트 압축이 취소됨",
         "summary": "요약",
         "triggerManual": "수동 실행",
         "triggerAutomatic": "자동 실행",
@@ -5571,6 +5573,8 @@
         "skipped": "기존 파일 {count}개를 그대로 두었습니다",
         "refused": "세션 데이터베이스 {count}개를 기록하지 않았습니다",
         "refusedHint": "데이터베이스와 선행 기록 로그를 따로 저장하던 이전 백업에서 온 것으로, 둘이 서로 맞는지 증명할 수 없습니다. 기존 데이터베이스는 그대로 두었습니다 — 별도 폴더로 복원하면 원본 파일을 받을 수 있습니다.",
+        "unsupportedNames": "파일 이름을 이 시스템에서 사용할 수 없어 파일 {count}개를 복원하지 않았습니다",
+        "unsupportedNamesHint": "다른 운영 체제에서 백업된 파일로, 이 시스템에서 허용하지 않는 문자(\\ 또는 : 등)가 이름에 들어 있습니다. 나머지는 평소대로 복원됩니다.",
         "restartNow": "지금 재시작",
         "later": "나중에"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "백업 아카이브가 손상되었습니다.",
         "unknownFormat": "이 파일은 인식할 수 있는 codeg 백업이 아닙니다.",
         "newerVersion": "이 백업은 codeg {backupVersion}에서 만들어졌으며 현재 버전({appVersion})보다 최신입니다.",
-        "alreadyPending": "적용 대기 중인 복원이 이미 있습니다. 먼저 다시 시작해 적용한 뒤 새 복원을 준비하세요."
+        "alreadyPending": "적용 대기 중인 복원이 이미 있습니다. 먼저 다시 시작해 적용한 뒤 새 복원을 준비하세요.",
+        "unsupportedNames": "이 백업에는 이 시스템에서 사용할 수 없는 이름의 파일이 {limit}개를 넘게 있어 여기서는 복원할 수 없습니다."
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "에이전트가 독립적인 하위 작업을 다른 에이전트에게 넘기고, 그 에이전트가 자신의 세션에서 처리한 뒤 결과를 돌려주도록 합니다. 중첩 깊이나 실행할 에이전트 같은 나머지 설정은 바로 위 섹션에 있습니다."
     },
     "feedback": {
-      "label": "라이브 피드백",
+      "label": "라이브 피드백 (스티어링)",
       "short": "실행을 끊지 않고 메모를 덧붙입니다.",
       "hint": "에이전트가 작업하는 동안 메모와 수정 사항을 보낼 수 있습니다. 즉시 삽입을 지원하는 에이전트는 실행 중인 턴에 메모가 바로 삽입됩니다. 그 외 에이전트는 피드백 확인 도구로 읽는데, 보통 프롬프트에서 언급할 때만 확인합니다. 예: 메시지에 \"실시간 피드백을 정기적으로 확인해\"를 추가하세요."
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "토큰 사용량 보기",
-    "tabUsage": "사용량",
     "tabLimits": "한도",
     "readoutLabel": "한도 표시 방식",
     "readoutUsed": "사용",
@@ -13662,6 +13665,8 @@
     "refreshAll": "모두 새로 고침",
     "refresh": "새로 고침",
     "refreshManual": "지금 확인(Google 쪽 할당량이 한 번 새로 고쳐짐)",
+    "refreshWaitSeconds": "방금 확인했습니다. {seconds}초 후에 다시 새로 고칠 수 있습니다.",
+    "refreshWaitMinutes": "방금 확인했습니다. {minutes}분 후에 다시 새로 고칠 수 있습니다.",
     "settingsTitle": "한도 설정",
     "badgeProvider": "모델 제공자",
     "badgeLive": "실시간",
@@ -13707,7 +13712,6 @@
     "notFetched": "아직 확인하지 않았습니다.",
     "notFetchedManual": "새로 고침을 눌러 확인하세요. 확인할 때마다 Google 쪽 할당량이 한 번 새로 고쳐집니다.",
     "naTitle": "한도 정보 없음",
-    "naHint": "활성화된 이 에이전트들은 한도를 읽을 수 없습니다.",
     "na": {
       "apiKey": "API 키 또는 게이트웨이({var})를 사용하므로 구독 한도를 쓰지 않습니다",
       "providerWithoutBalance": "모델 제공자 “{name}”에 연결되어 있지만 확인된 잔액 API가 없습니다",
@@ -13740,8 +13744,8 @@
     "relMinutes": "{minutes}분 후",
     "viewLimits": "한도 보기",
     "summaryTitle": "구독 한도",
-    "summaryLabel": "구독 한도 — 한도 탭 열기",
-    "openLimitsPage": "한도 탭 열기",
+    "summaryLabel": "구독 한도 — 한도 페이지 열기",
+    "openLimitsPage": "한도 페이지 열기",
     "viewAllLimits": "모든 한도 보기",
     "composerReset": "{window} · {time} 재설정",
     "statusBarTitle": "상태 표시줄에 요약 표시",

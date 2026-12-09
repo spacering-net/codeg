@@ -25,7 +25,9 @@
 //! So an engine asks [`should_hold`] at its turn's end, and when the answer is
 //! yes it leaves the connection up and awaits [`wait_until_settled`]: the run
 //! settles once nothing is running and nothing has moved for [`HOLD_QUIET`],
-//! when the cap runs out ([`HoldTiming::from_env`]), when the caller stops the
+//! when nothing has moved for the whole cap ([`HoldTiming::from_env`]) — a
+//! task's output moves it, so a long run that keeps writing is waited for —
+//! when the caller stops the
 //! wait, or when the connection goes away by itself.
 
 use std::collections::HashSet;
@@ -58,7 +60,7 @@ pub const HOLD_QUIET: Duration = Duration::from_secs(15);
 const AUTONOMOUS_TURN_TASK_TYPE: &str = "turn";
 
 /// The clock of a hold: how often it looks, how long it must stay quiet, and
-/// the longest it may last.
+/// the longest it may go with nothing moving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoldTiming {
     pub poll: Duration,
@@ -112,16 +114,27 @@ pub fn busy_label(reason: ConnectionBusy) -> &'static str {
     }
 }
 
+/// [`TurnEndProbe::activity`]: the watcher's clock, the async-task table's,
+/// and the newest async-task output.
+pub type ActivityClocks = (
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+    Option<DateTime<Utc>>,
+);
+
 /// What a connection is doing after its turn ended, read in one go.
 #[derive(Debug, Clone)]
 pub struct TurnEndProbe {
     /// The first reason the run must not settle yet (see [`turn_end_blocker`]).
     pub blocker: Option<ConnectionBusy>,
-    /// The two clocks the agent's background reports move: the transcript
-    /// watcher's and the async-task table's. A change between two looks is
-    /// activity even when nothing is running at either instant — a background
-    /// task's terminal frame, say, just before the turn that reads it opens.
-    pub activity: (Option<DateTime<Utc>>, Option<DateTime<Utc>>),
+    /// The clocks the agent's background work moves: the transcript
+    /// watcher's (which a task's output moves too), the async-task table's,
+    /// and the newest output a running async-task row wrote
+    /// ([`SessionState::latest_async_task_output`]). A change between two
+    /// looks is activity even when nothing is running at either instant — a
+    /// background task's terminal frame, say, just before the turn that reads
+    /// it opens.
+    pub activity: ActivityClocks,
     /// See [`SessionState::last_background_reply`].
     pub last_background_reply: Option<(DateTime<Utc>, String)>,
     /// When the connection's last turn ended
@@ -294,7 +307,11 @@ pub fn probe(
     }
     Some(TurnEndProbe {
         blocker: turn_end_blocker(state, agent_type, now, child_live),
-        activity: (state.background_activity_at, state.async_task_activity_at),
+        activity: (
+            state.background_activity_at,
+            state.async_task_activity_at,
+            state.latest_async_task_output(),
+        ),
         last_background_reply: state.last_background_reply.clone(),
         last_turn: state
             .last_turn_completed_at
@@ -487,7 +504,11 @@ pub async fn wait_until_settled(
     timing: HoldTiming,
     stop: &CancellationToken,
 ) -> HoldResult {
-    let started = tokio::time::Instant::now();
+    // The cap counts from the last time the agent's background reports moved
+    // (the hold's start, at first), not from the start: a run that keeps
+    // working is waited for however long it takes, and only one that has
+    // shown nothing for the whole window times out.
+    let mut last_moved = tokio::time::Instant::now();
     let mut quiet_since: Option<tokio::time::Instant> = None;
     let mut last: Option<TurnEndProbe> = None;
     loop {
@@ -513,6 +534,9 @@ pub async fn wait_until_settled(
             .as_ref()
             .is_some_and(|prev| prev.activity != probe.activity);
         let busy = probe.blocker.is_some() || moved;
+        if moved {
+            last_moved = now;
+        }
         last = Some(probe);
         if busy {
             quiet_since = None;
@@ -522,7 +546,7 @@ pub async fn wait_until_settled(
                 last,
             };
         }
-        if now.duration_since(started) >= timing.cap {
+        if now.duration_since(last_moved) >= timing.cap {
             return HoldResult {
                 outcome: HoldOutcome::TimedOut,
                 last,
@@ -823,6 +847,89 @@ mod tests {
         assert_eq!(result.leftover(), ["run dev".to_string()]);
     }
 
+    /// The cap counts from the last sign of work, not from the hold's start: a
+    /// run whose background work keeps reporting is waited for past it, and
+    /// times out one cap after it went quiet.
+    #[tokio::test(start_paused = true)]
+    async fn the_cap_counts_from_the_last_sign_of_work() {
+        let manager = connection(AgentType::ClaudeCode).await;
+        apply(&manager, delta("dev", "shell", "running", true)).await;
+        let stop = CancellationToken::new();
+        let waiter = {
+            let manager = manager.clone_ref();
+            let stop = stop.clone();
+            tokio::spawn(
+                async move { wait_until_settled(&manager, CONN, timing(120), &stop).await },
+            )
+        };
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            apply(&manager, watcher(1)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(
+            !waiter.is_finished(),
+            "240 s in, past a 120 s cap, but it reported a minute ago"
+        );
+        let quiet_from = tokio::time::Instant::now() - Duration::from_secs(60);
+        let result = waiter.await.expect("waiter");
+        assert_eq!(result.outcome, HoldOutcome::TimedOut);
+        let waited = tokio::time::Instant::now().duration_since(quiet_from);
+        assert!(
+            waited >= Duration::from_secs(120)
+                && waited <= Duration::from_secs(120) + 3 * HOLD_POLL,
+            "times out one cap after the last report, took {waited:?}"
+        );
+    }
+
+    /// A running async-task row that only writes to its output file — no
+    /// frames after its announcement — is still work moving: the hold waits
+    /// past the cap while the file changes, and times out one cap after it
+    /// stopped.
+    #[tokio::test(start_paused = true)]
+    async fn an_async_task_writing_its_output_file_keeps_the_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("dev.output");
+        std::fs::write(&output, "").unwrap();
+        let manager = connection(AgentType::ClaudeCode).await;
+        let AcpEvent::AsyncTask { mut delta } = delta("dev", "shell", "running", true) else {
+            unreachable!()
+        };
+        delta.output_file_path = Some(output.display().to_string());
+        apply(&manager, AcpEvent::AsyncTask { delta }).await;
+        let stop = CancellationToken::new();
+        let waiter = {
+            let manager = manager.clone_ref();
+            let stop = stop.clone();
+            tokio::spawn(
+                async move { wait_until_settled(&manager, CONN, timing(120), &stop).await },
+            )
+        };
+        for written in 1..=3u64 {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&output)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(written))
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(
+            !waiter.is_finished(),
+            "240 s in, past a 120 s cap, but the file changed a minute ago"
+        );
+        let quiet_from = tokio::time::Instant::now() - Duration::from_secs(60);
+        let result = waiter.await.expect("waiter");
+        assert_eq!(result.outcome, HoldOutcome::TimedOut);
+        let waited = tokio::time::Instant::now().duration_since(quiet_from);
+        assert!(
+            waited >= Duration::from_secs(120)
+                && waited <= Duration::from_secs(120) + 3 * HOLD_POLL,
+            "times out one cap after the last write, took {waited:?}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stop_ends_the_wait_at_once() {
         let manager = connection(AgentType::ClaudeCode).await;
@@ -883,7 +990,7 @@ mod tests {
             outcome: HoldOutcome::Drained,
             last: Some(TurnEndProbe {
                 blocker: None,
-                activity: (None, None),
+                activity: (None, None, None),
                 last_background_reply: background.map(|(at, text)| (at, text.to_string())),
                 last_turn: turn.map(|(at, text)| (at, text.map(str::to_string))),
                 running: Vec::new(),

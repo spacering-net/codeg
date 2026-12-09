@@ -20049,7 +20049,8 @@ mod tests {
     async fn an_assistants_long_guidance_goes_as_a_new_turn_under_its_name() {
         let (engine, task_id, mut rx) = running_task_mid_turn().await;
         let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
-        state.write().await.native_steering_available = true;
+        state.write().await.native_steering =
+            Some(crate::acp::feedback::NativeSteering::SessionSteering);
         let long = "x".repeat(crate::acp::feedback::MAX_FEEDBACK_CHARS + 1);
         let guide = {
             let engine = Arc::clone(&engine);

@@ -681,6 +681,15 @@ pub enum AcpEvent {
         max_retries: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_delay_ms: Option<u64>,
+        /// `message` also streamed as reply text, which every reducer cuts out
+        /// of the live message (the same rule as
+        /// `SessionFailureRecord::echoed_in_reply`): Antigravity tells the
+        /// failure it is about to be asked to continue past as an ordinary
+        /// reply chunk, and the continued run's reply must not follow it.
+        /// Skipped from the wire when false, so the other agents' payloads
+        /// are unchanged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        echoed_in_reply: bool,
     },
     /// A JetBrains AIR typed session failure upsert (see
     /// [`SessionFailureRecord`]). Emitted verbatim for every VALID record the
@@ -961,6 +970,8 @@ pub enum AcpEvent {
         ids: Vec<String>,
         delivered_at: chrono::DateTime<chrono::Utc>,
     },
+    /// A native prompt was rejected after its optimistic submission.
+    FeedbackFailed { id: String, message: String },
     /// An agent called the `ask_user_question` MCP tool: one or more
     /// multiple-choice questions the user must answer before the (blocked) tool
     /// call returns. Broadcast so every client viewing this conversation renders

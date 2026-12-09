@@ -82,7 +82,7 @@ impl MigrationTrait for Migration {
         // folds ASCII; the service layer's check folds the rest, and this index
         // is the backstop for two writers racing past that check.
         let conn = manager.get_connection();
-        conn.execute(Statement::from_string(
+        conn.execute_raw(Statement::from_string(
             DbBackend::Sqlite,
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_tag_scope_name \
              ON conversation_tag (IFNULL(folder_id, 0), name COLLATE NOCASE)"

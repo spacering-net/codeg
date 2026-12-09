@@ -4347,7 +4347,6 @@
         "expand": "Expandir",
         "currentMessage": "Mensagem atual",
         "scrollToCurrent": "Rolar até a mensagem atual (#{ordinal})",
-        "running": "Em andamento",
         "total": "{count, plural, one {# mensagem} other {# mensagens}}"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "Criando uma tarefa de trabalho",
         "resumeDelegation": "Retomando a tarefa {task}",
         "resumeDelegationNoId": "Retomando uma tarefa delegada",
+        "steerDelegation": "Direcionando a tarefa delegada: {message}",
+        "steerDelegationNoMessage": "Direcionando uma tarefa delegada",
         "promptLabel": "Instrução",
         "attachmentsLabel": "Anexos",
         "ackRecorded": "Registrado na tarefa de trabalho",
@@ -4474,6 +4475,7 @@
         "compacted": "Contexto compactado",
         "compactedTokens": "Contexto compactado · {before} → {after} tokens",
         "failed": "Falha ao compactar o contexto",
+        "cancelled": "Compactação do contexto cancelada",
         "summary": "Resumo",
         "triggerManual": "Acionada manualmente",
         "triggerAutomatic": "Acionada automaticamente",
@@ -5571,6 +5573,8 @@
         "skipped": "{count} arquivo(s) existente(s) foram mantidos",
         "refused": "{count} banco(s) de dados de sessão não foram regravados",
         "refusedHint": "Vêm de um backup antigo que guardava o banco e o registro de escrita antecipada separadamente, e não é possível provar que correspondem. Seus bancos atuais ficaram intactos — restaure para uma pasta à parte para obter os arquivos originais.",
+        "unsupportedNames": "{count} arquivo(s) não foram restaurados porque seus nomes não podem ser usados neste sistema",
+        "unsupportedNamesHint": "Eles foram copiados em outro sistema operacional, cujos nomes de arquivo aceitam caracteres que este não aceita (como \\ ou :). Todo o resto é restaurado normalmente.",
         "restartNow": "Reiniciar agora",
         "later": "Depois"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "O arquivo de backup está corrompido.",
         "unknownFormat": "Este arquivo não é um backup do codeg reconhecido.",
         "newerVersion": "Este backup foi criado pelo codeg {backupVersion}, mais recente que esta versão ({appVersion}).",
-        "alreadyPending": "Já existe uma restauração preparada. Reinicie para aplicá-la antes de preparar outra."
+        "alreadyPending": "Já existe uma restauração preparada. Reinicie para aplicá-la antes de preparar outra.",
+        "unsupportedNames": "Mais de {limit} arquivos deste backup têm nomes que não podem ser usados neste sistema, então ele não pode ser restaurado aqui."
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "Permite que um agente passe uma subtarefa autônoma para outro agente, que a executa na própria sessão e devolve o resultado. O restante — quantos níveis de aninhamento, qual agente executa — está na seção logo acima."
     },
     "feedback": {
-      "label": "Feedback ao vivo",
+      "label": "Feedback ao vivo (Direcionamento)",
       "short": "Acrescenta notas sem interromper o turno.",
       "hint": "Envie notas e correções a um agente enquanto ele trabalha. Se o agente oferecer inserção instantânea, sua nota entra imediatamente no turno em andamento; caso contrário, o agente recebe uma ferramenta para verificar seu feedback — esses agentes normalmente só verificam quando você menciona isso no prompt, por exemplo, adicione \"verifique meu feedback ao vivo regularmente\" à sua mensagem."
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Visualizações de uso de tokens",
-    "tabUsage": "Uso",
     "tabLimits": "Limites",
     "readoutLabel": "Mostrar limites como",
     "readoutUsed": "Usado",
@@ -13662,6 +13665,8 @@
     "refreshAll": "Atualizar tudo",
     "refresh": "Atualizar",
     "refreshManual": "Verificar agora (atualiza a cota uma vez no Google)",
+    "refreshWaitSeconds": "Verificado há pouco. Atualize novamente em {seconds} s.",
+    "refreshWaitMinutes": "Verificado há pouco. Atualize novamente em {minutes} min.",
     "settingsTitle": "Configurações de limites",
     "badgeProvider": "Provedor de modelos",
     "badgeLive": "Ao vivo",
@@ -13707,7 +13712,6 @@
     "notFetched": "Ainda não verificado.",
     "notFetchedManual": "Toque em atualizar para verificar. Cada verificação atualiza a cota uma vez no Google.",
     "naTitle": "Sem informações de limite",
-    "naHint": "O codeg não consegue ler limites destes agentes ativados.",
     "na": {
       "apiKey": "Usa uma chave de API ou gateway ({var}), não limites de assinatura",
       "providerWithoutBalance": "Vinculado ao provedor de modelos “{name}”, que não tem um endpoint de saldo verificado",
@@ -13740,8 +13744,8 @@
     "relMinutes": "em {minutes} min",
     "viewLimits": "Ver limites",
     "summaryTitle": "Limites da assinatura",
-    "summaryLabel": "Limites da assinatura — abrir a aba Limites",
-    "openLimitsPage": "Abrir a aba Limites",
+    "summaryLabel": "Limites da assinatura — abrir a página de limites",
+    "openLimitsPage": "Abrir a página de limites",
     "viewAllLimits": "Ver todos os limites",
     "composerReset": "{window} · redefine às {time}",
     "statusBarTitle": "Mostrar um resumo na barra de status",

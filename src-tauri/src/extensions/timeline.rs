@@ -288,7 +288,7 @@ pub(crate) async fn delete_for_instance(
         .into_query();
     query.returning_col(extension_timeline_items::Column::ConversationId);
     let statement = conn.get_database_backend().build(&query);
-    let rows = conn.query_all(statement).await.map_err(db_error)?;
+    let rows = conn.query_all_raw(statement).await.map_err(db_error)?;
     let mut conversations = Vec::with_capacity(rows.len());
     for row in &rows {
         conversations.push(

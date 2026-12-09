@@ -116,6 +116,76 @@ describe("FileTree row chrome", () => {
       .find((row) => row.textContent === "file.ts")
     expect(fileRow).toHaveStyle({ paddingLeft: "calc(2.5rem)" })
   })
+
+  it("derives depth from nesting when the renderer passes none", () => {
+    // Trees built purely by nesting folders (changes, commit files, dialogs)
+    // get the same full-width rows and 1rem step as the depth-tracking file
+    // tab, instead of an inset wrapper that shrank every nested highlight.
+    render(
+      <FileTree expanded={new Set(["dir", "dir/sub"])}>
+        <FileTreeFolder path="dir" name="dir">
+          <FileTreeFolder path="dir/sub" name="sub">
+            <FileTreeFile path="dir/sub/file.ts" name="file.ts" />
+          </FileTreeFolder>
+        </FileTreeFolder>
+      </FileTree>
+    )
+
+    expect(screen.getByRole("button", { name: "dir" })).toHaveStyle({
+      paddingLeft: "calc(0.5rem)",
+    })
+    expect(screen.getByRole("button", { name: "sub" })).toHaveStyle({
+      paddingLeft: "calc(1.5rem)",
+    })
+    const fileRow = screen
+      .getAllByRole("treeitem")
+      .find((row) => row.textContent === "file.ts")
+    expect(fileRow).toHaveStyle({ paddingLeft: "calc(2.5rem)" })
+  })
+
+  it("hangs an expanded folder's guide line under its own chevron", () => {
+    // Row content starts at depth × 1rem + 0.5rem and the chevron's slot is
+    // 1rem wide, so its center — where the guide runs — is half a slot further,
+    // less half the 1px line.
+    render(
+      <FileTree expanded={new Set(["dir", "dir/sub"])}>
+        <FileTreeFolder path="dir" name="dir">
+          <FileTreeFolder path="dir/sub" name="sub">
+            <FileTreeFile path="dir/sub/file.ts" name="file.ts" />
+          </FileTreeFolder>
+        </FileTreeFolder>
+      </FileTree>
+    )
+
+    const guideOf = (name: string) => {
+      const item = screen
+        .getByRole("button", { name })
+        .closest("[role=treeitem]")
+      return item?.querySelector<HTMLElement>("[style*='--file-tree-guide-x']")
+    }
+    const dirGuide = guideOf("dir")
+    const subGuide = guideOf("sub")
+    expect(dirGuide?.className).toContain("before:bg-border")
+    expect(dirGuide?.style.getPropertyValue("--file-tree-guide-x")).toBe(
+      "calc(0 * 1rem + 1rem - 0.5px)"
+    )
+    expect(subGuide?.style.getPropertyValue("--file-tree-guide-x")).toBe(
+      "calc(1 * 1rem + 1rem - 0.5px)"
+    )
+  })
+
+  it("centers a file's icon in a slot as wide as the chevron", () => {
+    // Icons narrower than the chevron (a 14px commit-file icon) would otherwise
+    // sit left of the chevron's axis and pull the name left with them.
+    renderTree(false)
+    const [, fileItem] = screen.getAllByRole("treeitem")
+
+    expect(fileItem.firstElementChild).toHaveClass(
+      "size-4",
+      "justify-center",
+      "shrink-0"
+    )
+  })
 })
 
 describe("FileTree trailing row actions", () => {

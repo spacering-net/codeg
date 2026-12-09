@@ -812,6 +812,7 @@ const ReplyBubbleBody = memo(function ReplyBubbleBody({
     >
       {routineCard ? (
         <CardMessage
+          tone="teal"
           data-pa-reply-routine-card={routine.id ?? ""}
           aria-live={liveTurn ? "polite" : undefined}
           aria-busy={liveTurn || undefined}
@@ -1167,6 +1168,7 @@ const PartBubbleBody = memo(function PartBubbleBody({
     >
       {routineCard ? (
         <CardMessage
+          tone="teal"
           data-pa-reply-routine-card={routine.id ?? ""}
           aria-live={liveTurn ? "polite" : undefined}
           aria-busy={liveTurn || undefined}

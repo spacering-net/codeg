@@ -197,6 +197,7 @@ export function RoutineCard({ item }: { item: NoticeItem }) {
       }}
     >
       <CardMessage
+        tone="teal"
         data-pa-routine-card={what}
         data-pa-routine-card-state={state}
         head={

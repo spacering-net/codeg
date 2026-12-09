@@ -19,6 +19,7 @@
 //!   always comes back to "needs you" rather than to the pile it left.
 
 use chrono::Utc;
+use sea_orm::ExprTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, ConnectionTrait,

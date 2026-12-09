@@ -181,6 +181,7 @@ export function MemoryCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: row.body || null, at: row.created_at }}
     >
       <CardMessage
+        tone="violet"
         data-pa-memory-card={tidy ? undefined : state}
         data-pa-tidy-card={tidy ? state : undefined}
         head={

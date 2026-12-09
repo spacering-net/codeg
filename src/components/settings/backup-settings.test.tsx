@@ -334,6 +334,40 @@ describe("BackupSettings — restore", () => {
     await waitFor(() => expect(restartApp).toHaveBeenCalled())
   })
 
+  it("lists every file skipped for a name this system can't use", async () => {
+    const names = Array.from({ length: 20 }, (_, i) => `skills/n${i}:x.md`)
+    vi.mocked(stageRestoreWeb).mockResolvedValue({
+      needsRestart: true,
+      restartDelayMs: 0,
+      staged: {
+        stagingDir: "/data/.codeg-restore-staging/op1",
+        manifest: manifest(),
+        skippedConflicts: [],
+        skippedUnsupportedNames: names,
+      },
+    } as never)
+    renderSettings()
+    await openRestoreTab()
+    await selectBackup({
+      encrypted: false,
+      needsPassphrase: false,
+      manifest: manifest(),
+      compatible: true,
+    })
+    fireEvent.click(screen.getByRole("button", { name: t.restore.button }))
+    fireEvent.click(
+      await screen.findByRole("button", { name: t.restore.confirmAction })
+    )
+
+    expect(
+      await screen.findByText(/20 file\(s\) were not restored/)
+    ).toBeInTheDocument()
+    // All of them, not the first 20 the other lists stop at.
+    expect(screen.getByText("skills/n0:x.md")).toBeInTheDocument()
+    expect(screen.getByText("skills/n19:x.md")).toBeInTheDocument()
+    expect(restartApp).not.toHaveBeenCalled()
+  })
+
   it("does NOT poll health and reload when the restart request fails", async () => {
     vi.mocked(stageRestoreWeb).mockResolvedValue({
       needsRestart: true,

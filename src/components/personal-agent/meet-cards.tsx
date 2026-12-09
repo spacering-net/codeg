@@ -130,6 +130,7 @@ function MeetFrame({
       actions={{ rowId: row.id, text, at: row.created_at }}
     >
       <CardMessage
+        tone="rose"
         data-pa-notice={str(row.data, "state") ?? "open"}
         data-pa-meet={str(row.data, "purpose") ?? str(row.data, "notice")}
         head={
@@ -271,6 +272,7 @@ export function MeetNameCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: line, at: row.created_at }}
     >
       <CardMessage
+        tone="rose"
         data-pa-notice={state}
         data-pa-meet="meet"
         head={

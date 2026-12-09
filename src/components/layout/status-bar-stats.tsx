@@ -7,17 +7,16 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useRemoteConnection } from "@/contexts/remote-connection-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { STATUS_BAR_CAPSULE } from "@/components/usage-limits/status-bar-summary"
-import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { cn } from "@/lib/utils"
 
 /**
  * The workspace-stats cluster at the left end of the status bar.
  *
  * The conversation count doubles as the entry point to the Token Usage
- * dashboard's Usage tab — clicking it swaps the workbench route instead of
+ * dashboard — clicking it swaps the workbench route instead of
  * opening a popover, so the number is a door, not a dead end. The per-agent
  * breakdown the old popover held lives on that page in far richer form. The
- * limits summary beside it is the Limits tab's entry; both are capsules on
+ * limits summary beside it is the Subscription limits page's entry; both are capsules on
  * hover, as the SRN entry is.
  *
  * Both hover hints are native `title` attributes, not Radix tooltips: this is a
@@ -32,8 +31,6 @@ export function StatusBarStats() {
   // codeg-server); local windows have no RemoteConnection in context.
   const remoteConnection = useRemoteConnection()?.connection ?? null
   const { routeId, setRoute } = useWorkbenchRoute()
-  const tab = useUsageViewPrefs((s) => s.tab)
-  const setTab = useUsageViewPrefs((s) => s.setTab)
 
   return (
     // Clipped across, not down: short of room the limits entry gives way
@@ -54,15 +51,12 @@ export function StatusBarStats() {
       {stats && (
         <button
           type="button"
-          onClick={() => {
-            setTab("usage")
-            setRoute("tokenUsage")
-          }}
+          onClick={() => setRoute("tokenUsage")}
           title={t("openUsage")}
           className={cn(
             STATUS_BAR_CAPSULE,
             "shrink-0",
-            routeId === "tokenUsage" && tab === "usage" && "text-foreground"
+            routeId === "tokenUsage" && "text-foreground"
           )}
         >
           <ChartNoAxesColumn className="h-3 w-3" />

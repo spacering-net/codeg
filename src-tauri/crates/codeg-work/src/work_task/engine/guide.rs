@@ -283,7 +283,13 @@ impl TaskEngine {
         // The steer's admission handle when the steer was rerouted: the new
         // turn below supersedes it (plan §7.3).
         let mut rerouted_handle = None;
-        if steerable && state.read().await.native_steering_available {
+        if steerable
+            && state
+                .read()
+                .await
+                .native_steering
+                .is_some_and(crate::acp::feedback::NativeSteering::confirms_on_send)
+        {
             match self
                 .manager
                 .submit_feedback_for_turn(&conn_id, text.clone(), wire, None, PromptSource::task())
@@ -488,7 +494,11 @@ impl TaskEngine {
         };
         let (busy_now, native) = {
             let s = state.read().await;
-            (busy(&s), s.native_steering_available)
+            (
+                busy(&s),
+                s.native_steering
+                    .is_some_and(crate::acp::feedback::NativeSteering::confirms_on_send),
+            )
         };
         if busy_now {
             if !held(self.holds.lock().await.get(conn_id)) {

@@ -122,6 +122,20 @@ describe("parseFeedbackCheckOutcome", () => {
     expect(feedbackCheckHasContent(output)).toBe(true)
   })
 
+  it("parses the numbered list under the current wording too", () => {
+    const text =
+      "2 message(s) arrived while you were working — from the user, or, where marked, from the agent that delegated your task. Treat this as high-priority steering.\n1. first note\n2. [Message from the agent that delegated this task to you] second note\n"
+    expect(parseFeedbackCheckOutcome(text)).toEqual({
+      entries: [
+        { createdAt: null, text: "first note" },
+        {
+          createdAt: null,
+          text: "[Message from the agent that delegated this task to you] second note",
+        },
+      ],
+    })
+  })
+
   it("falls back to parsing the human-readable numbered list", () => {
     const text =
       "The user sent 2 message(s) while you were working. Treat this as high-priority steering.\n1. first note\n2. second note\n"

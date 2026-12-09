@@ -134,7 +134,7 @@ mod tests {
         let count = |db: &crate::db::AppDatabase| {
             let conn = db.conn.clone();
             async move {
-                conn.query_one(Statement::from_string(
+                conn.query_one_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     "SELECT count(*) AS n FROM folder".to_owned(),
                 ))

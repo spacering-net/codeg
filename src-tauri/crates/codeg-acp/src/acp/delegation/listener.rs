@@ -15,7 +15,9 @@ use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::RwLock;
 
-use crate::acp::delegation::broker::{DelegationBroker, StatusWait};
+use crate::acp::delegation::broker::{
+    not_steered_report, DelegationBroker, StatusWait, SteerTarget, PARENT_STEER_HEAD,
+};
 use crate::acp::browser_tools::{
     BrowserActOutcome, BrowserCaptureOutcome, BrowserConsoleOutcome, BrowserEvalOutcome,
     BrowserSnapshotOutcome, BrowserTabOutcome, BrowserTabsOutcome, BrowserToolAccess,
@@ -36,15 +38,16 @@ use crate::acp::delegation::transport::{
     BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerMessage, BrokerRequest,
     BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerResponse,
     BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest,
-    BrokerStatusRequest, BrokerSubmitResultRequest, BrokerTaskCompleteRequest,
-    BrokerTaskProgressRequest,
+    BrokerStatusRequest, BrokerSteerTaskRequest, BrokerSubmitResultRequest,
+    BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
 use crate::acp::delegation::assistants::assistant_not_found_message;
 use crate::acp::delegation::types::{
     delegation_target_from_args, DelegationRequest, DelegationTarget, DelegationTargetError,
     DelegationTaskReport, ResumeDelegationRequest, TaskStatus,
 };
-use crate::acp::feedback::{PendingFeedback, SessionFeedbackAccess};
+use crate::acp::error::AcpError;
+use crate::acp::feedback::{FeedbackStatus, PendingFeedback, SessionFeedbackAccess, MAX_FEEDBACK_CHARS};
 use crate::acp::question::{QuestionOutcome, SessionQuestionAccess};
 #[cfg(unix)]
 use crate::acp::scratch_dir::{is_inside_sweep_scope, SUN_PATH_CAP};
@@ -482,6 +485,7 @@ impl DelegationListener {
             }
             BrokerMessage::CancelTask(req) => report_response(self.process_cancel_task(req).await)?,
             BrokerMessage::ResumeTask(req) => report_response(self.process_resume_task(req).await)?,
+            BrokerMessage::SteerTask(req) => report_response(self.process_steer_task(req).await)?,
             BrokerMessage::Feedback(req) => {
                 // at-least-once delivery: READ pending notes (no mutation),
                 // WRITE the response, and COMMIT them delivered ONLY on a
@@ -955,6 +959,120 @@ impl DelegationListener {
                 external_handle: req.external_handle,
             })
             .await
+    }
+
+    /// Validate the token, resolve the caller's parent, and hand the message to
+    /// the task's running child. Backs the `steer_delegation` tool.
+    ///
+    /// The message rides the child's own live-feedback channel, headed by
+    /// [`PARENT_STEER_HEAD`] so the child can tell it from its user's words,
+    /// and the answer says how far it got: into the running turn, or queued
+    /// for the child's next `check_user_feedback`. A task with no turn to take
+    /// it is refused, never queued elsewhere — nothing interrupts the child to
+    /// make room.
+    async fn process_steer_task(&self, req: BrokerSteerTaskRequest) -> DelegationTaskReport {
+        let Some(entry) = self.tokens.lookup(&req.token).await else {
+            return unknown_report(&req.task_id);
+        };
+        // Same call-time identity restoration as `process_cancel_task`: the
+        // steer result is free-form report text, so on identity-less hosts
+        // this rename is the only thing that names the call.
+        let mut rename_input = serde_json::Map::new();
+        rename_input.insert(
+            "task_id".into(),
+            serde_json::Value::String(req.task_id.clone()),
+        );
+        rename_input.insert(
+            "message".into(),
+            serde_json::Value::String(req.message.clone()),
+        );
+        self.broker
+            .rewrite_identityless_tool_call(
+                &entry.parent_connection_id,
+                crate::acp::delegation::STEER_TOOL_REWRITE_TITLE,
+                serde_json::Value::Object(rename_input),
+            )
+            .await;
+        let parent_conversation_id = self
+            .parent_lookup
+            .current_conversation_id(&entry.parent_connection_id)
+            .await;
+        let (child_connection_id, report) = match self
+            .broker
+            .steer_target(
+                &entry.parent_connection_id,
+                parent_conversation_id,
+                &req.task_id,
+            )
+            .await
+        {
+            SteerTarget::Running {
+                child_connection_id,
+                report,
+            } => (child_connection_id, report),
+            SteerTarget::Refused(report) => return report,
+        };
+        let message = req.message.trim();
+        if message.is_empty() {
+            return not_steered_report(report, "the message is empty.");
+        }
+        // The head and the space after it count against the note's bound too.
+        let room = MAX_FEEDBACK_CHARS - PARENT_STEER_HEAD.chars().count() - 1;
+        if message.chars().count() > room {
+            return not_steered_report(
+                report,
+                &format!("the message is longer than {room} characters; shorten it."),
+            );
+        }
+        // On the message's first line, so a reader that takes notes a line
+        // at a time keeps it with the message.
+        let text = format!("{PARENT_STEER_HEAD} {message}");
+        let mut report = report;
+        match self
+            .feedback
+            .steer_delegated_child(&child_connection_id, text)
+            .await
+        {
+            Ok(item) => {
+                let how = match item.status {
+                    FeedbackStatus::Pending => {
+                        "Queued: the sub-agent sees it the next time it calls \
+                         check_user_feedback, which it may not do again before it finishes."
+                    }
+                    FeedbackStatus::Sent => {
+                        "Sent into the sub-agent's running turn; its agent confirms receipt \
+                         only later."
+                    }
+                    FeedbackStatus::Delivered | FeedbackStatus::Failed => {
+                        "Delivered into the sub-agent's running turn."
+                    }
+                };
+                report.message = Some(format!(
+                    "{how} It cannot reply to it; its result shows how it was taken. \
+                     Collect the result with get_delegation_status as before."
+                ));
+                report
+            }
+            Err(AcpError::NoActiveTurn) => not_steered_report(
+                report,
+                "the sub-agent has no turn able to take it right now: it may be finishing, \
+                 waiting on its background work, or waiting on a decision in Codeg. Wait for \
+                 its result, or try again shortly.",
+            ),
+            Err(AcpError::FeedbackDisabled) => not_steered_report(
+                report,
+                "this sub-agent cannot take messages while it runs: live feedback was off \
+                 when it started, and its agent takes nothing mid-turn.",
+            ),
+            Err(AcpError::ConnectionNotFound(_)) => not_steered_report(
+                report,
+                "the sub-agent's session has just ended; see get_delegation_status.",
+            ),
+            Err(AcpError::InvalidFeedback(why)) => {
+                not_steered_report(report, &format!("the message was rejected ({why})."))
+            }
+            Err(e) => not_steered_report(report, &format!("{e}.")),
+        }
     }
 
     /// Validate the token and resolve the `check_user_feedback` target: the
@@ -1943,6 +2061,10 @@ mod tests {
         items: tokio::sync::Mutex<Vec<PendingFeedback>>,
         read_conn: tokio::sync::Mutex<Option<String>>,
         committed: tokio::sync::Mutex<Vec<(String, Vec<String>)>>,
+        /// How a steer into a child lands: `None` answers `NoActiveTurn`.
+        steer_status: tokio::sync::Mutex<Option<crate::acp::feedback::FeedbackStatus>>,
+        /// Every (child connection, text) a steer was handed.
+        steered: tokio::sync::Mutex<Vec<(String, String)>>,
     }
     #[async_trait]
     impl SessionFeedbackAccess for StubFeedback {
@@ -1958,6 +2080,26 @@ mod tests {
                 .lock()
                 .await
                 .push((parent_connection_id.to_string(), ids));
+        }
+        async fn steer_delegated_child(
+            &self,
+            child_connection_id: &str,
+            text: String,
+        ) -> Result<crate::acp::feedback::FeedbackItem, crate::acp::error::AcpError> {
+            self.steered
+                .lock()
+                .await
+                .push((child_connection_id.to_string(), text.clone()));
+            let Some(status) = *self.steer_status.lock().await else {
+                return Err(crate::acp::error::AcpError::NoActiveTurn);
+            };
+            let mut item = crate::acp::feedback::FeedbackItem::new_pending(
+                "n-1".into(),
+                text,
+                chrono::Utc::now(),
+            );
+            item.status = status;
+            Ok(item)
         }
     }
 
@@ -2851,6 +2993,162 @@ mod tests {
         server_task.await.unwrap();
         assert_eq!(resp.outcome["status"], "canceled");
         assert_eq!(broker.pending_count().await, 0);
+    }
+
+    /// A listener over `broker` whose feedback access is `feedback`, with one
+    /// running delegation of `parent-conn` (child `child-conn`) already
+    /// started. Returns the listener and the task's id.
+    async fn steer_fixture(
+        feedback: Arc<StubFeedback>,
+    ) -> (Arc<DelegationBroker>, Arc<DelegationListener>, String) {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn".into())).await;
+        mock.queue_send(Ok(7)).await;
+        let broker = make_broker(mock.clone()).await;
+        let tokens = Arc::new(TokenRegistry::default());
+        for (token, parent) in [("tok", "parent-conn"), ("other-tok", "other-conn")] {
+            tokens
+                .register(
+                    token.into(),
+                    TokenEntry {
+                        agent_hosts_tools: false,
+                        parent_connection_id: parent.into(),
+                        working_dir: PathBuf::from("/tmp"),
+                    },
+                )
+                .await;
+        }
+        let ack = broker
+            .start_delegation(DelegationRequest {
+                parent_connection_id: "parent-conn".into(),
+                parent_conversation_id: 1,
+                parent_tool_use_id: "pt-1".into(),
+                agent_type: AgentType::Codex,
+                task: "do x".into(),
+                working_dir: None,
+                requested_working_dir: None,
+                external_handle: None,
+                assistant: None,
+                asked: None,
+            })
+            .await;
+        let task_id = ack.task_id.clone().unwrap();
+        let listener = DelegationListener::new(
+            broker.clone(),
+            tokens,
+            Arc::new(StaticParentLookup(Some(1))),
+            feedback,
+            Arc::new(StubQuestion::default()),
+            Arc::new(StubSessionInfo::default()),
+            Arc::new(StubTaskTools),
+            Arc::new(StubAuthoring::default()),
+            Arc::new(NoBrowserTabs),
+            Arc::new(NoComputerDesktop),
+            Arc::new(crate::acp::result_tool::NoResultTool),
+        );
+        (broker, listener, task_id)
+    }
+
+    async fn steer_over_listener(
+        listener: Arc<DelegationListener>,
+        token: &str,
+        task_id: &str,
+        message: &str,
+    ) -> serde_json::Value {
+        let (mut client, mut server) = duplex(64 * 1024);
+        let server_task = tokio::spawn(async move {
+            listener.serve_one(&mut server).await.unwrap();
+        });
+        let msg = BrokerMessage::SteerTask(BrokerSteerTaskRequest {
+            token: token.into(),
+            task_id: task_id.into(),
+            message: message.into(),
+        });
+        write_frame(&mut client, &msg).await.unwrap();
+        let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
+        server_task.await.unwrap();
+        resp.outcome
+    }
+
+    #[tokio::test]
+    async fn steer_task_reaches_the_running_child_with_the_head() {
+        let feedback = Arc::new(StubFeedback::default());
+        *feedback.steer_status.lock().await = Some(FeedbackStatus::Delivered);
+        let (_broker, listener, task_id) = steer_fixture(feedback.clone()).await;
+
+        let out = steer_over_listener(listener, "tok", &task_id, "  use the v2 API  ").await;
+        assert_eq!(out["status"], "running");
+        assert!(out["error_code"].is_null());
+        assert!(out["message"].as_str().unwrap().starts_with("Delivered"));
+        let steered = feedback.steered.lock().await.clone();
+        assert_eq!(
+            steered,
+            vec![(
+                "child-conn".to_string(),
+                format!("{PARENT_STEER_HEAD} use the v2 API")
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn steer_task_on_the_pull_channel_says_it_is_queued() {
+        let feedback = Arc::new(StubFeedback::default());
+        *feedback.steer_status.lock().await = Some(FeedbackStatus::Pending);
+        let (_broker, listener, task_id) = steer_fixture(feedback).await;
+
+        let out = steer_over_listener(listener, "tok", &task_id, "also cover the edge case").await;
+        assert_eq!(out["status"], "running");
+        let message = out["message"].as_str().unwrap();
+        assert!(message.starts_with("Queued"), "{message}");
+        assert!(message.contains("check_user_feedback"));
+    }
+
+    #[tokio::test]
+    async fn steer_task_without_a_turn_to_take_it_is_refused() {
+        // The stub answers `NoActiveTurn` when no status is seeded.
+        let feedback = Arc::new(StubFeedback::default());
+        let (_broker, listener, task_id) = steer_fixture(feedback).await;
+
+        let out = steer_over_listener(listener, "tok", &task_id, "stop and wait").await;
+        assert_eq!(out["status"], "running");
+        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
+        assert!(out["message"].as_str().unwrap().starts_with("Not delivered:"));
+    }
+
+    #[tokio::test]
+    async fn steer_task_refuses_a_canceled_task_without_touching_the_child() {
+        let feedback = Arc::new(StubFeedback::default());
+        let (broker, listener, task_id) = steer_fixture(feedback.clone()).await;
+        broker
+            .cancel_task_by_id("parent-conn", Some(1), &task_id)
+            .await;
+
+        let out = steer_over_listener(listener, "tok", &task_id, "carry on").await;
+        assert_eq!(out["status"], "canceled");
+        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
+        assert!(out["message"].as_str().unwrap().contains("canceled"));
+        assert!(feedback.steered.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn steer_task_of_another_parent_reads_unknown() {
+        let feedback = Arc::new(StubFeedback::default());
+        let (_broker, listener, task_id) = steer_fixture(feedback.clone()).await;
+
+        let out = steer_over_listener(listener, "other-tok", &task_id, "hello").await;
+        assert_eq!(out["status"], "unknown");
+        assert!(feedback.steered.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn steer_task_refuses_an_oversized_message_before_the_child() {
+        let feedback = Arc::new(StubFeedback::default());
+        let (_broker, listener, task_id) = steer_fixture(feedback.clone()).await;
+
+        let huge = "x".repeat(crate::acp::feedback::MAX_FEEDBACK_CHARS);
+        let out = steer_over_listener(listener, "tok", &task_id, &huge).await;
+        assert_eq!(out["error_code"], crate::acp::delegation::broker::NOT_STEERED_CODE);
+        assert!(feedback.steered.lock().await.is_empty());
     }
 
     #[tokio::test]

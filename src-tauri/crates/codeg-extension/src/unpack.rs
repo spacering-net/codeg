@@ -340,7 +340,7 @@ fn is_macos_zip_metadata(raw: &str, is_dir: bool) -> bool {
 /// Whether a zip entry is a directory: its name ends with a separator, or
 /// its Unix mode says so. Listing, the `__MACOSX/` check and unpacking all
 /// use this one rule.
-fn zip_entry_is_dir(file: &zip::read::ZipFile<'_>) -> bool {
+fn zip_entry_is_dir<R: io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> bool {
     file.is_dir()
         || file
             .unix_mode()
@@ -826,7 +826,8 @@ pub fn unpack_zip<R: Read + Seek>(
     for index in 0..archive.len() {
         extractor.check_cancel()?;
         let mut file = archive.by_index(index).map_err(archive_error)?;
-        let raw = file.name().to_owned();
+        // A name that is neither UTF-8 nor CP437 is no archive we can read.
+        let raw = file.name().map_err(archive_error)?.into_owned();
         let is_dir = zip_entry_is_dir(&file);
         if is_macos_zip_metadata(&raw, is_dir) {
             if !is_dir {
@@ -923,10 +924,11 @@ pub fn list_archive_entries(archive: &Path) -> Result<Vec<String>, UnpackError> 
             for index in 0..zip.len() {
                 let entry = zip.by_index(index).map_err(archive_error)?;
                 let is_dir = zip_entry_is_dir(&entry);
-                if is_macos_zip_metadata(entry.name(), is_dir) {
+                let raw = entry.name().map_err(archive_error)?;
+                if is_macos_zip_metadata(&raw, is_dir) {
                     continue;
                 }
-                let mut name = entry.name().replace('\\', "/");
+                let mut name = raw.replace('\\', "/");
                 if is_dir && !name.ends_with('/') {
                     name.push('/');
                 }

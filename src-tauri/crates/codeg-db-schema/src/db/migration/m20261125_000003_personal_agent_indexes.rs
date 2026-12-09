@@ -61,7 +61,7 @@ mod tests {
     use crate::db::migration::Migrator;
 
     async fn indexes(conn: &sea_orm::DatabaseConnection) -> usize {
-        conn.query_all(Statement::from_string(
+        conn.query_all_raw(Statement::from_string(
             DbBackend::Sqlite,
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN \
              ('idx_personal_agent_event_bot_kind_created', \

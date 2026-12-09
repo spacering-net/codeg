@@ -509,7 +509,7 @@ pub async fn database_catalog(
     static SLOT: Mutex<Option<CachedDatabaseCatalog>> = Mutex::new(None);
 
     let stamp_row = conn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "SELECT time_updated FROM kv WHERE key = ?",
             [key.into()],
@@ -526,7 +526,7 @@ pub async fn database_catalog(
     }
 
     let value_row = conn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "SELECT value FROM kv WHERE key = ?",
             [key.into()],

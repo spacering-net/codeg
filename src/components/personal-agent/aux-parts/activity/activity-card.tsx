@@ -526,6 +526,9 @@ export interface ActivityCardProps extends Omit<
   menu?: Omit<RowMenuProps, "details"> | null
   /** Just brought into view: marked a moment. */
   flash?: boolean
+  /** Its assistant's colour (`BotColor`, its face's): its main button
+   *  filled in it (globals.css), as in its conversation. */
+  face?: string | null
 }
 
 /** The buttons on a card's row: round, 24px tall as its "More", their
@@ -552,6 +555,7 @@ export function ActivityCard({
   quietActs = false,
   menu,
   flash = false,
+  face,
   className,
   ...props
 }: ActivityCardProps) {
@@ -564,6 +568,7 @@ export function ActivityCard({
       role="listitem"
       data-pa-shape="card"
       data-pa-state={state.tone}
+      data-pa-face={face ?? undefined}
       className={cn(
         // Flat on its group's card, a hairline under each but the last;
         // a little deeper while its "More" is open.

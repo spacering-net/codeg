@@ -125,6 +125,20 @@ describe("ContextCompactionCard", () => {
     expect(screen.getByText("Compacting context…")).toBeInTheDocument()
   })
 
+  it.each(["input-available", "output-available"] as const)(
+    "shows a cancelled compaction as cancelled in %s",
+    (state) => {
+      renderCard({
+        state,
+        meta: { contextCompaction: { version: 1, cancelled: true } },
+      })
+      expect(
+        screen.getByText("Context compaction cancelled")
+      ).toBeInTheDocument()
+      expect(screen.queryByText("Context compacted")).not.toBeInTheDocument()
+    }
+  )
+
   it("stays a plain one-line divider when there is no summary", () => {
     renderCard({
       state: "output-available",

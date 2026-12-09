@@ -4347,7 +4347,6 @@
         "expand": "Aufklappen",
         "currentMessage": "Aktuelle Nachricht",
         "scrollToCurrent": "Zur aktuellen Nachricht (#{ordinal}) scrollen",
-        "running": "Läuft",
         "total": "{count, plural, one {# Nachricht} other {# Nachrichten}}"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "Arbeitsaufgabe wird erstellt",
         "resumeDelegation": "Aufgabe {task} wird fortgesetzt",
         "resumeDelegationNoId": "Delegierte Aufgabe wird fortgesetzt",
+        "steerDelegation": "Delegierte Aufgabe steuern: {message}",
+        "steerDelegationNoMessage": "Delegierte Aufgabe wird gesteuert",
         "promptLabel": "Anweisung",
         "attachmentsLabel": "Anhänge",
         "ackRecorded": "In der Arbeitsaufgabe erfasst",
@@ -4474,6 +4475,7 @@
         "compacted": "Kontext komprimiert",
         "compactedTokens": "Kontext komprimiert · {before} → {after} Tokens",
         "failed": "Kontextkomprimierung fehlgeschlagen",
+        "cancelled": "Kontextkomprimierung abgebrochen",
         "summary": "Zusammenfassung",
         "triggerManual": "Manuell ausgelöst",
         "triggerAutomatic": "Automatisch ausgelöst",
@@ -5571,6 +5573,8 @@
         "skipped": "{count} vorhandene Datei(en) wurden beibehalten",
         "refused": "{count} Sitzungsdatenbank(en) wurden nicht zurückgeschrieben",
         "refusedHint": "Sie stammen aus einer älteren Sicherung, die Datenbank und Write-Ahead-Log getrennt ablegte; dass beide zusammengehören, lässt sich nicht belegen. Deine vorhandenen Datenbanken blieben unangetastet – stelle in einen Nebenordner wieder her, um die Rohdateien zu erhalten.",
+        "unsupportedNames": "{count} Datei(en) wurden nicht wiederhergestellt, weil ihre Namen auf diesem System nicht verwendbar sind",
+        "unsupportedNamesHint": "Sie wurden auf einem anderen Betriebssystem gesichert, dessen Dateinamen Zeichen erlauben, die dieses nicht erlaubt (etwa \\ oder :). Alles andere wird wie gewohnt wiederhergestellt.",
         "restartNow": "Jetzt neu starten",
         "later": "Später"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "Das Sicherungsarchiv ist beschädigt.",
         "unknownFormat": "Diese Datei ist keine erkannte codeg-Sicherung.",
         "newerVersion": "Diese Sicherung wurde mit codeg {backupVersion} erstellt, neuer als diese Version ({appVersion}).",
-        "alreadyPending": "Es ist bereits eine Wiederherstellung vorbereitet. Starte neu, um sie anzuwenden, bevor du eine weitere vorbereitest."
+        "alreadyPending": "Es ist bereits eine Wiederherstellung vorbereitet. Starte neu, um sie anzuwenden, bevor du eine weitere vorbereitest.",
+        "unsupportedNames": "Mehr als {limit} Dateien in dieser Sicherung haben Namen, die auf diesem System nicht verwendbar sind. Sie kann hier nicht wiederhergestellt werden."
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "Lässt einen Agenten eine in sich geschlossene Teilaufgabe an einen anderen Agenten übergeben, der sie in seiner eigenen Sitzung erledigt und zurückmeldet. Der Rest — wie tief Delegationen verschachtelt sein dürfen, welcher Agent sie ausführt — steht im Abschnitt darüber."
     },
     "feedback": {
-      "label": "Live-Feedback",
+      "label": "Live-Feedback (Steuerung)",
       "short": "Ergänzt Hinweise, ohne den Zug zu unterbrechen.",
       "hint": "Sende einem Agenten Notizen und Korrekturen, während er arbeitet. Unterstützt der Agent sofortiges Einfügen, landet deine Notiz umgehend im laufenden Turn; andernfalls erhält der Agent ein Tool zum Abrufen deines Feedbacks – solche Agenten prüfen es meist nur, wenn du es im Prompt erwähnst, z. B. mit \"prüfe regelmäßig mein Live-Feedback\"."
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Ansichten der Token-Nutzung",
-    "tabUsage": "Nutzung",
     "tabLimits": "Limits",
     "readoutLabel": "Limits anzeigen als",
     "readoutUsed": "Verbraucht",
@@ -13662,6 +13665,8 @@
     "refreshAll": "Alle aktualisieren",
     "refresh": "Aktualisieren",
     "refreshManual": "Jetzt prüfen (aktualisiert das Kontingent einmal bei Google)",
+    "refreshWaitSeconds": "Gerade erst geprüft. In {seconds} s erneut aktualisieren.",
+    "refreshWaitMinutes": "Gerade erst geprüft. In {minutes} Min. erneut aktualisieren.",
     "settingsTitle": "Limit-Einstellungen",
     "badgeProvider": "Modellanbieter",
     "badgeLive": "Live",
@@ -13707,7 +13712,6 @@
     "notFetched": "Noch nicht geprüft.",
     "notFetchedManual": "Zum Prüfen auf Aktualisieren drücken. Jede Prüfung aktualisiert das Kontingent einmal bei Google.",
     "naTitle": "Keine Limits verfügbar",
-    "naHint": "Für diese aktivierten Agenten kann codeg keine Limits lesen.",
     "na": {
       "apiKey": "Nutzt einen API-Schlüssel oder ein Gateway ({var}), keine Abo-Limits",
       "providerWithoutBalance": "Mit dem Modellanbieter „{name}“ verknüpft, für den kein geprüfter Guthaben-Endpunkt bekannt ist",
@@ -13740,8 +13744,8 @@
     "relMinutes": "in {minutes} Min.",
     "viewLimits": "Limits ansehen",
     "summaryTitle": "Abo-Limits",
-    "summaryLabel": "Abo-Limits – Tab „Limits“ öffnen",
-    "openLimitsPage": "Tab „Limits“ öffnen",
+    "summaryLabel": "Abo-Limits – Seite „Limits“ öffnen",
+    "openLimitsPage": "Seite „Limits“ öffnen",
     "viewAllLimits": "Alle Limits anzeigen",
     "composerReset": "{window} · setzt um {time} zurück",
     "statusBarTitle": "Zusammenfassung in der Statusleiste",

@@ -35,16 +35,20 @@ describe("file tree rows keep a single leading glyph column", () => {
     ["gitChanges", sources.gitChanges],
     ["gitLog", sources.gitLog],
     ["push", sources.push],
-  ] as const)("%s leads every change row with its status column", (_n, src) => {
-    // The commit-file rows read [status?][icon][name]; CommitFileInfo holds all
-    // three, so it must be the row's FIRST child (an optional JSX comment
-    // aside) for the leading glyph to land in the chevron column.
-    const rows = src.match(/<FileTreeFile\b/g) ?? []
-    const leads =
-      src.match(/<>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<CommitFileInfo\b/g) ?? []
-    expect(rows.length).toBeGreaterThan(0)
-    expect(leads).toHaveLength(rows.length)
-  })
+  ] as const)(
+    "%s fills every change row with the shared row content",
+    (_n, src) => {
+      // The commit-file rows read [icon][name] … [+/-][status]; the shared
+      // CommitFileTreeRowContent puts the icon in the leading slot and the
+      // status letter in a trailing column (a leading status letter of one or
+      // two characters pushed each name a different distance). Every row must
+      // use it rather than hand-rolling its own glyph order.
+      const rows = src.match(/<FileTreeFile\b/g) ?? []
+      const filled = src.match(/<CommitFileTreeRowContent\b/g) ?? []
+      expect(rows.length).toBeGreaterThan(0)
+      expect(filled).toHaveLength(rows.length)
+    }
+  )
 
   it("gives unstash file rows the icon its folders spend on a chevron", () => {
     expect(sources.unstash).toMatch(/<FileTreeIcon>/)

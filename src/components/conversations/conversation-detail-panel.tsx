@@ -3014,7 +3014,7 @@ const ConversationTabView = memo(function ConversationTabView({
   const feedbackEnabled = useFeedbackEnabled()
   const extensionsEnabled = useExtensionsEnabled()
   const resendFeedbackAsPrompt = useCallback(
-    (resend: PromptReroute) => {
+    (resend: PromptReroute, blocks?: PromptInputBlock[]) => {
       if (resend.handle) {
         mqEnqueue(draftFromDisplayCopy(resend.display), selectedModeId, {
           promptHandle: resend.handle,
@@ -3023,7 +3023,7 @@ const ConversationTabView = memo(function ConversationTabView({
       }
       const text = resend.display.text
       mqEnqueue(
-        { blocks: [{ type: "text", text }], displayText: text },
+        { blocks: blocks ?? [{ type: "text", text }], displayText: text },
         selectedModeId
       )
     },

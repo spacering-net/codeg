@@ -521,6 +521,45 @@ describe("adaptMessageTurn — agent timeline passthrough", () => {
 })
 
 describe("groupGoalRuns", () => {
+  it("keeps a second goal with the same objective when the goals carry ids", () => {
+    // OpenCode's goals carry an `id`: setting the same objective again is a
+    // new goal, not a stale re-sent opening of the finished one.
+    const marker = (
+      toolName: string,
+      id: string | null,
+      status: string
+    ): AdaptedToolCallPart => ({
+      type: "tool-call",
+      toolCallId: `${toolName}:${id}:${status}`,
+      toolName,
+      input: JSON.stringify({ objective: "again" }),
+      output: JSON.stringify({
+        goal: id
+          ? { id, objective: "again", status }
+          : { objective: "again", status },
+      }),
+      state: "output-available",
+    })
+    const out = groupGoalRuns([
+      marker("create_goal", "g1", "active"),
+      marker("update_goal", "g1", "complete"),
+      marker("create_goal", "g2", "active"),
+      text,
+      marker("update_goal", "g2", "complete"),
+    ])
+
+    expect(out.map((p) => p.type)).toEqual(["goal-run", "goal-run"])
+    expect(goalRunOf(out[1]).items).toEqual([text])
+
+    // Without ids (Codex) the second opening is still read as a stale one.
+    const anonymous = groupGoalRuns([
+      marker("create_goal", null, "active"),
+      marker("update_goal", null, "complete"),
+      marker("create_goal", null, "active"),
+    ])
+    expect(anonymous.map((p) => p.type)).toEqual(["goal-run"])
+  })
+
   it("wraps create_goal through update_goal with intervening process parts", () => {
     const out = groupGoalRuns([
       poll("create_goal"),

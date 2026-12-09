@@ -157,7 +157,7 @@ async fn apply_sqlite_pragmas(conn: &DatabaseConnection) -> Result<(), DbError> 
         "PRAGMA foreign_keys=ON;",
         "PRAGMA cache_size=-8000;",
     ] {
-        conn.execute(Statement::from_string(DbBackend::Sqlite, pragma.to_owned()))
+        conn.execute_raw(Statement::from_string(DbBackend::Sqlite, pragma.to_owned()))
             .await?;
     }
     Ok(())

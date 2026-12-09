@@ -4347,7 +4347,6 @@
         "expand": "Expand",
         "currentMessage": "Current message",
         "scrollToCurrent": "Scroll to the current message (#{ordinal})",
-        "running": "Running",
         "total": "{count, plural, one {# message} other {# messages}}"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "Creating a work task",
         "resumeDelegation": "Resuming task {task}",
         "resumeDelegationNoId": "Resuming a delegated task",
+        "steerDelegation": "Steering the delegated task: {message}",
+        "steerDelegationNoMessage": "Steering a delegated task",
         "promptLabel": "Prompt",
         "attachmentsLabel": "Attachments",
         "ackRecorded": "Recorded on the work task",
@@ -4474,6 +4475,7 @@
         "compacted": "Context compacted",
         "compactedTokens": "Context compacted · {before} → {after} tokens",
         "failed": "Context compaction failed",
+        "cancelled": "Context compaction cancelled",
         "summary": "Summary",
         "triggerManual": "Manually triggered",
         "triggerAutomatic": "Automatically triggered",
@@ -5571,6 +5573,8 @@
         "skipped": "{count} existing file(s) were kept",
         "refused": "{count} session database(s) were not written back",
         "refusedHint": "They come from an older backup that stored a database and its write-ahead log separately, and the two cannot be proven to match. Your existing databases were left untouched — restore to a side folder to get the raw files.",
+        "unsupportedNames": "{count} file(s) were not restored because their names can't be used on this system",
+        "unsupportedNamesHint": "They were backed up on another operating system, whose file names allow characters this one doesn't (such as \\ or :). Everything else is restored as usual.",
         "restartNow": "Restart now",
         "later": "Later"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "The backup archive is corrupted.",
         "unknownFormat": "This file is not a recognized codeg backup.",
         "newerVersion": "This backup was created by codeg {backupVersion}, newer than this version ({appVersion}).",
-        "alreadyPending": "A restore is already staged. Restart to apply it before staging another."
+        "alreadyPending": "A restore is already staged. Restart to apply it before staging another.",
+        "unsupportedNames": "More than {limit} files in this backup have names that can't be used on this system, so it can't be restored here."
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "Lets an agent hand a self-contained sub-task to another agent, which runs in its own session and reports back. The rest of it — how deep delegations may nest, which agent runs them — is the section just above."
     },
     "feedback": {
-      "label": "Live Feedback",
+      "label": "Live Feedback (Steering)",
       "short": "Add notes mid-turn without interrupting.",
       "hint": "Send notes and corrections to an agent while it's working. When the agent supports instant steering, your note is inserted into the running turn immediately; otherwise the agent gets a tool to check for your feedback — those agents typically only check when you mention it in your prompt, for example add \"check my live feedback regularly\" to your message."
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Token usage views",
-    "tabUsage": "Usage",
     "tabLimits": "Limits",
     "readoutLabel": "Show limits as",
     "readoutUsed": "Used",
@@ -13662,6 +13665,8 @@
     "refreshAll": "Refresh all",
     "refresh": "Refresh",
     "refreshManual": "Check now (refreshes the quota on Google's side once)",
+    "refreshWaitSeconds": "Checked a moment ago. Refresh again in {seconds} s.",
+    "refreshWaitMinutes": "Checked a moment ago. Refresh again in {minutes} min.",
     "settingsTitle": "Limit settings",
     "badgeProvider": "Model provider",
     "badgeLive": "Live",
@@ -13707,7 +13712,6 @@
     "notFetched": "Not checked yet.",
     "notFetchedManual": "Press refresh to check. Each check refreshes the quota on Google's side once.",
     "naTitle": "No limits available",
-    "naHint": "These enabled agents have no limits codeg can read.",
     "na": {
       "apiKey": "Uses an API key or gateway ({var}), not subscription limits",
       "providerWithoutBalance": "Bound to the model provider “{name}”, which has no known balance endpoint",
@@ -13740,8 +13744,8 @@
     "relMinutes": "in {minutes} min",
     "viewLimits": "View limits",
     "summaryTitle": "Subscription limits",
-    "summaryLabel": "Subscription limits — open the Limits tab",
-    "openLimitsPage": "Open the Limits tab",
+    "summaryLabel": "Subscription limits — open the limits page",
+    "openLimitsPage": "Open the limits page",
     "viewAllLimits": "View all limits",
     "composerReset": "{window} resets at {time}",
     "statusBarTitle": "Show a summary in the status bar",

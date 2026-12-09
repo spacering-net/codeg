@@ -352,6 +352,7 @@ export function ForgeCard({ item }: { item: NoticeItem }) {
       }}
     >
       <CardMessage
+        tone="indigo"
         data-pa-forge={state}
         data-pa-forge-action={action}
         head={

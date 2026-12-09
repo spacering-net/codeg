@@ -69,5 +69,6 @@ pub const DELEGATE_TOOL_REWRITE_TITLE: &str = "codeg-mcp__delegate_to_agent";
 pub const STATUS_TOOL_REWRITE_TITLE: &str = "codeg-mcp__get_delegation_status";
 pub const CANCEL_TOOL_REWRITE_TITLE: &str = "codeg-mcp__cancel_delegation";
 pub const RESUME_TOOL_REWRITE_TITLE: &str = "codeg-mcp__resume_delegation";
+pub const STEER_TOOL_REWRITE_TITLE: &str = "codeg-mcp__steer_delegation";
 
 pub use codeg_protocol::acp::delegation::is_codeg_mcp_tool;

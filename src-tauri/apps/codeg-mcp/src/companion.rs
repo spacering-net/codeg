@@ -7,7 +7,8 @@
 //! `notifications/cancelled` can race an in-flight `tools/call`. It exposes up
 //! to six tools — `delegate_to_agent` (async; returns a `task_id` ack),
 //! `get_delegation_status` (poll/long-poll for the result), `cancel_delegation`,
-//! `check_user_feedback` (pull the user's mid-turn steering notes),
+//! `steer_delegation` (a message into a running child — delegation and feedback
+//! groups both on), `check_user_feedback` (pull the user's mid-turn steering notes),
 //! `ask_user_question` (block on a multiple-choice card), and `get_session_info`
 //! (resolve a referenced session by id) — whose schemas are embedded at compile
 //! time from [`TOOL_SCHEMA_JSON`] and gated by the `--features` groups (delegation
@@ -61,7 +62,8 @@ use codeg_protocol::acp::delegation::transport::{
     client_create_automation_round_trip, client_create_work_task_round_trip,
     client_feedback_round_trip, client_list_assistants_round_trip, client_ping,
     client_result_schema_round_trip, client_resume_task_round_trip, client_round_trip,
-    client_session_round_trip, client_status_round_trip, client_submit_result_round_trip,
+    client_session_round_trip, client_status_round_trip, client_steer_task_round_trip,
+    client_submit_result_round_trip,
     client_task_complete_round_trip, client_task_progress_round_trip, BrokerAskRequest,
     BrokerBrowserActRequest, BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest,
     BrokerBrowserEvalRequest, BrokerBrowserSnapshotRequest, BrokerBrowserTabOpRequest,
@@ -71,8 +73,8 @@ use codeg_protocol::acp::delegation::transport::{
     BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest, BrokerComputerWindowsRequest,
     BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerFeedbackRequest,
     BrokerListAssistantsRequest, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
-    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSubmitResultRequest,
-    BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
+    BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSteerTaskRequest,
+    BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
 };
 use codeg_protocol::acp::question::parse_questions;
 use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
@@ -379,6 +381,9 @@ impl CompanionFeatures {
             | "get_delegation_status"
             | "cancel_delegation"
             | "resume_delegation" => self.delegation,
+            // A message into a running child travels its live-feedback
+            // channel, so it follows that switch as well as delegation's.
+            "steer_delegation" => self.delegation && self.feedback,
             // Extension seam (§7.7): the whole `ext_…` namespace rides the
             // feature word; which names exist is the parent's answer.
             name if crate::ext_tools::is_extension_tool_name(name) => self.extension_tools,
@@ -1213,6 +1218,38 @@ async fn build_tools_call_spawn(
                 render_task_report,
             )
             .await
+        }
+        "steer_delegation" => {
+            let task_id = match arguments.get("task_id").and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+                _ => {
+                    return LineAction::Respond(err(
+                        id,
+                        -32602,
+                        "steer_delegation requires a non-empty string task_id",
+                    ));
+                }
+            };
+            let message = match arguments.get("message").and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+                _ => {
+                    return LineAction::Respond(err(
+                        id,
+                        -32602,
+                        "steer_delegation requires a non-empty string message",
+                    ));
+                }
+            };
+            let req = BrokerSteerTaskRequest {
+                token: ctx.token.clone(),
+                task_id,
+                message,
+            };
+            // No external_handle: the message is handed over in one step, and
+            // canceling the call only suppresses its answer.
+            let round_trip =
+                Box::pin(async move { client_steer_task_round_trip(&socket, &req).await });
+            register_and_spawn(inflight, id, None, round_trip, render_steer_report).await
         }
         "check_user_feedback" => {
             let req = BrokerFeedbackRequest {
@@ -2182,9 +2219,10 @@ fn render_feedback_result_with_streak(outcome: &Value, empty_streak: Option<u32>
         (instruction.clone(), instruction)
     } else {
         let instruction = format!(
-            "The user sent {count} message(s) while you were working. Treat this as \
-             high-priority steering: adjust your current approach to honor it now, and \
-             briefly acknowledge what you changed."
+            "{count} message(s) arrived while you were working — from the user, or, where \
+             marked, from the agent that delegated your task. Treat this as high-priority \
+             steering: adjust your current approach to honor it now, and briefly \
+             acknowledge what you changed."
         );
         let mut s = format!("{instruction}\n");
         if let Some(notes) = outcome.get("feedback").and_then(|v| v.as_array()) {
@@ -4789,6 +4827,27 @@ pub fn render_task_report(report: &Value) -> Value {
     })
 }
 
+/// `steer_delegation`'s result: the report's `message` — how far the message
+/// got, or why it did not — never a finished task's result text, which a
+/// refusal's report may still name. A message that did not reach the child
+/// (`error_code: "not_steered"`, or a task this caller cannot see) is an
+/// error result: the agent asked for something that did not happen.
+pub fn render_steer_report(report: &Value) -> Value {
+    let status = report.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    let refused = status == "unknown"
+        || report.get("error_code").and_then(|v| v.as_str()) == Some("not_steered");
+    let text = report
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": refused,
+        "structuredContent": report.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -5568,7 +5627,9 @@ mod tests {
             dispatch_with_features(BOTH, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).await,
         );
         assert!(names.contains(&"check_user_feedback".to_string()));
-        assert_eq!(names.len(), 5);
+        // Delegation and feedback together add `steer_delegation`.
+        assert!(names.contains(&"steer_delegation".to_string()));
+        assert_eq!(names.len(), 6);
     }
 
     #[tokio::test]
@@ -5694,6 +5755,99 @@ mod tests {
         let e = resp.error.unwrap();
         assert_eq!(e.code, -32602);
         assert!(e.message.contains("unknown tool"));
+    }
+
+    // -- steer_delegation validation + feature gating + rendering -----------
+
+    #[tokio::test]
+    async fn steer_is_offered_only_with_delegation_and_feedback() {
+        let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        // Delegation alone (the default test context): live feedback is off,
+        // so a running child has no channel this tool could promise.
+        let names = list_tool_names(dispatch_for_test(list).await);
+        assert!(!names.contains(&"steer_delegation".to_string()));
+        let names = list_tool_names(dispatch_with_features(FEEDBACK_ONLY, list).await);
+        assert!(!names.contains(&"steer_delegation".to_string()));
+        let names = list_tool_names(dispatch_with_features(BOTH, list).await);
+        assert!(names.contains(&"steer_delegation".to_string()));
+    }
+
+    #[tokio::test]
+    async fn steer_rejected_as_unknown_without_feedback() {
+        let line = json!({
+            "jsonrpc": "2.0", "id": 36, "method": "tools/call",
+            "params": { "name": "steer_delegation",
+                        "arguments": {"task_id": "t-1", "message": "use v2"} }
+        })
+        .to_string();
+        let resp = unwrap_respond(dispatch_for_test(&line).await);
+        let e = resp.error.unwrap();
+        assert_eq!(e.code, -32602);
+        assert!(e.message.contains("unknown tool"));
+    }
+
+    #[tokio::test]
+    async fn steer_requires_task_id_and_message() {
+        for (arguments, missing) in [
+            (json!({"message": "use v2"}), "task_id"),
+            (json!({"task_id": " ", "message": "use v2"}), "task_id"),
+            (json!({"task_id": "t-1"}), "message"),
+            (json!({"task_id": "t-1", "message": "  "}), "message"),
+            (json!({"task_id": "t-1", "message": 7}), "message"),
+        ] {
+            let line = json!({
+                "jsonrpc": "2.0", "id": 37, "method": "tools/call",
+                "params": { "name": "steer_delegation", "arguments": arguments }
+            })
+            .to_string();
+            let resp = unwrap_respond(dispatch_with_features(BOTH, &line).await);
+            let e = resp.error.unwrap();
+            assert_eq!(e.code, -32602);
+            assert!(e.message.contains(missing), "{}", e.message);
+        }
+    }
+
+    #[tokio::test]
+    async fn steer_spawns_with_valid_args() {
+        let line = json!({
+            "jsonrpc": "2.0", "id": 38, "method": "tools/call",
+            "params": { "name": "steer_delegation",
+                        "arguments": {"task_id": "t-1", "message": "use v2"} }
+        })
+        .to_string();
+        assert!(matches!(
+            dispatch_with_features(BOTH, &line).await,
+            LineAction::Spawn(_)
+        ));
+    }
+
+    #[test]
+    fn steer_report_renders_the_message_and_flags_a_refusal() {
+        let delivered = render_steer_report(&json!({
+            "task_id": "t-1", "status": "running",
+            "message": "Delivered into the sub-agent's running turn."
+        }));
+        assert_eq!(delivered["isError"], false);
+        assert_eq!(
+            delivered["content"][0]["text"],
+            "Delivered into the sub-agent's running turn."
+        );
+        // A refusal for a finished task names its result text in the report,
+        // but the answer is the refusal, not the result.
+        let refused = render_steer_report(&json!({
+            "task_id": "t-1", "status": "completed", "text": "the result",
+            "error_code": "not_steered",
+            "message": "Not delivered: the task has already finished."
+        }));
+        assert_eq!(refused["isError"], true);
+        assert_eq!(
+            refused["content"][0]["text"],
+            "Not delivered: the task has already finished."
+        );
+        let unknown = render_steer_report(&json!({
+            "task_id": "t-1", "status": "unknown", "message": "Unknown task id"
+        }));
+        assert_eq!(unknown["isError"], true);
     }
 
     // -- ask_user_question feature gating + validation + rendering ----------

@@ -52,9 +52,12 @@
 
 mod failure;
 
+pub use failure::TransientFailure;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use prost::Message as _;
 use rusqlite::{Connection, OpenFlags};
@@ -294,7 +297,7 @@ pub fn copy_legacy_sqlite_db(src: &Path, dest: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(dest);
         let conn = Connection::open_with_flags(src, flags)?;
         let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-        conn.backup(rusqlite::DatabaseName::Main, dest, None)
+        conn.backup(rusqlite::MAIN_DB, dest, rusqlite::backup::NO_PROGRESS)
     };
 
     let backup_err = match try_backup(OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -509,6 +512,16 @@ pub struct UserInput {
     pub user_response: String,
     #[prost(message, repeated, tag = "3")]
     pub items: Vec<TextOrScopeItem>,
+    #[prost(message, repeated, tag = "9")]
+    pub media: Vec<UserMedia>,
+}
+
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UserMedia {
+    #[prost(string, tag = "1")]
+    pub mime_type: String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: Vec<u8>,
 }
 
 /// `exa.cortex_pb.CortexStepPlannerResponse` — one assistant step.
@@ -1027,6 +1040,30 @@ pub struct TurnFailure {
     pub text: String,
     /// AIR category (`access|limit|request|service|unknown`).
     pub category: &'static str,
+    /// Set when a fresh run is expected to get past it (see
+    /// [`TransientFailure`]).
+    pub transient: Option<TransientFailure>,
+}
+
+/// What codeg asks a live Antigravity session after a [`TransientFailure`]
+/// ended its turn (`acp::connection::AntigravityRetry`). The trajectory keeps
+/// it as a user prompt, which a reopened transcript leaves out
+/// ([`user_input_text`]): the user never typed it.
+pub const TRANSIENT_FAILURE_CONTINUE_PROMPT: &str = "Your previous run stopped on a \
+     temporary model service error before it finished. Continue the task from where it \
+     stopped; do not repeat work that already completed.";
+
+/// The failure the newest round of a trajectory ended on (see
+/// [`newest_round_failure`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoundFailure {
+    /// The step's position among the decoded steps (stable, and unique within
+    /// the session).
+    pub position: usize,
+    pub failure: TurnFailure,
+    /// Nothing was stored after the failure: no wake-up, no prompt from
+    /// another client, no step of any kind has run since.
+    pub last_step: bool,
 }
 
 impl Step {
@@ -1040,24 +1077,29 @@ impl Step {
     pub fn turn_failure(&self) -> Option<TurnFailure> {
         let step = self.error_message.as_ref().filter(|e| e.should_show_user)?;
         let details = step.error.as_ref()?;
-        let (text, category) = match details.raw_error() {
+        let (text, category, transient) = match details.raw_error() {
             Some(raw) => (
                 failure::turn_failure_text(raw),
                 failure::failure_category(raw),
+                failure::transient_failure(raw),
             ),
-            None => (details.user_error_message.trim().to_string(), "unknown"),
+            None => (
+                details.user_error_message.trim().to_string(),
+                "unknown",
+                None,
+            ),
         };
         (!text.trim().is_empty()).then(|| TurnFailure {
             text: truncate_str(text.trim(), TOOL_OUTPUT_CAP),
             category,
+            transient,
         })
     }
 }
 
-/// The failure the newest round of `session_id`'s trajectory ended on, with
-/// the step's position among the decoded steps (stable, and unique within the
-/// session) — `None` when that round did not end on one, or when its prompt
-/// was stored before `since` (the turn that just ended has not reached the
+/// The failure the newest round of `session_id`'s trajectory ended on, if
+/// any: `None` when that round did not end on one, or when its prompt was
+/// stored before `since` (the turn that just ended has not reached the
 /// trajectory, and the newest round is an earlier one).
 ///
 /// The live counterpart of the failure line [`project_steps`] draws: read when
@@ -1068,7 +1110,7 @@ pub fn newest_round_failure(
     sessions_dir: &Path,
     session_id: &str,
     since: DateTime<Utc>,
-) -> Option<(usize, TurnFailure)> {
+) -> Option<RoundFailure> {
     let (steps, prompt) = newest_round(sessions_dir, session_id, since)?;
     let mut failure = None;
     for (position, step) in steps.iter().enumerate().skip(prompt + 1) {
@@ -1081,7 +1123,11 @@ pub fn newest_round_failure(
             failure = None;
         }
     }
-    failure
+    failure.map(|(position, failure)| RoundFailure {
+        position,
+        failure,
+        last_step: position + 1 == steps.len(),
+    })
 }
 
 /// The position of the context compaction the turn that just ended made, read
@@ -1267,6 +1313,125 @@ pub fn write_test_compaction_round(dir: &Path, session_id: &str, prompted_at: i6
             ..Default::default()
         },
     ];
+    let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+        [],
+    )
+    .unwrap();
+    for step in steps {
+        conn.execute(
+            "INSERT INTO steps (idx, step_payload) VALUES ((SELECT coalesce(max(idx) + 1, 0) FROM steps), ?1)",
+            [step.encode_to_vec()],
+        )
+        .unwrap();
+    }
+}
+
+/// How a round [`append_test_round`] writes ends.
+#[cfg(any(test, feature = "test-utils"))]
+pub enum TestRoundEnd<'a> {
+    /// The model's reply.
+    Reply(&'a str),
+    /// The step agy 1.5.25 stored when Google answered the model call 404
+    /// (2026-12-07, verbatim): a [`TransientFailure`].
+    NotFound,
+    /// The step agy 1.5.2 stored when Google refused the account's location.
+    Refused,
+}
+
+/// Append one round to `session_id`'s trajectory, prompted with `query` at
+/// `at`, as `agy acp` stores it before it answers the prompt. For the live
+/// path's tests, which cannot build a [`Step`].
+#[cfg(any(test, feature = "test-utils"))]
+pub fn append_test_round(
+    dir: &Path,
+    session_id: &str,
+    at: DateTime<Utc>,
+    query: &str,
+    end: TestRoundEnd<'_>,
+) {
+    let metadata = Some(StepMetadata {
+        created_at: Some(Timestamp {
+            seconds: at.timestamp(),
+            nanos: at.timestamp_subsec_nanos() as i32,
+        }),
+        ..Default::default()
+    });
+    let failed = |short_error: &str| Step {
+        metadata: metadata.clone(),
+        error_message: Some(ErrorMessageStep {
+            error: Some(ErrorDetails {
+                user_error_message: "Agent execution terminated due to error.".into(),
+                short_error: short_error.into(),
+                full_error: String::new(),
+            }),
+            should_show_user: true,
+        }),
+        ..Default::default()
+    };
+    let last = match end {
+        TestRoundEnd::Reply(text) => Step {
+            status: STEP_STATUS_DONE,
+            metadata: metadata.clone(),
+            planner_response: Some(PlannerResponse {
+                response: text.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        TestRoundEnd::NotFound => failed("NOT_FOUND (code 404): Requested entity was not found."),
+        TestRoundEnd::Refused => failed(
+            "agent executor error: Error 403, Message: Your current account is not eligible \
+             for Gemini Code Assist for individuals because it is not currently available in \
+             your location., Status: PERMISSION_DENIED",
+        ),
+    };
+    let prompt = Step {
+        metadata,
+        user_input: Some(UserInput {
+            query: query.into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    append_test_steps(dir, session_id, &[prompt, last]);
+}
+
+/// Append a sub-agent's message to `session_id` (what wakes the session to
+/// run again on its own), for the live path's tests.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn append_test_wake(dir: &Path, session_id: &str, at: DateTime<Utc>) {
+    let step = Step {
+        status: STEP_STATUS_DONE,
+        metadata: Some(StepMetadata {
+            created_at: Some(Timestamp {
+                seconds: at.timestamp(),
+                nanos: at.timestamp_subsec_nanos() as i32,
+            }),
+            ..Default::default()
+        }),
+        system_message: Some(SystemMessage {
+            display: Some(SystemMessageDisplay {
+                body: Some(SystemMessageBody {
+                    text: "done".into(),
+                }),
+            }),
+            kind: AGENT_MESSAGE_KIND.into(),
+            message: Some(TaskMessage {
+                id: "msg-wake".into(),
+                recipient: session_id.into(),
+                sender: "a-sub-agent".into(),
+                priority: 3,
+            }),
+        }),
+        ..Default::default()
+    };
+    append_test_steps(dir, session_id, &[step]);
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+fn append_test_steps(dir: &Path, session_id: &str, steps: &[Step]) {
     let conn = Connection::open(dir.join(format!("{session_id}.db"))).unwrap();
     conn.execute(
         "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
@@ -2392,26 +2557,43 @@ pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
             background_id = wake.map(|msg| format!("agy-bg-{}", msg.id));
             yielded = false;
         }
-        let prompt = match (step.user_input.as_ref(), parent_task) {
-            (Some(user_input), _) => Some(user_input_text(user_input)),
-            (None, Some(task)) => Some(Some(task.to_string())),
-            (None, None) => None,
-        };
-        if let Some(text) = prompt {
-            let Some(text) = text else {
+        if step.user_input.is_some() || parent_task.is_some() {
+            let mut blocks = Vec::new();
+            if let Some(user_input) = step.user_input.as_ref() {
+                if let Some(text) = user_input_text(user_input) {
+                    parsed
+                        .first_user_text
+                        .get_or_insert_with(|| title_from_user_text(&text));
+                    blocks.push(ContentBlock::Text {
+                        text: truncate_str(&text, TEXT_CAP),
+                    });
+                }
+                for image in &user_input.media {
+                    if image.mime_type.starts_with("image/") && !image.data.is_empty() {
+                        blocks.push(ContentBlock::Image {
+                            data: base64::engine::general_purpose::STANDARD.encode(&image.data),
+                            mime_type: image.mime_type.clone(),
+                            uri: None,
+                        });
+                    }
+                }
+            } else if let Some(task) = parent_task {
+                parsed
+                    .first_user_text
+                    .get_or_insert_with(|| title_from_user_text(task));
+                blocks.push(ContentBlock::Text {
+                    text: truncate_str(task, TEXT_CAP),
+                });
+            }
+            if blocks.is_empty() {
                 continue;
-            };
-            parsed
-                .first_user_text
-                .get_or_insert_with(|| title_from_user_text(&text));
+            }
             parsed.turns.push(MessageTurn {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: format!("agy-{idx}-user"),
                 role: TurnRole::User,
-                blocks: vec![ContentBlock::Text {
-                    text: truncate_str(&text, TEXT_CAP),
-                }],
+                blocks,
                 timestamp: ts.unwrap_or_else(Utc::now),
                 usage: None,
                 duration_ms: None,
@@ -3026,6 +3208,11 @@ pub fn tool_use_block(call: &ChatToolCall) -> ContentBlock {
 
 pub fn user_input_text(input: &UserInput) -> Option<String> {
     if !input.query.trim().is_empty() {
+        // codeg's own continue after a transient failure: the failure line
+        // before it already tells the story, and the user never typed it.
+        if input.query.trim() == TRANSIENT_FAILURE_CONTINUE_PROMPT {
+            return None;
+        }
         return Some(input.query.clone());
     }
     // The structured form editors send: `items` is a sequence of text chunks
@@ -3374,6 +3561,37 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn image_only_and_captioned_user_prompts_keep_their_media_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let steps = ["", "look at this"].map(|text| Step {
+            user_input: Some(UserInput {
+                query: text.into(),
+                media: vec![UserMedia {
+                    mime_type: "image/png".into(),
+                    data: vec![1, 2, 3],
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        write_steps(dir.path(), "images", &steps);
+        let detail = AntigravityParser::with_base_dir(dir.path().into())
+            .get_conversation("images")
+            .unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        for turn in &detail.turns {
+            assert!(matches!(
+                turn.blocks.last(), Some(ContentBlock::Image { data, mime_type, .. })
+                    if data == "AQID" && mime_type == "image/png"
+            ));
+        }
+        assert_eq!(detail.turns[0].blocks.len(), 1);
+        assert!(matches!(
+            &detail.turns[1].blocks[0], ContentBlock::Text { text } if text == "look at this"
+        ));
     }
 
     // `GEMINI_HOME` names the `.gemini` directory ITSELF (unlike Gemini CLI's
@@ -4167,11 +4385,13 @@ mod tests {
                 error_step(1_700_000_004, true),
             ],
         );
-        let (position, failure) =
-            newest_round_failure(dir.path(), "s-live", at(1_700_000_000)).unwrap();
-        assert_eq!(position, 1);
-        assert_eq!(failure.text, REFUSAL_TEXT);
-        assert_eq!(failure.category, "access");
+        let round = newest_round_failure(dir.path(), "s-live", at(1_700_000_000)).unwrap();
+        assert_eq!(round.position, 1);
+        assert!(round.last_step);
+        assert_eq!(round.failure.text, REFUSAL_TEXT);
+        assert_eq!(round.failure.category, "access");
+        // A refusal is the account's, not a flake: nothing to retry.
+        assert_eq!(round.failure.transient, None);
         // A prompt stored before the turn began is an EARLIER round's: the
         // turn that just ended has not reached the trajectory.
         assert_eq!(
@@ -4207,6 +4427,124 @@ mod tests {
             newest_round_failure(dir.path(), "s-ok", at(1_700_000_000)),
             None
         );
+    }
+
+    /// The `error_message` step agy 1.5.25 stored for a turn whose model call
+    /// Google answered 404 (2026-12-07, verbatim).
+    fn not_found_error_step(at: i64) -> Step {
+        Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            error_message: Some(ErrorMessageStep {
+                error: Some(ErrorDetails {
+                    user_error_message: "Agent execution terminated due to error.".into(),
+                    short_error: "NOT_FOUND (code 404): Requested entity was not found.".into(),
+                    full_error: "NOT_FOUND (code 404): Requested entity was not found.\n\
+                                 HTTP 404 Not Found"
+                        .into(),
+                }),
+                should_show_user: true,
+            }),
+            ..Default::default()
+        }
+    }
+
+    const NOT_FOUND_TEXT: &str =
+        "Agent execution error: NOT_FOUND (code 404): Requested entity was not found.";
+
+    // A 404 flake is marked transient, and the round says whether anything has
+    // run since: a sub-agent's message waking the parent (17:48:45, five
+    // seconds after the 404 of 2026-12-07) means the session is driving
+    // itself again, and codeg must not prompt on top of it.
+    #[test]
+    fn a_transient_round_failure_knows_whether_anything_ran_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |seconds| Utc.timestamp_opt(seconds, 0).single().unwrap();
+        let mut steps = vec![
+            prompt_step(1_700_000_000, "go"),
+            reply_step(1_700_000_001, "working"),
+            not_found_error_step(1_700_000_002),
+        ];
+        write_steps(dir.path(), "s-flake", &steps);
+        let round = newest_round_failure(dir.path(), "s-flake", at(1_700_000_000)).unwrap();
+        assert_eq!(round.position, 2);
+        assert!(round.last_step);
+        assert_eq!(round.failure.text, NOT_FOUND_TEXT);
+        assert_eq!(round.failure.transient, Some(TransientFailure::NotFound));
+
+        steps.push(agent_message(1_700_000_007, CHILD, PARENT, "done"));
+        write_steps(dir.path(), "s-woken", &steps);
+        let round = newest_round_failure(dir.path(), "s-woken", at(1_700_000_000)).unwrap();
+        assert_eq!(round.position, 2, "still the round's failure");
+        assert!(!round.last_step, "but something ran since");
+    }
+
+    // codeg's continue after a transient failure opens the next round (the
+    // turn's failure is read off it), yet a reopened transcript leaves the
+    // prompt out: the failure line and the work after it tell what happened.
+    #[test]
+    fn the_continue_prompt_is_a_round_but_not_a_user_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |seconds| Utc.timestamp_opt(seconds, 0).single().unwrap();
+        write_steps(
+            dir.path(),
+            "s-continued",
+            &[
+                prompt_step(1_700_000_000, "go"),
+                reply_step(1_700_000_001, "working"),
+                not_found_error_step(1_700_000_002),
+                prompt_step(1_700_000_004, TRANSIENT_FAILURE_CONTINUE_PROMPT),
+                reply_step(1_700_000_005, "done"),
+            ],
+        );
+        // The retry went through: the turn did not end on a failure.
+        assert_eq!(
+            newest_round_failure(dir.path(), "s-continued", at(1_700_000_000)),
+            None
+        );
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let detail = parser.get_conversation("s-continued").unwrap();
+        let shape: Vec<String> = detail
+            .turns
+            .iter()
+            .map(|turn| match (&turn.role, turn.blocks.as_slice()) {
+                (TurnRole::User, [ContentBlock::Text { text }]) => format!("user:{text}"),
+                (TurnRole::Assistant, [ContentBlock::Text { text }]) => format!("reply:{text}"),
+                (TurnRole::System, [ContentBlock::TurnError { message }]) => {
+                    format!("failed:{message}")
+                }
+                other => panic!("unexpected turn {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                "user:go".to_string(),
+                "reply:working".to_string(),
+                format!("failed:{NOT_FOUND_TEXT}"),
+                "reply:done".to_string(),
+            ]
+        );
+        assert_eq!(detail.summary.message_count, 3, "the prompt is not counted");
+
+        // A retry that failed again: the failure after the continue prompt is
+        // the turn's, read off the continue prompt's own round.
+        write_steps(
+            dir.path(),
+            "s-failed-again",
+            &[
+                prompt_step(1_700_000_000, "go"),
+                not_found_error_step(1_700_000_002),
+                prompt_step(1_700_000_004, TRANSIENT_FAILURE_CONTINUE_PROMPT),
+                not_found_error_step(1_700_000_005),
+            ],
+        );
+        let round = newest_round_failure(dir.path(), "s-failed-again", at(1_700_000_000)).unwrap();
+        assert_eq!(round.position, 3);
+        assert!(round.last_step);
+        assert_eq!(round.failure.transient, Some(TransientFailure::NotFound));
     }
 
     /// A `CHECKPOINT` step as agy 1.5.20 stores one for `/compact`.

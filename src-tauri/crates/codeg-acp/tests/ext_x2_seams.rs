@@ -164,7 +164,7 @@ async fn connection(id: &str, with_db: bool) -> Conn {
     let db = match db {
         Some(db) => db,
         None => AppDatabase {
-            conn: sea_orm::DatabaseConnection::Disconnected,
+            conn: sea_orm::DatabaseConnection::default(),
         },
     };
     Conn {
@@ -210,7 +210,8 @@ impl Conn {
     async fn set_channels(&self, native: bool, pull: bool) {
         let state = self.mgr.get_state(&self.id).await.expect("registered");
         let mut s = state.write().await;
-        s.native_steering_available = native;
+        s.native_steering =
+            native.then_some(codeg_acp::acp::feedback::NativeSteering::SessionSteering);
         s.feedback_tool_available = pull;
     }
 

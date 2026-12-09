@@ -4718,7 +4718,7 @@ async fn a_message_folds_into_a_turn_carrying_an_earlier_one_when_the_agent_take
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("claude-agent-acp".into(), "0.101.0".into()));
     }
@@ -4801,6 +4801,53 @@ fn only_adapters_that_answer_a_folded_prompt_take_one() {
     assert!(steering_answers_folded_input(None));
 }
 
+/// The owner writes while the brain's turn is parked on its own question.
+/// The turn reads nothing else until that is settled, so the question is
+/// skipped: the turn can end, and the message — not taken into it here (no
+/// native steering) — goes next, instead of waiting behind it for ever.
+#[tokio::test]
+async fn a_message_sent_while_the_brain_waits_on_its_question_skips_it() {
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let batch = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
+        .await
+        .unwrap()
+        .id;
+    let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+    svc::move_owner_rows(
+        &engine.db.conn,
+        &[first.id],
+        &[OwnerStatus::Queued],
+        OwnerStatus::Delivered,
+        Some(batch),
+        Some(seg),
+        svc::ReadMark::Read,
+    )
+    .await
+    .unwrap();
+    let (mut rx, state) = live_connection(&engine, seg, "pa-q").await;
+    state.write().await.turn_in_flight = true;
+    engine.begin_turn_for_test("pa-q", seg, batch, BatchKind::Delivery, false, false).await;
+    engine.set_turn_owner_rows_for_test(vec![first.id]).await;
+    let spec = ask_spec("q1", "Scope", &["A", "B"]);
+    let mut reg = engine.manager.register_question("pa-q", vec![spec.clone()]).await.unwrap();
+    let mut qrow = NewRow::new(TimelineKind::Question, spec.question.clone());
+    qrow.ref_id = Some(reg.question_id.clone());
+    qrow.data = Some(json!({ "kind": "ask", "state": "pending", "questions": [spec] }));
+    let qrow = svc::insert_row(&engine.db.conn, engine.bot().await, qrow).await.unwrap();
+    let second = engine
+        .send_owner_message("only the parser, not the UI".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    let outcome = reg.answer_rx.try_recv().expect("the question was settled at once");
+    assert!(outcome.declined, "{outcome:?}");
+    let kept = data_of(&svc::get_row(&engine.db.conn, qrow.id).await.unwrap().unwrap());
+    assert_eq!(kept["state"], "skipped", "{kept}");
+    assert!(state.read().await.pending_question.is_none());
+    assert!(rx.try_recv().is_err(), "nothing was steered");
+    assert_eq!(second.status, Some(OwnerStatus::Queued), "it goes after the turn");
+}
+
 /// With attachments, the blocks are the whole of what goes over the wire:
 /// the message's text leads them.
 #[tokio::test]
@@ -4819,7 +4866,7 @@ async fn a_folded_message_with_attachments_leads_with_its_text() {
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
@@ -4888,7 +4935,7 @@ async fn a_message_claimed_by_a_turn_that_ends_during_the_hand_over_is_settled_o
         {
             let state = engine.manager.get_state("c").await.unwrap();
             let mut s = state.write().await;
-            s.native_steering_available = true;
+            s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
             s.turn_in_flight = true;
             s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
         }
@@ -20773,8 +20820,12 @@ async fn a_plan_hands_each_step_out_once_the_steps_it_waits_for_are_done_and_end
     )
     .await;
     until_step(&primary, id, 3, StepState::Done).await;
+    // Wait on the card going acted: the plan is set done first, then the
+    // summary is asked for, and the card is refreshed last.
     for _ in 0..200 {
-        if plan_row(&primary, id).await.state == PlanState::Done {
+        if plan_card(&primary, id).await.0.state
+            == crate::db::entities::personal_agent_notice::NoticeState::Acted
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -25112,7 +25163,7 @@ async fn a_folded_answer_says_whether_its_question_closes() {
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
@@ -25161,7 +25212,7 @@ async fn a_message_not_claimed_for_the_turn_in_flight_is_not_folded_into_it() {
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
-        s.native_steering_available = true;
+        s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
         s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }

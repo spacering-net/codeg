@@ -428,7 +428,7 @@ mod tests {
             .await
             .unwrap();
         db.conn
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "INSERT INTO remote_workspace_connection \
                  (name, base_url, token, sort_order, created_at, updated_at) \

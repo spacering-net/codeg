@@ -168,6 +168,7 @@ export function ReminderCard({ item }: { item: NoticeItem }) {
       actions={{ rowId: row.id, text: summary, at: row.created_at }}
     >
       <CardMessage
+        tone="orange"
         data-pa-notice={state}
         data-pa-reminder={act ? "act" : "notify"}
         head={

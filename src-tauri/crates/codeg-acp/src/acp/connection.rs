@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[path = "mid_turn_prompts.rs"]
+mod mid_turn_prompts;
+
 use agent_client_protocol::schema::v1::{
     AuthMethod, AuthenticateRequest, CancelNotification,
     ClientCapabilities, ClientSessionCapabilities,
@@ -50,6 +53,7 @@ use crate::acp::cursor_ext::{
     CursorTaskRequest, CursorUpdateTodosRequest,
 };
 use crate::acp::error::AcpError;
+use crate::acp::feedback::NativeSteering;
 use crate::acp::file_system_runtime::{
     FileSystemRuntime, FileSystemRuntimeError, FsAccessPolicy, FS_POLICY_ENV,
 };
@@ -960,36 +964,54 @@ fn apply_codex_env_policy(
 /// adapter predicts unless it reads `false` here.
 const CODEX_PROMPT_SUGGESTIONS_ENV: &str = "CODEX_ACP_PROMPT_SUGGESTIONS";
 
-/// Codex-only: turn codex-acp's predicted follow-up prompt off for a
-/// connection nobody types into. `prompt_suggestions` is
-/// `SessionState.wants_prompt_suggestions`.
+/// deepseek-acp's switch for the same prediction (0.14.0,
+/// `protocol/prompt-suggestions.ts::promptSuggestionsEnabled`, read once at
+/// boot): only a case-insensitive `false` turns it off.
+const DEEPSEEK_PROMPT_SUGGESTIONS_ENV: &str = "DEEPSEEK_ACP_PROMPT_SUGGESTIONS";
+
+/// The process-wide variable an adapter reads to stop predicting the next
+/// prompt, for the adapters that have one and no per-session switch.
+fn prompt_suggestions_env_key(agent_type: AgentType) -> Option<&'static str> {
+    match agent_type {
+        AgentType::Codex => Some(CODEX_PROMPT_SUGGESTIONS_ENV),
+        AgentType::DeepSeek => Some(DEEPSEEK_PROMPT_SUGGESTIONS_ENV),
+        _ => None,
+    }
+}
+
+/// Turn an adapter's predicted follow-up prompt off for a connection nobody
+/// types into. `prompt_suggestions` is `SessionState.wants_prompt_suggestions`.
 ///
 /// codex-acp 2.5.0 (#703) predicts the user's next prompt after every turn
 /// that ends normally, for AIR clients such as codeg. Each prediction is one
 /// more model call: an ephemeral thread on the title model (`gpt-5.6-luna`)
-/// that reads the turn's prompt and final answer. codeg offers it in the empty
-/// composer (`AcpEvent::PromptSuggestion`). An automation run, a chat-channel
-/// bot, a `codeg-cli` run and a one-shot generation have no composer, so a
-/// Claude session of theirs asks for no prediction
-/// ([`claude_raw_sdk_session_meta`]). codex-acp has no per-session switch,
-/// only this variable, so it is set for their whole process. It is forced
-/// after the user's environment, like `DISABLE_MCP_CONFIG_FILTERING`, so a
-/// user's `true` cannot bring back a call whose answer nothing shows. A
-/// connection that composes leaves the variable as the user set it, and a
-/// user's `false` keeps the prediction off everywhere.
-fn apply_codex_prompt_suggestion_policy(
+/// that reads the turn's prompt and final answer. deepseek-acp 0.14.0 does the
+/// same for any client that declares `_meta.jetbrains.air` (one more request
+/// that replays the main request's route, effort, tools and history, plus an
+/// instruction). codeg offers it in the empty composer
+/// (`AcpEvent::PromptSuggestion`). An automation run, a chat-channel bot, a
+/// `codeg-cli` run and a one-shot generation have no composer, so a Claude
+/// session of theirs asks for no prediction ([`claude_raw_sdk_session_meta`]).
+/// codex-acp and deepseek-acp have no per-session switch, only a variable
+/// ([`prompt_suggestions_env_key`]), so it is set for their whole process. It
+/// is forced after the user's environment, like
+/// `DISABLE_MCP_CONFIG_FILTERING`, so a user's `true` cannot bring back a call
+/// whose answer nothing shows. A connection that composes leaves the variable
+/// as the user set it, and a user's `false` keeps the prediction off
+/// everywhere.
+fn apply_prompt_suggestion_env_policy(
     agent_type: AgentType,
     merged: &mut Vec<(String, String)>,
     prompt_suggestions: bool,
 ) {
-    if agent_type != AgentType::Codex || prompt_suggestions {
+    let Some(key) = prompt_suggestions_env_key(agent_type) else {
+        return;
+    };
+    if prompt_suggestions {
         return;
     }
-    merged.retain(|(k, _)| k != CODEX_PROMPT_SUGGESTIONS_ENV);
-    merged.push((
-        CODEX_PROMPT_SUGGESTIONS_ENV.to_string(),
-        "false".to_string(),
-    ));
+    merged.retain(|(k, _)| k != key);
+    merged.push((key.to_string(), "false".to_string()));
 }
 
 /// Prepend `dir` to the PATH entry of `env`, seeding from `fallback_path` when
@@ -1121,6 +1143,8 @@ pub enum GoalControlAction {
 /// `PromptRequired` means it did not (safe to resubmit as a normal prompt).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteerOutcome {
+    /// Sent as a foreground prompt. Its RPC will confirm delivery or report a rejection.
+    Submitted,
     /// Pushed into the RUNNING turn's input — consumed.
     Injected,
     /// The turn settled first and the adapter honored the
@@ -1259,8 +1283,8 @@ pub enum ConnectionCommand {
         reply:
             tokio::sync::oneshot::Sender<Result<crate::acp::types::ForkProtocolResult, AcpError>>,
     },
-    /// Inject a live-feedback message into the RUNNING turn over the ACP
-    /// `_session/steering` extension (native push channel — see
+    /// Inject a live-feedback message using the negotiated native channel
+    /// (`_session/steering` or a concurrent `session/prompt`; see
     /// `manager::submit_feedback`). Carries the same `PromptInputBlock`s a
     /// normal prompt does (text plus image attachments), mapped onto the wire
     /// with the same conversion, so a steered draft keeps its attachments.
@@ -1276,6 +1300,7 @@ pub enum ConnectionCommand {
     /// `Err(NoActiveTurn)` like an idle loop, so the steer never lands in a
     /// turn its sender did not aim at.
     Steer {
+        admitted_turns_completed: u64,
         blocks: Vec<PromptInputBlock>,
         expect_turns_completed: Option<u64>,
         /// The frames the steer's admission produced (plan §7.3), appended
@@ -1285,6 +1310,8 @@ pub enum ConnectionCommand {
         /// extension added anything: the payload is then byte-identical.
         extension_frames: Vec<PromptInputBlock>,
         reply: tokio::sync::oneshot::Sender<Result<SteerOutcome, AcpError>>,
+        /// Released after the manager publishes the receipt to attached clients.
+        recorded: oneshot::Receiver<String>,
     },
     /// Stop one AIR async task (`_session/async_task/stop`; claude-agent-acp
     /// 0.73+, codex-acp 1.10+ — identical params and response on both).
@@ -1944,6 +1971,35 @@ async fn record_steer(agent_type: AgentType, session_id: &str, blocks: &[Content
     let _ = tokio::time::timeout(std::time::Duration::from_millis(2000), ack).await;
 }
 
+/// Record a provisional steered message for a custom agent whose adapter has no
+/// early receipt (the Antigravity CLI), paired with [`record_steer_rejected`]
+/// via `steer_id`. No-op for agents with their own store.
+async fn record_provisional_steer(
+    agent_type: AgentType,
+    session_id: &str,
+    steer_id: &str,
+    blocks: &[ContentBlock],
+) {
+    let Some(dir) = transcript_dir_for(agent_type) else {
+        return;
+    };
+    let Ok(payload) = serde_json::to_value(blocks) else {
+        return;
+    };
+    let ack = crate::acp_transcript::record_provisional_steer(dir, session_id, steer_id, payload);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(2000), ack).await;
+}
+
+/// Retract a provisional steered message recorded by [`record_provisional_steer`]
+/// after the adapter rejected its RPC. No-op for agents with their own store.
+async fn record_steer_rejected(agent_type: AgentType, session_id: &str, steer_id: &str) {
+    let Some(dir) = transcript_dir_for(agent_type) else {
+        return;
+    };
+    let ack = crate::acp_transcript::record_steer_rejected(dir, session_id, steer_id);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(2000), ack).await;
+}
+
 /// Record a turn's completion for a custom agent, and wait (briefly) for it to
 /// land. No-op for agents with their own store.
 ///
@@ -2174,11 +2230,11 @@ pub(crate) fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.1.106 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.1.107 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
-/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104, 1.1.105, 1.1.106) takes
-/// `--settings`, and 1.1.30 and 1.1.64 open sessions with this one as without
-/// it.
+/// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104, 1.1.105, 1.1.106,
+/// 1.1.107) takes `--settings`, and 1.1.30 and 1.1.64 open sessions with this
+/// one as without it.
 pub const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -2305,7 +2361,7 @@ async fn build_agent(
                 codex_initial_mode.as_deref(),
                 inherited_codex_config.as_deref(),
             );
-            apply_codex_prompt_suggestion_policy(agent_type, &mut merged_env, prompt_suggestions);
+            apply_prompt_suggestion_env_policy(agent_type, &mut merged_env, prompt_suggestions);
             // codex-acp 1.0.0 honors APP_SERVER_LOGS as a directory for its
             // adapter-side logs. Surface it only under CODEG_ACP_DEBUG so
             // default runs are unchanged; a directory-creation failure silently
@@ -2381,10 +2437,12 @@ async fn build_agent(
             //  - `--permission-mode <value>`: grok's real permission enum
             //    (default/acceptEdits/auto/dontAsk/bypassPermissions/plan), read
             //    from the Grok panel's `[ui].permission_mode`. Only passed for a
-            //    non-`default` mode; `default`/unset leaves it off so ACP
-            //    permission requests still reach codeg's UI. (Grok exposes no ACP
-            //    `modes` channel for permission — verified against 0.2.99 — so this
-            //    launch flag, not a live `session/set_mode`, is the control point;
+            //    mode other than `default` and `acceptEdits` (which since 1.0.104
+            //    makes `agent stdio` exit before `initialize`); `default`/unset
+            //    leaves it off so ACP permission requests still reach codeg's
+            //    UI. (Grok exposes no ACP `modes` channel for permission —
+            //    verified against 0.2.99 — so this launch flag, not a live
+            //    `session/set_mode`, is the control point;
             //    since 1.0.98 a `plan` launch alone advertises `default`/`plan`
             //    modes, which codeg does not drive.)
             if agent_type == AgentType::Grok {
@@ -2928,7 +2986,7 @@ pub async fn spawn_agent_connection(
             crate::commands::acp::pi_enabled_model_patterns_for_env(&runtime_env, &launch_cwd);
     }
     // Fixed by the owner at creation; codex reads it from its launch
-    // environment (`apply_codex_prompt_suggestion_policy`).
+    // environment (`apply_prompt_suggestion_env_policy`).
     let wants_prompt_suggestions = initial_state.wants_prompt_suggestions;
 
     let session_state = Arc::new(RwLock::new(initial_state));
@@ -8231,6 +8289,35 @@ pub fn claude_raw_sdk_session_meta(
     Some(meta)
 }
 
+/// The JetBrains AIR capabilities codeg declares to `agent_type` under
+/// `clientCapabilities._meta.jetbrains.air`, or `None` for an agent that gets
+/// no AIR block at all. The block's mere presence makes an adapter treat codeg
+/// as an AIR client (see `build_client_capabilities`), so an agent is listed
+/// here only once it implements every capability it is given — the rule every
+/// other opt-in follows.
+///
+/// deepseek-acp 0.14.0 implements `sessionRewind`, `sessionFailure` and
+/// `recommendedValue` and nothing else; `loadReplayEnd` (client-only, like
+/// claude's) stays undeclared for the reason in the claude entry's (dddd).
+/// Being an AIR client also turns its predicted follow-up prompt on, which
+/// [`prompt_suggestion_update`] reads and [`apply_prompt_suggestion_env_policy`]
+/// switches off where nobody composes.
+fn air_capabilities_for(agent_type: AgentType) -> Option<&'static [&'static str]> {
+    use crate::acp::rewind::SESSION_REWIND_CAPABILITY as REWIND;
+    match agent_type {
+        AgentType::Codex => Some(&[
+            "sessionFailure",
+            "asyncTasks",
+            "recommendedValue",
+            "diffPatch",
+            REWIND,
+        ]),
+        AgentType::ClaudeCode => Some(&["sessionFailure", "asyncTasks", "recommendedValue", REWIND]),
+        AgentType::DeepSeek => Some(&["sessionFailure", "recommendedValue", REWIND]),
+        _ => None,
+    }
+}
+
 /// The client capabilities codeg advertises on Initialize, with per-agent
 /// gates. Extracted for testability — each gate is a documented product
 /// decision:
@@ -8344,8 +8431,13 @@ fn build_client_capabilities(
     // surfaces for the connection (`_meta.codex.error` → TurnRetrying,
     // warning/config-warning text chunks), so this ships together with the
     // `SessionFailure` consumer (`air_session_failure` + the frontend
-    // banner). Only the two known AIR speakers get it: the capability-gate
-    // convention is to advertise nothing an agent hasn't implemented.
+    // banner). Only the known AIR speakers get it (claude, codex, and
+    // deepseek-acp ≥0.14.0 — [`air_capabilities_for`]): the capability-gate
+    // convention is to advertise nothing an agent hasn't implemented. For
+    // DeepSeek it also replaces two surfaces: a model-request retry stops
+    // being spliced into the live reply text (`（模型请求失败：…）`), and a
+    // failed turn answers `end_turn` plus the record
+    // (`response_session_failure`) instead of a `-32603` JSON-RPC error.
     let mut meta = serde_json::Map::new();
     if agent_type == AgentType::ClaudeCode {
         meta.insert("subagent-transcript".to_string(), serde_json::Value::Bool(true));
@@ -8578,23 +8670,16 @@ fn build_client_capabilities(
     // companion `clientCapabilities.session.cursors` stays out: it would make
     // both adapters send `cursor_update`, which the schema crate cannot read,
     // and codeg builds the cursor from the transcript instead.
-    if matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex) {
-        let capabilities: &[&str] = if agent_type == AgentType::Codex {
-            &[
-                "sessionFailure",
-                "asyncTasks",
-                "recommendedValue",
-                "diffPatch",
-                crate::acp::rewind::SESSION_REWIND_CAPABILITY,
-            ]
-        } else {
-            &[
-                "sessionFailure",
-                "asyncTasks",
-                "recommendedValue",
-                crate::acp::rewind::SESSION_REWIND_CAPABILITY,
-            ]
-        };
+    //
+    // deepseek-acp 0.14.0 implements three of them — `sessionRewind`,
+    // `sessionFailure`, `recommendedValue` (its `protocol/air.ts`
+    // `AIR_CAPABILITIES`) — and echoes the intersection, so it is declared
+    // exactly those ([`air_capabilities_for`]). Unlike claude/codex, the block
+    // does NOT move its tool-call `_meta` (nothing under `presentation/` reads
+    // it), which is why DeepSeek stays out of
+    // `air_contract::speaks_air_contract`. See the DeepSeek entry in
+    // `registry.rs` for what each one changes on its wire.
+    if let Some(capabilities) = air_capabilities_for(agent_type) {
         meta.insert(
             "jetbrains".to_string(),
             serde_json::json!({
@@ -8698,6 +8783,8 @@ fn build_client_capabilities(
                 .compaction(CompactionCapabilities::new()),
         );
     }
+    // ZCode's ACP V1 bridge emits the same lifecycle when opted in. Leave
+    // notices alone so ZCode's existing turn-failure detection keeps its text.
     // OpenCode 2 implements `compaction` alone. Without it, a compaction —
     // `/compact` or the automatic one — reaches a client only as a
     // `session_info_update` carrying `_meta["opencode/compaction"]`, which no
@@ -8707,7 +8794,7 @@ fn build_client_capabilities(
     // into the compaction card (`packages/cli/src/acp/compaction.ts`, 2.2.0).
     // A sub-agent's own compaction rides `opencode/session/child_update` and is
     // dropped (`opencode_child_update_as_session_update`).
-    if agent_type == AgentType::OpenCode {
+    if matches!(agent_type, AgentType::OpenCode | AgentType::ZCode) {
         client_capabilities = client_capabilities.session(
             ClientSessionCapabilities::new().compaction(CompactionCapabilities::new()),
         );
@@ -9174,12 +9261,13 @@ fn load_mcp_servers_for_agent_with_env(
     // codeg's MCP settings UI manages directly — forwarding the same servers
     // over the wire would double-mount them.
     //
-    // Antigravity joins it too, for the same reason with one nuance: its ACP
-    // server reads `<GEMINI_HOME>/config/mcp_config.json` (which codeg's MCP
-    // settings UI manages) and MERGES it with the wire list BY NAME, wire
-    // winning — so forwarding would not actually double-mount. It is skipped
-    // anyway because defining one server through two channels is noise, and
-    // because the `codeg-mcp` companion is injected separately regardless.
+    // Antigravity joins it too: `agy acp` reads
+    // `<GEMINI_HOME>/config/mcp_config.json` (which codeg's MCP settings UI
+    // manages) on its own. A wire server sharing a name with one there was
+    // hidden behind the file's through 1.5.25; from 1.5.26 both load, the
+    // wire one renamed `<name>_<8 hex>` (a hash of its spec), so forwarding
+    // the file's servers would mount every one of them twice. The `codeg-mcp`
+    // companion is injected separately regardless.
     //
     // Kiro joins it: `kiro-cli acp` loads `<KIRO_HOME>/settings/mcp.json`
     // (default `~/.kiro/settings/mcp.json`) for its default agent — verified
@@ -9556,6 +9644,37 @@ struct LaunchGroups {
     extension_tools: Option<AgentType>,
 }
 
+/// Keep every tool of the codeg-mcp entry handed to Antigravity EAGER.
+///
+/// From 1.5.26 `agy acp` loads a client's MCP servers lazily by default: the
+/// model is given one `call_mcp_tool` and a `Lazy:` list of names, and reads
+/// `<appDataDir>/mcp/<server>/<tool>.json` before calling. That call reaches
+/// codeg named `call_mcp_tool`, titled `MCP Tool <tool>`, with
+/// `{ServerName, ToolName, Arguments}` as input — no `mcp_codeg-mcp_<tool>`
+/// name for the cards or [`is_codeg_read_only_tool_name`] to key on, and none
+/// of codeg-mcp's tool descriptions in the prompt. `forceAllToolsEager` in
+/// the entry's `_meta.antigravity` restores the 1.5.25 shape (measured: the
+/// same declarations, frames and trajectory). agy reads it from the entry on
+/// each request that carries it — `session/new`, `session/load`,
+/// `session/resume` — so it is set where the entry is built; 1.5.25 ignores
+/// it.
+fn keep_antigravity_codeg_mcp_eager(servers: &mut [McpServer]) {
+    for server in servers {
+        let McpServer::Stdio(server) = server else {
+            continue;
+        };
+        if server.name != "codeg-mcp" {
+            continue;
+        }
+        let mut meta = server.meta.take().unwrap_or_default();
+        meta.insert(
+            "antigravity".to_string(),
+            serde_json::json!({ "forceAllToolsEager": true }),
+        );
+        server.meta = Some(meta);
+    }
+}
+
 async fn inject_codeg_mcp(
     servers: &mut Vec<McpServer>,
     injection: &DelegationInjection,
@@ -9738,7 +9857,9 @@ where
     servers.push(McpServer::Stdio(server));
     Some(CompanionInjection {
         token,
-        feedback_available: feedback_enabled,
+        // What was actually exposed, not the setting: the personal agent never
+        // gets the tool, so it must not accept notes it has no way to read.
+        feedback_available: flags.feedback,
         delegation_enabled: flags.delegation,
         result_enabled: flags.result,
     })
@@ -10620,8 +10741,10 @@ async fn run_connection(
                 .is_some();
             // Echoed back only to a client that declared it (see
             // `build_client_capabilities`), so it is the version gate too.
-            let supports_rewind = matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex)
-                && crate::acp::rewind::agent_offers_rewind(init_resp.meta.as_ref());
+            let supports_rewind = matches!(
+                agent_type,
+                AgentType::ClaudeCode | AgentType::Codex | AgentType::DeepSeek
+            ) && crate::acp::rewind::agent_offers_rewind(init_resp.meta.as_ref());
             tracing::info!(target: "codeg_lib::acp::connection", 
                 "[ACP] Agent capabilities: load_session={}, fork={}, resume={}, close={}, rewind={}",
                 init_resp.agent_capabilities.load_session,
@@ -10631,25 +10754,18 @@ async fn run_connection(
                 supports_rewind
             );
 
-            // Native live-feedback steering, synthesized ONCE from three gates
-            // so every consumer (the submit split, the snapshot, the frontend)
-            // reads a single authoritative bool: (1) the adapter advertises
-            // the extension (top-level `_meta`), (2) the registry says this
-            // agent type honors the `promptRequired` idle opt-in, and (3) the
-            // RUNNING binary proves it via `agent_info.version` — launch
-            // prefers a PATH-resolved install over the pinned package, so (2)
-            // alone can't vouch for the process on the other end of the pipe.
-            // The raw advertisement is deliberately NOT stored: exposing it
-            // would tempt the frontend to re-derive eligibility and show the
-            // instant channel for adapters that advertise steering but would
-            // detach a turn on the idle race (codex-acp before 2.4.0, which a
-            // PATH install can still be).
-            let steering_advertised = init_advertises_steering(init_resp.meta.as_ref());
-            let native_steering_available = synthesize_native_steering(
+            let native_steering = if synthesize_native_steering(
                 agent_type,
                 init_resp.meta.as_ref(),
                 init_resp.agent_info.as_ref(),
-            );
+            ) {
+                Some(NativeSteering::SessionSteering)
+            } else {
+                mid_turn_prompts::adapter(
+                    init_resp.agent_capabilities.meta.as_ref(),
+                    init_resp.agent_info.as_ref(),
+                ).map(NativeSteering::MidTurnPrompt)
+            };
             // Same `agent_info.version` proof, for a different shape decision:
             // which generation of codex's `request_user_input` form this
             // connection will receive.
@@ -10662,14 +10778,13 @@ async fn run_connection(
             let antigravity_skip_cancels_turn = antigravity_interactions
                 && antigravity_skip_cancels_turn(init_resp.agent_info.as_ref());
             tracing::info!(target: "codeg_lib::acp::connection", 
-                "[ACP][{}] steering: advertised={}, agent={:?}, agent_version={:?}, policy={}{}, native={}",
+                "[ACP][{}] steering: agent={:?}, agent_version={:?}, policy={}{}, native={:?}",
                 agent_type,
-                steering_advertised,
                 init_resp.agent_info.as_ref().map(|i| i.name.as_str()),
                 init_resp.agent_info.as_ref().map(|i| i.version.as_str()),
                 steering_policy,
                 if steering_policy == agent_type { "" } else { " (by agent name)" },
-                native_steering_available
+                native_steering
             );
 
             // Goal channel selection, pinned for the whole connection: an
@@ -10807,13 +10922,16 @@ async fn run_connection(
             } else {
                 None
             };
+            if agent_type == AgentType::Antigravity {
+                keep_antigravity_codeg_mcp_eager(&mut mcp_servers);
+            }
             {
                 let mut s = state.write().await;
                 // Native steering is independent of the MCP companion — set it
                 // even when no codeg-mcp is injected (it's exactly the channel
                 // that needs no tool; OpenClaw-style `supports_mcp: false`
                 // agents could ship it someday).
-                s.native_steering_available = native_steering_available;
+                s.native_steering = native_steering;
                 s.codex_user_input_shape = codex_user_input_shape;
                 s.agent_info = init_resp
                     .agent_info
@@ -10835,7 +10953,15 @@ async fn run_connection(
                 if let Some(method) = goal_method {
                     s.goal_control_method = method;
                 }
-                s.goal_actions = Some(goal_actions);
+                // OpenCode (2.4.6+) reports its goal (see
+                // `opencode_goal_value`) but has no control request: pausing or
+                // clearing it is its own `/goal pause` / `/goal clear`, so its
+                // cards offer no controls rather than the legacy codex pair.
+                s.goal_actions = Some(if agent_type == AgentType::OpenCode {
+                    Vec::new()
+                } else {
+                    goal_actions
+                });
                 if let Some(ref injected) = delegate_injection {
                     s.delegation_token = Some(injected.token.clone());
                     s.delegation_enabled = injected.delegation_enabled;
@@ -15586,7 +15712,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.189.0) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.190.0) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -15596,25 +15722,23 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// ends the turn was answered `cancelled` and lost.
 const CODEBUDDY_CANCEL_BARRIER: std::time::Duration = std::time::Duration::from_millis(600);
 
-/// How long a prompt held for [`CODEBUDDY_CANCEL_BARRIER`] waits for the
-/// cancelled prompt's answer before it goes ahead without one. The barrier is
-/// long over by then; this only bounds the hold when CodeBuddy never answers.
-const CODEBUDDY_CANCEL_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Bound the idle hold if the agent never answers its cancelled prompt.
+const CANCEL_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A Stop codeg sent CodeBuddy mid-turn, kept until the next prompt has waited
-/// out its barrier (see [`CODEBUDDY_CANCEL_BARRIER`]).
-struct CodeBuddyCancel {
+/// A cancelled turn whose outstanding responses must settle before the next prompt.
+struct PendingPromptCancel {
+    after_answer: std::time::Duration,
     cancelled_at: tokio::time::Instant,
     /// When the cancelled prompt was answered, from the task that awaits it.
     answered: oneshot::Receiver<tokio::time::Instant>,
 }
 
-/// A prompt held back until CodeBuddy's cancel barrier has passed. The idle
+/// A prompt held back while the previous turn is cancelling. The idle
 /// loop keeps reading the agent while it waits, so the cancelled turn's last
 /// frames still land there instead of in this prompt's turn.
 struct HeldPrompt {
     command: ConnectionCommand,
-    cancel: CodeBuddyCancel,
+    cancel: PendingPromptCancel,
     /// When the prompt may go, once known. Kept here because the loop drops
     /// the waiting future whenever it reads an update, and the answer can be
     /// received only once.
@@ -15625,15 +15749,15 @@ struct HeldPrompt {
 enum Admitted {
     /// Run it now.
     Run(Option<ConnectionCommand>),
-    /// A prompt to hold until CodeBuddy's cancel barrier has passed.
+    /// A prompt to hold until the previous cancellation settles.
     Held(HeldPrompt),
 }
 
 /// Only a prompt is held, and only the first one after a Stop: the hold
 /// consumes the pending cancel.
-fn hold_for_codebuddy_cancel(
+fn hold_for_prompt_cancel(
     command: Option<ConnectionCommand>,
-    pending: &mut Option<CodeBuddyCancel>,
+    pending: &mut Option<PendingPromptCancel>,
 ) -> Admitted {
     match command {
         Some(command @ ConnectionCommand::Prompt { .. }) => match pending.take() {
@@ -15648,18 +15772,15 @@ fn hold_for_codebuddy_cancel(
     }
 }
 
-/// Resolves when `held` may be sent: [`CODEBUDDY_CANCEL_BARRIER`] after the
-/// cancelled prompt's answer, or as soon as it is clear none will come.
-async fn wait_out_codebuddy_cancel(held: &mut HeldPrompt) {
+/// Wait for the cancelled requests and any adapter-specific delay after their answers.
+async fn wait_out_prompt_cancel(held: &mut HeldPrompt) {
     let release_at = match held.release_at {
         Some(at) => at,
         None => {
-            let give_up = held.cancel.cancelled_at + CODEBUDDY_CANCEL_ANSWER_WAIT;
+            let give_up = held.cancel.cancelled_at + CANCEL_ANSWER_WAIT;
             let at = match tokio::time::timeout_at(give_up, &mut held.cancel.answered).await {
-                Ok(Ok(answered_at)) => answered_at + CODEBUDDY_CANCEL_BARRIER,
-                // The task holding the cancelled prompt ended without an answer,
-                // or the answer is overdue: in both cases the barrier, armed
-                // when CodeBuddy took the cancel, has already passed.
+                Ok(Ok(answered_at)) => answered_at + held.cancel.after_answer,
+                // Keep the composer usable if the old request never settles.
                 Ok(Err(_)) | Err(_) => tokio::time::Instant::now(),
             };
             held.release_at = Some(at);
@@ -15672,7 +15793,7 @@ async fn wait_out_codebuddy_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.189.0) answers the next prompt it runs `cancelled` even though that
+/// 2.190.0) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -16173,9 +16294,10 @@ fn claude_skipped_settings(e: &agent_client_protocol::Error) -> bool {
 /// that is no URL, managed settings or an organization policy it cannot apply,
 /// a CLI below the required version, an unusable temp directory, a required
 /// sandbox that cannot run, a settings file it skipped
-/// ([`claude_skipped_settings`]), …. Those refuse every session the same way,
-/// so the `session/new` fallback would only announce a fresh start and fail as
-/// well, while the session itself is fine. The reasons of the session
+/// ([`claude_skipped_settings`]), the native binary the SDK cannot find
+/// ([`claude_native_binary_missing`]), …. Those refuse every session the same
+/// way, so the `session/new` fallback would only announce a fresh start and
+/// fail as well, while the session itself is fine. The reasons of the session
 /// ([`classify_session_load_error`]) and those a sign-in fixes (`authRequired`,
 /// which keeps the ladder's own handling) are not this.
 fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
@@ -16186,6 +16308,7 @@ fn claude_refused_to_start(e: &agent_client_protocol::Error) -> bool {
         return false;
     }
     claude_executable_too_old(e)
+        || claude_native_binary_missing(e)
         || ((claude_startup_failure_reason(e).is_some() || claude_skipped_settings(e))
             && classify_session_load_error(e).is_none())
 }
@@ -16205,6 +16328,50 @@ fn claude_executable_too_old(e: &agent_client_protocol::Error) -> bool {
     e.message
         .contains("The Claude Code that CLAUDE_CODE_EXECUTABLE names (")
         && e.message.contains(") is too old")
+}
+
+/// The two sentences the Claude Code SDK uses for "the CLI binary is not
+/// there", which the adapter passes on to codeg.
+const CLAUDE_NATIVE_BINARY_MISSING_MARKERS: &[&str] = &[
+    // `installedClaudeCliPath` (`claude-agent-acp/dist/claude-cli.js`): the
+    // per-platform `@anthropic-ai/claude-agent-sdk-<platform>-<arch>` package
+    // (416 MB, an `optionalDependency`) the SDK runs the CLI out of.
+    "Claude native binary not found",
+    // `bundledClaudeCliPath`: the CLI copy inside the SDK's own vendor folder.
+    "The Claude CLI is missing",
+];
+
+/// Whether Claude Code refused to start because the binary its SDK dependency
+/// carries is not on disk (issue #1446), which fails every session on this
+/// machine the same way.
+///
+/// claude-agent-acp runs the Claude Code binary that
+/// `@anthropic-ai/claude-agent-sdk` resolves from its own folder — either the
+/// per-platform `@anthropic-ai/claude-agent-sdk-<platform>-<arch>` optional
+/// package or the copy the SDK vendors — and says so plainly when neither
+/// exists: "Claude native binary not found for <platform>-<arch>." or
+/// "The Claude CLI is missing: expected <path>.". npm can leave both missing
+/// while answering 0: an `optionalDependency` it cannot fetch (a `.npmrc` with
+/// `omit=optional`, an `npm_config_omit` in the environment, a mirror without
+/// the 416 MB platform package) is a skip, not a failure. So an install that
+/// "succeeded" can still have no CLI behind it.
+///
+/// codeg re-checks the binary after each install and repairs it once
+/// (`commands::acp::verify_or_repair_claude_native_binary`), so this normally
+/// does not reach here; it stays as the backstop for an install made outside
+/// codeg, such as a hand-run `npm install -g`.
+///
+/// The sentence reaches codeg in the message (the adapter makes the SDK's
+/// error the message of a -32603) or in `data.details` (when it wraps the
+/// CLI's own failure), so both are read.
+fn claude_native_binary_missing(e: &agent_client_protocol::Error) -> bool {
+    let details = error_details_text(e);
+    CLAUDE_NATIVE_BINARY_MISSING_MARKERS.iter().any(|&marker| {
+        e.message.contains(marker)
+            || details
+                .as_deref()
+                .is_some_and(|details| details.contains(marker))
+    })
 }
 
 /// An agent's error as the user reads it: its `Display`, the message followed
@@ -17122,9 +17289,10 @@ async fn run_conversation_loop(
     // own needs a turn to have started it, and background work cannot outlive
     // the agent process this loop's connection owns.
     let mut prompted = false;
-    // A Stop codeg sent CodeBuddy mid-turn, and the prompt held back until its
-    // barrier has passed (see `CODEBUDDY_CANCEL_BARRIER`).
-    let mut codebuddy_cancel: Option<CodeBuddyCancel> = None;
+    // Both CodeBuddy and the Antigravity CLI may still be cancelling when the
+    // composer accepts the next prompt. The idle loop keeps pumping their updates.
+    let mut pending_prompt_cancel: Option<PendingPromptCancel> = None;
+    let mut after_antigravity_cancel = false;
     let mut held_prompt: Option<HeldPrompt> = None;
     loop {
         // Wait for either a user command or a session update (e.g. available_commands_update)
@@ -17133,7 +17301,7 @@ async fn run_conversation_loop(
                 biased;
                 () = async {
                     match held_prompt.as_mut() {
-                        Some(held) => wait_out_codebuddy_cancel(held).await,
+                        Some(held) => wait_out_prompt_cancel(held).await,
                         None => std::future::pending().await,
                     }
                 }, if held_prompt.is_some() => {
@@ -17141,7 +17309,7 @@ async fn run_conversation_loop(
                 }
                 // Not while a prompt is held: what comes after it waits its turn.
                 cmd = cmd_rx.recv(), if held_prompt.is_none() => {
-                    match hold_for_codebuddy_cancel(cmd, &mut codebuddy_cancel) {
+                    match hold_for_prompt_cancel(cmd, &mut pending_prompt_cancel) {
                         Admitted::Run(cmd) => break cmd,
                         Admitted::Held(held) => held_prompt = Some(held),
                     }
@@ -17220,7 +17388,8 @@ async fn run_conversation_loop(
                         // between prompts).
                         emit_session_notice(&st, &h, agent_type, notice).await;
                     } else if let Some(event) = session_compaction_event(&dispatch) {
-                        emit_with_state(&st, &h, event).await;
+                        emit_session_compaction(&st, &h, agent_type, &agent_turn_session_id, event)
+                            .await;
                     } else if codebuddy_compact_internal(&dispatch) {
                         // The compaction's own work, not the conversation's
                         // (see `codebuddy_compaction_divider`).
@@ -17632,13 +17801,33 @@ async fn run_conversation_loop(
                 // that has seen every edge up to this send.
                 let kimi_resend = (agent_type == AgentType::KimiCode).then(|| prompt_request.clone());
                 let (kimi_turn_ended, mut kimi_since_send) = tokio::sync::watch::channel(());
+                // The continues this turn has sent Antigravity after a
+                // transient failure (see `AntigravityRetry`).
+                let mut agy_retry = AntigravityRetry::new();
                 // Use Box::pin (heap) instead of tokio::pin! (stack) so the
                 // future can be moved into a background task on cancel.
-                let mut prompt_response: PromptAnswer = Box::pin(
-                    cx.clone()
-                        .send_request_to(Agent, prompt_request)
-                        .block_task(),
-                );
+                let retry_stop = CancellationToken::new();
+                // The Antigravity CLI gives no receipt for a prompt it admits,
+                // and the first prompt after Stop may be refused and re-sent. A
+                // steer that reached the CLI between a refusal and the re-send
+                // would run ahead of the prompt it was meant to steer, so steers
+                // in this turn take the queue fallback and follow it instead.
+                let steer_via_queue = after_antigravity_cancel;
+                let mut prompt_response: PromptAnswer =
+                    if std::mem::take(&mut after_antigravity_cancel) {
+                        Box::pin(mid_turn_prompts::prompt_after_antigravity_cancel(
+                            cx.clone(),
+                            prompt_request,
+                            retry_stop.clone(),
+                        ))
+                    } else {
+                        Box::pin(
+                            cx.clone()
+                                .send_request_to(Agent, prompt_request)
+                                .block_task(),
+                        )
+                    };
+                let mut mid_turn = mid_turn_prompts::MidTurnPrompts::default();
                 let mut tracked_terminal_tool_calls: HashMap<String, TrackedTerminalToolCall> =
                     HashMap::new();
                 let mut terminal_poll_interval = tokio::time::interval(
@@ -17747,6 +17936,10 @@ async fn run_conversation_loop(
                                 Ok(dispatch) => fix_usage_update_nulls(dispatch),
                                 Err(e) => return Err(defer_to_connection_report(e).await),
                             };
+                            if let Some(id) = mid_turn.echoed_id(&dispatch, &sid) {
+                                mid_turn.acknowledge(id, agent_type, &sid, prompt_ledger).await;
+                                continue;
+                            }
                             let h = emitter.clone();
                             let st = Arc::clone(state);
                             let runtime = terminal_runtime.clone();
@@ -17881,7 +18074,8 @@ async fn run_conversation_loop(
                                 // `/compact` turn produces nothing else
                                 // at all.
                                 probe.saw_agent_output = true;
-                                emit_with_state(&st, &h, event).await;
+                                emit_session_compaction(&st, &h, agent_type, sid.0.as_ref(), event)
+                                    .await;
                             } else if codebuddy_compact_internal(&dispatch) {
                                 // The compaction's own work, not this
                                 // turn's output; its divider above is
@@ -17940,7 +18134,52 @@ async fn run_conversation_loop(
                                 log_dropped_update(&mut drop_log_throttle, "turn", &e);
                             }
                         }
-                        prompt_result = &mut prompt_response => {
+                        Some(completion) = mid_turn.next(), if !mid_turn.is_empty() => {
+                            if let Some(event) = mid_turn.settle(completion, agent_type, &sid, prompt_ledger).await {
+                                emit_with_state(state, emitter, event).await;
+                            }
+                        }
+                        // A mid-turn prompt can cross the agent's idle boundary and
+                        // own a fresh response. Keep pumping its updates and controls.
+                        prompt_result = &mut prompt_response, if mid_turn.is_empty() => {
+                            // A continue that waited out its delay (see
+                            // `AntigravityRetry`): its answer is only the
+                            // decision. Sent from here, the loop's own branch,
+                            // so its cut and its request never hold up a Stop.
+                            let agy_moved_on_from = match agy_retry.settle() {
+                                Some(AntigravityContinue::Send { cut }) => {
+                                    if let Some(event) = cut {
+                                        emit_with_state(state, emitter, event).await;
+                                    }
+                                    // The next failure's echo is the
+                                    // continued run's own chunk.
+                                    probe.antigravity_chunks.clear();
+                                    prompt_response = Box::pin(
+                                        cx.clone()
+                                            .send_request_to(
+                                                Agent,
+                                                antigravity_continue_request(sid.clone()),
+                                            )
+                                            .block_task(),
+                                    );
+                                    continue;
+                                }
+                                Some(AntigravityContinue::MovedOn { round, cut }) => {
+                                    if mid_turn.answered() {
+                                        // A steer sent meanwhile answered:
+                                        // its answer is the turn's, read as
+                                        // any, and the failure's chunk is no
+                                        // part of it.
+                                        if let Some(event) = cut {
+                                            emit_with_state(state, emitter, event).await;
+                                        }
+                                        None
+                                    } else {
+                                        Some(round)
+                                    }
+                                }
+                                None => None,
+                            };
                             // Kimi Code running a turn of its own — one it
                             // started before showing anything, or a stopped
                             // turn it has not wound down yet — refuses the
@@ -17965,6 +18204,7 @@ async fn run_conversation_loop(
                                 // Answered: no other Kimi turn is left running.
                                 kimi_turn_tail = false;
                             }
+                            let prompt_result = mid_turn.turn_result(prompt_result);
                             // A rejected prompt is a TURN failure, not a dead
                             // connection: the agent answered, so it is still
                             // there, and the session it answered about is still
@@ -18175,22 +18415,84 @@ async fn run_conversation_loop(
                             // but says so only as a reply chunk; its trajectory
                             // holds the typed account (see
                             // `antigravity_turn_failure`).
-                            let terminal_failure =
-                                match response_session_failure(response.meta.as_ref()) {
-                                    Some(record) => Some(record),
-                                    None if agent_type == AgentType::Antigravity
-                                        && matches!(response.stop_reason, StopReason::EndTurn) =>
-                                    {
-                                        antigravity_turn_failure(
-                                            state,
-                                            &sid.0,
-                                            turn_started_at_ms,
-                                            &probe,
-                                        )
-                                        .await
-                                    }
-                                    None => None,
+                            let mut terminal_failure =
+                                response_session_failure(response.meta.as_ref());
+                            if terminal_failure.is_none()
+                                && agent_type == AgentType::Antigravity
+                                && matches!(response.stop_reason, StopReason::EndTurn)
+                            {
+                                let rounds =
+                                    AntigravityRounds::of_turn(state, &sid.0, turn_started_at_ms)
+                                        .await;
+                                // A continue that found the session moved on
+                                // sent nothing: the turn ends on the failure
+                                // it was to continue past, as it would have
+                                // without the retry. Whatever ran since (a
+                                // woken run, a round another client
+                                // prompted) is not this turn's.
+                                let round = match (&rounds, agy_moved_on_from) {
+                                    (_, Some(round)) => Some(round),
+                                    (Some(rounds), None) => rounds.newest_failure().await,
+                                    (None, None) => None,
                                 };
+                                if let (Some(rounds), Some(round)) = (rounds, round) {
+                                    // A flake, and the session lives on: the
+                                    // turn stays open and the session is asked
+                                    // to continue (see `AntigravityRetry`).
+                                    if let Some(delay_ms) = agy_retry.next_delay_ms(&round) {
+                                        agy_retry.sent += 1;
+                                        let attempt = agy_retry.sent;
+                                        let max = ANTIGRAVITY_RETRY_SCHEDULE_MS.len();
+                                        tracing::info!(target: "codeg_lib::acp::connection",
+                                            "[ACP][{conn_id}] Antigravity turn failed transiently \
+                                             ({:?}); asking it to continue in {delay_ms} ms \
+                                             ({attempt}/{max})",
+                                            round.failure.transient
+                                        );
+                                        let retrying = |echoed_in_reply| AcpEvent::TurnRetrying {
+                                            message: round.failure.text.clone(),
+                                            error_status: round
+                                                .failure
+                                                .transient
+                                                .and_then(|t| t.http_status())
+                                                .map(i64::from),
+                                            attempt: u32::try_from(attempt).ok(),
+                                            max_retries: u32::try_from(max).ok(),
+                                            retry_delay_ms: Some(delay_ms),
+                                            echoed_in_reply,
+                                        };
+                                        // The chunk that told it is no reply
+                                        // once the continue goes out: the
+                                        // continued run's reply must not follow
+                                        // it. Cut then, not now: a continue
+                                        // that finds the session moved on ends
+                                        // the turn on a failure whose record
+                                        // cuts it (just once).
+                                        let cut = probe
+                                            .streamed_whole(&round.failure.text)
+                                            .then(|| retrying(true));
+                                        emit_with_state(state, emitter, retrying(false)).await;
+                                        prompt_response = agy_retry.wait(
+                                            rounds,
+                                            round,
+                                            cut,
+                                            delay_ms,
+                                            retry_stop.clone(),
+                                        );
+                                        continue;
+                                    }
+                                    if round.failure.transient.is_some() {
+                                        tracing::warn!(target: "codeg_lib::acp::connection",
+                                            "[ACP][{conn_id}] Antigravity turn failed transiently \
+                                             after {} continue(s), or moved on from it; ending \
+                                             the turn on the failure",
+                                            agy_retry.sent
+                                        );
+                                    }
+                                    terminal_failure =
+                                        Some(antigravity_turn_failure(&sid.0, round, &probe));
+                                }
+                            }
                             if let Some(record) = &terminal_failure {
                                 emit_with_state(
                                     state,
@@ -18515,21 +18817,30 @@ async fn run_conversation_loop(
                                     }
                                 }
                                 Some(ConnectionCommand::Steer {
+                                    admitted_turns_completed,
                                     blocks,
                                     expect_turns_completed,
                                     extension_frames,
                                     reply,
+                                    recorded,
                                 }) => {
                                     // Aimed at a turn that is over: the one
                                     // running now is the next, which the
                                     // sender never meant — the idle arm's
                                     // answer, and the caller reroutes it.
-                                    if let Some(expect) = expect_turns_completed {
-                                        if state.read().await.turns_completed != expect {
+                                    let native_steering = {
+                                        let s = state.read().await;
+                                        let wrong_turn = s.turns_completed != admitted_turns_completed
+                                            || expect_turns_completed
+                                                .is_some_and(|expect| s.turns_completed != expect);
+                                        let unadmitted_follow_up = steer_via_queue
+                                            && matches!(s.native_steering, Some(NativeSteering::MidTurnPrompt(_)));
+                                        if wrong_turn || unadmitted_follow_up {
                                             let _ = reply.send(Err(AcpError::NoActiveTurn));
                                             continue;
                                         }
-                                    }
+                                        s.native_steering
+                                    };
                                     // Protocol round-trip only — the manager's
                                     // cancellation-shielded task records the
                                     // note + broadcasts `FeedbackSubmitted`
@@ -18560,6 +18871,11 @@ async fn run_conversation_loop(
                                     // decline beside the steer.
                                     if let Some(inj) = delegation_injection {
                                         inj.questions.cancel_questions_by_parent(conn_id).await;
+                                    }
+                                    if let Some(NativeSteering::MidTurnPrompt(adapter)) = native_steering {
+                                        let submission = mid_turn_prompts::Submission { blocks, extension_frames, reply, recorded };
+                                        mid_turn.send(adapter, &cx, &sid, submission, agent_type, prompt_ledger).await;
+                                        continue;
                                     }
                                     let wire_blocks = crate::acp::prompt_admission::steer_wire_blocks(
                                         &blocks,
@@ -18609,6 +18925,7 @@ async fn run_conversation_loop(
                                         .await;
                                     }
                                     let _ = reply.send(outcome);
+                                    let _ = recorded.await;
                                 }
                                 Some(ConnectionCommand::StopAsyncTask {
                                     task_id,
@@ -18643,6 +18960,7 @@ async fn run_conversation_loop(
                                         }
                                         s.cancel_applied_for_turn = Some(*expect_turns_completed);
                                     }
+                                    retry_stop.cancel();
                                     let stop_work =
                                         matches!(command, ConnectionCommand::StopWork);
                                     // Send CancelNotification to agent to stop the current turn
@@ -18764,17 +19082,34 @@ async fn run_conversation_loop(
                                     // CodeBuddy the answer also times the hold
                                     // on the next prompt (see
                                     // `CODEBUDDY_CANCEL_BARRIER`).
-                                    let answered = (agent_type == AgentType::CodeBuddy).then(|| {
+                                    after_antigravity_cancel = state.read().await.native_steering
+                                        == Some(NativeSteering::MidTurnPrompt(
+                                            crate::acp::feedback::MidTurnAdapter::AntigravityCli,
+                                        ));
+                                    let after_answer = if after_antigravity_cancel {
+                                        Some(std::time::Duration::ZERO)
+                                    } else {
+                                        (agent_type == AgentType::CodeBuddy)
+                                            .then_some(CODEBUDDY_CANCEL_BARRIER)
+                                    };
+                                    let answered = after_answer.map(|after_answer| {
                                         let (answered, answer) = oneshot::channel();
-                                        codebuddy_cancel = Some(CodeBuddyCancel {
+                                        pending_prompt_cancel = Some(PendingPromptCancel {
+                                            after_answer,
                                             cancelled_at,
                                             answered: answer,
                                         });
                                         answered
                                     });
                                     let receipt = receipt.clone();
+                                    let drain = mid_turn.drain_cancelled(
+                                        Arc::clone(state),
+                                        emitter.clone(),
+                                        agent_type,
+                                        sid.clone(),
+                                    );
                                     tokio::spawn(async move {
-                                        let answer = prompt_response.await;
+                                        let (answer, ()) = tokio::join!(prompt_response, drain);
                                         if let Some(answered) = answered {
                                             let _ = answered.send(tokio::time::Instant::now());
                                         }
@@ -18791,6 +19126,7 @@ async fn run_conversation_loop(
                                     break;
                                 }
                                 Some(ConnectionCommand::Disconnect) | None => {
+                                    retry_stop.cancel();
                                     tracing::info!(target: "codeg_lib::acp::connection", 
                                         "[ACP] disconnect requested during prompting; connection_id={conn_id}"
                                     );
@@ -20614,6 +20950,7 @@ fn opencode_retry_event(
         attempt,
         max_retries: None,
         retry_delay_ms,
+        echoed_in_reply: false,
     })
 }
 
@@ -20690,6 +21027,7 @@ fn kimi_retry_event(agent_type: AgentType, notice: &SessionNotice) -> Option<Acp
         attempt: Some(attempt.saturating_sub(1)),
         max_retries: None,
         retry_delay_ms,
+        echoed_in_reply: false,
     })
 }
 
@@ -20772,6 +21110,230 @@ fn resend_after_kimi_turn(
         }
         cx.send_request_to(Agent, request).block_task().await
     })
+}
+
+/// When codeg asks a live Antigravity session to continue a turn that a
+/// transient failure ended ([`crate::parsers::antigravity::TransientFailure`]):
+/// after each of these delays in turn (see [`AntigravityRetry`]). Once they
+/// are spent the failure ends the turn as it did before, 42 seconds later.
+/// That bound is what keeps a fault which is no flake from being retried for
+/// long.
+const ANTIGRAVITY_RETRY_DELAYS_MS: [u64; 3] = [2_000, 10_000, 30_000];
+
+#[cfg(not(test))]
+const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &ANTIGRAVITY_RETRY_DELAYS_MS;
+/// The loop tests' schedule: as many delays, short, the first still long
+/// enough for a Stop to land inside it.
+#[cfg(test)]
+const ANTIGRAVITY_RETRY_SCHEDULE_MS: &[u64] = &[400, 50, 50];
+
+/// One prompt's turn riding out Antigravity's transient failures.
+///
+/// `agy acp` ends a turn whose executor died on a flake the way it ends any
+/// failed turn: one reply chunk telling it, then `end_turn`. The session is
+/// alive and its next prompt goes through, so instead of ending the turn on
+/// the failure codeg keeps it open and asks the session to continue: the
+/// turn's answer becomes a wait ([`Self::wait`]) whose own answer is only a
+/// decision, which the turn loop acts on ([`Self::settle`]).
+struct AntigravityRetry {
+    /// Continues sent so far in this turn.
+    sent: usize,
+    /// The continue now waiting: the failure it is for, and the retry banner
+    /// marked `echoed_in_reply` that cuts its reply chunk, when one told it.
+    waiting: Option<(crate::parsers::antigravity::RoundFailure, Option<AcpEvent>)>,
+    /// What the wait decided ([`ANTIGRAVITY_CONTINUE_SEND`] or
+    /// [`ANTIGRAVITY_CONTINUE_MOVED_ON`]), or nothing yet.
+    decided: Arc<std::sync::atomic::AtomicU8>,
+    /// A wait found the session moved on: no failure read after it is this
+    /// turn's to continue (the woken run's, or a round another client
+    /// prompted).
+    moved_on: bool,
+}
+
+const ANTIGRAVITY_CONTINUE_SEND: u8 = 1;
+const ANTIGRAVITY_CONTINUE_MOVED_ON: u8 = 2;
+
+/// What the turn loop does once a continue's wait is over.
+enum AntigravityContinue {
+    /// Emit `cut` (if any) and send the continue.
+    Send { cut: Option<AcpEvent> },
+    /// Send nothing, and end the turn on this failure, or, when a steer
+    /// answered the turn meanwhile, on that answer with `cut` emitted first.
+    MovedOn {
+        round: crate::parsers::antigravity::RoundFailure,
+        cut: Option<AcpEvent>,
+    },
+}
+
+impl AntigravityRetry {
+    fn new() -> Self {
+        Self {
+            sent: 0,
+            waiting: None,
+            decided: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            moved_on: false,
+        }
+    }
+
+    /// How long to wait before asking the session to continue after `round`,
+    /// or `None` when its failure is to end the turn: it is no flake, the
+    /// session has moved on from it already (something ran after it, or a
+    /// wait found it had), or the continues are spent.
+    fn next_delay_ms(&self, round: &crate::parsers::antigravity::RoundFailure) -> Option<u64> {
+        if round.failure.transient.is_none() || !round.last_step || self.moved_on {
+            return None;
+        }
+        ANTIGRAVITY_RETRY_SCHEDULE_MS.get(self.sent).copied()
+    }
+
+    /// The turn's answer while it waits to continue past `round`: see
+    /// [`antigravity_continue_wait`].
+    fn wait(
+        &mut self,
+        rounds: AntigravityRounds,
+        round: crate::parsers::antigravity::RoundFailure,
+        cut: Option<AcpEvent>,
+        delay_ms: u64,
+        stop: CancellationToken,
+    ) -> PromptAnswer {
+        let position = round.position;
+        self.waiting = Some((round, cut));
+        self.decided
+            .store(0, std::sync::atomic::Ordering::Release);
+        antigravity_continue_wait(
+            rounds,
+            position,
+            delay_ms,
+            stop,
+            Arc::clone(&self.decided),
+        )
+    }
+
+    /// What to do now that the turn's answer came, when it is a wait's:
+    /// `None` for any other answer (an agent's), and for a wait that was
+    /// stopped.
+    fn settle(&mut self) -> Option<AntigravityContinue> {
+        let (round, cut) = self.waiting.take()?;
+        match self
+            .decided
+            .swap(0, std::sync::atomic::Ordering::AcqRel)
+        {
+            ANTIGRAVITY_CONTINUE_SEND => Some(AntigravityContinue::Send { cut }),
+            ANTIGRAVITY_CONTINUE_MOVED_ON => {
+                self.moved_on = true;
+                Some(AntigravityContinue::MovedOn { round, cut })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Where a turn's Antigravity failure is read: the session's trajectory,
+/// from the round the turn's prompt opened (see
+/// `parsers::antigravity::newest_round_failure`).
+#[derive(Clone)]
+struct AntigravityRounds {
+    dir: PathBuf,
+    session_id: String,
+    since: chrono::DateTime<chrono::Utc>,
+}
+
+impl AntigravityRounds {
+    async fn of_turn(
+        state: &Arc<RwLock<SessionState>>,
+        session_id: &str,
+        turn_started_at_ms: u64,
+    ) -> Option<Self> {
+        let dir = state.read().await.antigravity_sessions_dir.clone()?;
+        let since = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+            i64::try_from(turn_started_at_ms).ok()?,
+        )?;
+        Some(Self {
+            dir,
+            session_id: session_id.to_string(),
+            since,
+        })
+    }
+
+    async fn newest_failure(&self) -> Option<crate::parsers::antigravity::RoundFailure> {
+        let Self {
+            dir,
+            session_id,
+            since,
+        } = self.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::parsers::antigravity::newest_round_failure(&dir, &session_id, since)
+        })
+        .await
+        .ok()?
+    }
+}
+
+/// Wait `delay_ms`, then decide whether the Antigravity session is to be
+/// asked to continue past the failure at `position`, into `decided`
+/// ([`AntigravityRetry::settle`] reads it). Sends nothing itself: the turn
+/// loop does, from its own branch, so neither the cut nor the request can
+/// hold up a Stop the loop is handling.
+///
+/// Answers an error when the turn is stopped first (`stop`, the turn's
+/// `retry_stop`: a Stop hands this pending answer to a background task), as
+/// for a resend the turn dropped. Otherwise a bare `end_turn`, having decided
+/// [`ANTIGRAVITY_CONTINUE_SEND`] while that failure is still the newest
+/// thing the trajectory holds, or [`ANTIGRAVITY_CONTINUE_MOVED_ON`] once
+/// anything ran after it (a sub-agent's message woke the session and it is
+/// driving itself again, another client prompted it).
+fn antigravity_continue_wait(
+    rounds: AntigravityRounds,
+    position: usize,
+    delay_ms: u64,
+    stop: CancellationToken,
+    decided: Arc<std::sync::atomic::AtomicU8>,
+) -> PromptAnswer {
+    Box::pin(async move {
+        let stopped = || {
+            agent_client_protocol::Error::new(
+                -32603,
+                "the turn was stopped before Antigravity was asked to continue; nothing was sent",
+            )
+        };
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return Err(stopped()),
+            () = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+        }
+        let still_failed = rounds
+            .newest_failure()
+            .await
+            .is_some_and(|round| round.position == position && round.last_step);
+        // The read yields: a Stop can have come in meanwhile.
+        if stop.is_cancelled() {
+            return Err(stopped());
+        }
+        decided.store(
+            if still_failed {
+                ANTIGRAVITY_CONTINUE_SEND
+            } else {
+                ANTIGRAVITY_CONTINUE_MOVED_ON
+            },
+            std::sync::atomic::Ordering::Release,
+        );
+        Ok(agent_client_protocol::schema::v1::PromptResponse::new(
+            StopReason::EndTurn,
+        ))
+    })
+}
+
+/// What codeg asks a live Antigravity session after a transient failure
+/// ([`crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT`]).
+fn antigravity_continue_request(session_id: SessionId) -> PromptRequest {
+    PromptRequest::new(
+        session_id,
+        vec![ContentBlock::Text(
+            agent_client_protocol::schema::v1::TextContent::new(
+                crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT,
+            ),
+        )],
+    )
 }
 
 /// The `session/update` params an [`OPENCODE_CHILD_UPDATE_METHOD`] notification
@@ -22188,6 +22750,52 @@ fn session_info_goal_value(
     }
 }
 
+/// OpenCode's goal in a `session_info_update`: from 2.4.6 each change to a
+/// session's `/goal` arrives as `_meta["opencode/goal"]` — the goal
+/// (`id`, `objective`, `status` `active`/`paused`/`complete`, `reason`,
+/// `rounds`, `maxRounds`, ...) or `null` once it is cleared. It names no
+/// goal extension at `initialize`, so it is read by agent, not by channel.
+/// The updates arrive after the `/goal` prompt's turn has ended (and each
+/// round runs on its own, sending nothing), so their cards raise the
+/// out-of-turn notice, and the re-read draws them from history
+/// (`parsers::opencode`'s goal cards).
+fn opencode_goal_value(
+    meta: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<&serde_json::Value> {
+    meta?.get("opencode/goal")
+}
+
+/// The goal card for an OpenCode goal update. Unlike Codex's, every update
+/// makes one, a clear included even when the goal was paused or finished
+/// already, or set before this connection (OpenCode sends no goal on attach,
+/// so a reopened session's connection may have seen none): the cards arrive
+/// out of turn, where what they do is raise the notice that re-reads history,
+/// and a clear changes what history shows. A clear of an objective this
+/// connection never saw is the bare `update_goal` alias, as a Codex clear with
+/// no objective is.
+fn opencode_goal_marker(
+    last_objective: &mut Option<String>,
+    goal: &serde_json::Value,
+) -> Option<crate::acp::codex_goal::CodexGoalMarker> {
+    if goal.is_null() {
+        let Some(objective) = last_objective.take() else {
+            return Some(crate::acp::codex_goal::CodexGoalMarker {
+                tool_name: "update_goal",
+                objective: String::new(),
+                title: "update_goal".to_string(),
+                input_json: "{}".to_string(),
+                output_json: serde_json::json!({ "goal": null }).to_string(),
+            });
+        };
+        return crate::acp::codex_goal::goal_marker(
+            &serde_json::json!({ "objective": objective, "status": "complete" }),
+        );
+    }
+    let marker = crate::acp::codex_goal::goal_marker(goal)?;
+    *last_objective = Some(marker.objective.clone());
+    Some(marker)
+}
+
 /// What a `session_info_update` says about the predicted follow-up prompt:
 /// `Some(Some(text))` offers `text`, `Some(None)` withdraws the one offered,
 /// and `None` (the key absent or unreadable) leaves it as it is.
@@ -22201,17 +22809,16 @@ fn session_info_goal_value(
 /// on an ephemeral thread, and the answer lands about one model call after
 /// the turn's response. A prediction still in flight when the next prompt
 /// starts is dropped. The first non-blank `text` is the one offered, as AIR
-/// offers it. The key names no vendor, but it is read only from the two
-/// adapters codeg declares AIR to
-/// ([`crate::acp::air_contract::speaks_air_contract`]), the only agents that
-/// send it.
+/// offers it. deepseek-acp 0.14.0 sends the same key to any AIR client after a
+/// turn that ended normally (one more model request), and `suggestions: []`
+/// when the next prompt or a rewind spends it. The key names no vendor, but it
+/// is read only from the adapters codeg declares AIR to
+/// ([`air_capabilities_for`]), the only agents that send it.
 fn prompt_suggestion_update(
     agent_type: AgentType,
     meta: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> Option<Option<String>> {
-    if !crate::acp::air_contract::speaks_air_contract(agent_type) {
-        return None;
-    }
+    air_capabilities_for(agent_type)?;
     let suggestions = meta?
         .get("promptSuggestions")?
         .get("suggestions")?
@@ -22535,24 +23142,17 @@ fn reclassify_codex_spend_limit(record: &mut SessionFailureRecord) {
 /// newest_round_failure`, on disk before the response is sent), worded as the
 /// chunk was. As a terminal record it closes the turn with the failure line
 /// (taking the place of the chunk that told it — `echoed_in_reply`), and is
-/// told once as the turn's failure.
-async fn antigravity_turn_failure(
-    state: &Arc<RwLock<SessionState>>,
+/// told once as the turn's failure. A transient one is first ridden out
+/// ([`AntigravityRetry`]).
+fn antigravity_turn_failure(
     session_id: &str,
-    turn_started_at_ms: u64,
+    round: crate::parsers::antigravity::RoundFailure,
     probe: &TurnOutputProbe,
-) -> Option<SessionFailureRecord> {
-    let dir = state.read().await.antigravity_sessions_dir.clone()?;
-    let since = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
-        i64::try_from(turn_started_at_ms).ok()?,
-    )?;
-    let session = session_id.to_string();
-    let (position, failure) = tokio::task::spawn_blocking(move || {
-        crate::parsers::antigravity::newest_round_failure(&dir, &session, since)
-    })
-    .await
-    .ok()??;
-    Some(SessionFailureRecord {
+) -> SessionFailureRecord {
+    let crate::parsers::antigravity::RoundFailure {
+        position, failure, ..
+    } = round;
+    SessionFailureRecord {
         // Unique per step of the session: records are kept per connection as
         // revision watermarks, and a fork moves the connection to another
         // session whose positions start over.
@@ -22565,7 +23165,7 @@ async fn antigravity_turn_failure(
         details: None,
         actions: Vec::new(),
         resolved: false,
-    })
+    }
 }
 
 /// The compaction card for an Antigravity turn that compacted the context.
@@ -22653,7 +23253,7 @@ fn steering_version_ok(agent_info: Option<&agent_client_protocol::schema::v1::Im
     agent_info.is_some_and(|info| version_at_least(&info.version, min))
 }
 
-/// Synthesize `SessionState.native_steering_available` from an `initialize`
+/// Determine eligibility for the `_session/steering` extension from an `initialize`
 /// response: extension advertised (top-level `_meta`) AND registry policy says
 /// this agent honors `promptRequired` AND the running binary's
 /// `agent_info.version` proves it. Pure so the full gate matrix is unit-tested;
@@ -23554,6 +24154,10 @@ struct CodeBuddyLiveState {
     /// brand-new connection resets both together (empty live blocks + fresh state).
     /// So this state never resets while goal blocks it would close still exist.
     codex_open_goal: Option<String>,
+    /// Objective of OpenCode's goal as last reported, whatever its status, so
+    /// that clearing a paused or finished goal still makes a card (see
+    /// [`opencode_goal_marker`]).
+    opencode_goal_objective: Option<String>,
     /// Monotonic per-connection counter for synthetic goal tool-call ids. Occurrence
     /// (not content) addressing keeps two runs that share an objective from
     /// colliding in the reducer's id-keyed live block list.
@@ -28432,8 +29036,16 @@ fn session_compaction_event(dispatch: &Dispatch) -> Option<AcpEvent> {
             {
                 meta.entry("contextCompaction").or_insert(air);
             }
-            meta.entry("contextCompaction")
+            let payload = meta
+                .entry("contextCompaction")
                 .or_insert_with(|| serde_json::json!({"version": 1}));
+            if status == "cancelled" {
+                // The tool-call protocol has no cancelled status. Preserve
+                // the compaction's outcome on the card through history too.
+                if let Some(payload) = payload.as_object_mut() {
+                    payload.insert("cancelled".into(), serde_json::Value::Bool(true));
+                }
+            }
             meta.insert(
                 COMPACTION_SUMMARY_META_KEY.to_string(),
                 serde_json::Value::Bool(true),
@@ -28485,6 +29097,57 @@ fn session_compaction_event(dispatch: &Dispatch) -> Option<AcpEvent> {
         }),
         _ => None,
     }
+}
+
+async fn emit_session_compaction(
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    agent_type: AgentType,
+    session_id: &str,
+    event: AcpEvent,
+) {
+    if let (
+        AgentType::ZCode,
+        AcpEvent::ToolCallUpdate {
+            tool_call_id,
+            title,
+            status: Some(status),
+            raw_output,
+            meta,
+            ..
+        },
+    ) = (agent_type, &event)
+    {
+        use agent_client_protocol::schema::v1::{
+            ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+        };
+
+        let status = match status.as_str() {
+            "completed" | "cancelled" => Some(ToolCallStatus::Completed),
+            "failed" => Some(ToolCallStatus::Failed),
+            _ => None,
+        };
+        if let Some(status) = status {
+            // ZCode's history is Codeg's transcript, and the bridge does not
+            // replay this lifecycle. Store only the terminal card so a lost
+            // connection cannot leave a permanent "compacting" card behind.
+            let mut fields = ToolCallUpdateFields::new().status(status);
+            fields.title = title.clone();
+            fields.raw_output = raw_output.clone().map(serde_json::Value::String);
+            let mut update = ToolCallUpdate::new(tool_call_id.clone(), fields);
+            update.meta = meta.as_ref().and_then(|meta| meta.as_object()).cloned();
+            if let Some(ack) = queue_transcript_update(
+                agent_type,
+                session_id,
+                &SessionUpdate::ToolCallUpdate(update),
+            ) {
+                // A cancellation may arrive after TurnComplete, on the idle
+                // loop. Make it readable before publishing the card there too.
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(2000), ack).await;
+            }
+        }
+    }
+    emit_with_state(state, emitter, event).await;
 }
 
 /// Title the synthetic compaction call carries, matching the one the grok
@@ -28770,6 +29433,7 @@ async fn emit_conversation_update(
                                 attempt,
                                 max_retries: max,
                                 retry_delay_ms: delay_ms,
+                                echoed_in_reply: false,
                             },
                         )
                         .await;
@@ -30202,10 +30866,18 @@ async fn emit_conversation_update(
                 emit_with_state(state, emitter, AcpEvent::PromptSuggestion { text }).await;
             }
             let neutral_goal_channel = state.read().await.neutral_goal_channel;
-            if let Some(goal) = session_info_goal_value(neutral_goal_channel, info.meta.as_ref()) {
-                if let Some(marker) =
+            let goal = if agent_type == AgentType::OpenCode {
+                opencode_goal_value(info.meta.as_ref())
+            } else {
+                session_info_goal_value(neutral_goal_channel, info.meta.as_ref())
+            };
+            if let Some(goal) = goal {
+                let marker = if agent_type == AgentType::OpenCode {
+                    opencode_goal_marker(&mut cb_state.opencode_goal_objective, goal)
+                } else {
                     crate::acp::codex_goal::next_goal_marker(&mut cb_state.codex_open_goal, goal)
-                {
+                };
+                if let Some(marker) = marker {
                     cb_state.codex_goal_seq += 1;
                     let tool_call_id =
                         crate::acp::codex_goal::goal_tool_call_id(cb_state.codex_goal_seq);
@@ -30233,7 +30905,11 @@ async fn emit_conversation_update(
                 // goal justifies following a pause/clear with an interrupt. A
                 // paused goal is not driving anything, so clearing it must
                 // leave whatever the user started themselves alone.
-                state.write().await.goal_active = cb_state.codex_open_goal.is_some();
+                state.write().await.goal_active = if agent_type == AgentType::OpenCode {
+                    goal.get("status").and_then(|status| status.as_str()) == Some("active")
+                } else {
+                    cb_state.codex_open_goal.is_some()
+                };
             }
             // JetBrains AIR typed session failure (claude-agent-acp 0.67+/
             // codex-acp 1.2+): published only because codeg advertises
@@ -30272,6 +30948,7 @@ async fn emit_conversation_update(
                         attempt: None,
                         max_retries: None,
                         retry_delay_ms: None,
+                        echoed_in_reply: false,
                     },
                 )
                 .await;
@@ -33858,6 +34535,33 @@ mod tests {
     }
 
     #[test]
+    fn opencode_goal_value_reads_its_own_key() {
+        let goal = meta_map(serde_json::json!({"opencode/goal": {
+            "id": "g1", "objective": "ship it", "status": "paused",
+            "reason": "Paused by the user", "rounds": 1, "maxRounds": 50,
+        }}));
+        let value = opencode_goal_value(Some(&goal)).expect("goal");
+        let marker = crate::acp::codex_goal::goal_marker(value).expect("marker");
+        assert_eq!(marker.tool_name, "update_goal");
+        assert_eq!(marker.title, "Goal updated (paused): ship it");
+        // `null` is the clear, not an absent key.
+        let cleared = meta_map(serde_json::json!({"opencode/goal": null}));
+        assert_eq!(opencode_goal_value(Some(&cleared)), Some(&serde_json::Value::Null));
+        // Clearing the paused goal still makes a card (it raises the notice).
+        let mut last = None;
+        assert!(opencode_goal_marker(&mut last, value).is_some());
+        let clear = opencode_goal_marker(&mut last, &serde_json::Value::Null).expect("clear");
+        assert_eq!(clear.title, "Goal updated (complete): ship it");
+        // A clear this connection saw nothing before still makes one.
+        let unseen = opencode_goal_marker(&mut last, &serde_json::Value::Null).expect("clear");
+        assert_eq!(unseen.title, "update_goal");
+        // Neither of the other agents' keys.
+        let other = meta_map(serde_json::json!({"goal": {"objective": "x"}}));
+        assert!(opencode_goal_value(Some(&other)).is_none());
+        assert!(opencode_goal_value(None).is_none());
+    }
+
+    #[test]
     fn session_info_goal_value_reads_exactly_one_channel() {
         // A transitional adapter double-publishing the same transition through
         // both namespaces (even across separate updates) must yield the goal
@@ -33959,7 +34663,7 @@ mod tests {
         assert_eq!(prompt_suggestion_update(AgentType::ClaudeCode, None), None);
     }
 
-    /// Read only from the two adapters codeg declares AIR to, the only ones the
+    /// Read only from the adapters codeg declares AIR to, the only ones the
     /// key is sent to: an unnamespaced key from anyone else is not taken on trust.
     #[test]
     fn prompt_suggestion_update_is_read_from_the_air_adapters_only() {
@@ -33967,6 +34671,17 @@ mod tests {
             "promptSuggestions": {"suggestions": [{"text": "Run the tests"}]}
         }));
         assert!(prompt_suggestion_update(AgentType::Codex, Some(&offer)).is_some());
+        // deepseek-acp 0.14.0 predicts for any AIR client; it is DECLARED AIR
+        // without speaking the AIR tool-call contract, and the reader must
+        // follow the declaration — otherwise the prediction is paid for and
+        // dropped.
+        assert!(!crate::acp::air_contract::speaks_air_contract(
+            AgentType::DeepSeek
+        ));
+        assert_eq!(
+            prompt_suggestion_update(AgentType::DeepSeek, Some(&offer)),
+            Some(Some("Run the tests".to_string()))
+        );
         for agent_type in [AgentType::CodeBuddy, AgentType::Grok, AgentType::OpenCode] {
             assert_eq!(
                 prompt_suggestion_update(agent_type, Some(&offer)),
@@ -35140,7 +35855,7 @@ mod tests {
     }
 
     #[test]
-    fn client_capabilities_advertise_air_for_claude_and_codex_only() {
+    fn client_capabilities_advertise_air_to_its_speakers_only() {
         // Both AIR speakers must send EXACTLY the shape the adapters gate on:
         // integer version >= 1 plus "sessionFailure" in the capabilities
         // array (`clientSupportsTypedSessionFailures` in codex,
@@ -35231,8 +35946,29 @@ mod tests {
                 .and_then(|v| v.as_bool()),
             Some(true)
         );
+        // deepseek-acp 0.14.0 implements exactly three (`protocol/air.ts`
+        // `AIR_CAPABILITIES`): no "asyncTasks", no "diffPatch". "loadReplayEnd"
+        // it would honor but codeg does not want (claude entry (dddd)).
+        let deepseek = serde_json::to_value(build_client_capabilities(
+            AgentType::DeepSeek,
+            HostToolsPolicy::Default,
+        ))
+        .unwrap();
+        assert_eq!(
+            deepseek["_meta"]["jetbrains"]["air"],
+            serde_json::json!({
+                "version": 1,
+                "capabilities": ["sessionFailure", "recommendedValue", "sessionRewind"],
+            })
+        );
         // Non-AIR agents advertise nothing under jetbrains.
-        for agent in [AgentType::Gemini, AgentType::Grok, AgentType::OpenCode] {
+        for agent in [
+            AgentType::Gemini,
+            AgentType::Grok,
+            AgentType::OpenCode,
+            AgentType::Qoder,
+            AgentType::KimiCode,
+        ] {
             let caps =
                 serde_json::to_value(build_client_capabilities(agent, HostToolsPolicy::Default))
                     .unwrap();
@@ -35529,6 +36265,29 @@ mod tests {
         }
         assert!(!synthesize_native_steering(
             AgentType::Codex,
+            Some(&advertised),
+            None
+        ));
+        // deepseek-acp shipped steering and the opt-in together in 0.14.0; a
+        // 0.13.0 advertises no steering, but a prerelease could.
+        for (version, native) in [
+            ("0.14.0", true),
+            ("0.14.3", true),
+            ("0.13.0", false),
+            ("0.14.0-rc.1", false),
+        ] {
+            assert_eq!(
+                synthesize_native_steering(
+                    AgentType::DeepSeek,
+                    Some(&advertised),
+                    Some(&Implementation::new("deepseek-acp", version)),
+                ),
+                native,
+                "deepseek-acp {version}"
+            );
+        }
+        assert!(!synthesize_native_steering(
+            AgentType::DeepSeek,
             Some(&advertised),
             None
         ));
@@ -36517,6 +37276,88 @@ mod tests {
         }))
         .expect("an ACP error body");
         assert!(!claude_refused_to_start(&raw));
+    }
+
+    /// Issue #1446: `@anthropic-ai/claude-agent-sdk`'s per-platform native
+    /// binary is an `optionalDependency`, so an npm install can answer 0 and
+    /// still leave it out. The adapter then refuses every session with one of
+    /// two sentences, on `session/new`, `session/load` and `session/resume`
+    /// alike, and codeg must end the open there instead of walking the
+    /// resume → load → new ladder and reporting the third failure.
+    #[test]
+    fn missing_claude_native_binary_refuses_start_without_fallback() {
+        let error = |body: serde_json::Value| -> agent_client_protocol::Error {
+            serde_json::from_value(body).expect("an ACP error body")
+        };
+        // The installed-CLI path (`installedClaudeCliPath`).
+        let native = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": {
+                "details": "Claude native binary not found for win32-x64. Reinstall \
+                    @anthropic-ai/claude-agent-sdk without --omit=optional, or set \
+                    CLAUDE_CODE_EXECUTABLE."
+            }
+        }));
+        assert!(claude_native_binary_missing(&native));
+        assert!(claude_refused_to_start(&native));
+        // The machine, not the session: no banner that offers a new session.
+        assert_eq!(classify_session_load_error(&native), None);
+        // The same sentence in the message, as the adapter makes the SDK's own
+        // error the message of a -32603.
+        let in_message = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error: Claude native binary not found for linux-x64.",
+        }));
+        assert!(claude_native_binary_missing(&in_message));
+        assert!(claude_refused_to_start(&in_message));
+
+        // The bundled-CLI path (`bundledClaudeCliPath`), in either slot.
+        let bundled = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "The Claude CLI is missing: expected /opt/claude/claude." }
+        }));
+        assert!(claude_native_binary_missing(&bundled));
+        assert!(claude_refused_to_start(&bundled));
+        let bundled_message = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error: The Claude CLI is missing: expected \
+                /opt/claude/claude.",
+        }));
+        assert!(claude_native_binary_missing(&bundled_message));
+        assert!(claude_refused_to_start(&bundled_message));
+
+        // A sign-in is not the fix, so `authRequired` keeps the ladder's own
+        // handling even when it carries the sentence.
+        let signed_out = agent_client_protocol::Error::auth_required().data(serde_json::json!({
+            "details": "The Claude CLI is missing: expected /opt/claude/claude."
+        }));
+        assert!(claude_native_binary_missing(&signed_out));
+        assert!(!claude_refused_to_start(&signed_out));
+
+        // Any other -32603 is untouched: the CLI's raw exit stays a dead
+        // session, and a merely similar sentence is not this refusal.
+        let unrelated = error(serde_json::json!({
+            "code": -32603,
+            "message": "Internal error",
+            "data": { "details": "Claude Code process exited with code 1." }
+        }));
+        assert!(!claude_native_binary_missing(&unrelated));
+        assert!(!claude_refused_to_start(&unrelated));
+        for body in [
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error: Claude Code process exited with code 1.",
+            }),
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal error",
+                "data": { "details": "internal error: Claude Code process exited with code 1." }
+            }),
+        ] {
+            assert!(!claude_native_binary_missing(&error(body)));
+        }
     }
 
     /// The same lock as above, as each codex-acp version reports it. Both bodies
@@ -37662,11 +38503,12 @@ mod tests {
         }
     }
 
-    /// codex-acp 2.5.0 predicts the next prompt after every turn, one model
-    /// call each. A connection nobody types into turns that off for its
-    /// process; one that composes leaves the user's own setting alone.
+    /// codex-acp 2.5.0 (and deepseek-acp 0.14.0) predict the next prompt
+    /// after every turn, one model call each. A connection nobody types into
+    /// turns that off for its process; one that composes leaves the user's own
+    /// setting alone.
     #[test]
-    fn codex_prompt_suggestion_policy_turns_the_prediction_off_where_nobody_composes() {
+    fn prompt_suggestion_env_policy_turns_the_prediction_off_where_nobody_composes() {
         let key = "CODEX_ACP_PROMPT_SUGGESTIONS";
         let values = |env: &[(String, String)]| -> Vec<String> {
             env.iter()
@@ -37675,26 +38517,39 @@ mod tests {
                 .collect()
         };
 
+        // DeepSeek reads its own variable, under the same rules; neither
+        // adapter's key is ever written for the other.
+        let deepseek_key = "DEEPSEEK_ACP_PROMPT_SUGGESTIONS";
+        let mut env = vec![(deepseek_key.to_string(), "true".to_string())];
+        apply_prompt_suggestion_env_policy(AgentType::DeepSeek, &mut env, false);
+        assert_eq!(env, [(deepseek_key.to_string(), "false".to_string())]);
+        let mut env = Vec::new();
+        apply_prompt_suggestion_env_policy(AgentType::DeepSeek, &mut env, true);
+        assert!(env.is_empty());
+        let mut env = Vec::new();
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, false);
+        assert!(env.iter().all(|(k, _)| k != deepseek_key));
+
         // No composer: off, and a user's `true` is replaced, not duplicated.
         let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut env, false);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, false);
         assert_eq!(values(&env), ["false"]);
         let mut user_on = vec![(key.to_string(), "true".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut user_on, false);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut user_on, false);
         assert_eq!(values(&user_on), ["false"]);
 
         // A composer: nothing added, and a user's `false` stands.
         let mut env = vec![("PATH".to_string(), "/usr/bin".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut env, true);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut env, true);
         assert!(values(&env).is_empty());
         let mut user_off = vec![(key.to_string(), "false".to_string())];
-        apply_codex_prompt_suggestion_policy(AgentType::Codex, &mut user_off, true);
+        apply_prompt_suggestion_env_policy(AgentType::Codex, &mut user_off, true);
         assert_eq!(values(&user_off), ["false"]);
 
-        // Codex only: a Claude session asks for none through its `_meta`.
+        // Not the others: a Claude session asks for none through its `_meta`.
         for agent in [AgentType::ClaudeCode, AgentType::Grok, AgentType::OpenCode] {
             let mut env = Vec::new();
-            apply_codex_prompt_suggestion_policy(agent, &mut env, false);
+            apply_prompt_suggestion_env_policy(agent, &mut env, false);
             assert!(env.is_empty(), "{agent:?}");
         }
     }
@@ -38380,9 +39235,19 @@ mod tests {
         // DeepSeek: form elicitation too — deepseek-acp routes its
         // ask_user_question + plan review through `elicitation/create` forms
         // when the bit is advertised (button fallback otherwise).
+        // Since 0.14.0 its `_meta` carries ONLY the AIR advertisement
+        // (`client_capabilities_advertise_air_to_its_speakers_only`), and it
+        // gets no `session` member: its one notice, a retry, is outranked by
+        // the AIR failure record.
         let deepseek = caps_of(AgentType::DeepSeek);
         assert!(deepseek.get("elicitation").is_some());
-        assert!(deepseek.get("_meta").is_none());
+        let deepseek_meta = deepseek["_meta"].as_object().expect("deepseek _meta");
+        assert_eq!(
+            deepseek_meta.keys().collect::<Vec<_>>(),
+            ["jetbrains"],
+            "{deepseek}"
+        );
+        assert!(deepseek.get("session").is_none(), "{deepseek}");
 
         // Qoder: form elicitation since qodercli 1.1.67's native
         // `AskUserQuestion` rides `elicitation/create` (verified on the real
@@ -43378,6 +44243,20 @@ mod tests {
         ))
     }
 
+    // agy 1.5.26 loads client MCP servers lazily unless the entry opts out;
+    // codeg's own entry opts out, the user's are left to agy's default.
+    #[test]
+    fn antigravity_codeg_mcp_entry_is_forced_eager() {
+        let mut servers = vec![stdio_server("codeg-mcp"), stdio_server("other")];
+        keep_antigravity_codeg_mcp_eager(&mut servers);
+        let wire = serde_json::to_value(&servers).unwrap();
+        assert_eq!(
+            wire[0].get("_meta"),
+            Some(&serde_json::json!({ "antigravity": { "forceAllToolsEager": true } }))
+        );
+        assert!(wire[1].get("_meta").is_none_or(serde_json::Value::is_null));
+    }
+
     // The `supports_mcp` hint fires only where the declaration could actually
     // be wrong: a custom agent that was handed server entries.
     #[test]
@@ -47148,6 +48027,7 @@ mod tests {
             attempt,
             max_retries,
             retry_delay_ms,
+            ..
         }) = opencode_retry_event(meta.as_object(), now)
         else {
             panic!("retry banner expected");
@@ -47178,6 +48058,7 @@ mod tests {
                 attempt,
                 max_retries,
                 retry_delay_ms,
+                ..
             }) => (message, error_status, attempt, max_retries, retry_delay_ms),
             other => panic!("retry banner expected, got {other:?}"),
         };
@@ -52353,6 +53234,9 @@ mod tests {
         .await
         .expect("a companion for the personal agent's tools");
         assert!(!injected.delegation_enabled);
+        // With live feedback switched on, the session must still report the
+        // tool as absent, or it would accept notes the agent cannot read.
+        assert!(!injected.feedback_available);
         let McpServer::Stdio(server) = &servers[0] else {
             panic!("a stdio server: {servers:?}");
         };
@@ -55659,8 +56543,11 @@ mod tests {
 
         async fn steer(&self, text: &str) -> Result<SteerOutcome, AcpError> {
             let (reply, outcome) = oneshot::channel();
+            let admitted_turns_completed = self.state.read().await.turns_completed;
             self.cmd_tx
                 .send(ConnectionCommand::Steer {
+                    admitted_turns_completed,
+                    recorded: oneshot::channel().1,
                     blocks: vec![PromptInputBlock::Text { text: text.into() }],
                     expect_turns_completed: None,
                     extension_frames: Vec::new(),
@@ -56899,6 +57786,14 @@ mod tests {
             turns: Vec<Vec<GrokFrame>>,
             responses: Vec<agent_client_protocol::schema::v1::PromptResponse>,
         ) -> Self {
+            Self::start_with_results(agent_type, turns, responses.into_iter().map(Ok).collect()).await
+        }
+
+        async fn start_with_results(
+            agent_type: AgentType,
+            turns: Vec<Vec<GrokFrame>>,
+            responses: Vec<Result<agent_client_protocol::schema::v1::PromptResponse, agent_client_protocol::Error>>,
+        ) -> Self {
             use agent_client_protocol::schema::v1::PromptResponse;
             let turns = Arc::new(std::sync::Mutex::new(VecDeque::from(turns)));
             let responses = Arc::new(std::sync::Mutex::new(VecDeque::from(responses)));
@@ -56922,15 +57817,28 @@ mod tests {
                         on_receive_request!(),
                     )
                     .on_receive_request(
-                        async move |_req: PromptRequest,
+                        async move |req: PromptRequest,
                                     responder: Responder<PromptResponse>,
                                     cx: ConnectionTo<Client>| {
+                            if let Some(id) = req.meta.as_ref().and_then(|m| m.get("cognition.ai/clientMessageId")) {
+                                for block in &req.prompt {
+                                    let echo = custom_update(serde_json::json!({
+                                        "sessionUpdate": "user_message_chunk", "content": block,
+                                        "_meta": { "cognition.ai/clientMessageId": id },
+                                    }));
+                                    send_grok_frames(&cx, &[echo])?;
+                                }
+                            }
                             let frames = turns.lock().unwrap().pop_front().unwrap_or_default();
                             let response = responses
                                 .lock()
                                 .unwrap()
                                 .pop_front()
-                                .unwrap_or_else(|| PromptResponse::new(StopReason::EndTurn));
+                                .unwrap_or_else(|| Ok(PromptResponse::new(StopReason::EndTurn)));
+                            let response = match response {
+                                Ok(response) => response,
+                                Err(error) => return responder.respond_with_error(error),
+                            };
                             send_grok_frames(&cx, &frames)?;
                             let respond = Arc::clone(&agent_respond);
                             // Off the handler, so a held response doesn't hold
@@ -57114,8 +58022,11 @@ mod tests {
             expect: Option<u64>,
         ) -> Result<SteerOutcome, AcpError> {
             let (reply, outcome) = oneshot::channel();
+            let admitted_turns_completed = self.state.read().await.turns_completed;
             self.cmd_tx
                 .send(ConnectionCommand::Steer {
+                    admitted_turns_completed,
+                    recorded: oneshot::channel().1,
                     blocks: vec![PromptInputBlock::Text { text: text.into() }],
                     expect_turns_completed: expect,
                     extension_frames: Vec::new(),
@@ -57157,6 +58068,597 @@ mod tests {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.client).await;
             self.agent.abort();
         }
+    }
+
+    // ---- Antigravity: a transient failure is ridden out ---------------------
+
+    /// A session id as `agy acp` names one: the trajectory's file name.
+    const AGY_RETRY_SESSION: &str = "5d0c1e2a-7b4f-4c55-9e3a-a9f1c0de7e57";
+    /// What agy 1.5.25 told the user for the 404 of 2026-12-07.
+    const AGY_NOT_FOUND_TEXT: &str =
+        "Agent execution error: NOT_FOUND (code 404): Requested entity was not found.";
+    const AGY_REFUSED_TEXT: &str = "Your current account is not eligible for Gemini Code Assist \
+                                    for individuals because it is not currently available in \
+                                    your location.";
+
+    /// How the scripted `agy acp` answers one prompt.
+    #[derive(Debug, Clone, Copy)]
+    enum AgyAnswer {
+        Reply(&'static str),
+        /// The executor dies on Google's 404 (transient).
+        NotFound,
+        /// Google refuses the account (not transient).
+        Refused,
+    }
+
+    /// `(attempt, max, delay, status)` of one retry the loop announced.
+    type AgyRetryNotice = (Option<u32>, Option<u32>, Option<u64>, Option<i64>);
+
+    fn agy_chunk(text: &str) -> GrokFrame {
+        (
+            "session/update",
+            serde_json::json!({
+                "sessionId": AGY_RETRY_SESSION,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}
+                }
+            }),
+        )
+    }
+
+    /// `run_conversation_loop` for Antigravity over a scripted `agy acp`. Each
+    /// prompt takes the next answer the way agy 1.5.25 gives it: the round is
+    /// stored in a real trajectory first, then ONE reply chunk says what
+    /// happened, then the turn ends `end_turn`, even when the executor died.
+    struct AgyLoop {
+        dir: tempfile::TempDir,
+        state: Arc<RwLock<SessionState>>,
+        cmd_tx: mpsc::Sender<ConnectionCommand>,
+        events: tokio::sync::broadcast::Receiver<Arc<crate::acp::types::EventEnvelope>>,
+        /// Every event the loop emitted so far, in order.
+        seen: Vec<AcpEvent>,
+        /// The text of every prompt the agent received, in order.
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+        client: tokio::task::JoinHandle<()>,
+        agent: tokio::task::JoinHandle<()>,
+    }
+
+    impl AgyLoop {
+        async fn start(answers: Vec<AgyAnswer>) -> Self {
+            use crate::parsers::antigravity::{append_test_round, TestRoundEnd};
+            use agent_client_protocol::schema::v1::PromptResponse;
+            let dir = tempfile::tempdir().unwrap();
+            let trajectories = dir.path().to_path_buf();
+            let answers = Arc::new(std::sync::Mutex::new(VecDeque::from(answers)));
+            let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let agent_prompts = Arc::clone(&prompts);
+            let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+
+            let agent = tokio::spawn(async move {
+                let _ = Agent
+                    .builder()
+                    .on_receive_request(
+                        async |_req: NewSessionRequest,
+                               responder: Responder<NewSessionResponse>,
+                               _cx: ConnectionTo<Client>| {
+                            responder
+                                .respond(NewSessionResponse::new(SessionId::new(AGY_RETRY_SESSION)))
+                        },
+                        on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |req: PromptRequest,
+                                    responder: Responder<PromptResponse>,
+                                    cx: ConnectionTo<Client>| {
+                            let query = req
+                                .prompt
+                                .iter()
+                                .find_map(|block| match block {
+                                    ContentBlock::Text(text) => Some(text.text.clone()),
+                                    _ => None,
+                                })
+                                .unwrap_or_default();
+                            agent_prompts.lock().unwrap().push(query.clone());
+                            let answer = answers
+                                .lock()
+                                .unwrap()
+                                .pop_front()
+                                .unwrap_or(AgyAnswer::Reply("ok"));
+                            let (end, told) = match answer {
+                                AgyAnswer::Reply(text) => (TestRoundEnd::Reply(text), text),
+                                AgyAnswer::NotFound => (TestRoundEnd::NotFound, AGY_NOT_FOUND_TEXT),
+                                AgyAnswer::Refused => (TestRoundEnd::Refused, AGY_REFUSED_TEXT),
+                            };
+                            append_test_round(
+                                &trajectories,
+                                AGY_RETRY_SESSION,
+                                chrono::Utc::now(),
+                                &query,
+                                end,
+                            );
+                            send_grok_frames(&cx, &[agy_chunk(told)])?;
+                            responder.respond(PromptResponse::new(StopReason::EndTurn))
+                        },
+                        on_receive_request!(),
+                    )
+                    .on_receive_notification(
+                        async |_cancel: CancelNotification, _cx: ConnectionTo<Client>| {
+                            Ok::<(), agent_client_protocol::Error>(())
+                        },
+                        on_receive_notification!(),
+                    )
+                    .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                        std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                    })
+                    .await;
+            });
+
+            let state = Arc::new(RwLock::new(SessionState::new(
+                "conn-agy".to_string(),
+                AgentType::Antigravity,
+                None,
+                "win".to_string(),
+                None,
+            )));
+            state.write().await.antigravity_sessions_dir = Some(dir.path().to_path_buf());
+            let events = state.read().await.event_stream().subscribe();
+            let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
+            let loop_state = Arc::clone(&state);
+            let client = tokio::spawn(async move {
+                let _ = Client
+                    .builder()
+                    .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+                        let raw = cx
+                            .send_request_to(
+                                Agent,
+                                UntypedMessage::new("session/new", NewSessionRequest::new("/tmp"))?,
+                            )
+                            .block_task()
+                            .await?;
+                        let response: NewSessionResponse = serde_json::from_value(raw)
+                            .map_err(agent_client_protocol::Error::into_internal_error)?;
+                        let mut session = AgentSession::attach(&cx, response)?;
+                        let perms = PendingPermissions::default();
+                        let ledger = background_watch::PromptLedger::shared();
+                        let stderr_tail = Arc::new(StderrTail::new());
+                        run_conversation_loop(
+                            &mut session,
+                            "conn-agy",
+                            &EventEmitter::Noop,
+                            &loop_state,
+                            AgentType::Antigravity,
+                            &perms,
+                            &mut cmd_rx,
+                            Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
+                            "/tmp",
+                            false,
+                            &[],
+                            &ledger,
+                            None,
+                            &stderr_tail,
+                        )
+                        .await?;
+                        Ok(())
+                    })
+                    .await;
+            });
+
+            Self {
+                dir,
+                state,
+                cmd_tx,
+                events,
+                seen: Vec::new(),
+                prompts,
+                client,
+                agent,
+            }
+        }
+
+        /// Send a prompt the way `send_prompt_inner` admits one.
+        async fn prompt(&mut self, text: &str) {
+            self.state.write().await.turn_in_flight = true;
+            self.cmd_tx
+                .send(ConnectionCommand::Prompt {
+                    blocks: vec![PromptInputBlock::Text { text: text.into() }],
+                    user_message: None,
+                    internal_suffix: Vec::new(),
+                    reply_token: None,
+                    receipt: None,
+                    extension_frames: Vec::new(),
+                    origin: None,
+                })
+                .await
+                .expect("the loop is running");
+        }
+
+        /// Record events until one matches, and return its index in `seen`.
+        async fn until(&mut self, what: &str, matches: impl Fn(&AcpEvent) -> bool) -> usize {
+            let deadline = std::time::Duration::from_secs(10);
+            loop {
+                let envelope = tokio::time::timeout(deadline, self.events.recv())
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("timed out waiting for {what}; saw {:#?}", self.seen)
+                    })
+                    .expect("event stream");
+                self.seen.push(envelope.payload.clone());
+                if matches(&envelope.payload) {
+                    return self.seen.len() - 1;
+                }
+            }
+        }
+
+        async fn until_turn_end(&mut self) -> usize {
+            self.until("the turn end", |e| {
+                matches!(e, AcpEvent::TurnComplete { .. })
+            })
+            .await
+        }
+
+        fn prompts(&self) -> Vec<String> {
+            self.prompts.lock().unwrap().clone()
+        }
+
+        /// Every retry the loop announced, in order.
+        fn retries(&self) -> Vec<AgyRetryNotice> {
+            self.seen
+                .iter()
+                .filter_map(|e| match e {
+                    AcpEvent::TurnRetrying {
+                        attempt,
+                        max_retries,
+                        retry_delay_ms,
+                        error_status,
+                        echoed_in_reply: false,
+                        ..
+                    } => Some((*attempt, *max_retries, *retry_delay_ms, *error_status)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// How many times a continue went out cutting the failure's reply
+        /// chunk (the banner again, marked `echoed_in_reply`).
+        fn cuts(&self) -> usize {
+            self.seen
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        AcpEvent::TurnRetrying {
+                            echoed_in_reply: true,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        }
+
+        fn failures(&self) -> Vec<SessionFailureRecord> {
+            self.seen
+                .iter()
+                .filter_map(|e| match e {
+                    AcpEvent::SessionFailure { record } => Some(record.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        async fn shutdown(self) {
+            let _ = self.cmd_tx.send(ConnectionCommand::Disconnect).await;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.client).await;
+            self.agent.abort();
+        }
+    }
+
+    // The field case (2026-12-07): Google answered one model call 404 and agy
+    // ended the turn on it, though the session was alive and its next prompt
+    // went through. The turn now stays open, says it is retrying, asks the
+    // session to continue, and ends as the continued run does.
+    #[tokio::test]
+    async fn an_antigravity_404_flake_is_retried_inside_the_same_turn() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound, AgyAnswer::Reply("done")]).await;
+        agy.prompt("go").await;
+        let retrying = agy
+            .until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        match &agy.seen[retrying] {
+            AcpEvent::TurnRetrying { message, .. } => assert_eq!(message, AGY_NOT_FOUND_TEXT),
+            other => panic!("expected the retry, got {other:?}"),
+        }
+        assert!(
+            turn_completes(&agy.seen).is_empty(),
+            "the failure did not end the turn"
+        );
+        let done = agy
+            .until(
+                "the continued reply",
+                |e| matches!(e, AcpEvent::ContentDelta { text, .. } if text == "done"),
+            )
+            .await;
+        let end = agy.until_turn_end().await;
+        assert!(retrying < done && done < end);
+        assert_eq!(
+            agy.retries(),
+            vec![(
+                Some(1),
+                Some(3),
+                Some(ANTIGRAVITY_RETRY_SCHEDULE_MS[0]),
+                Some(404)
+            )]
+        );
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        assert!(
+            agy.failures().is_empty(),
+            "a flake ridden out is no failure"
+        );
+        assert_eq!(
+            agy.prompts(),
+            vec![
+                "go".to_string(),
+                crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT.to_string()
+            ]
+        );
+        // The chunk that told the failure is no reply: the continue cuts it
+        // as it goes out, so the turn's answer (what `codeg-cli` hands back)
+        // is the continued run's alone.
+        match &agy.seen[retrying] {
+            AcpEvent::TurnRetrying {
+                echoed_in_reply, ..
+            } => assert!(!echoed_in_reply, "not while the continue waits"),
+            other => panic!("expected the retry, got {other:?}"),
+        }
+        assert_eq!(agy.cuts(), 1);
+        assert_eq!(
+            agy.state.read().await.last_assistant_text.as_deref(),
+            Some("done")
+        );
+        agy.shutdown().await;
+    }
+
+    // A continue that finds the session moved on sends nothing, and the turn
+    // ends on the failure it was to continue past, even when what ran since
+    // (here a round another client prompted) failed transiently too: that
+    // failure is not this turn's, to continue or to end on.
+    #[tokio::test]
+    async fn an_antigravity_turn_whose_session_moved_on_does_not_continue_a_later_failure() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        crate::parsers::antigravity::append_test_round(
+            agy.dir.path(),
+            AGY_RETRY_SESSION,
+            chrono::Utc::now(),
+            "from another client",
+            crate::parsers::antigravity::TestRoundEnd::NotFound,
+        );
+        let end = agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        assert_eq!(agy.retries().len(), 1);
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
+        assert!(failures[0].echoed_in_reply);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        agy.shutdown().await;
+    }
+
+    // Strict bounds: a flake that does not clear is retried three times, then
+    // the fourth failure ends the turn exactly as any failure did before.
+    #[tokio::test]
+    async fn an_antigravity_flake_that_persists_ends_the_turn_after_the_last_retry() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound; 4]).await;
+        agy.prompt("go").await;
+        let end = agy.until_turn_end().await;
+        let attempts: Vec<_> = agy.retries().iter().map(|r| (r.0, r.1)).collect();
+        assert_eq!(
+            attempts,
+            vec![(Some(1), Some(3)), (Some(2), Some(3)), (Some(3), Some(3))]
+        );
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        let record = &failures[0];
+        assert_eq!(record.severity, "error");
+        assert_eq!(record.title, AGY_NOT_FOUND_TEXT);
+        // The fourth round's failure: prompt and failure per round.
+        assert_eq!(record.id, format!("antigravity:{AGY_RETRY_SESSION}:7"));
+        assert!(record.echoed_in_reply);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        // Each retried failure's chunk was cut as its continue went out, and
+        // the last one by the terminal record: no account is left as reply
+        // text.
+        assert_eq!(agy.cuts(), 3);
+        let answer = agy.state.read().await.last_assistant_text.clone();
+        assert!(
+            !answer
+                .as_deref()
+                .unwrap_or_default()
+                .contains(AGY_NOT_FOUND_TEXT),
+            "{answer:?}"
+        );
+        let prompts = agy.prompts();
+        assert_eq!(prompts.len(), 4, "{prompts:?}");
+        assert!(prompts[1..]
+            .iter()
+            .all(|p| p == crate::parsers::antigravity::TRANSIENT_FAILURE_CONTINUE_PROMPT));
+        agy.shutdown().await;
+    }
+
+    // A failure that is not a flake surfaces at once, as before.
+    #[tokio::test]
+    async fn an_antigravity_refusal_is_not_retried() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::Refused]).await;
+        agy.prompt("go").await;
+        let end = agy.until_turn_end().await;
+        assert!(agy.retries().is_empty());
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].category, "access");
+        assert_eq!(failures[0].title, AGY_REFUSED_TEXT);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        agy.shutdown().await;
+    }
+
+    // A Stop while the retry waits ends the turn at once, and the continue
+    // never goes out (the Stop hands the pending answer to a background
+    // task, which must not send it). The session takes the next prompt.
+    #[tokio::test]
+    async fn a_stop_during_an_antigravity_retry_delay_sends_nothing() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound, AgyAnswer::Reply("next")]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        agy.cmd_tx
+            .send(ConnectionCommand::Cancel)
+            .await
+            .expect("the loop is running");
+        let end = agy.until_turn_end().await;
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "cancelled".to_string())]
+        );
+        // Well past the delay the continue would have waited out.
+        tokio::time::sleep(std::time::Duration::from_millis(
+            ANTIGRAVITY_RETRY_SCHEDULE_MS[0] * 2,
+        ))
+        .await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+
+        agy.prompt("again").await;
+        agy.until(
+            "the next reply",
+            |e| matches!(e, AcpEvent::ContentDelta { text, .. } if text == "next"),
+        )
+        .await;
+        agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string(), "again".to_string()]);
+        agy.shutdown().await;
+    }
+
+    // The 404 of 2026-12-07 was followed five seconds later by a sub-agent's
+    // message that woke the session on its own. Woken while the retry waits,
+    // the session is driving itself again: nothing is sent on top of it, and
+    // the turn ends on the failure as it did before the retry existed.
+    #[tokio::test]
+    async fn an_antigravity_session_woken_during_the_retry_delay_is_not_prompted_over() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        crate::parsers::antigravity::append_test_wake(
+            agy.dir.path(),
+            AGY_RETRY_SESSION,
+            chrono::Utc::now(),
+        );
+        let end = agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        assert_eq!(agy.retries().len(), 1);
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].title, AGY_NOT_FOUND_TEXT);
+        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
+        // No continue went out, so nothing was cut before the record, which
+        // says the failure was told as reply text (what marks this `end_turn`
+        // failed for `codeg-cli` and the assistant engine) and cuts it once.
+        assert_eq!(agy.cuts(), 0);
+        assert!(failures[0].echoed_in_reply);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        agy.shutdown().await;
+    }
+
+    // Moved on to a round that went through (another client's), the turn
+    // still ends on the failure it was to continue past, as it would have
+    // without the retry: its chunk is cut by the record, which marks the
+    // `end_turn` failed, and is not handed back as the turn's answer.
+    #[tokio::test]
+    async fn an_antigravity_turn_whose_session_moved_on_to_a_success_still_ends_failed() {
+        let mut agy = AgyLoop::start(vec![AgyAnswer::NotFound]).await;
+        agy.prompt("go").await;
+        agy.until("the retry", |e| matches!(e, AcpEvent::TurnRetrying { .. }))
+            .await;
+        crate::parsers::antigravity::append_test_round(
+            agy.dir.path(),
+            AGY_RETRY_SESSION,
+            chrono::Utc::now(),
+            "from another client",
+            crate::parsers::antigravity::TestRoundEnd::Reply("fine"),
+        );
+        let end = agy.until_turn_end().await;
+        assert_eq!(agy.prompts(), vec!["go".to_string()]);
+        assert_eq!(agy.cuts(), 0);
+        let failures = agy.failures();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].id, format!("antigravity:{AGY_RETRY_SESSION}:1"));
+        assert!(failures[0].echoed_in_reply);
+        assert_eq!(agy.state.read().await.last_assistant_text, None);
+        assert_eq!(
+            turn_completes(&agy.seen),
+            vec![(end, "end_turn".to_string())]
+        );
+        agy.shutdown().await;
+    }
+
+    #[test]
+    fn antigravity_retries_are_bounded_and_only_for_a_flake_nothing_followed() {
+        use crate::parsers::antigravity::{RoundFailure, TransientFailure, TurnFailure};
+        let round = |transient, last_step| RoundFailure {
+            position: 3,
+            failure: TurnFailure {
+                text: AGY_NOT_FOUND_TEXT.into(),
+                category: "unknown",
+                transient,
+            },
+            last_step,
+        };
+        let flake = round(Some(TransientFailure::NotFound), true);
+        let mut retry = AntigravityRetry::new();
+        for delay in ANTIGRAVITY_RETRY_SCHEDULE_MS {
+            assert_eq!(retry.next_delay_ms(&flake), Some(*delay));
+            retry.sent += 1;
+        }
+        assert_eq!(retry.next_delay_ms(&flake), None, "the continues are spent");
+
+        let fresh = AntigravityRetry::new();
+        assert_eq!(fresh.next_delay_ms(&round(None, true)), None, "no flake");
+        let model_key = Some(TransientFailure::UnknownModelKey);
+        assert_eq!(
+            fresh.next_delay_ms(&round(model_key, false)),
+            None,
+            "the session moved on"
+        );
+        assert_eq!(
+            fresh.next_delay_ms(&round(model_key, true)),
+            Some(ANTIGRAVITY_RETRY_SCHEDULE_MS[0])
+        );
+
+        // The shipped schedule: as many continues as the tests run, each wait
+        // longer than the last, and a failure that never clears still ends
+        // the turn within a minute.
+        assert_eq!(
+            ANTIGRAVITY_RETRY_DELAYS_MS.len(),
+            ANTIGRAVITY_RETRY_SCHEDULE_MS.len()
+        );
+        assert!(ANTIGRAVITY_RETRY_DELAYS_MS.windows(2).all(|w| w[0] < w[1]));
+        assert!(ANTIGRAVITY_RETRY_DELAYS_MS.iter().sum::<u64>() <= 60_000);
     }
 
     #[tokio::test]
@@ -57300,6 +58802,116 @@ mod tests {
                 lp.shutdown().await;
             }
         }).await;
+    }
+
+    #[test]
+    fn zcode_compaction_is_advertised_without_notices() {
+        let capabilities = build_client_capabilities(AgentType::ZCode, HostToolsPolicy::Default);
+        let wire = serde_json::to_value(capabilities).unwrap();
+        assert!(wire["session"]["compaction"].is_object());
+        assert!(wire["session"].get("notices").is_none());
+    }
+
+    #[tokio::test]
+    async fn zcode_compaction_outcomes_are_delivered_and_survive_reopen() {
+        use crate::models::message::ContentBlock as Block;
+        use crate::parsers::AgentParser as _;
+
+        for terminal in ["completed", "failed", "cancelled"] {
+            let home = tempfile::tempdir().unwrap();
+            let home_str = home.path().to_string_lossy();
+            temp_env::async_with_vars([("CODEG_HOME", Some(home_str.as_ref()))], async {
+                let update = |status: &str| {
+                    let mut update = serde_json::json!({
+                        "sessionUpdate": "compaction_update",
+                        "compactionId": "compact-1",
+                        "status": status,
+                    });
+                    if status == "failed" {
+                        update["error"] = serde_json::json!("context was not compressed");
+                    }
+                    custom_update(update)
+                };
+                let mut session = CustomLoop::start_for(
+                    AgentType::ZCode,
+                    vec![vec![update("in_progress"), custom_text("Compacting context…")]],
+                )
+                .await;
+                session.open_turn("/compact", "Compacting context…").await;
+                assert!(session.seen.iter().any(|event| matches!(
+                    event,
+                    AcpEvent::ToolCallUpdate { tool_call_id, status: Some(status), .. }
+                        if tool_call_id == "compact-1" && status == "in_progress"
+                )));
+
+                if terminal == "cancelled" {
+                    session.cmd_tx.send(ConnectionCommand::Cancel).await.unwrap();
+                    session.until("cancelled turn", |event| matches!(
+                        event, AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled"
+                    )).await;
+                }
+                // The bridge can report the terminal card after Codeg's Stop
+                // has already ended the visible turn.
+                session.agent_sends(vec![update(terminal)]);
+                let index = session.until("terminal compaction card", |event| matches!(
+                    event,
+                    AcpEvent::ToolCallUpdate { tool_call_id, status: Some(status), .. }
+                        if tool_call_id == "compact-1" && status == terminal
+                )).await;
+                let AcpEvent::ToolCallUpdate { meta: Some(live_meta), .. } = &session.seen[index] else {
+                    panic!("expected compaction metadata");
+                };
+                let live_meta = live_meta.clone();
+                if terminal != "cancelled" {
+                    session.close_turn().await;
+                }
+                session.shutdown().await;
+
+                let parser = crate::parsers::acp_native::AcpNativeParser::new_in(
+                    AgentType::ZCode,
+                    crate::paths::codeg_acp_transcripts_root(),
+                );
+                let history = parser.get_conversation("s1").unwrap();
+                let cards: Vec<_> = history.turns.iter().flat_map(|turn| &turn.blocks).filter_map(
+                    |block| match block {
+                        Block::ToolUse { tool_use_id: Some(id), tool_name, meta, .. }
+                            if id == "compact-1" => Some((tool_name.as_str(), meta.as_ref())),
+                        _ => None,
+                    },
+                ).collect();
+                assert_eq!(cards, vec![(CONTEXT_COMPACTION_TITLE, Some(&live_meta))]);
+                // The stored card answers the `/compact` prompt — also when it
+                // lands after Stop — and adds no turn of its own.
+                let roles: Vec<_> = history.turns.iter().map(|turn| turn.role.clone()).collect();
+                assert!(
+                    matches!(
+                        roles.as_slice(),
+                        [crate::models::message::TurnRole::User, crate::models::message::TurnRole::Assistant]
+                    ),
+                    "{terminal}: {roles:?}"
+                );
+                assert!(history.turns[1].blocks.iter().any(|block| matches!(
+                    block,
+                    Block::ToolUse { tool_use_id: Some(id), .. } if id == "compact-1"
+                )));
+                assert_eq!(
+                    live_meta["contextCompaction"]["cancelled"].as_bool(),
+                    (terminal == "cancelled").then_some(true),
+                );
+                assert_eq!(
+                    live_meta["contextCompaction"]["error"].as_str(),
+                    (terminal == "failed").then_some("context was not compressed"),
+                );
+                assert_eq!(
+                    history.turns.iter().flat_map(|turn| &turn.blocks).any(|block| matches!(
+                        block,
+                        Block::ToolResult { tool_use_id: Some(id), is_error: true, .. }
+                            if id == "compact-1"
+                    )),
+                    terminal == "failed",
+                );
+            }).await;
+        }
     }
 
     #[tokio::test]
@@ -57538,7 +59150,8 @@ mod tests {
     fn held_after_stop(answer: oneshot::Receiver<tokio::time::Instant>) -> HeldPrompt {
         HeldPrompt {
             command: prompt_command("two"),
-            cancel: CodeBuddyCancel {
+            cancel: PendingPromptCancel {
+                after_answer: CODEBUDDY_CANCEL_BARRIER,
                 cancelled_at: tokio::time::Instant::now(),
                 answered: answer,
             },
@@ -57549,23 +59162,24 @@ mod tests {
     #[tokio::test]
     async fn only_the_first_prompt_after_a_codebuddy_stop_is_held() {
         let (_answered, answer) = oneshot::channel();
-        let mut pending = Some(CodeBuddyCancel {
+        let mut pending = Some(PendingPromptCancel {
+            after_answer: CODEBUDDY_CANCEL_BARRIER,
             cancelled_at: tokio::time::Instant::now(),
             answered: answer,
         });
         // Other commands go through and leave the Stop pending.
         assert!(matches!(
-            hold_for_codebuddy_cancel(Some(ConnectionCommand::Cancel), &mut pending),
+            hold_for_prompt_cancel(Some(ConnectionCommand::Cancel), &mut pending),
             Admitted::Run(Some(ConnectionCommand::Cancel))
         ));
         assert!(matches!(
-            hold_for_codebuddy_cancel(None, &mut pending),
+            hold_for_prompt_cancel(None, &mut pending),
             Admitted::Run(None)
         ));
         assert!(pending.is_some());
         // The first prompt is held and takes the Stop with it…
         assert!(matches!(
-            hold_for_codebuddy_cancel(Some(prompt_command("two")), &mut pending),
+            hold_for_prompt_cancel(Some(prompt_command("two")), &mut pending),
             Admitted::Held(HeldPrompt {
                 command: ConnectionCommand::Prompt { .. },
                 release_at: None,
@@ -57575,7 +59189,7 @@ mod tests {
         assert!(pending.is_none());
         // …so the one after it goes straight through.
         assert!(matches!(
-            hold_for_codebuddy_cancel(Some(prompt_command("three")), &mut pending),
+            hold_for_prompt_cancel(Some(prompt_command("three")), &mut pending),
             Admitted::Run(Some(ConnectionCommand::Prompt { .. }))
         ));
     }
@@ -57594,13 +59208,13 @@ mod tests {
         // can be received only once, so the release time it gave must stick.
         assert!(tokio::time::timeout(
             std::time::Duration::from_millis(100),
-            wait_out_codebuddy_cancel(&mut held),
+            wait_out_prompt_cancel(&mut held),
         )
         .await
         .is_err());
         let release = start + answer_after + CODEBUDDY_CANCEL_BARRIER;
         assert_eq!(held.release_at, Some(release));
-        wait_out_codebuddy_cancel(&mut held).await;
+        wait_out_prompt_cancel(&mut held).await;
         assert_eq!(tokio::time::Instant::now(), release);
     }
 
@@ -57610,7 +59224,7 @@ mod tests {
         drop(answered);
         let mut held = held_after_stop(answer);
         let start = tokio::time::Instant::now();
-        wait_out_codebuddy_cancel(&mut held).await;
+        wait_out_prompt_cancel(&mut held).await;
         assert_eq!(tokio::time::Instant::now(), start);
     }
 
@@ -57619,10 +59233,10 @@ mod tests {
         let (_answered, answer) = oneshot::channel::<tokio::time::Instant>();
         let mut held = held_after_stop(answer);
         let cancelled_at = held.cancel.cancelled_at;
-        wait_out_codebuddy_cancel(&mut held).await;
+        wait_out_prompt_cancel(&mut held).await;
         assert_eq!(
             tokio::time::Instant::now(),
-            cancelled_at + CODEBUDDY_CANCEL_ANSWER_WAIT
+            cancelled_at + CANCEL_ANSWER_WAIT
         );
     }
 
@@ -58376,6 +59990,447 @@ mod tests {
             lp.close_turn().await;
             lp.shutdown().await;
         })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_steer_reports_rejection_and_holds_the_turn_through_the_accepted_reply() {
+        use crate::acp::feedback::{FeedbackItem, FeedbackStatus};
+        use agent_client_protocol::schema::v1::PromptResponse;
+
+        let ok = || Ok(PromptResponse::new(StopReason::EndTurn));
+        let mut lp = CustomLoop::start_with_results(
+            AgentType::Antigravity,
+            vec![
+                vec![custom_text("Working.")],
+                vec![],
+                vec![custom_text("Corrected.")],
+            ],
+            vec![
+                ok(),
+                Err(agent_client_protocol::Error::invalid_params().data("bad attachment")),
+                ok(),
+            ],
+        )
+        .await;
+        lp.state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(
+            crate::acp::feedback::MidTurnAdapter::AntigravityCli,
+        ));
+        lp.open_turn("start", "Working.").await;
+
+        for (id, text) in [("bad", "try this"), ("good", "change course")] {
+            let (reply, outcome) = oneshot::channel();
+            let (published, recorded) = oneshot::channel();
+            lp.cmd_tx
+                .send(ConnectionCommand::Steer {
+                    admitted_turns_completed: 0,
+                    blocks: vec![PromptInputBlock::Text { text: text.into() }],
+                    expect_turns_completed: None,
+                    extension_frames: Vec::new(),
+                    reply,
+                    recorded,
+                })
+                .await
+                .unwrap();
+            let receipt = tokio::time::timeout(std::time::Duration::from_secs(5), outcome)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(receipt, SteerOutcome::Submitted);
+            emit_with_state(
+                &lp.state,
+                &EventEmitter::Noop,
+                AcpEvent::FeedbackSubmitted {
+                    item: FeedbackItem::new_native(
+                        id.into(),
+                        text.into(),
+                        chrono::Utc::now(),
+                        None,
+                        false,
+                    ),
+                },
+            )
+            .await;
+            published.send(id.into()).unwrap();
+            if id == "bad" {
+                lp.until("rejection", |e| matches!(e, AcpEvent::FeedbackFailed { id, message } if id == "bad" && message.contains("bad attachment"))).await;
+                assert_eq!(
+                    lp.state.read().await.feedback[0].status,
+                    FeedbackStatus::Failed
+                );
+            }
+        }
+        lp.until_text("Corrected.").await;
+        lp.respond.notify_one(); // agy releases the original prompt first
+        lp.agent_sends(vec![grok_barrier()]);
+        lp.until_barrier().await;
+        assert!(lp.state.read().await.turn_in_flight);
+        assert_eq!(
+            lp.state.read().await.feedback[1].status,
+            FeedbackStatus::Sent
+        );
+        lp.close_turn().await;
+        assert_eq!(
+            lp.state.read().await.feedback[1].status,
+            FeedbackStatus::Delivered
+        );
+        assert_eq!(
+            lp.seen
+                .iter()
+                .filter(|e| matches!(e, AcpEvent::TurnComplete { .. }))
+                .count(),
+            1
+        );
+        lp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn custom_antigravity_retracts_rejected_steer_from_transcript_and_keeps_accepted_one() {
+        use crate::acp::feedback::FeedbackItem;
+        use agent_client_protocol::schema::v1::PromptResponse;
+
+        let home = tempfile::tempdir().unwrap();
+        let home_str = home.path().to_string_lossy().into_owned();
+        temp_env::async_with_vars([("CODEG_HOME", Some(home_str.as_str()))], async {
+            let ok = || Ok(PromptResponse::new(StopReason::EndTurn));
+            let custom = AgentType::custom(IDLE_PROBE_AGENT).expect("valid custom agent");
+            let mut lp = CustomLoop::start_with_results(
+                custom,
+                vec![
+                    vec![custom_text("Working.")],
+                    vec![],
+                    vec![custom_text("Corrected.")],
+                ],
+                vec![
+                    ok(),
+                    Err(agent_client_protocol::Error::invalid_params().data("permission open")),
+                    ok(),
+                ],
+            )
+            .await;
+            lp.state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(
+                crate::acp::feedback::MidTurnAdapter::AntigravityCli,
+            ));
+            lp.open_turn("start", "Working.").await;
+
+            for (id, text) in [("bad", "rejected steer"), ("good", "accepted steer")] {
+                let (reply, outcome) = oneshot::channel();
+                let (published, recorded) = oneshot::channel();
+                lp.cmd_tx
+                    .send(ConnectionCommand::Steer {
+                        admitted_turns_completed: 0,
+                        blocks: vec![PromptInputBlock::Text { text: text.into() }],
+                        expect_turns_completed: None,
+                        extension_frames: Vec::new(),
+                        reply,
+                        recorded,
+                    })
+                    .await
+                    .unwrap();
+                let receipt = tokio::time::timeout(std::time::Duration::from_secs(5), outcome)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(receipt, SteerOutcome::Submitted);
+                emit_with_state(
+                    &lp.state,
+                    &EventEmitter::Noop,
+                    AcpEvent::FeedbackSubmitted {
+                        item: FeedbackItem::new_native(
+                            id.into(),
+                            text.into(),
+                            chrono::Utc::now(),
+                            None,
+                            false,
+                        ),
+                    },
+                )
+                .await;
+                published.send(id.into()).unwrap();
+                if id == "bad" {
+                    lp.until("rejection", |e| {
+                        matches!(e, AcpEvent::FeedbackFailed { id, .. } if id == "bad")
+                    })
+                    .await;
+                    lp.agent_sends(vec![custom_text(" Still going."), grok_barrier()]);
+                    lp.until_barrier().await;
+                }
+            }
+            lp.until_text("Corrected.").await;
+            lp.respond.notify_one();
+            lp.close_turn().await;
+            lp.shutdown().await;
+
+            assert_eq!(
+                turn_shape(&recorded_custom_turns().await),
+                [
+                    r#"User: text "start""#,
+                    r#"Assistant: text "Working. Still going.""#,
+                    r#"User: text "accepted steer""#,
+                    r#"Assistant: text "Corrected.""#,
+                ]
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn devin_steer_is_acknowledged_mid_turn_and_the_last_prompt_owns_completion() {
+        let home = tempfile::tempdir().unwrap();
+        temp_env::async_with_vars(
+            [("CODEG_HOME", Some(home.path().to_str().unwrap()))],
+            async {
+                let mut lp = CustomLoop::start(vec![
+                    vec![custom_text("Working.")],
+                    vec![custom_text("Following the correction.")],
+                ])
+                .await;
+                lp.state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(crate::acp::feedback::MidTurnAdapter::Devin));
+                lp.open_turn("start", "Working.").await;
+                let received = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    lp.steer("change course"),
+                )
+                .await
+                .expect("receipt must not wait for turn end");
+                assert!(matches!(received, Ok(SteerOutcome::Injected)));
+                lp.until_text("Following the correction.").await;
+
+                // Release only the original RPC, then exercise the live event loop.
+                lp.respond.notify_one();
+                lp.agent_sends(vec![custom_text("Still working."), grok_barrier()]);
+                lp.until_barrier().await;
+                assert!(lp.state.read().await.turn_in_flight);
+                lp.close_turn().await;
+                assert!(matches!(
+                    lp.steer("too late").await,
+                    Err(AcpError::NoActiveTurn)
+                ));
+                lp.shutdown().await;
+
+                assert_eq!(
+                    turn_shape(&recorded_custom_turns().await),
+                    [
+                        r#"User: text "start""#,
+                        r#"Assistant: text "Working.""#,
+                        r#"User: text "change course""#,
+                        r#"Assistant: text "Following the correction.Still working.""#,
+                    ]
+                );
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_keeps_the_next_prompt_when_the_previous_turn_is_still_cancelling() {
+        use agent_client_protocol::schema::v1::PromptResponse;
+
+        let mut lp = CustomLoop::start_with_results(
+            AgentType::Antigravity,
+            vec![
+                vec![custom_text("working")],
+                vec![],
+                vec![custom_text("next accepted")],
+            ],
+            vec![
+                Ok(PromptResponse::new(StopReason::Cancelled)),
+                Err(agent_client_protocol::Error::invalid_params().data(
+                    "Can't add this prompt to session s1: the running prompt is being cancelled; wait for it to finish, then send this prompt again",
+                )),
+                Ok(PromptResponse::new(StopReason::EndTurn)),
+            ],
+        )
+        .await;
+        lp.state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(
+            crate::acp::feedback::MidTurnAdapter::AntigravityCli,
+        ));
+        lp.open_turn("one", "working").await;
+        lp.cmd_tx.send(ConnectionCommand::Cancel).await.unwrap();
+        lp.until("stop", |e| {
+            matches!(e, AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled")
+        })
+        .await;
+        lp.state.write().await.turn_in_flight = true;
+        lp.cmd_tx.send(prompt_command("two")).await.unwrap();
+        lp.respond.notify_one(); // let the cancelled RPC settle
+        // The mock rejects the second RPC before sending any frames. Seeing the
+        // third RPC's output proves the unaccepted prompt was sent again.
+        lp.until_text("next accepted").await;
+        lp.close_turn().await;
+        assert!(matches!(
+            lp.seen.last(), Some(AcpEvent::TurnComplete { stop_reason, .. }) if stop_reason == "end_turn"
+        ));
+        lp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_queues_steers_in_the_follow_up_after_stop() {
+        use agent_client_protocol::schema::v1::PromptResponse;
+
+        let mut lp = CustomLoop::start_with_results(
+            AgentType::Antigravity,
+            vec![
+                vec![custom_text("working")],
+                vec![],
+                vec![custom_text("next accepted")],
+            ],
+            vec![
+                Ok(PromptResponse::new(StopReason::Cancelled)),
+                Err(agent_client_protocol::Error::invalid_params().data(
+                    "Can't add this prompt to session s1: the running prompt is being cancelled; wait for it to finish, then send this prompt again",
+                )),
+                Ok(PromptResponse::new(StopReason::EndTurn)),
+            ],
+        )
+        .await;
+        lp.state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(
+            crate::acp::feedback::MidTurnAdapter::AntigravityCli,
+        ));
+        lp.open_turn("one", "working").await;
+        lp.cmd_tx.send(ConnectionCommand::Cancel).await.unwrap();
+        lp.until("stop", |e| {
+            matches!(e, AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled")
+        })
+        .await;
+        lp.state.write().await.turn_in_flight = true;
+        lp.cmd_tx.send(prompt_command("two")).await.unwrap();
+        // Queued behind the held follow-up, so it reaches the loop while the
+        // CLI is still refusing that follow-up.
+        let (reply, outcome) = oneshot::channel();
+        lp.cmd_tx
+            .send(ConnectionCommand::Steer {
+                admitted_turns_completed: lp.state.read().await.turns_completed,
+                recorded: oneshot::channel().1,
+                blocks: vec![PromptInputBlock::Text { text: "steer".into() }],
+                expect_turns_completed: None,
+                extension_frames: Vec::new(),
+                reply,
+            })
+            .await
+            .unwrap();
+        lp.respond.notify_one(); // let the cancelled RPC settle
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), outcome)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(outcome, Err(AcpError::NoActiveTurn)),
+            "a steer must not overtake the follow-up it was meant to steer: {outcome:?}"
+        );
+        lp.until_text("next accepted").await;
+        assert!(
+            matches!(lp.steer("later").await, Err(AcpError::NoActiveTurn)),
+            "the CLI never confirms admission, so the whole follow-up queues steers"
+        );
+        lp.close_turn().await;
+        lp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn antigravity_settles_a_steer_whose_reply_arrives_after_stop() {
+        use crate::acp::feedback::{FeedbackItem, FeedbackStatus};
+
+        let mut lp = CustomLoop::start_for(
+            AgentType::Antigravity,
+            vec![vec![custom_text("Working.")], vec![]],
+        )
+        .await;
+        lp.state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(
+            crate::acp::feedback::MidTurnAdapter::AntigravityCli,
+        ));
+        lp.open_turn("start", "Working.").await;
+        let (reply, outcome) = oneshot::channel();
+        let (published, recorded) = oneshot::channel();
+        lp.cmd_tx
+            .send(ConnectionCommand::Steer {
+                admitted_turns_completed: 0,
+                blocks: vec![PromptInputBlock::Text { text: "fix".into() }],
+                expect_turns_completed: None,
+                extension_frames: Vec::new(),
+                reply,
+                recorded,
+            })
+            .await
+            .unwrap();
+        let receipt = tokio::time::timeout(std::time::Duration::from_secs(5), outcome)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt, SteerOutcome::Submitted);
+        emit_with_state(
+            &lp.state,
+            &EventEmitter::Noop,
+            AcpEvent::FeedbackSubmitted {
+                item: FeedbackItem::new_native(
+                    "s".into(),
+                    "fix".into(),
+                    chrono::Utc::now(),
+                    None,
+                    false,
+                ),
+            },
+        )
+        .await;
+        published.send("s".into()).unwrap();
+        lp.cmd_tx.send(ConnectionCommand::Cancel).await.unwrap();
+        lp.until("stop", |e| {
+            matches!(e, AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled")
+        })
+        .await;
+        // A follow-up the manager already admitted, still held for the drain,
+        // has not opened its turn: the receipt still belongs to this one.
+        lp.state.write().await.turn_in_flight = true;
+        // Both replies are held by the mock; keep releasing until the
+        // detached drain has seen them.
+        let respond = Arc::clone(&lp.respond);
+        let release = tokio::spawn(async move {
+            loop {
+                respond.notify_waiters();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        lp.until("the late receipt", |e| {
+            matches!(e, AcpEvent::FeedbackConsumed { ids, .. } if ids == &["s".to_string()])
+        })
+        .await;
+        release.abort();
+        assert_eq!(
+            lp.state.read().await.feedback[0].status,
+            FeedbackStatus::Delivered
+        );
+        lp.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn devin_steer_allows_cancel_with_both_prompt_responses_outstanding() {
+        let home = tempfile::tempdir().unwrap();
+        temp_env::async_with_vars(
+            [("CODEG_HOME", Some(home.path().to_str().unwrap()))],
+            async {
+                let mut lp = CustomLoop::start(vec![vec![custom_text("Working.")]]).await;
+                lp.state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(crate::acp::feedback::MidTurnAdapter::Devin));
+                lp.open_turn("start", "Working.").await;
+                let outcome =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), lp.steer("again"))
+                        .await
+                        .unwrap();
+                assert!(matches!(outcome, Ok(SteerOutcome::Injected)));
+                lp.cmd_tx.send(ConnectionCommand::Cancel).await.unwrap();
+                lp.until("cancelled", |e| {
+                    matches!(
+                        e, AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled"
+                    )
+                })
+                .await;
+                assert!(!lp.state.read().await.turn_in_flight);
+                lp.respond.notify_waiters();
+                lp.shutdown().await;
+            },
+        )
         .await;
     }
 

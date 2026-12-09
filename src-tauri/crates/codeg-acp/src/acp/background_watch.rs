@@ -22,8 +22,9 @@
 //!   whose note says the sub-agent will notify again (it is waiting on
 //!   background work of its own, or being resumed) settles nothing. Entries are
 //!   re-armed when the main agent resumes a settled sub-agent via
-//!   `SendMessage`, and expired past
-//!   [`background_keepalive_max_age`]. The outstanding count is mirrored into
+//!   `SendMessage`, and expired once a task has written no output for
+//!   [`background_keepalive_max_age`] (a shell's output file, a sub-agent's
+//!   own transcript — see [`TaskEntry::last_output`]). The outstanding count is mirrored into
 //!   `SessionState` (via `apply_event`) to exempt the connection from both
 //!   idle sweeps — disconnecting kills the agent CLI, and the background work
 //!   dies with it.
@@ -722,6 +723,15 @@ async fn run_watch(
         // is the common case for a title generated after the last turn ended.
         publish_tick_titles(&mut ws, &state, &emitter).await;
 
+        // A task's output is the agent still at work: move the connection's
+        // keep-alive clock with it (`SessionState::watcher_counts_work`), or a
+        // long run with nothing else to report — no settle, no new turn — would
+        // lose its idle-sweep exemption one window after the last event while
+        // it is still writing. No event: nothing on screen changes.
+        if std::mem::take(&mut ws.output_seen) {
+            state.write().await.background_activity_at = Some(chrono::Utc::now());
+        }
+
         if let Some(new_id) = ws.pending_transcript_id.take() {
             tracing::info!(target: "codeg_lib::acp::background_watch", 
                 "[bg-watch] transcript rollover connection={} to={}",
@@ -764,9 +774,17 @@ async fn run_watch(
 /// One launched-but-unresolved background task.
 struct TaskEntry {
     kind: BackgroundTaskKind,
-    /// The max-age valve's clock.
-    started_at: Instant,
-    /// Wall-clock twin of `started_at`, for the frontend's elapsed time.
+    /// The max-age valve's clock: when the task last showed it is still at
+    /// work — its launch, then every change to its output file
+    /// ([`TaskIdentity::output`]). Counted from the last output rather than
+    /// the launch, so a dev server or a long test run that keeps writing is
+    /// kept however long it runs, and only one that has gone silent for the
+    /// whole keep-alive window stops counting.
+    last_output: Instant,
+    /// The output file's modification time as last read, to tell new output
+    /// from a file that merely still exists.
+    output_mtime: Option<std::time::SystemTime>,
+    /// Wall-clock launch time, for the frontend's elapsed time.
     started_at_ms: i64,
 }
 
@@ -774,10 +792,62 @@ impl TaskEntry {
     fn new(kind: BackgroundTaskKind) -> Self {
         Self {
             kind,
-            started_at: Instant::now(),
+            last_output: Instant::now(),
+            output_mtime: None,
             started_at_ms: chrono::Utc::now().timestamp_millis(),
         }
     }
+}
+
+/// Where Claude Code says a background shell writes its output, from the
+/// launch ack's `tool_result` text: "Command running in background with ID:
+/// <id>. Output is being written to: <path>. …". The path ends in the task's
+/// own file, `<id>.output`, and is read whole up to it — it may hold spaces, or
+/// a directory that itself ends in `.output`. `None` when the text has no such
+/// sentence (an older CLI); the task then keeps only its launch as output.
+fn shell_output_path(record: &serde_json::Value, task_id: &str) -> Option<PathBuf> {
+    const MARKER: &str = "Output is being written to: ";
+    let file_name = format!("{task_id}.output");
+    let blocks = record.get("message")?.get("content")?.as_array()?;
+    blocks.iter().find_map(|block| {
+        if block.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
+            return None;
+        }
+        let texts: Vec<&str> = match block.get("content")? {
+            serde_json::Value::String(text) => vec![text.as_str()],
+            serde_json::Value::Array(parts) => parts
+                .iter()
+                .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
+                .collect(),
+            _ => return None,
+        };
+        texts.into_iter().find_map(|text| {
+            let rest = &text[text.find(MARKER)? + MARKER.len()..];
+            let line = rest.lines().next()?;
+            // The file name ends the path where the sentence goes on: at the
+            // sentence's full stop, a space, or the end of the text.
+            let end = line.match_indices(file_name.as_str()).find_map(|(at, _)| {
+                let end = at + file_name.len();
+                let after = &line[end..];
+                (after.is_empty()
+                    || after.starts_with(". ")
+                    || after == "."
+                    || after.starts_with(char::is_whitespace))
+                .then_some(end)
+            })?;
+            let path = line[..end].trim();
+            (!path.is_empty()).then(|| PathBuf::from(path))
+        })
+    })
+}
+
+/// A background sub-agent's own transcript, which grows while it works:
+/// `<session>/subagents/agent-<id>.jsonl` beside the session's `<session>.jsonl`.
+fn subagent_transcript_path(session_file: &Path, agent_id: &str) -> PathBuf {
+    session_file
+        .with_extension("")
+        .join("subagents")
+        .join(format!("agent-{agent_id}.jsonl"))
 }
 
 /// What a task's launch said about it: the launching call and the task's own
@@ -788,6 +858,8 @@ impl TaskEntry {
 struct TaskIdentity {
     tool_use_id: Option<String>,
     description: Option<String>,
+    /// The file the task writes its output to (see [`TaskEntry::last_output`]).
+    output: Option<PathBuf>,
 }
 
 /// The current out-of-turn episode: a contiguous run of transcript records
@@ -828,6 +900,9 @@ pub struct WatchState {
     mode: Mode,
     episode: Option<Episode>,
     tasks: HashMap<String, TaskEntry>,
+    /// A tracked task wrote output since `run_watch` last looked (see
+    /// [`Self::observe_task_output`]).
+    output_seen: bool,
     /// Task id → what its launch said ([`TaskIdentity`]). Never pruned on a
     /// settle (a resume re-arms the id), so it shares `settled_ids`' lifetime
     /// and is carried across a fork / `/clear` with it.
@@ -984,6 +1059,7 @@ impl WatchState {
             mode: Mode::Foreground,
             episode: None,
             tasks: HashMap::new(),
+            output_seen: false,
             task_identities: HashMap::new(),
             settled_ids: HashSet::new(),
             current_turn_launched_ids: HashSet::new(),
@@ -1181,18 +1257,20 @@ impl WatchState {
         self.was_prompting = is_prompting;
         self.currently_prompting = is_prompting;
 
-        // Expire tasks past the keep-alive max age so a lost completion can't
-        // pin the connection alive forever; the emitted outstanding drop also
-        // releases the frontend's sweep exemption mirror.
+        // Expire tasks that have written no output for the keep-alive max age,
+        // so a lost completion can't pin the connection alive forever; the
+        // emitted outstanding drop also releases the frontend's sweep
+        // exemption mirror.
+        self.observe_task_output();
         let max_age = background_keepalive_max_age()
             .to_std()
             .unwrap_or(Duration::from_secs(3600));
         let before = self.tasks.len();
         self.tasks.retain(|id, t| {
-            let keep = t.started_at.elapsed() < max_age;
+            let keep = t.last_output.elapsed() < max_age;
             if !keep {
                 tracing::info!(target: "codeg_lib::acp::background_watch", 
-                    "[bg-watch] expiring {} task={id} after max-age (completion never observed)",
+                    "[bg-watch] expiring {} task={id} after max-age without output (completion never observed)",
                     t.kind.as_str()
                 );
             }
@@ -1515,10 +1593,23 @@ impl WatchState {
     /// `tool_result` block it answers, and the task's description. The first
     /// sighting wins — a resumed sub-agent's repeated ack keeps its original
     /// launching call, the card the frontend titles it from.
-    fn remember_identity(&mut self, id: &str, record: &serde_json::Value, description: Option<&str>) {
+    fn remember_identity(
+        &mut self,
+        id: &str,
+        record: &serde_json::Value,
+        description: Option<&str>,
+        kind: BackgroundTaskKind,
+    ) {
         if self.task_identities.contains_key(id) {
             return;
         }
+        let output = match kind {
+            BackgroundTaskKind::Agent => self
+                .file
+                .as_deref()
+                .map(|file| subagent_transcript_path(file, id)),
+            BackgroundTaskKind::Shell => shell_output_path(record, id),
+        };
         let tool_use_id = record
             .get("message")
             .and_then(|m| m.get("content"))
@@ -1541,8 +1632,44 @@ impl WatchState {
             TaskIdentity {
                 tool_use_id,
                 description,
+                output,
             },
         );
+    }
+
+    /// Read every tracked task's output file and move its
+    /// [`TaskEntry::last_output`] when the file changed. A task that never
+    /// named a file is looked up where a sub-agent's would be, when it is one
+    /// (a task first seen through an interim notification, or re-armed). Sets
+    /// [`Self::output_seen`] when any task wrote something, so the connection's
+    /// keep-alive clock moves with it (see `run_watch`).
+    fn observe_task_output(&mut self) {
+        let mut seen = false;
+        for (id, entry) in &mut self.tasks {
+            let path = self
+                .task_identities
+                .get(id)
+                .and_then(|identity| identity.output.clone())
+                .or_else(|| match entry.kind {
+                    BackgroundTaskKind::Agent => self
+                        .file
+                        .as_deref()
+                        .map(|f| subagent_transcript_path(f, id)),
+                    BackgroundTaskKind::Shell => None,
+                });
+            let Some(path) = path else { continue };
+            let Some(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()).ok() else {
+                continue;
+            };
+            if entry.output_mtime != Some(mtime) {
+                entry.output_mtime = Some(mtime);
+                entry.last_output = Instant::now();
+                seen = true;
+            }
+        }
+        if seen {
+            self.output_seen = true;
+        }
     }
 
     /// An interim `<task-notification>` ([`task_notification_is_interim`]):
@@ -1616,6 +1743,7 @@ impl WatchState {
                                 id,
                                 value,
                                 tur.get("description").and_then(|v| v.as_str()),
+                                BackgroundTaskKind::Agent,
                             );
                             // This turn is still `Prompting` at launch time — a
                             // later out-of-turn follow-up for this SAME id is
@@ -1640,7 +1768,7 @@ impl WatchState {
                             tracing::info!(target: "codeg_lib::acp::background_watch", "[bg-watch] registered background shell task={id}");
                             TaskEntry::new(BackgroundTaskKind::Shell)
                         });
-                        self.remember_identity(id, value, None);
+                        self.remember_identity(id, value, None, BackgroundTaskKind::Shell);
                         // Deliberately NOT inserted into `current_turn_launched_ids`:
                         // #870 never holds a turn open for a shell (this
                         // module's own top-of-file doc comment — "a hold must
@@ -3911,28 +4039,163 @@ mod tests {
 
     /// A background shell re-observed via a repeat `BashOutput`-style poll
     /// (the identical `backgroundTaskId` shape appearing again) must not
-    /// reset its `started_at` — a blind `insert` would restart the max-age
+    /// move its `last_output` — a blind `insert` would restart the max-age
     /// clock on every poll, letting an actively-polled-but-actually-finished
     /// shell pin the connection alive indefinitely. `entry().or_insert_with()`
-    /// only sets `started_at` on the FIRST observation.
+    /// only creates the entry on the FIRST observation; only the task's own
+    /// output moves the clock.
     #[test]
-    fn repeat_shell_observation_does_not_reset_started_at() {
+    fn repeat_shell_observation_does_not_reset_last_output() {
         let dir = tempfile::tempdir().unwrap();
         let path = temp_session(&dir);
         write_lines(&path, &[&bash_ack("shellA")]);
         let ledger = PromptLedger::shared();
         let mut ws = WatchState::with_file_for_test("s1", path.clone());
         let _ = tick_now(&mut ws, &ledger);
-        let first_seen = ws.tasks.get("shellA").expect("registered").started_at;
+        let first_seen = ws.tasks.get("shellA").expect("registered").last_output;
 
         write_lines(&path, &[&bash_ack("shellA")]); // a repeat poll of the same shell
         let _ = tick_now(&mut ws, &ledger);
-        let second_seen = ws.tasks.get("shellA").expect("still tracked").started_at;
+        let second_seen = ws.tasks.get("shellA").expect("still tracked").last_output;
 
         assert_eq!(
             first_seen, second_seen,
-            "started_at must reflect first-seen (launch), not reset on a repeat observation"
+            "last_output must not move on a repeat observation"
         );
+    }
+
+    /// Background shell ack as Claude Code writes it, naming its output file.
+    /// Serialized rather than formatted: a Windows temp path's backslashes
+    /// would otherwise break the JSON.
+    fn bash_ack_with_output(task_id: &str, output: &Path) -> String {
+        serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-07-07T03:46:15.000Z",
+            "uuid": format!("u-bash-{task_id}"),
+            "message": {
+                "role": "user",
+                "content": [{
+                    "tool_use_id": "toolu_02",
+                    "type": "tool_result",
+                    "content": format!(
+                        "Command running in background with ID: {task_id}. Output is being \
+                         written to: {}. You will be notified when it completes. To check \
+                         interim output, use Read on that file path.",
+                        output.display()
+                    ),
+                }],
+            },
+            "toolUseResult": {
+                "stdout": "",
+                "stderr": "",
+                "interrupted": false,
+                "backgroundTaskId": task_id,
+            },
+        })
+        .to_string()
+    }
+
+    /// Set a file's modification time, so a test sees "new output" without
+    /// waiting on the filesystem's timestamp granularity.
+    fn touch_at(path: &Path, secs: u64) {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    #[test]
+    fn reads_the_shell_output_path_from_the_launch_ack() {
+        let record: serde_json::Value = serde_json::from_str(&bash_ack_with_output(
+            "b6cycbtsz",
+            Path::new("/private/tmp/claude-501/-Users-x/sess/tasks/b6cycbtsz.output"),
+        ))
+        .unwrap();
+        assert_eq!(
+            shell_output_path(&record, "b6cycbtsz"),
+            Some(PathBuf::from(
+                "/private/tmp/claude-501/-Users-x/sess/tasks/b6cycbtsz.output"
+            ))
+        );
+        let spaced: serde_json::Value = serde_json::from_str(&bash_ack_with_output(
+            "b2",
+            Path::new("/Users/me/Claude Logs/tasks/b2.output"),
+        ))
+        .unwrap();
+        assert_eq!(
+            shell_output_path(&spaced, "b2"),
+            Some(PathBuf::from("/Users/me/Claude Logs/tasks/b2.output"))
+        );
+        let dotted: serde_json::Value = serde_json::from_str(&bash_ack_with_output(
+            "b3",
+            Path::new("/tmp/claude.output/tasks/b3.output"),
+        ))
+        .unwrap();
+        assert_eq!(
+            shell_output_path(&dotted, "b3"),
+            Some(PathBuf::from("/tmp/claude.output/tasks/b3.output"))
+        );
+        let bare: serde_json::Value = serde_json::from_str(&bash_ack("b1")).unwrap();
+        assert_eq!(shell_output_path(&bare, "b1"), None);
+    }
+
+    /// The keep-alive follows a shell's output, not its launch: each change
+    /// to the output file moves the task's clock and is reported once for the
+    /// connection's; a file that has not changed moves nothing.
+    #[test]
+    fn a_shell_writing_output_moves_its_keep_alive_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        let output = dir.path().join("shellA.output");
+        touch_at(&output, 1_000);
+        write_lines(&path, &[&bash_ack_with_output("shellA", &output)]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_now(&mut ws, &ledger);
+        // Ack and output file are both read on the first tick that sees them;
+        // the next one starts from there.
+        let _ = tick_now(&mut ws, &ledger);
+        ws.output_seen = false;
+        let before = ws.tasks.get("shellA").expect("registered").last_output;
+
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(!ws.output_seen, "an unchanged output file is no output");
+        assert_eq!(ws.tasks.get("shellA").unwrap().last_output, before);
+
+        touch_at(&output, 2_000);
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(ws.output_seen, "new output is reported for the connection");
+        assert!(ws.tasks.get("shellA").unwrap().last_output > before);
+    }
+
+    /// A background sub-agent's output is its own transcript beside the
+    /// session's, which grows as it works.
+    #[test]
+    fn a_sub_agent_writing_its_transcript_moves_its_keep_alive_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_session(&dir);
+        let transcript = subagent_transcript_path(&path, "agentA");
+        assert_eq!(
+            transcript,
+            dir.path().join("session-1/subagents/agent-agentA.jsonl")
+        );
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        touch_at(&transcript, 1_000);
+        write_lines(&path, &[&agent_ack("agentA")]);
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("s1", path.clone());
+        let _ = tick_now(&mut ws, &ledger);
+        let _ = tick_now(&mut ws, &ledger);
+        ws.output_seen = false;
+        let before = ws.tasks.get("agentA").expect("registered").last_output;
+
+        touch_at(&transcript, 2_000);
+        let _ = tick_now(&mut ws, &ledger);
+        assert!(ws.output_seen);
+        assert!(ws.tasks.get("agentA").unwrap().last_output > before);
     }
 
     #[test]

@@ -160,7 +160,7 @@ pub async fn keys(
 /// The bytes of JSON text `instance_id` keeps, all values together.
 async fn total_bytes(txn: &DatabaseTransaction, instance_id: &str) -> Result<i64, DbErr> {
     let row = txn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "SELECT COALESCE(SUM(LENGTH(CAST(value AS BLOB))), 0) AS total \
              FROM extension_storage WHERE instance_id = ?",

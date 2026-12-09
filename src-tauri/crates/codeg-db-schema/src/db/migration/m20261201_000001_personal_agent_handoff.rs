@@ -162,7 +162,7 @@ async fn clear_run_data(txn: &DatabaseTransaction) -> Result<(), DbErr> {
     // was seen is gone, so an old task's state could pass for news. Paused
     // until the owner says it is still wanted; resuming takes up the signals
     // from then on. The forge's and the timed ones read nothing cleared.
-    txn.execute(Statement::from_sql_and_values(
+    txn.execute_raw(Statement::from_sql_and_values(
         DbBackend::Sqlite,
         "UPDATE personal_agent_routine SET enabled = FALSE, paused_reason = 'upgrade', \
          updated_at = ? WHERE trigger = 'event' AND enabled = TRUE \
@@ -190,7 +190,7 @@ async fn clear_run_data(txn: &DatabaseTransaction) -> Result<(), DbErr> {
     // conversation: their tabs and canvas references go with them. Each
     // assistant starts a new one when it next runs.
     let rows = txn
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DbBackend::Sqlite,
             "SELECT id FROM conversation WHERE kind = 'personal' AND deleted_at IS NULL"
                 .to_owned(),
@@ -201,7 +201,7 @@ async fn clear_run_data(txn: &DatabaseTransaction) -> Result<(), DbErr> {
         .map(|r| r.try_get_by_index::<i32>(0))
         .collect::<Result<_, _>>()?;
     if !brains.is_empty() {
-        txn.execute(Statement::from_sql_and_values(
+        txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "UPDATE conversation SET deleted_at = ? WHERE kind = 'personal' AND deleted_at IS NULL",
             [now.into()],
@@ -223,7 +223,7 @@ async fn clear_run_data(txn: &DatabaseTransaction) -> Result<(), DbErr> {
 async fn reset_rule(txn: &DatabaseTransaction, rule: &str, stamp: &str) -> Result<(), DbErr> {
     let now = chrono::Utc::now();
     let row = txn
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "SELECT id, data FROM personal_agent_rule_state WHERE rule = ? AND object = ''",
             [rule.into()],
@@ -238,7 +238,7 @@ async fn reset_rule(txn: &DatabaseTransaction, rule: &str, stamp: &str) -> Resul
                 .filter(|v| v.is_object())
                 .unwrap_or_else(|| serde_json::json!({}));
             record["reset_at"] = serde_json::json!(stamp);
-            txn.execute(Statement::from_sql_and_values(
+            txn.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "UPDATE personal_agent_rule_state SET data = ?, updated_at = ? WHERE id = ?",
                 [record.to_string().into(), now.into(), id.into()],
@@ -247,7 +247,7 @@ async fn reset_rule(txn: &DatabaseTransaction, rule: &str, stamp: &str) -> Resul
         }
         None => {
             let record = serde_json::json!({ "reset_at": stamp });
-            txn.execute(Statement::from_sql_and_values(
+            txn.execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "INSERT INTO personal_agent_rule_state \
                  (rule, object, bot_id, first_seen_at, last_seen_at, data, created_at, updated_at) \
@@ -405,7 +405,7 @@ mod tests {
     use crate::db::migration::Migrator;
 
     async fn names(conn: &DatabaseConnection, sql: &str) -> Vec<String> {
-        conn.query_all(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
+        conn.query_all_raw(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
             .await
             .expect("query")
             .into_iter()
@@ -414,7 +414,7 @@ mod tests {
     }
 
     async fn count(conn: &DatabaseConnection, sql: &str) -> i64 {
-        conn.query_one(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
+        conn.query_one_raw(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
             .await
             .expect("query")
             .expect("row")

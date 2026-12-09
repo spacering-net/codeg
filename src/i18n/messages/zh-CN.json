@@ -4347,7 +4347,6 @@
         "expand": "展开",
         "currentMessage": "当前消息",
         "scrollToCurrent": "滚动到当前消息（#{ordinal}）",
-        "running": "进行中",
         "total": "共 {count} 条"
       },
       "replyArtifacts": {
@@ -4403,6 +4402,8 @@
         "createWorkTaskNoTitle": "创建待办任务",
         "resumeDelegation": "恢复任务 {task}",
         "resumeDelegationNoId": "恢复委派任务",
+        "steerDelegation": "引导委派任务：{message}",
+        "steerDelegationNoMessage": "引导委派任务",
         "promptLabel": "指令",
         "attachmentsLabel": "附件",
         "ackRecorded": "已记录到待办任务",
@@ -4474,6 +4475,7 @@
         "compacted": "上下文已压缩",
         "compactedTokens": "上下文已压缩 · {before} → {after} tokens",
         "failed": "上下文压缩失败",
+        "cancelled": "上下文压缩已取消",
         "summary": "摘要",
         "triggerManual": "手动触发",
         "triggerAutomatic": "自动触发",
@@ -5571,6 +5573,8 @@
         "skipped": "保留了 {count} 个已存在的文件",
         "refused": "有 {count} 个会话数据库未写回",
         "refusedHint": "它们来自旧版备份，数据库与其预写日志是分开保存的，无法证明二者匹配。你现有的数据库未被改动——选择恢复到旁路目录即可拿到原始文件。",
+        "unsupportedNames": "有 {count} 个文件因文件名在本系统上不可用而未恢复",
+        "unsupportedNamesHint": "它们来自另一种操作系统，文件名里有本系统不允许的字符（如 \\ 或 :）。其余内容照常恢复。",
         "restartNow": "立即重启",
         "later": "稍后"
       }
@@ -5712,7 +5716,8 @@
         "corrupted": "备份归档已损坏。",
         "unknownFormat": "该文件不是可识别的 codeg 备份。",
         "newerVersion": "该备份由 codeg {backupVersion} 创建，比当前版本（{appVersion}）更新。",
-        "alreadyPending": "已有一个恢复在等待生效。请先重启应用它，再暂存新的恢复。"
+        "alreadyPending": "已有一个恢复在等待生效。请先重启应用它，再暂存新的恢复。",
+        "unsupportedNames": "这份备份里有超过 {limit} 个文件的文件名在本系统上不可用，无法在这里恢复。"
       }
     },
     "error": {
@@ -5789,7 +5794,7 @@
       "hint": "允许智能体把一个自洽的子任务交给另一个智能体，后者在自己的会话里跑完再回报。其余设置——最多能嵌套几层、由哪个智能体来跑——在上面那一节。"
     },
     "feedback": {
-      "label": "实时反馈",
+      "label": "实时反馈（引导）",
       "short": "回合进行中补充说明，不打断执行。",
       "hint": "在智能体工作时向它发送备注与纠偏。支持即时插入的智能体会立刻在当前回合中看到你的备注；其他智能体则通过检查反馈的工具读取——这类智能体通常只有在提示词里提到时才会检查，例如在消息中加上“定期检查我的实时反馈”。"
     },
@@ -13652,8 +13657,6 @@
     }
   },
   "UsageLimits": {
-    "tabsLabel": "Token 用量视图",
-    "tabUsage": "用量",
     "tabLimits": "额度",
     "readoutLabel": "额度读法",
     "readoutUsed": "已用",
@@ -13662,6 +13665,8 @@
     "refreshAll": "全部刷新",
     "refresh": "刷新",
     "refreshManual": "查询（会在 Google 端刷新一次额度）",
+    "refreshWaitSeconds": "刚检查过，{seconds} 秒后可再刷新。",
+    "refreshWaitMinutes": "刚检查过，{minutes} 分钟后可再刷新。",
     "settingsTitle": "额度设置",
     "badgeProvider": "模型供应商",
     "badgeLive": "实时",
@@ -13707,7 +13712,6 @@
     "notFetched": "还没有查询。",
     "notFetchedManual": "点刷新查询。每次查询都会在 Google 端刷新一次额度。",
     "naTitle": "未提供额度信息",
-    "naHint": "这些已启用的 agent 查不到额度。",
     "na": {
       "apiKey": "使用 API key 或网关（{var}），不消耗订阅额度",
       "providerWithoutBalance": "绑定了模型供应商「{name}」，该供应商没有已核实的余额接口",

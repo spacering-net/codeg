@@ -16,6 +16,7 @@
 //! updates below guard against its own races, not against another process.
 
 use chrono::{DateTime, Utc};
+use sea_orm::ExprTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, ConnectionTrait,
@@ -683,7 +684,7 @@ pub async fn patch_settings(
 /// Whether the row is there.
 pub async fn claim_row(conn: &impl ConnectionTrait, id: i32) -> Result<bool, DbError> {
     let res = agent::Entity::update_many()
-        .col_expr(agent::Column::Revision, Expr::col(agent::Column::Revision).into())
+        .col_expr(agent::Column::Revision, Expr::col(agent::Column::Revision))
         .filter(agent::Column::Id.eq(id))
         .exec(conn)
         .await?;
@@ -1409,13 +1410,16 @@ impl NewRow {
     /// a pull request's round), go in the bubble.
     pub fn cuts(&self) -> bool {
         let data = self.data.as_ref();
-        if data.is_some_and(|d| !d["mirror_of"].is_null()) {
+        if data.is_some_and(|d| !serde_json::Value::is_null(&d["mirror_of"])) {
             return true;
         }
         match self.kind {
             TimelineKind::Question | TimelineKind::Permission => false,
             TimelineKind::Dispatch => {
-                !data.is_some_and(|d| !d["check_for"].is_null() || !d["pr_fix"].is_null())
+                !data.is_some_and(|d| {
+                    !serde_json::Value::is_null(&d["check_for"])
+                        || !serde_json::Value::is_null(&d["pr_fix"])
+                })
             }
             _ => true,
         }
@@ -3081,7 +3085,7 @@ pub async fn insert_nudge(
     // First statement, a write (of nothing new): the message as it is now
     // stays so until this ends.
     let held = message::Entity::update_many()
-        .col_expr(message::Column::UpdatedAt, Expr::col(message::Column::UpdatedAt).into())
+        .col_expr(message::Column::UpdatedAt, Expr::col(message::Column::UpdatedAt))
         .filter(message::Column::Id.eq(message_id))
         .filter(message::Column::FromBotId.eq(from))
         .filter(message::Column::ToBotId.eq(to))
@@ -5860,7 +5864,7 @@ pub async fn claim_failed_work(
     // First statement, a write (of nothing new): from here nothing below
     // changes before the transaction ends.
     let held = dispatch::Entity::update_many()
-        .col_expr(dispatch::Column::UpdatedAt, Expr::col(dispatch::Column::UpdatedAt).into())
+        .col_expr(dispatch::Column::UpdatedAt, Expr::col(dispatch::Column::UpdatedAt))
         .filter(dispatch::Column::Id.eq(dispatch_id))
         .filter(dispatch::Column::BotId.eq(bot))
         .filter(dispatch::Column::UpdatedAt.eq(seen))
@@ -6074,7 +6078,7 @@ pub async fn create_ask(
     // the card. Its round over (stopped, followed up): no card, no event.
     if let Some(r) = round {
         let mut still = dispatch::Entity::update_many()
-            .col_expr(dispatch::Column::UpdatedAt, Expr::col(dispatch::Column::UpdatedAt).into())
+            .col_expr(dispatch::Column::UpdatedAt, Expr::col(dispatch::Column::UpdatedAt))
             .filter(dispatch::Column::Id.eq(r.dispatch_id))
             .filter(dispatch::Column::State.is_in([DispatchState::Running, DispatchState::WaitingInput]))
             .filter(dispatch::Column::ConnectionId.eq(r.connection_id));

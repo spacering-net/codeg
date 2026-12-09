@@ -173,6 +173,7 @@ function MirrorCardBody({ item }: { item: MirrorItem }) {
       actions={{ rowId: row.id, text: row.body, at: row.created_at }}
     >
       <CardMessage
+        tone="amber"
         data-pa-mirror={state}
         head={
           <>

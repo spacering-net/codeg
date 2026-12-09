@@ -268,18 +268,18 @@ mod tests {
     /// connection to `sqlite::memory:` is a database of its own.
     async fn migrated_with_a_conversation() -> DatabaseConnection {
         let conn = Database::connect("sqlite::memory:").await.expect("db");
-        conn.execute(sql("PRAGMA foreign_keys = ON"))
+        conn.execute_raw(sql("PRAGMA foreign_keys = ON"))
             .await
             .expect("foreign keys");
         Migrator::up(&conn, None).await.expect("migrations");
-        conn.execute(sql(
+        conn.execute_raw(sql(
             "INSERT INTO folder (id, name, path, last_opened_at, created_at, updated_at) VALUES \
              (1, 'repo', '/tmp/repo', '2026-12-01 00:00:00', '2026-12-01 00:00:00', \
               '2026-12-01 00:00:00')",
         ))
         .await
         .expect("folder");
-        conn.execute(sql(
+        conn.execute_raw(sql(
             "INSERT INTO conversation (id, folder_id, title_locked, agent_type, status, kind, \
              message_count, created_at, updated_at) VALUES \
              (7, 1, 0, 'codex', 'completed', 'regular', 1, \
@@ -432,7 +432,7 @@ mod tests {
         .await
         .expect("an origin");
 
-        conn.execute(sql("DELETE FROM conversation WHERE id = 7"))
+        conn.execute_raw(sql("DELETE FROM conversation WHERE id = 7"))
             .await
             .expect("deleted");
         assert!(prompt_rewrites::Entity::find()
