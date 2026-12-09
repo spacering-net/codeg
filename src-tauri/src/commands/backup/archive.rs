@@ -839,7 +839,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("payload.bin");
         std::fs::write(&src, b"payload").unwrap();
-        let long = format!("extensions/data/acme.board/{}.json", "a".repeat(300));
+        // Over-long below the private data directory: refused while that
+        // tree is created owner-only, before any file is.
+        let long = format!("extensions/data/acme.board/{}/notes.json", "a".repeat(300));
         let kept = "extensions/data/acme.board/secrets.json";
         let zip_path = dir.path().join("backup.zip");
         let cancel = CancellationToken::new();
