@@ -6716,6 +6716,12 @@ export interface ExtensionDetail {
    * link.
    */
   installedAtMs?: number | null
+  /**
+   * The package's `README.md` (Markdown, as the author wrote it; cut at a
+   * line end past 256 KiB), or `None` when it has none. Any package can
+   * carry one, whatever its source.
+   */
+  readme?: string | null
 }
 /**
  * One row of the extensions list (Harness › Extensions), also the head of

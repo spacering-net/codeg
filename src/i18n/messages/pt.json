@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "Central oficial de extensões",
-        "approved": "Um mantenedor aprovou esta revisão",
-        "notApproved": "Não aprovada",
+        "approved": "Revisada e aprovada pelo Codeg",
+        "notApproved": "O Codeg retirou a aprovação",
         "notReviewed": "Sem revisão oficial",
         "npm": "Do npm",
         "github": "Do GitHub",
@@ -13989,8 +13989,8 @@
         "back": "Extensões",
         "loadFailed": "Não foi possível ler esta extensão.",
         "source": "Origem",
-        "from": "De",
-        "srnItem": "Item {ref} · revisão {revision}",
+        "from": "Instalada de",
+        "srnItem": "{ref} · revisão publicada {revision}",
         "integrity": {
           "label": "Estado",
           "intact": "Igual à instalação",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count, plural, one {# configuração} other {# configurações}}{secrets, plural, =0 {} one {, # delas secreta} other {, # delas secretas}}",
         "noSettings": "Sem configurações",
         "data": "Dados",
-        "installedAt": "Instalada"
+        "installedAt": "Instalada",
+        "review": "Revisão",
+        "location": "Local",
+        "about": "Sobre",
+        "readmeMore": "Mostrar tudo",
+        "readmeLess": "Mostrar menos"
       },
       "install": {
         "title": "Instalar extensão",
@@ -14253,6 +14258,15 @@
         "searchLabel": "Pesquisar neste índice",
         "searchPlaceholder": "Pesquisar extensões neste índice",
         "manage": "Gerenciar"
+      },
+      "channel": {
+        "official": "Central oficial de extensões do Codeg",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "Uma pasta deste computador",
+        "archive": "Um link de download",
+        "index": "Índice de extensões {name}",
+        "dev": "Uma pasta de desenvolvimento (vinculada)"
       }
     },
     "U3": {

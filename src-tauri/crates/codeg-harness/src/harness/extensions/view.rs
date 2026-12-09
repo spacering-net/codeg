@@ -42,6 +42,8 @@ use super::{install, secrets_index, store, update, ExtensionsCtx, InstallError};
 
 /// Icons larger than this are not inlined into a row.
 const MAX_ICON_BYTES: usize = 512 * 1024;
+/// The most of a package's README the detail carries.
+const MAX_README_BYTES: usize = 256 * 1024;
 
 /// The manifest of a package root and its icon as a data URL (either may
 /// be missing: a row still shows).
@@ -98,6 +100,41 @@ fn icon_data_url(dir: &Path, file: &str) -> Option<String> {
         return None;
     }
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+/// The package's `README.md` (any case), `None` when it has none or it is
+/// empty. Like the icon, only a regular file inside the package; past
+/// `MAX_README_BYTES` it is cut at the last line end before the limit.
+fn package_readme(dir: &Path) -> Option<String> {
+    let root = fs::canonicalize(dir).ok()?;
+    let path = fs::read_dir(&root)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("README.md"))
+        })?;
+    let resolved = fs::canonicalize(&path).ok()?;
+    if !resolved.starts_with(&root) || !fs::metadata(&resolved).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&resolved)
+        .ok()?
+        .take(MAX_README_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_README_BYTES {
+        let end = bytes[..MAX_README_BYTES]
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(MAX_README_BYTES, |at| at + 1);
+        bytes.truncate(end);
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// The total size of the files under `dir` (links not followed); `0` when
@@ -452,6 +489,7 @@ pub async fn detail(
                     srn,
                     data_bytes: dir_size(&ctx.layout.data_dir(&instance)).ok(),
                     installed_at_ms: Some(record.installed_at_ms),
+                    readme: package_readme(&dir),
                 })
             })
             .await
@@ -481,6 +519,7 @@ pub async fn detail(
                     srn: None,
                     data_bytes: dir_size(&ctx.layout.data_dir(&instance)).ok(),
                     installed_at_ms: None,
+                    readme: package_readme(&state.record.path),
                 })
             })
             .await
@@ -802,6 +841,8 @@ mod tests {
         assert_eq!(intact.integrity, IntegrityView::Intact);
         assert_eq!(intact.item.status, ExtensionStatus::Active);
         assert!(intact.source_spec.is_some());
+        // The package's README comes with the detail, whatever the source.
+        assert_eq!(intact.readme.as_deref(), Some("one"));
         std::fs::write(kit.revision_dir("acme.board").join("README.md"), b"two").expect("tamper");
         let tampered = detail(&kit.ctx, &board).await.expect("detail");
         assert!(matches!(tampered.integrity, IntegrityView::Tampered { .. }));
@@ -810,6 +851,39 @@ mod tests {
             detail(&kit.ctx, &instance("acme.none")).await,
             Err(InstallError::NotFound { .. })
         ));
+    }
+
+    #[test]
+    fn view_package_readme_reads_the_package_readme_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let package = dir.path().join("package");
+        std::fs::create_dir(&package).expect("package");
+        // None, then an empty one: nothing to show.
+        assert_eq!(package_readme(&package), None);
+        std::fs::write(package.join("readme.md"), b" \n").expect("write");
+        assert_eq!(package_readme(&package), None);
+        // Any case of the name.
+        std::fs::write(package.join("readme.md"), b"# Board\n").expect("write");
+        assert_eq!(package_readme(&package).as_deref(), Some("# Board\n"));
+        std::fs::remove_file(package.join("readme.md")).expect("remove");
+
+        // Past the limit: cut at the last line end before it.
+        let line = format!("{}\n", "a".repeat(1023));
+        let long = line.repeat(MAX_README_BYTES / 1024 + 3);
+        std::fs::write(package.join("README.md"), &long).expect("write");
+        let cut = package_readme(&package).expect("readme");
+        assert_eq!(cut.len(), MAX_README_BYTES);
+        assert!(cut.ends_with('\n'));
+
+        // A link out of the package is not followed.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(package.join("README.md")).expect("remove");
+            let outside = dir.path().join("secret.md");
+            std::fs::write(&outside, b"secret").expect("write");
+            std::os::unix::fs::symlink(&outside, package.join("README.md")).expect("link");
+            assert_eq!(package_readme(&package), None);
+        }
     }
 
     #[test]

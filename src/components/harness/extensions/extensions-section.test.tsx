@@ -516,6 +516,111 @@ describe("harness extensions section", () => {
     ).toBeInTheDocument()
   })
 
+  it("shows the package's README in the detail, folded when long", async () => {
+    backend.answer("extensions_list", [listItem()])
+    backend.answer(
+      "extensions_get",
+      detailOf(listItem(), {
+        readme:
+          "# Board\n\nA **kanban** board. See [the docs](https://acme.dev/docs).\n",
+      })
+    )
+    renderSection()
+    await openDetail("Board")
+
+    const detail = await screen.findByRole("article")
+    const about = (
+      await within(detail).findByRole("heading", { name: m.detail.about })
+    ).closest("section")!
+    expect(
+      await within(about).findByText("kanban", { selector: "strong" })
+    ).toBeInTheDocument()
+    expect(within(about).getByText("the docs")).toBeInTheDocument()
+    // Short: shown whole, nothing to unfold.
+    expect(
+      within(about).queryByRole("button", { name: m.detail.readmeMore })
+    ).toBeNull()
+  })
+
+  it("folds a long README until asked, and shows no About without one", async () => {
+    const long = Array.from({ length: 40 }, (_, i) => `Line ${i + 1}.\n`).join(
+      "\n"
+    )
+    backend.answer("extensions_list", [listItem()])
+    backend.answer("extensions_get", detailOf(listItem(), { readme: long }))
+    const first = renderSection()
+    await openDetail("Board")
+
+    const more = await screen.findByRole("button", {
+      name: m.detail.readmeMore,
+    })
+    expect(more).toHaveAttribute("aria-expanded", "false")
+    expect(document.querySelector("[data-folded]")).not.toBeNull()
+    const user = userEvent.setup()
+    await user.click(more)
+    expect(
+      screen.getByRole("button", { name: m.detail.readmeLess })
+    ).toHaveAttribute("aria-expanded", "true")
+    expect(document.querySelector("[data-folded]")).toBeNull()
+    first.unmount()
+
+    backend.answer("extensions_get", detailOf(listItem()))
+    renderSection()
+    await openDetail("Board")
+    const detail = await screen.findByRole("article")
+    await within(detail).findByText(m.detail.integrity.intact)
+    expect(
+      within(detail).queryByRole("heading", { name: m.detail.about })
+    ).toBeNull()
+  })
+
+  it("says where an extension came from in plain rows", async () => {
+    const official = listItem({
+      instance: "codeg.jira",
+      title: { en: "Jira" },
+      channel: "official",
+      source: {
+        kind: "srn",
+        spec: "srn:spacering-net/jira",
+        resolved: "rev 1",
+        official: true,
+      },
+      approved: true,
+    })
+    backend.answer("extensions_list", [official])
+    backend.answer(
+      "extensions_get",
+      detailOf(official, {
+        srn: { itemRef: "spacering-net/jira", revision: 1, approved: true },
+      })
+    )
+    const first = renderSection()
+    await openDetail("Jira")
+
+    let source = (
+      await screen.findByRole("heading", { name: m.detail.source })
+    ).closest("section")!
+    expect(source).toHaveTextContent(m.detail.from + m.channel.official)
+    expect(source).toHaveTextContent(m.detail.review + m.source.approved)
+    expect(source).toHaveTextContent(
+      m.detail.location +
+        fill(m.detail.srnItem, { ref: "spacering-net/jira", revision: "1" })
+    )
+    first.unmount()
+
+    // Self-installed from npm: not reviewed, and the spec it came from.
+    backend.answer("extensions_list", [listItem()])
+    backend.answer("extensions_get", detailOf(listItem()))
+    renderSection()
+    await openDetail("Board")
+    source = (
+      await screen.findByRole("heading", { name: m.detail.source })
+    ).closest("section")!
+    expect(source).toHaveTextContent(m.detail.from + m.channel.npm)
+    expect(source).toHaveTextContent(m.detail.review + m.source.notReviewed)
+    expect(source).toHaveTextContent("npm:@acme/board → @acme/board@1.0.0")
+  })
+
   it("marks high-impact abilities in the detail, not in the list", async () => {
     const item = listItem({
       highImpact: [

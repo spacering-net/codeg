@@ -7,7 +7,8 @@
  * are final.
  */
 
-import { useEffect, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
+import dynamic from "next/dynamic"
 import { ArrowLeft, MoreHorizontal, RotateCw } from "lucide-react"
 import { useFormatter, useTranslations } from "next-intl"
 
@@ -50,7 +51,6 @@ import {
   ExtensionTile,
   GrantList,
   HighImpactMarks,
-  SourceLabel,
   shortHash,
   useExtensionLabels,
 } from "./extension-parts"
@@ -95,6 +95,56 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
     <div className="grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm max-md:grid-cols-1">
       <span className="text-xs leading-5 text-muted-foreground">{label}</span>
       <div className="min-w-0 space-y-1">{children}</div>
+    </div>
+  )
+}
+
+// Markdown is rendered by the chunk the skill previews load, only once a
+// detail has a README to show.
+const SkillMarkdownBody = dynamic(
+  async () =>
+    (await import("@/components/harness/skills/skill-markdown-body"))
+      .SkillMarkdownBody,
+  { ssr: false }
+)
+
+/** A README longer than this starts folded, so the cards under it stay in
+ *  reach. */
+const README_FOLD_LINES = 24
+const README_FOLD_CHARS = 2000
+
+/** The package's README: Markdown with no raw HTML, its links opened in the
+ *  browser, its images shown as their text (`SkillMarkdownBody`). */
+function ReadmeBody({ markdown }: { markdown: string }) {
+  const t = useTranslations("extensions.U1")
+  const long =
+    markdown.split("\n").length > README_FOLD_LINES ||
+    markdown.length > README_FOLD_CHARS
+  const [open, setOpen] = useState(false)
+  const folded = long && !open
+  return (
+    <div className="min-w-0 space-y-2">
+      <div
+        data-folded={folded ? "" : undefined}
+        className={cn(
+          "relative min-w-0",
+          folded &&
+            "max-h-80 overflow-hidden after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-16 after:bg-gradient-to-t after:from-card after:to-transparent"
+        )}
+      >
+        <SkillMarkdownBody markdown={markdown} />
+      </div>
+      {long && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? t("detail.readmeLess") : t("detail.readmeMore")}
+        </Button>
+      )}
     </div>
   )
 }
@@ -394,6 +444,7 @@ export function ExtensionDetailPane({
   const title = text(item.title) || instance
   const tone = statusTone(item.status)
   const statusText = labels.status(item.status, item)
+  const review = labels.review(item.source, item.approved)
   const action = rowActionOf(item)
   const showBanner =
     item.status.kind !== "active" || item.dev?.consentRequired === true
@@ -590,18 +641,35 @@ export function ExtensionDetailPane({
           </div>
         )}
 
+        {detail?.readme && (
+          <Card title={t("detail.about")}>
+            <ReadmeBody markdown={detail.readme} />
+          </Card>
+        )}
+
         <Card title={t("detail.source")}>
           <Row label={t("detail.from")}>
-            <SourceLabel source={item.source} approved={item.approved} />
+            <p>{labels.channel(item.source)}</p>
+          </Row>
+          {review && (
+            <Row label={t("detail.review")}>
+              <p>{review}</p>
+            </Row>
+          )}
+          <Row label={t("detail.location")}>
             {detail?.srn ? (
-              <p className="text-xs text-muted-foreground">
+              <p>
                 {t("detail.srnItem", {
                   ref: detail.srn.itemRef,
                   revision: detail.srn.revision,
                 })}
               </p>
+            ) : item.dev ? (
+              <p>
+                <MachineText breaks="path">{item.dev.path}</MachineText>
+              </p>
             ) : (
-              <p className="text-xs text-muted-foreground">
+              <p>
                 <MachineText>{item.source.spec}</MachineText>
                 {item.source.resolved && (
                   <>
@@ -609,11 +677,6 @@ export function ExtensionDetailPane({
                     <MachineText>{item.source.resolved}</MachineText>
                   </>
                 )}
-              </p>
-            )}
-            {item.dev && (
-              <p className="text-xs text-muted-foreground">
-                <MachineText breaks="path">{item.dev.path}</MachineText>
               </p>
             )}
           </Row>

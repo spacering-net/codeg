@@ -139,6 +139,11 @@ pub struct ExtensionDetail {
     /// link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_at_ms: Option<u64>,
+    /// The package's `README.md` (Markdown, as the author wrote it; cut at a
+    /// line end past 256 KiB), or `None` when it has none. Any package can
+    /// carry one, whatever its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readme: Option<String>,
 }
 
 /// Whether the installed files still are what was consented to.
@@ -487,6 +492,7 @@ mod tests {
             }),
             data_bytes: Some(2048),
             installed_at_ms: Some(7),
+            readme: Some("# Board\n".to_owned()),
         };
         let wire = round_trip(&detail);
         assert_eq!(wire["item"]["instance"], json!("acme.board"));
@@ -508,6 +514,7 @@ mod tests {
         );
         assert_eq!(wire["dataBytes"], json!(2048));
         assert_eq!(wire["installedAtMs"], json!(7));
+        assert_eq!(wire["readme"], json!("# Board\n"));
 
         let dev = ExtensionDetail {
             item: full_dev_item(),
@@ -518,11 +525,18 @@ mod tests {
             srn: None,
             data_bytes: None,
             installed_at_ms: None,
+            readme: None,
             ..detail
         };
         let wire = round_trip(&dev);
         assert_eq!(wire["integrity"], json!({ "kind": "notChecked" }));
-        for absent in ["contentSha256", "consentSha256", "sourceSpec", "srn"] {
+        for absent in [
+            "contentSha256",
+            "consentSha256",
+            "sourceSpec",
+            "srn",
+            "readme",
+        ] {
             assert!(wire.get(absent).is_none(), "{absent} present");
         }
     }

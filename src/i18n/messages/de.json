@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "Offizielles Erweiterungszentrum",
-        "approved": "Diese Revision wurde von einem Maintainer freigegeben",
-        "notApproved": "Nicht freigegeben",
+        "approved": "Von Codeg geprüft und freigegeben",
+        "notApproved": "Codeg hat die Freigabe zurückgezogen",
         "notReviewed": "Nicht offiziell geprüft",
         "npm": "Von npm",
         "github": "Von GitHub",
@@ -13989,8 +13989,8 @@
         "back": "Erweiterungen",
         "loadFailed": "Diese Erweiterung konnte nicht gelesen werden.",
         "source": "Quelle",
-        "from": "Von",
-        "srnItem": "Eintrag {ref} · Revision {revision}",
+        "from": "Installiert aus",
+        "srnItem": "{ref} · veröffentlichte Revision {revision}",
         "integrity": {
           "label": "Zustand",
           "intact": "Wie bei der Installation",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count, plural, one {# Einstellung} other {# Einstellungen}}{secrets, plural, =0 {} one {, davon # geheim} other {, davon # geheim}}",
         "noSettings": "Keine Einstellungen",
         "data": "Daten",
-        "installedAt": "Installiert"
+        "installedAt": "Installiert",
+        "review": "Prüfung",
+        "location": "Ort",
+        "about": "Info",
+        "readmeMore": "Alles anzeigen",
+        "readmeLess": "Weniger anzeigen"
       },
       "install": {
         "title": "Erweiterung installieren",
@@ -14253,6 +14258,15 @@
         "searchLabel": "Diesen Index durchsuchen",
         "searchPlaceholder": "Erweiterungen in diesem Index suchen",
         "manage": "Verwalten"
+      },
+      "channel": {
+        "official": "Offizielles Erweiterungszentrum von Codeg",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "Ein Ordner auf diesem Computer",
+        "archive": "Ein Download-Link",
+        "index": "Erweiterungsindex {name}",
+        "dev": "Ein Entwicklungsordner (verknüpft)"
       }
     },
     "U3": {

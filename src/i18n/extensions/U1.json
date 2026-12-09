@@ -52,8 +52,8 @@
     },
     "source": {
       "official": "Official extension center",
-      "approved": "Maintainer approved this revision",
-      "notApproved": "Not approved",
+      "approved": "Reviewed and approved by Codeg",
+      "notApproved": "Codeg withdrew its approval",
       "notReviewed": "Not officially reviewed",
       "npm": "From npm",
       "github": "From GitHub",
@@ -201,8 +201,8 @@
       "back": "Extensions",
       "loadFailed": "Couldn't read this extension.",
       "source": "Source",
-      "from": "From",
-      "srnItem": "Item {ref} · revision {revision}",
+      "from": "Installed from",
+      "srnItem": "{ref} · published revision {revision}",
       "integrity": {
         "label": "State",
         "intact": "Same as when it was installed",
@@ -255,7 +255,12 @@
       "settingsSummary": "{count, plural, one {# setting} other {# settings}}{secrets, plural, =0 {} one {, # of them a secret} other {, # of them secrets}}",
       "noSettings": "No settings",
       "data": "Data",
-      "installedAt": "Installed"
+      "installedAt": "Installed",
+      "review": "Review",
+      "location": "Location",
+      "about": "About",
+      "readmeMore": "Show all",
+      "readmeLess": "Show less"
     },
     "install": {
       "title": "Install extension",
@@ -465,6 +470,15 @@
       "searchLabel": "Search this index",
       "searchPlaceholder": "Search extensions in this index",
       "manage": "Manage"
+    },
+    "channel": {
+      "official": "Codeg's official extension center",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "A folder on this computer",
+      "archive": "A download link",
+      "index": "Extension index {name}",
+      "dev": "A development folder (linked)"
     }
   },
   "zh-CN": {
@@ -520,8 +534,8 @@
     },
     "source": {
       "official": "官方扩展中心",
-      "approved": "维护者已批准此修订",
-      "notApproved": "未获批准",
+      "approved": "已通过官方审核",
+      "notApproved": "官方已撤回批准",
       "notReviewed": "未经官方审核",
       "npm": "来自 npm",
       "github": "来自 GitHub",
@@ -669,8 +683,8 @@
       "back": "扩展",
       "loadFailed": "读取这个扩展失败。",
       "source": "来源",
-      "from": "来自",
-      "srnItem": "条目 {ref} · 修订号 {revision}",
+      "from": "安装渠道",
+      "srnItem": "{ref} · 第 {revision} 次发布",
       "integrity": {
         "label": "状态",
         "intact": "与安装时一致",
@@ -723,7 +737,12 @@
       "settingsSummary": "{count} 项{secrets, plural, =0 {} other {，其中 # 个密钥}}",
       "noSettings": "没有设置项",
       "data": "数据",
-      "installedAt": "安装于"
+      "installedAt": "安装于",
+      "review": "审核",
+      "location": "位置",
+      "about": "说明",
+      "readmeMore": "展开全部",
+      "readmeLess": "收起"
     },
     "install": {
       "title": "安装扩展",
@@ -933,6 +952,15 @@
       "searchLabel": "在这个索引里搜索",
       "searchPlaceholder": "搜索这个索引里的扩展",
       "manage": "管理"
+    },
+    "channel": {
+      "official": "Codeg 官方扩展中心",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "本机文件夹",
+      "archive": "下载链接",
+      "index": "扩展索引「{name}」",
+      "dev": "开发文件夹（链接）"
     }
   },
   "zh-TW": {
@@ -988,8 +1016,8 @@
     },
     "source": {
       "official": "官方擴充中心",
-      "approved": "維護者已核准此修訂",
-      "notApproved": "未獲核准",
+      "approved": "已通過官方審核",
+      "notApproved": "官方已撤回核准",
       "notReviewed": "未經官方審核",
       "npm": "來自 npm",
       "github": "來自 GitHub",
@@ -1137,8 +1165,8 @@
       "back": "擴充",
       "loadFailed": "讀取這個擴充失敗。",
       "source": "來源",
-      "from": "來自",
-      "srnItem": "條目 {ref} · 修訂號 {revision}",
+      "from": "安裝管道",
+      "srnItem": "{ref} · 第 {revision} 次發布",
       "integrity": {
         "label": "狀態",
         "intact": "與安裝時一致",
@@ -1191,7 +1219,12 @@
       "settingsSummary": "{count} 項{secrets, plural, =0 {} other {，其中 # 個金鑰}}",
       "noSettings": "沒有設定項",
       "data": "資料",
-      "installedAt": "安裝於"
+      "installedAt": "安裝於",
+      "review": "審核",
+      "location": "位置",
+      "about": "說明",
+      "readmeMore": "展開全部",
+      "readmeLess": "收合"
     },
     "install": {
       "title": "安裝擴充",
@@ -1401,6 +1434,15 @@
       "searchLabel": "在這個索引裡搜尋",
       "searchPlaceholder": "搜尋這個索引裡的擴充",
       "manage": "管理"
+    },
+    "channel": {
+      "official": "Codeg 官方擴充中心",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "本機資料夾",
+      "archive": "下載連結",
+      "index": "擴充索引「{name}」",
+      "dev": "開發資料夾（連結）"
     }
   },
   "ja": {
@@ -1456,8 +1498,8 @@
     },
     "source": {
       "official": "公式拡張機能センター",
-      "approved": "このリビジョンはメンテナーが承認済み",
-      "notApproved": "未承認",
+      "approved": "Codeg の審査で承認済み",
+      "notApproved": "Codeg が承認を取り消しました",
       "notReviewed": "公式の審査なし",
       "npm": "npm から",
       "github": "GitHub から",
@@ -1606,7 +1648,7 @@
       "loadFailed": "この拡張機能を読み込めませんでした。",
       "source": "ソース",
       "from": "入手元",
-      "srnItem": "項目 {ref} · リビジョン {revision}",
+      "srnItem": "{ref} · 公開リビジョン {revision}",
       "integrity": {
         "label": "状態",
         "intact": "インストール時と同じ",
@@ -1659,7 +1701,12 @@
       "settingsSummary": "{count} 項目{secrets, plural, =0 {} other {（うちシークレット # 個）}}",
       "noSettings": "設定はありません",
       "data": "データ",
-      "installedAt": "インストール日時"
+      "installedAt": "インストール日時",
+      "review": "審査",
+      "location": "場所",
+      "about": "説明",
+      "readmeMore": "すべて表示",
+      "readmeLess": "折りたたむ"
     },
     "install": {
       "title": "拡張機能をインストール",
@@ -1869,6 +1916,15 @@
       "searchLabel": "このインデックスを検索",
       "searchPlaceholder": "このインデックスの拡張機能を検索",
       "manage": "管理"
+    },
+    "channel": {
+      "official": "Codeg 公式拡張機能センター",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "このコンピューターのフォルダー",
+      "archive": "ダウンロードリンク",
+      "index": "拡張機能インデックス「{name}」",
+      "dev": "開発フォルダー（リンク）"
     }
   },
   "ko": {
@@ -1924,8 +1980,8 @@
     },
     "source": {
       "official": "공식 확장 센터",
-      "approved": "관리자가 이 리비전을 승인함",
-      "notApproved": "승인되지 않음",
+      "approved": "Codeg 검토를 거쳐 승인됨",
+      "notApproved": "Codeg가 승인을 철회함",
       "notReviewed": "공식 검토 없음",
       "npm": "npm에서",
       "github": "GitHub에서",
@@ -2073,8 +2129,8 @@
       "back": "확장",
       "loadFailed": "이 확장을 읽지 못했습니다.",
       "source": "소스",
-      "from": "출처",
-      "srnItem": "항목 {ref} · 리비전 {revision}",
+      "from": "설치 경로",
+      "srnItem": "{ref} · 게시 리비전 {revision}",
       "integrity": {
         "label": "상태",
         "intact": "설치했을 때와 같음",
@@ -2127,7 +2183,12 @@
       "settingsSummary": "{count}개{secrets, plural, =0 {} other {(그중 비밀 값 #개)}}",
       "noSettings": "설정 없음",
       "data": "데이터",
-      "installedAt": "설치 시각"
+      "installedAt": "설치 시각",
+      "review": "검토",
+      "location": "위치",
+      "about": "설명",
+      "readmeMore": "모두 보기",
+      "readmeLess": "접기"
     },
     "install": {
       "title": "확장 설치",
@@ -2337,6 +2398,15 @@
       "searchLabel": "이 인덱스에서 검색",
       "searchPlaceholder": "이 인덱스의 확장 검색",
       "manage": "관리"
+    },
+    "channel": {
+      "official": "Codeg 공식 확장 센터",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "이 컴퓨터의 폴더",
+      "archive": "다운로드 링크",
+      "index": "확장 인덱스 {name}",
+      "dev": "개발 폴더(링크)"
     }
   },
   "es": {
@@ -2392,8 +2462,8 @@
     },
     "source": {
       "official": "Centro oficial de extensiones",
-      "approved": "Un mantenedor aprobó esta revisión",
-      "notApproved": "Sin aprobar",
+      "approved": "Revisada y aprobada por Codeg",
+      "notApproved": "Codeg retiró su aprobación",
       "notReviewed": "Sin revisión oficial",
       "npm": "Desde npm",
       "github": "Desde GitHub",
@@ -2541,8 +2611,8 @@
       "back": "Extensiones",
       "loadFailed": "No se pudo leer esta extensión.",
       "source": "Origen",
-      "from": "Desde",
-      "srnItem": "Elemento {ref} · revisión {revision}",
+      "from": "Instalada desde",
+      "srnItem": "{ref} · revisión publicada {revision}",
       "integrity": {
         "label": "Estado",
         "intact": "Igual que al instalarla",
@@ -2595,7 +2665,12 @@
       "settingsSummary": "{count, plural, one {# ajuste} other {# ajustes}}{secrets, plural, =0 {} one {, # de ellos secreto} other {, # de ellos secretos}}",
       "noSettings": "Sin ajustes",
       "data": "Datos",
-      "installedAt": "Instalada"
+      "installedAt": "Instalada",
+      "review": "Revisión",
+      "location": "Ubicación",
+      "about": "Acerca de",
+      "readmeMore": "Ver todo",
+      "readmeLess": "Ver menos"
     },
     "install": {
       "title": "Instalar extensión",
@@ -2805,6 +2880,15 @@
       "searchLabel": "Buscar en este índice",
       "searchPlaceholder": "Buscar extensiones en este índice",
       "manage": "Gestionar"
+    },
+    "channel": {
+      "official": "Centro oficial de extensiones de Codeg",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "Una carpeta de este equipo",
+      "archive": "Un enlace de descarga",
+      "index": "Índice de extensiones {name}",
+      "dev": "Una carpeta de desarrollo (enlazada)"
     }
   },
   "de": {
@@ -2860,8 +2944,8 @@
     },
     "source": {
       "official": "Offizielles Erweiterungszentrum",
-      "approved": "Diese Revision wurde von einem Maintainer freigegeben",
-      "notApproved": "Nicht freigegeben",
+      "approved": "Von Codeg geprüft und freigegeben",
+      "notApproved": "Codeg hat die Freigabe zurückgezogen",
       "notReviewed": "Nicht offiziell geprüft",
       "npm": "Von npm",
       "github": "Von GitHub",
@@ -3009,8 +3093,8 @@
       "back": "Erweiterungen",
       "loadFailed": "Diese Erweiterung konnte nicht gelesen werden.",
       "source": "Quelle",
-      "from": "Von",
-      "srnItem": "Eintrag {ref} · Revision {revision}",
+      "from": "Installiert aus",
+      "srnItem": "{ref} · veröffentlichte Revision {revision}",
       "integrity": {
         "label": "Zustand",
         "intact": "Wie bei der Installation",
@@ -3063,7 +3147,12 @@
       "settingsSummary": "{count, plural, one {# Einstellung} other {# Einstellungen}}{secrets, plural, =0 {} one {, davon # geheim} other {, davon # geheim}}",
       "noSettings": "Keine Einstellungen",
       "data": "Daten",
-      "installedAt": "Installiert"
+      "installedAt": "Installiert",
+      "review": "Prüfung",
+      "location": "Ort",
+      "about": "Info",
+      "readmeMore": "Alles anzeigen",
+      "readmeLess": "Weniger anzeigen"
     },
     "install": {
       "title": "Erweiterung installieren",
@@ -3273,6 +3362,15 @@
       "searchLabel": "Diesen Index durchsuchen",
       "searchPlaceholder": "Erweiterungen in diesem Index suchen",
       "manage": "Verwalten"
+    },
+    "channel": {
+      "official": "Offizielles Erweiterungszentrum von Codeg",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "Ein Ordner auf diesem Computer",
+      "archive": "Ein Download-Link",
+      "index": "Erweiterungsindex {name}",
+      "dev": "Ein Entwicklungsordner (verknüpft)"
     }
   },
   "fr": {
@@ -3328,8 +3426,8 @@
     },
     "source": {
       "official": "Centre officiel des extensions",
-      "approved": "Un mainteneur a approuvé cette révision",
-      "notApproved": "Non approuvée",
+      "approved": "Vérifiée et approuvée par Codeg",
+      "notApproved": "Codeg a retiré son approbation",
       "notReviewed": "Non vérifiée officiellement",
       "npm": "Depuis npm",
       "github": "Depuis GitHub",
@@ -3477,8 +3575,8 @@
       "back": "Extensions",
       "loadFailed": "Impossible de lire cette extension.",
       "source": "Source",
-      "from": "Provenance",
-      "srnItem": "Élément {ref} · révision {revision}",
+      "from": "Installée depuis",
+      "srnItem": "{ref} · révision publiée {revision}",
       "integrity": {
         "label": "État",
         "intact": "Identique à l’installation",
@@ -3531,7 +3629,12 @@
       "settingsSummary": "{count, plural, one {# réglage} other {# réglages}}{secrets, plural, =0 {} one {, dont # secret} other {, dont # secrets}}",
       "noSettings": "Aucun réglage",
       "data": "Données",
-      "installedAt": "Installée"
+      "installedAt": "Installée",
+      "review": "Vérification",
+      "location": "Emplacement",
+      "about": "À propos",
+      "readmeMore": "Tout afficher",
+      "readmeLess": "Afficher moins"
     },
     "install": {
       "title": "Installer une extension",
@@ -3741,6 +3844,15 @@
       "searchLabel": "Rechercher dans cet index",
       "searchPlaceholder": "Rechercher des extensions dans cet index",
       "manage": "Gérer"
+    },
+    "channel": {
+      "official": "Centre officiel des extensions de Codeg",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "Un dossier de cet ordinateur",
+      "archive": "Un lien de téléchargement",
+      "index": "Index d’extensions {name}",
+      "dev": "Un dossier de développement (lié)"
     }
   },
   "pt": {
@@ -3796,8 +3908,8 @@
     },
     "source": {
       "official": "Central oficial de extensões",
-      "approved": "Um mantenedor aprovou esta revisão",
-      "notApproved": "Não aprovada",
+      "approved": "Revisada e aprovada pelo Codeg",
+      "notApproved": "O Codeg retirou a aprovação",
       "notReviewed": "Sem revisão oficial",
       "npm": "Do npm",
       "github": "Do GitHub",
@@ -3945,8 +4057,8 @@
       "back": "Extensões",
       "loadFailed": "Não foi possível ler esta extensão.",
       "source": "Origem",
-      "from": "De",
-      "srnItem": "Item {ref} · revisão {revision}",
+      "from": "Instalada de",
+      "srnItem": "{ref} · revisão publicada {revision}",
       "integrity": {
         "label": "Estado",
         "intact": "Igual à instalação",
@@ -3999,7 +4111,12 @@
       "settingsSummary": "{count, plural, one {# configuração} other {# configurações}}{secrets, plural, =0 {} one {, # delas secreta} other {, # delas secretas}}",
       "noSettings": "Sem configurações",
       "data": "Dados",
-      "installedAt": "Instalada"
+      "installedAt": "Instalada",
+      "review": "Revisão",
+      "location": "Local",
+      "about": "Sobre",
+      "readmeMore": "Mostrar tudo",
+      "readmeLess": "Mostrar menos"
     },
     "install": {
       "title": "Instalar extensão",
@@ -4209,6 +4326,15 @@
       "searchLabel": "Pesquisar neste índice",
       "searchPlaceholder": "Pesquisar extensões neste índice",
       "manage": "Gerenciar"
+    },
+    "channel": {
+      "official": "Central oficial de extensões do Codeg",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "Uma pasta deste computador",
+      "archive": "Um link de download",
+      "index": "Índice de extensões {name}",
+      "dev": "Uma pasta de desenvolvimento (vinculada)"
     }
   },
   "ar": {
@@ -4264,8 +4390,8 @@
     },
     "source": {
       "official": "مركز الامتدادات الرسمي",
-      "approved": "اعتمد أحد المشرفين هذه المراجعة",
-      "notApproved": "غير معتمد",
+      "approved": "راجعه Codeg واعتمده",
+      "notApproved": "سحب Codeg اعتماده",
       "notReviewed": "لم يُراجَع رسميًا",
       "npm": "من ⁦npm⁩",
       "github": "من ⁦GitHub⁩",
@@ -4413,8 +4539,8 @@
       "back": "الامتدادات",
       "loadFailed": "تعذّرت قراءة هذا الامتداد.",
       "source": "المصدر",
-      "from": "من",
-      "srnItem": "العنصر ⁦{ref}⁩ · المراجعة ⁦{revision}⁩",
+      "from": "مصدر التثبيت",
+      "srnItem": "⁦{ref}⁩ · المراجعة المنشورة ⁦{revision}⁩",
       "integrity": {
         "label": "الحالة",
         "intact": "مطابق لما ثُبّت",
@@ -4467,7 +4593,12 @@
       "settingsSummary": "{count} إعدادات{secrets, plural, =0 {} other {، منها # سرية}}",
       "noSettings": "لا توجد إعدادات",
       "data": "البيانات",
-      "installedAt": "تاريخ التثبيت"
+      "installedAt": "تاريخ التثبيت",
+      "review": "المراجعة",
+      "location": "الموقع",
+      "about": "حول",
+      "readmeMore": "عرض الكل",
+      "readmeLess": "عرض أقل"
     },
     "install": {
       "title": "تثبيت امتداد",
@@ -4677,6 +4808,15 @@
       "searchLabel": "البحث في هذا الفهرس",
       "searchPlaceholder": "ابحث عن امتدادات في هذا الفهرس",
       "manage": "إدارة"
+    },
+    "channel": {
+      "official": "مركز الامتدادات الرسمي في Codeg",
+      "npm": "npm",
+      "github": "GitHub",
+      "directory": "مجلد على هذا الكمبيوتر",
+      "archive": "رابط تنزيل",
+      "index": "فهرس الامتدادات ⁦{name}⁩",
+      "dev": "مجلد تطوير (مرتبط)"
     }
   }
 }

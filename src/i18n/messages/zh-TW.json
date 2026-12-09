@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "官方擴充中心",
-        "approved": "維護者已核准此修訂",
-        "notApproved": "未獲核准",
+        "approved": "已通過官方審核",
+        "notApproved": "官方已撤回核准",
         "notReviewed": "未經官方審核",
         "npm": "來自 npm",
         "github": "來自 GitHub",
@@ -13989,8 +13989,8 @@
         "back": "擴充",
         "loadFailed": "讀取這個擴充失敗。",
         "source": "來源",
-        "from": "來自",
-        "srnItem": "條目 {ref} · 修訂號 {revision}",
+        "from": "安裝管道",
+        "srnItem": "{ref} · 第 {revision} 次發布",
         "integrity": {
           "label": "狀態",
           "intact": "與安裝時一致",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count} 項{secrets, plural, =0 {} other {，其中 # 個金鑰}}",
         "noSettings": "沒有設定項",
         "data": "資料",
-        "installedAt": "安裝於"
+        "installedAt": "安裝於",
+        "review": "審核",
+        "location": "位置",
+        "about": "說明",
+        "readmeMore": "展開全部",
+        "readmeLess": "收合"
       },
       "install": {
         "title": "安裝擴充",
@@ -14253,6 +14258,15 @@
         "searchLabel": "在這個索引裡搜尋",
         "searchPlaceholder": "搜尋這個索引裡的擴充",
         "manage": "管理"
+      },
+      "channel": {
+        "official": "Codeg 官方擴充中心",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "本機資料夾",
+        "archive": "下載連結",
+        "index": "擴充索引「{name}」",
+        "dev": "開發資料夾（連結）"
       }
     },
     "U3": {

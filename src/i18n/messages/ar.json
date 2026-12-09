@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "مركز الامتدادات الرسمي",
-        "approved": "اعتمد أحد المشرفين هذه المراجعة",
-        "notApproved": "غير معتمد",
+        "approved": "راجعه Codeg واعتمده",
+        "notApproved": "سحب Codeg اعتماده",
         "notReviewed": "لم يُراجَع رسميًا",
         "npm": "من ⁦npm⁩",
         "github": "من ⁦GitHub⁩",
@@ -13989,8 +13989,8 @@
         "back": "الامتدادات",
         "loadFailed": "تعذّرت قراءة هذا الامتداد.",
         "source": "المصدر",
-        "from": "من",
-        "srnItem": "العنصر ⁦{ref}⁩ · المراجعة ⁦{revision}⁩",
+        "from": "مصدر التثبيت",
+        "srnItem": "⁦{ref}⁩ · المراجعة المنشورة ⁦{revision}⁩",
         "integrity": {
           "label": "الحالة",
           "intact": "مطابق لما ثُبّت",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count} إعدادات{secrets, plural, =0 {} other {، منها # سرية}}",
         "noSettings": "لا توجد إعدادات",
         "data": "البيانات",
-        "installedAt": "تاريخ التثبيت"
+        "installedAt": "تاريخ التثبيت",
+        "review": "المراجعة",
+        "location": "الموقع",
+        "about": "حول",
+        "readmeMore": "عرض الكل",
+        "readmeLess": "عرض أقل"
       },
       "install": {
         "title": "تثبيت امتداد",
@@ -14253,6 +14258,15 @@
         "searchLabel": "البحث في هذا الفهرس",
         "searchPlaceholder": "ابحث عن امتدادات في هذا الفهرس",
         "manage": "إدارة"
+      },
+      "channel": {
+        "official": "مركز الامتدادات الرسمي في Codeg",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "مجلد على هذا الكمبيوتر",
+        "archive": "رابط تنزيل",
+        "index": "فهرس الامتدادات ⁦{name}⁩",
+        "dev": "مجلد تطوير (مرتبط)"
       }
     },
     "U3": {

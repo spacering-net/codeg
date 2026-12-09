@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "公式拡張機能センター",
-        "approved": "このリビジョンはメンテナーが承認済み",
-        "notApproved": "未承認",
+        "approved": "Codeg の審査で承認済み",
+        "notApproved": "Codeg が承認を取り消しました",
         "notReviewed": "公式の審査なし",
         "npm": "npm から",
         "github": "GitHub から",
@@ -13990,7 +13990,7 @@
         "loadFailed": "この拡張機能を読み込めませんでした。",
         "source": "ソース",
         "from": "入手元",
-        "srnItem": "項目 {ref} · リビジョン {revision}",
+        "srnItem": "{ref} · 公開リビジョン {revision}",
         "integrity": {
           "label": "状態",
           "intact": "インストール時と同じ",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count} 項目{secrets, plural, =0 {} other {（うちシークレット # 個）}}",
         "noSettings": "設定はありません",
         "data": "データ",
-        "installedAt": "インストール日時"
+        "installedAt": "インストール日時",
+        "review": "審査",
+        "location": "場所",
+        "about": "説明",
+        "readmeMore": "すべて表示",
+        "readmeLess": "折りたたむ"
       },
       "install": {
         "title": "拡張機能をインストール",
@@ -14253,6 +14258,15 @@
         "searchLabel": "このインデックスを検索",
         "searchPlaceholder": "このインデックスの拡張機能を検索",
         "manage": "管理"
+      },
+      "channel": {
+        "official": "Codeg 公式拡張機能センター",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "このコンピューターのフォルダー",
+        "archive": "ダウンロードリンク",
+        "index": "拡張機能インデックス「{name}」",
+        "dev": "開発フォルダー（リンク）"
       }
     },
     "U3": {

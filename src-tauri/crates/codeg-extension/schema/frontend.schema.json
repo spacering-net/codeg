@@ -2975,6 +2975,13 @@
           "format": "uint64",
           "minimum": 0,
           "description": "When it was installed (ms since the epoch); `None` for a development\nlink."
+        },
+        "readme": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The package's `README.md` (Markdown, as the author wrote it; cut at a\nline end past 256 KiB), or `None` when it has none. Any package can\ncarry one, whatever its source."
         }
       },
       "required": [

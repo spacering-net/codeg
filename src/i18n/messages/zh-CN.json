@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "官方扩展中心",
-        "approved": "维护者已批准此修订",
-        "notApproved": "未获批准",
+        "approved": "已通过官方审核",
+        "notApproved": "官方已撤回批准",
         "notReviewed": "未经官方审核",
         "npm": "来自 npm",
         "github": "来自 GitHub",
@@ -13989,8 +13989,8 @@
         "back": "扩展",
         "loadFailed": "读取这个扩展失败。",
         "source": "来源",
-        "from": "来自",
-        "srnItem": "条目 {ref} · 修订号 {revision}",
+        "from": "安装渠道",
+        "srnItem": "{ref} · 第 {revision} 次发布",
         "integrity": {
           "label": "状态",
           "intact": "与安装时一致",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count} 项{secrets, plural, =0 {} other {，其中 # 个密钥}}",
         "noSettings": "没有设置项",
         "data": "数据",
-        "installedAt": "安装于"
+        "installedAt": "安装于",
+        "review": "审核",
+        "location": "位置",
+        "about": "说明",
+        "readmeMore": "展开全部",
+        "readmeLess": "收起"
       },
       "install": {
         "title": "安装扩展",
@@ -14253,6 +14258,15 @@
         "searchLabel": "在这个索引里搜索",
         "searchPlaceholder": "搜索这个索引里的扩展",
         "manage": "管理"
+      },
+      "channel": {
+        "official": "Codeg 官方扩展中心",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "本机文件夹",
+        "archive": "下载链接",
+        "index": "扩展索引「{name}」",
+        "dev": "开发文件夹（链接）"
       }
     },
     "U3": {

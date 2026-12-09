@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "Official extension center",
-        "approved": "Maintainer approved this revision",
-        "notApproved": "Not approved",
+        "approved": "Reviewed and approved by Codeg",
+        "notApproved": "Codeg withdrew its approval",
         "notReviewed": "Not officially reviewed",
         "npm": "From npm",
         "github": "From GitHub",
@@ -13989,8 +13989,8 @@
         "back": "Extensions",
         "loadFailed": "Couldn't read this extension.",
         "source": "Source",
-        "from": "From",
-        "srnItem": "Item {ref} · revision {revision}",
+        "from": "Installed from",
+        "srnItem": "{ref} · published revision {revision}",
         "integrity": {
           "label": "State",
           "intact": "Same as when it was installed",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count, plural, one {# setting} other {# settings}}{secrets, plural, =0 {} one {, # of them a secret} other {, # of them secrets}}",
         "noSettings": "No settings",
         "data": "Data",
-        "installedAt": "Installed"
+        "installedAt": "Installed",
+        "review": "Review",
+        "location": "Location",
+        "about": "About",
+        "readmeMore": "Show all",
+        "readmeLess": "Show less"
       },
       "install": {
         "title": "Install extension",
@@ -14253,6 +14258,15 @@
         "searchLabel": "Search this index",
         "searchPlaceholder": "Search extensions in this index",
         "manage": "Manage"
+      },
+      "channel": {
+        "official": "Codeg's official extension center",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "A folder on this computer",
+        "archive": "A download link",
+        "index": "Extension index {name}",
+        "dev": "A development folder (linked)"
       }
     },
     "U3": {

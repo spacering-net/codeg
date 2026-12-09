@@ -178,6 +178,43 @@ export function useExtensionLabels() {
     }
   }
 
+  /** The same channel, named bare for a row already labelled "Installed
+   *  from": "npm", "Codeg's official extension center", "Index ACME". */
+  const channel = (view: SourceView): string => {
+    if (view.official) return t("channel.official")
+    switch (view.kind) {
+      case "npm":
+        return t("channel.npm")
+      case "github":
+        return t("channel.github")
+      case "directory":
+      case "dir":
+        return t("channel.directory")
+      case "archive":
+        return t("channel.archive")
+      case "index":
+        return t("channel.index", { name: view.index ?? view.spec })
+      case "dev":
+        return t("channel.dev")
+      case "srn":
+        return t("channel.official")
+      default:
+        return view.kind
+    }
+  }
+
+  /** Whether Codeg reviewed it: `null` for an official install whose
+   *  approval is not known. */
+  const review = (
+    view: SourceView,
+    approved: boolean | null | undefined
+  ): string | null => {
+    if (!view.official) return t("source.notReviewed")
+    if (approved === true) return t("source.approved")
+    if (approved === false) return t("source.notApproved")
+    return null
+  }
+
   const suspension = (reason: SuspensionReason): string => {
     switch (reason.kind) {
       case "itemUnavailable":
@@ -303,6 +340,8 @@ export function useExtensionLabels() {
     surface,
     highImpact,
     source,
+    channel,
+    review,
     runtime,
     mode,
     status,
@@ -365,18 +404,12 @@ export function SourceLabel({
   approved?: boolean | null
   className?: string
 }) {
-  const t = useTranslations("extensions.U1")
   const labels = useExtensionLabels()
+  const review = labels.review(source, approved)
   return (
     <span className={cn("min-w-0", className)}>
       {labels.source(source)}
-      {source.official
-        ? approved === true
-          ? ` · ${t("source.approved")}`
-          : approved === false
-            ? ` · ${t("source.notApproved")}`
-            : null
-        : ` · ${t("source.notReviewed")}`}
+      {review ? ` · ${review}` : null}
     </span>
   )
 }

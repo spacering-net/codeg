@@ -13840,8 +13840,8 @@
       },
       "source": {
         "official": "공식 확장 센터",
-        "approved": "관리자가 이 리비전을 승인함",
-        "notApproved": "승인되지 않음",
+        "approved": "Codeg 검토를 거쳐 승인됨",
+        "notApproved": "Codeg가 승인을 철회함",
         "notReviewed": "공식 검토 없음",
         "npm": "npm에서",
         "github": "GitHub에서",
@@ -13989,8 +13989,8 @@
         "back": "확장",
         "loadFailed": "이 확장을 읽지 못했습니다.",
         "source": "소스",
-        "from": "출처",
-        "srnItem": "항목 {ref} · 리비전 {revision}",
+        "from": "설치 경로",
+        "srnItem": "{ref} · 게시 리비전 {revision}",
         "integrity": {
           "label": "상태",
           "intact": "설치했을 때와 같음",
@@ -14043,7 +14043,12 @@
         "settingsSummary": "{count}개{secrets, plural, =0 {} other {(그중 비밀 값 #개)}}",
         "noSettings": "설정 없음",
         "data": "데이터",
-        "installedAt": "설치 시각"
+        "installedAt": "설치 시각",
+        "review": "검토",
+        "location": "위치",
+        "about": "설명",
+        "readmeMore": "모두 보기",
+        "readmeLess": "접기"
       },
       "install": {
         "title": "확장 설치",
@@ -14253,6 +14258,15 @@
         "searchLabel": "이 인덱스에서 검색",
         "searchPlaceholder": "이 인덱스의 확장 검색",
         "manage": "관리"
+      },
+      "channel": {
+        "official": "Codeg 공식 확장 센터",
+        "npm": "npm",
+        "github": "GitHub",
+        "directory": "이 컴퓨터의 폴더",
+        "archive": "다운로드 링크",
+        "index": "확장 인덱스 {name}",
+        "dev": "개발 폴더(링크)"
       }
     },
     "U3": {
