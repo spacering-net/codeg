@@ -587,9 +587,12 @@ export function UsageLimitCard({
               report.refresh === "manual" ? t("refreshManual") : t("refresh")
             }
           >
-            <RefreshCw
-              className={cn("size-3.5", report.fetching && "animate-spin")}
-            />
+            <span
+              aria-hidden="true"
+              className={cn("inline-flex", report.fetching && "animate-spin")}
+            >
+              <RefreshCw className="size-3.5" />
+            </span>
           </Button>
         </div>
       </header>

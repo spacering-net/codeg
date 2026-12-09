@@ -26,11 +26,25 @@ type DelegationStatusValue =
 function StatusIcon({ status }: { status: DelegationStatusValue }) {
   switch (status) {
     case "starting":
-      return <CircleDashed className="animate-spin text-muted-foreground" />
+      return (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none inline-flex size-3 shrink-0 animate-spin text-muted-foreground"
+        >
+          <CircleDashed className="size-full" />
+        </span>
+      )
     case "waiting":
       return <ShieldAlert className="text-tone-warning" />
     case "running":
-      return <Loader2 className="animate-spin" />
+      return (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none inline-flex size-3 shrink-0 animate-spin"
+        >
+          <Loader2 className="size-full" />
+        </span>
+      )
     case "checked":
       // A poll returned "still running" — a settled snapshot, not live work.
       // Neutral, non-spinning, so a superseded check stops spinning.

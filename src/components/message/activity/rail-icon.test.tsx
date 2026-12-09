@@ -1,8 +1,9 @@
 import { render } from "@testing-library/react"
 import { FilePenLineIcon, SquareTerminalIcon } from "lucide-react"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { RailIcon } from "./rail-icon"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import { RailIcon, TurningRing } from "./rail-icon"
 
 function glyphOf(view: ReturnType<typeof render>): SVGSVGElement {
   return view.container.querySelector("svg")!
@@ -51,5 +52,55 @@ describe("RailIcon", () => {
       )
       expect(glyph).not.toHaveAttribute("data-quiet")
     }
+  })
+
+  describe("shared phase re-sync on OverlayHostHiddenProvider reveal", () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it("re-stamps animationDelay for running RailIcon and TurningRing when hidden -> visible", () => {
+      const perfSpy = vi.spyOn(performance, "now").mockReturnValue(3_250)
+      const { container, rerender } = render(
+        <OverlayHostHiddenProvider hidden={false}>
+          <RailIcon icon={SquareTerminalIcon} status="running" />
+          <TurningRing />
+        </OverlayHostHiddenProvider>
+      )
+      const spinners = Array.from(
+        container.querySelectorAll<HTMLElement>(".animate-spin")
+      )
+      expect(spinners).toHaveLength(2)
+      expect(spinners[0].style.animationDelay).toBe("-250ms")
+      expect(spinners[1].style.animationDelay).toBe("-250ms")
+
+      // Ordinary visible re-render leaves the running phase untouched.
+      perfSpy.mockReturnValue(3_700)
+      rerender(
+        <OverlayHostHiddenProvider hidden={false}>
+          <RailIcon icon={SquareTerminalIcon} status="running" />
+          <TurningRing />
+        </OverlayHostHiddenProvider>
+      )
+      expect(spinners[0].style.animationDelay).toBe("-250ms")
+      expect(spinners[1].style.animationDelay).toBe("-250ms")
+
+      // Returning from hidden re-stamps to the current clock phase.
+      rerender(
+        <OverlayHostHiddenProvider hidden={true}>
+          <RailIcon icon={SquareTerminalIcon} status="running" />
+          <TurningRing />
+        </OverlayHostHiddenProvider>
+      )
+      perfSpy.mockReturnValue(5_400)
+      rerender(
+        <OverlayHostHiddenProvider hidden={false}>
+          <RailIcon icon={SquareTerminalIcon} status="running" />
+          <TurningRing />
+        </OverlayHostHiddenProvider>
+      )
+      expect(spinners[0].style.animationDelay).toBe("-900ms")
+      expect(spinners[1].style.animationDelay).toBe("-400ms")
+    })
   })
 })

@@ -1,8 +1,16 @@
 "use client"
 
-import type { ComponentType, ReactNode, SVGProps } from "react"
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ComponentType,
+  type ReactNode,
+  type SVGProps,
+} from "react"
 import { CalendarClockIcon, FilePenLineIcon, ListTodoIcon } from "lucide-react"
 
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import type { StepStatus } from "@/lib/activity/types"
 import { cn } from "@/lib/utils"
 
@@ -42,23 +50,77 @@ function glyphViewBox(icon: ActivityIcon, size: "md" | "sm"): string {
  * and the pending reply's gives way to the reply's own — and each new one
  * starting its turn from the top made the arc jump back as it took over.
  *
- * A ref, so it runs as the element is attached, before the page is drawn and
- * the animation starts; and one function for the module's life, so React does
- * not call it again on every render — moving the delay of a turn already
- * running would jump it.
+ * A stable callback ref stamps the delay as the element attaches (before
+ * paint) and never re-runs on ordinary re-renders while visible. When the
+ * owning tab or workspace surface returns from hidden (`OverlayHostHiddenProvider`
+ * `true -> false`), `useLayoutEffect` re-stamps the delay before paint so the
+ * freshly restarted animation (stopped while hidden in globals.css) resumes
+ * on the exact shared clock phase.
  */
-function turnInStep(periodMs: number) {
-  return (element: HTMLElement | null) => {
-    if (element && typeof performance !== "undefined") {
-      element.style.animationDelay = `${-(performance.now() % periodMs)}ms`
-    }
+function stampTurnDelay(element: HTMLElement | null, periodMs: number) {
+  if (element && typeof performance !== "undefined") {
+    element.style.animationDelay = `${-(performance.now() % periodMs)}ms`
   }
 }
 
+function useTurnInStep(periodMs: number) {
+  const hostHidden = useOverlayHostHidden()
+  const elRef = useRef<HTMLElement | null>(null)
+  const wasHiddenRef = useRef(hostHidden)
+
+  useLayoutEffect(() => {
+    const wasHidden = wasHiddenRef.current
+    wasHiddenRef.current = hostHidden
+    if (wasHidden && !hostHidden) {
+      stampTurnDelay(elRef.current, periodMs)
+    }
+  }, [hostHidden, periodMs])
+
+  return useCallback(
+    (element: HTMLElement | null) => {
+      elRef.current = element
+      stampTurnDelay(element, periodMs)
+    },
+    [periodMs]
+  )
+}
+
 /** One turn of `animate-spin`. */
-const turningRingInStep = turnInStep(1000)
+const TURNING_RING_MS = 1000
 /** One turn of a running step's arc (`[animation-duration:1.5s]`). */
-const runningArcInStep = turnInStep(1500)
+const RUNNING_ARC_MS = 1500
+/** One turn of a pending step's dashed ring (`[animation-duration:2.4s]`). */
+const PENDING_RING_MS = 2400
+
+function PendingRestRing() {
+  const ref = useTurnInStep(PENDING_RING_MS)
+  return (
+    <span
+      aria-hidden="true"
+      ref={ref}
+      className={cn(
+        "absolute inset-0 rounded-full border-[0.5px] transition-[border-color] duration-500",
+        RING_CLASS.pending,
+        // `animate-spin` survives the "chat animations off" switch on
+        // purpose (see globals.css): a turning ring is the one cue left
+        // that a step is still running. Reduced motion stops it; the row
+        // then says "running" in words instead.
+        "animate-spin [animation-duration:2.4s] motion-reduce:animate-none"
+      )}
+    />
+  )
+}
+
+function RunningArc() {
+  const ref = useTurnInStep(RUNNING_ARC_MS)
+  return (
+    <span
+      aria-hidden="true"
+      ref={ref}
+      className="absolute inset-0 animate-spin rounded-full border-[1.25px] border-transparent border-t-activity-ring-live [animation-duration:1.5s] motion-reduce:animate-none"
+    />
+  )
+}
 
 /**
  * Ring colour by status, quiet by default: a finished step fades back to a
@@ -139,31 +201,25 @@ export function RailIcon({
     >
       {/* The rest ring: the state's colour, fading to the finished tone when a
           running step settles (the tone is the only thing that changes). */}
-      <span
-        aria-hidden="true"
-        data-ring={
-          status === "succeeded" || status === "cancelled" ? "quiet" : undefined
-        }
-        className={cn(
-          "absolute inset-0 rounded-full border-[0.5px] transition-[border-color] duration-500",
-          RING_CLASS[status],
-          // `animate-spin` survives the "chat animations off" switch on
-          // purpose (see globals.css): a turning ring is the one cue left
-          // that a step is still running. Reduced motion stops it; the row
-          // then says "running" in words instead.
-          status === "pending" &&
-            "animate-spin [animation-duration:2.4s] motion-reduce:animate-none"
-        )}
-      />
-      {/* A running step: a solid arc turning over the light track. A 0.5px
-          dashed ring that turned could not be read as turning at this size. */}
-      {status === "running" ? (
+      {status === "pending" ? (
+        <PendingRestRing />
+      ) : (
         <span
           aria-hidden="true"
-          ref={runningArcInStep}
-          className="absolute inset-0 animate-spin rounded-full border-[1.25px] border-transparent border-t-activity-ring-live [animation-duration:1.5s] motion-reduce:animate-none"
+          data-ring={
+            status === "succeeded" || status === "cancelled"
+              ? "quiet"
+              : undefined
+          }
+          className={cn(
+            "absolute inset-0 rounded-full border-[0.5px] transition-[border-color] duration-500",
+            RING_CLASS[status]
+          )}
         />
-      ) : null}
+      )}
+      {/* A running step: a solid arc turning over the light track. A 0.5px
+          dashed ring that turned could not be read as turning at this size. */}
+      {status === "running" ? <RunningArc /> : null}
       {glyph ??
         (Icon ? (
           <Icon
@@ -195,11 +251,12 @@ export function RailIcon({
  * out every frame — for as long as the reply streams.
  */
 export function TurningRing({ className }: { className?: string }) {
+  const ref = useTurnInStep(TURNING_RING_MS)
   return (
     <span aria-hidden="true" className={cn("relative block", className)}>
       <span className="absolute inset-0 rounded-full border-[0.5px] border-activity-ring" />
       <span
-        ref={turningRingInStep}
+        ref={ref}
         className="absolute inset-0 animate-spin rounded-full border-[1.25px] border-transparent border-t-activity-ring-live motion-reduce:animate-none"
       />
     </span>

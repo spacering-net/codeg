@@ -3702,6 +3702,34 @@ describe("AcpConnectionsProvider liveMessage sink (mirror out of React)", () => 
     expect(order.filter((x) => x === "sink")).toHaveLength(1)
     expect(order.indexOf("sink")).toBeLessThan(order.indexOf("notify"))
   })
+
+  it("advances lastAppliedSeq on EVENT_APPLIED without waking key subscribers before the stream batch flushes", async () => {
+    const handlers = await connectOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+
+    let notifyCount = 0
+    const unsub = h.store!.subscribeKey(TAB, () => {
+      notifyCount += 1
+    })
+
+    // A content_delta queues into the 16ms streaming batch and synchronously
+    // dispatches EVENT_APPLIED to advance lastAppliedSeq. Subscribers must not
+    // be woken for the internal seq-dedup cursor alone.
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "content_delta",
+      text: "hello",
+    })
+    expect(h.store!.getConnection(TAB)?.lastAppliedSeq).toBe(2)
+    expect(notifyCount).toBe(0)
+    unsub()
+  })
 })
 
 // #386: a phone backgrounds the page mid-reply and the reply finishes before it

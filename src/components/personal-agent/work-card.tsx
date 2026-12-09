@@ -40,7 +40,7 @@ import {
 } from "lucide-react"
 
 import type { DispatchMode, DispatchState } from "@/lib/types"
-import { useSyncedSpin } from "@/lib/motion/synced-spin"
+import { useSyncedSpinRef } from "@/lib/motion/synced-spin"
 import { cn } from "@/lib/utils"
 
 import {
@@ -360,7 +360,7 @@ export function WorkPill({
 }) {
   const t = useTranslations("PersonalAgent")
   // Tailwind's spin is a second a turn.
-  const spin = useSyncedSpin(1000)
+  const spinRef = useSyncedSpinRef(1000)
   const Icon = notSent
     ? TriangleAlert
     : state
@@ -398,16 +398,20 @@ export function WorkPill({
       ) : null}
       <span className="min-w-0 truncate text-foreground/80">{title}</span>
       <span className="ms-0.5 inline-flex shrink-0 items-center gap-1">
-        <span className="inline-flex" title={word ?? undefined}>
+        <span
+          ref={spinRef}
+          className={cn(
+            "inline-flex",
+            state === "running" && !notSent && "motion-safe:animate-spin"
+          )}
+          title={word ?? undefined}
+        >
           <Icon
             aria-hidden
             className={cn(
               "size-3.5",
-              notSent ? iconTone("failed") : iconTone(state),
-              state === "running" && !notSent && "motion-safe:animate-spin"
+              notSent ? iconTone("failed") : iconTone(state)
             )}
-            // Every running one on the screen turns on one phase (10.8).
-            style={spin}
           />
         </span>
         {word ? <span className="sr-only">{word}</span> : null}

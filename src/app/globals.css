@@ -3143,16 +3143,11 @@
    (rail growth, collapsibles, slide slots) still settle normally.
    `animation-play-state: paused` preserves each animation's phase so returning
    to the tab resumes smoothly without jumping.
-   Two kinds are left running on purpose:
-   - Spinners (`animate-spin`, `motion-spin*`) are set on one phase across the
-     screen at mount (`useSyncedSpin`, rail-icon `turnInStep`); a paused one
-     would come back off that phase, and a ring taking over from it mid-reply
-     would jump. They are composited, so running hidden costs next to nothing.
-   - Nothing is paused for a hidden window (`visibilityState === "hidden"`):
-     the engine produces no frames for a hidden page, so its animations cost
-     nothing there, and pausing them would only knock the spinners off phase. */
+   Nothing is paused for a hidden window (`visibilityState === "hidden"`):
+   the engine produces no frames for a hidden page, so its animations cost
+   nothing there. */
 .conversation-tab-hidden .activity-shimmer-light::before,
-.conversation-tab-hidden .codeg-composer-flow::before,
+.conversation-tab-hidden .codeg-composer-flow-ring::before,
 .conversation-tab-hidden
   :is(
     .activity-shimmer-light,
@@ -3164,6 +3159,18 @@
     .forge-progress
   ) {
   animation-play-state: paused !important;
+}
+
+/* Stop infinite spinners inside hidden tabs. Under `visibility: hidden`,
+   Chromium drops the painted cc::Layer and falls back from compositor rotation
+   to main-thread style recalc + PaintArtifactCompositor::Update on every vsync
+   frame. Cancelling with `animation-name: none` drops hidden tabs to zero cost
+   and ensures the browser creates a fresh CSSAnimation on tab reveal, where
+   `useSyncedSpinRef`, `RailIcon`, and `TurningRing` re-stamp `animationDelay`
+   on the `OverlayHostHiddenProvider` `hidden: true -> false` edge so revealed
+   spinners stay locked to the shared screen phase. */
+.conversation-tab-hidden :is(.animate-spin, .motion-spin, .motion-spin-small) {
+  animation-name: none !important;
 }
 
 /* Same class, the OTHER way a kept-mounted subtree keeps painting: `visibility`

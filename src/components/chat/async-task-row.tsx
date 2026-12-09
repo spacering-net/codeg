@@ -198,7 +198,9 @@ export function AsyncTaskRow({
             onClick={handleStop}
           >
             {stopping ? (
-              <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+              <span aria-hidden="true" className="inline-flex animate-spin">
+                <Loader2 className="size-3" />
+              </span>
             ) : (
               <Square aria-hidden="true" className="size-3" />
             )}

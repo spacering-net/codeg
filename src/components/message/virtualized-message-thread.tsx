@@ -569,7 +569,9 @@ function VirtualizedMessageThreadImpl<T>({
             >
               {isLoadingOlder ? (
                 <>
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span aria-hidden="true" className="inline-flex animate-spin">
+                    <Loader2 className="h-3 w-3" />
+                  </span>
                   {loadingOlderLabel}
                 </>
               ) : (
