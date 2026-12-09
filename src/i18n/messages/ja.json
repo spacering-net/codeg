@@ -13876,7 +13876,8 @@
         "on": "オン"
       },
       "runtime": {
-        "notRunning": "待機中（必要なときに起動）",
+        "notRunning": "停止中",
+        "idle": "待機中（必要なときに起動）",
         "starting": "起動中…",
         "running": "実行中",
         "restarting": "再起動中（{attempt} 回目）",

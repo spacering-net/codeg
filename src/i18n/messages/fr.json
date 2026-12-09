@@ -13876,7 +13876,8 @@
         "on": "Activée"
       },
       "runtime": {
-        "notRunning": "En attente, démarre au besoin",
+        "notRunning": "Arrêtée",
+        "idle": "En attente, démarre au besoin",
         "starting": "Démarrage…",
         "running": "En cours d’exécution",
         "restarting": "Redémarrage (tentative {attempt})",

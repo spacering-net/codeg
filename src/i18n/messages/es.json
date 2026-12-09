@@ -13876,7 +13876,8 @@
         "on": "Activada"
       },
       "runtime": {
-        "notRunning": "En espera; se inicia cuando hace falta",
+        "notRunning": "Sin ejecutar",
+        "idle": "En espera; se inicia cuando hace falta",
         "starting": "Iniciando…",
         "running": "En ejecución",
         "restarting": "Reiniciando (intento {attempt})",

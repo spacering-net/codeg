@@ -13876,7 +13876,8 @@
         "on": "On"
       },
       "runtime": {
-        "notRunning": "Idle, starts when needed",
+        "notRunning": "Not running",
+        "idle": "Idle, starts when needed",
         "starting": "Starting…",
         "running": "Running",
         "restarting": "Restarting (attempt {attempt})",

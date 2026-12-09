@@ -88,7 +88,8 @@
       "on": "On"
     },
     "runtime": {
-      "notRunning": "Idle, starts when needed",
+      "notRunning": "Not running",
+      "idle": "Idle, starts when needed",
       "starting": "Starting…",
       "running": "Running",
       "restarting": "Restarting (attempt {attempt})",
@@ -555,7 +556,8 @@
       "on": "已启用"
     },
     "runtime": {
-      "notRunning": "待命，用到时启动",
+      "notRunning": "未运行",
+      "idle": "待命，用到时启动",
       "starting": "正在启动…",
       "running": "运行中",
       "restarting": "正在重启（第 {attempt} 次）",
@@ -1022,7 +1024,8 @@
       "on": "已啟用"
     },
     "runtime": {
-      "notRunning": "待命，用到時啟動",
+      "notRunning": "未執行",
+      "idle": "待命，用到時啟動",
       "starting": "正在啟動…",
       "running": "執行中",
       "restarting": "正在重新啟動（第 {attempt} 次）",
@@ -1489,7 +1492,8 @@
       "on": "オン"
     },
     "runtime": {
-      "notRunning": "待機中（必要なときに起動）",
+      "notRunning": "停止中",
+      "idle": "待機中（必要なときに起動）",
       "starting": "起動中…",
       "running": "実行中",
       "restarting": "再起動中（{attempt} 回目）",
@@ -1956,7 +1960,8 @@
       "on": "켜짐"
     },
     "runtime": {
-      "notRunning": "대기 중(필요할 때 시작)",
+      "notRunning": "실행 중 아님",
+      "idle": "대기 중(필요할 때 시작)",
       "starting": "시작하는 중…",
       "running": "실행 중",
       "restarting": "다시 시작하는 중({attempt}번째)",
@@ -2423,7 +2428,8 @@
       "on": "Activada"
     },
     "runtime": {
-      "notRunning": "En espera; se inicia cuando hace falta",
+      "notRunning": "Sin ejecutar",
+      "idle": "En espera; se inicia cuando hace falta",
       "starting": "Iniciando…",
       "running": "En ejecución",
       "restarting": "Reiniciando (intento {attempt})",
@@ -2890,7 +2896,8 @@
       "on": "An"
     },
     "runtime": {
-      "notRunning": "Bereit, startet bei Bedarf",
+      "notRunning": "Läuft nicht",
+      "idle": "Bereit, startet bei Bedarf",
       "starting": "Startet…",
       "running": "Läuft",
       "restarting": "Startet neu (Versuch {attempt})",
@@ -3357,7 +3364,8 @@
       "on": "Activée"
     },
     "runtime": {
-      "notRunning": "En attente, démarre au besoin",
+      "notRunning": "Arrêtée",
+      "idle": "En attente, démarre au besoin",
       "starting": "Démarrage…",
       "running": "En cours d’exécution",
       "restarting": "Redémarrage (tentative {attempt})",
@@ -3824,7 +3832,8 @@
       "on": "Ativada"
     },
     "runtime": {
-      "notRunning": "Em espera; inicia quando necessário",
+      "notRunning": "Parada",
+      "idle": "Em espera; inicia quando necessário",
       "starting": "Iniciando…",
       "running": "Em execução",
       "restarting": "Reiniciando (tentativa {attempt})",
@@ -4291,7 +4300,8 @@
       "on": "مفعّل"
     },
     "runtime": {
-      "notRunning": "في الانتظار، يبدأ عند الحاجة",
+      "notRunning": "لا يعمل",
+      "idle": "في الانتظار، يبدأ عند الحاجة",
       "starting": "جارٍ التشغيل…",
       "running": "يعمل",
       "restarting": "جارٍ إعادة التشغيل (المحاولة ⁦{attempt}⁩)",

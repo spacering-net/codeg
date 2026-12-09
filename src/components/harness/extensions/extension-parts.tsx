@@ -263,7 +263,12 @@ export function useExtensionLabels() {
       case "active":
         // One without a process (a theme, a declarative panel) is simply
         // on: "not running" would read as a fault.
-        return item.runsCode ? runtime(item.runtime) : t("status.on")
+        // Code that starts on demand is idle, not "not running"; the bare
+        // runtime word stays for the logs.
+        if (!item.runsCode) return t("status.on")
+        return item.runtime.kind === "notRunning"
+          ? t("runtime.idle")
+          : runtime(item.runtime)
       default:
         return t("status.unknown")
     }

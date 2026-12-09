@@ -73,37 +73,6 @@ export function ExtensionInstallActions({ item }: DiscoverDetailActionsProps) {
   }
 
   const installed = installedFromItem(list.value, item.ref)
-  if (installed) {
-    const newer = installed.update?.kind === "available"
-    return (
-      <>
-        {newer && (
-          <Button
-            type="button"
-            size="sm"
-            className="max-md:h-10"
-            onClick={() => void actions.update(installed)}
-          >
-            <ArrowUpCircle aria-hidden="true" />
-            {t("discover.update")}
-          </Button>
-        )}
-        <Button
-          type="button"
-          size="sm"
-          variant={newer ? "outline" : "default"}
-          className="max-md:h-10"
-          onClick={() =>
-            openHarness({ section: "extensions", instance: installed.instance })
-          }
-        >
-          <Settings2 aria-hidden="true" />
-          {t("discover.manage")}
-        </Button>
-        <ExtensionDialogs />
-      </>
-    )
-  }
 
   const install = async () => {
     if (busy) return
@@ -123,23 +92,56 @@ export function ExtensionInstallActions({ item }: DiscoverDetailActionsProps) {
     }
   }
 
-  return (
+  const newer = installed?.update?.kind === "available"
+  const buttons = installed ? (
     <>
+      {newer && (
+        <Button
+          type="button"
+          size="sm"
+          className="max-md:h-10"
+          onClick={() => void actions.update(installed)}
+        >
+          <ArrowUpCircle aria-hidden="true" />
+          {t("discover.update")}
+        </Button>
+      )}
       <Button
         type="button"
         size="sm"
-        disabled={busy}
+        variant={newer ? "outline" : "default"}
         className="max-md:h-10"
-        onClick={() => void install()}
+        onClick={() =>
+          openHarness({ section: "extensions", instance: installed.instance })
+        }
       >
-        {busy ? (
-          <Loader2 aria-hidden="true" className="animate-spin" />
-        ) : (
-          <Download aria-hidden="true" />
-        )}
-        {t("discover.install")}
+        <Settings2 aria-hidden="true" />
+        {t("discover.manage")}
       </Button>
-      {/* The detail stands in for the list, and with it the list's host. */}
+    </>
+  ) : (
+    <Button
+      type="button"
+      size="sm"
+      disabled={busy}
+      className="max-md:h-10"
+      onClick={() => void install()}
+    >
+      {busy ? (
+        <Loader2 aria-hidden="true" className="animate-spin" />
+      ) : (
+        <Download aria-hidden="true" />
+      )}
+      {t("discover.install")}
+    </Button>
+  )
+
+  return (
+    <>
+      {buttons}
+      {/* The detail stands in for the list, and with it the list's host.
+          Kept in one place: the list can say "installed" while the consent
+          dialog is still finishing, and a remount would drop its state. */}
       <ExtensionDialogs />
     </>
   )

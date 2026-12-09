@@ -411,11 +411,13 @@ export function ExtensionDetailPane({
   const fields = detail?.manifest.contributes?.settings?.fields ?? []
   const secrets = fields.filter((field) => field.secret === true).length
   // Nothing to set (a theme, say): no Settings button and no empty dialog.
-  // Until the detail is in, the fields are not known.
+  // Until the detail is in, the fields are not known; when it could not be
+  // read, the button stays (the dialog reads the settings on its own).
   const hasSettings =
     item.autoAnswerPermissions != null ||
     fields.length > 0 ||
-    item.status.kind === "settingsNeedRepair"
+    item.status.kind === "settingsNeedRepair" ||
+    shown?.phase === "error"
 
   return (
     <HarnessScroller className="h-full">

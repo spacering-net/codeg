@@ -13876,7 +13876,8 @@
         "on": "已启用"
       },
       "runtime": {
-        "notRunning": "待命，用到时启动",
+        "notRunning": "未运行",
+        "idle": "待命，用到时启动",
         "starting": "正在启动…",
         "running": "运行中",
         "restarting": "正在重启（第 {attempt} 次）",

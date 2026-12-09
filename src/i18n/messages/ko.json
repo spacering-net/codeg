@@ -13876,7 +13876,8 @@
         "on": "켜짐"
       },
       "runtime": {
-        "notRunning": "대기 중(필요할 때 시작)",
+        "notRunning": "실행 중 아님",
+        "idle": "대기 중(필요할 때 시작)",
         "starting": "시작하는 중…",
         "running": "실행 중",
         "restarting": "다시 시작하는 중({attempt}번째)",

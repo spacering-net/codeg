@@ -23,6 +23,7 @@ import { useHarnessView } from "@/contexts/harness-view-context"
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
 import { useExtensionsStore } from "@/stores/extensions-store"
 import {
+  appCommandError,
   createMockTransport,
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
@@ -270,7 +271,7 @@ describe("harness extensions section", () => {
       ],
       ["Fine", m.runtime.running, m.rowActions.update],
       ["Theme", m.status.on, null],
-      ["Idle", m.runtime.notRunning, null],
+      ["Idle", m.runtime.idle, null],
     ]
     for (const [title, text, action] of expectations) {
       const item = await row(title)
@@ -498,6 +499,21 @@ describe("harness extensions section", () => {
     expect(
       within(detail).queryByRole("button", { name: m.actions.settings })
     ).not.toBeInTheDocument()
+  })
+
+  it("keeps Settings when the detail could not be read", async () => {
+    backend.answer("extensions_list", [listItem()])
+    backend.fail(
+      "extensions_get",
+      appCommandError("io_error", "disk unreadable")
+    )
+    renderSection()
+    await openDetail("Board")
+
+    const detail = await screen.findByRole("article")
+    expect(
+      await within(detail).findByRole("button", { name: m.actions.settings })
+    ).toBeInTheDocument()
   })
 
   it("marks high-impact abilities in the detail, not in the list", async () => {
