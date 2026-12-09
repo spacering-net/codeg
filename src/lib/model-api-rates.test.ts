@@ -618,4 +618,417 @@ describe("makers that also host other labs' models", () => {
     ])
     expect(resolveRate(index, "kimi-k2.5")?.providerId).toBe("azure")
   })
+
+  it("still rank as maker for their own model families", () => {
+    const index = buildRateIndex([
+      provider("reseller", [
+        model({ id: "qwen3.5-plus", cost_in: 0.12, cost_out: 0.69 }),
+        model({ id: "mistral-large-latest", cost_in: 0.9, cost_out: 2.7 }),
+      ]),
+      provider("alibaba-cn", [
+        model({ id: "qwen3.5-plus", cost_in: 0.115, cost_out: 0.688 }),
+      ]),
+      provider("alibaba", [
+        model({
+          id: "qwen3.5-plus",
+          cost_in: 0.4,
+          cost_out: 2.4,
+          cost_cache_read: null,
+          cost_cache_write: 0.5,
+        }),
+      ]),
+      provider("azure", [
+        model({ id: "mistral-large-latest", cost_in: 0.8, cost_out: 2.4 }),
+      ]),
+      provider("mistral", [
+        model({
+          id: "mistral-large-latest",
+          cost_in: 0.7,
+          cost_out: 2.1,
+          cost_cache_read: 0.07,
+          cost_cache_write: null,
+        }),
+        model({ id: "glm-5.3", cost_in: 1.6, cost_out: 5 }),
+      ]),
+      provider("zai", [
+        model({
+          id: "glm-5.3",
+          cost_in: 1.4,
+          cost_out: 4.4,
+          cost_cache_read: 0.26,
+          cost_cache_write: 0,
+        }),
+      ]),
+    ])
+    expect(resolveRate(index, "qwen3.5-plus")?.providerId).toBe("alibaba")
+    expect(resolveRate(index, "mistral-large-latest")?.providerId).toBe(
+      "mistral"
+    )
+    expect(resolveRate(index, "glm-5.3")?.providerId).toBe("zai")
+  })
+
+  it("recognizes additional pure labs as makers", () => {
+    const index = buildRateIndex([
+      provider("reseller", [
+        model({ id: "sonar-pro", cost_in: 3.5, cost_out: 16 }),
+        model({ id: "command-a-reasoning-08-2025", cost_in: 3, cost_out: 12 }),
+      ]),
+      provider("perplexity", [
+        model({
+          id: "sonar-pro",
+          cost_in: 3,
+          cost_out: 15,
+          cost_cache_read: null,
+          cost_cache_write: null,
+        }),
+      ]),
+      provider("cohere", [
+        model({
+          id: "command-a-reasoning-08-2025",
+          cost_in: 2.5,
+          cost_out: 10,
+          cost_cache_read: null,
+          cost_cache_write: null,
+        }),
+      ]),
+    ])
+    expect(resolveRate(index, "sonar-pro")?.providerId).toBe("perplexity")
+    expect(resolveRate(index, "command-a-reasoning-08-2025")?.providerId).toBe(
+      "cohere"
+    )
+  })
+})
+
+describe("harness modifiers, version punctuation, and preview fallbacks", () => {
+  const index = buildRateIndex([
+    provider("google", [
+      model({
+        id: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        cost_in: 3,
+        cost_out: 15,
+        cost_cache_read: 0.15,
+        cost_cache_write: null,
+      }),
+      model({
+        id: "gemini-3.8-flash",
+        name: "Gemini 3.8 Flash",
+        cost_in: 0.75,
+        cost_out: 3.75,
+        cost_cache_read: 0.075,
+        cost_cache_write: null,
+      }),
+      model({
+        id: "gemini-3.1-pro-preview",
+        name: "Gemini 3.1 Pro Preview",
+        cost_in: 2,
+        cost_out: 12,
+        cost_cache_read: 0.2,
+        cost_cache_write: null,
+      }),
+    ]),
+    provider("anthropic", [
+      model({
+        id: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        cost_in: 4,
+        cost_out: 20,
+        cost_cache_read: 0.2,
+        cost_cache_write: 5,
+      }),
+      model({
+        id: "claude-opus-4-6",
+        name: "Claude Opus 4.6",
+        cost_in: 5,
+        cost_out: 25,
+        cost_cache_read: 0.5,
+        cost_cache_write: 6.25,
+      }),
+      model({
+        id: "claude-sonnet-4-5-20250929",
+        name: "Claude Sonnet 4.5 (2025-09-29)",
+        cost_in: 3.5,
+        cost_out: 17.5,
+        cost_cache_read: 0.35,
+        cost_cache_write: 4.375,
+      }),
+      model({
+        id: "claude-sonnet-4-5",
+        name: "Claude Sonnet 4.5",
+        cost_in: 3,
+        cost_out: 15,
+        cost_cache_read: 0.3,
+        cost_cache_write: 3.75,
+      }),
+    ]),
+    provider("amazon-bedrock", [
+      model({
+        id: "us.anthropic.claude-opus-5-5",
+        name: "Claude Opus 5.5 (US)",
+        cost_in: 4.4,
+        cost_out: 22,
+        cost_cache_read: 0.22,
+        cost_cache_write: 5.5,
+      }),
+    ]),
+    provider("openrouter", [
+      model({
+        id: "anthropic/claude-opus-5.5",
+        name: "Claude Opus 5.5",
+        cost_in: 4.1,
+        cost_out: 20.5,
+        cost_cache_read: 0.21,
+        cost_cache_write: 5.1,
+      }),
+    ]),
+    // Resellers listing dotted or -thinking variants at disagreeing / incomplete rates.
+    provider("reseller-a", [
+      model({
+        id: "claude-opus-5.5",
+        name: "Claude Opus 5.5",
+        cost_in: 1.6,
+        cost_out: 8,
+        cost_cache_read: 0.2,
+        cost_cache_write: 3.2,
+      }),
+      model({
+        id: "claude-opus-4-6-thinking",
+        name: "Claude Opus 4.6 (Thinking)",
+        cost_in: 5,
+        cost_out: 25,
+        cost_cache_read: null,
+        cost_cache_write: null,
+      }),
+      model({
+        id: "gemini-3.1-pro",
+        name: "Gemini 3.1 Pro",
+        cost_in: 2.02,
+        cost_out: 12.12,
+        cost_cache_read: 0.2,
+        cost_cache_write: null,
+      }),
+    ]),
+    provider("reseller-b", [
+      model({
+        id: "claude-opus-5.5",
+        name: "Claude Opus 5.5",
+        cost_in: 4.5,
+        cost_out: 22.5,
+        cost_cache_read: 0.23,
+        cost_cache_write: 5.6,
+      }),
+      model({
+        id: "gemini-3.1-pro",
+        name: "Gemini 3.1 Pro",
+        cost_in: 2,
+        cost_out: 12,
+        cost_cache_read: 0.2,
+        cost_cache_write: null,
+      }),
+    ]),
+    provider("stepfun", [
+      model({ id: "step-5", cost_in: 1.05, cost_out: 3 }),
+      model({ id: "step-5-preview", cost_in: 1.0, cost_out: 2.9 }),
+    ]),
+    provider("other", [
+      model({
+        id: "model",
+        cost_in: null,
+        cost_out: null,
+        cost_cache_read: null,
+        cost_cache_write: null,
+      }),
+      model({
+        id: "model-1",
+        cost_in: null,
+        cost_out: null,
+        cost_cache_read: null,
+        cost_cache_write: null,
+      }),
+    ]),
+  ])
+
+  it("strips Antigravity reasoning and effort suffixes to match the maker", () => {
+    for (const id of [
+      "gemini-4-neon-minimal",
+      "gemini-4-neon-none",
+      "gemini-4-neon-low",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-high",
+      "gemini-4-neon-xhigh",
+    ]) {
+      const hit = resolveRate(index, id)
+      expect(hit?.providerId, id).toBe("google")
+      expect(hit?.id, id).toBe("gemini-4-neon")
+    }
+    expect(resolveRate(index, "claude-opus-5-5-medium")?.providerId).toBe(
+      "anthropic"
+    )
+    expect(resolveRate(index, "claude-opus-4-6-thinking-high")?.id).toBe(
+      "claude-opus-4-6"
+    )
+    expect(resolveRate(index, "google/gemini-4-neon-xhigh")?.id).toBe(
+      "gemini-4-neon"
+    )
+  })
+
+  it("prefers the maker over a reseller-only -thinking listing when unscoped, but honors explicit reseller scope", () => {
+    const unscoped = resolveRate(index, "claude-opus-4-6-thinking")
+    expect(unscoped?.providerId).toBe("anthropic")
+    expect(unscoped?.cacheRead).toBe(0.5)
+
+    const scoped = resolveRate(index, "reseller-a/claude-opus-4-6-thinking")
+    expect(scoped?.providerId).toBe("reseller-a")
+    expect(scoped?.cacheRead).toBeNull()
+  })
+
+  it("strips legacy parenthetical display-name modifiers", () => {
+    expect(resolveRate(index, "Claude Opus 4.6 (Thinking)")?.providerId).toBe(
+      "anthropic"
+    )
+    expect(resolveRate(index, "Gemini 4 Neon (XHigh)")?.providerId).toBe(
+      "google"
+    )
+  })
+
+  it("strips context-window bracket tags while preserving exact dated snapshots", () => {
+    expect(resolveRate(index, "claude-opus-5-5[1m]")?.id).toBe(
+      "claude-opus-5-5"
+    )
+    expect(resolveRate(index, "anthropic/claude-opus-5-5[1m]")?.id).toBe(
+      "claude-opus-5-5"
+    )
+    // Exact dated snapshot ($3.5) wins over undated alias ($3.0).
+    expect(resolveRate(index, "claude-sonnet-4-5-20250929[1m]")?.input).toBe(
+      3.5
+    )
+  })
+
+  it("matches dot and hyphen version spellings without letting resellers shadow the maker", () => {
+    const dotted = resolveRate(index, "claude-opus-5.5")
+    expect(dotted?.providerId).toBe("anthropic")
+    expect(dotted?.id).toBe("claude-opus-5-5")
+
+    expect(resolveRate(index, "claude-opus-5.5[1m]")?.providerId).toBe(
+      "anthropic"
+    )
+    expect(resolveRate(index, "gemini-3-8-flash")?.providerId).toBe("google")
+    expect(
+      resolveRate(index, "openrouter/anthropic/claude-opus-5-5")?.input
+    ).toBe(4.1)
+  })
+
+  it("strips colon thinking/extended suffixes, Vertex @dates, and Bedrock -v1:0 tags", () => {
+    expect(resolveRate(index, "claude-sonnet-4-5:thinking")?.providerId).toBe(
+      "anthropic"
+    )
+    expect(
+      resolveRate(index, "anthropic/claude-sonnet-4-5:extended")?.providerId
+    ).toBe("anthropic")
+    // Vertex @YYYYMMDD keeps the exact dated price ahead of the undated alias.
+    expect(resolveRate(index, "claude-sonnet-4-5@20250929")?.input).toBe(3.5)
+    expect(
+      resolveRate(index, "us.anthropic.claude-opus-5-5-v1:0")?.providerId
+    ).toBe("amazon-bedrock")
+  })
+
+  it("falls back to a preview-only maker model without overriding a GA listing", () => {
+    expect(resolveRate(index, "gemini-3.1-pro-low")?.id).toBe(
+      "gemini-3.1-pro-preview"
+    )
+    expect(resolveRate(index, "google/gemini-3.1-pro-high")?.id).toBe(
+      "gemini-3.1-pro-preview"
+    )
+    // step-5 and step-5-preview both exist on stepfun at different prices.
+    expect(resolveRate(index, "step-5")?.input).toBe(1.05)
+    expect(resolveRate(index, "step-5-preview")?.input).toBe(1.0)
+  })
+
+  it("never strips pricing or model-tier suffixes or borrows across providers", () => {
+    expect(resolveRate(index, "google/gemini-4-neon:free")).toBeNull()
+    expect(resolveRate(index, "gemini-4-neon:free")).toBeNull()
+    expect(resolveRate(index, "gemini-4-neon:online")).toBeNull()
+    expect(resolveRate(index, "gemini-4-neon-max")).toBeNull()
+    expect(resolveRate(index, "gemini-4-neon-pro")).toBeNull()
+    expect(resolveRate(index, "missing/claude-opus-5-5[1m]")).toBeNull()
+    expect(resolveRate(index, "other/model[1m]")?.input).toBeNull()
+    expect(resolveRate(index, "other/model-1-high")?.input).toBeNull()
+    // Disagreed maker snapshots stay ambiguous even with a trailing [1m].
+    expect(resolveRate(index, "claude-sonnet-4-5-20990101[1m]")).toBeNull()
+  })
+
+  it("does not fall through when resellers disagree on an exact release id", () => {
+    const ambiguous = buildRateIndex([
+      provider("alibaba", [
+        model({ id: "qwen3-235b-a22b", cost_in: 0.7, cost_out: 2.8 }),
+      ]),
+      provider("xai", [model({ id: "grok-4", cost_in: 3, cost_out: 15 })]),
+      provider("reseller-1", [
+        model({ id: "qwen3-235b-a22b-2507", cost_in: 0.2, cost_out: 0.6 }),
+        model({ id: "grok-4-0709", cost_in: 2.5, cost_out: 12 }),
+        model({ id: "custom-1-high", cost_in: 1, cost_out: 4 }),
+      ]),
+      provider("reseller-2", [
+        model({ id: "qwen3-235b-a22b-2507", cost_in: 0.5, cost_out: 2 }),
+        model({ id: "grok-4-0709", cost_in: 3.5, cost_out: 16 }),
+        model({ id: "custom-1-high", cost_in: 2, cost_out: 8 }),
+      ]),
+      provider("reseller-3", [
+        model({ id: "custom-1", cost_in: 0.5, cost_out: 2 }),
+      ]),
+    ])
+    expect(resolveRate(ambiguous, "qwen3-235b-a22b-2507")).toBeNull()
+    expect(resolveRate(ambiguous, "grok-4-0709")).toBeNull()
+    // Reseller-only base `custom-1` must not break a tie between disagreeing
+    // resellers on `custom-1-high`.
+    expect(resolveRate(ambiguous, "custom-1-high")).toBeNull()
+  })
+
+  it("does not strip size-tier words off single-word model families", () => {
+    const tiered = buildRateIndex([
+      provider("reseller", [
+        model({ id: "mistral", cost_in: 0.5, cost_out: 1.5 }),
+        model({ id: "magistral", cost_in: 0.8, cost_out: 2.4 }),
+      ]),
+    ])
+    expect(resolveRate(tiered, "mistral-medium")).toBeNull()
+    expect(resolveRate(tiered, "magistral-medium")).toBeNull()
+  })
+
+  it("honors an exact scoped :thinking listing with its own rate before stripping", () => {
+    const thinking = buildRateIndex([
+      provider("google", [
+        model({ id: "gemini-2.5-flash", cost_in: 0.15, cost_out: 0.6 }),
+      ]),
+      provider("openrouter", [
+        model({
+          id: "google/gemini-2.5-flash:thinking",
+          cost_in: 0.15,
+          cost_out: 3.5,
+        }),
+      ]),
+    ])
+    expect(
+      resolveRate(thinking, "google/gemini-2.5-flash:thinking")?.output
+    ).toBe(3.5)
+  })
+
+  it("matches open-mistral models and mixed-case maker provider ids", () => {
+    const mixed = buildRateIndex([
+      provider("azure", [
+        model({ id: "open-mistral-nemo", cost_in: 0.4, cost_out: 0.4 }),
+      ]),
+      provider("mistral", [
+        model({ id: "open-mistral-nemo", cost_in: 0.15, cost_out: 0.15 }),
+      ]),
+      provider("reseller", [
+        model({ id: "claude-z", cost_in: 9, cost_out: 45 }),
+      ]),
+      provider("Anthropic", [
+        model({ id: "claude-z", cost_in: 3, cost_out: 15 }),
+      ]),
+    ])
+    expect(resolveRate(mixed, "open-mistral-nemo")?.providerId).toBe("mistral")
+    expect(resolveRate(mixed, "claude-z")?.providerId).toBe("Anthropic")
+  })
 })
