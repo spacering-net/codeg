@@ -562,7 +562,13 @@ mod tests {
         let unknown = temp.path().join("unknown");
         let mut manifest = minimal_manifest_json("acme.board");
         manifest["capabilities"] = json!(["notify", "teleport:write"]);
-        write_package(&unknown, &manifest, &[]).expect("package");
+        // Written as is: `write_package` would refuse the manifest it holds.
+        fs::create_dir_all(&unknown).expect("package dir");
+        fs::write(
+            unknown.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest).expect("manifest json"),
+        )
+        .expect("manifest");
         let summary = validate_dir(&unknown, false).expect("validate");
         assert!(!summary.ok);
         assert_eq!(summary.issues.len(), 1, "{:?}", summary.issues);

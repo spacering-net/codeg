@@ -30,12 +30,24 @@
 # tsc), EXT_CP_DEBUGINFO (sets CARGO_PROFILE_DEV_DEBUG, e.g. line-tables-only:
 # less memory, but a full rebuild if the target was built without it),
 # EXT_CP_INSTALL=0 (do not run `pnpm install --frozen-lockfile` before the JS
-# steps), EXT_CP_SCHEMA_CARGO_ARGS / EXT_CP_SCHEMA_ARGS (extra cargo arguments
+# steps), EXT_CP_CODEG_CLI (the codeg-cli for the examples' validate test;
+# inherited CODEG_* variables are cleared), EXT_CP_SCHEMA_CARGO_ARGS / EXT_CP_SCHEMA_ARGS (extra cargo arguments
 # for export_schema / arguments after its `--`), and the paths of common.sh.
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=common.sh
 . "$HERE/common.sh"
+
+# What a Codeg app exports into its terminals (CODEG_CLI, CODEG_DATA_DIR, …)
+# is not this run's: tests would pick up the installed codeg-cli or the real
+# data directory. Every inherited CODEG_* goes; EXT_CP_CODEG_CLI names the
+# codeg-cli the examples' test validates with (skipped without one).
+for name in $(env | sed -n 's/^\(CODEG_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  unset "$name"
+done
+if [ -n "${EXT_CP_CODEG_CLI:-}" ]; then
+  export CODEG_CLI="$EXT_CP_CODEG_CLI"
+fi
 
 # ── the command table (CLAUDE.md, plan §11.7) ───────────────────────────────
 APP_PKGS="-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent"

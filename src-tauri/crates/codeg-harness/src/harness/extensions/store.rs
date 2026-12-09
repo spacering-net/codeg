@@ -871,17 +871,6 @@ pub fn recover(
     let staging = layout.staging_root();
     report.staging_removed = child_names(&staging)?.len();
     atomic::remove_dir_all_if_exists(&staging).map_err(io_at(&staging))?;
-    let trash_dir = layout.trash_dir();
-    // Out of sight already: what another program still holds (Windows) is
-    // tried again at the next startup instead of keeping this one from
-    // starting any extension.
-    if let Err(error) = atomic::remove_dir_all_if_exists(&trash_dir) {
-        tracing::warn!(
-            target: "codeg_lib::harness::extensions::store",
-            "[extensions] the trash {} is not empty yet: {error}",
-            trash_dir.display()
-        );
-    }
 
     // Revisions: keep what each record names (current and previous).
     let mut kept: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -956,6 +945,19 @@ pub fn recover(
                 ),
             }
         }
+    }
+
+    // Last: putting revisions and snapshots away above goes through the
+    // trash too. Out of sight already: what another program still holds
+    // (Windows) is tried again at the next startup instead of keeping this
+    // one from starting any extension.
+    let trash_dir = layout.trash_dir();
+    if let Err(error) = atomic::remove_dir_all_if_exists(&trash_dir) {
+        tracing::warn!(
+            target: "codeg_lib::harness::extensions::store",
+            "[extensions] the trash {} is not empty yet: {error}",
+            trash_dir.display()
+        );
     }
     Ok(report)
 }

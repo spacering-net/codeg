@@ -578,7 +578,10 @@ fn invalid_result(kind: ContribKind, why: impl std::fmt::Display) -> ExtError {
 fn read<T: serde::de::DeserializeOwned>(kind: ContribKind, value: Value) -> ExtResult<T> {
     let value = match value {
         Value::Null => Value::Object(serde_json::Map::new()),
-        other => other,
+        Value::Object(map) => Value::Object(map),
+        // Every result is an object. serde also reads a struct, and (since
+        // 1.0.229) an internally tagged enum, from an array of its fields.
+        _ => return Err(invalid_result(kind, "the result is not an object")),
     };
     serde_json::from_value(value).map_err(|error| invalid_result(kind, error))
 }

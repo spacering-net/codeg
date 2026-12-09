@@ -203,8 +203,13 @@ describe("harness sources dialog", () => {
     const token = screen.getByLabelText(m.sources.npm.token)
     expect(token).toHaveAttribute("type", "password")
     await user.type(token, "s3cret-token")
+    // The registry row has a "Save" of its own: the token's is in its form.
+    const tokenForm = token.closest("form")
+    expect(tokenForm).not.toBeNull()
     await user.click(
-      screen.getByRole("button", { name: m.sources.npm.saveToken })
+      within(tokenForm as HTMLElement).getByRole("button", {
+        name: m.sources.npm.saveToken,
+      })
     )
     await waitFor(() =>
       expect(backend.lastCall("extensions_npm_set_token")?.args).toEqual({

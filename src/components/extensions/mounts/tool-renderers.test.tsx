@@ -183,7 +183,7 @@ describe("useExtensionToolRender", () => {
       "acme.bravo": { kind: "replace", spec: SPEC },
     })
 
-    const { result } = renderHook(() => useExtensionToolRender(call()))
+    const { result, unmount } = renderHook(() => useExtensionToolRender(call()))
     await waitFor(() =>
       expect(result.current).toEqual({ kind: "replace", spec: SPEC })
     )
@@ -199,6 +199,9 @@ describe("useExtensionToolRender", () => {
     })
 
     // The first answer that is not `keep` decides: later ones are not asked.
+    // (Unmounted first: a call still shown would ask again once the cache
+    // is cleared.)
+    unmount()
     resetToolRenderCache()
     backend.reset()
     answerBy({ "acme.alpha": { kind: "omit" } })
