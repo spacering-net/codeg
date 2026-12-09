@@ -806,6 +806,54 @@ describe("Discover — the heading, the counts and the layout", () => {
     plugin: 61,
   }
 
+  it("offers extensions only once the catalog's configuration lists them", async () => {
+    const user = userEvent.setup()
+    let offered = true
+    backend.harness_config = () => {
+      const config = rawConfig() as { kinds: string[] }
+      return {
+        ...config,
+        kinds: offered ? [...config.kinds, "extension"] : config.kinds,
+      }
+    }
+    const { unmount } = render(<Harness />)
+    await screen.findByText("Item 1")
+
+    const kinds = screen.getByRole("radiogroup", { name: "Kind" })
+    await waitFor(() =>
+      expect(
+        within(kinds)
+          .getAllByRole("radio")
+          .map((radio) => radio.textContent)
+      ).toEqual([
+        "All",
+        "Skills",
+        "MCP",
+        "Prompts",
+        "Assistants",
+        "Plugins",
+        "Extensions",
+      ])
+    )
+    await user.click(within(kinds).getByRole("radio", { name: "Extensions" }))
+    await waitFor(() =>
+      expect(lastCallOf("harness_list")).toEqual({
+        kind: "extension",
+        sort: "popular",
+      })
+    )
+    unmount()
+
+    // A catalog with its extensions off: no such kind to pick.
+    offered = false
+    render(<Harness />)
+    await screen.findByText("Item 1")
+    const without = screen.getByRole("radiogroup", { name: "Kind" })
+    expect(
+      within(without).queryByRole("radio", { name: "Extensions" })
+    ).not.toBeInTheDocument()
+  })
+
   it("asks how much there is of each kind, once, and says so", async () => {
     backend.harness_list = (args) =>
       rawList(rawSummaries(3), null, args?.kind ? TOTALS[args.kind] : 28858)

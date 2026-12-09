@@ -25,9 +25,11 @@ import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import {
   applyDiscoverFilters,
+  DISCOVER_CONFIG,
   DISCOVER_FILTERS,
   DISCOVER_KIND_FILTERS,
   DISCOVER_LAYOUT,
+  discoverKindsOffered,
   ensureDiscoverList,
   setDiscoverLayout,
   setDiscoverText,
@@ -244,11 +246,13 @@ export function DiscoverKindSwitch({
   const t = useTranslations("Harness.discover")
   const labels = useDiscoverLabels()
   const [filters] = useHarnessSlot(DISCOVER_FILTERS)
+  const [config] = useHarnessSlot(DISCOVER_CONFIG)
   const narrowed =
     filters.text.trim() !== "" ||
     filters.tag !== null ||
     filters.runtime !== null
   const format = new Intl.NumberFormat(labels.locale)
+  const kinds = discoverKindsOffered(config.value, filters.kind)
 
   return (
     <ToggleGroup.Root
@@ -262,7 +266,7 @@ export function DiscoverKindSwitch({
       aria-label={t("kinds.label")}
       className="no-scrollbar mx-auto flex h-9 max-w-full min-w-0 items-center gap-0.5 overflow-x-auto rounded-full bg-muted/70 p-0.5 ws-msg-chip"
     >
-      {DISCOVER_KIND_FILTERS.map((kind) => {
+      {kinds.map((kind) => {
         const total = narrowed ? undefined : totals?.[kind]
         return (
           <ToggleGroup.Item

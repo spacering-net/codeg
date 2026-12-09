@@ -7874,7 +7874,8 @@
         "mcp": "MCP",
         "prompt": "プロンプト",
         "assistant": "アシスタント",
-        "plugin": "プラグイン"
+        "plugin": "プラグイン",
+        "extension": "拡張機能"
       },
       "kind": {
         "skill": "スキル",

@@ -7874,7 +7874,8 @@
         "mcp": "MCP",
         "prompt": "프롬프트",
         "assistant": "어시스턴트",
-        "plugin": "플러그인"
+        "plugin": "플러그인",
+        "extension": "확장"
       },
       "kind": {
         "skill": "스킬",

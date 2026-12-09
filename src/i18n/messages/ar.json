@@ -7874,7 +7874,8 @@
         "mcp": "MCP",
         "prompt": "الموجِّهات",
         "assistant": "المساعدون",
-        "plugin": "الإضافات"
+        "plugin": "الإضافات",
+        "extension": "الامتدادات"
       },
       "kind": {
         "skill": "مهارة",

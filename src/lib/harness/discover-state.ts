@@ -56,6 +56,27 @@ export const DISCOVER_KIND_FILTERS = ["all", ...HARNESS_LIST_KINDS] as const
 
 export type DiscoverKindFilter = "all" | HarnessListKind
 
+/** Kinds shown only when the catalog's configuration lists them. */
+const KINDS_THE_CATALOG_OFFERS: readonly DiscoverKindFilter[] = ["extension"]
+
+/**
+ * The kinds the switch shows: every kind, except one the catalog must offer
+ * (extensions) while its configuration, once loaded, does not list it —
+ * hidden too until the configuration is there. The kind already chosen is
+ * always kept, so the switch never loses what the list is showing.
+ */
+export function discoverKindsOffered(
+  config: HarnessConfig | null,
+  current: DiscoverKindFilter
+): DiscoverKindFilter[] {
+  return DISCOVER_KIND_FILTERS.filter(
+    (kind) =>
+      kind === current ||
+      !KINDS_THE_CATALOG_OFFERS.includes(kind) ||
+      (config?.kinds.includes(kind) ?? false)
+  )
+}
+
 /** What the controls above the list hold. */
 export interface DiscoverFilters {
   /** The search box, as typed — applied to the list a moment later. */

@@ -7874,7 +7874,8 @@
         "mcp": "MCP",
         "prompt": "提示詞",
         "assistant": "助手",
-        "plugin": "外掛"
+        "plugin": "外掛",
+        "extension": "擴充"
       },
       "kind": {
         "skill": "技能",

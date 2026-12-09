@@ -87,13 +87,16 @@ export interface HarnessStatus {
 }
 
 /** The kinds `harness_list` can be narrowed to. Connectors are not offered
- *  yet, so there is nothing to ask for them with. */
+ *  yet, so there is nothing to ask for them with. Extensions only where the
+ *  catalog's configuration lists them (`discoverKindsOffered`): an SRN with
+ *  its extension switch off, or one from before extensions, has none. */
 export const HARNESS_LIST_KINDS = [
   "skill",
   "mcp",
   "prompt",
   "assistant",
   "plugin",
+  "extension",
 ] as const
 
 export type HarnessListKind = (typeof HARNESS_LIST_KINDS)[number]

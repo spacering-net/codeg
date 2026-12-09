@@ -7874,7 +7874,8 @@
         "mcp": "MCP",
         "prompt": "Prompts",
         "assistant": "Assistentes",
-        "plugin": "Plugins"
+        "plugin": "Plugins",
+        "extension": "Extensões"
       },
       "kind": {
         "skill": "Habilidade",
