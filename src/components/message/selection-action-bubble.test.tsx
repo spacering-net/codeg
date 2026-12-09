@@ -299,6 +299,69 @@ describe("SelectionActionBubble", () => {
     }
   })
 
+  it("goes idle once settled instead of polling layout every frame, and wakes on scroll or layout transition", () => {
+    vi.useFakeTimers()
+    try {
+      const requestFrame = vi.spyOn(window, "requestAnimationFrame")
+      const { container } = render(<Harness />)
+      const readRect = mockSelection(
+        container.querySelector("[data-testid=para]"),
+        "hello"
+      )
+      selectionChanged()
+      // Let the post-mount clamp frame settle.
+      act(() => vi.advanceTimersByTime(80))
+      requestFrame.mockClear()
+      readRect.mockClear()
+
+      // Staying idle with a selection must not schedule further frames.
+      act(() => vi.advanceTimersByTime(500))
+      expect(requestFrame).not.toHaveBeenCalled()
+      expect(readRect).not.toHaveBeenCalled()
+
+      // A scroll wakes the coalescer, repositions the bubble, then settles idle.
+      readRect.mockReturnValue({ ...SELECTION_RECT, top: 250, bottom: 270 })
+      act(() => {
+        fireEvent(document, new Event("scroll"))
+        vi.advanceTimersByTime(80)
+      })
+      expect(screen.getByRole("toolbar").style.top).toBe("142px")
+      requestFrame.mockClear()
+      act(() => vi.advanceTimersByTime(500))
+      expect(requestFrame).not.toHaveBeenCalled()
+
+      // Paint-only transitions (such as button hover color) must not wake rAF.
+      const paintTransition = new Event("transitionrun", { bubbles: true })
+      Object.defineProperty(paintTransition, "propertyName", { value: "color" })
+      act(() => {
+        document.body.dispatchEvent(paintTransition)
+        vi.advanceTimersByTime(80)
+      })
+      expect(requestFrame).not.toHaveBeenCalled()
+
+      // Layout transitions (such as a sliding sidebar) track per frame until end.
+      const layoutStart = new Event("transitionrun", { bubbles: true })
+      Object.defineProperty(layoutStart, "propertyName", { value: "width" })
+      const layoutEnd = new Event("transitionend", { bubbles: true })
+      Object.defineProperty(layoutEnd, "propertyName", { value: "width" })
+      readRect.mockReturnValue({ ...SELECTION_RECT, top: 280, bottom: 300 })
+      act(() => {
+        document.body.dispatchEvent(layoutStart)
+        vi.advanceTimersByTime(40)
+      })
+      expect(screen.getByRole("toolbar").style.top).toBe("172px")
+      act(() => {
+        document.body.dispatchEvent(layoutEnd)
+        vi.advanceTimersByTime(80)
+      })
+      requestFrame.mockClear()
+      act(() => vi.advanceTimersByTime(500))
+      expect(requestFrame).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("stops scheduling frames while the ask composer owns the selection", () => {
     vi.useFakeTimers()
     try {
