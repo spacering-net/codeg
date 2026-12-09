@@ -4,8 +4,10 @@
 //! it reads the sign-in `agy acp --login` stored (verified on 1.5.25: the same
 //! CLI tree, no copied token needed).
 //!
-//! Manual only: every call refreshes the quota on Google's side, and Google's
-//! CLI maintainers ask callers to run it only when the user asks (paseo).
+//! On-activity: seeded once on first look and refreshed after Antigravity turns
+//! (with a 5-minute cooldown), never idle-polled on background timer ticks,
+//! respecting Google's CLI guidance against periodic polling while keeping
+//! figures visible without forcing a manual click first.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,7 +20,7 @@ use crate::usage_limits::http::redact_token_like;
 use crate::usage_limits::model::{UsageFigures, UsageProblem, UsageWindow, WindowKind};
 use crate::usage_limits::ownership::EffectiveEnv;
 
-use super::{clamp_percent, number, report_id, time, Attempt, Failure, Fetched};
+use super::{clamp_percent, digest, number, report_id, time, Attempt, Failure, Fetched};
 
 const MIN_VERSION: (u64, u64, u64) = (1, 5, 22);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -84,12 +86,55 @@ pub fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
     ))
 }
 
+/// Non-secret identity for an Antigravity home + auth method: survives
+/// transient CLI timeouts so last known figures stay visible as stale, while
+/// switching auth method (e.g. personal <-> business) invalidates old figures.
+/// Note: `agy` does not expose a non-secret account email in `acp-auth-state.json`,
+/// so switching between two accounts of the same auth method only refreshes on
+/// the next successful read (not on a timeout).
+fn location_fingerprint(location: &AntigravityLocation) -> String {
+    let auth_tag =
+        match crate::acp::connection::read_antigravity_cached_auth_state(&location.gemini_home) {
+            crate::acp::connection::AntigravityCachedAuth::Method(method) => method,
+            crate::acp::connection::AntigravityCachedAuth::Missing => "missing".to_string(),
+            crate::acp::connection::AntigravityCachedAuth::Unreadable => "unreadable".to_string(),
+        };
+    let explicit_method = location
+        .overrides
+        .get("AGY_AUTH_METHOD")
+        .map(|v| v.trim())
+        .unwrap_or("");
+    digest(&[
+        "antigravity",
+        &location.gemini_home.display().to_string(),
+        explicit_method,
+        &auth_tag,
+    ])
+}
+
 pub async fn fetch(location: &AntigravityLocation) -> Attempt {
+    let result = read(location).await.map_err(|failure| failure.redacted(""));
+    // Keep the location+auth fingerprint on success and transient failures so
+    // a timeout leaves stale figures visible; drop it on sign-out, expiry,
+    // rejection, outdated CLI, or no-subscription so old figures never linger.
+    let fingerprint = match &result {
+        Err(failure)
+            if matches!(
+                failure.problem,
+                UsageProblem::NotSignedIn
+                    | UsageProblem::Expired { .. }
+                    | UsageProblem::Rejected { .. }
+                    | UsageProblem::NoSubscription { .. }
+                    | UsageProblem::Outdated { .. }
+            ) =>
+        {
+            None
+        }
+        _ => Some(location_fingerprint(location)),
+    };
     Attempt {
-        // agy reads its own login (often from the keyring): nothing ties old
-        // figures to it, so a failure shows none.
-        fingerprint: None,
-        result: read(location).await.map_err(|failure| failure.redacted("")),
+        fingerprint,
+        result,
     }
 }
 

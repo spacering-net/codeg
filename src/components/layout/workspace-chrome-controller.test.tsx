@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
   conversationMaximized: false,
   activeTabId: "conv-1" as string | null,
   activeFileTabId: "browser:tab-1" as string | null,
+  routeId: "conversations" as string,
   desktop: true,
   shortcuts: {} as Record<string, string>,
   listeners: new Map<string, (payload: unknown) => void>(),
@@ -34,6 +35,8 @@ const spies = vi.hoisted(() => ({
   switchFileTab: vi.fn(),
   closeAllFileTabs: vi.fn(),
   setActivePane: vi.fn(),
+  setRoute: vi.fn(),
+  openConversations: vi.fn(),
   closeCurrentWindow: vi.fn(() => Promise.resolve()),
   subscribe: vi.fn(),
 }))
@@ -95,7 +98,11 @@ vi.mock("@/contexts/workspace-context", () => ({
   }),
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
-  useWorkbenchRoute: () => ({ openConversations: vi.fn() }),
+  useWorkbenchRoute: () => ({
+    routeId: state.routeId,
+    setRoute: spies.setRoute,
+    openConversations: spies.openConversations,
+  }),
 }))
 vi.mock("@/contexts/search-dialog-context", () => ({
   useSearchDialog: () => ({ open: false, setOpen: vi.fn() }),
@@ -155,6 +162,7 @@ beforeEach(() => {
   state.conversationMaximized = false
   state.activeTabId = "conv-1"
   state.activeFileTabId = "browser:tab-1"
+  state.routeId = "conversations"
   state.desktop = true
   state.shortcuts = { ...DEFAULT_SHORTCUTS }
   state.listeners.clear()
@@ -164,6 +172,8 @@ beforeEach(() => {
   spies.switchFileTab.mockClear()
   spies.closeAllFileTabs.mockClear()
   spies.setActivePane.mockClear()
+  spies.setRoute.mockClear()
+  spies.openConversations.mockClear()
   spies.closeCurrentWindow.mockClear()
   spies.subscribe.mockReset()
   spies.subscribe.mockImplementation(
@@ -369,5 +379,57 @@ describe("WorkspaceChromeController — ⌘W the page hears", () => {
     fireEvent(document, event)
     expect(spies.closeFileTab).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
+  })
+})
+
+describe("WorkspaceChromeController — usage route shortcuts", () => {
+  it("toggles Subscription limits with Mod+Shift+L", () => {
+    const { rerender } = render(<WorkspaceChromeController />)
+    const openEvent = createEvent.keyDown(document, {
+      key: "l",
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    fireEvent(document, openEvent)
+    expect(spies.setRoute).toHaveBeenCalledWith("usageLimits")
+    expect(openEvent.defaultPrevented).toBe(true)
+
+    state.routeId = "usageLimits"
+    rerender(<WorkspaceChromeController />)
+    const closeEvent = createEvent.keyDown(document, {
+      key: "l",
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    fireEvent(document, closeEvent)
+    expect(spies.openConversations).toHaveBeenCalledTimes(1)
+    expect(closeEvent.defaultPrevented).toBe(true)
+  })
+
+  it("yields Ctrl+Shift+L when focus is inside the terminal panel", () => {
+    mount(`<div data-terminal-panel-region="true"><input id="term" /></div>`)
+    const input = document.getElementById("term")!
+    render(<WorkspaceChromeController />)
+    const event = createEvent.keyDown(input, {
+      key: "l",
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    fireEvent(input, event)
+    expect(spies.setRoute).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it("toggles Token usage when the user assigns a shortcut", () => {
+    state.shortcuts = { ...DEFAULT_SHORTCUTS, open_token_usage: "mod+shift+u" }
+    render(<WorkspaceChromeController />)
+    const openEvent = createEvent.keyDown(document, {
+      key: "u",
+      metaKey: true,
+      shiftKey: true,
+    })
+    fireEvent(document, openEvent)
+    expect(spies.setRoute).toHaveBeenCalledWith("tokenUsage")
+    expect(openEvent.defaultPrevented).toBe(true)
   })
 })

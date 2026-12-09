@@ -95,6 +95,20 @@ export function ComposerContextUsage({
     getUsageReportId,
     getUsageReportId
   )
+  const getModelSnapshot = useCallback(() => {
+    const opts = tabId ? store.getConnection(tabId)?.configOptions : null
+    if (!opts) return null
+    const modelOpt = opts.find(
+      (opt) => opt.category === "model" || opt.id === "model"
+    )
+    if (!modelOpt || modelOpt.kind.type !== "select") return null
+    return modelOpt.kind.current_value || null
+  }, [store, tabId])
+  const liveModelId = useSyncExternalStore(
+    subscribeConn,
+    getModelSnapshot,
+    getModelSnapshot
+  )
 
   const rawLiveUsed = liveUsage?.used ?? null
   const rawLiveSize = liveUsage?.size ?? null
@@ -321,7 +335,11 @@ export function ComposerContextUsage({
           </>
         ) : null}
         {agentType ? (
-          <ComposerUsageLimits agentType={agentType} reportId={usageReportId} />
+          <ComposerUsageLimits
+            agentType={agentType}
+            reportId={usageReportId}
+            {...(liveModelId ? { modelId: liveModelId } : {})}
+          />
         ) : null}
       </PopoverContent>
     </Popover>

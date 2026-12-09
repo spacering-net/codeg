@@ -40,10 +40,12 @@
 
 import { useCallback, useState } from "react"
 import {
+  ChartNoAxesColumn,
   DraftingCompass,
   FolderGit2,
   FolderOpen,
   FolderOpenDot,
+  Gauge,
   Globe,
   LayoutTemplate,
   ListTodo,
@@ -72,11 +74,14 @@ import { useHarnessView } from "@/contexts/harness-view-context"
 import { useTasksView } from "@/contexts/tasks-view-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useOptionalWorkspaceActions } from "@/contexts/workspace-context"
+import { useIsMac } from "@/hooks/use-is-mac"
 import { useRemoteWorkspaceConnections } from "@/hooks/use-remote-workspace-connections"
+import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { openProjectBootWindow } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { BLANK_PAGE_URL } from "@/lib/browser/browser-url"
 import { useBrowserCapabilities } from "@/lib/browser/use-browser-capabilities"
+import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { openPetWindow } from "@/lib/pet/api"
 import { isRemoteDesktopWindow } from "@/lib/platform"
 import { openLocalWorkspace } from "@/lib/remote-workspace"
@@ -189,6 +194,16 @@ export function QuickActionsItems({ actions }: { actions: QuickActions }) {
   const tFolderDropdown = useTranslations("Folder.folderNameDropdown")
   const tSidebar = useTranslations("Folder.sidebar")
   const tRemote = useTranslations("RemoteWorkspace")
+  const tTokenUsage = useTranslations("TokenUsage")
+  const tUsageLimits = useTranslations("UsageLimits")
+  const { shortcuts } = useShortcutSettings()
+  const isMac = useIsMac()
+  const usageLimitsShortcut = shortcuts.open_usage_limits
+    ? formatShortcutLabel(shortcuts.open_usage_limits, isMac)
+    : ""
+  const tokenUsageShortcut = shortcuts.open_token_usage
+    ? formatShortcutLabel(shortcuts.open_token_usage, isMac)
+    : ""
   const {
     unseenFailures,
     attentionCount,
@@ -280,6 +295,36 @@ export function QuickActionsItems({ actions }: { actions: QuickActions }) {
           badges and grey extension names: reachable here even when hidden
           in the sidebar. Nothing while extensions are off. */}
       <ExtensionQuickActionRows />
+      <MenuRow
+        icon={<Gauge />}
+        label={tUsageLimits("summaryTitle")}
+        trailing={
+          usageLimitsShortcut ? (
+            <kbd
+              aria-hidden="true"
+              className="font-mono text-[0.6875rem] text-muted-foreground"
+            >
+              {usageLimitsShortcut}
+            </kbd>
+          ) : null
+        }
+        onSelect={() => setRoute("usageLimits")}
+      />
+      <MenuRow
+        icon={<ChartNoAxesColumn />}
+        label={tTokenUsage("title")}
+        trailing={
+          tokenUsageShortcut ? (
+            <kbd
+              aria-hidden="true"
+              className="font-mono text-[0.6875rem] text-muted-foreground"
+            >
+              {tokenUsageShortcut}
+            </kbd>
+          ) : null
+        }
+        onSelect={() => setRoute("tokenUsage")}
+      />
 
       {/* No Search row: it now has a permanent button in the window's
           top-left chrome (`LeftEdgeChrome`, and `FolderTitleBar` on mobile),

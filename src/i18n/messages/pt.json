@@ -482,6 +482,14 @@
         "title": "Abrir configurações",
         "description": "Abre a janela de configurações"
       },
+      "open_usage_limits": {
+        "title": "Abrir limites da assinatura",
+        "description": "Mostra ou oculta a página de limites da assinatura"
+      },
+      "open_token_usage": {
+        "title": "Abrir uso de tokens",
+        "description": "Mostra ou oculta a página de uso de tokens"
+      },
       "close_current_tab": {
         "title": "Fechar aba atual",
         "description": "Fecha a conversa atual ou aba de arquivo"
@@ -13665,6 +13673,7 @@
     "refreshAll": "Atualizar tudo",
     "refresh": "Atualizar",
     "refreshManual": "Verificar agora (atualiza a cota uma vez no Google)",
+    "refreshOnActivity": "Atualizar (também atualiza automaticamente após cada turno)",
     "refreshWaitSeconds": "Verificado há pouco. Atualize novamente em {seconds} s.",
     "refreshWaitMinutes": "Verificado há pouco. Atualize novamente em {minutes} min.",
     "settingsTitle": "Configurações de limites",
@@ -13746,10 +13755,23 @@
     "summaryTitle": "Limites da assinatura",
     "summaryLabel": "Limites da assinatura — abrir a página de limites",
     "openLimitsPage": "Abrir a página de limites",
+    "scopedLimitReached": "Limite atingido: {limits}",
     "viewAllLimits": "Ver todos os limites",
     "composerReset": "{window} · redefine às {time}",
     "statusBarTitle": "Mostrar um resumo na barra de status",
-    "statusBarHint": "Mostra as duas janelas de limite mais apertadas."
+    "statusBarHint": "Mostra as duas janelas de limite mais apertadas.",
+    "statusBarHeadlineTitle": "Valor na barra de status",
+    "statusBarHeadlineHint": "Escolha qual janela de limite representa cada conta na barra de status.",
+    "statusBarHeadlineOptions": {
+      "primary": "Geral da conta",
+      "highest": "Maior limite",
+      "session": "5 horas",
+      "weekly": "Semanal"
+    },
+    "statusBarScopedDotTitle": "Indicador de sublimite de modelo",
+    "statusBarScopedDotHint": "Mostra um ponto âmbar na barra de status quando um limite específico de modelo atinge 100%.",
+    "statusBarHoverPreviewTitle": "Pré-visualizar ao passar o cursor",
+    "statusBarHoverPreviewHint": "Abre o resumo da barra de status ao passar o mouse. Se desativado, clique para abrir."
   },
   "extensions": {
     "F0": {

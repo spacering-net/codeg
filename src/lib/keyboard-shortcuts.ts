@@ -8,6 +8,8 @@ export type ShortcutActionId =
   | "new_conversation"
   | "open_folder"
   | "open_settings"
+  | "open_usage_limits"
+  | "open_token_usage"
   | "close_current_tab"
   | "reopen_last_closed_tab"
   | "close_all_file_tabs"
@@ -72,6 +74,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: "open_settings",
+  },
+  {
+    id: "open_usage_limits",
+  },
+  {
+    id: "open_token_usage",
   },
   {
     id: "close_current_tab",
@@ -211,6 +219,11 @@ export const DEFAULT_SHORTCUTS: ShortcutSettings = {
   new_conversation: "mod+t",
   open_folder: "mod+o",
   open_settings: "mod+,",
+  // Free across macOS, Windows, Linux (unlike Ctrl+Shift+U which GTK/IBus
+  // claims for Unicode entry) and browser builds; guarded against focused
+  // terminals on non-macOS.
+  open_usage_limits: "mod+shift+l",
+  open_token_usage: "",
   close_current_tab: "mod+w",
   reopen_last_closed_tab: "mod+shift+t",
   close_all_file_tabs: "mod+shift+w",

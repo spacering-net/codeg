@@ -482,6 +482,14 @@
         "title": "설정 열기",
         "description": "설정 창을 엽니다"
       },
+      "open_usage_limits": {
+        "title": "구독 한도 열기",
+        "description": "구독 한도 페이지를 표시하거나 숨깁니다"
+      },
+      "open_token_usage": {
+        "title": "토큰 사용량 열기",
+        "description": "토큰 사용량 페이지를 표시하거나 숨깁니다"
+      },
       "close_current_tab": {
         "title": "현재 탭 닫기",
         "description": "현재 대화 또는 파일 탭을 닫습니다"
@@ -13665,6 +13673,7 @@
     "refreshAll": "모두 새로 고침",
     "refresh": "새로 고침",
     "refreshManual": "지금 확인(Google 쪽 할당량이 한 번 새로 고쳐짐)",
+    "refreshOnActivity": "새로 고침(턴이 끝난 뒤에도 자동으로 업데이트됩니다)",
     "refreshWaitSeconds": "방금 확인했습니다. {seconds}초 후에 다시 새로 고칠 수 있습니다.",
     "refreshWaitMinutes": "방금 확인했습니다. {minutes}분 후에 다시 새로 고칠 수 있습니다.",
     "settingsTitle": "한도 설정",
@@ -13746,10 +13755,23 @@
     "summaryTitle": "구독 한도",
     "summaryLabel": "구독 한도 — 한도 페이지 열기",
     "openLimitsPage": "한도 페이지 열기",
+    "scopedLimitReached": "{limits} 한도 도달",
     "viewAllLimits": "모든 한도 보기",
     "composerReset": "{window} · {time} 재설정",
     "statusBarTitle": "상태 표시줄에 요약 표시",
-    "statusBarHint": "가장 빠듯한 한도 창 두 개를 표시합니다."
+    "statusBarHint": "가장 빠듯한 한도 창 두 개를 표시합니다.",
+    "statusBarHeadlineTitle": "상태 표시줄 수치",
+    "statusBarHeadlineHint": "상태 표시줄에서 각 계정을 대표할 한도 구간을 선택합니다.",
+    "statusBarHeadlineOptions": {
+      "primary": "계정 전체",
+      "highest": "가장 높은 한도",
+      "session": "5시간",
+      "weekly": "주간"
+    },
+    "statusBarScopedDotTitle": "모델별 하위 한도 점",
+    "statusBarScopedDotHint": "특정 모델 한도가 100%에 도달하면 상태 표시줄에 주황색 점을 표시합니다.",
+    "statusBarHoverPreviewTitle": "마우스 오버 미리보기",
+    "statusBarHoverPreviewHint": "마우스를 올리면 상태 표시줄 요약을 엽니다. 끄면 클릭하여 엽니다."
   },
   "extensions": {
     "F0": {

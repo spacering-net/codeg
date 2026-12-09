@@ -482,6 +482,14 @@
         "title": "設定を開く",
         "description": "設定ウィンドウを開きます"
       },
+      "open_usage_limits": {
+        "title": "サブスクリプションの利用枠を開く",
+        "description": "サブスクリプションの利用枠ページを表示または非表示にします"
+      },
+      "open_token_usage": {
+        "title": "トークン使用量を開く",
+        "description": "トークン使用量ページを表示または非表示にします"
+      },
       "close_current_tab": {
         "title": "現在のタブを閉じる",
         "description": "現在の会話またはファイルタブを閉じます"
@@ -13665,6 +13673,7 @@
     "refreshAll": "すべて更新",
     "refresh": "更新",
     "refreshManual": "今すぐ確認（Google 側で上限が 1 回更新されます）",
+    "refreshOnActivity": "更新（ターンの完了後にも自動更新されます）",
     "refreshWaitSeconds": "確認したばかりです。{seconds} 秒後に再度更新できます。",
     "refreshWaitMinutes": "確認したばかりです。{minutes} 分後に再度更新できます。",
     "settingsTitle": "上限の設定",
@@ -13746,10 +13755,23 @@
     "summaryTitle": "サブスクリプションの利用枠",
     "summaryLabel": "サブスクリプションの利用枠 — 利用枠ページを開く",
     "openLimitsPage": "利用枠ページを開く",
+    "scopedLimitReached": "{limits} の上限に達しました",
     "viewAllLimits": "すべての利用枠を見る",
     "composerReset": "{window}・{time} にリセット",
     "statusBarTitle": "ステータスバーに概要を表示",
-    "statusBarHint": "最も逼迫している 2 つの枠を表示します。"
+    "statusBarHint": "最も逼迫している 2 つの枠を表示します。",
+    "statusBarHeadlineTitle": "ステータスバーの表示値",
+    "statusBarHeadlineHint": "ステータスバーに各アカウントのどの制限枠を表示するかを選びます。",
+    "statusBarHeadlineOptions": {
+      "primary": "アカウント全体",
+      "highest": "最大の使用率",
+      "session": "5時間",
+      "weekly": "週間"
+    },
+    "statusBarScopedDotTitle": "モデル別上限ドット",
+    "statusBarScopedDotHint": "モデル固有の上限が 100% に達したとき、ステータスバーに琥珀色の点を表示します。",
+    "statusBarHoverPreviewTitle": "ホバーでプレビュー",
+    "statusBarHoverPreviewHint": "マウスを重ねたときにステータスバーの概要を開きます。オフにするとクリックで開きます。"
   },
   "extensions": {
     "F0": {

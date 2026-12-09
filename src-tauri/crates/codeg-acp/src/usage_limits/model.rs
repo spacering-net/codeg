@@ -15,8 +15,11 @@ use crate::models::agent::AgentType;
 pub enum RefreshMode {
     /// On the page's interval while someone is looking.
     Auto,
-    /// Only when the user presses refresh (Antigravity: every read refreshes
-    /// the quota on Google's side).
+    /// Reads once on first look and again after the agent completes turns,
+    /// without idle timer polling (Antigravity: `agy usage` refreshes the
+    /// quota on Google's side).
+    OnActivity,
+    /// Only when the user presses refresh.
     Manual,
 }
 

@@ -482,6 +482,14 @@
         "title": "فتح الإعدادات",
         "description": "فتح نافذة الإعدادات"
       },
+      "open_usage_limits": {
+        "title": "فتح حدود الاشتراك",
+        "description": "إظهار أو إخفاء صفحة حدود الاشتراك"
+      },
+      "open_token_usage": {
+        "title": "فتح استهلاك الرموز",
+        "description": "إظهار أو إخفاء صفحة استهلاك الرموز"
+      },
       "close_current_tab": {
         "title": "إغلاق التبويب الحالي",
         "description": "إغلاق المحادثة الحالية أو تبويب الملف الحالي"
@@ -13665,6 +13673,7 @@
     "refreshAll": "تحديث الكل",
     "refresh": "تحديث",
     "refreshManual": "تحقق الآن (يحدّث الحصة مرة واحدة لدى Google)",
+    "refreshOnActivity": "تحديث (يُحدَّث تلقائيًا بعد انتهاء الأدوار أيضًا)",
     "refreshWaitSeconds": "تم التحقق للتو. أعد التحديث بعد {seconds} ث.",
     "refreshWaitMinutes": "تم التحقق للتو. أعد التحديث بعد {minutes} د.",
     "settingsTitle": "إعدادات الحدود",
@@ -13746,10 +13755,23 @@
     "summaryTitle": "حدود الاشتراك",
     "summaryLabel": "حدود الاشتراك — افتح صفحة الحدود",
     "openLimitsPage": "افتح صفحة الحدود",
+    "scopedLimitReached": "تم بلوغ حد {limits}",
     "viewAllLimits": "عرض كل الحدود",
     "composerReset": "{window} · يُعاد التعيين في {time}",
     "statusBarTitle": "إظهار ملخص في شريط الحالة",
-    "statusBarHint": "يعرض أضيق نافذتَي حدود."
+    "statusBarHint": "يعرض أضيق نافذتَي حدود.",
+    "statusBarHeadlineTitle": "قيمة شريط الحالة",
+    "statusBarHeadlineHint": "اختر نافذة الحد التي تمثل كل حساب في شريط الحالة.",
+    "statusBarHeadlineOptions": {
+      "primary": "على مستوى الحساب",
+      "highest": "أعلى حد",
+      "session": "5 ساعات",
+      "weekly": "أسبوعي"
+    },
+    "statusBarScopedDotTitle": "مؤشر الحد الفرعي للنموذج",
+    "statusBarScopedDotHint": "يعرض نقطة كهرمانية في شريط الحالة عندما يصل حد خاص بنموذج إلى 100%.",
+    "statusBarHoverPreviewTitle": "معاينة عند التمرير",
+    "statusBarHoverPreviewHint": "يفتح ملخص شريط الحالة عند تمرير الفأرة. عند إيقافه، انقر للفتح."
   },
   "extensions": {
     "F0": {

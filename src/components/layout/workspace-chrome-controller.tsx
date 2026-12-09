@@ -76,7 +76,7 @@ export function WorkspaceChromeController() {
     openBrowserTab,
     setActivePane,
   } = useWorkspaceActions()
-  const { openConversations } = useWorkbenchRoute()
+  const { routeId, setRoute, openConversations } = useWorkbenchRoute()
   const { shortcuts } = useShortcutSettings()
   // Search open-state is shared (see search-dialog-context): the trigger lives
   // in the sidebar, but this always-mounted controller owns the dialog and the
@@ -253,6 +253,40 @@ export function WorkspaceChromeController() {
         handleOpenSettings()
         return
       }
+      if (matchShortcutEvent(e, shortcuts.open_usage_limits)) {
+        if (
+          e.ctrlKey &&
+          !e.metaKey &&
+          e.target instanceof Element &&
+          e.target.closest('[data-terminal-panel-region="true"]')
+        ) {
+          return
+        }
+        e.preventDefault()
+        if (routeId === "usageLimits") {
+          openConversations()
+        } else {
+          setRoute("usageLimits")
+        }
+        return
+      }
+      if (matchShortcutEvent(e, shortcuts.open_token_usage)) {
+        if (
+          e.ctrlKey &&
+          !e.metaKey &&
+          e.target instanceof Element &&
+          e.target.closest('[data-terminal-panel-region="true"]')
+        ) {
+          return
+        }
+        e.preventDefault()
+        if (routeId === "tokenUsage") {
+          openConversations()
+        } else {
+          setRoute("tokenUsage")
+        }
+        return
+      }
 
       // Tab navigation + close. These once lived in the visible tab strips,
       // which mobile no longer mounts; owning them here keeps mod+w / mod+tab /
@@ -408,6 +442,8 @@ export function WorkspaceChromeController() {
     handleOpenFolder,
     handleOpenSettings,
     openConversations,
+    routeId,
+    setRoute,
     openNewConversationTab,
     openTab,
     openFilePreview,

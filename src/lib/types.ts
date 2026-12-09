@@ -5766,7 +5766,7 @@ export interface UsageReport {
   succeeded_at: string | null
   /** Last figures a running session reported on its own. */
   live_at: string | null
-  refresh: "auto" | "manual"
+  refresh: "auto" | "on_activity" | "manual"
   retry_at: string | null
   /** The minimum interval after the last read: a refresh pressed before this
    *  does nothing. */

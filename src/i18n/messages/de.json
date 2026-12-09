@@ -482,6 +482,14 @@
         "title": "Einstellungen öffnen",
         "description": "Öffnet das Einstellungsfenster"
       },
+      "open_usage_limits": {
+        "title": "Abo-Limits öffnen",
+        "description": "Zeigt die Seite für Abo-Limits an oder blendet sie aus"
+      },
+      "open_token_usage": {
+        "title": "Token-Verbrauch öffnen",
+        "description": "Zeigt die Seite für den Token-Verbrauch an oder blendet sie aus"
+      },
       "close_current_tab": {
         "title": "Aktuellen Tab schließen",
         "description": "Schließt den aktuellen Konversations- oder Dateitab"
@@ -13665,6 +13673,7 @@
     "refreshAll": "Alle aktualisieren",
     "refresh": "Aktualisieren",
     "refreshManual": "Jetzt prüfen (aktualisiert das Kontingent einmal bei Google)",
+    "refreshOnActivity": "Aktualisieren (wird nach Antworten auch automatisch aktualisiert)",
     "refreshWaitSeconds": "Gerade erst geprüft. In {seconds} s erneut aktualisieren.",
     "refreshWaitMinutes": "Gerade erst geprüft. In {minutes} Min. erneut aktualisieren.",
     "settingsTitle": "Limit-Einstellungen",
@@ -13746,10 +13755,23 @@
     "summaryTitle": "Abo-Limits",
     "summaryLabel": "Abo-Limits – Seite „Limits“ öffnen",
     "openLimitsPage": "Seite „Limits“ öffnen",
+    "scopedLimitReached": "{limits} erreicht",
     "viewAllLimits": "Alle Limits anzeigen",
     "composerReset": "{window} · setzt um {time} zurück",
     "statusBarTitle": "Zusammenfassung in der Statusleiste",
-    "statusBarHint": "Zeigt die zwei am stärksten ausgelasteten Limit-Fenster."
+    "statusBarHint": "Zeigt die zwei am stärksten ausgelasteten Limit-Fenster.",
+    "statusBarHeadlineTitle": "Wert in der Statusleiste",
+    "statusBarHeadlineHint": "Wähle, welches Limit-Fenster jedes Konto in der Statusleiste darstellt.",
+    "statusBarHeadlineOptions": {
+      "primary": "Kontoweit",
+      "highest": "Höchstes Limit",
+      "session": "5 Stunden",
+      "weekly": "Wöchentlich"
+    },
+    "statusBarScopedDotTitle": "Modell-Unterlimit-Punkt",
+    "statusBarScopedDotHint": "Zeigt einen bernsteinfarbenen Punkt in der Statusleiste, wenn ein modellspezifisches Limit 100 % erreicht.",
+    "statusBarHoverPreviewTitle": "Vorschau beim Überfahren",
+    "statusBarHoverPreviewHint": "Öffnet die Statusleisten-Übersicht beim Überfahren mit der Maus. Wenn deaktiviert, per Klick öffnen."
   },
   "extensions": {
     "F0": {

@@ -680,3 +680,39 @@ describe("the assistants page's keys", () => {
     expect(settings.next_assistant).toBe("alt+arrowdown")
   })
 })
+
+describe("usage navigation shortcuts", () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it("defaults open_usage_limits to Mod+Shift+L and leaves open_token_usage unbound", () => {
+    const ids = SHORTCUT_DEFINITIONS.map((definition) => definition.id)
+    expect(ids).toContain("open_usage_limits")
+    expect(ids).toContain("open_token_usage")
+    expect(DEFAULT_SHORTCUTS.open_usage_limits).toBe("mod+shift+l")
+    expect(DEFAULT_SHORTCUTS.open_token_usage).toBe("")
+    expect(
+      matchShortcutEvent(
+        keyEvent("l", { ctrlKey: true, shiftKey: true }),
+        DEFAULT_SHORTCUTS.open_usage_limits
+      )
+    ).toBe(true)
+    expect(
+      matchShortcutEvent(
+        keyEvent("l", { ctrlKey: true, shiftKey: true }),
+        DEFAULT_SHORTCUTS.open_token_usage
+      )
+    ).toBe(false)
+  })
+
+  it("yields the new open_usage_limits default if a stored profile already uses Mod+Shift+L", () => {
+    localStorage.setItem(
+      SHORTCUTS_STORAGE_KEY,
+      JSON.stringify({ toggle_search: "mod+shift+l" })
+    )
+    const settings = readShortcutSettings()
+    expect(settings.toggle_search).toBe("mod+shift+l")
+    expect(settings.open_usage_limits).toBe("")
+  })
+})

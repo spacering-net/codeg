@@ -1,16 +1,20 @@
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import en from "@/i18n/messages/en.json"
+import { setCustomAgentDisplay } from "@/lib/custom-agents"
 import type {
   ExtensionContributions,
   MountDeclarations,
 } from "@/lib/extensions/types.gen"
 import type { UsageLimitsSnapshot, UsageReport } from "@/lib/types"
 import {
+  LIMITS_HEADLINE_KEY,
+  LIMITS_HOVER_PREVIEW_KEY,
   LIMITS_READOUT_KEY,
+  LIMITS_SCOPED_DOT_KEY,
   useUsageViewPrefs,
 } from "@/lib/usage-limits/view-prefs"
 import {
@@ -123,8 +127,14 @@ describe("UsageLimitsPanel", () => {
     vi.clearAllMocks()
     localStorage.clear()
     resetExtensionsStore()
+    setCustomAgentDisplay([])
     useUsageLimitsStore.setState({ snapshot: null })
-    useUsageViewPrefs.setState({ readout: "used" })
+    useUsageViewPrefs.setState({
+      readout: "used",
+      statusBarHeadline: "primary",
+      showScopedDot: true,
+      hoverPreview: true,
+    })
     h.snapshot.mockResolvedValue(snapshot)
     h.refresh.mockResolvedValue(snapshot)
   })
@@ -217,6 +227,127 @@ describe("UsageLimitsPanel", () => {
     )
     expect(h.info).not.toHaveBeenCalled()
   })
+
+  it("titles custom multi-account reports distinctly and omits the Manual badge for on_activity cards", async () => {
+    setCustomAgentDisplay([
+      { agentType: "custom:claude-code-3", name: "Claude Code #3" },
+    ])
+    const multi: UsageLimitsSnapshot = {
+      ...snapshot,
+      reports: [
+        {
+          ...snapshot.reports[0],
+          id: "claude:main",
+          source: "claude",
+          agents: ["claude_code"],
+          account_label: "primary@example.com",
+        },
+        {
+          ...snapshot.reports[0],
+          id: "claude:slot3",
+          source: "claude",
+          agents: ["custom:claude-code-3"],
+          account_label: "team@example.com",
+        },
+        {
+          ...snapshot.reports[0],
+          id: "antigravity:1",
+          source: "antigravity",
+          agents: ["antigravity"],
+          account_label: "dev@example.com",
+          refresh: "on_activity",
+        },
+      ],
+    }
+    h.snapshot.mockResolvedValue(multi)
+    h.refresh.mockResolvedValue(multi)
+    render(withIntl(<UsageLimitsPanel />))
+    const cards = await screen.findAllByTestId("usage-limit-card")
+    expect(cards).toHaveLength(3)
+    const cardByHeading = (name: string) =>
+      cards.find((card) => within(card).queryByRole("heading", { name }))!
+    const agyCard = cardByHeading("Antigravity")
+    const claudeMainCard = cardByHeading("Claude Code")
+    const claudeSlot3Card = cardByHeading("Claude Code #3")
+    expect(claudeMainCard).toBeDefined()
+    expect(claudeSlot3Card).toBeDefined()
+    expect(agyCard).toBeDefined()
+    // Sole agent matches the heading (or canonical source agent), so the subtitle does not repeat "Used by ...".
+    expect(
+      within(claudeSlot3Card).queryByText(/Used by/)
+    ).not.toBeInTheDocument()
+    expect(within(agyCard).queryByText(/Used by/)).not.toBeInTheDocument()
+    expect(
+      within(agyCard).queryByText("Manual refresh")
+    ).not.toBeInTheDocument()
+    expect(
+      within(agyCard).getByRole("button", { name: "Refresh" })
+    ).toHaveAttribute("title", en.UsageLimits.refreshOnActivity)
+  })
+
+  it("lets the user choose the status bar figure and toggle the model sub-limit dot in limit settings", async () => {
+    const user = userEvent.setup()
+    render(withIntl(<UsageLimitsPanel />))
+    await screen.findByTestId("usage-limit-card")
+
+    await user.click(screen.getByRole("button", { name: "Limit settings" }))
+    const dialog = await screen.findByRole("dialog")
+
+    const dotSwitch = within(dialog).getByRole("switch", {
+      name: "Model sub-limit indicator",
+    })
+    expect(dotSwitch).toBeChecked()
+    expect(dotSwitch).not.toBeDisabled()
+
+    await user.click(dotSwitch)
+    expect(dotSwitch).not.toBeChecked()
+    expect(useUsageViewPrefs.getState().showScopedDot).toBe(false)
+    expect(localStorage.getItem(LIMITS_SCOPED_DOT_KEY)).toBe("false")
+
+    const hoverSwitch = within(dialog).getByRole("switch", {
+      name: "Preview on hover",
+    })
+    expect(hoverSwitch).toBeChecked()
+    await user.click(hoverSwitch)
+    expect(hoverSwitch).not.toBeChecked()
+    expect(useUsageViewPrefs.getState().hoverPreview).toBe(false)
+    expect(localStorage.getItem(LIMITS_HOVER_PREVIEW_KEY)).toBe("false")
+
+    const headlineTrigger = within(dialog).getByRole("combobox", {
+      name: "Status bar figure",
+    })
+    expect(headlineTrigger).toHaveTextContent("Account-wide")
+    await user.click(headlineTrigger)
+    await user.click(
+      await screen.findByRole("option", { name: "Highest limit" })
+    )
+    expect(useUsageViewPrefs.getState().statusBarHeadline).toBe("highest")
+    expect(localStorage.getItem(LIMITS_HEADLINE_KEY)).toBe("highest")
+    // Highest limit already displays model sub-limits directly, so the dot switch disables.
+    expect(dotSwitch).toBeDisabled()
+
+    // Cross-window storage events sync the preferences back cleanly.
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: LIMITS_HEADLINE_KEY,
+          newValue: "session",
+        })
+      )
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: LIMITS_SCOPED_DOT_KEY,
+          newValue: "true",
+        })
+      )
+    })
+    await waitFor(() => {
+      expect(useUsageViewPrefs.getState().statusBarHeadline).toBe("session")
+      expect(useUsageViewPrefs.getState().showScopedDot).toBe(true)
+    })
+    expect(dotSwitch).not.toBeDisabled()
+    expect(dotSwitch).toBeChecked()
+  })
 })
 
 describe("UsageLimitsPanel with an extension's usage source", () => {
@@ -280,7 +411,12 @@ describe("UsageLimitsPanel with an extension's usage source", () => {
     localStorage.clear()
     resetExtensionsStore()
     useUsageLimitsStore.setState({ snapshot: null })
-    useUsageViewPrefs.setState({ readout: "used" })
+    useUsageViewPrefs.setState({
+      readout: "used",
+      statusBarHeadline: "primary",
+      showScopedDot: true,
+      hoverPreview: true,
+    })
     h.snapshot.mockResolvedValue(withExtension)
     h.refresh.mockResolvedValue(withExtension)
   })
@@ -343,7 +479,12 @@ describe("ComposerUsageLimits with the session's own report", () => {
     vi.clearAllMocks()
     localStorage.clear()
     resetExtensionsStore()
-    useUsageViewPrefs.setState({ readout: "used" })
+    useUsageViewPrefs.setState({
+      readout: "used",
+      statusBarHeadline: "primary",
+      showScopedDot: true,
+      hoverPreview: true,
+    })
   })
 
   it("shows the report the session draws on", () => {

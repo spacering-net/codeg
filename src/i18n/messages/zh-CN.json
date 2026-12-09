@@ -482,6 +482,14 @@
         "title": "打开设置",
         "description": "打开设置窗口"
       },
+      "open_usage_limits": {
+        "title": "打开订阅额度",
+        "description": "显示或隐藏订阅额度页面"
+      },
+      "open_token_usage": {
+        "title": "打开 Token 用量",
+        "description": "显示或隐藏 Token 用量页面"
+      },
       "close_current_tab": {
         "title": "关闭当前标签",
         "description": "关闭当前会话或文件标签"
@@ -13665,6 +13673,7 @@
     "refreshAll": "全部刷新",
     "refresh": "刷新",
     "refreshManual": "查询（会在 Google 端刷新一次额度）",
+    "refreshOnActivity": "刷新（每轮对话后也会自动更新）",
     "refreshWaitSeconds": "刚检查过，{seconds} 秒后可再刷新。",
     "refreshWaitMinutes": "刚检查过，{minutes} 分钟后可再刷新。",
     "settingsTitle": "额度设置",
@@ -13746,10 +13755,23 @@
     "summaryTitle": "订阅额度",
     "summaryLabel": "订阅额度，点击打开额度页",
     "openLimitsPage": "打开额度页",
+    "scopedLimitReached": "已达上限：{limits}",
     "viewAllLimits": "查看全部额度",
     "composerReset": "{window} · {time} 重置",
     "statusBarTitle": "在状态栏显示摘要",
-    "statusBarHint": "显示最紧张的两个额度窗口。"
+    "statusBarHint": "显示最紧张的两个额度窗口。",
+    "statusBarHeadlineTitle": "状态栏显示额度",
+    "statusBarHeadlineHint": "选择状态栏中代表每个账号的限额窗口。",
+    "statusBarHeadlineOptions": {
+      "primary": "账号整体",
+      "highest": "最高使用率",
+      "session": "5 小时",
+      "weekly": "每周"
+    },
+    "statusBarScopedDotTitle": "模型子限额提示点",
+    "statusBarScopedDotHint": "当单个模型子限额达到 100% 时，在状态栏显示琥珀色圆点。",
+    "statusBarHoverPreviewTitle": "悬停预览",
+    "statusBarHoverPreviewHint": "鼠标悬停时打开状态栏摘要；关闭后改为点击打开。"
   },
   "extensions": {
     "F0": {

@@ -4660,6 +4660,7 @@ mod tests {
         s.usage_limits_binding = Some(crate::usage_limits::PassiveBinding {
             agent: AgentType::ClaudeCode,
             report_id: "claude:work".into(),
+            location_key: None,
             fingerprint: None,
         });
         s.apply_event(&AcpEvent::UsageLimitsReport {

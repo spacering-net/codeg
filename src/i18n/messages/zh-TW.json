@@ -482,6 +482,14 @@
         "title": "打開設定",
         "description": "打開設定視窗"
       },
+      "open_usage_limits": {
+        "title": "打開訂閱額度",
+        "description": "顯示或隱藏訂閱額度頁面"
+      },
+      "open_token_usage": {
+        "title": "打開 Token 用量",
+        "description": "顯示或隱藏 Token 用量頁面"
+      },
       "close_current_tab": {
         "title": "關閉目前分頁",
         "description": "關閉目前會話或檔案分頁"
@@ -13665,6 +13673,7 @@
     "refreshAll": "全部重新整理",
     "refresh": "重新整理",
     "refreshManual": "查詢（會在 Google 端重新整理一次額度）",
+    "refreshOnActivity": "重新整理（每輪對話後也會自動更新）",
     "refreshWaitSeconds": "剛檢查過，{seconds} 秒後可再重新整理。",
     "refreshWaitMinutes": "剛檢查過，{minutes} 分鐘後可再重新整理。",
     "settingsTitle": "額度設定",
@@ -13746,10 +13755,23 @@
     "summaryTitle": "訂閱額度",
     "summaryLabel": "訂閱額度，點擊開啟額度頁",
     "openLimitsPage": "開啟額度頁",
+    "scopedLimitReached": "已達上限：{limits}",
     "viewAllLimits": "查看全部額度",
     "composerReset": "{window} · {time} 重置",
     "statusBarTitle": "在狀態列顯示摘要",
-    "statusBarHint": "顯示最緊張的兩個額度視窗。"
+    "statusBarHint": "顯示最緊張的兩個額度視窗。",
+    "statusBarHeadlineTitle": "狀態列顯示額度",
+    "statusBarHeadlineHint": "選擇狀態列中代表每個帳號的限額視窗。",
+    "statusBarHeadlineOptions": {
+      "primary": "帳號整體",
+      "highest": "最高使用率",
+      "session": "5 小時",
+      "weekly": "每週"
+    },
+    "statusBarScopedDotTitle": "模型子限額提示點",
+    "statusBarScopedDotHint": "當單一模型子限額達到 100% 時，在狀態列顯示琥珀色圓點。",
+    "statusBarHoverPreviewTitle": "懸停預覽",
+    "statusBarHoverPreviewHint": "滑鼠懸停時開啟狀態列摘要；關閉後改為點擊開啟。"
   },
   "extensions": {
     "F0": {
