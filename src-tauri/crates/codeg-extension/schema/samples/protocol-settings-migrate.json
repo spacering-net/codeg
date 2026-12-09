@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "settings/migrate",
+  "params": {
+    "fromVersion": 1,
+    "value": {
+      "team": "a"
+    },
+    "setSecretKeys": [
+      "token"
+    ]
+  }
+}

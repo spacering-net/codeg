@@ -20,9 +20,11 @@
 
 import { useMemo } from "react"
 import { useTranslations } from "next-intl"
-import { Check, CircleAlert, Clock, X } from "lucide-react"
+import { Check, CircleAlert, Clock, PenLine, X } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { FeedbackItem } from "@/lib/types"
+import { useExtensionText } from "@/lib/extensions/text"
+import type { FeedbackItem, FeedbackRewrite } from "@/lib/types"
+import { useExtensionsStore } from "@/stores/extensions-store"
 
 interface FeedbackNotesDisplayProps {
   notes: FeedbackItem[]
@@ -42,6 +44,20 @@ export function FeedbackNotesDisplay({
   onDismiss,
 }: FeedbackNotesDisplayProps) {
   const t = useTranslations("LiveFeedback")
+  const tExt = useTranslations("extensions.X3")
+  const extensionText = useExtensionText()
+  const loadedExtensions = useExtensionsStore((s) => s.extensions)
+  // A note an extension rewrote (plan §7.3): who did, and what was typed —
+  // the note carries its original, there is nothing to ask for.
+  const rewriteLabel = (rewrite: FeedbackRewrite): string => {
+    const names = rewrite.extensions
+      .map((instance) => {
+        const extension = loadedExtensions.get(instance)
+        return (extension && extensionText(extension.title)) || instance
+      })
+      .join(", ")
+    return `${tExt("rewrittenBy", { names })} · ${tExt("originalTitle")}: ${rewrite.original}`
+  }
 
   // Stable chronological order regardless of snapshot/live arrival order
   // (`created_at` is ISO 8601, so a string compare sorts by time).
@@ -92,6 +108,16 @@ export function FeedbackNotesDisplay({
               <span className="min-w-0 flex-1 truncate text-3xs text-foreground/80">
                 {note.text}
               </span>
+              {note.rewrite ? (
+                <span
+                  role="img"
+                  className="shrink-0 text-muted-foreground"
+                  title={rewriteLabel(note.rewrite)}
+                  aria-label={rewriteLabel(note.rewrite)}
+                >
+                  <PenLine className="h-3 w-3" aria-hidden />
+                </span>
+              ) : null}
               {recoverable ? (
                 <>
                   <button

@@ -1,0 +1,122 @@
+{
+  "en": {
+    "timeline": {
+      "label": "Extension items",
+      "unavailable": "This item comes from the extension {name}, which is not enabled now.",
+      "unsupported": "The extension {name} cannot show this item now."
+    },
+    "tool": {
+      "shownBy": "Shown by the extension {name}",
+      "showOriginal": "Show original",
+      "showExtension": "Show the extension's view"
+    }
+  },
+  "zh-CN": {
+    "timeline": {
+      "label": "扩展条目",
+      "unavailable": "这条内容来自扩展 {name}，它现在没有启用。",
+      "unsupported": "扩展 {name} 现在无法显示这条内容。"
+    },
+    "tool": {
+      "shownBy": "由扩展 {name} 显示",
+      "showOriginal": "显示原始内容",
+      "showExtension": "显示扩展的视图"
+    }
+  },
+  "zh-TW": {
+    "timeline": {
+      "label": "擴充條目",
+      "unavailable": "這則內容來自擴充 {name}，它目前沒有啟用。",
+      "unsupported": "擴充 {name} 目前無法顯示這則內容。"
+    },
+    "tool": {
+      "shownBy": "由擴充 {name} 顯示",
+      "showOriginal": "顯示原始內容",
+      "showExtension": "顯示擴充的檢視"
+    }
+  },
+  "ja": {
+    "timeline": {
+      "label": "拡張機能の項目",
+      "unavailable": "この項目は拡張機能 {name} によるものですが、現在有効になっていません。",
+      "unsupported": "拡張機能 {name} は現在この項目を表示できません。"
+    },
+    "tool": {
+      "shownBy": "拡張機能 {name} による表示",
+      "showOriginal": "元の内容を表示",
+      "showExtension": "拡張機能の表示に戻す"
+    }
+  },
+  "ko": {
+    "timeline": {
+      "label": "확장 항목",
+      "unavailable": "이 항목은 확장 {name}에서 왔지만 지금은 사용 설정되어 있지 않습니다.",
+      "unsupported": "확장 {name}이(가) 지금은 이 항목을 표시할 수 없습니다."
+    },
+    "tool": {
+      "shownBy": "확장 {name}이(가) 표시함",
+      "showOriginal": "원래 내용 보기",
+      "showExtension": "확장 보기로 돌아가기"
+    }
+  },
+  "es": {
+    "timeline": {
+      "label": "Elementos de extensiones",
+      "unavailable": "Este elemento viene de la extensión {name}, que ahora no está habilitada.",
+      "unsupported": "La extensión {name} no puede mostrar este elemento ahora."
+    },
+    "tool": {
+      "shownBy": "Mostrado por la extensión {name}",
+      "showOriginal": "Mostrar original",
+      "showExtension": "Mostrar la vista de la extensión"
+    }
+  },
+  "de": {
+    "timeline": {
+      "label": "Erweiterungseinträge",
+      "unavailable": "Dieser Eintrag stammt von der Erweiterung {name}, die gerade nicht aktiviert ist.",
+      "unsupported": "Die Erweiterung {name} kann diesen Eintrag gerade nicht anzeigen."
+    },
+    "tool": {
+      "shownBy": "Angezeigt von der Erweiterung {name}",
+      "showOriginal": "Original anzeigen",
+      "showExtension": "Ansicht der Erweiterung anzeigen"
+    }
+  },
+  "fr": {
+    "timeline": {
+      "label": "Éléments d'extensions",
+      "unavailable": "Cet élément vient de l'extension {name}, qui n'est pas activée pour le moment.",
+      "unsupported": "L'extension {name} ne peut pas afficher cet élément pour le moment."
+    },
+    "tool": {
+      "shownBy": "Affiché par l'extension {name}",
+      "showOriginal": "Afficher l'original",
+      "showExtension": "Afficher la vue de l'extension"
+    }
+  },
+  "pt": {
+    "timeline": {
+      "label": "Itens de extensões",
+      "unavailable": "Este item vem da extensão {name}, que não está ativada agora.",
+      "unsupported": "A extensão {name} não consegue mostrar este item agora."
+    },
+    "tool": {
+      "shownBy": "Exibido pela extensão {name}",
+      "showOriginal": "Mostrar original",
+      "showExtension": "Mostrar a visualização da extensão"
+    }
+  },
+  "ar": {
+    "timeline": {
+      "label": "عناصر الامتدادات",
+      "unavailable": "هذا العنصر من الامتداد {name}، وهو غير مفعّل الآن.",
+      "unsupported": "لا يستطيع الامتداد {name} عرض هذا العنصر الآن."
+    },
+    "tool": {
+      "shownBy": "يعرضه الامتداد {name}",
+      "showOriginal": "عرض المحتوى الأصلي",
+      "showExtension": "عرض واجهة الامتداد"
+    }
+  }
+}

@@ -8,6 +8,7 @@
  * request: once it is answered in either place, both say so.
  */
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { CircleCheck, CircleSlash, Undo2 } from "lucide-react"
 import { toast } from "sonner"
@@ -20,6 +21,7 @@ import {
   personalAgentRespondPermission,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { permissionRefusalOf } from "@/lib/extensions/acp-compat"
 import type {
   AgentType,
   BotAvatar as AvatarValue,
@@ -78,6 +80,7 @@ export function MirrorCard({ item }: { item: MirrorItem }) {
 
 function MirrorCardBody({ item }: { item: MirrorItem }) {
   const t = useTranslations("PersonalAgent.mirror")
+  const tExt = useTranslations("extensions.X3")
   const botId = useBotId()
   const { readOnly } = usePageScope()
   const row = item.row
@@ -97,20 +100,40 @@ function MirrorCardBody({ item }: { item: MirrorItem }) {
   const forRow = num(data, "for_row")
   const refId = row.ref_id ?? ""
   const fail = (e: unknown) => toast.error(toErrorMessage(e))
+  // An answer the request did not take (plan deltas D52: an extension's
+  // answer may not settle it): the card stays, with the reason under it.
+  const [refusal, setRefusal] = useState<{
+    requestId: string
+    reason: string
+  } | null>(null)
   // What it asks, answered here — the request's own card.
   const request =
     row.kind === "permission" ? (
-      <PermissionDialog
-        permission={{
-          request_id: refId,
-          tool_call: data.tool_call ?? null,
-          options: (data.options as PermissionOptionInfo[]) ?? [],
-        }}
-        agentType={(str(data, "agent_type") as AgentType) ?? "claude_code"}
-        onRespond={(requestId, optionId) => {
-          personalAgentRespondPermission(requestId, optionId, botId).catch(fail)
-        }}
-      />
+      <>
+        <PermissionDialog
+          permission={{
+            request_id: refId,
+            tool_call: data.tool_call ?? null,
+            options: (data.options as PermissionOptionInfo[]) ?? [],
+          }}
+          agentType={(str(data, "agent_type") as AgentType) ?? "claude_code"}
+          onRespond={(requestId, optionId) => {
+            setRefusal(null)
+            personalAgentRespondPermission(requestId, optionId, botId).catch(
+              (e: unknown) => {
+                const reason = permissionRefusalOf(e)
+                if (reason === null) fail(e)
+                else setRefusal({ requestId, reason })
+              }
+            )
+          }}
+        />
+        {refusal && refusal.requestId === refId ? (
+          <p role="alert" className="text-xs break-words text-destructive">
+            {tExt("answerRefused", { reason: refusal.reason })}
+          </p>
+        ) : null}
+      </>
     ) : (
       <AskQuestionCard
         question={{

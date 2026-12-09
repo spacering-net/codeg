@@ -460,6 +460,447 @@ mod imp {
     }
 }
 
+// ── Owned process trees ─────────────────────────────────────────────────
+//
+// `hold` and `kill_tree` above end a tree by walking it after the fact, which
+// on Unix cannot find an orphan that was re-parented away. A process Codeg
+// starts for an extension (its runtime, an MCP server it declared, an agent it
+// contributes) is instead started inside a group Codeg owns from the first
+// instruction on, and ended as that group (extensions plan §5).
+
+/// Why [`spawn_owned`] could not start a process.
+#[derive(Debug, thiserror::Error)]
+pub enum SpawnOwnedError {
+    /// The operating system refused to start the program.
+    #[error("failed to start the process: {0}")]
+    Spawn(#[source] std::io::Error),
+    /// The program started, but could not be put under its own process group
+    /// (Unix) or Job Object (Windows). It has been ended again: a process
+    /// Codeg cannot end as a whole is not handed out.
+    #[error("failed to give the process its own process group or job: {0}")]
+    Group(#[source] std::io::Error),
+    #[error(transparent)]
+    Ext(#[from] codeg_extension::ExtError),
+}
+
+/// Starts `command` as the root of a process tree Codeg owns, and hands back
+/// the root with its three standard streams piped.
+///
+/// - **Unix**: the child is made the leader of a new process group
+///   (`setpgid(0, 0)` before `exec`), so everything it starts, orphans
+///   included, stays in a group [`OwnedGroup::kill`] ends with one `killpg`.
+/// - **Windows**: the child is put in a fresh Job Object created with
+///   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, right after it was created. The job
+///   handle lives in the [`OwnedGroup`]; when the last clone of it is dropped
+///   (Codeg exiting included) the system ends the whole job.
+///
+///   Tokio cannot create a process suspended, so the child runs for the few
+///   instructions between `CreateProcess` returning and
+///   `AssignProcessToJobObject`. A process it started within that window
+///   would not be in the job (plan deltas D56: accepted; nothing an extension
+///   runtime does at startup is that fast, and its later children all land in
+///   the job).
+///
+/// What the command had set for stdin, stdout and stderr is replaced by pipes,
+/// and `kill_on_drop` is set, so dropping the [`OwnedChild`] without waiting
+/// still ends the root. Environment, arguments and working directory are the
+/// caller's: an extension's runtime gets the whitelisted environment of §5 from
+/// its caller, not from here.
+///
+/// Synchronous on purpose: it is called inside
+/// `codeg_extension::gate::RevocationGate::commit`'s effect, where nothing may
+/// wait. It must run within a Tokio runtime (the pipes and the child's reaper
+/// are registered with it). It neither takes nor needs any lock.
+pub fn spawn_owned(mut command: ::tokio::process::Command) -> Result<OwnedChild, SpawnOwnedError> {
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    // The child calls `setpgid(0, 0)` between fork and exec: it leads its own
+    // group before it runs a single instruction of the program.
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().map_err(SpawnOwnedError::Spawn)?;
+    let group = match OwnedGroup::adopt(&child) {
+        Ok(group) => group,
+        Err(error) => {
+            // Not handed out: end it. `kill_on_drop` has the runtime reap it
+            // once `child` is dropped here.
+            let _ = child.start_kill();
+            return Err(SpawnOwnedError::Group(error));
+        }
+    };
+    Ok(OwnedChild {
+        stdin: child.stdin.take(),
+        stdout: child.stdout.take(),
+        stderr: child.stderr.take(),
+        child,
+        group,
+    })
+}
+
+/// A process started by [`spawn_owned`]: the root of an owned tree.
+///
+/// The pipes are public fields, like `tokio::process::Child`'s, so a transport
+/// can take them by value. [`Self::wait`] reaps the root only; the rest of the
+/// tree is ended through [`Self::group`].
+pub struct OwnedChild {
+    pub stdin: Option<::tokio::process::ChildStdin>,
+    pub stdout: Option<::tokio::process::ChildStdout>,
+    pub stderr: Option<::tokio::process::ChildStderr>,
+    child: ::tokio::process::Child,
+    group: OwnedGroup,
+}
+
+impl OwnedChild {
+    /// The root's process id, while it has not been reaped.
+    pub fn id(&self) -> Option<u32> {
+        self.child.id()
+    }
+
+    /// A handle that ends the whole tree. Cheap to clone, `Send + Sync`: take
+    /// one before moving the child into the task that waits on it, so a stop
+    /// path elsewhere can end the tree while that task keeps waiting.
+    pub fn group(&self) -> OwnedGroup {
+        self.group.clone()
+    }
+
+    /// Waits for the root to exit and reaps it. Cancel-safe.
+    pub async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.wait().await
+    }
+
+    /// The root's exit status if it has exited, without waiting.
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// The root as a plain `tokio::process::Child`, with the pipes still held
+    /// here put back on it, and the group handle. For code that already owns
+    /// a `Child` the usual way (an ACP agent's `ChildGuard`): it keeps doing
+    /// so, and ends the tree through the [`OwnedGroup`].
+    pub fn into_child(mut self) -> (::tokio::process::Child, OwnedGroup) {
+        self.child.stdin = self.stdin.take();
+        self.child.stdout = self.stdout.take();
+        self.child.stderr = self.stderr.take();
+        (self.child, self.group)
+    }
+
+    /// Ends the tree in order: [`OwnedGroup::terminate`], up to `grace` for
+    /// the root to exit, then [`OwnedGroup::kill`] and a final wait. Returns
+    /// the root's exit status. The caller sends any protocol-level `shutdown`
+    /// first; this is only the process side (§5: 2 s after `shutdown`, the
+    /// whole group or job is ended).
+    ///
+    /// Whatever the root leaves running in its group once it has exited is
+    /// killed as well. A root that had already exited is not signalled again;
+    /// its group is still swept.
+    pub async fn shutdown(
+        mut self,
+        grace: std::time::Duration,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        // A process waiting for its input to end may leave on that alone.
+        drop(self.stdin.take());
+        if let Some(status) = self.child.try_wait()? {
+            let _ = self.group.kill();
+            return Ok(status);
+        }
+        // A failed polite request is not fatal: the kill below follows.
+        let _ = self.group.terminate();
+        let status = match ::tokio::time::timeout(grace, self.child.wait()).await {
+            Ok(waited) => waited?,
+            Err(_elapsed) => {
+                self.group.kill()?;
+                self.child.wait().await?
+            }
+        };
+        // What the root left behind in its group goes with it.
+        let _ = self.group.kill();
+        Ok(status)
+    }
+}
+
+/// The whole tree of an [`OwnedChild`], as something any task can end.
+///
+/// Registered with the revocation gate as the "in flight" entry of a spawn,
+/// and in the shutdown registry, so revoking an activation or quitting Codeg
+/// ends every process the activation started, wherever the [`OwnedChild`]
+/// itself is being waited on. Neither method blocks or awaits; both are safe
+/// under a lock, including the gate's write lock.
+#[derive(Clone)]
+pub struct OwnedGroup {
+    /// The root's process id; on Unix also the process group id.
+    root_pid: u32,
+    /// The job the tree runs in. Shared by every clone; the last one to go
+    /// closes the handle, and `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ends
+    /// whatever still runs in it.
+    #[cfg(windows)]
+    job: std::sync::Arc<job::Job>,
+}
+
+impl OwnedGroup {
+    /// The group of a child that was just spawned: on Unix the group it leads
+    /// (`process_group(0)`), on Windows a new job it is assigned to.
+    fn adopt(child: &::tokio::process::Child) -> std::io::Result<Self> {
+        let root_pid = child.id().ok_or_else(|| {
+            std::io::Error::other("the process was reaped before it could be given a group")
+        })?;
+        #[cfg(unix)]
+        {
+            Ok(Self { root_pid })
+        }
+        #[cfg(windows)]
+        {
+            let process = child.raw_handle().ok_or_else(|| {
+                std::io::Error::other("the process was reaped before it could be put in a job")
+            })?;
+            let job = job::Job::kill_on_close()?;
+            job.assign(process)?;
+            Ok(Self {
+                root_pid,
+                job: std::sync::Arc::new(job),
+            })
+        }
+    }
+
+    /// The root's process id (on Unix, the group id), for logs.
+    pub fn root_pid(&self) -> u32 {
+        self.root_pid
+    }
+
+    /// Asks the whole tree to stop: `SIGTERM` to the group on Unix. Windows
+    /// has no polite signal for a job, so there it is [`Self::kill`]. A group
+    /// that has already exited is not an error.
+    pub fn terminate(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            signal_group(self.root_pid, libc::SIGTERM)
+        }
+        #[cfg(windows)]
+        {
+            self.kill()
+        }
+    }
+
+    /// Ends the whole tree now: `SIGKILL` to the group on Unix,
+    /// `TerminateJobObject` on Windows. A group that has already exited is not
+    /// an error.
+    pub fn kill(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            signal_group(self.root_pid, libc::SIGKILL)
+        }
+        #[cfg(windows)]
+        {
+            self.job.terminate()
+        }
+    }
+}
+
+/// `killpg(group, signal)`, where a group with no process left is success.
+///
+/// The group id is the root's process id. While any member of the group is
+/// alive the system does not hand that id to another process; once every
+/// member is gone a later process could in principle get it and lead a group
+/// of its own, which is why the owners stop signalling a group they know has
+/// ended. Ids 0 and 1 are refused outright: `killpg(0, …)` would signal
+/// Codeg's own group.
+#[cfg(unix)]
+fn signal_group(root_pid: u32, signal: libc::c_int) -> std::io::Result<()> {
+    let group = libc::pid_t::try_from(root_pid)
+        .ok()
+        .filter(|group| *group > 1)
+        .ok_or_else(|| std::io::Error::other(format!("not a process group id: {root_pid}")))?;
+    // SAFETY: a plain syscall on a process group id; no memory is involved.
+    let sent = unsafe { libc::killpg(group, signal) };
+    if sent == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        // No process is left in the group.
+        Some(libc::ESRCH) => Ok(()),
+        // macOS answers EPERM for a group whose remaining members are all
+        // zombies (exited, not yet reaped): nothing is left to end there
+        // either. Codeg's own children never change their credentials, so a
+        // real permission failure on them does not arise.
+        #[cfg(target_os = "macos")]
+        Some(libc::EPERM) => Ok(()),
+        _ => Err(error),
+    }
+}
+
+/// The Job Object behind a Windows [`OwnedGroup`]. Declared by hand, like the
+/// ToolHelp calls above: windows-sys has them behind
+/// `Win32_System_JobObjects`, which this workspace does not turn on (turning
+/// it on rebuilds every crate sharing windows-sys; plan deltas D56). The
+/// layouts follow `winnt.h` field for field.
+#[cfg(windows)]
+mod job {
+    use std::io;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+
+    /// `JobObjectExtendedLimitInformation`, a `JOBOBJECTINFOCLASS`.
+    const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    const LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    /// The exit code the processes of a terminated job get.
+    const TERMINATED_EXIT_CODE: u32 = 1;
+
+    /// `IO_COUNTERS`.
+    // Written for the system to read; Codeg reads none of it back.
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    /// `JOBOBJECT_BASIC_LIMIT_INFORMATION`.
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimitInformation {
+        /// `LARGE_INTEGER`.
+        per_process_user_time_limit: i64,
+        /// `LARGE_INTEGER`.
+        per_job_user_time_limit: i64,
+        /// `DWORD`.
+        limit_flags: u32,
+        /// `SIZE_T`.
+        minimum_working_set_size: usize,
+        /// `SIZE_T`.
+        maximum_working_set_size: usize,
+        /// `DWORD`.
+        active_process_limit: u32,
+        /// `ULONG_PTR`.
+        affinity: usize,
+        /// `DWORD`.
+        priority_class: u32,
+        /// `DWORD`.
+        scheduling_class: u32,
+    }
+
+    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`.
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimitInformation {
+        basic_limit_information: BasicLimitInformation,
+        io_info: IoCounters,
+        /// `SIZE_T`.
+        process_memory_limit: usize,
+        /// `SIZE_T`.
+        job_memory_limit: usize,
+        /// `SIZE_T`.
+        peak_process_memory_used: usize,
+        /// `SIZE_T`.
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(job_attributes: *const core::ffi::c_void, name: *const u16) -> HANDLE;
+        fn SetInformationJobObject(
+            job: HANDLE,
+            information_class: i32,
+            information: *const core::ffi::c_void,
+            length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) -> i32;
+        fn TerminateJobObject(job: HANDLE, exit_code: u32) -> i32;
+    }
+
+    /// A job handle, closed when dropped. Closing the last handle of a job
+    /// created by [`Job::kill_on_close`] ends every process in it.
+    pub(super) struct Job(HANDLE);
+
+    // SAFETY: a job handle is a kernel object reference, usable and closable
+    // from any thread.
+    unsafe impl Send for Job {}
+    // SAFETY: the handle is never changed after creation; the calls made with
+    // it through `&self` (`TerminateJobObject`) are thread-safe kernel calls.
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        /// A new, unnamed job whose processes are all ended once its last
+        /// handle closes.
+        pub(super) fn kill_on_close() -> io::Result<Self> {
+            // SAFETY: null attributes (default security, not inheritable) and
+            // a null name (unnamed) are both allowed; the result is a handle
+            // this module owns, or null.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = Self(handle);
+            let limits = ExtendedLimitInformation {
+                basic_limit_information: BasicLimitInformation {
+                    limit_flags: LIMIT_KILL_ON_JOB_CLOSE,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let length = u32::try_from(std::mem::size_of::<ExtendedLimitInformation>())
+                .map_err(|_| io::Error::other("job limit information too large"))?;
+            // SAFETY: a live job handle, and a pointer to an initialized
+            // structure of the class's layout and of `length` bytes, which
+            // outlives the call.
+            let set = unsafe {
+                SetInformationJobObject(
+                    job.0,
+                    EXTENDED_LIMIT_INFORMATION,
+                    (&limits as *const ExtendedLimitInformation).cast(),
+                    length,
+                )
+            };
+            if set == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(job)
+        }
+
+        /// Puts `process` (a handle the caller keeps open for the call) in
+        /// the job.
+        pub(super) fn assign(&self, process: HANDLE) -> io::Result<()> {
+            // SAFETY: a live job handle and a live process handle, borrowed
+            // for the call; neither is closed here.
+            if unsafe { AssignProcessToJobObject(self.0, process) } != 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+
+        /// Ends every process in the job. A job whose processes have all
+        /// exited is ended all the same, with success.
+        pub(super) fn terminate(&self) -> io::Result<()> {
+            // SAFETY: a live job handle; no memory is involved.
+            if unsafe { TerminateJobObject(self.0, TERMINATED_EXIT_CODE) } != 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: a handle this module created, closed exactly once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -642,5 +1083,235 @@ mod tests {
             matches!(output, kill_tree::Output::Killed { process_id, .. } if *process_id == ping)
         });
         assert!(killed, "{outputs:?}");
+    }
+
+    // ── spawn_owned (R1) ──
+
+    /// A shell running `script`: `/bin/sh -c` on Unix, `cmd /d /c` on
+    /// Windows.
+    fn shell(script: &str) -> tokio::process::Command {
+        #[cfg(unix)]
+        {
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command.arg("-c").arg(script);
+            command
+        }
+        #[cfg(windows)]
+        {
+            let mut command = tokio::process::Command::new("cmd");
+            command.args(["/d", "/c", script]);
+            command
+        }
+    }
+
+    /// How long a test waits for something a process does before failing.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+    #[tokio::test]
+    async fn spawn_owned_pipes_all_three_streams() {
+        use std::process::Stdio;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[cfg(unix)]
+        let mut command = shell("cat; echo err >&2");
+        #[cfg(windows)]
+        let mut command = shell("findstr x & (echo err) 1>&2");
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = super::spawn_owned(command).expect("spawn");
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+
+        stdin.write_all(b"x marks\n").await.expect("write stdin");
+        drop(stdin);
+        let mut out = String::new();
+        tokio::time::timeout(PATIENCE, stdout.read_to_string(&mut out))
+            .await
+            .expect("stdout ends")
+            .expect("read stdout");
+        let mut err = String::new();
+        tokio::time::timeout(PATIENCE, stderr.read_to_string(&mut err))
+            .await
+            .expect("stderr ends")
+            .expect("read stderr");
+        let status = tokio::time::timeout(PATIENCE, child.wait())
+            .await
+            .expect("the child exits")
+            .expect("wait");
+        assert!(status.success(), "{status}");
+        assert_eq!(out.trim(), "x marks");
+        assert_eq!(err.trim(), "err");
+    }
+
+    #[tokio::test]
+    async fn spawn_owned_kill_ends_an_orphaned_grandchild() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+        // The root starts a long-running child that inherits its stdout, says
+        // so, and exits; the child is re-parented away from it (to init or
+        // launchd on Unix).
+        #[cfg(unix)]
+        let command = shell("sleep 60 & echo $!");
+        #[cfg(windows)]
+        let command = shell("start /b ping -n 60 127.0.0.1 & echo started");
+        let mut child = super::spawn_owned(command).expect("spawn");
+        let group = child.group();
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let status = tokio::time::timeout(PATIENCE, child.wait())
+            .await
+            .expect("the root exits")
+            .expect("wait");
+        assert!(status.success(), "{status}");
+        drop(child);
+
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        tokio::time::timeout(PATIENCE, reader.read_line(&mut line))
+            .await
+            .expect("the root's line")
+            .expect("read");
+        #[cfg(unix)]
+        {
+            let grandchild: libc::pid_t = line.trim().parse().expect("the grandchild's pid");
+            // SAFETY: signal 0 only asks whether the process exists; no
+            // memory is involved.
+            let alive = unsafe { libc::kill(grandchild, 0) } == 0;
+            assert!(alive, "the orphaned grandchild should still run");
+        }
+
+        group.kill().expect("kill the group");
+        // The pipe ends only once every process holding it has: the orphan
+        // was in the group (Unix) or the job (Windows).
+        let mut rest = Vec::new();
+        tokio::time::timeout(PATIENCE, reader.read_to_end(&mut rest))
+            .await
+            .expect("the orphaned grandchild was ended")
+            .expect("read");
+    }
+
+    #[tokio::test]
+    async fn spawn_owned_group_handle_ends_the_tree_from_another_task() {
+        use tokio::io::AsyncReadExt;
+
+        #[cfg(unix)]
+        let command = shell("sleep 60; echo never");
+        #[cfg(windows)]
+        let command = shell("ping -n 60 127.0.0.1 & echo never");
+        let mut child = super::spawn_owned(command).expect("spawn");
+        let group = child.group();
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+
+        let waiter = tokio::spawn(async move { child.wait().await });
+        let killer = tokio::spawn(async move { group.kill() });
+        killer
+            .await
+            .expect("the killing task")
+            .expect("kill the group");
+
+        let status = tokio::time::timeout(PATIENCE, waiter)
+            .await
+            .expect("the waiting task's wait returns")
+            .expect("the waiting task")
+            .expect("wait");
+        assert!(!status.success(), "{status}");
+        let mut rest = String::new();
+        tokio::time::timeout(PATIENCE, stdout.read_to_string(&mut rest))
+            .await
+            .expect("no process of the tree holds stdout")
+            .expect("read");
+        assert!(!rest.contains("never"), "{rest}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_owned_shutdown_escalates_after_the_grace_period() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::time::{Duration, Instant};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        /// Starts `script` and waits for it to print its first line, so its
+        /// signal dispositions are in place.
+        async fn started(
+            script: &str,
+        ) -> (super::OwnedChild, BufReader<tokio::process::ChildStdout>) {
+            let mut child = super::spawn_owned(shell(script)).expect("spawn");
+            let mut reader = BufReader::new(child.stdout.take().expect("stdout is piped"));
+            let mut line = String::new();
+            tokio::time::timeout(PATIENCE, reader.read_line(&mut line))
+                .await
+                .expect("the script starts")
+                .expect("read");
+            assert_eq!(line.trim(), "ready");
+            (child, reader)
+        }
+
+        // Ignores SIGTERM (and so does the `sleep` it runs, which inherits
+        // the ignored disposition): only the kill ends it.
+        let grace = Duration::from_millis(500);
+        let (stubborn, _output) = started("trap '' TERM; echo ready; sleep 60").await;
+        let began = Instant::now();
+        let status = tokio::time::timeout(PATIENCE, stubborn.shutdown(grace))
+            .await
+            .expect("shutdown returns")
+            .expect("shutdown");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "{status}");
+        assert!(began.elapsed() >= grace);
+
+        // Leaves on SIGTERM: never killed.
+        let (polite, _output) = started("echo ready; sleep 60").await;
+        let status = tokio::time::timeout(PATIENCE, polite.shutdown(PATIENCE))
+            .await
+            .expect("shutdown returns")
+            .expect("shutdown");
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+    }
+
+    #[tokio::test]
+    async fn spawn_owned_terminate_and_kill_tolerate_an_exited_group() {
+        let mut child = super::spawn_owned(shell("exit 0")).expect("spawn");
+        let group = child.group();
+        let status = tokio::time::timeout(PATIENCE, child.wait())
+            .await
+            .expect("the child exits")
+            .expect("wait");
+        assert!(status.success(), "{status}");
+        drop(child);
+
+        group
+            .terminate()
+            .expect("terminating an exited group is not an error");
+        group
+            .kill()
+            .expect("killing an exited group is not an error");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn spawn_owned_dropping_the_last_group_handle_ends_the_job() {
+        use tokio::io::AsyncReadExt;
+
+        // The root leaves `ping` running in the job, holding stdout, and
+        // exits.
+        let mut child = super::spawn_owned(shell("start /b ping -n 60 127.0.0.1 & echo started"))
+            .expect("spawn");
+        let group = child.group();
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let status = tokio::time::timeout(PATIENCE, child.wait())
+            .await
+            .expect("the root exits")
+            .expect("wait");
+        assert!(status.success(), "{status}");
+
+        // No handle of the job is left: the system ends what runs in it.
+        drop(child);
+        drop(group);
+        let mut rest = Vec::new();
+        tokio::time::timeout(PATIENCE, stdout.read_to_end(&mut rest))
+            .await
+            .expect("closing the job ended the process left in it")
+            .expect("read");
     }
 }

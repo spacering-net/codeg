@@ -1,0 +1,182 @@
+{
+  "en": {
+    "experimental": {
+      "title": "Experimental",
+      "description": "Features still being built. They may change or go away in later versions.",
+      "extensions": {
+        "title": "Extensions",
+        "description": "Install extensions that add panels, commands, hooks and agent tools. On by default; turning it off stops every extension."
+      },
+      "saveFailed": "Could not save the setting"
+    },
+    "permission": {
+      "answerRefused": "The answer was not accepted"
+    },
+    "panel": {
+      "unavailable": "This panel is not available right now.",
+      "needsNewerCodeg": "This panel needs a newer version of Codeg."
+    }
+  },
+  "zh-CN": {
+    "experimental": {
+      "title": "实验性",
+      "description": "仍在开发中的功能，以后的版本可能会调整或移除。",
+      "extensions": {
+        "title": "扩展",
+        "description": "安装扩展，为 Codeg 增加面板、命令、钩子和智能体工具。默认开启；关闭后所有扩展都会停止。"
+      },
+      "saveFailed": "设置没有保存"
+    },
+    "permission": {
+      "answerRefused": "这次应答没有生效"
+    },
+    "panel": {
+      "unavailable": "这个面板现在不可用。",
+      "needsNewerCodeg": "这个面板需要更新版本的 Codeg。"
+    }
+  },
+  "zh-TW": {
+    "experimental": {
+      "title": "實驗性",
+      "description": "仍在開發中的功能，之後的版本可能會調整或移除。",
+      "extensions": {
+        "title": "擴充",
+        "description": "安裝擴充，為 Codeg 增加面板、命令、鉤子和智慧體工具。預設開啟；關閉後所有擴充都會停止。"
+      },
+      "saveFailed": "設定沒有儲存"
+    },
+    "permission": {
+      "answerRefused": "這次應答沒有生效"
+    },
+    "panel": {
+      "unavailable": "這個面板現在無法使用。",
+      "needsNewerCodeg": "這個面板需要較新版本的 Codeg。"
+    }
+  },
+  "ja": {
+    "experimental": {
+      "title": "試験的機能",
+      "description": "開発中の機能です。今後のバージョンで変更または削除される可能性があります。",
+      "extensions": {
+        "title": "拡張機能",
+        "description": "パネル、コマンド、フック、エージェントツールを追加する拡張機能をインストールできます。既定ではオンです。オフにするとすべての拡張機能が停止します。"
+      },
+      "saveFailed": "設定を保存できませんでした"
+    },
+    "permission": {
+      "answerRefused": "この応答は受け付けられませんでした"
+    },
+    "panel": {
+      "unavailable": "このパネルは現在利用できません。",
+      "needsNewerCodeg": "このパネルには新しいバージョンの Codeg が必要です。"
+    }
+  },
+  "ko": {
+    "experimental": {
+      "title": "실험적 기능",
+      "description": "아직 개발 중인 기능입니다. 이후 버전에서 바뀌거나 없어질 수 있습니다.",
+      "extensions": {
+        "title": "확장",
+        "description": "패널, 명령, 훅, 에이전트 도구를 추가하는 확장을 설치합니다. 기본값은 켜짐이며, 끄면 모든 확장이 중지됩니다."
+      },
+      "saveFailed": "설정을 저장하지 못했습니다"
+    },
+    "permission": {
+      "answerRefused": "이 응답은 적용되지 않았습니다"
+    },
+    "panel": {
+      "unavailable": "이 패널은 지금 사용할 수 없습니다.",
+      "needsNewerCodeg": "이 패널을 사용하려면 최신 버전의 Codeg가 필요합니다."
+    }
+  },
+  "es": {
+    "experimental": {
+      "title": "Experimental",
+      "description": "Funciones aún en desarrollo. Pueden cambiar o desaparecer en versiones futuras.",
+      "extensions": {
+        "title": "Extensiones",
+        "description": "Instala extensiones que añaden paneles, comandos, hooks y herramientas para agentes. Activado de forma predeterminada; al desactivarlo se detienen todas las extensiones."
+      },
+      "saveFailed": "No se pudo guardar el ajuste"
+    },
+    "permission": {
+      "answerRefused": "La respuesta no se aceptó"
+    },
+    "panel": {
+      "unavailable": "Este panel no está disponible ahora.",
+      "needsNewerCodeg": "Este panel necesita una versión más reciente de Codeg."
+    }
+  },
+  "de": {
+    "experimental": {
+      "title": "Experimentell",
+      "description": "Funktionen, die noch entwickelt werden. Sie können sich in späteren Versionen ändern oder entfallen.",
+      "extensions": {
+        "title": "Erweiterungen",
+        "description": "Erweiterungen installieren, die Panels, Befehle, Hooks und Agent-Werkzeuge hinzufügen. Standardmäßig an; beim Ausschalten werden alle Erweiterungen beendet."
+      },
+      "saveFailed": "Die Einstellung konnte nicht gespeichert werden"
+    },
+    "permission": {
+      "answerRefused": "Die Antwort wurde nicht angenommen"
+    },
+    "panel": {
+      "unavailable": "Dieses Panel ist gerade nicht verfügbar.",
+      "needsNewerCodeg": "Dieses Panel benötigt eine neuere Version von Codeg."
+    }
+  },
+  "fr": {
+    "experimental": {
+      "title": "Expérimental",
+      "description": "Fonctionnalités encore en développement. Elles peuvent changer ou disparaître dans les prochaines versions.",
+      "extensions": {
+        "title": "Extensions",
+        "description": "Installer des extensions qui ajoutent des panneaux, des commandes, des hooks et des outils pour les agents. Activé par défaut ; le désactiver arrête toutes les extensions."
+      },
+      "saveFailed": "Impossible d’enregistrer le réglage"
+    },
+    "permission": {
+      "answerRefused": "La réponse n’a pas été acceptée"
+    },
+    "panel": {
+      "unavailable": "Ce panneau n’est pas disponible pour le moment.",
+      "needsNewerCodeg": "Ce panneau nécessite une version plus récente de Codeg."
+    }
+  },
+  "pt": {
+    "experimental": {
+      "title": "Experimental",
+      "description": "Recursos ainda em desenvolvimento. Podem mudar ou ser removidos em versões futuras.",
+      "extensions": {
+        "title": "Extensões",
+        "description": "Instale extensões que adicionam painéis, comandos, hooks e ferramentas para agentes. Ativado por padrão; ao desativar, todas as extensões param."
+      },
+      "saveFailed": "Não foi possível salvar a configuração"
+    },
+    "permission": {
+      "answerRefused": "A resposta não foi aceita"
+    },
+    "panel": {
+      "unavailable": "Este painel não está disponível agora.",
+      "needsNewerCodeg": "Este painel precisa de uma versão mais recente do Codeg."
+    }
+  },
+  "ar": {
+    "experimental": {
+      "title": "تجريبي",
+      "description": "ميزات ما زالت قيد التطوير، وقد تتغير أو تُزال في الإصدارات القادمة.",
+      "extensions": {
+        "title": "الامتدادات",
+        "description": "ثبّت امتدادات تضيف لوحات وأوامر وخطافات وأدوات للوكلاء. مفعّل افتراضيًا؛ وعند تعطيله تتوقف كل الامتدادات."
+      },
+      "saveFailed": "تعذّر حفظ الإعداد"
+    },
+    "permission": {
+      "answerRefused": "لم تُقبل الإجابة"
+    },
+    "panel": {
+      "unavailable": "هذه اللوحة غير متاحة الآن.",
+      "needsNewerCodeg": "تحتاج هذه اللوحة إلى إصدار أحدث من ⁦Codeg⁩."
+    }
+  }
+}

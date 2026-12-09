@@ -7837,7 +7837,8 @@
       "mcp": "MCP",
       "skills": "技能",
       "plugins": "外掛",
-      "packs": "技能包"
+      "packs": "技能包",
+      "extensions": "擴充"
     },
     "updatesAvailable": "{count, number} 項可更新",
     "updateCheck": {
@@ -7882,6 +7883,7 @@
         "assistant": "助手",
         "connector": "連接器",
         "plugin": "外掛",
+        "extension": "擴充",
         "unknown": "未知類別"
       },
       "filters": {
@@ -9526,6 +9528,9 @@
         "uninstallBody": "這會移除 OfficeCLI 程式，為所有智能體停用辦公技能，並從 Codeg 的儲存庫中刪除它們。在智能體那邊改過的副本會維持原樣。",
         "keep": "保留"
       }
+    },
+    "extensions": {
+      "refresh": "重新讀取擴充"
     },
     "skillInstall": {
       "actions": {
@@ -13745,5 +13750,726 @@
     "composerReset": "{window} · {time} 重置",
     "statusBarTitle": "在狀態列顯示摘要",
     "statusBarHint": "顯示最緊張的兩個額度視窗。"
+  },
+  "extensions": {
+    "F0": {
+      "experimental": {
+        "title": "實驗性",
+        "description": "仍在開發中的功能，之後的版本可能會調整或移除。",
+        "extensions": {
+          "title": "擴充",
+          "description": "安裝擴充，為 Codeg 增加面板、命令、鉤子和智慧體工具。預設開啟；關閉後所有擴充都會停止。"
+        },
+        "saveFailed": "設定沒有儲存"
+      },
+      "permission": {
+        "answerRefused": "這次應答沒有生效"
+      },
+      "panel": {
+        "unavailable": "這個面板現在無法使用。",
+        "needsNewerCodeg": "這個面板需要較新版本的 Codeg。"
+      }
+    },
+    "FR": {
+      "loading": "正在載入面板…",
+      "loadFailed": "無法載入此面板",
+      "retry": "重試",
+      "revoked": "擴充已停用、更新或重新載入，此面板已關閉。",
+      "openInBrowser": {
+        "title": "請在瀏覽器中開啟此工作區",
+        "description": "在 Windows 上，桌面視窗暫時無法為遠端工作區顯示這個擴充面板。請在瀏覽器中開啟此工作區來使用它。"
+      },
+      "stalled": {
+        "title": "此面板還沒有連上 Codeg",
+        "description": "它的頁面在 {seconds} 秒內沒有開啟與 Codeg 的連線。不使用這個連線的面板可以忽略此提示。",
+        "proxyHint": "如果 Codeg 前面有認證代理（例如 Cloudflare Access），代理可能擋下了面板的檔案。請讓代理對 {path} 的 GET 請求免登入放行：每個請求都帶著自己的短期存取權杖，回應也是沙箱化的。",
+        "dismiss": "關閉提示"
+      }
+    },
+    "U1": {
+      "common": {
+        "cancel": "取消",
+        "close": "關閉",
+        "done": "完成",
+        "loading": "正在讀取…"
+      },
+      "section": {
+        "search": {
+          "label": "搜尋擴充",
+          "placeholder": "依名稱或 id 搜尋"
+        },
+        "install": {
+          "button": "安裝擴充",
+          "fromSource": "從來源安裝…",
+          "fromSourceHint": "npm · GitHub · 目錄 · URL",
+          "devFolder": "載入本機資料夾（開發）…",
+          "sources": "擴充來源…",
+          "sourcesHint": "索引 · registry"
+        },
+        "groups": {
+          "official": "官方擴充中心",
+          "selfInstalled": "自行安裝",
+          "dev": "本機開發"
+        },
+        "empty": {
+          "title": "還沒有擴充",
+          "hint": "從來源安裝一個、載入正在開發的資料夾，或到「探索」裡找。",
+          "discover": "前往探索頁"
+        },
+        "noMatch": "沒有擴充符合「{query}」",
+        "pick": "選一個擴充查看詳情",
+        "loadFailed": "讀取擴充清單失敗。",
+        "refreshFailed": "重新讀取擴充清單失敗：{message}",
+        "unsupported": "這個 Codeg 後端還不支援擴充，更新後才能使用。",
+        "retry": "重試"
+      },
+      "row": {
+        "version": "v{version}",
+        "dev": "dev",
+        "approved": "已核准",
+        "updateTo": "可更新到 {version}",
+        "updateAvailable": "有更新"
+      },
+      "rowActions": {
+        "confirmDev": "去確認",
+        "repair": "去修復",
+        "restart": "重新啟動",
+        "reinstall": "重新安裝",
+        "update": "更新"
+      },
+      "source": {
+        "official": "官方擴充中心",
+        "approved": "維護者已核准此修訂",
+        "notApproved": "未獲核准",
+        "notReviewed": "未經官方審核",
+        "npm": "來自 npm",
+        "github": "來自 GitHub",
+        "directory": "來自本機目錄",
+        "archive": "來自連結",
+        "index": "來自索引 {name}",
+        "dev": "本機開發",
+        "other": "來自 {kind}"
+      },
+      "status": {
+        "pendingCleanup": "正在清理…",
+        "switching": "正在切換…",
+        "switchingTo": "正在更新到 {version}…",
+        "stopping": "正在停止…",
+        "suspended": {
+          "itemUnavailable": "官方已下架",
+          "revisionWithdrawn": "官方已撤回此修訂",
+          "approvalWithdrawn": "官方已撤回核准",
+          "advisory": "官方已暫停此修訂（公告 {id}）",
+          "other": "官方已暫停此修訂"
+        },
+        "tampered": "檔案被改動，請重新安裝",
+        "needsNewerCodeg": "需要 Codeg {required}",
+        "unsupportedPlatform": "不支援這個平台",
+        "pausedForDevLink": "已暫停 · 本機開發連結中",
+        "disabled": "已停用",
+        "settingsNeedRepair": "設定需要修復",
+        "needsNode": "需要 Node.js {required}",
+        "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
+        "errored": "出錯：{message}",
+        "unknown": "未知狀態"
+      },
+      "runtime": {
+        "notRunning": "未執行",
+        "starting": "正在啟動…",
+        "running": "執行中",
+        "restarting": "正在重新啟動（第 {attempt} 次）",
+        "stopping": "正在停止…",
+        "errored": "出錯：{message}",
+        "needsNode": "需要 Node.js {required}",
+        "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
+        "unknown": "未知狀態"
+      },
+      "mode": {
+        "resident": "常駐",
+        "onDemand": "按需"
+      },
+      "highImpact": {
+        "label": "需要留意",
+        "runsCode": "執行程式碼",
+        "answersPermissions": "可自動回應權限",
+        "rewritesPrompts": "可改寫提示詞",
+        "addsAgentTools": "為智慧體加工具"
+      },
+      "capabilities": {
+        "conversationsRead": "讀取對話",
+        "conversationsWrite": "新建對話、傳送提示詞",
+        "permissionsRespond": "回應權限請求",
+        "foldersRead": "讀取資料夾和 git 狀態",
+        "tasksRead": "讀取看板任務",
+        "tasksWrite": "新建、啟動、取消看板任務",
+        "automationsRead": "讀取自動化",
+        "automationsWrite": "執行和修改自動化",
+        "notify": "傳送通知",
+        "agentsRead": "讀取智慧體清單",
+        "usageRead": "讀取用量",
+        "hooksSession": "鉤子：對話開啟之前",
+        "hooksPrompt": "鉤子：提示詞送出之前",
+        "hooksPermission": "鉤子：權限請求",
+        "hooksHostTool": "鉤子：寫入檔案、開啟終端機之前",
+        "eventsSession": "事件：對話",
+        "eventsTurn": "事件：回合",
+        "eventsTool": "事件：工具呼叫",
+        "eventsPermission": "事件：權限請求和回應",
+        "eventsTask": "事件：看板任務",
+        "eventsAutomation": "事件：自動化執行",
+        "eventsGit": "事件：提交和推送",
+        "eventsConversation": "事件：對話變化",
+        "timelineWrite": "在對話時間軸中加入項目",
+        "hooksWorkspace": "鉤子：建立工作樹、開啟資料夾、新建對話之前",
+        "eventsWorkspace": "事件：工作區、工作樹和新對話"
+      },
+      "hooks": {
+        "sessionOpen": "對話開啟之前：可以啟用、停用它的 MCP，追加指令",
+        "prompt": "提示詞送出之前：可以改寫、追加或攔下提示詞，包括你親手輸入的",
+        "permission": "權限請求：可以替你允許或拒絕智慧體的操作",
+        "hostTool": "寫入檔案、開啟終端機之前：可以攔下 Codeg 代智慧體執行的操作",
+        "worktreeCreate": "建立工作樹之前：可以換個位置或攔下",
+        "workspaceOpen": "開啟資料夾之前：可以換個路徑或攔下",
+        "conversationCreate": "新建對話之前：可以替它命名"
+      },
+      "surfaces": {
+        "runtime": "背景程序",
+        "frameUi": "網頁面板",
+        "mcp": "MCP server",
+        "agents": "智慧體",
+        "tools": "給智慧體的工具"
+      },
+      "grants": {
+        "none": "除了顯示它貢獻的內容，沒有要求其他權限。",
+        "capabilities": "權限",
+        "hooks": "鉤子",
+        "events": "事件",
+        "execution": "執行方式",
+        "mcp": "MCP server",
+        "agents": "智慧體",
+        "tools": "給智慧體的工具",
+        "envKeys": "環境變數：{keys}",
+        "eventItem": "事件 {name}",
+        "mcpItem": "MCP server {id}",
+        "agentItem": "智慧體 {id}",
+        "toolItem": "工具 {id}",
+        "otherItem": "其他權限"
+      },
+      "grantChanges": {
+        "added": "新增",
+        "changed": "有變化",
+        "removed": "移除",
+        "newHighImpact": "新增的需要留意的能力",
+        "none": "權限沒變，程式碼更新了。"
+      },
+      "actions": {
+        "enabled": "已啟用",
+        "disabled": "已停用",
+        "settings": "設定",
+        "logs": "日誌",
+        "more": "更多",
+        "restart": "重新啟動",
+        "checkUpdates": "檢查更新",
+        "update": "更新",
+        "replaceSource": "替換來源…",
+        "uninstall": "解除安裝…",
+        "unlink": "解除連結",
+        "upToDate": "已是最新版本（{version}）",
+        "previewFailed": "準備預覽失敗",
+        "noRecordedSource": "沒有記錄可以重新安裝的來源。",
+        "enableFailed": "啟用擴充失敗",
+        "disableFailed": "停用擴充失敗",
+        "restartFailed": "重新啟動擴充失敗",
+        "replaceMismatch": "這個來源裡是 {found}，不是 {expected}，沒有做任何變更。"
+      },
+      "detail": {
+        "back": "擴充",
+        "loadFailed": "讀取這個擴充失敗。",
+        "source": "來源",
+        "from": "來自",
+        "srnItem": "條目 {ref} · 修訂號 {revision}",
+        "integrity": {
+          "label": "狀態",
+          "intact": "與安裝時一致",
+          "tampered": "檔案被改動，請重新安裝",
+          "notChecked": "未檢查：本機開發的資料夾隨時在變",
+          "treeHash": "樹雜湊 {hash}"
+        },
+        "updates": {
+          "label": "更新",
+          "checking": "正在檢查…",
+          "failed": "檢查失敗：{message}",
+          "never": "還沒檢查過",
+          "upToDate": "已是最新版本",
+          "available": "有更新",
+          "availableVersion": "可更新到 {version}",
+          "pinned": "寫的是確切版本，不提示更新",
+          "notChecked": "這種來源不檢查更新",
+          "unknown": "未知結果",
+          "checkedAt": "{time}檢查過",
+          "checkNow": "立即檢查"
+        },
+        "grants": "它能做什麼",
+        "grantsHint": "安裝時你同意過的範圍",
+        "contrib": {
+          "title": "貢獻",
+          "none": "介面上沒有貢獻，只在背景工作。",
+          "panel": "面板「{title}」",
+          "frameNote": "{where} · 網頁面板",
+          "placement": {
+            "workspace": "工作區側面板",
+            "page": "全頁"
+          },
+          "nav": "側欄入口「{title}」",
+          "navBadge": "帶計數徽章",
+          "command": "命令「{title}」",
+          "tools": "給智慧體的工具 {count} 個",
+          "statusBar": "狀態列 {count} 項",
+          "mcp": "MCP server {id}",
+          "agent": "智慧體「{name}」",
+          "theme": "主題「{title}」",
+          "terminalTheme": "終端機配色「{title}」",
+          "quickMessage": "快捷訊息「{title}」",
+          "automation": "自動化範本「{title}」",
+          "settings": "設定 {count} 項"
+        },
+        "more": "其他",
+        "settingsLabel": "設定",
+        "settingsSummary": "{count} 項{secrets, plural, =0 {} other {，其中 # 個金鑰}}",
+        "noSettings": "沒有設定項",
+        "data": "資料",
+        "installedAt": "安裝於"
+      },
+      "install": {
+        "title": "安裝擴充",
+        "sourceLabel": "來源",
+        "placeholder": "npm:@scope/name、github:owner/repo、目錄路徑或壓縮檔 URL",
+        "recognizing": "正在辨識…",
+        "preview": "預覽",
+        "previewing": "正在準備預覽…",
+        "previewFailed": "這個來源無法預覽",
+        "githubAnonymous": "這個主機沒有登入 GitHub 帳號，以匿名存取，會受 GitHub 的頻率限制；私有儲存庫必須登入。",
+        "githubProblem": "這個主機的 GitHub 帳號無法使用：{problem}",
+        "kinds": {
+          "npm": "npm 套件",
+          "github": "GitHub · 預設分支",
+          "githubRef": "GitHub · {ref}",
+          "dir": "本機目錄",
+          "archive": "壓縮檔 URL",
+          "srn": "官方擴充中心",
+          "index": "索引條目",
+          "other": "來源"
+        },
+        "notes": {
+          "npmExact": "寫了確切版本，之後不提示更新。",
+          "npmTag": "安裝「{tag}」，之後依它提示更新。",
+          "githubDefault": "沒寫 ref：最新 Release 裡有 codeg-extension.zip 就用它，否則用預設分支的最新提交，之後有新提交時提示更新。",
+          "githubRef": "安裝這個 ref 指向的版本。",
+          "dir": "會把這個目錄複製成一份快照再安裝，之後改目錄裡的檔案不影響已安裝的這份。想邊改邊用，請用「載入本機資料夾（開發）」。",
+          "archive": "以這次下載算出的雜湊為準並固定下來。",
+          "archivePinned": "下載的內容必須和給出的雜湊一致。"
+        },
+        "formats": {
+          "title": "支援的寫法",
+          "npm": "npm:@scope/pkg、npm:@scope/pkg@1.2.3、npm:pkg@next，不帶前綴的套件名稱也認得",
+          "github": "github:owner/repo[/子目錄][#ref]，或貼上 https://github.com/owner/repo/tree/…",
+          "dir": "Codeg 後端那台機器上的絕對路徑，會複製成快照",
+          "archive": "https://…/x.zip 或 .tgz（http 也可以），可帶 #sha256=…"
+        }
+      },
+      "preview": {
+        "title": {
+          "install": "安裝 {title}",
+          "update": "更新 {title}",
+          "replaceSource": "替換 {title} 的來源",
+          "reinstall": "重新安裝 {title}"
+        },
+        "confirm": {
+          "install": "安裝",
+          "update": "同意並更新",
+          "replaceSource": "同意並替換",
+          "reinstall": "重新安裝"
+        },
+        "notNow": "暫不",
+        "repreview": "重新預覽",
+        "source": "來源",
+        "replace": {
+          "title": "來源",
+          "from": "現在",
+          "to": "換成",
+          "keeps": "資料目錄、設定和設定裡的金鑰都保留。保留的設定先依新版本的 schema 校驗，通不過又無法遷移時，擴充停在「設定需要修復」。"
+        },
+        "versionChange": "版本 {from} → {to}",
+        "agreeAgain": "需要你重新同意：權限或程式碼有變化。不同意就保持現在的版本。",
+        "runsCode": {
+          "title": "會執行程式碼。",
+          "body": "它在 Codeg 後端那台機器上以你的身分執行程序。Codeg 只依下面的範圍回應它的呼叫，但這不是隔離：它的程序能存取你能存取的檔案。請只安裝你信任的來源。"
+        },
+        "attention": "需要留意",
+        "changes": "權限變化",
+        "grants": "它要求的權限",
+        "notes": "說明",
+        "fingerprint": "同意指紋 {hash}",
+        "failed": "沒有安裝。",
+        "refused": {
+          "previewExpired": "預覽已過期，請重新預覽。",
+          "consentMismatch": "要安裝的內容已經和你看到的不一樣，請重新預覽。",
+          "recordChanged": "預覽之後這個擴充被改動過，請重新預覽。",
+          "selectorMoved": "按「安裝」時來源已經變了，所以沒有安裝。請重新預覽。",
+          "busy": "這個擴充正在進行另一項操作，請稍後再試。"
+        },
+        "installed": "已安裝 {title}",
+        "updated": "{title} 已更新到 {version}",
+        "settingsNeedRepair": "{title} 的設定需要修復，修好後才會啟用"
+      },
+      "uninstall": {
+        "title": "解除安裝 {title}？",
+        "removes": "會刪除擴充檔案、它的資料目錄、設定和設定裡的金鑰。",
+        "removesWithSize": "會刪除擴充檔案、它的資料目錄（{size}）、設定和設定裡的金鑰。",
+        "afterwards": "側欄入口和面板立即撤下；正在執行的對話裡再呼叫它的工具，會收到「擴充已停用，請新開對話」；歷史對話照常可讀。",
+        "confirm": "解除安裝",
+        "failed": "沒有解除安裝。",
+        "done": "已解除安裝 {title}"
+      },
+      "settings": {
+        "title": "{title} · 設定",
+        "autoAnswer": "自動回應權限",
+        "autoAnswerHint": "允許這個擴充替你回應智慧體的權限請求（鉤子和 permissions/respond 都算）。關掉後它的決定一律不生效，請求照常交給你。由 Codeg 提供。",
+        "autoAnswerFailed": "變更自動回應權限失敗"
+      },
+      "logs": {
+        "title": "日誌 · {title}",
+        "runtimeWithPid": "{runtime} · pid {pid}",
+        "filter": "篩選",
+        "all": "全部",
+        "warnings": "警告",
+        "errors": "錯誤",
+        "follow": "跟隨",
+        "copy": "複製",
+        "copied": "已複製日誌",
+        "copyFailed": "複製日誌失敗",
+        "label": "日誌內容",
+        "empty": "還沒有日誌。",
+        "gap": "這些行之前有一部分被捨棄了：只保留最近的行。",
+        "failed": "讀取日誌失敗。",
+        "retention": "記憶體裡保留最近 500 行（256 KB），同時寫入 Codeg 日誌。"
+      },
+      "sources": {
+        "title": "擴充來源",
+        "description": "存在後端，每台後端一份，連上它的各個視窗看到的都一樣。",
+        "loadFailed": "讀取擴充來源失敗。",
+        "refreshFailed": "擷取索引失敗",
+        "removeFailed": "刪除索引失敗",
+        "indexes": {
+          "title": "索引",
+          "hint": "會出現在「探索」頁的來源切換裡",
+          "none": "還沒有新增索引。",
+          "insecure": "未加密",
+          "fetched": "{count} 個 · {time}",
+          "notFetched": "還沒擷取過",
+          "fetchFailed": "擷取失敗：{message}",
+          "refresh": "重新擷取 {name}",
+          "remove": "刪除 {name}",
+          "urlLabel": "索引 URL",
+          "placeholder": "https://…/index.json",
+          "add": "新增",
+          "addFailed": "沒有新增索引。"
+        },
+        "npm": {
+          "title": "npm",
+          "registry": "Registry",
+          "default": "預設",
+          "saveRegistry": "儲存",
+          "useDefault": "換回預設",
+          "registryFailed": "變更 registry 失敗",
+          "token": "權杖",
+          "tokenSet": "已設定",
+          "tokenNotSet": "未設定",
+          "setToken": "設定…",
+          "clearToken": "清除",
+          "saveToken": "儲存",
+          "tokenFailed": "變更權杖失敗",
+          "hint": "換成鏡像時可能缺版本，取不到請換回官方來源。權杖存在 Codeg 自己的金鑰庫，不放進擴充的金鑰空間。"
+        },
+        "github": {
+          "title": "GitHub",
+          "none": "還沒有 GitHub 主機。",
+          "signedIn": "已登入 {username}",
+          "anonymous": "未登入 · 匿名存取",
+          "problem": "帳號無法使用：{problem}",
+          "hint": "帳號在 設定 → 程式碼託管 裡管理。",
+          "manage": "前往管理"
+        }
+      },
+      "dev": {
+        "title": "載入本機資料夾（開發）",
+        "relinkTitle": "開發擴充的權限變了",
+        "folder": "資料夾",
+        "placeholder": "/path/to/my-extension",
+        "browse": "選擇資料夾",
+        "localHint": "這台電腦上的資料夾。",
+        "serverHint": "Codeg 後端那台機器上的路徑。",
+        "explain": "載入資料夾就會執行裡面的程式碼。檔案一變就重新啟動程序、重新整理面板，改程式碼不用重新確認；權限有變化會再問你。",
+        "next": "繼續",
+        "reading": "正在讀取這個資料夾要求的權限…",
+        "trust": "你同意的是「執行這個資料夾裡的程式碼」。資料和金鑰使用獨立的 {instance}，不進備份。",
+        "pausesInstalled": "已安裝的那份（{version}）在連結期間會暫停，解除連結後恢復。",
+        "changes": "變化",
+        "stoppedUntilConfirmed": "確認之前，這個開發擴充保持停止。新工具只有新開的對話才會帶上。",
+        "changedAgain": "權限又變了，請再看一遍。",
+        "trustAndLoad": "信任並載入",
+        "confirm": "確認",
+        "linked": "已載入 {instance}，資料夾一變就會重新載入。",
+        "pausedNote": "已安裝的那份暫停到解除連結為止。",
+        "failed": "沒有載入資料夾。",
+        "consentRequired": "權限變了，確認後才會再執行",
+        "watching": "監看中",
+        "unlinked": "已解除連結",
+        "unlinkedResumes": "已解除連結。如果裝過這個擴充，已安裝的那份恢復執行。",
+        "unlinkFailed": "解除連結失敗"
+      },
+      "discover": {
+        "source": "來源",
+        "official": "官方",
+        "kind": "擴充",
+        "fromIndex": "來自 {name}",
+        "installed": "已安裝 {version}",
+        "install": "安裝",
+        "update": "更新",
+        "noVersion": "這個條目沒有可安裝的版本",
+        "entries": "{name} 裡的擴充",
+        "empty": "這個索引裡沒有擴充。",
+        "noMatch": "這個索引裡沒有擴充符合搜尋。",
+        "loadFailed": "讀取這個索引失敗。",
+        "switchOff": "在 設定 › 一般 裡開啟「實驗性：擴充」後才能安裝擴充。",
+        "catalogOff": "這個 Codeg 上只關閉了官方擴充中心。索引、npm、GitHub、連結或本機目錄裡的擴充仍可安裝。",
+        "searchLabel": "在這個索引裡搜尋",
+        "searchPlaceholder": "搜尋這個索引裡的擴充"
+      }
+    },
+    "U3": {
+      "devName": "{name}（開發）",
+      "commandFailed": "{name} 沒能執行這個命令",
+      "palette": {
+        "title": "命令面板",
+        "placeholder": "輸入命令或擴充名稱…",
+        "empty": "沒有符合的命令",
+        "extensionCommands": "擴充命令",
+        "keybindingClash": "與內建快捷鍵衝突，未生效"
+      },
+      "badge": {
+        "attention": "{count, number} 項需要處理",
+        "error": "{count, number} 個錯誤"
+      },
+      "nav": {
+        "group": "擴充"
+      },
+      "page": {
+        "untitled": "擴充",
+        "unavailable": "這個頁面現在無法使用。"
+      },
+      "notify": {
+        "open": "開啟",
+        "openFailed": "無法開啟"
+      }
+    },
+    "U4": {
+      "loading": "正在讀取設定…",
+      "loadFailed": "讀取設定失敗：{message}",
+      "retry": "重試",
+      "noSettings": "這個擴充沒有設定項。",
+      "repair": {
+        "title": "設定需要修復",
+        "hint": "改好下面的欄位並儲存。設定符合要求後擴充會重新啟用。"
+      },
+      "issueAt": "{key}：{message}",
+      "changed": "開啟表單後設定有變化。表單已換成目前的設定，請核對後再儲存。",
+      "fixFields": "請先改好標出的欄位再儲存。",
+      "saveFailed": "儲存設定失敗：{message}",
+      "resetFailed": "還原預設失敗：{message}",
+      "busy": "另一項變更還在儲存中。",
+      "choose": "請選擇…",
+      "actions": {
+        "save": "儲存",
+        "reset": "還原預設",
+        "cancel": "取消"
+      },
+      "range": {
+        "between": "{min}–{max}",
+        "atLeast": "至少 {min}",
+        "atMost": "至多 {max}"
+      },
+      "type": {
+        "string": "文字",
+        "number": "數字",
+        "integer": "整數",
+        "boolean": "開關值"
+      },
+      "problem": {
+        "notAnObject": "儲存的設定格式不對，無法使用。",
+        "unknownKey": "這個設定項已不存在，儲存時會刪除。",
+        "secretInValues": "金鑰被存成了一般值，儲存時會刪除。",
+        "wrongType": "請輸入{type}。",
+        "notAllowed": "請從列出的值裡選一個。",
+        "belowMin": "不能小於 {min}。",
+        "aboveMax": "不能大於 {max}。",
+        "required": "必填。",
+        "secretRequired": "必填，請設定一個值。",
+        "notANumber": "請輸入數字。",
+        "notAnInteger": "請輸入整數。"
+      },
+      "secret": {
+        "badge": "金鑰",
+        "set": "已設定",
+        "notSet": "未設定",
+        "setAction": "設定…",
+        "replace": "更換…",
+        "clear": "清除",
+        "setLabel": "設定{title}",
+        "clearLabel": "清除{title}",
+        "dialogTitle": "設定{title}",
+        "dialogHint": "值會安全儲存，之後不再顯示。",
+        "inputLabel": "值",
+        "cancel": "取消",
+        "confirm": "儲存",
+        "failed": "儲存金鑰失敗：{message}"
+      },
+      "saved": "已儲存"
+    },
+    "U5": {
+      "loading": "正在載入面板…",
+      "empty": "暫時沒有內容。",
+      "problem": {
+        "title": "這個面板無法顯示",
+        "invalid": "它的版面不是 Codeg 能繪製的格式。",
+        "invalidElement": "它的版面不是 Codeg 能繪製的格式：元素「{element}」格式不對，或引用了不存在的元素。",
+        "forbidden": "它觸及了受保護的屬性：{path}",
+        "cycle": "它的元素互相包含，形成了迴圈。",
+        "tooManyElements": "它的元素超過了 {max} 個。",
+        "overBudget": "繪製它的工作量太大（上限為 {max} 步）。",
+        "crashed": "它執行出錯，已停止。",
+        "loadFailed": "面板的程式碼沒能載入。如果 Codeg 剛剛更新過，請重新載入視窗。",
+        "retry": "重試",
+        "reload": "重新載入視窗"
+      },
+      "notice": {
+        "forbidden": "一次更新被拒絕：它觸及了受保護的屬性（{path}）。",
+        "overBudget": "一次更新沒有顯示：面板繪製的工作量會太大。",
+        "dismiss": "關閉"
+      },
+      "action": {
+        "invalid": "面板的操作缺少必要的參數",
+        "failed": "面板的操作失敗",
+        "unavailable": "這裡無法開啟",
+        "noComposer": "沒有可填寫的輸入框",
+        "copied": "已複製",
+        "copyFailed": "複製失敗",
+        "unsupportedUrl": "無法開啟這個連結"
+      },
+      "confirm": {
+        "confirm": "確認",
+        "cancel": "取消"
+      }
+    },
+    "U6": {
+      "fromExtension": "來自擴充",
+      "themeGroupTitle": "來自擴充",
+      "terminalColors": {
+        "sectionTitle": "終端機配色",
+        "sectionDescription": "終端機裡文字和背景使用的顏色。擴充可以加入配色。",
+        "label": "終端機配色",
+        "follow": "跟隨介面主題"
+      }
+    },
+    "X3": {
+      "sentBy": "由擴充 {name} 傳送",
+      "rewrittenBy": "擴充 {names} 改寫",
+      "viewOriginal": "檢視原文",
+      "originalTitle": "你輸入的原文",
+      "originalLoading": "正在讀取…",
+      "originalUnavailable": "原文已經取不到了。",
+      "appendedBy": "擴充 {name} 附加的上下文",
+      "denied": "擴充沒有讓這則訊息送出",
+      "deniedBy": "擴充「{name}」沒有讓這則訊息送出",
+      "deniedKept": "原文保留在輸入框裡。",
+      "steerDenied": "擴充沒有讓這則訊息送出",
+      "noteDenied": "擴充沒有讓這則回饋送出",
+      "answerRefused": "這次應答沒有生效：{reason}",
+      "resendFailed": "這則回饋沒有重發成功"
+    },
+    "B1": {
+      "slashFailed": "{extension} 沒能執行 /{name}",
+      "commandFailed": "{extension} 沒能執行這個命令",
+      "panelUnavailable": "{extension} 的面板現在無法使用",
+      "searchPlaceholder": "搜尋",
+      "searching": "正在搜尋…",
+      "searchEmpty": "找不到結果",
+      "searchFailed": "搜尋失敗",
+      "attachFailed": "{extension} 沒能加入這個附件",
+      "moreActions": "擴充操作"
+    },
+    "B2": {
+      "timeline": {
+        "label": "擴充條目",
+        "unavailable": "這則內容來自擴充 {name}，它目前沒有啟用。",
+        "unsupported": "擴充 {name} 目前無法顯示這則內容。"
+      },
+      "tool": {
+        "shownBy": "由擴充 {name} 顯示",
+        "showOriginal": "顯示原始內容",
+        "showExtension": "顯示擴充的檢視"
+      }
+    },
+    "B3": {
+      "actionFailed": "擴充操作沒有完成",
+      "panelUnavailable": "這個擴充面板現在無法使用",
+      "actionsMenu": "擴充操作",
+      "moreActions": "更多擴充操作"
+    },
+    "B4": {
+      "view": {
+        "heading": "側欄檢視",
+        "conversations": "會話"
+      },
+      "badge": {
+        "label": "{title}：{text}"
+      }
+    },
+    "B5": {
+      "openWith": "開啟方式",
+      "openedWith": "開啟方式：{viewer}",
+      "codegView": "Codeg 編輯器",
+      "fromExtension": "來自擴充 {name}",
+      "loading": "正在載入檔案…",
+      "unavailable": "此檢視器暫時無法使用。選擇 Codeg 編輯器可以繼續編輯這個檔案。",
+      "loadFailed": "Codeg 無法讀取或儲存這個檔案，檢視器無法顯示它。選擇 Codeg 編輯器查看原因。"
+    },
+    "B6": {
+      "fromExtension": "來自擴充 {name}",
+      "choose": "請選擇…",
+      "loading": "載入中…",
+      "noOptions": "沒有選項",
+      "searchPlaceholder": "搜尋…",
+      "noResults": "沒有結果",
+      "resultsLabel": "{title}的結果",
+      "chosen": "已選：{title}",
+      "optionsFailed": "無法載入選項：{message}",
+      "applyFailed": "無法套用所選內容：{message}",
+      "startsFrom": "起點：{ref}",
+      "startFromHead": "改為從 HEAD 開始"
+    },
+    "B7": {
+      "fromExtension": "來自擴充 {name}",
+      "unnamedSource": "擴充額度"
+    },
+    "SK": {
+      "authoringSkill": {
+        "name": "撰寫擴充",
+        "description": "教代理用 SDK 撰寫 Codeg 擴充，再用 codeg-cli 檢查和載入。",
+        "usage": "在輸入框輸入 /codeg-extension-authoring 加上擴充要做的事，例如 /codeg-extension-authoring 在狀態列顯示今天攔截了幾條命令；Codex 用 $codeg-extension-authoring。代理會用 codeg-cli extension validate 檢查，用 codeg-cli extension dev 載入，後者需要開啟「命令列存取」。啟用後新建的對話中才有這個技能。",
+        "nameTaken": "你有一項名為 codeg-extension-authoring 的技能擋著。在 技能 › Codeg 管理的 中把它改名後，才能使用內建的這一項。"
+      }
+    },
+    "W1": {}
   }
 }

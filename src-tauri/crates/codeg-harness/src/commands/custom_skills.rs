@@ -222,14 +222,14 @@ fn supported_agents() -> Vec<AgentType> {
 /// pack's ids (whether or not the pack is extracted yet), and of the UI
 /// pack's while that store holds Codeg's marked copy.
 pub fn ensure_custom_id_in(store: &Path, raw: &str) -> Result<String, CustomSkillsError> {
-    use crate::skills::provenance::{UI_IDS, UI_MARKER};
+    use crate::skills::provenance::{UI_MARKED_IDS, UI_MARKER};
     let id = validate_skill_id(raw).map_err(|e| CustomSkillsError::Metadata(e.to_string()))?;
     let bundled = crate::commands::experts::bundled_ids()
         .into_iter()
         .chain(crate::commands::science::bundled_ids())
         .chain(crate::commands::office_tools::bundled_skill_ids())
         .any(|reserved| reserved == id);
-    let ui = UI_IDS.contains(&id.as_str()) && store.join(&id).join(UI_MARKER).is_file();
+    let ui = UI_MARKED_IDS.contains(&id.as_str()) && store.join(&id).join(UI_MARKER).is_file();
     if bundled || ui {
         return Err(CustomSkillsError::ReservedId(id));
     }

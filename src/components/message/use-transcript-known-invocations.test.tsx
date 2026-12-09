@@ -312,8 +312,10 @@ describe("MessageListView", () => {
     expect(source).toMatch(
       /const knownInvocations = useTranscriptKnownInvocations\(\s*agentType,\s*availableCommands,\s*resolvedImageRoot\s*\)/
     )
+    // The whole thread, or the extension-visibility provider holding only
+    // the whole thread.
     expect(source).toMatch(
-      /<KnownInvocationsProvider value=\{knownInvocations\}>\s*\{thread\}\s*<\/KnownInvocationsProvider>/
+      /<KnownInvocationsProvider value=\{knownInvocations\}>\s*(?:<ExtensionSurfaceVisibleProvider visible=\{surfaceVisible\}>\s*\{thread\}\s*<\/ExtensionSurfaceVisibleProvider>|\{thread\})\s*<\/KnownInvocationsProvider>/
     )
   })
 

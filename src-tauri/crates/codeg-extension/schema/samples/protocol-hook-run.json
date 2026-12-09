@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "hook/run",
+  "params": {
+    "event": "prompt.before",
+    "payload": {
+      "conversationId": "12",
+      "folderId": "3",
+      "agent": "claude_code",
+      "kind": "prompt",
+      "origin": {
+        "kind": "user"
+      },
+      "text": "Fix PROJ-123",
+      "attachments": []
+    }
+  }
+}

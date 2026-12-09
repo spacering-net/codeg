@@ -7,6 +7,7 @@ import { WorkbenchPageTitle } from "@/components/workbench/workbench-page-title"
 import { useHarnessView } from "@/contexts/harness-view-context"
 import type { HarnessSectionId } from "@/lib/harness-sections"
 import { DiscoverSection } from "./discover/discover-section"
+import { ExtensionsSection } from "./extensions/extensions-section"
 import {
   HarnessSectionNav,
   harnessPanelId,
@@ -24,6 +25,7 @@ const SECTION_VIEWS: Record<HarnessSectionId, ComponentType> = {
   skills: SkillsSection,
   plugins: PluginsSection,
   packs: PacksSection,
+  extensions: ExtensionsSection,
 }
 
 /** Page title rendered into the window-chrome strip above the page — the

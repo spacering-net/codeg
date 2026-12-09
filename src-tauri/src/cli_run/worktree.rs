@@ -85,7 +85,30 @@ pub async fn create(workspace: &str, name: &str, run_id: &str) -> Result<RunWork
     let mut first_error = None;
     for label in [base, retry] {
         let branch = format!("cli/{label}");
-        let root = parent.join(format!("{repo_name}-cli-{label}"));
+        let candidate = parent.join(format!("{repo_name}-cli-{label}"));
+        // Extensions' `worktree.create.before` (plan §7.6) for this candidate,
+        // before the directory or the branch exists: the path to use, or a
+        // refusal that ends the run (final: no retry under another name).
+        // The candidate itself while extensions are off.
+        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+            codeg_core::commands::ext_workspace::WorktreeCandidate {
+                folder_id: None,
+                repository_path: repository.to_string_lossy().into_owned(),
+                path: candidate.to_string_lossy().into_owned(),
+                branch: branch.clone(),
+                origin: codeg_extension::hooks::Origin::Cli,
+            },
+        )
+        .await
+        .map_err(|denied| {
+            CliError::execution("worktree_refused", format!("--worktree: {denied}"))
+        })?;
+        let chosen_by_extension = admitted.chosen_by_extension;
+        let root = if chosen_by_extension {
+            PathBuf::from(admitted.path)
+        } else {
+            candidate
+        };
         match attempt(&repository, &root, &branch, run_id).await {
             Ok(()) => {
                 let workspace = in_worktree(&root, &prefix);
@@ -96,7 +119,11 @@ pub async fn create(workspace: &str, name: &str, run_id: &str) -> Result<RunWork
                     branch,
                 };
                 if !workspace.is_dir() {
-                    remove(&made).await;
+                    // Made, then taken away again before the run could use
+                    // it (it was never registered as a folder).
+                    if remove(&made).await {
+                        emit_archived(&made, None);
+                    }
                     return Err(CliError::usage(
                         "workspace_not_in_worktree",
                         format!(
@@ -110,6 +137,10 @@ pub async fn create(workspace: &str, name: &str, run_id: &str) -> Result<RunWork
             }
             Err(e) => {
                 first_error.get_or_insert(e);
+                // A path an extension chose is not retried under another name.
+                if chosen_by_extension {
+                    break;
+                }
             }
         }
     }
@@ -190,7 +221,7 @@ async fn undo(repository: &Path, root: &Path, branch: &str, nonce: &str) {
     if ours {
         // Twice: a locked worktree is only removed so.
         let root_arg = root.to_string_lossy().into_owned();
-        let _ = git(
+        let removed = git(
             repository,
             &[
                 "worktree",
@@ -201,6 +232,11 @@ async fn undo(repository: &Path, root: &Path, branch: &str, nonce: &str) {
             ],
         )
         .await;
+        // The try's own checkout, which git had registered: Codeg made a
+        // worktree and took it away.
+        if removed.is_ok() {
+            emit_archived_at(root, branch, None);
+        }
     }
     let _ = std::fs::remove_dir(root);
     let _ = git(repository, &["branch", "-D", branch]).await;
@@ -319,20 +355,29 @@ async fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 /// Take away a worktree no run used: its checkout, then its branch. Best
-/// effort; what is left is logged.
-pub async fn remove(worktree: &RunWorktree) {
+/// effort; what is left is logged. Returns whether the checkout went (the
+/// worktree is gone, whatever became of its branch).
+pub async fn remove(worktree: &RunWorktree) -> bool {
     let root = worktree.root.to_string_lossy().into_owned();
-    for args in [
+    let mut checkout_removed = false;
+    for (step, args) in [
         vec!["worktree", "remove", "--force", root.as_str()],
         vec!["branch", "-D", worktree.branch.as_str()],
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let done = crate::process::tokio_command("git")
             .args(&args)
             .current_dir(&worktree.repository)
             .output()
             .await;
         match done {
-            Ok(out) if out.status.success() => {}
+            Ok(out) if out.status.success() => {
+                if step == 0 {
+                    checkout_removed = true;
+                }
+            }
             Ok(out) => tracing::warn!(
                 "[cli] could not undo the unused worktree {root} (git {}): {}",
                 args.join(" "),
@@ -340,6 +385,31 @@ pub async fn remove(worktree: &RunWorktree) {
             ),
             Err(e) => tracing::warn!("[cli] could not undo the unused worktree {root}: {e}"),
         }
+    }
+    checkout_removed
+}
+
+/// `worktree.archived` (plan §6.4, §7.6) for a run's worktree that its
+/// launch made and then took away again. `folders`: its folder and the
+/// workspace's root folder, when it had been registered (and announced as
+/// created); without them the extensions' projection looks the folder up by
+/// path. `undo` reports the checkout of a failed try it takes away too.
+pub(super) fn emit_archived(worktree: &RunWorktree, folders: Option<(i32, i32)>) {
+    emit_archived_at(&worktree.root, &worktree.branch, folders);
+}
+
+/// [`emit_archived`] for the checkout at `root` on `branch`.
+fn emit_archived_at(root: &Path, branch: &str, folders: Option<(i32, i32)>) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeArchived {
+                folder_id: folders.map(|(folder_id, _)| folder_id),
+                repository_folder_id: folders.map(|(_, root_id)| root_id),
+                path: root.to_string_lossy().into_owned(),
+                branch: Some(branch.to_owned()),
+                origin: codeg_extension::hooks::Origin::Cli,
+            },
+        );
     }
 }
 
@@ -532,6 +602,41 @@ mod tests {
         );
     }
 
+    /// A refusing hook leaves the try's own checkout registered; taking it
+    /// away again is reported to extensions like any worktree Codeg removes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_checkout_taken_away_is_archived() {
+        use codeg_extension::events::{capture, BackendEvent};
+        use std::os::unix::fs::PermissionsExt;
+        let (_outer, repo) = repository();
+        let hook = repo.join(".git").join("hooks").join("post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (recorder, _guard) = capture::record();
+        create(&repo.to_string_lossy(), "refused", "8d0c7c2e-3f0b")
+            .await
+            .unwrap_err();
+        let archived = recorder.take();
+        assert!(!archived.is_empty(), "the try's checkout went");
+        for event in &archived {
+            match event {
+                BackendEvent::WorktreeArchived {
+                    folder_id: None,
+                    repository_folder_id: None,
+                    path,
+                    branch: Some(branch),
+                    origin: codeg_extension::hooks::Origin::Cli,
+                } => {
+                    assert!(path.contains("repo-cli-refused"), "{path}");
+                    assert!(branch.starts_with("cli/refused"), "{branch}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     /// A branch another program made under the name is not this run's to take
     /// away: the run steps aside to the next name, and the branch stays.
     #[tokio::test]
@@ -676,5 +781,33 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.body.error.code, "workspace_not_in_worktree");
         assert!(!outer.path().join("repo-cli-x").exists());
+    }
+
+    /// The worktree made for a directory the HEAD lacks is taken away at
+    /// once; extensions hear it is gone.
+    #[tokio::test]
+    async fn a_worktree_taken_away_for_a_missing_directory_is_archived() {
+        use codeg_extension::events::{capture, BackendEvent};
+        let (_outer, repo) = repository();
+        let untracked = repo.join("new");
+        std::fs::create_dir_all(&untracked).unwrap();
+        let (recorder, _guard) = capture::record();
+        let err = create(&untracked.to_string_lossy(), "y", "8d0c7c2e")
+            .await
+            .unwrap_err();
+        assert_eq!(err.body.error.code, "workspace_not_in_worktree");
+        match &recorder.take()[..] {
+            [BackendEvent::WorktreeArchived {
+                folder_id: None,
+                repository_folder_id: None,
+                path,
+                branch,
+                origin: codeg_extension::hooks::Origin::Cli,
+            }] => {
+                assert!(path.ends_with("repo-cli-y"), "{path}");
+                assert_eq!(branch.as_deref(), Some("cli/y"));
+            }
+            other => panic!("one worktree.archived expected: {other:?}"),
+        }
     }
 }

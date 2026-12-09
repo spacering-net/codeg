@@ -563,15 +563,37 @@ impl AgentParser for RouteSanitized {
             if !matches!(turn.role, TurnRole::User) {
                 return true;
             }
+            // A prompt an extension rewrote carries its send id in a
+            // `send-ref v1` frame (plan §7.3): read it BEFORE the strip below
+            // removes the frame — one per turn, the first one counts. An
+            // extension context the agent did not keep byte for byte with its
+            // separators (separators eaten, newlines reflowed, wording
+            // dropped) is listed in `extension_appended`, in the order it
+            // appears, and taken out of the text; one kept whole is stripped
+            // silently.
+            let mut send_id = None;
+            let mut appended = Vec::new();
             turn.blocks.retain_mut(|block| {
                 let ContentBlock::Text { text } = block else {
                     return true;
                 };
+                if send_id.is_none() {
+                    send_id = crate::acp::agent_mentions::send_ref_ids_in(text)
+                        .into_iter()
+                        .next();
+                }
+                appended.extend(extension_contexts_not_kept(text));
+                let stripped = sanitize_text(text);
+                let degraded = take_degraded_frames(text, &mut send_id);
                 // Only a block that actually HELD a frame is eligible to go: an
                 // empty text block a parser produced for some other reason is
                 // left exactly as it was found.
-                !(sanitize_text(text) && text.trim().is_empty())
+                !((stripped || degraded) && text.trim().is_empty())
             });
+            if send_id.is_some() {
+                turn.send_id = send_id;
+            }
+            turn.extension_appended.extend(appended);
             // A turn whose ONLY content was the frame carried no user message.
             !turn.blocks.iter().all(|block| match block {
                 ContentBlock::Text { text } => text.trim().is_empty(),
@@ -615,6 +637,79 @@ fn sanitize_text(text: &mut String) -> bool {
         return false;
     }
     *text = crate::acp::agent_mentions::strip_internal_frames(text);
+    text.truncate(text.trim_end().len());
+    true
+}
+
+/// The extension contexts in a user turn's `text` (before any strip) that
+/// the agent did not keep exactly as sent, separators and all — plan §7.3: an
+/// adapter that cannot keep the frame shows its text in history, marked
+/// "added by an extension". In the order they appear. A frame whose
+/// separators survived is not listed (it is stripped silently); one whose
+/// separators were eaten or rewritten is, even when the body itself came back
+/// byte for byte. Text that only looks like a frame yields nothing — nothing
+/// is guessed.
+fn extension_contexts_not_kept(text: &str) -> Vec<crate::models::message::ExtensionAppendedText> {
+    use crate::acp::agent_mentions::{
+        degraded_extension_contexts_in, internal_frame_spans, ROUTE_FRAME_SEPARATOR,
+    };
+    let found = degraded_extension_contexts_in(text);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let kept: Vec<(usize, usize)> = internal_frame_spans(text)
+        .into_iter()
+        .filter(|&(start, _)| text[start..].starts_with(ROUTE_FRAME_SEPARATOR))
+        .collect();
+    found
+        .into_iter()
+        .filter(|(span, _)| {
+            !kept
+                .iter()
+                .any(|&(start, end)| span.start >= start && span.end <= end)
+        })
+        .map(|(_, frame)| crate::models::message::ExtensionAppendedText {
+            extension: frame.extension,
+            text: frame.body,
+        })
+        .collect()
+}
+
+/// Take the extension frames an agent did not keep byte for byte (and that
+/// the strict strip therefore left) out of a user turn's `text`: each
+/// recognizable extension context — already listed by
+/// [`extension_contexts_not_kept`] — and each recognizable send reference,
+/// which supplies `send_id` when the turn has none yet. Text that only looks
+/// like a frame is left alone. Reports whether anything was taken; the
+/// trailing trim then runs, as in [`sanitize_text`].
+fn take_degraded_frames(text: &mut String, send_id: &mut Option<String>) -> bool {
+    let contexts = crate::acp::agent_mentions::degraded_extension_contexts_in(text);
+    let refs = crate::acp::agent_mentions::degraded_send_refs_in(text);
+    if contexts.is_empty() && refs.is_empty() {
+        return false;
+    }
+    let mut spans = Vec::with_capacity(contexts.len() + refs.len());
+    for (span, _) in contexts {
+        spans.push(span);
+    }
+    for (span, id) in refs {
+        if send_id.is_none() {
+            *send_id = Some(id);
+        }
+        spans.push(span);
+    }
+    spans.sort_by_key(|span| span.start);
+    let mut kept = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for span in spans {
+        if span.start < cursor {
+            continue;
+        }
+        kept.push_str(&text[cursor..span.start]);
+        cursor = span.end;
+    }
+    kept.push_str(&text[cursor..]);
+    *text = kept;
     text.truncate(text.trim_end().len());
     true
 }
@@ -2128,6 +2223,8 @@ mod route_sanitizer_tests {
 
     fn turn(role: TurnRole, text: &str) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: format!("{role:?}-{}", text.len()),
             role,
             blocks: vec![ContentBlock::Text { text: text.into() }],
@@ -2546,6 +2643,128 @@ mod route_sanitizer_tests {
         .expect("fixture lists");
         assert_eq!(listed[0].title, None);
     }
+
+    /// The extension frames cut a capped title like every other kind, and the
+    /// detail keeps the prose a frame was appended to.
+    #[test]
+    fn a_title_cut_at_an_extension_frame_marker_keeps_the_prose() {
+        let frame = crate::acp::agent_mentions::render_send_ref_frame("sr-1").unwrap();
+        let truncated = super::truncate_str(&format!("hi{frame}"), 40);
+        let detail = sanitized(Fixture {
+            summary: summary(Some(&truncated), 1),
+            turns: vec![turn(TurnRole::User, &format!("hi{frame}"))],
+        });
+        assert_eq!(detail.summary.title.as_deref(), Some("hi"));
+        assert!(matches!(
+            detail.turns[0].blocks.as_slice(),
+            [ContentBlock::Text { text }] if text == "hi"
+        ));
+        let listed = RouteSanitized(Box::new(Fixture {
+            summary: summary(Some(&truncated), 1),
+            turns: Vec::new(),
+        }))
+        .list_conversations()
+        .expect("fixture lists");
+        assert_eq!(listed[0].title.as_deref(), Some("hi"));
+    }
+
+    /// Each parser hands back the prompt as its agent stored it; the wrapper
+    /// reads the send id off the turn's own `send-ref v1` frame before the
+    /// strip — whether the frame rode its own block or the prompt's text, with
+    /// separators or without (Antigravity) — and takes it off every other turn
+    /// shape untouched.
+    #[test]
+    fn a_turns_send_ref_is_read_before_its_frame_is_stripped() {
+        use crate::acp::agent_mentions::{render_extension_context_frame, render_send_ref_frame};
+        let context = render_extension_context_frame("acme.board", "PROJ-1: Login fails").unwrap();
+        let send_ref = render_send_ref_frame("sr-0123abc").unwrap();
+        // One block per frame (claude's `extract_user_content`, acp_native).
+        let mut own_blocks = turn(TurnRole::User, "fix the login");
+        own_blocks.blocks.push(ContentBlock::Text { text: context.clone() });
+        own_blocks.blocks.push(ContentBlock::Text { text: send_ref.clone() });
+        // Everything in one record, as most agents join the text blocks.
+        let joined = turn(
+            TurnRole::User,
+            &format!("fix the login\n\n{context}\n\n{send_ref}"),
+        );
+        // Antigravity: separators rewritten to spaces.
+        let rewritten = turn(
+            TurnRole::User,
+            &format!("fix the login {context} {send_ref}").replace('\u{1e}', " "),
+        );
+        let plain = turn(TurnRole::User, "no frame here");
+        let reply = turn(TurnRole::Assistant, &format!("echo{send_ref}"));
+        let detail = sanitized(Fixture {
+            summary: summary(Some("t"), 5),
+            turns: vec![own_blocks, joined, rewritten, plain, reply],
+        });
+        assert_eq!(detail.turns.len(), 5);
+        for turn in &detail.turns[..3] {
+            assert_eq!(turn.send_id.as_deref(), Some("sr-0123abc"));
+            assert!(matches!(
+                turn.blocks.as_slice(),
+                [ContentBlock::Text { text }] if text.trim() == "fix the login"
+            ));
+        }
+        for turn in &detail.turns[..2] {
+            assert!(turn.extension_appended.is_empty(), "an intact frame is stripped silently");
+        }
+        // Its separators lost, the context is shown as added by an extension.
+        let appended: Vec<(&str, &str)> = detail.turns[2]
+            .extension_appended
+            .iter()
+            .map(|a| (a.extension.as_str(), a.text.as_str()))
+            .collect();
+        assert_eq!(appended, vec![("acme.board", "PROJ-1: Login fails")]);
+        assert_eq!(detail.turns[3].send_id, None, "no frame, no send id");
+        assert_eq!(detail.turns[4].send_id, None, "only user turns carry one");
+    }
+
+    /// An agent that kept the context's text but not the frame (newlines
+    /// reflowed, separators gone): the context leaves the turn's text and is
+    /// listed in `extension_appended`, in order, with its extension.
+    #[test]
+    fn a_turn_with_a_degraded_frame_lists_it_as_extension_appended() {
+        use crate::acp::agent_mentions::{render_extension_context_frame, render_send_ref_frame};
+        let flatten = |frame: String| frame.trim_matches('\u{1e}').replace('\n', " ");
+        let first = flatten(render_extension_context_frame("acme.board", "PROJ-1").unwrap());
+        let second = flatten(render_extension_context_frame("dev:acme.jira", "line one\nline two").unwrap());
+        let send_ref = flatten(render_send_ref_frame("sr-7").unwrap());
+        let detail = sanitized(Fixture {
+            summary: summary(Some("t"), 1),
+            turns: vec![turn(
+                TurnRole::User,
+                &format!("fix the login {first} {second} {send_ref}"),
+            )],
+        });
+        let parsed = &detail.turns[0];
+        assert!(matches!(
+            parsed.blocks.as_slice(),
+            [ContentBlock::Text { text }] if text == "fix the login"
+        ));
+        let appended: Vec<(&str, &str)> = parsed
+            .extension_appended
+            .iter()
+            .map(|a| (a.extension.as_str(), a.text.as_str()))
+            .collect();
+        assert_eq!(
+            appended,
+            vec![("acme.board", "PROJ-1"), ("dev:acme.jira", "line one\nline two")]
+        );
+        assert_eq!(parsed.send_id.as_deref(), Some("sr-7"));
+
+        // Prose that merely names the kind stays prose, unmarked.
+        let prose = "see {\"kind\":\"codeg_internal_extension_context\"} please";
+        let detail = sanitized(Fixture {
+            summary: summary(Some("t"), 1),
+            turns: vec![turn(TurnRole::User, prose)],
+        });
+        assert!(detail.turns[0].extension_appended.is_empty());
+        assert!(matches!(
+            detail.turns[0].blocks.as_slice(),
+            [ContentBlock::Text { text }] if text == prose
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -2563,6 +2782,8 @@ mod tests {
     fn folded_spend_rides_the_turn_speaking_then_matched_by_time_not_order() {
         let at = |s: &str| s.parse::<chrono::DateTime<Utc>>().unwrap();
         let reply = |ts: &str| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: ts.to_string(),
             role: TurnRole::Assistant,
             blocks: Vec::new(),
@@ -2648,6 +2869,8 @@ mod tests {
             .parse::<chrono::DateTime<Utc>>()
             .expect("valid base timestamp");
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: format!("t-{start_s}"),
             role,
             blocks: Vec::new(),
@@ -3048,6 +3271,8 @@ mod tests {
         let timestamp = Utc::now();
         let turns = vec![
             MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "turn-0".to_string(),
                 role: TurnRole::Assistant,
                 blocks: vec![],
@@ -3064,6 +3289,8 @@ mod tests {
             agent_message_id: None,
             },
             MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "turn-1".to_string(),
                 role: TurnRole::Assistant,
                 blocks: vec![],

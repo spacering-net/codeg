@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "error": {
+    "code": -32007,
+    "message": "`conversations/sendPrompt` cannot be called while handling a hook; return the hook result first, then call it"
+  }
+}

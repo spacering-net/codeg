@@ -143,9 +143,13 @@ pub async fn set_feedback_settings(
 ///
 /// The gate lives in `ConnectionManager::submit_feedback`, keyed on the
 /// connection's actual `check_user_feedback` capability (not the possibly
-/// later-toggled global setting). Rejections the frontend recognizes:
-/// `FeedbackDisabled` (this session has no feedback tool), `NoActiveTurn` (turn
-/// ended → fall back to an ordinary prompt), `InvalidFeedback` (empty/oversized).
+/// later-toggled global setting). Answered as a
+/// [`FeedbackSubmitOutcome`](crate::acp::feedback::FeedbackSubmitOutcome):
+/// `submitted` with the stored note, `rerouted` where it used to fail with
+/// `NoActiveTurn` (turn ended → the frontend falls back to an ordinary
+/// prompt), `denied` when an extension refused it. Rejections the frontend
+/// recognizes: `FeedbackDisabled` (this session has no feedback tool),
+/// `InvalidFeedback` (empty/oversized).
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
 pub async fn submit_session_feedback(
@@ -153,11 +157,35 @@ pub async fn submit_session_feedback(
     text: String,
     blocks: Option<Vec<crate::acp::types::PromptInputBlock>>,
     manager: tauri::State<'_, crate::acp::manager::ConnectionManager>,
-) -> Result<crate::acp::feedback::FeedbackItem, crate::acp::error::AcpError> {
-    let item = manager.submit_feedback(&connection_id, text, blocks).await?;
-    // A person steering a dispatched conversation has taken it over.
-    crate::personal_agent::note_owner_prompt(&connection_id, None);
-    Ok(item)
+) -> Result<crate::acp::feedback::FeedbackSubmitOutcome, crate::acp::error::AcpError> {
+    let outcome = manager
+        .submit_feedback(&connection_id, text, blocks)
+        .await?;
+    if matches!(
+        outcome,
+        crate::acp::feedback::FeedbackSubmitOutcome::Submitted { .. }
+    ) {
+        // A person steering a dispatched conversation has taken it over.
+        crate::personal_agent::note_owner_prompt(&connection_id, None);
+    }
+    Ok(outcome)
+}
+
+/// Exchange an unread feedback note for a one-shot prompt handle, to resend
+/// it as a prompt (plan §7.3 "重发"; see
+/// `ConnectionManager::exchange_feedback_handle`). `feedback_id` is the note's
+/// stable id. The composer queues the handle and sends it with `acp_prompt`'s
+/// `promptHandle`.
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn exchange_session_feedback_handle(
+    connection_id: String,
+    feedback_id: String,
+    manager: tauri::State<'_, crate::acp::manager::ConnectionManager>,
+) -> Result<crate::acp::types::PromptReroute, crate::acp::error::AcpError> {
+    manager
+        .exchange_feedback_handle(&connection_id, &feedback_id)
+        .await
 }
 
 #[cfg(test)]

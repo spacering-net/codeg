@@ -20,30 +20,43 @@ export const HARNESS_SECTION_IDS = [
   "skills",
   "plugins",
   "packs",
+  "extensions",
 ] as const
 
 export type HarnessSectionId = (typeof HARNESS_SECTION_IDS)[number]
 
-const SECTIONS_WITHOUT_DISCOVER: readonly HarnessSectionId[] =
-  HARNESS_SECTION_IDS.filter((id) => id !== "discover")
+// One list per answer pair, built once: see `harnessSectionsFor`.
+const SECTIONS_WITH_EXTENSIONS: readonly HarnessSectionId[] =
+  HARNESS_SECTION_IDS
+const SECTIONS_WITHOUT_EXTENSIONS: readonly HarnessSectionId[] =
+  HARNESS_SECTION_IDS.filter((id) => id !== "extensions")
+const SECTIONS_WITHOUT_DISCOVER_OR_EXTENSIONS: readonly HarnessSectionId[] =
+  HARNESS_SECTION_IDS.filter((id) => id !== "discover" && id !== "extensions")
 
 export function isHarnessSectionId(value: unknown): value is HarnessSectionId {
   return (HARNESS_SECTION_IDS as readonly unknown[]).includes(value)
 }
 
 /**
- * The sections a window offers. Discover is the only optional one: an operator
- * whose deployment may not reach spacering.net switches the catalog off
- * (`CODEG_HARNESS=off`), and the page keeps the three sections that only read
- * and write files on the host.
+ * The sections a window offers. Two are optional. Discover: an operator whose
+ * deployment may not reach spacering.net switches the catalog off
+ * (`CODEG_HARNESS=off`), and the page keeps the sections that only read and
+ * write files on the host — unless extensions are on: their indexes are
+ * browsed on Discover too, and the switch closes only the official catalog
+ * (D39), which Discover then says is closed. Extensions: only while
+ * "Experimental: Extensions" is on for this window's backend.
  *
- * Both answers are module constants, so the list's identity only changes when
- * the switch does.
+ * Every answer is a module constant, so the list's identity only changes when
+ * a switch does.
  */
 export function harnessSectionsFor(
-  discoverEnabled: boolean
+  discoverEnabled: boolean,
+  extensionsEnabled: boolean
 ): readonly HarnessSectionId[] {
-  return discoverEnabled ? HARNESS_SECTION_IDS : SECTIONS_WITHOUT_DISCOVER
+  if (extensionsEnabled) return SECTIONS_WITH_EXTENSIONS
+  return discoverEnabled
+    ? SECTIONS_WITHOUT_EXTENSIONS
+    : SECTIONS_WITHOUT_DISCOVER_OR_EXTENSIONS
 }
 
 /** Where the page lands with nothing remembered: Discover, or MCP in a window
@@ -61,11 +74,12 @@ export function defaultHarnessSection(
  */
 export function resolveHarnessSection(
   remembered: HarnessSectionId | null,
-  discoverEnabled: boolean
+  discoverEnabled: boolean,
+  extensionsEnabled: boolean
 ): HarnessSectionId {
   if (
     remembered !== null &&
-    harnessSectionsFor(discoverEnabled).includes(remembered)
+    harnessSectionsFor(discoverEnabled, extensionsEnabled).includes(remembered)
   ) {
     return remembered
   }
@@ -146,6 +160,12 @@ export type HarnessOpenRequest =
       section: "packs"
       tab?: HarnessPackTab
     }
+  | {
+      section: "extensions"
+      /** An extension's instance id (`dev:` prefixed for a development
+       *  link). */
+      instance?: string
+    }
 
 /**
  * The target a request carried, parked until its section applies it. Always a
@@ -158,6 +178,7 @@ export type HarnessOpenTarget =
   | { section: "skills"; skillId: string }
   | { section: "plugins"; itemId: string }
   | { section: "packs"; tab: HarnessPackTab }
+  | { section: "extensions"; instance: string }
 
 /** The kind of target one section takes. */
 export type HarnessTargetFor<S extends HarnessSectionId> = Extract<
@@ -203,6 +224,10 @@ export function harnessTargetOf(
       // rather than on whichever one was left open.
       return (request.tab as string | undefined) === "custom"
         ? { section: "packs", tab: "experts" }
+        : null
+    case "extensions":
+      return request.instance
+        ? { section: "extensions", instance: request.instance }
         : null
     default:
       return null

@@ -31,8 +31,19 @@ import {
  *
  * Mounted only while the popover is open; opening it is a look, so it asks
  * once for that account's read if one is due.
+ *
+ * `reportId`, when the caller knows it, is the report this conversation's
+ * own session draws on (the login it actually runs with, which a hook may
+ * have moved away from the configured one); it replaces the agent's
+ * configured account. Nothing shows while that report is not listed.
  */
-export function ComposerUsageLimits({ agentType }: { agentType: AgentType }) {
+export function ComposerUsageLimits({
+  agentType,
+  reportId: sessionReportId,
+}: {
+  agentType: AgentType
+  reportId?: string | null
+}) {
   const t = useTranslations("UsageLimits")
   const locale = useLocale()
   const snapshot = useUsageLimitsStore((s) => s.snapshot)
@@ -46,13 +57,18 @@ export function ComposerUsageLimits({ agentType }: { agentType: AgentType }) {
   const now = useNow(30_000)
 
   const report = useMemo(() => {
-    if (!snapshot?.settings.enabled || !turnsDrawOnReport(agentType))
-      return null
+    if (!snapshot?.settings.enabled) return null
+    // Reads switched off for this agent: nothing, whichever report the
+    // session draws on (another agent sharing the login may still list it).
+    if (snapshot.settings.disabled_agents.includes(agentType)) return null
+    if (sessionReportId)
+      return snapshot.reports.find((r) => r.id === sessionReportId) ?? null
+    if (!turnsDrawOnReport(agentType)) return null
     const row = snapshot.agents.find((r) => r.agent_type === agentType)
     if (row?.status.kind !== "report") return null
     const id = row.status.report_id
     return snapshot.reports.find((r) => r.id === id) ?? null
-  }, [snapshot, agentType])
+  }, [snapshot, agentType, sessionReportId])
   const reportId = report?.id ?? null
 
   useEffect(() => ensure(), [ensure])

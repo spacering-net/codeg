@@ -1,0 +1,101 @@
+{
+  "format": 1,
+  "description": "The managed MCP launcher's relay handshake, byte for byte (plan §10.3, §11.4.1). The host injects `<absolute path of codeg-cli> extension mcp-launch` into the agent's MCP config with the descriptor's JSON in CODEG_EXT_MCP_LAUNCH; the launcher connects to the descriptor's endpoint, sends `request.raw`, and on `response.raw` (101) the connection becomes a raw byte pipe between the agent and the server Codeg spawned. `rejections` are the refused handshakes: `issued` says what the host issued before the attempt.",
+  "launcher": {
+    "args": [
+      "extension",
+      "mcp-launch"
+    ],
+    "env": "CODEG_EXT_MCP_LAUNCH"
+  },
+  "descriptor": {
+    "format": 1,
+    "endpoint": "http://127.0.0.1:43123",
+    "credential": "3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c",
+    "ext": "acme.sentry",
+    "activation": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+    "serverId": "sentry"
+  },
+  "env": {
+    "CODEG_EXT_MCP_LAUNCH": "{\"format\":1,\"endpoint\":\"http://127.0.0.1:43123\",\"credential\":\"3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c\",\"ext\":\"acme.sentry\",\"activation\":\"6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f\",\"serverId\":\"sentry\"}"
+  },
+  "request": {
+    "method": "GET",
+    "path": "/ext/mcp-relay/sentry",
+    "headers": [
+      [
+        "Host",
+        "127.0.0.1:43123"
+      ],
+      [
+        "Connection",
+        "Upgrade"
+      ],
+      [
+        "Upgrade",
+        "codeg-ext-mcp"
+      ],
+      [
+        "Authorization",
+        "Bearer 3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c"
+      ]
+    ],
+    "raw": "GET /ext/mcp-relay/sentry HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nAuthorization: Bearer 3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c\r\n\r\n"
+  },
+  "response": {
+    "status": 101,
+    "raw": "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n"
+  },
+  "afterUpgrade": "Raw bytes both ways: the launcher copies its stdin to the socket and the socket to its stdout; Codeg copies the socket to the MCP server's stdin and its stdout to the socket. Either side closing ends the relay; Codeg then ends the server.",
+  "rejections": [
+    {
+      "case": "unknownCredential",
+      "issued": "descriptor",
+      "raw": "GET /ext/mcp-relay/sentry HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nAuthorization: Bearer forged\r\n\r\n",
+      "status": 401,
+      "responseRaw": "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    },
+    {
+      "case": "missingCredential",
+      "issued": "descriptor",
+      "raw": "GET /ext/mcp-relay/sentry HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\n\r\n",
+      "status": 401,
+      "responseRaw": "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    },
+    {
+      "case": "credentialOfAnotherServer",
+      "issued": "descriptor",
+      "raw": "GET /ext/mcp-relay/other HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nAuthorization: Bearer 3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c\r\n\r\n",
+      "status": 403,
+      "responseRaw": "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    },
+    {
+      "case": "revokedActivation",
+      "issued": "descriptor, then its activation revoked",
+      "raw": "GET /ext/mcp-relay/sentry HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nAuthorization: Bearer 3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c\r\n\r\n",
+      "status": 410,
+      "responseRaw": "HTTP/1.1 410 Gone\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    },
+    {
+      "case": "notAnUpgrade",
+      "issued": "descriptor",
+      "raw": "GET /ext/mcp-relay/sentry HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nAuthorization: Bearer 3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c\r\n\r\n",
+      "status": 400,
+      "responseRaw": "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    },
+    {
+      "case": "wrongMethod",
+      "issued": "descriptor",
+      "raw": "POST /ext/mcp-relay/sentry HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nAuthorization: Bearer 3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c\r\n\r\n",
+      "status": 400,
+      "responseRaw": "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    },
+    {
+      "case": "notARelayPath",
+      "issued": "descriptor",
+      "raw": "GET /api/cli_hello HTTP/1.1\r\nHost: 127.0.0.1:43123\r\nConnection: Upgrade\r\nUpgrade: codeg-ext-mcp\r\nAuthorization: Bearer 3f9a0c1e5b7d4e2a8c6b1d0e9f8a7b6c\r\n\r\n",
+      "status": 404,
+      "responseRaw": "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    }
+  ]
+}

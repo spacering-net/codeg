@@ -4,12 +4,21 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import en from "@/i18n/messages/en.json"
-import type { UsageLimitsSnapshot } from "@/lib/types"
+import type {
+  ExtensionContributions,
+  MountDeclarations,
+} from "@/lib/extensions/types.gen"
+import type { UsageLimitsSnapshot, UsageReport } from "@/lib/types"
 import {
   LIMITS_READOUT_KEY,
   useUsageViewPrefs,
 } from "@/lib/usage-limits/view-prefs"
+import {
+  resetExtensionsStore,
+  useExtensionsStore,
+} from "@/stores/extensions-store"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
+import { ComposerUsageLimits } from "./composer-usage-limits"
 import { UsageLimitsPanel } from "./usage-limits-panel"
 
 const h = vi.hoisted(() => ({
@@ -113,6 +122,7 @@ describe("UsageLimitsPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    resetExtensionsStore()
     useUsageLimitsStore.setState({ snapshot: null })
     useUsageViewPrefs.setState({ readout: "used" })
     h.snapshot.mockResolvedValue(snapshot)
@@ -206,5 +216,144 @@ describe("UsageLimitsPanel", () => {
       expect(useUsageLimitsStore.getState().snapshot?.revision).toBe(2)
     )
     expect(h.info).not.toHaveBeenCalled()
+  })
+})
+
+describe("UsageLimitsPanel with an extension's usage source", () => {
+  /** One account of `acme.usage`'s source "acme", as the backend sends it. */
+  const extensionReport: UsageReport = {
+    ...snapshot.reports[0],
+    id: "ext:acme.usage:acme#team",
+    source: "extension",
+    provider_name: "Acme AI (backend)",
+    account_label: "team@acme.test",
+    plan_label: null,
+    agents: [],
+    state: {
+      kind: "available",
+      windows: [
+        {
+          id: "ext:weekly",
+          kind: "other",
+          label: "Weekly quota",
+          scope_label: null,
+          used_percent: 42,
+          resets_at: resetsAt,
+          duration_mins: null,
+          model_scope: [],
+        },
+      ],
+      balances: [],
+      reset_credits: null,
+    },
+    extension: { instance: "acme.usage", source: "acme" },
+  }
+
+  const acme: ExtensionContributions & { mounts: MountDeclarations } = {
+    instance: "acme.usage",
+    activation: "a1",
+    revision: { kind: "installed", contentSha256: "0".repeat(64) },
+    version: "1.0.0",
+    title: { en: "Acme" },
+    media: {},
+    themes: [],
+    terminalThemes: [],
+    quickMessages: [],
+    automationTemplates: [],
+    commands: [],
+    panels: [],
+    statusBar: [],
+    navBadges: [],
+    mounts: {
+      usageSources: [{ id: "acme", title: { en: "Acme AI", ja: "エーアイ" } }],
+    },
+  }
+
+  const withExtension: UsageLimitsSnapshot = {
+    ...snapshot,
+    reports: [extensionReport],
+    agents: [],
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    resetExtensionsStore()
+    useUsageLimitsStore.setState({ snapshot: null })
+    useUsageViewPrefs.setState({ readout: "used" })
+    h.snapshot.mockResolvedValue(withExtension)
+    h.refresh.mockResolvedValue(withExtension)
+  })
+
+  it("names the source by its declaration and says which extension it is from", async () => {
+    useExtensionsStore.setState({
+      enabled: true,
+      phase: "ready",
+      extensions: new Map([["acme.usage", acme]]),
+    })
+    const user = userEvent.setup()
+    render(withIntl(<UsageLimitsPanel />))
+    const card = await screen.findByTestId("usage-limit-card")
+    expect(
+      within(card).getByRole("heading", { name: "Acme AI" })
+    ).toBeInTheDocument()
+    expect(within(card).getByText("From extension Acme")).toBeInTheDocument()
+    expect(within(card).queryByText("Model provider")).not.toBeInTheDocument()
+    // The extension's own label, as it is.
+    expect(within(card).getByText("Weekly quota")).toBeInTheDocument()
+    expect(within(card).getByText("42% used")).toBeInTheDocument()
+    // A refresh names the account's report; the backend reads its source.
+    await user.click(within(card).getByRole("button", { name: "Refresh" }))
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({
+        ids: ["ext:acme.usage:acme#team"],
+        manual: true,
+      })
+    )
+  })
+
+  it("falls back to the backend's title while the store does not list the extension", async () => {
+    render(withIntl(<UsageLimitsPanel />))
+    const card = await screen.findByTestId("usage-limit-card")
+    expect(
+      within(card).getByRole("heading", { name: "Acme AI (backend)" })
+    ).toBeInTheDocument()
+    expect(within(card).queryByText(/From extension/)).not.toBeInTheDocument()
+    expect(within(card).queryByText("Model provider")).not.toBeInTheDocument()
+  })
+})
+
+describe("ComposerUsageLimits with the session's own report", () => {
+  function renderFor(
+    disabled: UsageLimitsSnapshot["settings"]["disabled_agents"]
+  ) {
+    const seeded: UsageLimitsSnapshot = {
+      ...snapshot,
+      settings: { ...snapshot.settings, disabled_agents: disabled },
+    }
+    useUsageLimitsStore.setState({ snapshot: seeded })
+    h.snapshot.mockResolvedValue(seeded)
+    h.refresh.mockResolvedValue(seeded)
+    render(
+      withIntl(<ComposerUsageLimits agentType="codex" reportId="codex:1" />)
+    )
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    resetExtensionsStore()
+    useUsageViewPrefs.setState({ readout: "used" })
+  })
+
+  it("shows the report the session draws on", () => {
+    renderFor([])
+    expect(screen.getByTestId("composer-usage-limits")).toBeInTheDocument()
+  })
+
+  it("shows nothing for an agent whose reads are switched off", () => {
+    renderFor(["codex"])
+    expect(screen.queryByTestId("composer-usage-limits")).toBeNull()
+    expect(h.refresh).not.toHaveBeenCalled()
   })
 })

@@ -15,7 +15,9 @@ import {
   FileText,
   Info,
   Loader2,
+  PenLine,
   Plus,
+  Puzzle,
   RefreshCw,
   SquarePen,
   X,
@@ -59,6 +61,7 @@ import { useTouchSelectionMenuGuard } from "@/hooks/use-touch-selection-menu-gua
 import {
   MessageListView,
   type LiveRunsSource,
+  type ResolvedMessageGroup,
 } from "@/components/message/message-list-view"
 import {
   GoalControlProvider,
@@ -83,6 +86,11 @@ import { stableTabViewOrder } from "@/lib/tab-view-order"
 import { GroupSplitHandle } from "@/components/conversations/group-split-handle"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { TabBar } from "@/components/tabs/tab-bar"
 import { TabDragGhost } from "@/components/tabs/tab-drag-ghost"
 import { useSidebarContext } from "@/contexts/sidebar-context"
@@ -94,6 +102,10 @@ import { useZoomLevel } from "@/hooks/use-appearance"
 import { isDesktop } from "@/lib/platform"
 import { ChromeReserve } from "@/components/layout/chrome-reserve"
 import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
+import {
+  useExtensionWorkspaceActionsAuxOverhang,
+  useExtensionWorkspaceActionsWidth,
+} from "@/components/extensions/mounts/workspace-actions"
 import {
   acpFork,
   acpStopAsyncTask,
@@ -113,6 +125,16 @@ import {
 } from "@/lib/queue-flush"
 import { TurnBusyError } from "@/lib/turn-busy"
 import { deliverQueuedSteer } from "@/lib/queued-steer"
+import {
+  deniedDraftBlocks,
+  draftFromDisplayCopy,
+  PromptDeniedError,
+  type HeldPrompt,
+} from "@/lib/extensions/acp-compat"
+import { useExtensionsEnabled } from "@/lib/extensions/experimental"
+import { useExtensionText } from "@/lib/extensions/text"
+import type { InstanceId } from "@/lib/extensions/types.gen"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import { toErrorMessage } from "@/lib/app-error"
 import { blockingPrompts } from "@/lib/blocking-prompts"
 import { notify } from "@/lib/notify"
@@ -121,9 +143,11 @@ import {
   getConversationIdByExternalIdFromStore,
   getRuntimeSession,
   getTimelineTurns,
+  promptExtensionMarkOf,
   releaseRuntimeSession,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
+  userTurnExtensionFieldsOf,
 } from "@/stores/conversation-runtime-store"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
@@ -141,8 +165,11 @@ import {
   type EventEnvelope,
   type MessageTurn,
   type PlanApprovalAnswer,
+  type PromptDisplayCopy,
   type PromptDraft,
+  type PromptHandle,
   type PromptInputBlock,
+  type PromptReroute,
   type QuestionAnswer,
   type UserMessageBlock,
 } from "@/lib/types"
@@ -265,6 +292,13 @@ function buildUserTurnFromMessageBlocks(
   }
 }
 
+/** A display copy's blocks, or its text when it names none. */
+function displayCopyBlocks(display: PromptDisplayCopy): UserMessageBlock[] {
+  return display.blocks.length > 0
+    ? display.blocks
+    : [{ type: "text", text: display.text }]
+}
+
 function buildVirtualConversationId(seed: string): number {
   let hash = 0
   for (let i = 0; i < seed.length; i += 1) {
@@ -272,6 +306,102 @@ function buildVirtualConversationId(seed: string): number {
   }
   const normalized = Math.abs(hash) + 1
   return -normalized
+}
+
+/**
+ * Under a user message, what extensions did to it (plan §7.3 "display"):
+ * "rewritten by … · View original" — the original asked for by send id when
+ * opened — and text an extension appended that the agent's history kept as
+ * plain text, marked as such. Renders nothing for a message no extension
+ * touched. For the transcript's per-user-message slot (CCR X3-2).
+ */
+export function UserTurnExtensionNotes({
+  conversationId,
+  turnId,
+}: {
+  /** The runtime session key (`effectiveConversationId`). */
+  conversationId: number
+  turnId: string
+}) {
+  const tExt = useTranslations("extensions.X3")
+  const extensionText = useExtensionText()
+  const loadedExtensions = useExtensionsStore((s) => s.extensions)
+  const { loadPromptOriginal } = useConversationRuntimeActions()
+  const view = useConversationRuntimeStore(
+    useShallow((s) => {
+      const session = s.byConversationId.get(conversationId)
+      return {
+        promptSenders: session?.promptSenders,
+        promptSendIds: session?.promptSendIds,
+        promptRewrites: session?.promptRewrites,
+        ...userTurnExtensionFieldsOf(session, turnId),
+      }
+    })
+  )
+  const name = (instance: InstanceId): string => {
+    const extension = loadedExtensions.get(instance)
+    return (extension && extensionText(extension.title)) || instance
+  }
+  const mark = promptExtensionMarkOf(view, {
+    id: turnId,
+    send_id: view.sendId,
+  })
+  const sendId = mark?.sendId ?? null
+  const appended = view.appended ?? []
+  if (!(mark?.rewrittenBy && sendId) && appended.length === 0) return null
+  return (
+    <div className="mt-1 flex min-w-0 flex-col items-end gap-1 text-xs text-muted-foreground">
+      {mark?.rewrittenBy && sendId ? (
+        <Popover
+          onOpenChange={(open) => {
+            if (open) void loadPromptOriginal(conversationId, sendId)
+          }}
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1">
+            <PenLine className="size-3 shrink-0" aria-hidden />
+            <span className="break-words">
+              {tExt("rewrittenBy", {
+                names: mark.rewrittenBy.map(name).join(", "),
+              })}
+            </span>
+            <span aria-hidden>·</span>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="text-primary underline-offset-2 hover:underline focus-visible:underline focus-visible:outline-none"
+              >
+                {tExt("viewOriginal")}
+              </button>
+            </PopoverTrigger>
+          </div>
+          <PopoverContent align="end" className="w-80 max-w-[90vw] text-xs">
+            <div className="mb-1 text-muted-foreground">
+              {tExt("originalTitle")}
+            </div>
+            <p className="whitespace-pre-wrap break-words">
+              {mark.original === undefined
+                ? tExt("originalLoading")
+                : mark.original === null
+                  ? tExt("originalUnavailable")
+                  : mark.original}
+            </p>
+          </PopoverContent>
+        </Popover>
+      ) : null}
+      {appended.map((piece, index) => (
+        <details
+          key={`${piece.extension}-${index}`}
+          className="max-w-full min-w-0 rounded-md border border-border px-2 py-1"
+        >
+          <summary className="flex cursor-pointer items-center gap-1 select-none">
+            <Puzzle className="size-3 shrink-0" aria-hidden />
+            {tExt("appendedBy", { name: name(piece.extension) })}
+          </summary>
+          <p className="mt-1 whitespace-pre-wrap break-words">{piece.text}</p>
+        </details>
+      ))}
+    </div>
+  )
 }
 
 const ConversationTabView = memo(function ConversationTabView({
@@ -295,6 +425,18 @@ const ConversationTabView = memo(function ConversationTabView({
   const tMessageList = useTranslations("Folder.chat.messageList")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
   const tAskConversations = useTranslations("Folder.askConversations")
+  const tExt = useTranslations("extensions.X3")
+  // An extension by its name in the window's language; by its instance id
+  // while it is not loaded (turned off since, or not read yet).
+  const extensionText = useExtensionText()
+  const loadedExtensions = useExtensionsStore((s) => s.extensions)
+  const extensionName = useCallback(
+    (instance: InstanceId): string => {
+      const extension = loadedExtensions.get(instance)
+      return (extension && extensionText(extension.title)) || instance
+    },
+    [loadedExtensions, extensionText]
+  )
   const refreshConversations = useAppWorkspaceStore(
     (s) => s.refreshConversations
   )
@@ -337,6 +479,8 @@ const ConversationTabView = memo(function ConversationTabView({
     markOptimisticUnsent,
     appendViewerUserTurn,
     completeTurn,
+    loadPromptOriginal,
+    noteSteerRewrite,
     refetchDetail,
     syncTurnMetadata,
     setAcpLoadError,
@@ -413,6 +557,9 @@ const ConversationTabView = memo(function ConversationTabView({
   // one inject slot, taken on its next frame; two hand-backs before then would
   // overwrite each other, so they accumulate and go in together.
   const handBackRef = useRef<PromptInputBlock[]>([])
+  // Message ids of held prompts this tab sent by handle: their echo is what
+  // actually went out, and takes the place of the display copy shown.
+  const heldSendIdsRef = useRef<Set<string>>(new Set())
   const handBackToComposer = useCallback((blocks: PromptInputBlock[]) => {
     const pending = handBackRef.current
     const last = pending[pending.length - 1]
@@ -429,6 +576,24 @@ const ConversationTabView = memo(function ConversationTabView({
         : [...pending, ...blocks]
     setComposerInject({ handBack: handBackRef.current })
   }, [])
+  // An extension refused a prompt (plan §7.3, admission step 4): nothing
+  // changed, and the user is told why. `keptInComposer`: the text went back
+  // into the composer.
+  const notifyPromptDenied = useCallback(
+    (error: PromptDeniedError, keptInComposer: boolean) => {
+      notify({
+        level: "warning",
+        key: `prompt-denied:${tabId}`,
+        title: error.extension
+          ? tExt("deniedBy", { name: extensionName(error.extension) })
+          : tExt("denied"),
+        description: keptInComposer
+          ? `${error.reason}\n${tExt("deniedKept")}`
+          : error.reason,
+      })
+    },
+    [tabId, tExt, extensionName]
+  )
 
   const hasPersistedConversation = dbConversationId != null
 
@@ -716,6 +881,7 @@ const ConversationTabView = memo(function ConversationTabView({
     handleSetConfigOption,
     handleCancel,
     handleRespondPermission,
+    admitting,
   } = useConnectionLifecycle({
     contextKey: tabId,
     agentType: selectedAgent,
@@ -753,6 +919,7 @@ const ConversationTabView = memo(function ConversationTabView({
     reorder: mqReorder,
     moveToFront: mqMoveToFront,
     updateItem: mqUpdateItem,
+    holdItem: mqHoldItem,
     editingItemId: mqEditingItemId,
     startEditing: mqStartEditing,
     cancelEditing: mqCancelEditing,
@@ -957,7 +1124,7 @@ const ConversationTabView = memo(function ConversationTabView({
     (
       draft: PromptDraft,
       modeId?: string | null,
-      opts?: { fromQueueFlush?: boolean }
+      opts?: { fromQueueFlush?: boolean; promptHandle?: PromptHandle | null }
     ) => void
   >(() => {})
   // Timestamp of the last send that bounced with TurnBusyError. The flush below
@@ -974,6 +1141,14 @@ const ConversationTabView = memo(function ConversationTabView({
   // round-trip is enough, and cannot strand the queue: `handleQueueSteer`
   // always clears this in a `finally`, which re-runs the flush effect.
   const [queueSteerInFlight, setQueueSteerInFlight] = useState(false)
+  // Resends of unread notes still trading their note for a prompt handle
+  // (`useSessionFeedback`, plan §7.3 "resend"). The flush holds meanwhile: a
+  // turn it started would clear the notes before the backend kept their
+  // originals, and the later resends would have nothing to send.
+  const [resendsPending, setResendsPending] = useState(0)
+  const handleResendExchange = useCallback((pending: boolean) => {
+    setResendsPending((count) => Math.max(0, count + (pending ? 1 : -1)))
+  }, [])
 
   // Flush queued messages whenever the agent is idle. This is the queue's send
   // engine, covering BOTH:
@@ -1001,6 +1176,7 @@ const ConversationTabView = memo(function ConversationTabView({
     // A row being inserted into the (just-ended) turn is still queued; sending
     // it now would deliver it twice. See `queueSteerInFlight`.
     if (queueSteerInFlight) return
+    if (resendsPending > 0) return
     if (editInFlight) return
     if (msgQueue.length === 0) return
     // setTimeout (not microtask) so a COMPLETE_TURN commit settles first AND so
@@ -1019,10 +1195,11 @@ const ConversationTabView = memo(function ConversationTabView({
         // draft), so they take the mode in effect NOW. A plain `modeId === null`
         // is left alone — that is the answer / plan-notes retry paths saying
         // "don't touch the agent's mode", which is a different intent.
+        // A held prompt sends its handle; its draft is the display copy.
         handleSendRef.current(
           next.draft,
           next.adoptSendTimeMode ? selectedModeIdRef.current : next.modeId,
-          { fromQueueFlush: true }
+          { fromQueueFlush: true, promptHandle: next.promptHandle }
         )
       }
     }, wait)
@@ -1033,6 +1210,7 @@ const ConversationTabView = memo(function ConversationTabView({
     connectionReady,
     runtimeSyncState,
     msgQueue.length,
+    resendsPending,
     queueSteerInFlight,
     editInFlight,
   ])
@@ -1065,10 +1243,19 @@ const ConversationTabView = memo(function ConversationTabView({
   useEffect(() => {
     const pending = conn.pendingUserMessage
     if (!pending) return
-    appendViewerUserTurn(
-      effectiveConversationId,
-      buildUserTurnFromMessageBlocks(pending.messageId, pending.blocks)
+    const turn = buildUserTurnFromMessageBlocks(
+      pending.messageId,
+      pending.blocks
     )
+    // A held prompt this tab sent by handle, caught up from a snapshot (a
+    // reconnect): what went out replaces the display copy, as on the live echo.
+    if (heldSendIdsRef.current.delete(pending.messageId)) {
+      appendViewerUserTurn(effectiveConversationId, turn, {
+        replacesCopy: true,
+      })
+    } else {
+      appendViewerUserTurn(effectiveConversationId, turn)
+    }
   }, [conn.pendingUserMessage, effectiveConversationId, appendViewerUserTurn])
 
   // Cross-client VIEWER (Bug 2): a `user_message` event for THIS connection
@@ -1076,17 +1263,66 @@ const ConversationTabView = memo(function ConversationTabView({
   // optimistically; a viewer only receives the assistant stream, so without
   // this the reply would render with no user message above it. Sender-guarded +
   // idempotent in the reducer (the sender's own echo is a no-op).
+  //
+  // Extension traces ride the same path (plan deltas D4, D46): a prompt an
+  // extension sent names it in `origin`, and `prompt_rewritten` brings the
+  // approved display copy of a prompt an extension rewrote — which takes the
+  // place of the sender's optimistic copy (same message id) and marks it.
   useAcpEvent(
     useCallback(
       (envelope: EventEnvelope) => {
-        if (envelope.type !== "user_message") return
         if (envelope.connection_id !== conn.connectionId) return
-        appendViewerUserTurn(
-          effectiveConversationId,
-          buildUserTurnFromMessageBlocks(envelope.message_id, envelope.blocks)
-        )
+        if (envelope.type === "user_message") {
+          const origin = envelope.origin
+          const turn = buildUserTurnFromMessageBlocks(
+            envelope.message_id,
+            envelope.blocks
+          )
+          const sentBy =
+            origin?.kind === "extension" ? origin.instance : undefined
+          const heldSend = heldSendIdsRef.current.delete(envelope.message_id)
+          if (sentBy || heldSend) {
+            appendViewerUserTurn(effectiveConversationId, turn, {
+              ...(sentBy ? { sentBy } : {}),
+              ...(heldSend ? { replacesCopy: true } : {}),
+            })
+          } else {
+            appendViewerUserTurn(effectiveConversationId, turn)
+          }
+          return
+        }
+        if (envelope.type === "prompt_rewritten") {
+          appendViewerUserTurn(
+            effectiveConversationId,
+            buildUserTurnFromMessageBlocks(
+              envelope.message_id,
+              displayCopyBlocks(envelope.display)
+            ),
+            {
+              rewrite: {
+                sendId: envelope.send_id,
+                extensions: envelope.extensions,
+              },
+            }
+          )
+          return
+        }
+        // A mid-turn message an extension rewrote, steered into the running
+        // turn: the same mark, on the user turn it shows as, with the
+        // original the note carries (a note keeps no stored original).
+        if (envelope.type === "feedback_submitted") {
+          const { item } = envelope
+          if (item.status === "delivered" && item.rewrite) {
+            noteSteerRewrite(effectiveConversationId, item.id, item.rewrite)
+          }
+        }
       },
-      [conn.connectionId, effectiveConversationId, appendViewerUserTurn]
+      [
+        conn.connectionId,
+        effectiveConversationId,
+        appendViewerUserTurn,
+        noteSteerRewrite,
+      ]
     )
   )
 
@@ -1223,6 +1459,9 @@ const ConversationTabView = memo(function ConversationTabView({
          *  edited message's editor must stay mounted until the edit is
          *  answered. The caller scrolls once it went through. */
         noScroll?: boolean
+        /** A held prompt's handle (a queued row an extension already
+         *  admitted): sent in place of `draft`, which is its display copy. */
+        promptHandle?: PromptHandle | null
       }
     ): Promise<unknown> | void => {
       // Capture the tab's chat-draft state + eager scratch dir synchronously,
@@ -1308,12 +1547,64 @@ const ConversationTabView = memo(function ConversationTabView({
         lastFlushBounceAtRef.current = Date.now()
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
         // FIFO: the auto-flush draft WAS the queue head → return it to the
-        // front; a direct send (queue was empty when it left) → tail.
+        // front; a direct send (queue was empty when it left) → tail. A held
+        // prompt goes back holding its handle.
+        const promptHandle = opts?.promptHandle
         if (fromQueueFlush) {
-          mqRequeueFront(draft, selectedModeIdArg ?? null)
+          if (promptHandle) {
+            mqRequeueFront(draft, selectedModeIdArg ?? null, { promptHandle })
+          } else {
+            mqRequeueFront(draft, selectedModeIdArg ?? null)
+          }
+        } else if (promptHandle) {
+          mqEnqueue(draft, selectedModeIdArg ?? null, { promptHandle })
         } else {
           mqEnqueue(draft, selectedModeIdArg ?? null)
         }
+      }
+
+      // The busy bounce of a prompt an extension already admitted (plan
+      // §7.3): the backend holds it, so the queue takes its handle and the
+      // approved display copy rather than the draft — the hooks do not run on
+      // it twice. Same queue position and backoff as the busy bounce.
+      // Out of the promoted turns too: the admission runs before the prompt
+      // lock, so another client's turn may have completed meanwhile.
+      const dropUnsentTurn = () =>
+        removeOptimisticTurn(effectiveConversationId, optimisticTurn.id, {
+          alsoPromoted: true,
+        })
+      const onRerouted = (held: HeldPrompt) => {
+        if (opts?.onTurnInProgress) {
+          dropUnsentTurn()
+          opts.onTurnInProgress()
+          return
+        }
+        lastFlushBounceAtRef.current = Date.now()
+        dropUnsentTurn()
+        const queued = draftFromDisplayCopy(held.display)
+        const queueOpts = { promptHandle: held.handle }
+        if (fromQueueFlush) {
+          mqRequeueFront(queued, selectedModeIdArg ?? null, queueOpts)
+        } else {
+          mqEnqueue(queued, selectedModeIdArg ?? null, queueOpts)
+        }
+      }
+
+      // An extension refused the prompt before anything changed (plan §7.3,
+      // admission step 4): the message comes off the list and goes back into
+      // the composer, and the user is told why. An edited message keeps its
+      // text in its own editor instead.
+      // Stopped while the extensions admitted it (`cancelled`): the same
+      // hand-back, without a refusal to tell about.
+      const onPromptDenied = (error: PromptDeniedError) => {
+        dropUnsentTurn()
+        if (opts?.fromEdit) {
+          if (!error.cancelled) notifyPromptDenied(error, false)
+          opts.onSendFailed?.()
+          return
+        }
+        handBackToComposer(deniedDraftBlocks(error, draft.blocks))
+        if (!error.cancelled) notifyPromptDenied(error, true)
       }
 
       // Any OTHER send failure (413, image-hydration failure, network drop):
@@ -1335,6 +1626,9 @@ const ConversationTabView = memo(function ConversationTabView({
       const onNotSent = () =>
         markOptimisticUnsent(effectiveConversationId, optimisticTurn.id)
 
+      // A held prompt's echo replaces the display copy shown meanwhile.
+      if (opts?.promptHandle) heldSendIdsRef.current.add(optimisticTurn.id)
+
       // Pin the tab if it was a temporary preview (single-click opened)
       if (ownTab && !ownTab.isPinned) {
         pinTab(tabId)
@@ -1353,6 +1647,9 @@ const ConversationTabView = memo(function ConversationTabView({
           // turn by exact id (and never suppresses a different sender's prompt).
           clientMessageId: optimisticTurn.id,
           rewind: opts?.rewind,
+          promptHandle: opts?.promptHandle,
+          onRerouted,
+          onPromptDenied,
           onRewindRefused: opts?.onRewindRefused
             ? (reason: string) => {
                 removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
@@ -1497,6 +1794,8 @@ const ConversationTabView = memo(function ConversationTabView({
             onNotSent,
             onTurnInProgress,
             onSendFailed,
+            onRerouted,
+            onPromptDenied,
           })
         } catch (e) {
           console.error("[ConversationTabView] create conversation:", e)
@@ -1532,6 +1831,7 @@ const ConversationTabView = memo(function ConversationTabView({
     [
       markOptimisticUnsent,
       handBackToComposer,
+      notifyPromptDenied,
       appendOptimisticTurn,
       removeOptimisticTurn,
       mqEnqueue,
@@ -1681,13 +1981,23 @@ const ConversationTabView = memo(function ConversationTabView({
    */
   // The composer queues by itself while a turn runs. During an edit nothing
   // is queued (see `editInFlight`): the draft goes back to the composer.
+  // A held prompt (`opts.promptHandle`, a steer the backend rerouted) is
+  // queued with its handle.
   const handleComposerEnqueue = useCallback(
-    (draft: PromptDraft, modeId?: string | null) => {
+    (
+      draft: PromptDraft,
+      modeId?: string | null,
+      opts?: { promptHandle?: PromptHandle | null }
+    ) => {
       if (editInFlightRef.current) {
         handBackToComposer(draft.blocks)
         return
       }
-      mqEnqueue(draft, modeId ?? null)
+      if (opts?.promptHandle) {
+        mqEnqueue(draft, modeId ?? null, { promptHandle: opts.promptHandle })
+      } else {
+        mqEnqueue(draft, modeId ?? null)
+      }
     },
     [mqEnqueue, handBackToComposer]
   )
@@ -2545,11 +2855,90 @@ const ConversationTabView = memo(function ConversationTabView({
     ]
   )
 
+  // Extension traces on user messages (plan §7.3 "display", deltas D4): "sent
+  // by extension X", "rewritten by extension X". A reloaded message finds its
+  // rewrite by the send id its history kept — the original, asked for once,
+  // also says which extensions rewrote it; one Codeg holds nothing for shows
+  // no mark. Nothing here when no extension ever touched the conversation.
+  const promptTraces = useConversationRuntimeStore(
+    useShallow((s) => {
+      const session = s.byConversationId.get(effectiveConversationId)
+      return {
+        promptSenders: session?.promptSenders,
+        promptSendIds: session?.promptSendIds,
+        promptRewrites: session?.promptRewrites,
+      }
+    })
+  )
+  const historySendIds = useMemo(() => {
+    const byTurnId = new Map<string, string>()
+    for (const turn of detail?.turns ?? []) {
+      if (turn.role === "user" && turn.send_id) {
+        byTurnId.set(turn.id, turn.send_id)
+      }
+    }
+    return byTurnId
+  }, [detail])
+  useEffect(() => {
+    for (const sendId of historySendIds.values()) {
+      if (promptTraces.promptRewrites?.get(sendId)?.original !== undefined) {
+        continue
+      }
+      void loadPromptOriginal(effectiveConversationId, sendId)
+    }
+  }, [
+    historySendIds,
+    promptTraces.promptRewrites,
+    loadPromptOriginal,
+    effectiveConversationId,
+  ])
+  const promptExtensionHeader = useMemo(() => {
+    if (
+      !promptTraces.promptSenders &&
+      !promptTraces.promptSendIds &&
+      historySendIds.size === 0
+    ) {
+      return null
+    }
+    return (group: ResolvedMessageGroup): string | null => {
+      const mark = promptExtensionMarkOf(promptTraces, {
+        id: group.id,
+        send_id: historySendIds.get(group.id) ?? null,
+      })
+      // "Rewritten by …" shows under the message, with its original
+      // (`UserTurnExtensionNotes`); above it only who sent it.
+      if (!mark?.sentBy) return null
+      return tExt("sentBy", { name: extensionName(mark.sentBy) })
+    }
+  }, [promptTraces, historySendIds, tExt, extensionName])
+  // Under a user message: "rewritten by … · View original" and the text an
+  // extension appended (CCR X3-2). Only when the conversation has either, so
+  // an untouched transcript mounts nothing per message.
+  const hasAppendedText = useMemo(
+    () =>
+      detail?.turns.some(
+        (turn) => (turn.extension_appended?.length ?? 0) > 0
+      ) ?? false,
+    [detail]
+  )
+  const renderUserTurnFooter = useMemo(() => {
+    if (!promptTraces.promptRewrites?.size && !hasAppendedText) return null
+    const renderFooter = (group: ResolvedMessageGroup) => (
+      <UserTurnExtensionNotes
+        conversationId={effectiveConversationId}
+        turnId={group.id}
+      />
+    )
+    return renderFooter
+  }, [promptTraces.promptRewrites, hasAppendedText, effectiveConversationId])
+
   const messageListNode = (
     <GoalControlProvider value={goalControlValue}>
       <ActivityLiveProvider value={activityLive}>
         <MessageListView
           conversationId={effectiveConversationId}
+          userTurnHeader={promptExtensionHeader}
+          userTurnFooter={renderUserTurnFooter}
           imageRoot={workingDirForConnection ?? null}
           agentType={selectedAgent}
           availableCommands={connectionCommands}
@@ -2618,9 +3007,21 @@ const ConversationTabView = memo(function ConversationTabView({
   // "connected" — which would silently drop the note. The message queue holds it
   // (visible above the composer) and auto-flushes when the turn completes, so
   // the user's note is never lost.
+  //
+  // A note the backend holds as a prompt (an extension admitted it; plan §7.3
+  // "resend") is queued as its handle with the approved display copy, each
+  // resend with a handle of its own.
   const feedbackEnabled = useFeedbackEnabled()
+  const extensionsEnabled = useExtensionsEnabled()
   const resendFeedbackAsPrompt = useCallback(
-    (text: string, blocks?: PromptInputBlock[]) => {
+    (resend: PromptReroute, blocks?: PromptInputBlock[]) => {
+      if (resend.handle) {
+        mqEnqueue(draftFromDisplayCopy(resend.display), selectedModeId, {
+          promptHandle: resend.handle,
+        })
+        return
+      }
+      const text = resend.display.text
       mqEnqueue(
         { blocks: blocks ?? [{ type: "text", text }], displayText: text },
         selectedModeId
@@ -2636,6 +3037,8 @@ const ConversationTabView = memo(function ConversationTabView({
     // not as strips above the composer.
     steeredMessageIds: conn.steeredMessageIds,
     onResendAsPrompt: resendFeedbackAsPrompt,
+    extensionsEnabled,
+    onResendExchange: handleResendExchange,
   })
   // Composer mid-turn send, over whichever live-feedback channel this session
   // has (native push or the pull tool). Rethrows — MessageInput owns the
@@ -2662,6 +3065,14 @@ const ConversationTabView = memo(function ConversationTabView({
     async (id: string) => {
       const item = msgQueue.find((m) => m.id === id)
       if (!item) return
+      // A held prompt is not steered: its hooks already ran, and steering its
+      // display copy would run them again. It goes out as the next turn, sent
+      // by its handle — say so, as the turn-end fallback below does.
+      if (item.promptHandle) {
+        mqMoveToFront(id)
+        toast.info(tCmp("steerQueuedInstead"))
+        return
+      }
       const payload = buildSteerPayload(item.draft)
       // Nothing sendable in this row (no text, and no display text standing in
       // for its attachments). Leave it alone: removing it would delete queued
@@ -2674,7 +3085,15 @@ const ConversationTabView = memo(function ConversationTabView({
       try {
         const delivered = await deliverQueuedSteer(
           () => feedbackSteer(payload.text, payload.blocks),
-          () => mqMoveToFront(id)
+          () => mqMoveToFront(id),
+          // Admitted, then rerouted: the row becomes the held prompt.
+          (held) =>
+            mqHoldItem(
+              id,
+              draftFromDisplayCopy(held.display),
+              held.handle,
+              item.draft
+            )
         )
         // Not delivered means the turn ended first, so the row goes out as the
         // next turn instead; say so, as the composer's steer does.
@@ -2701,6 +3120,7 @@ const ConversationTabView = memo(function ConversationTabView({
       tabId,
       tCmp,
       mqMoveToFront,
+      mqHoldItem,
     ]
   )
 
@@ -2739,6 +3159,7 @@ const ConversationTabView = memo(function ConversationTabView({
       onFocus={handleFocus}
       onSend={handleSend}
       onCancel={handleCancel}
+      admitting={admitting}
       onRespondPermission={handleRespondPermission}
       onAnswerQuestion={handleAnswerQuestion}
       onAnswerAskQuestion={handleAnswerAskQuestion}
@@ -2760,6 +3181,7 @@ const ConversationTabView = memo(function ConversationTabView({
       hideInput={isWelcomeMode || Boolean(acpLoadError)}
       injectContent={composerInject}
       onInjectConsumed={handleComposerInjectConsumed}
+      conversationId={dbConversationId}
       composerBanner={acpLoadErrorBanner}
       feedbackList={
         feedback.showList ? (
@@ -2884,6 +3306,7 @@ const ConversationTabView = memo(function ConversationTabView({
                 onFocus={handleFocus}
                 onSend={handleSend}
                 onCancel={handleCancel}
+                admitting={admitting}
                 modes={connectionModes}
                 configOptions={connectionConfigOptions}
                 modeLoading={modeLoading}
@@ -2904,6 +3327,7 @@ const ConversationTabView = memo(function ConversationTabView({
                 feedbackAddDisabled={!feedback.canSubmit}
                 injectContent={composerInject}
                 onInjectConsumed={handleComposerInjectConsumed}
+                conversationId={dbConversationId}
                 flush
                 tall
               />
@@ -3006,6 +3430,10 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
   const { mode, conversationMaximized } = useWorkspaceView()
   const { isMac, isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
+  // Extension workspace buttons widen the right chrome (extensions plan §8.5).
+  const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
+  // What of them reaches past an open aux panel's left edge.
+  const extensionAuxOverhang = useExtensionWorkspaceActionsAuxOverhang()
   if (isMobile) return null
   const holdsRight = mode === "conversation" || conversationMaximized
   if (side === "right" && !holdsRight) return null
@@ -3015,8 +3443,12 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
         ? 0
         : leftChromeReserve(isMac && isDesktop(), zoomLevel)
       : auxOpen
-        ? 0
-        : rightChromeReserve(isDesktop() && (isWindows || isLinux), zoomLevel)
+        ? extensionAuxOverhang
+        : rightChromeReserve(
+            isDesktop() && (isWindows || isLinux),
+            zoomLevel,
+            extensionActionsWidth
+          )
   return <ChromeReserve width={width} />
 }
 

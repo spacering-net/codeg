@@ -1,0 +1,87 @@
+{
+  "format": 1,
+  "id": "{{id}}",
+  "version": "0.1.0",
+  "codeg": "{{codeg}}",
+  "api": 1,
+  "title": { "en": "{{title}}" },
+  "description": { "en": "An interface theme and a matching terminal color scheme." },
+  "contributes": {
+    "themes": [
+      {
+        "id": "main",
+        "title": { "en": "{{title}}" },
+        "light": {
+          "primary": "oklch(0.55 0.2 260)",
+          "primary-foreground": "#ffffff",
+          "background": "#fbfaf7",
+          "foreground": "#1f2328",
+          "accent": "#efeae1",
+          "border": "#e3ded3",
+          "sidebar": "#f4f1ea",
+          "radius": "0.625rem"
+        },
+        "dark": {
+          "primary": "oklch(0.72 0.15 260)",
+          "primary-foreground": "#14161f",
+          "background": "#14161f",
+          "foreground": "#e6e6ef",
+          "accent": "#262a3b",
+          "border": "#2c3044",
+          "sidebar": "#191c28",
+          "radius": "0.625rem"
+        }
+      }
+    ],
+    "terminalThemes": [
+      {
+        "id": "main",
+        "title": { "en": "{{title}}" },
+        "light": {
+          "foreground": "#1f2328",
+          "background": "#fbfaf7",
+          "cursor": "#4c5fd5",
+          "selectionBackground": "#4c5fd533",
+          "black": "#1f2328",
+          "red": "#c62828",
+          "green": "#2e7d32",
+          "yellow": "#a66b00",
+          "blue": "#4c5fd5",
+          "magenta": "#9c27b0",
+          "cyan": "#00838f",
+          "white": "#d6d3cc",
+          "brightBlack": "#6b6f76",
+          "brightRed": "#e53935",
+          "brightGreen": "#43a047",
+          "brightYellow": "#c98a00",
+          "brightBlue": "#6c7ff0",
+          "brightMagenta": "#ba68c8",
+          "brightCyan": "#26a6b5",
+          "brightWhite": "#f4f1ea"
+        },
+        "dark": {
+          "foreground": "#e6e6ef",
+          "background": "#14161f",
+          "cursor": "#8fa2ff",
+          "selectionBackground": "#8fa2ff40",
+          "black": "#1d2030",
+          "red": "#f28b82",
+          "green": "#a5d6a7",
+          "yellow": "#ffd479",
+          "blue": "#8fa2ff",
+          "magenta": "#d7a6f0",
+          "cyan": "#7fdbe6",
+          "white": "#c8c9d6",
+          "brightBlack": "#4a4f66",
+          "brightRed": "#ffab9f",
+          "brightGreen": "#c5e8c6",
+          "brightYellow": "#ffe2a3",
+          "brightBlue": "#b3c0ff",
+          "brightMagenta": "#e8c6f7",
+          "brightCyan": "#a8eef5",
+          "brightWhite": "#f4f4fa"
+        }
+      }
+    ]
+  }
+}

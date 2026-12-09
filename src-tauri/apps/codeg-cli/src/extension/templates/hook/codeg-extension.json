@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "{{id}}",
+  "version": "0.1.0",
+  "codeg": "{{codeg}}",
+  "api": 1,
+  "title": { "en": "{{title}}" },
+  "description": { "en": "Adds context to every prompt and logs each finished turn." },
+  "runtime": { "node": ">=20", "main": "dist/index.js" },
+  "capabilities": ["hooks:prompt", "events:turn"],
+  "contributes": {
+    "hooks": [{ "event": "prompt.before", "onError": "pass" }],
+    "events": ["turn.completed"]
+  }
+}

@@ -26,6 +26,7 @@ vi.mock("next-intl", () => ({
 vi.mock("@/lib/api", () => ({
   submitSessionFeedback: vi.fn(),
   acpGetSessionSnapshot: vi.fn(),
+  exchangeSessionFeedbackHandle: vi.fn(),
 }))
 vi.mock("@/lib/app-error", () => ({
   toErrorMessage: (e: unknown) => String(e),
@@ -41,13 +42,18 @@ import {
   useSessionFeedback,
   type UseSessionFeedbackArgs,
 } from "./use-session-feedback"
-import { acpGetSessionSnapshot, submitSessionFeedback } from "@/lib/api"
+import {
+  acpGetSessionSnapshot,
+  exchangeSessionFeedbackHandle,
+  submitSessionFeedback,
+} from "@/lib/api"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
 import { toast } from "sonner"
 
 const mockSnapshot = vi.mocked(acpGetSessionSnapshot)
 const mockSubmit = vi.mocked(submitSessionFeedback)
 const mockIsNoTurn = vi.mocked(isNoActiveTurnRejection)
+const mockExchange = vi.mocked(exchangeSessionFeedbackHandle)
 
 function note(
   id: string,
@@ -81,63 +87,84 @@ beforeEach(() => {
 })
 
 describe("useSessionFeedback", () => {
-  it("keeps a rejected native steer recoverable with its original attachments", async () => {
-    const onResendAsPrompt = vi.fn()
-    const blocks = [
-      { type: "image" as const, data: "aGVsbG8=", mime_type: "image/png" },
-    ]
-    const item: FeedbackItem = {
-      ...note("s", "Image correction"),
-      status: "sent",
+  // With extensions on as well: the rejected note was never kept as an
+  // admitted original, so it is not traded for a handle (which would carry
+  // its text alone) — its draft goes as a fresh prompt.
+  it.each([false, true])(
+    "keeps a rejected native steer recoverable with its original attachments (extensions %s)",
+    async (extensionsEnabled) => {
+      const onResendAsPrompt = vi.fn()
+      const blocks = [
+        { type: "image" as const, data: "aGVsbG8=", mime_type: "image/png" },
+      ]
+      const item: FeedbackItem = {
+        ...note("s", "Image correction"),
+        status: "sent",
+      }
+      mockSubmit.mockResolvedValue(item)
+      mockSnapshot.mockResolvedValue(
+        snapshot({ native_steering_available: true })
+      )
+      const props = {
+        ...baseProps,
+        extensionsEnabled,
+        onResendAsPrompt,
+        steeredMessageIds: ["s"],
+      }
+      const { result, rerender } = renderHook(
+        (args: UseSessionFeedbackArgs) => useSessionFeedback(args),
+        { initialProps: props }
+      )
+      await waitFor(() => expect(result.current.channel).toBe("native"))
+      // The event stream can settle a note before the submit HTTP response.
+      act(() =>
+        capturedHandler?.({
+          type: "feedback_failed",
+          connection_id: "c1",
+          id: "s",
+          message: "bad attachment",
+        } as EventEnvelope)
+      )
+      await act(async () => {
+        await result.current.steer(item.text, blocks)
+      })
+      expect(result.current.notes[0]).toMatchObject({
+        status: "failed",
+        delivery_error: "bad attachment",
+      })
+      rerender({ ...props, connStatus: "connected" })
+      expect(result.current.showList).toBe(true)
+      expect(result.current.notesExpired).toBe(false)
+      // A queued message can start the next turn before the user acts on the
+      // rejection. The note is their only copy of the draft, so it survives.
+      act(() =>
+        capturedHandler?.({
+          seq: 0,
+          connection_id: "c1",
+          type: "user_message",
+          message_id: "m2",
+          blocks: [],
+        } as EventEnvelope)
+      )
+      expect(result.current.notes.map((n) => n.id)).toEqual(["s"])
+      act(() => {
+        result.current.resendNote("s")
+        result.current.resendNote("s")
+      })
+      expect(onResendAsPrompt).toHaveBeenCalledTimes(1)
+      expect(onResendAsPrompt).toHaveBeenCalledWith(
+        {
+          handle: null,
+          display: {
+            text: item.text,
+            blocks: [{ type: "text", text: item.text }],
+          },
+        },
+        blocks
+      )
+      expect(mockExchange).not.toHaveBeenCalled()
     }
-    mockSubmit.mockResolvedValue(item)
-    mockSnapshot.mockResolvedValue(
-      snapshot({ native_steering_available: true })
-    )
-    const props = { ...baseProps, onResendAsPrompt, steeredMessageIds: ["s"] }
-    const { result, rerender } = renderHook(
-      (args: UseSessionFeedbackArgs) => useSessionFeedback(args),
-      { initialProps: props }
-    )
-    await waitFor(() => expect(result.current.channel).toBe("native"))
-    // The event stream can settle a note before the submit HTTP response.
-    act(() =>
-      capturedHandler?.({
-        type: "feedback_failed",
-        connection_id: "c1",
-        id: "s",
-        message: "bad attachment",
-      } as EventEnvelope)
-    )
-    await act(async () => {
-      await result.current.steer(item.text, blocks)
-    })
-    expect(result.current.notes[0]).toMatchObject({
-      status: "failed",
-      delivery_error: "bad attachment",
-    })
-    rerender({ ...props, connStatus: "connected" })
-    expect(result.current.showList).toBe(true)
-    expect(result.current.notesExpired).toBe(false)
-    // A queued message can start the next turn before the user acts on the
-    // rejection. The note is their only copy of the draft, so it survives.
-    act(() =>
-      capturedHandler?.({
-        seq: 0,
-        connection_id: "c1",
-        type: "user_message",
-        message_id: "m2",
-        blocks: [],
-      } as EventEnvelope)
-    )
-    expect(result.current.notes.map((n) => n.id)).toEqual(["s"])
-    act(() => {
-      result.current.resendNote("s")
-      result.current.resendNote("s")
-    })
-    expect(onResendAsPrompt).toHaveBeenCalledTimes(1)
-    expect(onResendAsPrompt).toHaveBeenCalledWith(item.text, blocks)
-  })
+  )
 
   it("keeps a failed steer's draft when the next turn starts before its submit returns", async () => {
     const onResendAsPrompt = vi.fn()
@@ -190,7 +217,16 @@ describe("useSessionFeedback", () => {
     })
     expect(result.current.notes).toMatchObject([{ id: "s", status: "failed" }])
     act(() => result.current.resendNote("s"))
-    expect(onResendAsPrompt).toHaveBeenCalledWith(item.text, blocks)
+    expect(onResendAsPrompt).toHaveBeenCalledWith(
+      {
+        handle: null,
+        display: {
+          text: item.text,
+          blocks: [{ type: "text", text: item.text }],
+        },
+      },
+      blocks
+    )
   })
 
   it("does not resurrect a failed steer the user retired before its submit returned", async () => {
@@ -338,7 +374,13 @@ describe("useSessionFeedback", () => {
       await result.current.submit("late note")
     })
 
-    expect(onResendAsPrompt).toHaveBeenCalledWith("late note")
+    expect(onResendAsPrompt).toHaveBeenCalledWith({
+      handle: null,
+      display: {
+        text: "late note",
+        blocks: [{ type: "text", text: "late note" }],
+      },
+    })
     expect(result.current.dialogOpen).toBe(false)
     expect(toast.info).toHaveBeenCalled()
   })
@@ -611,7 +653,16 @@ describe("useSessionFeedback", () => {
 
     act(() => result.current.resendNote("n1"))
 
-    expect(onResendAsPrompt).toHaveBeenCalledWith("use pnpm")
+    expect(onResendAsPrompt).toHaveBeenCalledWith(
+      {
+        handle: null,
+        display: {
+          text: "use pnpm",
+          blocks: [{ type: "text", text: "use pnpm" }],
+        },
+      },
+      undefined
+    )
     expect(onResendAsPrompt).toHaveBeenCalledTimes(1)
     expect(result.current.showList).toBe(false)
   })

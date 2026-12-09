@@ -2,7 +2,6 @@
 
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
-import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
 
 /**
  * Whether an aux-panel tab is on screen right now: the panel is open, the tab
@@ -17,8 +16,11 @@ import type { AuxPanelTab } from "@/lib/aux-panel-tab-order"
  *
  * A tab body rendered outside a panel has no panel to be hidden by, so it
  * counts as on screen.
+ *
+ * The tab is an `AuxTabKey`; an extension's tab asks with its panel key
+ * (`ext:<instance>:<panel>`), which is a plain string where it comes from.
  */
-export function useAuxTabActive(tab: AuxPanelTab): boolean {
+export function useAuxTabActive(tab: string): boolean {
   const panel = useOptionalAuxPanelContext()
   const route = useOptionalWorkbenchRoute()
   if (!panel) return true

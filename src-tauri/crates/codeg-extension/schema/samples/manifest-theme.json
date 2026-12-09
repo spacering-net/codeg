@@ -1,0 +1,76 @@
+{
+  "format": 1,
+  "id": "acme.dusk",
+  "version": "1.0.0",
+  "codeg": ">=0.53.0",
+  "api": 1,
+  "title": {
+    "en": "Dusk",
+    "ja": "夕暮れ"
+  },
+  "description": {
+    "en": "A calm dusk palette."
+  },
+  "icon": "palette",
+  "contributes": {
+    "themes": [
+      {
+        "id": "dusk",
+        "title": {
+          "en": "Dusk"
+        },
+        "light": {
+          "background": "#fafafa",
+          "primary": "hsl(250deg 60% 50%)",
+          "radius": "0.625rem"
+        },
+        "dark": {
+          "background": "#1b1d2b",
+          "primary": "oklch(0.7 0.15 260 / 90%)",
+          "radius": "10px"
+        }
+      }
+    ],
+    "terminalThemes": [
+      {
+        "id": "dusk",
+        "title": {
+          "en": "Dusk"
+        },
+        "light": {
+          "background": "#ffffff",
+          "foreground": "#111827"
+        },
+        "dark": {
+          "background": "#1b1d2b",
+          "foreground": "#e5e7eb",
+          "brightBlue": "#93c5fd"
+        }
+      }
+    ],
+    "quickMessages": [
+      {
+        "id": "explain",
+        "title": {
+          "en": "Explain"
+        },
+        "content": "Explain this code step by step."
+      }
+    ],
+    "automationTemplates": [
+      {
+        "id": "daily-summary",
+        "title": {
+          "en": "Daily summary"
+        },
+        "description": {
+          "en": "Summarize yesterday's commits."
+        },
+        "icon": "calendar",
+        "prompt": "Summarize yesterday's commits.",
+        "trigger": "manual",
+        "isolation": "shared"
+      }
+    ]
+  }
+}

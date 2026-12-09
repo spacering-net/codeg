@@ -49,7 +49,14 @@ pub mod custom_agents;
 pub use codeg_harness::commands::custom_skills;
 pub mod deepseek_settings;
 pub mod delegation;
+/// The settings page's "Experimental" group, "Experimental: Extensions"
+/// among it (both runtimes).
+pub mod experimental;
 pub use codeg_harness::commands::experts;
+/// The extension system's commands: installing, managing and serving
+/// extensions (both runtimes; each answers "not enabled" while the
+/// experimental switch is off).
+pub mod extensions;
 pub mod feedback;
 #[cfg(feature = "tauri-runtime")]
 pub mod file_io;

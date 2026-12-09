@@ -32,7 +32,8 @@
 //! # When it asks
 //!
 //! - **The scheduler** (one per process, started by the desktop app and by
-//!   `codeg-server`; not at all under `CODEG_HARNESS=off`): first a minute
+//!   `codeg-server`; under `CODEG_HARNESS=off` it asks SRN nothing and only
+//!   runs the self-installed extensions' own checks, D39 as revised): first a minute
 //!   after start, then whenever a check is due — a day after the last one
 //!   that got an answer, at once for a revision installed since (nothing
 //!   known of it yet), and after a failure at 5 min, 30 min, 2 h, then
@@ -77,8 +78,10 @@ use tokio::sync::mpsc;
 
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
+use super::extensions::SrnAnswer;
 use super::plugins::guard::{self, Guard};
 use super::plugins::PluginsCtx;
+use super::types::Installed;
 use super::Harness;
 
 pub use model::Answer;
@@ -153,13 +156,51 @@ pub struct UpdateChecker {
     guard_again: AtomicBool,
     kicks: Option<mpsc::UnboundedSender<()>>,
     receiver: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
+    /// This checker's own extension side (tests); otherwise the one
+    /// installed for the process ([`install_extension_updates`]).
+    extensions: Option<Arc<dyn ExtensionUpdates>>,
 }
 
 static CHECKER: OnceLock<Arc<UpdateChecker>> = OnceLock::new();
 
+/// What the update check asks of the extension installer (D30). Installed
+/// by the root crate once the installer exists; absent = no extensions.
+///
+/// Official extensions are asked about with the other categories, in the
+/// same `/resolve` batches, and their answers go to the extension guard at
+/// the moment the plugins guard acts (only on a check that got an answer).
+/// Self-installed extensions are checked by their own sources at the
+/// scheduler's looks (the installer keeps each one to a day).
+#[async_trait::async_trait]
+pub trait ExtensionUpdates: Send + Sync {
+    /// The official installs, `(SRN item id, revision)`. A failure is
+    /// logged and reads as none.
+    async fn official_installs(&self) -> Vec<Installed>;
+
+    /// The guard on this check's answers about them.
+    async fn apply_answers(&self, answers: Vec<SrnAnswer>);
+
+    /// The checks of the self-installed extensions that are due.
+    async fn check_self_installed(&self);
+}
+
+static EXTENSION_UPDATES: OnceLock<Arc<dyn ExtensionUpdates>> = OnceLock::new();
+
+/// Installs the extension side of the check (once per process; a second
+/// call is ignored). Before it is called, and in a process that never calls
+/// it, the check asks and announces exactly what it did without extensions.
+pub fn install_extension_updates(hook: Arc<dyn ExtensionUpdates>) {
+    if EXTENSION_UPDATES.set(hook).is_err() {
+        tracing::debug!(target: "codeg_lib::harness::updates", "[harness] the extension update hook was already installed");
+    }
+}
+
 /// Builds this process's checker and publishes it; spawn [`run`] with it.
-/// The desktop app and `codeg-server` each do this once. `None` under
-/// `CODEG_HARNESS=off` (nothing is checked, ever) and on a second call.
+/// The desktop app and `codeg-server` each do this once. `None` on a second
+/// call. Built under `CODEG_HARNESS=off` too: nothing is asked of SRN then
+/// (every look, command and check below answers "switched off" for it), but
+/// the scheduler still runs the self-installed extensions' checks (D39 as
+/// the user revised it: the switch closes the official center only).
 /// `db`: where each agent's launch environment is read from (the plugins
 /// guard switches a plugin off in the host the agent's sessions run).
 pub fn build(
@@ -168,8 +209,7 @@ pub fn build(
     db: &crate::db::AppDatabase,
 ) -> Option<Arc<UpdateChecker>> {
     if !super::enabled() {
-        tracing::info!(target: "codeg_lib::harness::updates", "[harness] update check off ({}=off)", super::SWITCH_ENV);
-        return None;
+        tracing::info!(target: "codeg_lib::harness::updates", "[harness] update check of SRN items off ({}=off); self-installed extensions are still checked", super::SWITCH_ENV);
     }
     let (kicks, receiver) = mpsc::unbounded_channel();
     let data_dir = data_dir.to_path_buf();
@@ -186,14 +226,15 @@ pub fn build(
         guard_again: AtomicBool::new(false),
         kicks: Some(kicks),
         receiver: Mutex::new(Some(receiver)),
+        extensions: None,
     });
     CHECKER.set(checker.clone()).ok()?;
     Some(checker)
 }
 
 /// The checker the commands use: the process's own when it was built for
-/// `data_dir`; otherwise (switched off, or a process without one) one that
-/// reads and checks on request only, and never switches anything off.
+/// `data_dir`; otherwise (a process without one) one that reads and checks
+/// on request only, and never switches anything off.
 pub fn checker_for(data_dir: &Path, emitter: &EventEmitter) -> Arc<UpdateChecker> {
     let paths = Paths::here(data_dir);
     if let Some(checker) = CHECKER.get() {
@@ -322,6 +363,9 @@ struct Read {
     installed: InstalledRevisions,
     plugins: PluginsModes,
     kept: Kept,
+    /// The official extension installs among `installed` (their answers go
+    /// to the extension guard).
+    extensions: Vec<Installed>,
 }
 
 impl Read {
@@ -349,6 +393,49 @@ impl UpdateChecker {
             guard_again: AtomicBool::new(false),
             kicks: None,
             receiver: Mutex::new(None),
+            extensions: None,
+        }
+    }
+
+    /// With the extension side `hook` (tests: a stand-in installer).
+    #[cfg(test)]
+    pub fn with_extension_updates(mut self, hook: Arc<dyn ExtensionUpdates>) -> Self {
+        self.extensions = Some(hook);
+        self
+    }
+
+    /// The extension side this checker asks: its own, else the process's.
+    fn extension_updates(&self) -> Option<Arc<dyn ExtensionUpdates>> {
+        self.extensions
+            .clone()
+            .or_else(|| EXTENSION_UPDATES.get().cloned())
+    }
+
+    /// Adds the official extension installs to what `read` asks about.
+    async fn add_extensions(&self, read: &mut Read) {
+        let Some(hook) = self.extension_updates() else {
+            return;
+        };
+        let items = hook.official_installs().await;
+        for item in &items {
+            read.installed
+                .entry(item.id.clone())
+                .or_default()
+                .insert(item.revision);
+        }
+        read.extensions = items;
+    }
+
+    /// The extension guard on this check's answers about official
+    /// extensions. Only a checker that may switch things off acts (the
+    /// scheduled one, which has the plugins guard, or one given its own
+    /// extension side).
+    async fn enforce_extensions(&self, answers: Vec<SrnAnswer>) {
+        if answers.is_empty() || (self.guard.is_none() && self.extensions.is_none()) {
+            return;
+        }
+        if let Some(hook) = self.extension_updates() {
+            hook.apply_answers(answers).await;
         }
     }
 
@@ -367,16 +454,19 @@ impl UpdateChecker {
 
     async fn read(&self) -> Option<Read> {
         let paths = self.paths.clone();
-        tokio::task::spawn_blocking(move || {
+        let mut read = tokio::task::spawn_blocking(move || {
             let (installed, plugins) = read_installed(&paths);
             Read {
                 installed,
                 plugins,
                 kept: store::load(&paths.cache),
+                extensions: Vec::new(),
             }
         })
         .await
-        .ok()
+        .ok()?;
+        self.add_extensions(&mut read).await;
+        Some(read)
     }
 
     fn view(&self, read: &Read) -> HarnessUpdates {
@@ -440,12 +530,24 @@ impl UpdateChecker {
         self.finished.fetch_add(1, Ordering::SeqCst);
         let (outcome, answers) = match answer {
             Ok(resolved) => {
+                let mut extension_answers = Vec::new();
                 let answers: Vec<Answer> = asked
                     .iter()
                     .zip(resolved)
-                    .map(|(asked, resolved)| Answer::of(asked, resolved))
+                    .map(|(asked, resolved)| {
+                        if read.extensions.contains(asked) {
+                            extension_answers.push(SrnAnswer {
+                                asked: asked.clone(),
+                                resolved: resolved.clone(),
+                            });
+                        }
+                        Answer::of(asked, resolved)
+                    })
                     .collect();
-                (Outcome::Answered(answers.clone()), Some(answers))
+                (
+                    Outcome::Answered(answers.clone()),
+                    Some((answers, extension_answers)),
+                )
             }
             Err(error) => {
                 tracing::info!(target: "codeg_lib::harness::updates", "[harness] update check got no answer: {error}");
@@ -461,10 +563,11 @@ impl UpdateChecker {
         let mut read = Read { kept, ..read };
         // This check's own answer, and only one that came: a failed check
         // switches nothing off.
-        if let Some(answers) = answers {
+        if let Some((answers, extension_answers)) = answers {
             if self.enforce(answers).await {
                 read = self.reread(read).await;
             }
+            self.enforce_extensions(extension_answers).await;
         }
         self.announce(&read);
         Some(read)
@@ -494,11 +597,16 @@ impl UpdateChecker {
     async fn reread(&self, read: Read) -> Read {
         let paths = self.paths.clone();
         match tokio::task::spawn_blocking(move || read_installed(&paths)).await {
-            Ok((installed, plugins)) => Read {
-                installed,
-                plugins,
-                ..read
-            },
+            Ok((installed, plugins)) => {
+                let mut read = Read {
+                    installed,
+                    plugins,
+                    extensions: Vec::new(),
+                    ..read
+                };
+                self.add_extensions(&mut read).await;
+                read
+            }
             Err(_) => read,
         }
     }
@@ -538,8 +646,8 @@ impl UpdateChecker {
         }
     }
 
-    /// One look of the scheduler now (tests outside this module).
-    #[cfg(all(test, unix))]
+    /// One look of the scheduler now (tests).
+    #[cfg(test)]
     pub async fn look(&self) -> DateTime<Utc> {
         self.turn_now().await
     }
@@ -548,6 +656,13 @@ impl UpdateChecker {
     /// that ran while it waited for the gate is earlier than this look, so
     /// what this look asks is never taken for an older answer.
     async fn turn_now(&self) -> DateTime<Utc> {
+        // Self-installed extensions follow their own sources, at the same
+        // looks (each due once a day, or at once when installed since);
+        // outside the gate, so a slow registry holds no check of SRN. Also
+        // under `CODEG_HARNESS=off`, which closes SRN only (D39 as revised).
+        if let Some(hook) = self.extension_updates() {
+            hook.check_self_installed().await;
+        }
         if !(self.harness)().enabled() {
             return now() + MAX_SLEEP;
         }
@@ -601,8 +716,12 @@ pub async fn run(checker: Arc<UpdateChecker>) {
     else {
         return;
     };
-    if let Some(read) = checker.read().await {
-        checker.settle(&read);
+    // Switched off, the records of SRN items are not even read (the looks
+    // only run the self-installed extensions' checks).
+    if (checker.harness)().enabled() {
+        if let Some(read) = checker.read().await {
+            checker.settle(&read);
+        }
     }
     let mut wake = tokio::time::Instant::now() + FIRST_WAIT;
     loop {

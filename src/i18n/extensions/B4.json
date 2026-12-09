@@ -1,0 +1,92 @@
+{
+  "en": {
+    "view": {
+      "heading": "Sidebar view",
+      "conversations": "Conversations"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
+  },
+  "zh-CN": {
+    "view": {
+      "heading": "侧栏视图",
+      "conversations": "会话"
+    },
+    "badge": {
+      "label": "{title}：{text}"
+    }
+  },
+  "zh-TW": {
+    "view": {
+      "heading": "側欄檢視",
+      "conversations": "會話"
+    },
+    "badge": {
+      "label": "{title}：{text}"
+    }
+  },
+  "ja": {
+    "view": {
+      "heading": "サイドバーの表示",
+      "conversations": "会話"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
+  },
+  "ko": {
+    "view": {
+      "heading": "사이드바 보기",
+      "conversations": "대화"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
+  },
+  "es": {
+    "view": {
+      "heading": "Vista de la barra lateral",
+      "conversations": "Conversaciones"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
+  },
+  "de": {
+    "view": {
+      "heading": "Seitenleistenansicht",
+      "conversations": "Konversationen"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
+  },
+  "fr": {
+    "view": {
+      "heading": "Vue de la barre latérale",
+      "conversations": "Discussions"
+    },
+    "badge": {
+      "label": "{title} : {text}"
+    }
+  },
+  "pt": {
+    "view": {
+      "heading": "Visualização da barra lateral",
+      "conversations": "Conversas"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
+  },
+  "ar": {
+    "view": {
+      "heading": "عرض الشريط الجانبي",
+      "conversations": "المحادثات"
+    },
+    "badge": {
+      "label": "{title}: {text}"
+    }
+  }
+}

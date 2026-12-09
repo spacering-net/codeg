@@ -1109,6 +1109,8 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
 
         if matches!(msg.role, MessageRole::User) {
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::User,
                 blocks: msg.content.clone(),
@@ -1122,6 +1124,8 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
             i += 1;
         } else if matches!(msg.role, MessageRole::System) {
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::System,
                 blocks: msg.content.clone(),
@@ -1157,6 +1161,8 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
             }
 
             turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
                 role: TurnRole::Assistant,
                 blocks,

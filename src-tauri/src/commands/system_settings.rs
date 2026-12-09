@@ -691,6 +691,12 @@ pub async fn update_system_language_settings(
         LANGUAGE_SETTINGS_UPDATED_EVENT,
         settings.clone(),
     );
+    // The extensions' cached interface language (model tool descriptions).
+    let host = tauri::Manager::try_state::<std::sync::Arc<crate::extensions::ExtensionHost>>(&app)
+        .map(|host| host.inner().clone());
+    if let Some(host) = host {
+        host.services().interface_locale().await;
+    }
 
     Ok(settings)
 }

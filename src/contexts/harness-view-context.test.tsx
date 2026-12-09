@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { defineHarnessSlot } from "@/lib/harness-slots"
 import type { HarnessTargetFor } from "@/lib/harness-sections"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import {
   HarnessViewProvider,
   useConsumeHarnessTarget,
@@ -233,6 +234,33 @@ describe("HarnessViewProvider — open", () => {
     expect(outcome).toEqual({ section: "packs", targeted: false })
     expect(result.current.section).toBe("packs")
     expect(result.current.pendingTarget).toBeNull()
+  })
+
+  it("keeps Discover for extension indexes with the catalog off, but opens no catalog item there", () => {
+    // D39: `CODEG_HARNESS=off` closes the official catalog only; with
+    // extensions on, Discover stays for their indexes.
+    useExtensionsStore.setState({ enabled: true })
+    try {
+      const { result } = renderView(false)
+      expect(result.current.discoverEnabled).toBe(false)
+      expect(result.current.sections).toContain("discover")
+      expect(result.current.section).toBe("mcp")
+      act(() => result.current.setSection("discover"))
+      expect(result.current.section).toBe("discover")
+
+      act(() => result.current.setSection("packs"))
+      let outcome: ReturnType<typeof result.current.open> | undefined
+      act(() => {
+        outcome = result.current.open({
+          section: "discover",
+          itemRef: "acme/pdf-tools",
+        })
+      })
+      expect(outcome).toEqual({ section: "packs", targeted: false })
+      expect(result.current.pendingTarget).toBeNull()
+    } finally {
+      act(() => useExtensionsStore.setState({ enabled: false }))
+    }
   })
 
   it("parks a new target for the same request asked twice", () => {

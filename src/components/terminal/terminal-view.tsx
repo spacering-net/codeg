@@ -12,6 +12,7 @@ import {
 } from "@/lib/api"
 import { createWriteQueue, type WriteQueue } from "@/lib/terminal/write-queue"
 import { getTerminalTheme } from "@/lib/terminal/theme"
+import { subscribeTerminalColors } from "@/lib/extensions/declarative-contributions"
 import {
   copyTerminalSelection,
   isTerminalCopyShortcut,
@@ -400,6 +401,11 @@ export function TerminalView({
         attributes: true,
         attributeFilter: ["class", "data-workspace-bg"],
       })
+      // An extension terminal color scheme chosen, changed or gone away
+      // (plan deltas D48): re-push the theme too.
+      const stopTerminalColors = subscribeTerminalColors(() => {
+        term.options.theme = getTerminalTheme(containerRef.current)
+      })
 
       // Send input to PTY
       const onDataDisposable = term.onData((data: string) => {
@@ -456,6 +462,7 @@ export function TerminalView({
         if (resizeTimer) clearTimeout(resizeTimer)
         if (fitTimer) clearTimeout(fitTimer)
         themeObserver.disconnect()
+        stopTerminalColors()
         onDataDisposable.dispose()
         onResizeDisposable.dispose()
         for (const stop of stopListening) stop()

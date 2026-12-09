@@ -37,10 +37,11 @@ use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
 use crate::commands::conversation_ops::{
-    create_conversation_core, emit_conversation_upsert, get_folder_conversation_core,
+    create_conversation_core, discard_refused_conversation, emit_conversation_upsert,
+    get_folder_conversation_core,
 };
 use crate::commands::folders::{
-    emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add,
+    emit_folder_deleted, emit_folder_upsert, get_folder_core, git_worktree_add_at,
     open_worktree_folder_core, resolve_git_head,
 };
 use crate::db::entities::conversation::{self, ConversationStatus};
@@ -1750,6 +1751,7 @@ impl TaskEngine {
         let conn_id = match self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(wt.path.clone()),
                 resume_session_id.clone(),
@@ -1781,6 +1783,7 @@ impl TaskEngine {
                 // `resume_selection` resolved).
                 self.manager
                     .spawn_agent(
+                        crate::acp::ext_launch::LaunchPurpose::Session,
                         agent_type,
                         Some(wt.path.clone()),
                         None,
@@ -2084,8 +2087,10 @@ impl TaskEngine {
                 Some(conversation_id),
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::task(),
             )
             .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result)
         {
             Ok(_) => {
                 // Timeline round marker: lets the transcript viewer label this
@@ -2143,6 +2148,48 @@ impl TaskEngine {
                 }
                 Err(crate::acp::error::AcpError::TurnInProgress.to_string())
             }
+            // An extension refused the prompt of a fresh run before anything
+            // changed (plan §7.3). The row is `running` on this generation
+            // already, which the launcher's own failure write (queued /
+            // preparing only) cannot reach: it is failed here first, with the
+            // extension's reason, as a busy session is above — so no
+            // reconcile pass reads the generation while it is unwound. Then
+            // the fresh row made for it, which holds nothing, goes rather
+            // than staying behind empty, and the task names what it named
+            // before.
+            Err(e @ crate::acp::error::AcpError::PromptDenied(_)) if !resumed => {
+                if !matches!(mode, LaunchMode::Merge { .. }) {
+                    let failed = work_task_service::fail(
+                        &self.db.conn,
+                        task_id,
+                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                        Some(run_seq),
+                        "setup_error",
+                        Some(e.to_string()),
+                    )
+                    .await
+                    .unwrap_or(false);
+                    if failed {
+                        self.emit_upsert(task_id);
+                    }
+                }
+                self.forget_connection(&conn_id).await;
+                let _ = self.manager.disconnect(&conn_id).await;
+                if discard_refused_conversation(&self.emitter, &self.db.conn, conversation_id, None)
+                    .await
+                    && work_task_service::restore_conversation(
+                        &self.db.conn,
+                        task_id,
+                        conversation_id,
+                        task.conversation_id,
+                    )
+                    .await
+                    .unwrap_or(false)
+                {
+                    self.emit_upsert(task_id);
+                }
+                Err(e.to_string())
+            }
             Err(e) => {
                 self.forget_connection(&conn_id).await;
                 let _ = self.manager.disconnect(&conn_id).await;
@@ -2181,8 +2228,34 @@ impl TaskEngine {
         // commits sit stranded on a branch nothing points to. Only when the
         // branch cannot be re-checked-out does the fresh mint below take over
         // (re-recording base + branch).
-        if let Some(wt) = self.recreate_worktree_from_branch(task, root, settings).await {
+        if let Some(wt) = self
+            .recreate_worktree_from_branch(task, root, settings)
+            .await?
+        {
             return Ok(wt);
+        }
+
+        let branch = format!("task/{}", task.id);
+        let dir = format!("{}-task-{}", basename(&root.path), task.id);
+        // Extensions' `worktree.create.before` (plan §7.6) for each candidate,
+        // before anything is created: the path to use, or a refusal that
+        // fails the setup (final: not a collision, no retry). The candidate
+        // itself while extensions are off.
+        let candidate = codeg_core::commands::ext_workspace::WorktreeCandidate {
+            folder_id: Some(root.id),
+            repository_path: root.path.clone(),
+            path: worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir),
+            branch: branch.clone(),
+            origin: codeg_extension::hooks::Origin::Task,
+        };
+        // A pull request's checkout point fetches refs first: ask once before
+        // that, so a refusal leaves nothing behind. The path itself is asked
+        // for again right before git uses it (an activation may change during
+        // the fetch).
+        if task.source_kind.as_deref() == Some(SOURCE_KIND_PR) {
+            codeg_core::commands::ext_workspace::worktree_create_before(candidate.clone())
+                .await
+                .map_err(|denied| denied.to_string())?;
         }
 
         // Where the task's branch starts, and what its diff is measured
@@ -2228,15 +2301,21 @@ impl TaskEngine {
             },
         };
 
-        let branch = format!("task/{}", task.id);
-        let dir = format!("{}-task-{}", basename(&root.path), task.id);
         // A configured root that does not exist yet (the folder's first task)
         // needs no `mkdir`: `git worktree add` creates the leading directories
         // along with the checkout.
-        let mut wt_path = worktree_path_in(&root.path, settings.worktree_root.as_deref(), &dir);
+        let admitted =
+            match codeg_core::commands::ext_workspace::worktree_create_before(candidate).await {
+                Ok(admitted) => admitted,
+                Err(denied) => {
+                    self.drop_pr_fetch_refs(task, root).await;
+                    return Err(denied.to_string());
+                }
+            };
+        let mut wt_path = admitted.path;
         let mut branch_used = branch.clone();
 
-        if let Err(e) = git_worktree_add(
+        if let Err(e) = git_worktree_add_at(
             root.path.clone(),
             branch.clone(),
             wt_path.clone(),
@@ -2244,16 +2323,39 @@ impl TaskEngine {
         )
         .await
         {
+            // A path an extension chose is not retried under another name.
+            if admitted.chosen_by_extension {
+                self.drop_pr_fetch_refs(task, root).await;
+                return Err(format!("worktree add failed: {e}"));
+            }
             // A leftover from a prior attempt may collide — retry once with a
             // generation-scoped suffix.
             let suffix = format!("r{}b", task.run_seq);
             branch_used = format!("{branch}-{suffix}");
-            wt_path = worktree_path_in(
-                &root.path,
-                settings.worktree_root.as_deref(),
-                &format!("{dir}-{suffix}"),
-            );
-            git_worktree_add(
+            let retry = codeg_core::commands::ext_workspace::worktree_create_before(
+                codeg_core::commands::ext_workspace::WorktreeCandidate {
+                    folder_id: Some(root.id),
+                    repository_path: root.path.clone(),
+                    path: worktree_path_in(
+                        &root.path,
+                        settings.worktree_root.as_deref(),
+                        &format!("{dir}-{suffix}"),
+                    ),
+                    branch: branch_used.clone(),
+                    origin: codeg_extension::hooks::Origin::Task,
+                },
+            )
+            .await;
+            // Kept until the add returns (its in-flight guard).
+            let retry = match retry {
+                Ok(admitted) => admitted,
+                Err(denied) => {
+                    self.drop_pr_fetch_refs(task, root).await;
+                    return Err(denied.to_string());
+                }
+            };
+            wt_path = retry.path.clone();
+            git_worktree_add_at(
                 root.path.clone(),
                 branch_used.clone(),
                 wt_path.clone(),
@@ -2261,7 +2363,10 @@ impl TaskEngine {
             )
             .await
             .map_err(|_| format!("worktree add failed: {e}"))?;
+            drop(retry);
         }
+        // The add returned: the hook result is used.
+        drop(admitted.guard);
 
         // Whatever a pull-request checkout fetched is now held by the task's
         // own branch, so the names it was fetched under can go.
@@ -2270,6 +2375,7 @@ impl TaskEngine {
         let wt = open_worktree_folder_core(&self.db, wt_path, task.folder_id)
             .await
             .map_err(|e| e.to_string())?;
+        emit_worktree_created(&wt, root.id, &branch_used);
         work_task_service::attach_worktree(
             &self.db.conn,
             task.id,
@@ -2425,25 +2531,32 @@ impl TaskEngine {
     /// the recorded folder's path — or the standard naming when that row is
     /// gone. `None` when the branch is gone too, the path is occupied, or git
     /// refuses (e.g. the branch is checked out elsewhere) — the caller then
-    /// mints a fresh worktree.
+    /// mints a fresh worktree. `Err` only when an extension refused the
+    /// worktree (`worktree.create.before`, plan §7.6), which is final, or
+    /// chose a path that is taken.
     async fn recreate_worktree_from_branch(
         &self,
         task: &crate::db::entities::work_task::Model,
         root: &crate::models::FolderDetail,
         settings: &WorkTaskFolderSettings,
-    ) -> Option<WorktreeRef> {
-        let branch = task.work_branch.as_deref()?;
+    ) -> Result<Option<WorktreeRef>, String> {
+        let Some(branch) = task.work_branch.as_deref() else {
+            return Ok(None);
+        };
         // The recorded base stays authoritative for the branch's history; the
         // three are only ever written together, but a row missing them must
         // fall through to the fresh mint that records them.
-        let base_branch = task.base_branch.as_deref()?;
-        let base_sha = task.base_sha.as_deref()?;
+        let (Some(base_branch), Some(base_sha)) =
+            (task.base_branch.as_deref(), task.base_sha.as_deref())
+        else {
+            return Ok(None);
+        };
         // The LOCAL branch specifically — an unqualified lookup would let a
         // same-name tag answer here and the add below would check out a
         // detached HEAD instead of the branch.
         match task_git::local_branch_tip(&root.path, branch).await {
             Ok(Some(_)) => {}
-            _ => return None, // branch gone too — nothing to continue from
+            _ => return Ok(None), // branch gone too — nothing to continue from
         }
         // Prefer the recorded folder row's path so the row binds back to the
         // same workspace entry; fall back to the standard naming.
@@ -2459,16 +2572,44 @@ impl TaskEngine {
             )
         });
         if Path::new(&path).exists() {
-            return None; // something else lives there now
+            return Ok(None); // something else lives there now
+        }
+        // Extensions' `worktree.create.before` (plan §7.6) before re-creating
+        // it: a refusal is final (no fresh mint instead); a path an extension
+        // chose must be free. The path itself while extensions are off.
+        let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+            codeg_core::commands::ext_workspace::WorktreeCandidate {
+                folder_id: Some(root.id),
+                repository_path: root.path.clone(),
+                path,
+                branch: branch.to_owned(),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        )
+        .await
+        .map_err(|denied| denied.to_string())?;
+        let path = admitted.path;
+        if admitted.chosen_by_extension && Path::new(&path).exists() {
+            return Err(format!(
+                "worktree add failed: {path} (chosen by an extension) is taken"
+            ));
         }
         if let Err(e) = task_git::worktree_add_existing_branch(&root.path, &path, branch).await {
+            // A path an extension chose fails the setup: falling back to a
+            // fresh mint would strand the branch's commits under another
+            // name (plan §7.6: no retry on an extension's choice).
+            if admitted.chosen_by_extension {
+                return Err(format!("worktree add failed at {path}: {e}"));
+            }
             tracing::info!(target: "codeg_lib::work_task::engine", 
                 "[work_task] task {}: could not re-create the worktree from branch \
                  {branch}: {e}",
                 task.id
             );
-            return None;
+            return Ok(None);
         }
+        // The add returned: the hook result is used.
+        drop(admitted.guard);
         let wt = match open_worktree_folder_core(&self.db, path.clone(), task.folder_id).await {
             Ok(wt) => wt,
             Err(e) => {
@@ -2480,9 +2621,10 @@ impl TaskEngine {
                      its folder: {e}",
                     task.id
                 );
-                return None;
+                return Ok(None);
             }
         };
+        emit_worktree_created(&wt, root.id, branch);
         // Re-attach under the ORIGINAL base: the branch's history is diffed
         // against it, and re-recording today's HEAD would misstate the change
         // set the review shows.
@@ -2501,10 +2643,10 @@ impl TaskEngine {
                 task.id
             );
         }
-        Some(WorktreeRef {
+        Ok(Some(WorktreeRef {
             folder_id: wt.id,
             path: wt.path,
-        })
+        }))
     }
 
     /// The task's recorded worktree, required to exist on disk — the merge
@@ -2800,8 +2942,10 @@ impl TaskEngine {
                 Some(conversation_id),
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::task(),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.release_compact_slot(task_id, run_seq).await;
             self.record_compact_event(
@@ -4801,6 +4945,7 @@ impl TaskEngine {
             .await;
             return;
         }
+        emit_worktree_archived(task, wt_id, &wt.path);
         converge_worktree_removal(&self.db, &self.emitter, task_id, wt_id, task.folder_id, &wt.path)
             .await;
     }
@@ -5801,7 +5946,7 @@ impl TaskEngine {
                      then deliver"
                 ));
             }
-            task_git::commit_all(&self.db.conn, wt_path, &message)
+            let committed = task_git::commit_all(&self.db.conn, wt_path, &message)
                 .await
                 .map_err(|e| match e.detail.as_deref().filter(|d| !d.is_empty()) {
                     // git's own words — a hook's complaint is the reason.
@@ -5810,6 +5955,17 @@ impl TaskEngine {
                     }
                     None => format!("could not commit the worktree's changes: {e}"),
                 })?;
+            if committed {
+                // Extensions' `git.committed`; the projection counts the files.
+                codeg_extension::events::emit_backend_event(
+                    codeg_extension::events::BackendEvent::GitCommitted {
+                        folder_id: task.worktree_folder_id,
+                        path: wt_path.to_string(),
+                        files: 0,
+                        commit: None,
+                    },
+                );
+            }
         }
         task_git::rev_parse(wt_path, work_branch)
             .await
@@ -6066,6 +6222,17 @@ impl TaskEngine {
             .push_branch(ctx, wt_path, ctx.owner_repo, expected_head, work_branch)
             .await
             .map_err(|e| format!("could not push the task branch: {e}"))?;
+        // Extensions' `git.pushed` (a delivery's push; plan deltas D63).
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::GitPushed {
+                folder_id: None,
+                path: wt_path.to_string(),
+                remote: ctx.owner_repo.to_string(),
+                branch: Some(work_branch.to_string()),
+                commits: 0,
+                commit: Some(expected_head.to_string()),
+            },
+        );
 
         // Look before creating: the previous attempt may have opened the pull
         // request and died on the way to settling it.
@@ -6259,6 +6426,17 @@ impl TaskEngine {
                         _ => format!("{where_}: {e}"),
                     }
                 })?;
+            // Extensions' `git.pushed` (a delivery's push; plan deltas D63).
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::GitPushed {
+                    folder_id: None,
+                    path: wt_path.to_string(),
+                    remote: target.push_repo.clone(),
+                    branch: Some(remote_branch.clone()),
+                    commits: 0,
+                    commit: Some(expected_head.to_string()),
+                },
+            );
 
             if target.record_push {
                 if let Some(added) = stats_between(wt_path, &before.head_sha, expected_head).await {
@@ -7546,6 +7724,7 @@ impl TaskEngine {
             .await;
             return true;
         }
+        emit_worktree_archived(&task, wt_id, &wt.path);
 
         converge_worktree_removal(
             &self.db,
@@ -7742,6 +7921,16 @@ impl TaskEngine {
     }
 
     fn emit_upsert(&self, task_id: i32) {
+        // Extensions' `task.changed`: the projection reads the row's status.
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::TaskChanged {
+                task_id,
+                folder_id: None,
+                status: None,
+                previous_status: None,
+                deleted: false,
+            },
+        );
         emit_event(
             &self.emitter,
             WORK_TASK_CHANGED_EVENT,
@@ -7783,6 +7972,38 @@ impl TaskEngine {
 struct WorktreeRef {
     folder_id: i32,
     path: String,
+}
+
+/// `worktree.created` (plan §6.4, §7.6) for a task worktree Codeg just
+/// created and registered as folder `wt`.
+fn emit_worktree_created(wt: &crate::models::FolderDetail, root_id: i32, branch: &str) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeCreated {
+                folder_id: Some(wt.id),
+                repository_folder_id: Some(root_id),
+                path: wt.path.clone(),
+                branch: Some(branch.to_owned()),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        );
+    }
+}
+
+/// `worktree.archived` (plan §6.4, §7.6) for `task`'s worktree (folder
+/// `wt_id` at `path`), removed by its cleanup.
+fn emit_worktree_archived(task: &crate::db::entities::work_task::Model, wt_id: i32, path: &str) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorktreeArchived {
+                folder_id: Some(wt_id),
+                repository_folder_id: Some(task.folder_id),
+                path: path.to_owned(),
+                branch: task.work_branch.clone(),
+                origin: codeg_extension::hooks::Origin::Task,
+            },
+        );
+    }
 }
 
 /// Converge DB + clients once a task worktree is off disk: the shared sequence
@@ -12308,6 +12529,8 @@ mod tests {
         AcpEvent::BackgroundActivity {
             session_id: "sess".into(),
             turns: vec![MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: "bg-0-0".into(),
                 role: TurnRole::Assistant,
                 blocks: vec![ContentBlock::Text {

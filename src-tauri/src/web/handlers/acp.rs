@@ -205,15 +205,22 @@ pub struct AcpPromptParams {
     /// An edited message's rewind (see the Tauri command of the same name).
     #[serde(default)]
     pub rewind: Option<crate::acp::rewind::RewindTarget>,
+    /// A queued prompt sent by the one-shot handle its admission left (plan
+    /// §7.3); `blocks` is then ignored (see the Tauri command).
+    #[serde(default)]
+    pub prompt_handle: Option<crate::acp::types::PromptHandle>,
 }
 
 pub async fn acp_prompt(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpPromptParams>,
-) -> Result<Json<()>, AppCommandError> {
+) -> Result<Json<crate::acp::types::PromptSendOutcome>, AppCommandError> {
     let manager = &state.connection_manager;
-    let sent = match params.rewind {
-        Some(rewind) => {
+    let sent = match (params.rewind, params.prompt_handle) {
+        (Some(_), Some(_)) => Err(AcpError::protocol(
+            "a prompt handle cannot carry an edited message's rewind".to_string(),
+        )),
+        (Some(rewind), None) => {
             manager
                 .send_prompt_linked_rewinding(
                     &state.db,
@@ -226,7 +233,19 @@ pub async fn acp_prompt(
                 )
                 .await
         }
-        None => {
+        (None, Some(handle)) => {
+            manager
+                .send_prompt_by_handle(
+                    &state.db,
+                    &params.connection_id,
+                    handle,
+                    params.folder_id,
+                    params.conversation_id,
+                    params.client_message_id,
+                )
+                .await
+        }
+        (None, None) => {
             manager
                 .send_prompt_linked_with_message_id(
                     &state.db,
@@ -236,11 +255,12 @@ pub async fn acp_prompt(
                     params.conversation_id,
                     None,
                     params.client_message_id,
+                    crate::acp::prompt_admission::PromptSource::user(),
                 )
                 .await
         }
     };
-    sent.map_err(|e| {
+    let outcome = sent.map_err(|e| {
         let message = e.to_string();
         // A concurrent send while a turn is in flight is an expected,
         // recoverable condition (409), not a server fault (500). The
@@ -255,13 +275,45 @@ pub async fn acp_prompt(
             AcpError::ConversationMoved { .. } => {
                 AppCommandError::new(AppErrorCode::InvalidInput, message)
             }
+            // A stale or foreign queued handle: expected, nothing was sent.
+            AcpError::PromptHandleRejected(_) => {
+                AppCommandError::new(AppErrorCode::InvalidInput, message)
+            }
             _ => AppCommandError::task_execution_failed(message),
         }
     })?;
     // A person typed this in a codeg window: a dispatch they write in is
-    // theirs from now on.
-    crate::personal_agent::note_owner_prompt(&params.connection_id, params.conversation_id);
-    Ok(Json(()))
+    // theirs from now on — once it went out.
+    if matches!(
+        outcome,
+        crate::acp::types::PromptSendOutcome::Admitted { .. }
+    ) {
+        crate::personal_agent::note_owner_prompt(&params.connection_id, params.conversation_id);
+    }
+    Ok(Json(outcome))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpGetPromptOriginalParams {
+    pub conversation_id: i32,
+    pub send_id: String,
+}
+
+/// "View original" for a prompt an extension rewrote (the Tauri command of
+/// the same name): `null` when the send id names nothing in the conversation.
+pub async fn acp_get_prompt_original(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpGetPromptOriginalParams>,
+) -> Result<Json<Option<crate::acp::types::PromptOriginal>>, AppCommandError> {
+    let original = acp_commands::acp_get_prompt_original_core(
+        &state.db,
+        params.conversation_id,
+        &params.send_id,
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(original))
 }
 
 // --- Pattern A: Pure function handlers ---
@@ -617,13 +669,13 @@ pub struct AcpRespondPermissionParams {
 pub async fn acp_respond_permission(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpRespondPermissionParams>,
-) -> Result<Json<()>, AppCommandError> {
+) -> Result<Json<crate::acp::ext_permission::PermissionSettlement>, AppCommandError> {
     let manager = &state.connection_manager;
-    manager
+    let settlement = manager
         .respond_permission(&params.connection_id, &params.request_id, &params.option_id)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
+    Ok(Json(settlement))
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,42 @@
+{
+  "en": {
+    "fromExtension": "From extension {name}",
+    "unnamedSource": "Extension usage"
+  },
+  "zh-CN": {
+    "fromExtension": "来自扩展 {name}",
+    "unnamedSource": "扩展额度"
+  },
+  "zh-TW": {
+    "fromExtension": "來自擴充 {name}",
+    "unnamedSource": "擴充額度"
+  },
+  "ja": {
+    "fromExtension": "拡張機能 {name} から",
+    "unnamedSource": "拡張機能の使用量"
+  },
+  "ko": {
+    "fromExtension": "확장 {name} 제공",
+    "unnamedSource": "확장 사용량"
+  },
+  "es": {
+    "fromExtension": "De la extensión {name}",
+    "unnamedSource": "Uso de la extensión"
+  },
+  "de": {
+    "fromExtension": "Von der Erweiterung {name}",
+    "unnamedSource": "Nutzung der Erweiterung"
+  },
+  "fr": {
+    "fromExtension": "De l’extension {name}",
+    "unnamedSource": "Utilisation de l’extension"
+  },
+  "pt": {
+    "fromExtension": "Da extensão {name}",
+    "unnamedSource": "Uso da extensão"
+  },
+  "ar": {
+    "fromExtension": "من الامتداد {name}",
+    "unnamedSource": "استخدام الامتداد"
+  }
+}

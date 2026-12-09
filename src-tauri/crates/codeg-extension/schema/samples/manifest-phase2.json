@@ -1,0 +1,262 @@
+{
+  "format": 1,
+  "id": "acme.workbench",
+  "version": "2.0.0",
+  "codeg": ">=0.53.0",
+  "api": 1,
+  "title": {
+    "en": "Acme workbench",
+    "zh-CN": "Acme 工作台"
+  },
+  "description": {
+    "en": "Every phase-two mount point and the workspace hooks and events."
+  },
+  "runtime": {
+    "node": ">=20",
+    "main": "dist/index.js"
+  },
+  "capabilities": [
+    "events:workspace",
+    "hooks:workspace",
+    "timeline:write"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "open-report",
+        "title": {
+          "en": "Open report"
+        }
+      }
+    ],
+    "panels": [
+      {
+        "id": "report",
+        "title": {
+          "en": "Report"
+        },
+        "placements": [],
+        "ui": "frame",
+        "entry": "ui/report.html"
+      },
+      {
+        "id": "csv",
+        "title": {
+          "en": "Table"
+        },
+        "placements": [],
+        "ui": "frame",
+        "entry": "ui/csv.html"
+      },
+      {
+        "id": "issues",
+        "title": {
+          "en": "Issues"
+        },
+        "icon": "ticket",
+        "placements": [
+          "workspace"
+        ],
+        "ui": "declarative",
+        "entry": "panels/issues.json"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "worktree.create.before",
+        "onError": "pass"
+      },
+      {
+        "event": "workspace.open.before",
+        "onError": "pass"
+      },
+      {
+        "event": "conversation.create.before",
+        "onError": "pass",
+        "timeoutMs": 2000
+      }
+    ],
+    "events": [
+      "workspace.opened",
+      "workspace.closed",
+      "workspace.archived",
+      "worktree.created",
+      "worktree.archived",
+      "conversation.created"
+    ],
+    "timelineItems": [
+      {
+        "id": "test-report",
+        "title": {
+          "en": "Test report"
+        },
+        "spec": "timeline/test-report.json"
+      },
+      {
+        "id": "review",
+        "title": {
+          "en": "Review"
+        },
+        "panel": "report"
+      }
+    ],
+    "toolRenderers": [
+      {
+        "id": "jira",
+        "tools": [
+          "mcp__jira__*"
+        ],
+        "kinds": [
+          "fetch"
+        ],
+        "phases": [
+          "completed"
+        ]
+      }
+    ],
+    "slashCommands": [
+      {
+        "id": "issue",
+        "name": "issue",
+        "title": {
+          "en": "Insert an issue"
+        },
+        "description": {
+          "en": "Puts a Jira issue's summary into the draft."
+        },
+        "scope": "workspace"
+      },
+      {
+        "id": "standup",
+        "name": "standup",
+        "title": {
+          "en": "Stand-up notes"
+        }
+      }
+    ],
+    "attachmentSources": [
+      {
+        "id": "issues",
+        "title": {
+          "en": "Jira issues"
+        },
+        "icon": "ticket",
+        "placeholder": {
+          "en": "Search issues"
+        }
+      }
+    ],
+    "composerActions": [
+      {
+        "id": "templates",
+        "title": {
+          "en": "Templates"
+        },
+        "icon": "list",
+        "menu": [
+          {
+            "id": "bug",
+            "title": {
+              "en": "Bug report"
+            },
+            "action": {
+              "insertText": "Bug: "
+            }
+          },
+          {
+            "id": "report",
+            "title": {
+              "en": "Open the issues"
+            },
+            "action": {
+              "panel": "issues"
+            }
+          }
+        ]
+      }
+    ],
+    "sessionActions": [
+      {
+        "id": "export",
+        "title": {
+          "en": "Export to Jira"
+        },
+        "icon": "share",
+        "placements": [
+          "header",
+          "menu"
+        ],
+        "action": {
+          "command": "open-report"
+        }
+      }
+    ],
+    "workspaceActions": [
+      {
+        "id": "board",
+        "title": {
+          "en": "Issue board"
+        },
+        "icon": "layout-dashboard",
+        "action": {
+          "panel": "issues"
+        }
+      }
+    ],
+    "workspaceBadges": [
+      {
+        "id": "open-prs",
+        "title": {
+          "en": "Open pull requests"
+        }
+      }
+    ],
+    "fileViewers": [
+      {
+        "id": "csv",
+        "title": {
+          "en": "Table"
+        },
+        "patterns": [
+          "**/*.csv",
+          "**/*.tsv"
+        ],
+        "panel": "csv",
+        "writable": true
+      }
+    ],
+    "sidebarViews": [
+      {
+        "id": "issues",
+        "title": {
+          "en": "Issues"
+        },
+        "icon": "ticket",
+        "panel": "issues"
+      }
+    ],
+    "newWorkspaceItems": [
+      {
+        "id": "issue",
+        "title": {
+          "en": "Jira issue"
+        },
+        "description": {
+          "en": "Names the branch after the issue."
+        },
+        "control": "search",
+        "targets": [
+          "worktree"
+        ]
+      }
+    ],
+    "usageSources": [
+      {
+        "id": "acme-ai",
+        "title": {
+          "en": "Acme AI"
+        }
+      }
+    ]
+  }
+}

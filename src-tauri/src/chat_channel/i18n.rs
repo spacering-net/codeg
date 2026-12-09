@@ -1522,6 +1522,24 @@ pub fn agent_busy_retry(lang: Lang) -> &'static str {
     }
 }
 
+/// Shown when an extension refused a message before it was sent (plan §7.3,
+/// admission step 4), followed by the extension's reason. Nothing changed —
+/// the session stays alive; the user may send something else.
+pub fn prompt_denied_label(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "消息未发送，被扩展拒绝: ",
+        Lang::ZhTw => "訊息未發送，被擴充功能拒絕: ",
+        Lang::Ja => "拡張機能によりメッセージが拒否され、送信されませんでした: ",
+        Lang::Ko => "확장 프로그램이 메시지를 거부하여 보내지 않았습니다: ",
+        Lang::Es => "Una extensión rechazó el mensaje y no se envió: ",
+        Lang::De => "Eine Erweiterung hat die Nachricht abgelehnt, sie wurde nicht gesendet: ",
+        Lang::Fr => "Une extension a refusé le message, il n'a pas été envoyé : ",
+        Lang::Pt => "Uma extensão recusou a mensagem e ela não foi enviada: ",
+        Lang::Ar => "رفضت إضافة الرسالة ولم يتم إرسالها: ",
+        Lang::En => "An extension refused the message, so it was not sent: ",
+    }
+}
+
 /// Shown when a task's initial prompt arrives while another turn is already in
 /// flight on the same (shared) connection. Unlike `agent_busy_retry`, the user
 /// does NOT need to resend — the kickoff is deferred and runs automatically

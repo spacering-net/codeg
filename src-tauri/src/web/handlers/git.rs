@@ -294,17 +294,19 @@ pub struct GitWorktreeAddParams {
     pub base: Option<String>,
 }
 
+/// Answers the path the worktree was created at (an extension's
+/// `worktree.create.before` may have chosen another, plan §7.6).
 pub async fn git_worktree_add(
     Json(params): Json<GitWorktreeAddParams>,
-) -> Result<Json<()>, AppCommandError> {
-    folder_commands::git_worktree_add(
+) -> Result<Json<String>, AppCommandError> {
+    let created = folder_commands::git_worktree_add(
         params.path,
         params.branch_name,
         params.worktree_path,
         params.base,
     )
     .await?;
-    Ok(Json(()))
+    Ok(Json(created))
 }
 
 pub async fn git_checkout(

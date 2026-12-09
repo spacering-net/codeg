@@ -1,0 +1,438 @@
+{
+  "algorithm": "codeg-tree-v1",
+  "description": "contentSha256 test vectors (see src/tree_hash.rs for the specification). Each case lists a package's entries: a file has `path`, UTF-8 `content` or `contentBase64`, and optional `executable`; a symlink has `path` and `target`; a dir has `path` and contributes nothing. A case has either the expected `contentSha256` or the expected `error` code. `unixOnly` cases need execute bits or symbolic links on disk; `diskless` cases are only hashed from their entries. Expected values come from tools/tree_hash.py.",
+  "cases": [
+    {
+      "name": "empty-package",
+      "entries": [],
+      "contentSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "manifest-only",
+      "entries": [
+        {
+          "type": "file",
+          "path": "codeg-extension.json",
+          "content": "{\"format\":1}\n"
+        }
+      ],
+      "contentSha256": "5ab98e1331695969dbcda3d2415e4be0fa18e6d54acddf21380e77b2d9c41354"
+    },
+    {
+      "name": "srn-style-package",
+      "unixOnly": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": "codeg-extension.json",
+          "content": "{}\n"
+        },
+        {
+          "type": "file",
+          "path": "dist/index.js",
+          "content": "console.log(1)\n"
+        },
+        {
+          "type": "file",
+          "path": "bin/linux-x86_64/ext",
+          "content": "ELF",
+          "executable": true
+        },
+        {
+          "type": "file",
+          "path": "README.md",
+          "content": "# Board\n"
+        }
+      ],
+      "contentSha256": "f7feef97caa4fb6064b82b07709f9fd0c409077cadde96b8a217701d36a74831"
+    },
+    {
+      "name": "executable-bit-off",
+      "entries": [
+        {
+          "type": "file",
+          "path": "bin/tool",
+          "content": "#!/bin/sh\n"
+        }
+      ],
+      "contentSha256": "a2e77ef3742e7508119741eafa6c13c3464a09e36fa1d00c58d44dc9dae6da8a"
+    },
+    {
+      "name": "executable-bit-on",
+      "unixOnly": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": "bin/tool",
+          "content": "#!/bin/sh\n",
+          "executable": true
+        }
+      ],
+      "contentSha256": "6f80e8178b8819ab31ad0ff3da51c3ebf15a4869eaa3c732092b19b5534da28d"
+    },
+    {
+      "name": "whole-path-order",
+      "entries": [
+        {
+          "type": "file",
+          "path": "a/b",
+          "content": "1"
+        },
+        {
+          "type": "file",
+          "path": "a-b/x",
+          "content": "2"
+        }
+      ],
+      "contentSha256": "b3b73e07e5e399f7591a4bee7b11e449d586e31b3b4bb6f83e528e9c91f83288"
+    },
+    {
+      "name": "utf16-order",
+      "diskless": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": ".txt",
+          "content": "private use"
+        },
+        {
+          "type": "file",
+          "path": "😀.txt",
+          "content": "emoji"
+        }
+      ],
+      "contentSha256": "1758ef1aa1d8fd055951795c08cb666ddecd74e22f649d4c94befc426f277cc7"
+    },
+    {
+      "name": "unicode-name-binary-content",
+      "entries": [
+        {
+          "type": "file",
+          "path": "media/图标.png",
+          "contentBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        }
+      ],
+      "contentSha256": "34d7d0cb3c3df60425f30529cd1a3eb9370d5910ca349c51746ea0436bb4b3be"
+    },
+    {
+      "name": "empty-directories-contribute-nothing",
+      "entries": [
+        {
+          "type": "file",
+          "path": "codeg-extension.json",
+          "content": "{\"format\":1}\n"
+        },
+        {
+          "type": "dir",
+          "path": "empty/nested"
+        }
+      ],
+      "contentSha256": "5ab98e1331695969dbcda3d2415e4be0fa18e6d54acddf21380e77b2d9c41354"
+    },
+    {
+      "name": "empty-file",
+      "entries": [
+        {
+          "type": "file",
+          "path": "empty.txt",
+          "content": ""
+        }
+      ],
+      "contentSha256": "0b6d1681fb074f0f902d7988329602f0b139a7f321c5ebb1d6613c42b2fbc594"
+    },
+    {
+      "name": "symlink-inside",
+      "unixOnly": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": "dist/real.js",
+          "content": "x"
+        },
+        {
+          "type": "symlink",
+          "path": "dist/index.js",
+          "target": "real.js"
+        }
+      ],
+      "contentSha256": "6e6d9c63a448644dd8ccda1786ee44f8764caa89f95005dd6bff1f7eb4bd3cba"
+    },
+    {
+      "name": "symlink-to-the-root",
+      "unixOnly": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": "a/f",
+          "content": "x"
+        },
+        {
+          "type": "symlink",
+          "path": "a/up",
+          "target": ".."
+        }
+      ],
+      "contentSha256": "2b5d13a159b7c8925bf3b9f4e1fff743ecc14f852f2c8b899595bfd36d47d58e"
+    },
+    {
+      "name": "symlink-dangling",
+      "unixOnly": true,
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "missing-link",
+          "target": "nowhere"
+        }
+      ],
+      "contentSha256": "a807404fcf9bd3284f572e908c2c684962af7ea46183107ebe662eeb4c19ba83"
+    },
+    {
+      "name": "error-case-collision",
+      "entries": [
+        {
+          "type": "file",
+          "path": "Readme.md",
+          "content": "1"
+        },
+        {
+          "type": "file",
+          "path": "README.md",
+          "content": "2"
+        }
+      ],
+      "error": "caseCollision"
+    },
+    {
+      "name": "error-directory-case-collision",
+      "entries": [
+        {
+          "type": "file",
+          "path": "Docs/a",
+          "content": "1"
+        },
+        {
+          "type": "file",
+          "path": "docs/b",
+          "content": "2"
+        }
+      ],
+      "error": "caseCollision"
+    },
+    {
+      "name": "error-duplicate-path",
+      "entries": [
+        {
+          "type": "file",
+          "path": "a",
+          "content": "1"
+        },
+        {
+          "type": "file",
+          "path": "a",
+          "content": "2"
+        }
+      ],
+      "error": "duplicatePath"
+    },
+    {
+      "name": "error-file-where-a-directory-is",
+      "entries": [
+        {
+          "type": "file",
+          "path": "a",
+          "content": "1"
+        },
+        {
+          "type": "file",
+          "path": "a/b",
+          "content": "2"
+        }
+      ],
+      "error": "pathConflict"
+    },
+    {
+      "name": "error-symlink-escapes",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "a/link",
+          "target": "../../outside"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-absolute",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "link",
+          "target": "/etc/passwd"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-through-a-link",
+      "entries": [
+        {
+          "type": "file",
+          "path": "sub/deeper/f",
+          "content": "x"
+        },
+        {
+          "type": "symlink",
+          "path": "d",
+          "target": "sub/deeper"
+        },
+        {
+          "type": "symlink",
+          "path": "e",
+          "target": "d/../../etc"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-through-a-link-in-another-case",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "sub/Dir",
+          "target": "../outside"
+        },
+        {
+          "type": "symlink",
+          "path": "sub/l",
+          "target": "dir/x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-up-through-a-link-in-another-case",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "Dir",
+          "target": "."
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "dir/../x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-up-through-a-non-ascii-link",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "Ä",
+          "target": "."
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "ä/../x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-through-a-short-name",
+      "entries": [
+        {
+          "type": "symlink",
+          "path": "LongName",
+          "target": "."
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "LONGNA~1/../x"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "error-symlink-target-segment-not-portable",
+      "entries": [
+        {
+          "type": "file",
+          "path": "a/f",
+          "content": "x"
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "a./../a/f"
+        }
+      ],
+      "error": "symlinkEscapes"
+    },
+    {
+      "name": "symlink-through-a-directory-in-another-case",
+      "unixOnly": true,
+      "entries": [
+        {
+          "type": "file",
+          "path": "sub/f",
+          "content": "x"
+        },
+        {
+          "type": "symlink",
+          "path": "l",
+          "target": "SUB/f"
+        }
+      ],
+      "contentSha256": "617353cc6cc37f524e8e1d000e599281fc2f91eba43eea0fe42ca36797c4bece"
+    },
+    {
+      "name": "error-reserved-device-name",
+      "entries": [
+        {
+          "type": "file",
+          "path": "lib/con.js",
+          "content": "x"
+        }
+      ],
+      "error": "nonPortablePath"
+    },
+    {
+      "name": "error-colon-in-name",
+      "entries": [
+        {
+          "type": "file",
+          "path": "a:b",
+          "content": "x"
+        }
+      ],
+      "error": "nonPortablePath"
+    },
+    {
+      "name": "error-trailing-dot",
+      "entries": [
+        {
+          "type": "file",
+          "path": "name.",
+          "content": "x"
+        }
+      ],
+      "error": "nonPortablePath"
+    },
+    {
+      "name": "error-dot-segment",
+      "entries": [
+        {
+          "type": "file",
+          "path": "a/../b",
+          "content": "x"
+        }
+      ],
+      "error": "nonPortablePath"
+    }
+  ]
+}

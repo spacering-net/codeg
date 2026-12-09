@@ -1,0 +1,262 @@
+{
+  "en": {
+    "devName": "{name} (dev)",
+    "commandFailed": "{name} could not run the command",
+    "palette": {
+      "title": "Command palette",
+      "placeholder": "Type a command or extension name…",
+      "empty": "No matching commands",
+      "extensionCommands": "Extension commands",
+      "keybindingClash": "Clashes with a built-in shortcut, not active"
+    },
+    "badge": {
+      "attention": "{count, plural, one {# item needs attention} other {# items need attention}}",
+      "error": "{count, plural, one {# error} other {# errors}}"
+    },
+    "nav": {
+      "group": "Extensions"
+    },
+    "page": {
+      "untitled": "Extension",
+      "unavailable": "This page is not available right now."
+    },
+    "notify": {
+      "open": "Open",
+      "openFailed": "Could not open it"
+    }
+  },
+  "zh-CN": {
+    "devName": "{name}（开发）",
+    "commandFailed": "{name} 没能执行这个命令",
+    "palette": {
+      "title": "命令面板",
+      "placeholder": "输入命令或扩展名…",
+      "empty": "没有匹配的命令",
+      "extensionCommands": "扩展命令",
+      "keybindingClash": "与内置快捷键冲突，未生效"
+    },
+    "badge": {
+      "attention": "{count, number} 项需要处理",
+      "error": "{count, number} 个错误"
+    },
+    "nav": {
+      "group": "扩展"
+    },
+    "page": {
+      "untitled": "扩展",
+      "unavailable": "这个页面现在不可用。"
+    },
+    "notify": {
+      "open": "打开",
+      "openFailed": "没能打开"
+    }
+  },
+  "zh-TW": {
+    "devName": "{name}（開發）",
+    "commandFailed": "{name} 沒能執行這個命令",
+    "palette": {
+      "title": "命令面板",
+      "placeholder": "輸入命令或擴充名稱…",
+      "empty": "沒有符合的命令",
+      "extensionCommands": "擴充命令",
+      "keybindingClash": "與內建快捷鍵衝突，未生效"
+    },
+    "badge": {
+      "attention": "{count, number} 項需要處理",
+      "error": "{count, number} 個錯誤"
+    },
+    "nav": {
+      "group": "擴充"
+    },
+    "page": {
+      "untitled": "擴充",
+      "unavailable": "這個頁面現在無法使用。"
+    },
+    "notify": {
+      "open": "開啟",
+      "openFailed": "無法開啟"
+    }
+  },
+  "ja": {
+    "devName": "{name}（開発）",
+    "commandFailed": "{name} はコマンドを実行できませんでした",
+    "palette": {
+      "title": "コマンドパレット",
+      "placeholder": "コマンドまたは拡張機能名を入力…",
+      "empty": "一致するコマンドはありません",
+      "extensionCommands": "拡張機能のコマンド",
+      "keybindingClash": "組み込みのショートカットと競合するため無効"
+    },
+    "badge": {
+      "attention": "{count, number} 件の対応待ち",
+      "error": "{count, number} 件のエラー"
+    },
+    "nav": {
+      "group": "拡張機能"
+    },
+    "page": {
+      "untitled": "拡張機能",
+      "unavailable": "このページは現在利用できません。"
+    },
+    "notify": {
+      "open": "開く",
+      "openFailed": "開けませんでした"
+    }
+  },
+  "ko": {
+    "devName": "{name} (개발)",
+    "commandFailed": "{name}에서 명령을 실행하지 못했습니다",
+    "palette": {
+      "title": "명령 팔레트",
+      "placeholder": "명령 또는 확장 이름 입력…",
+      "empty": "일치하는 명령이 없습니다",
+      "extensionCommands": "확장 명령",
+      "keybindingClash": "기본 단축키와 충돌하여 적용되지 않음"
+    },
+    "badge": {
+      "attention": "처리할 항목 {count, number}개",
+      "error": "오류 {count, number}개"
+    },
+    "nav": {
+      "group": "확장"
+    },
+    "page": {
+      "untitled": "확장",
+      "unavailable": "지금은 이 페이지를 사용할 수 없습니다."
+    },
+    "notify": {
+      "open": "열기",
+      "openFailed": "열지 못했습니다"
+    }
+  },
+  "es": {
+    "devName": "{name} (desarrollo)",
+    "commandFailed": "{name} no pudo ejecutar el comando",
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Escribe un comando o el nombre de una extensión…",
+      "empty": "Ningún comando coincide",
+      "extensionCommands": "Comandos de extensiones",
+      "keybindingClash": "Choca con un atajo integrado, no está activo"
+    },
+    "badge": {
+      "attention": "{count, plural, one {# elemento requiere atención} other {# elementos requieren atención}}",
+      "error": "{count, plural, one {# error} other {# errores}}"
+    },
+    "nav": {
+      "group": "Extensiones"
+    },
+    "page": {
+      "untitled": "Extensión",
+      "unavailable": "Esta página no está disponible ahora."
+    },
+    "notify": {
+      "open": "Abrir",
+      "openFailed": "No se pudo abrir"
+    }
+  },
+  "de": {
+    "devName": "{name} (Entwicklung)",
+    "commandFailed": "{name} konnte den Befehl nicht ausführen",
+    "palette": {
+      "title": "Befehlspalette",
+      "placeholder": "Befehl oder Name einer Erweiterung eingeben…",
+      "empty": "Keine passenden Befehle",
+      "extensionCommands": "Befehle von Erweiterungen",
+      "keybindingClash": "Kollidiert mit einem integrierten Kürzel, nicht aktiv"
+    },
+    "badge": {
+      "attention": "{count, plural, one {# Eintrag braucht Aufmerksamkeit} other {# Einträge brauchen Aufmerksamkeit}}",
+      "error": "{count, plural, one {# Fehler} other {# Fehler}}"
+    },
+    "nav": {
+      "group": "Erweiterungen"
+    },
+    "page": {
+      "untitled": "Erweiterung",
+      "unavailable": "Diese Seite ist gerade nicht verfügbar."
+    },
+    "notify": {
+      "open": "Öffnen",
+      "openFailed": "Konnte nicht geöffnet werden"
+    }
+  },
+  "fr": {
+    "devName": "{name} (développement)",
+    "commandFailed": "{name} n’a pas pu exécuter la commande",
+    "palette": {
+      "title": "Palette de commandes",
+      "placeholder": "Saisissez une commande ou le nom d’une extension…",
+      "empty": "Aucune commande correspondante",
+      "extensionCommands": "Commandes des extensions",
+      "keybindingClash": "En conflit avec un raccourci intégré, inactif"
+    },
+    "badge": {
+      "attention": "{count, plural, one {# élément demande votre attention} other {# éléments demandent votre attention}}",
+      "error": "{count, plural, one {# erreur} other {# erreurs}}"
+    },
+    "nav": {
+      "group": "Extensions"
+    },
+    "page": {
+      "untitled": "Extension",
+      "unavailable": "Cette page n’est pas disponible pour le moment."
+    },
+    "notify": {
+      "open": "Ouvrir",
+      "openFailed": "Impossible de l’ouvrir"
+    }
+  },
+  "pt": {
+    "devName": "{name} (desenvolvimento)",
+    "commandFailed": "{name} não conseguiu executar o comando",
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Digite um comando ou o nome de uma extensão…",
+      "empty": "Nenhum comando corresponde",
+      "extensionCommands": "Comandos de extensões",
+      "keybindingClash": "Conflita com um atalho integrado, não está ativo"
+    },
+    "badge": {
+      "attention": "{count, plural, one {# item precisa de atenção} other {# itens precisam de atenção}}",
+      "error": "{count, plural, one {# erro} other {# erros}}"
+    },
+    "nav": {
+      "group": "Extensões"
+    },
+    "page": {
+      "untitled": "Extensão",
+      "unavailable": "Esta página não está disponível agora."
+    },
+    "notify": {
+      "open": "Abrir",
+      "openFailed": "Não foi possível abrir"
+    }
+  },
+  "ar": {
+    "devName": "{name} (تطوير)",
+    "commandFailed": "تعذّر على {name} تنفيذ الأمر",
+    "palette": {
+      "title": "لوحة الأوامر",
+      "placeholder": "اكتب أمرًا أو اسم امتداد…",
+      "empty": "لا توجد أوامر مطابقة",
+      "extensionCommands": "أوامر الامتدادات",
+      "keybindingClash": "يتعارض مع اختصار مدمج، غير مفعّل"
+    },
+    "badge": {
+      "attention": "{count, plural, one {عنصر واحد يحتاج إلى انتباه} two {عنصران يحتاجان إلى انتباه} few {# عناصر تحتاج إلى انتباه} many {# عنصرًا يحتاج إلى انتباه} other {# عنصر يحتاج إلى انتباه}}",
+      "error": "{count, plural, one {خطأ واحد} two {خطآن} few {# أخطاء} many {# خطأً} other {# خطأ}}"
+    },
+    "nav": {
+      "group": "الامتدادات"
+    },
+    "page": {
+      "untitled": "امتداد",
+      "unavailable": "هذه الصفحة غير متاحة حاليًا."
+    },
+    "notify": {
+      "open": "فتح",
+      "openFailed": "تعذّر الفتح"
+    }
+  }
+}

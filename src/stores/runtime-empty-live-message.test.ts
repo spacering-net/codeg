@@ -203,6 +203,7 @@ describe("in-flight partial suppression vs. a live message that renders nothing"
       liveMessage: steeringOnlyLiveMessage,
       inFlightUserTurnId: "u1",
     })
-    expect(timelineIds()).toEqual(["u1", "a1", `live-${CID}-m1`])
+    // The steered message is the turn its note names (`steeredTurnId`).
+    expect(timelineIds()).toEqual(["u1", "a1", `live-${CID}-steer-note-1`])
   })
 })

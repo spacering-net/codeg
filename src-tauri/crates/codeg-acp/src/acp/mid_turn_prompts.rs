@@ -104,6 +104,10 @@ type SteerReply = oneshot::Sender<Result<SteerOutcome, AcpError>>;
 
 pub(super) struct Submission {
     pub blocks: Vec<PromptInputBlock>,
+    /// The steer admission's extension frames (plan §7.3): sent after
+    /// `blocks` on the wire only, never recorded as what the user wrote
+    /// (see [`crate::acp::prompt_admission::steer_wire_blocks`]).
+    pub extension_frames: Vec<PromptInputBlock>,
     pub reply: SteerReply,
     pub recorded: oneshot::Receiver<String>,
 }
@@ -128,7 +132,11 @@ impl MidTurnPrompts {
         agent_type: AgentType,
         ledger: &PromptLedger,
     ) {
-        let request = PromptRequest::new(sid.clone(), map_prompt_blocks(submission.blocks.clone()));
+        let wire = crate::acp::prompt_admission::steer_wire_blocks(
+            &submission.blocks,
+            submission.extension_frames.clone(),
+        );
+        let request = PromptRequest::new(sid.clone(), map_prompt_blocks(wire.into_owned()));
         let (response, receipt) = match adapter {
             MidTurnAdapter::Devin => {
                 let id = uuid::Uuid::new_v4().to_string();

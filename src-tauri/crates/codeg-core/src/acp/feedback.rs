@@ -103,6 +103,26 @@ pub struct FeedbackItem {
     /// images identically.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<crate::acp::types::UserMessageBlock>>,
+    /// Set when an extension's `prompt.before` rewrote the note before it
+    /// went out (extensions plan §7.3 "显示"): `text` and `blocks` are then
+    /// the approved copy. `None` for every note no extension rewrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<FeedbackRewrite>,
+}
+
+/// How an extension rewrote a feedback note: what a prompt's
+/// `prompt_rewritten` event says, plus the person's own text. A steered or
+/// pulled note has no `prompt_rewrites` row (plan deltas D84), so the
+/// original rides the note itself, for "rewritten by … · view original" for
+/// as long as the note is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackRewrite {
+    /// The send id of the note's `send-ref v1` frame.
+    pub send_id: String,
+    /// The rewriting extension instances, in chain order.
+    pub extensions: Vec<codeg_extension::InstanceId>,
+    /// What the person wrote (its text blocks joined with a blank line).
+    pub original: String,
 }
 
 impl FeedbackItem {
@@ -121,6 +141,7 @@ impl FeedbackItem {
             delivery_error: None,
             delivered_at: None,
             blocks: None,
+            rewrite: None,
         }
     }
 
@@ -141,6 +162,53 @@ impl FeedbackItem {
             delivered_at: acknowledged.then_some(at),
             delivery_error: None,
             blocks,
+            rewrite: None,
+        }
+    }
+}
+
+/// What became of one live-feedback submission — a pull-channel note or a
+/// native steer (`ConnectionManager::submit_feedback*`, the
+/// `submit_session_feedback` command and its web handler; plan §11.4.1).
+///
+/// The three outcomes are what a caller decides on:
+/// - [`Self::Submitted`]: the note is the host's now. `item.status` tells a
+///   native steer the agent already took (`Delivered`: never send it again)
+///   from a note waiting on the pull channel (`Pending`).
+/// - [`Self::Rerouted`]: not taken, nothing written — send it as a prompt
+///   instead, by its handle when it has one. This is every case that used to
+///   fail with `AcpError::NoActiveTurn`.
+/// - [`Self::Denied`]: an extension refused it; nothing changed.
+///
+/// Errors stay errors. Among them the ones a caller cannot tell delivered
+/// from not (`ProcessExited`, `Protocol`: the steer may have reached the
+/// agent) are the "delivery uncertain" case internal callers settle
+/// separately; `FeedbackDisabled`, `InvalidFeedback` and `ConnectionNotFound`
+/// are definite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FeedbackSubmitOutcome {
+    /// The stored note, whole: the same item the `FeedbackSubmitted` event and
+    /// the live snapshot carry, under the same stable `id`.
+    Submitted { item: FeedbackItem },
+    /// Not taken; goes as a prompt instead (see
+    /// [`crate::acp::types::PromptReroute`]).
+    Rerouted(crate::acp::types::PromptReroute),
+    /// Refused by an extension's `prompt.before` hook.
+    Denied(crate::acp::types::PromptDenial),
+}
+
+impl FeedbackSubmitOutcome {
+    /// The outcome in the shape every caller read before outcomes existed:
+    /// the stored item, `NoActiveTurn` for a rerouted note (its handle, if
+    /// any, is dropped and expires with the host's store), `PromptDenied` for
+    /// a refused one.
+    pub fn into_item(self) -> Result<FeedbackItem, crate::acp::error::AcpError> {
+        use crate::acp::error::AcpError;
+        match self {
+            Self::Submitted { item } => Ok(item),
+            Self::Rerouted(_) => Err(AcpError::NoActiveTurn),
+            Self::Denied(denial) => Err(AcpError::PromptDenied(denial.reason)),
         }
     }
 }
@@ -336,6 +404,35 @@ mod tests {
             "a pending note must keep delivered_at off the wire"
         );
         assert!(json.contains("\"status\":\"pending\""));
+    }
+
+    #[test]
+    fn a_submitted_outcome_carries_the_whole_item_unchanged() {
+        let item = FeedbackItem::new_native("id-1".into(), "ship it".into(), Utc::now(), None, true);
+        let outcome = FeedbackSubmitOutcome::Submitted { item: item.clone() };
+        let wire = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(wire["kind"], "submitted");
+        assert_eq!(wire["item"], serde_json::to_value(&item).unwrap());
+        assert_eq!(outcome.into_item().unwrap(), item);
+    }
+
+    #[test]
+    fn a_note_rerouted_without_admission_has_no_handle_and_reads_as_no_active_turn() {
+        use crate::acp::error::AcpError;
+        use crate::acp::types::{PromptDisplayCopy, PromptReroute};
+        let outcome = FeedbackSubmitOutcome::Rerouted(PromptReroute {
+            handle: None,
+            display: PromptDisplayCopy::of_note("hi", None),
+        });
+        assert_eq!(
+            serde_json::to_value(&outcome).unwrap(),
+            serde_json::json!({
+                "kind": "rerouted",
+                "handle": null,
+                "display": { "text": "hi", "blocks": [{ "type": "text", "text": "hi" }] }
+            })
+        );
+        assert!(matches!(outcome.into_item(), Err(AcpError::NoActiveTurn)));
     }
 
     #[tokio::test]

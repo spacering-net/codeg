@@ -175,7 +175,8 @@ pub async fn create_with_delegation(
 /// ask hangs off the ask it was asked from, the one conversation the user can
 /// still see it under.
 ///
-/// A retired hidden chat folder is revived rather than refused (see the body).
+/// A retired hidden chat folder is revived rather than refused (see
+/// [`prepare_ask`]).
 #[codeg_macros::boxed_async]
 pub async fn create_ask(
     conn: &DatabaseConnection,
@@ -185,6 +186,31 @@ pub async fn create_ask(
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
+    let placement = prepare_ask(conn, parent_conversation_id, folder_id).await?;
+    insert_ask(conn, placement, agent_type, title, git_branch).await
+}
+
+/// Where an ask conversation goes, as [`create_ask`] settles it before the
+/// insert: [`prepare_ask`] then [`insert_ask`], for a caller with something
+/// to settle right before the row is written (extensions' title, read at
+/// the insert).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AskPlacement {
+    folder_id: i32,
+    // The conversation the ask hangs off.
+    root_id: i32,
+    in_chat_folder: bool,
+}
+
+/// The first half of [`create_ask`]: checks the parent and the folder,
+/// picks the conversation the ask hangs off, and revives a retired hidden
+/// chat folder. Writes no conversation row.
+#[codeg_macros::boxed_async]
+pub async fn prepare_ask(
+    conn: &DatabaseConnection,
+    parent_conversation_id: i32,
+    folder_id: i32,
+) -> Result<AskPlacement, DbError> {
     let parent = conversation::Entity::find_by_id(parent_conversation_id)
         .filter(conversation::Column::DeletedAt.is_null())
         .one(conn)
@@ -220,6 +246,28 @@ pub async fn create_ask(
         }
         crate::db::service::folder_service::revive_chat_folder(conn, folder_id).await?;
     }
+    Ok(AskPlacement {
+        folder_id,
+        root_id,
+        in_chat_folder,
+    })
+}
+
+/// The second half of [`create_ask`]: writes the ask row where
+/// [`prepare_ask`] placed it. The row's first statement is the insert.
+#[codeg_macros::boxed_async]
+pub async fn insert_ask(
+    conn: &DatabaseConnection,
+    placement: AskPlacement,
+    agent_type: AgentType,
+    title: Option<String>,
+    git_branch: Option<String>,
+) -> Result<conversation::Model, DbError> {
+    let AskPlacement {
+        folder_id,
+        root_id,
+        in_chat_folder,
+    } = placement;
     let row = create_inner(
         conn,
         folder_id,
@@ -232,10 +280,10 @@ pub async fn create_ask(
     )
     .await?;
     // The same race against the chat folder's retirement: a retirement that
-    // ran between the revive above and the insert found the folder empty. One
-    // that runs after the insert sees this row and leaves the folder alone
-    // (`retire_folder_if_unused` is a single conditional statement), so one
-    // more revive settles it.
+    // ran between the revive in `prepare_ask` and the insert found the folder
+    // empty. One that runs after the insert sees this row and leaves the
+    // folder alone (`retire_folder_if_unused` is a single conditional
+    // statement), so one more revive settles it.
     if in_chat_folder {
         crate::db::service::folder_service::revive_chat_folder(conn, folder_id).await?;
     }
@@ -1559,6 +1607,45 @@ pub async fn soft_delete(conn: &DatabaseConnection, conversation_id: i32) -> Res
     active.deleted_at = Set(Some(Utc::now()));
     active.update(conn).await?;
     Ok(())
+}
+
+/// Soft-delete `conversation_id` only while it is live and holds no message:
+/// no agent session was ever bound to it (`external_id` unset), or only
+/// `own_session` — the fresh session of the caller's own connection, which
+/// never got a prompt — was. A row its caller created for a first prompt that
+/// an extension then refused. One conditional UPDATE, so a row another session
+/// was bound to meanwhile is kept. Returns the row's folder and parent when
+/// this call is the one that dropped it, `None` otherwise (missing, already
+/// deleted, or bound to another session).
+pub async fn discard_unbound(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    own_session: Option<&str>,
+) -> Result<Option<(i32, Option<i32>)>, DbError> {
+    use sea_orm::sea_query::Expr;
+    let unbound = || {
+        let mut unbound = sea_orm::Condition::any().add(conversation::Column::ExternalId.is_null());
+        if let Some(session) = own_session {
+            unbound = unbound.add(conversation::Column::ExternalId.eq(session));
+        }
+        unbound
+    };
+    let Some(row) = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(unbound())
+        .one(conn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let result = conversation::Entity::update_many()
+        .col_expr(conversation::Column::DeletedAt, Expr::value(Utc::now()))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(unbound())
+        .exec(conn)
+        .await?;
+    Ok((result.rows_affected > 0).then_some((row.folder_id, row.parent_id)))
 }
 
 /// Undo [`soft_delete`] for a conversation the user re-selected in the
@@ -4786,6 +4873,64 @@ mod tests {
         assert_eq!(
             list_live_origin_cwds(&db.conn).await.unwrap(),
             vec!["/tmp/codeg-origins-x".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn discard_unbound_drops_only_a_live_row_no_session_was_bound_to() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-discard-unbound").await;
+        let main = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("main");
+        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
+            .await
+            .expect("check");
+        // A fresh row: dropped once, with its folder and parent.
+        assert_eq!(
+            discard_unbound(&db.conn, check.id, None)
+                .await
+                .expect("discard"),
+            Some((folder, Some(main.id)))
+        );
+        assert!(get_by_id(&db.conn, check.id).await.is_err(), "soft-deleted");
+        assert_eq!(
+            discard_unbound(&db.conn, check.id, None)
+                .await
+                .expect("again"),
+            None,
+            "already gone"
+        );
+        // A row a session was bound to holds messages: kept.
+        bind_external_id(&db.conn, main.id, "session-1", &[])
+            .await
+            .expect("bind");
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, None)
+                .await
+                .expect("bound"),
+            None
+        );
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, Some("session-2"))
+                .await
+                .expect("another session"),
+            None
+        );
+        assert!(get_by_id(&db.conn, main.id).await.is_ok());
+        // Bound only to the caller's own fresh session: still empty, dropped.
+        assert_eq!(
+            discard_unbound(&db.conn, main.id, Some("session-1"))
+                .await
+                .expect("own session"),
+            Some((folder, None))
+        );
+        // An unknown id is not an error.
+        assert_eq!(
+            discard_unbound(&db.conn, 9_999, None)
+                .await
+                .expect("unknown"),
+            None
         );
     }
 }

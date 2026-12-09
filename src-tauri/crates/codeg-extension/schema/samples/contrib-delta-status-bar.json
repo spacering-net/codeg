@@ -1,0 +1,21 @@
+{
+  "generation": "7f3c9a",
+  "seq": 43,
+  "instance": "acme.guard",
+  "change": {
+    "kind": "statusBar",
+    "activation": "b7",
+    "revision": {
+      "kind": "installed",
+      "contentSha256": "9f2c00000000000000000000000000000000000000000000000000000000a1b2"
+    },
+    "item": {
+      "id": "blocked",
+      "alignment": "right",
+      "text": "2 blocked today",
+      "icon": "shield",
+      "tone": "warning",
+      "hidden": false
+    }
+  }
+}

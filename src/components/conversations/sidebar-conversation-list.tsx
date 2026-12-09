@@ -212,6 +212,12 @@ import {
 import { cn } from "@/lib/utils"
 import { FolderAliasLabel } from "./folder-alias-label"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  ExtensionWorkspaceBadge,
+  ExtensionWorkspaceBadgesProvider,
+} from "@/components/extensions/mounts/workspace-badges"
+import { useActiveExtensionSidebarView } from "@/components/extensions/mounts/sidebar-views"
+import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 
 // Layout effect on the client (so the sticky overlay is positioned before
 // paint) but a no-op-safe passive effect during the static-export prerender.
@@ -600,6 +606,12 @@ const FolderHeader = memo(function FolderHeader({
                       />
                     )}
                   </span>
+                  {/* Extension badges (plan §8.5); nothing while extensions
+                      are off. The container repo's "root" sub-group is the
+                      same folder as its repo header: badged there only. */}
+                  {variant !== "root" && (
+                    <ExtensionWorkspaceBadge folderId={folderId} />
+                  )}
                   {/* Live-activity badge: the number of RUNNING sessions in this
                       group, and nothing at all when none are. Amber (not the
                       primary tint the old total-count chip used) is the same
@@ -1045,6 +1057,11 @@ export function SidebarConversationList({
   const tFolderDropdown = useTranslations("Folder.folderNameDropdown")
   const tFileTree = useTranslations("Folder.fileTreeTab")
   const tRemote = useTranslations("RemoteWorkspace")
+  // Extensions (plan §8.5): the badges' width query is only on while they
+  // can show, and the list hides (staying mounted) while an extension's
+  // sidebar view takes its place. Both are fixed while extensions are off.
+  const extensionsOn = useExtensionUiEnabled()
+  const extensionViewShown = useActiveExtensionSidebarView() !== null
   const { themeColor: appThemeColor } = useThemeColor()
   const { createTerminalInDirectory } = useTerminalContext()
   const { zoomLevel } = useZoomLevel()
@@ -3705,8 +3722,16 @@ export function SidebarConversationList({
     return `${prefix}conv-${row.conversation.agent_type}-${row.conversation.id}`
   }
 
-  return (
-    <div className="relative flex flex-col flex-1 min-h-0">
+  // The badge batcher wraps the whole list (the sticky header and the drag
+  // surface draw folder rows too); it adds no element.
+  const listBody = (
+    <div
+      className={cn(
+        "relative flex flex-col flex-1 min-h-0",
+        extensionsOn && "@container/workspace-list",
+        extensionViewShown && "hidden"
+      )}
+    >
       {rosterDialogs.node}
       {(loading || refreshing) && (
         // z-20 keeps the refresh spinner above the sticky header overlay (z-10),
@@ -4115,5 +4140,11 @@ export function SidebarConversationList({
         />
       )}
     </div>
+  )
+
+  return (
+    <ExtensionWorkspaceBadgesProvider>
+      {listBody}
+    </ExtensionWorkspaceBadgesProvider>
   )
 }

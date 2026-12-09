@@ -579,6 +579,14 @@ pub enum AcpEvent {
     /// Whether the agent offers `_session/rewind` (the "edit and resend" of a
     /// user message; see `crate::acp::rewind`).
     RewindSupported { supported: bool },
+    /// The usage-limits report this session's own login draws on (the
+    /// session's passive binding, `usage_limits::claude_binding`): the
+    /// composer shows that report's limits rather than the agent's configured
+    /// account's — they differ when an extension's `session.open.before`
+    /// moved the agent to another login. Sent once, shortly after launch, and
+    /// only when there is one. Current state: kept for the snapshot
+    /// (`usage_report_id`), read from the session's binding.
+    UsageLimitsReport { report_id: String },
     /// Current session mode changed
     ModeChanged { mode_id: String },
     /// The composer's pending mode pick for this connection changed (see
@@ -906,7 +914,14 @@ pub enum AcpEvent {
     /// when the message carried text. `text_preview` is already bounded by the
     /// emitter so a large paste can't bloat the event payload / ring buffer /
     /// webhook body.
-    UserPromptSent { text_preview: String },
+    UserPromptSent {
+        text_preview: String,
+        /// Who sent the prompt, when an extension did through the host API
+        /// (plan §6.2 "调用者身份"). Omitted for every other source, so the
+        /// payload of every other send is what it always was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<codeg_extension::hooks::Origin>,
+    },
     /// The user's submitted prompt, broadcast on the connection stream so OTHER
     /// clients viewing this conversation can synthesize the user turn in real
     /// time. The sending client adds its own optimistic turn and ignores this
@@ -917,6 +932,27 @@ pub enum AcpEvent {
     UserMessage {
         message_id: String,
         blocks: Vec<UserMessageBlock>,
+        /// Who sent the prompt, when an extension did through the host API
+        /// (plan §6.2 "调用者身份"), so every viewer can tell which one.
+        /// Omitted for every other source: their echo is unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<codeg_extension::hooks::Origin>,
+    },
+    /// An extension's `prompt.before` hook rewrote the prompt the user just
+    /// sent (plan §7.3 "显示"). The live UI replaces its optimistic copy of
+    /// `message_id` (the same id the prompt's `UserMessage` carries) with
+    /// `display` and marks it as rewritten by `extensions`; `send_id` keys the
+    /// `prompt_rewrites` row that keeps the original ("view original"), and
+    /// rides the prompt's `send-ref v1` frame so a reload finds the row again.
+    /// Emitted only for a prompt an extension actually rewrote, on the same
+    /// connection stream as its `UserMessage`. Notification-only: it changes
+    /// no `SessionState` field. Wire tag: [`PROMPT_REWRITTEN_EVENT_TYPE`].
+    PromptRewritten {
+        message_id: String,
+        display: PromptDisplayCopy,
+        send_id: String,
+        /// The rewriting extension instances, in chain order.
+        extensions: Vec<codeg_extension::InstanceId>,
     },
     /// The user submitted a live-feedback note while the agent is mid-turn (the
     /// `check_user_feedback` MCP-tool steering path). Broadcast so every client
@@ -1197,6 +1233,14 @@ pub enum PermissionAnswerOrigin {
     /// told apart from the session's card so the page's own submission is
     /// recognised when it is the one that took effect.
     AssistantPage,
+    /// An extension: its `permission.request` hook, or its
+    /// `permissions/respond` call (extensions plan §7.4). Unlike every other
+    /// origin, its answer can be refused at settlement
+    /// (`ext_permission::PermissionSettlement::InvalidState`).
+    Extension {
+        /// Which extension (`dev:` prefixed for a linked development folder).
+        instance: codeg_extension::InstanceId,
+    },
 }
 
 impl PermissionAnswerOrigin {
@@ -1209,6 +1253,7 @@ impl PermissionAnswerOrigin {
             Self::CliPolicy { .. } => "cli_policy",
             Self::Assistant { .. } => "assistant",
             Self::AssistantPage => "assistant_page",
+            Self::Extension { .. } => "extension",
         }
     }
 }
@@ -1665,6 +1710,10 @@ pub struct AcpAgentInfo {
     /// `crate::acp::custom_registry::CustomAgentDef::icon_url`). Always `None`
     /// for built-ins, which ship hand-drawn marks in the frontend.
     pub icon_url: Option<String>,
+    /// The extension instance contributing this agent (`acme.board`, or
+    /// `dev:acme.board` for a development link); `None` for every other agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
 }
 
 /// The `~/.codex/config.toml` sandbox / approval keys surfaced as structured
@@ -2241,6 +2290,425 @@ pub struct ForkResultInfo {
     /// the pre-fork (S1) history. The current connection's conversation row
     /// (still bound in `SessionState`) gets re-pointed to S2 in the same call.
     pub sibling_conversation_id: i32,
+}
+
+// ---------------------------------------------------------------------------
+// Prompt admission outcomes (plan §7.3, §11.4.1 "ACP 相关").
+//
+// Every prompt and every live-feedback note goes through admission — the
+// extensions' `prompt.before` hooks — before anything about it changes state.
+// These are what a send comes back as. The wire shapes are pinned in
+// `ext-coord/contract-draft/acp-callers-P.md`; the admission itself lives in
+// `codeg-acp`'s `acp::prompt_admission`. While extensions are off a prompt
+// send only ever comes back `Admitted` (or the error it failed with before),
+// and a note `Submitted` or — exactly where it used to fail with
+// `NoActiveTurn` — `Rerouted` without a handle.
+// ---------------------------------------------------------------------------
+
+/// The `type` tag of [`AcpEvent::PromptRewritten`] on the `acp://event`
+/// stream: the rewrite event's name.
+pub const PROMPT_REWRITTEN_EVENT_TYPE: &str = "prompt_rewritten";
+
+/// An opaque, one-shot prompt admission handle.
+///
+/// Minted when a prompt or a note went through admission and was then *not
+/// consumed* — rerouted to the composer's queue (a steer that found no turn
+/// to go into, a prompt that found a turn already running), or exchanged for
+/// the resend of an unread feedback note. The host keeps the original draft
+/// and the admission result under it, bound to the conversation it was
+/// admitted for and to the extension activations that took part. Sending the
+/// handle (`acp_prompt`'s `promptHandle`) uses the kept result while every
+/// one of those activations is still current, and re-admits the kept original
+/// otherwise: an appending hook never applies twice, and text a revoked
+/// activation added never goes out.
+///
+/// One-shot: the send that consumes it, or its cancellation, releases it.
+/// Only the host mints handles; clients store and send the string and never
+/// read anything into it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PromptHandle(String);
+
+impl PromptHandle {
+    /// What every host-minted handle starts with. Readability only: a client
+    /// must not parse handles.
+    pub const PREFIX: &'static str = "ph-";
+
+    /// A fresh handle (the host's admission store mints them).
+    pub fn generate() -> Self {
+        Self(format!("{}{}", Self::PREFIX, uuid::Uuid::new_v4()))
+    }
+
+    /// A handle as a client sent it back. Not validated here: whether it names
+    /// anything is the admission store's question.
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// The handle as its wire string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for PromptHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What the person is shown for a prompt or a note after admission: the
+/// approved visible blocks, projected the way a live user message is (the one
+/// rule [`user_blocks_from_prompt`] applies).
+///
+/// It is the composer's queue row for a rerouted prompt, and what the live UI
+/// puts in place of its optimistic copy when an extension rewrote the prompt.
+/// It never goes to the agent: a rerouted prompt is sent by its handle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptDisplayCopy {
+    /// The approved visible text: the text blocks of [`Self::blocks`] joined
+    /// with a blank line (a note's recorded text, for a note).
+    pub text: String,
+    /// The approved visible blocks as a live `UserMessage` carries them:
+    /// text, and images with their bytes.
+    #[serde(default)]
+    pub blocks: Vec<UserMessageBlock>,
+}
+
+impl PromptDisplayCopy {
+    /// The display copy of `blocks` as they stand — what a prompt no hook
+    /// rewrote is shown as.
+    pub fn of_blocks(blocks: &[PromptInputBlock]) -> Self {
+        let blocks = user_blocks_from_prompt(blocks);
+        let text = blocks
+            .iter()
+            .filter_map(|block| match block {
+                UserMessageBlock::Text { text } => Some(text.as_str()),
+                UserMessageBlock::Image { .. } => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Self { text, blocks }
+    }
+
+    /// The display copy of a live-feedback note: its recorded `text`, and the
+    /// projection of the draft it carried — or the text alone as one block when
+    /// it carried none (a text-only note).
+    pub fn of_note(text: &str, blocks: Option<&[PromptInputBlock]>) -> Self {
+        let blocks = match blocks {
+            Some(blocks) if !blocks.is_empty() => user_blocks_from_prompt(blocks),
+            _ => vec![UserMessageBlock::Text {
+                text: text.to_string(),
+            }],
+        };
+        Self {
+            text: text.to_string(),
+            blocks,
+        }
+    }
+}
+
+/// A prompt or note that was not consumed and goes as a prompt instead (plan
+/// §7.3 "转道"): what the composer queues in its place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptReroute {
+    /// What to send in its place: the admission's one-shot handle. `None` when
+    /// no admission ran (extensions off, or no `prompt.before` hook took part):
+    /// the caller resends its own draft, as it always did.
+    #[serde(default)]
+    pub handle: Option<PromptHandle>,
+    /// What the queue row shows.
+    pub display: PromptDisplayCopy,
+}
+
+/// An extension's `prompt.before` hook refused a prompt or note (plan §7.3
+/// `deny`). Nothing changed — no rewind, no conversation row, no status, no
+/// broadcast — so the composer keeps the draft and shows `reason`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptDenial {
+    /// Why, as the refusing extension worded it (or the host, for a hook that
+    /// failed under `onError: "deny"`).
+    pub reason: String,
+    /// The refusing extension instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<codeg_extension::InstanceId>,
+    /// What the person wrote, for the composer to take back (CCR X3-3): only
+    /// for a send by a one-shot handle that a re-admission refused. Its queue
+    /// row showed the approved display copy — which may carry an extension's
+    /// text and lack an attachment it removed — while the original stayed
+    /// with the host. Projected the way a live `UserMessage` is, images with
+    /// their bytes. Absent for every other refusal: the caller still holds
+    /// its own draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<PromptDisplayCopy>,
+    /// Not refused but stopped: the connection was cancelled (`acp_cancel`)
+    /// while the extensions admitted the send, which is then void (plan
+    /// §7.1, §7.3). Nothing went out; the composer takes the draft back
+    /// without a refusal notice. `false` for every refusal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+}
+
+/// What became of one prompt send: every `ConnectionManager` prompt entry
+/// point, the `acp_prompt` command and its web handler.
+///
+/// Failures that are not one of these — the connection is gone, a turn is
+/// already running and nothing was admitted, the rewind was refused, … — stay
+/// the `AcpError` they always were.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PromptSendOutcome {
+    /// Admitted and handed to the connection: the turn starts.
+    Admitted {
+        /// The conversation row the prompt went out on; `None` for a send on a
+        /// connection no row is bound to (`send_prompt`).
+        #[serde(rename = "conversationId", default)]
+        conversation_id: Option<i32>,
+    },
+    /// Admitted, then not consumed — a turn took the connection between the
+    /// admission and the send. Queue [`PromptReroute::handle`] (never `None`
+    /// here). Only after an admission ran, so never while extensions are off:
+    /// that case is still `AcpError::TurnInProgress`.
+    Rerouted(PromptReroute),
+    /// Refused by an extension before anything changed.
+    Denied(PromptDenial),
+}
+
+impl PromptSendOutcome {
+    /// [`Self::Admitted`] on `conversation_id`.
+    pub fn admitted(conversation_id: Option<i32>) -> Self {
+        Self::Admitted { conversation_id }
+    }
+
+    /// The outcome in the shape a caller that cannot queue a handle has always
+    /// read: the bound conversation row for an admitted prompt; for a rerouted
+    /// one the `TurnInProgress` it stands in for (its handle is dropped and
+    /// expires with the host's store); for a refused one `PromptDenied`.
+    pub fn into_result(self) -> Result<Option<i32>, crate::acp::error::AcpError> {
+        use crate::acp::error::AcpError;
+        match self {
+            Self::Admitted { conversation_id } => Ok(conversation_id),
+            Self::Rerouted(_) => Err(AcpError::TurnInProgress),
+            Self::Denied(denial) => Err(AcpError::PromptDenied(denial.reason)),
+        }
+    }
+}
+
+/// The original of a prompt an extension rewrote ("view original", plan §7.3
+/// "显示"): what `acp_get_prompt_original` answers for a conversation's send id
+/// (`MessageTurn::send_id`, the `prompt_rewritten` event's `send_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptOriginal {
+    /// What the person wrote: the visible text blocks joined with a blank line.
+    pub original: String,
+    /// The rewriting extension instances (`acme.board`, `dev:acme.board`), in
+    /// chain order — the same list the `prompt_rewritten` event names.
+    pub extensions: Vec<String>,
+}
+
+#[cfg(test)]
+mod prompt_outcome_tests {
+    use super::*;
+    use crate::acp::error::AcpError;
+    use serde_json::json;
+
+    fn guard() -> codeg_extension::InstanceId {
+        "acme.guard".parse().expect("a well-formed instance id")
+    }
+
+    #[test]
+    fn an_admitted_send_is_kind_admitted_with_its_conversation() {
+        assert_eq!(
+            serde_json::to_value(PromptSendOutcome::admitted(Some(12))).unwrap(),
+            json!({ "kind": "admitted", "conversationId": 12 })
+        );
+        assert_eq!(
+            serde_json::to_value(PromptSendOutcome::admitted(None)).unwrap(),
+            json!({ "kind": "admitted", "conversationId": null })
+        );
+    }
+
+    #[test]
+    fn a_rerouted_send_carries_its_handle_and_display_copy_flat() {
+        let outcome = PromptSendOutcome::Rerouted(PromptReroute {
+            handle: Some(PromptHandle::new("ph-1")),
+            display: PromptDisplayCopy::of_blocks(&[PromptInputBlock::Text {
+                text: "ship it".into(),
+            }]),
+        });
+        let wire = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "kind": "rerouted",
+                "handle": "ph-1",
+                "display": { "text": "ship it", "blocks": [{ "type": "text", "text": "ship it" }] }
+            })
+        );
+        let back: PromptSendOutcome = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, outcome);
+    }
+
+    #[test]
+    fn a_denial_names_its_extension_only_when_known() {
+        let anonymous = PromptSendOutcome::Denied(PromptDenial {
+            reason: "no".into(),
+            extension: None,
+            original: None,
+            cancelled: false,
+        });
+        assert_eq!(
+            serde_json::to_value(&anonymous).unwrap(),
+            json!({ "kind": "denied", "reason": "no" })
+        );
+        // A send stopped while it was admitted says so; a refusal never does.
+        let stopped = PromptSendOutcome::Denied(PromptDenial {
+            reason: "Stopped before it was sent".into(),
+            extension: None,
+            original: None,
+            cancelled: true,
+        });
+        let wire = serde_json::to_value(&stopped).unwrap();
+        assert_eq!(wire["cancelled"], json!(true));
+        let back: PromptSendOutcome = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, stopped);
+        let named = PromptSendOutcome::Denied(PromptDenial {
+            reason: "no".into(),
+            extension: Some(guard()),
+            original: None,
+            cancelled: false,
+        });
+        assert_eq!(
+            serde_json::to_value(&named).unwrap(),
+            json!({ "kind": "denied", "reason": "no", "extension": "acme.guard" })
+        );
+    }
+
+    #[test]
+    fn a_denial_hands_back_the_original_only_when_it_carries_one() {
+        let refused = PromptSendOutcome::Denied(PromptDenial {
+            reason: "no".into(),
+            extension: Some(guard()),
+            original: Some(PromptDisplayCopy::of_blocks(&[PromptInputBlock::Text {
+                text: "fix PROJ-1".into(),
+            }])),
+            cancelled: false,
+        });
+        let wire = serde_json::to_value(&refused).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "kind": "denied",
+                "reason": "no",
+                "extension": "acme.guard",
+                "original": {
+                    "text": "fix PROJ-1",
+                    "blocks": [{ "type": "text", "text": "fix PROJ-1" }]
+                }
+            })
+        );
+        let back: PromptSendOutcome = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, refused);
+        // An answer without the field (every other refusal, an older host)
+        // reads as carrying none.
+        let bare: PromptSendOutcome =
+            serde_json::from_value(json!({ "kind": "denied", "reason": "no" })).unwrap();
+        assert_eq!(
+            bare,
+            PromptSendOutcome::Denied(PromptDenial {
+                reason: "no".into(),
+                extension: None,
+                original: None,
+                cancelled: false,
+            })
+        );
+    }
+
+    #[test]
+    fn into_result_reads_the_outcome_as_it_always_was() {
+        assert_eq!(
+            PromptSendOutcome::admitted(Some(3)).into_result().unwrap(),
+            Some(3)
+        );
+        let rerouted = PromptSendOutcome::Rerouted(PromptReroute {
+            handle: Some(PromptHandle::generate()),
+            display: PromptDisplayCopy::of_note("x", None),
+        });
+        assert!(matches!(
+            rerouted.into_result(),
+            Err(AcpError::TurnInProgress)
+        ));
+        let denied = PromptSendOutcome::Denied(PromptDenial {
+            reason: "secrets".into(),
+            extension: Some(guard()),
+            original: None,
+            cancelled: false,
+        });
+        assert!(matches!(
+            denied.into_result(),
+            Err(AcpError::PromptDenied(reason)) if reason == "secrets"
+        ));
+    }
+
+    #[test]
+    fn a_text_only_note_displays_as_its_text() {
+        let copy = PromptDisplayCopy::of_note("use the v2 API", None);
+        assert_eq!(copy.text, "use the v2 API");
+        assert_eq!(
+            copy.blocks,
+            vec![UserMessageBlock::Text {
+                text: "use the v2 API".into()
+            }]
+        );
+        let with_image = PromptDisplayCopy::of_note(
+            "like this",
+            Some(&[
+                PromptInputBlock::Text {
+                    text: "like this".into(),
+                },
+                PromptInputBlock::Image {
+                    data: "AAAA".into(),
+                    mime_type: "image/png".into(),
+                    uri: None,
+                },
+            ]),
+        );
+        assert_eq!(with_image.text, "like this");
+        assert_eq!(with_image.blocks.len(), 2);
+    }
+
+    #[test]
+    fn host_minted_handles_are_distinct_and_prefixed() {
+        let a = PromptHandle::generate();
+        let b = PromptHandle::generate();
+        assert_ne!(a, b);
+        assert!(a.as_str().starts_with(PromptHandle::PREFIX));
+        assert_eq!(serde_json::to_value(&a).unwrap(), json!(a.as_str()));
+    }
+
+    #[test]
+    fn the_rewrite_event_is_tagged_with_its_event_name() {
+        let envelope = EventEnvelope {
+            seq: 7,
+            connection_id: "c1".into(),
+            payload: AcpEvent::PromptRewritten {
+                message_id: "optimistic-1".into(),
+                display: PromptDisplayCopy::of_note("approved", None),
+                send_id: "sr-1".into(),
+                extensions: vec![guard()],
+            },
+        };
+        let wire = serde_json::to_value(&envelope).unwrap();
+        assert_eq!(wire["type"], json!(PROMPT_REWRITTEN_EVENT_TYPE));
+        assert_eq!(wire["message_id"], json!("optimistic-1"));
+        assert_eq!(wire["send_id"], json!("sr-1"));
+        assert_eq!(wire["extensions"], json!(["acme.guard"]));
+        assert_eq!(wire["display"]["text"], json!("approved"));
+    }
 }
 
 #[cfg(test)]

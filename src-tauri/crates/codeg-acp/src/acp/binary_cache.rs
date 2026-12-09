@@ -991,17 +991,7 @@ async fn ensure_binary_with_progress(
             AcpError::DownloadFailed(format!("binary '{bin_name}' not found in archive"))
         })?;
 
-        let final_path = dir.join(&bin_name);
-        std::fs::copy(&extracted_bin, &final_path)
-            .map_err(|e| AcpError::DownloadFailed(format!("failed to copy binary: {e}")))?;
-
-        if !is_binary_file_compatible(&final_path) {
-            let _ = std::fs::remove_file(&final_path);
-            return Err(AcpError::DownloadFailed(
-                "downloaded binary format is invalid for current platform".into(),
-            ));
-        }
-        set_executable_permissions(&final_path)?;
+        let final_path = place_single_binary(&extracted_bin, &dir, &bin_name)?;
         on_progress("Binary installed successfully");
         Ok(final_path)
     }
@@ -1017,6 +1007,51 @@ async fn ensure_binary_with_progress(
     }
 
     result
+}
+
+/// Puts a single-file agent binary into its cache directory `dir` as
+/// `bin_name`, and returns the final path.
+///
+/// The copy is written under a temporary name in the same directory, checked
+/// for this platform's executable format, made executable, and only then
+/// renamed over the final name (one atomic step on the same file system). A
+/// cache probe running meanwhile (`installed_binary_path_in`, from a connect,
+/// the agent list or a status check) therefore sees either no file or the
+/// whole one: copying straight to the final name let it find a file whose
+/// first bytes were not written yet, judge it incompatible and delete it under
+/// the install. A failed check leaves a binary already at the final name
+/// untouched and removes the temporary copy.
+fn place_single_binary(
+    extracted_bin: &Path,
+    dir: &Path,
+    bin_name: &str,
+) -> Result<PathBuf, AcpError> {
+    // Unique per attempt (process and in-process counter), so two installs
+    // of the same binary never write into each other's copy; each attempt
+    // removes only its own.
+    static PARTIAL_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let final_path = dir.join(bin_name);
+    let partial = dir.join(format!(
+        ".{bin_name}.partial-{}-{}",
+        std::process::id(),
+        PARTIAL_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let placed = (|| -> Result<(), AcpError> {
+        std::fs::copy(extracted_bin, &partial)
+            .map_err(|e| AcpError::DownloadFailed(format!("failed to copy binary: {e}")))?;
+        if !is_binary_file_compatible(&partial) {
+            return Err(AcpError::DownloadFailed(
+                "downloaded binary format is invalid for current platform".into(),
+            ));
+        }
+        set_executable_permissions(&partial)?;
+        std::fs::rename(&partial, &final_path)
+            .map_err(|e| AcpError::DownloadFailed(format!("failed to install binary: {e}")))
+    })();
+    if placed.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    placed.map(|()| final_path)
 }
 
 /// Hook for a cache HIT: the install was already on disk, so the compat layer
@@ -1793,6 +1828,122 @@ mod tests {
         } else {
             b"MZ\0\0"
         }
+    }
+
+    /// CCR M3-4: a single-file install is renamed into place whole. A probe
+    /// watching the final name while the copy runs never sees a short file
+    /// (copying straight to the final name exposed one whose header was not
+    /// written yet, which the cache probe judged incompatible and deleted).
+    #[test]
+    fn single_binary_install_only_ever_exposes_the_whole_file() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("extracted-agent");
+        let mut bytes = host_executable_header().to_vec();
+        bytes.resize(16 * 1024 * 1024, 0x5a);
+        std::fs::write(&source, &bytes).unwrap();
+        let dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let final_path = dir.join("agent");
+        let want = bytes.len() as u64;
+
+        let done = Arc::new(AtomicBool::new(false));
+        let probe = {
+            let done = Arc::clone(&done);
+            let final_path = final_path.clone();
+            std::thread::spawn(move || {
+                let mut short = 0u32;
+                while !done.load(Ordering::SeqCst) {
+                    if let Ok(meta) = std::fs::metadata(&final_path) {
+                        if meta.len() != want {
+                            short += 1;
+                        }
+                    }
+                }
+                short
+            })
+        };
+        for _ in 0..3 {
+            let placed = place_single_binary(&source, &dir, "agent").expect("installed");
+            assert_eq!(placed, final_path);
+        }
+        done.store(true, Ordering::SeqCst);
+        assert_eq!(probe.join().unwrap(), 0, "a probe saw a partly written binary");
+
+        assert!(is_binary_file_compatible(&final_path));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "agent")
+            .collect();
+        assert!(leftovers.is_empty(), "temporary copies left: {leftovers:?}");
+    }
+
+    /// CCR M3-4: installs of the same binary overlapping in one process never
+    /// share a temporary copy: the final file is always whole and nothing is
+    /// left behind. Unix only: Windows may refuse one of two simultaneous
+    /// renames onto the same name for a moment (an install error there, never
+    /// a partial file), which would make the test flaky, not wrong.
+    #[cfg(unix)]
+    #[test]
+    fn single_binary_installs_overlapping_never_share_a_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("extracted-agent");
+        let mut bytes = host_executable_header().to_vec();
+        bytes.resize(8 * 1024 * 1024, 0x5a);
+        std::fs::write(&source, &bytes).unwrap();
+        let dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let (source, dir) = (source.clone(), dir.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..3 {
+                        place_single_binary(&source, &dir, "agent").expect("installed");
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join("agent")).unwrap(), bytes);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["agent"], "temporary copies left: {names:?}");
+    }
+
+    /// CCR M3-4: a download that fails the format check is never written over
+    /// the binary already installed, and its temporary copy is removed.
+    #[test]
+    fn single_binary_install_failing_its_check_keeps_the_installed_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let final_path = dir.join("agent");
+        let mut installed = host_executable_header().to_vec();
+        installed.extend_from_slice(b"installed");
+        std::fs::write(&final_path, &installed).unwrap();
+
+        let bad = tmp.path().join("extracted-agent");
+        std::fs::write(&bad, b"#!/bin/sh\necho not a native binary\n").unwrap();
+        let err = place_single_binary(&bad, &dir, "agent").unwrap_err();
+        assert!(err.to_string().contains("invalid"), "{err}");
+
+        assert_eq!(std::fs::read(&final_path).unwrap(), installed);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["agent"]);
     }
 
     // The read side of #905. A single-file install is cached under the name

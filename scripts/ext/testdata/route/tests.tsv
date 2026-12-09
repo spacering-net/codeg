@@ -1,0 +1,7 @@
+# 仓库	测试目标	测试名	开发流
+codeg	codeg-acp	settles_once	X1
+codeg	codeg-acp	lists_tools_for_token	P2
+codeg	codeg	fifo_marks_started	R2
+codeg	codeg-harness	install_rejects_when_record_changed_since_preview	I0
+codeg	vitest	applies deltas in seq order	U2
+sdk	sdk	rejects a bad protocol version	SDK

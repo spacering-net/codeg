@@ -437,13 +437,43 @@ fn estimate_envelope_size(envelope: &EventEnvelope) -> usize {
         // Can carry a base64 `UserMessageBlock::Image` from a pasted prompt
         // image, so it is sized structurally too — otherwise a multi-MB user
         // image would be fully serialized under the write lock via the fallback.
-        AcpEvent::UserMessage { message_id, blocks } => {
+        AcpEvent::UserMessage {
+            message_id,
+            blocks,
+            origin,
+        } => {
             // `"blocks":[` + block objects + `,` between them + `]` (the
             // `message_id`/`blocks` keys themselves are covered by the base).
+            // An extension's prompt also names it: small, and sized exactly.
             json_str_len(message_id)
                 + 2
                 + blocks.len().saturating_sub(1)
                 + blocks.iter().map(user_block_size).sum::<usize>()
+                + origin.as_ref().map_or(0, |origin| {
+                    serde_json::to_vec(origin).map_or(256, |v| v.len() + 16)
+                })
+        }
+        // An extension's rewrite of a prompt carries the approved display
+        // copy, images and all: sized like the `UserMessage` it replaces, never
+        // serialized under the lock. The extension ids are short and few.
+        AcpEvent::PromptRewritten {
+            message_id,
+            display,
+            send_id,
+            extensions,
+        } => {
+            json_str_len(message_id)
+                + json_str_len(send_id)
+                + json_str_len(&display.text)
+                // `"display":{"text":…,"blocks":[…]}` keys, braces, brackets.
+                + 48
+                + display.blocks.len().saturating_sub(1)
+                + display.blocks.iter().map(user_block_size).sum::<usize>()
+                + 2
+                + extensions
+                    .iter()
+                    .map(|instance| 3 + json_str_len(&instance.to_string()))
+                    .sum::<usize>()
         }
         // Carries whole parsed transcript turns (tool outputs, rebuilt diffs —
         // potentially large), so it is sized structurally like the other large
@@ -508,6 +538,16 @@ fn message_turn_size(turn: &crate::models::message::MessageTurn) -> usize {
         + opt_str_size(&turn.model)
         + turn.blocks.len().saturating_sub(1)
         + turn.blocks.iter().map(content_block_size).sum::<usize>()
+        // A rewritten user turn's send id, and the extension context an agent
+        // did not keep as a frame (`{"extension":…,"text":…}` each).
+        + opt_str_size(&turn.send_id)
+        + turn
+            .extension_appended
+            .iter()
+            .map(|appended| {
+                32 + json_str_len(&appended.extension) + json_str_len(&appended.text)
+            })
+            .sum::<usize>()
 }
 
 /// Structural size for one `ContentBlock` inside a transcript turn.
@@ -645,6 +685,7 @@ mod tests {
                     data: base64,
                     mime_type: "image/png".into(),
                 }],
+                origin: None,
             },
         })
     }
@@ -977,10 +1018,35 @@ mod tests {
                             text: String::new(),
                         })
                         .collect(),
+                    origin: None,
                 },
             }),
             user_message_with_image(8, "A".repeat(1000)),
             tool_update_with_image(9, "A".repeat(1000)),
+            Arc::new(EventEnvelope {
+                seq: 10,
+                connection_id: "c".into(),
+                payload: AcpEvent::PromptRewritten {
+                    message_id: "optimistic-\"1".into(),
+                    display: crate::acp::types::PromptDisplayCopy {
+                        text: "fix \"PROJ-1\"\n(Login fails)".into(),
+                        blocks: vec![
+                            UserMessageBlock::Text {
+                                text: "fix \"PROJ-1\"\n(Login fails)".into(),
+                            },
+                            UserMessageBlock::Image {
+                                data: "A".repeat(1000),
+                                mime_type: "image/png".into(),
+                            },
+                        ],
+                    },
+                    send_id: "sr-0123".into(),
+                    extensions: vec![
+                        "acme.board".parse().expect("an instance id"),
+                        "dev:acme.jira".parse().expect("an instance id"),
+                    ],
+                },
+            }),
         ];
         for env in &cases {
             assert_ge_serialized(env);
@@ -1005,6 +1071,8 @@ mod tests {
             uri: Some("file:///tmp/图 \"quoted\".png".into()),
         };
         let turn = MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: "bg-123456-0".into(),
             role: TurnRole::Assistant,
             blocks: vec![
@@ -1264,6 +1332,7 @@ mod tests {
             payload: AcpEvent::UserMessage {
                 message_id: "u".into(),
                 blocks,
+                origin: None,
             },
         });
         let serialized = serde_json::to_vec(&*env).expect("serialize").len();

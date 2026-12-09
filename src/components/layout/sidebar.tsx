@@ -20,6 +20,7 @@ import {
   Map as MapIcon,
   Menu,
   MessagesSquare,
+  Puzzle,
   SquarePen,
   Zap,
   type LucideIcon,
@@ -38,6 +39,12 @@ import {
   type SidebarConversationListHandle,
 } from "@/components/conversations/sidebar-conversation-list"
 import { HarnessUpdatesBadge } from "@/components/harness/harness-updates-badge"
+import { ExtensionIcon } from "@/components/extensions/extension-icon"
+import {
+  ExtensionNavBadge,
+  ExtensionNavVisibilityItems,
+  ExtensionSidebarNavRows,
+} from "@/components/extensions/nav-rows"
 import { LabelWithHint } from "@/components/layout/label-with-hint"
 import { Button } from "@/components/ui/button"
 import {
@@ -80,8 +87,10 @@ import {
   saveShowWorktrees,
   saveSortMode,
   saveSectionOrder,
+  withExtensionNavItem,
   DEFAULT_SECTION_ORDER,
   SIDEBAR_NAV_ITEM_IDS,
+  type ExtensionNavItemKey,
   type SidebarNavItemId,
   type SidebarNavItemVisibility,
   type SidebarSectionId,
@@ -101,6 +110,11 @@ import {
 } from "@/components/conversations/sidebar-tag-filter"
 import { SidebarSectionOrderControl } from "./sidebar-section-order-control"
 import { cn } from "@/lib/utils"
+import {
+  ExtensionSidebarView,
+  ExtensionSidebarViewItems,
+  useActiveExtensionSidebarView,
+} from "@/components/extensions/mounts/sidebar-views"
 
 // Keyboard-shortcut hint at the trailing edge of the New chat row.
 // Mirrors the folder count badge exactly — same chip (0.9375rem height,
@@ -213,6 +227,9 @@ export function Sidebar() {
   const { shortcuts } = useShortcutSettings()
   const isMobile = useIsMobile()
   const listRef = useRef<SidebarConversationListHandle>(null)
+  // An extension's sidebar view (plan §8.5), when one is chosen; always
+  // `null` while extensions are off.
+  const activeExtensionView = useActiveExtensionSidebarView()
   // On desktop the header's top-left is owned by the fixed window-chrome overlay
   // (sidebar toggle + remote); reserve exactly its width so the view controls
   // and drag region clear it. The reserve scales with the app zoom to track the
@@ -314,6 +331,17 @@ export function Sidebar() {
     (id: SidebarNavItemId, visible: boolean) => {
       setNavItems((prev) => {
         const next = { ...prev, [id]: visible }
+        saveNavItemVisibility(next)
+        return next
+      })
+    },
+    []
+  )
+
+  const handleSetExtensionNavItem = useCallback(
+    (key: ExtensionNavItemKey, visible: boolean) => {
+      setNavItems((prev) => {
+        const next = withExtensionNavItem(prev, key, visible)
         saveNavItemVisibility(next)
         return next
       })
@@ -474,6 +502,9 @@ export function Sidebar() {
                 clips overflow-x — 48 would start truncating longer localized
                 section names. */}
             <DropdownMenuContent align="end" className="min-w-56">
+              {/* The extensions' sidebar views (plan §8.5); nothing while
+                  extensions are off. */}
+              <ExtensionSidebarViewItems />
               {/* Five groups: what the list shows → which nav rows exist →
                   which tabs the window shows → how the list is sorted → how its
                   sections are stacked. The first group is the tag filter plus
@@ -565,6 +596,12 @@ export function Sidebar() {
                       </DropdownMenuCheckboxItem>
                     )
                   })}
+                  {/* The extension pages' rows: under their own heading,
+                      kept while the extension is away. */}
+                  <ExtensionNavVisibilityItems
+                    visibility={navItems}
+                    onChange={handleSetExtensionNavItem}
+                  />
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
               <DropdownMenuSeparator />
@@ -730,6 +767,39 @@ export function Sidebar() {
             }
           />
         )}
+        {/* Extension pages, after the built-in routes, one per extension by
+            id. The icon is the panel's own (a packaged image or a lucide
+            name), in the glyph's slot; the extension name follows the
+            title in grey unless the two are the same. */}
+        <ExtensionSidebarNavRows
+          visibility={navItems}
+          renderRow={({ row, active, onOpen }) => (
+            <SidebarNavButton
+              icon={Puzzle}
+              leading={
+                <ExtensionIcon
+                  icon={row.icon}
+                  extension={row.extension}
+                  fallback={Puzzle}
+                  className="h-[0.875rem] w-[0.875rem] shrink-0 text-muted-foreground"
+                />
+              }
+              label={row.title}
+              hint={row.hint ?? undefined}
+              active={active}
+              onClick={onOpen}
+              trailing={
+                row.badge ? (
+                  <ExtensionNavBadge
+                    count={row.badge.count}
+                    tone={row.badge.tone}
+                    className="ml-auto"
+                  />
+                ) : null
+              }
+            />
+          )}
+        />
       </div>
 
       {/* On mobile, clicking a conversation card auto-closes the Drawer */}
@@ -752,7 +822,17 @@ export function Sidebar() {
             : undefined
         }
       >
-        <SidebarTagFilterBar filter={tagFilter} onChange={handleSetTagFilter} />
+        {/* An extension's sidebar view takes the list's place (plan §8.5).
+            The list stays mounted, hidden by itself while the view shows,
+            so its scroll, expansion and `listRef` survive the switch. */}
+        {activeExtensionView ? (
+          <ExtensionSidebarView panelKey={activeExtensionView} />
+        ) : (
+          <SidebarTagFilterBar
+            filter={tagFilter}
+            onChange={handleSetTagFilter}
+          />
+        )}
         <SidebarConversationList
           ref={listRef}
           showCompleted={showCompleted}

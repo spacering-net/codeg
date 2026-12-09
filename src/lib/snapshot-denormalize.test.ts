@@ -66,6 +66,19 @@ describe("denormalizeSnapshot — active_delegations", () => {
   })
 })
 
+describe("denormalizeSnapshot — usage report", () => {
+  it("carries the report the session's own login draws on", () => {
+    expect(
+      denormalizeSnapshot(baseSnapshot({ usage_report_id: "claude:work" }))
+        .usageReportId
+    ).toBe("claude:work")
+  })
+
+  it("is null when the server omitted it (no binding, or an older server)", () => {
+    expect(denormalizeSnapshot(baseSnapshot()).usageReportId).toBeNull()
+  })
+})
+
 describe("denormalizeSnapshot — hasPrompted", () => {
   it("is false for a connection no prompt has linked yet", () => {
     // A new conversation's draft, or a reopened one before its first prompt:

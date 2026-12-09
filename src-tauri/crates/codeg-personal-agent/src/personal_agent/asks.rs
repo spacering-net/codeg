@@ -160,6 +160,9 @@ fn answered_by_permission(origin: Option<&PermissionAnswerOrigin>, names: &dyn F
         Some(PermissionAnswerOrigin::Assistant { bot_id }) => {
             json!({ "kind": "assistant", "bot_id": bot_id, "name": names(*bot_id) })
         }
+        Some(PermissionAnswerOrigin::Extension { instance }) => {
+            json!({ "kind": "extension", "instance": instance.to_string() })
+        }
         None => Value::Null,
     }
 }
@@ -178,6 +181,10 @@ fn by_words(by: &Value) -> String {
         },
         Some("channel") => "the owner, from a chat channel".into(),
         Some("policy") => "a codeg-cli run's policy".into(),
+        Some("extension") => match by.get("instance").and_then(|i| i.as_str()) {
+            Some(instance) => format!("the extension {instance}"),
+            None => "an extension".into(),
+        },
         _ => "someone".into(),
     }
 }

@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "command/invoke",
+  "params": {
+    "id": "sync",
+    "args": {
+      "full": true
+    }
+  }
+}

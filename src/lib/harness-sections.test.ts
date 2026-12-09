@@ -17,18 +17,19 @@ import {
 const SECTION_KEY = "workspace:harness-section"
 
 describe("SRN Harness sections", () => {
-  it("lists Discover, MCP, Skills, Plugins, Skill packs — in that order", () => {
+  it("lists Discover, MCP, Skills, Plugins, Skill packs, Extensions — in that order", () => {
     expect(HARNESS_SECTION_IDS).toEqual([
       "discover",
       "mcp",
       "skills",
       "plugins",
       "packs",
+      "extensions",
     ])
   })
 
   it("offers every section while the catalog is on", () => {
-    expect(harnessSectionsFor(true)).toEqual([
+    expect(harnessSectionsFor(true, false)).toEqual([
       "discover",
       "mcp",
       "skills",
@@ -38,7 +39,7 @@ describe("SRN Harness sections", () => {
   })
 
   it("drops only Discover when the catalog is switched off", () => {
-    expect(harnessSectionsFor(false)).toEqual([
+    expect(harnessSectionsFor(false, false)).toEqual([
       "mcp",
       "skills",
       "plugins",
@@ -46,11 +47,59 @@ describe("SRN Harness sections", () => {
     ])
   })
 
+  it("offers Extensions only while its switch is on", () => {
+    expect(harnessSectionsFor(true, true)).toEqual([
+      "discover",
+      "mcp",
+      "skills",
+      "plugins",
+      "packs",
+      "extensions",
+    ])
+    expect(harnessSectionsFor(true, false)).not.toContain("extensions")
+    // The catalog switched off keeps Discover for the extensions' indexes
+    // (D39: the switch closes the official center only).
+    expect(harnessSectionsFor(false, true)).toEqual([
+      "discover",
+      "mcp",
+      "skills",
+      "plugins",
+      "packs",
+      "extensions",
+    ])
+    expect(harnessSectionsFor(false, false)).toEqual([
+      "mcp",
+      "skills",
+      "plugins",
+      "packs",
+    ])
+    expect(harnessSectionsFor(true, true)).toBe(harnessSectionsFor(true, true))
+    expect(harnessSectionsFor(false, true)).toBe(
+      harnessSectionsFor(false, true)
+    )
+  })
+
+  it("keeps a remembered Discover for the indexes when only extensions are on", () => {
+    expect(resolveHarnessSection("discover", false, true)).toBe("discover")
+    // Nothing remembered: MCP, as without the catalog.
+    expect(resolveHarnessSection(null, false, true)).toBe("mcp")
+  })
+
+  it("lands elsewhere for a remembered Extensions whose switch is off", () => {
+    expect(resolveHarnessSection("extensions", true, true)).toBe("extensions")
+    expect(resolveHarnessSection("extensions", true, false)).toBe("discover")
+    expect(resolveHarnessSection("extensions", false, false)).toBe("mcp")
+  })
+
   it("hands back the same list for the same answer", () => {
     // The provider derives the list on every render; a fresh array each time
     // would rebuild its context value, and with it every consumer.
-    expect(harnessSectionsFor(true)).toBe(harnessSectionsFor(true))
-    expect(harnessSectionsFor(false)).toBe(harnessSectionsFor(false))
+    expect(harnessSectionsFor(true, false)).toBe(
+      harnessSectionsFor(true, false)
+    )
+    expect(harnessSectionsFor(false, false)).toBe(
+      harnessSectionsFor(false, false)
+    )
   })
 
   it("recognises a section id, and nothing else", () => {
@@ -65,22 +114,22 @@ describe("SRN Harness sections", () => {
 describe("the section the page lands on", () => {
   it("is Discover on a first visit", () => {
     expect(defaultHarnessSection(true)).toBe("discover")
-    expect(resolveHarnessSection(null, true)).toBe("discover")
+    expect(resolveHarnessSection(null, true, false)).toBe("discover")
   })
 
   it("is MCP on a first visit with no Discover", () => {
     expect(defaultHarnessSection(false)).toBe("mcp")
-    expect(resolveHarnessSection(null, false)).toBe("mcp")
+    expect(resolveHarnessSection(null, false, false)).toBe("mcp")
   })
 
   it("is the remembered section while the window still offers it", () => {
-    expect(resolveHarnessSection("packs", true)).toBe("packs")
-    expect(resolveHarnessSection("skills", false)).toBe("skills")
-    expect(resolveHarnessSection("discover", true)).toBe("discover")
+    expect(resolveHarnessSection("packs", true, false)).toBe("packs")
+    expect(resolveHarnessSection("skills", false, false)).toBe("skills")
+    expect(resolveHarnessSection("discover", true, false)).toBe("discover")
   })
 
   it("falls back to MCP for a remembered Discover that is switched off", () => {
-    expect(resolveHarnessSection("discover", false)).toBe("mcp")
+    expect(resolveHarnessSection("discover", false, false)).toBe("mcp")
   })
 })
 
@@ -129,6 +178,9 @@ describe("harnessTargetOf", () => {
     expect(
       harnessTargetOf({ section: "plugins", itemId: "itm_superpowers" })
     ).toEqual({ section: "plugins", itemId: "itm_superpowers" })
+    expect(
+      harnessTargetOf({ section: "extensions", instance: "dev:acme.board" })
+    ).toEqual({ section: "extensions", instance: "dev:acme.board" })
   })
 
   it("is null for a request that only names a section", () => {

@@ -1,0 +1,305 @@
+{
+  "format": 1,
+  "description": "SRN extension fixtures (see src/install/srn.rs). `packages`: a package's files and the `InstallInfo.extension` and `VersionState.extension` SRN serves for it (contentSha256 from tools/tree_hash.py over the files, grants and consentSha256 from tools/grants.py, `contributes` counts setting fields and list entries, `size` sums the files). `versionStates`: `VersionState.extension` values and how Codeg reads them (missing `consentSha256` is absent, missing `approved` is false, unknown fields are ignored). `configs`: a whole `/config` answer and the `extensions` settings Codeg derives (a missing or non-positive-integer limit falls back to the default, every limit is capped at Codeg's ceiling). Built by tools/srn_fixtures.py.",
+  "defaultLimits": {
+    "packageBytes": 25165824,
+    "runtimeBytes": 25165824,
+    "files": 2000,
+    "panelSpecBytes": 262144
+  },
+  "limitCeilings": {
+    "packageBytes": 536870912,
+    "runtimeBytes": 268435456,
+    "files": 50000,
+    "panelSpecBytes": 8388608
+  },
+  "packages": [
+    {
+      "name": "code-extension",
+      "files": [
+        {
+          "path": "codeg-extension.json",
+          "content": "{\n  \"format\": 1,\n  \"id\": \"acme.linear-board\",\n  \"version\": \"1.2.0\",\n  \"codeg\": \">=0.53.0\",\n  \"api\": 1,\n  \"title\": {\n    \"en\": \"Linear board\",\n    \"zh-CN\": \"Linear 看板\"\n  },\n  \"description\": {\n    \"en\": \"Your Linear issues next to your agents.\"\n  },\n  \"icon\": \"media/icon.svg\",\n  \"runtime\": {\n    \"node\": \">=20\",\n    \"main\": \"dist/index.js\"\n  },\n  \"capabilities\": [\n    \"conversations:read\",\n    \"notify\",\n    \"hooks:prompt\",\n    \"events:turn\"\n  ],\n  \"contributes\": {\n    \"settings\": {\n      \"version\": 1,\n      \"fields\": [\n        {\n          \"key\": \"token\",\n          \"type\": \"string\",\n          \"secret\": true,\n          \"required\": true,\n          \"title\": {\n            \"en\": \"API token\"\n          }\n        },\n        {\n          \"key\": \"team\",\n          \"type\": \"string\",\n          \"enum\": [\n            \"eng\",\n            \"design\"\n          ],\n          \"default\": \"eng\",\n          \"title\": {\n            \"en\": \"Team\"\n          }\n        }\n      ]\n    },\n    \"tools\": [\n      {\n        \"id\": \"search-issues\",\n        \"description\": {\n          \"en\": \"Search Linear issues.\"\n        },\n        \"input\": {\n          \"type\": \"object\",\n          \"properties\": {\n            \"query\": {\n              \"type\": \"string\"\n            }\n          },\n          \"required\": [\n            \"query\"\n          ]\n        }\n      }\n    ],\n    \"commands\": [\n      {\n        \"id\": \"sync\",\n        \"title\": {\n          \"en\": \"Sync issues\"\n        },\n        \"keybinding\": \"Mod+Shift+L\"\n      }\n    ],\n    \"panels\": [\n      {\n        \"id\": \"board\",\n        \"title\": {\n          \"en\": \"Board\"\n        },\n        \"icon\": \"layout-dashboard\",\n        \"placements\": [\n          \"workspace\",\n          \"page\"\n        ],\n        \"nav\": {\n          \"badge\": true\n        },\n        \"ui\": \"declarative\",\n        \"entry\": \"panels/board.json\"\n      }\n    ],\n    \"hooks\": [\n      {\n        \"event\": \"prompt.before\",\n        \"onError\": \"pass\",\n        \"timeoutMs\": 3000\n      }\n    ],\n    \"events\": [\n      \"turn.completed\"\n    ],\n    \"mcp\": [\n      {\n        \"id\": \"linear\",\n        \"command\": \"node\",\n        \"args\": [\n          \"mcp/server.js\"\n        ],\n        \"env\": {\n          \"LINEAR_TOKEN\": \"${setting:token}\"\n        },\n        \"agents\": \"all\"\n      }\n    ]\n  }\n}\n"
+        },
+        {
+          "path": "dist/index.js",
+          "content": "process.stdin.resume();\n"
+        },
+        {
+          "path": "panels/board.json",
+          "content": "{\"root\":\"main\",\"elements\":{}}\n"
+        },
+        {
+          "path": "mcp/server.js",
+          "content": "// MCP server\n"
+        },
+        {
+          "path": "media/icon.svg",
+          "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n"
+        },
+        {
+          "path": "README.md",
+          "content": "# Linear board\n"
+        }
+      ],
+      "isCode": true,
+      "installInfoExtension": {
+        "id": "acme.linear-board",
+        "version": "1.2.0",
+        "format": 1,
+        "api": 1,
+        "codeg": ">=0.53.0",
+        "contentSha256": "de68aaf4f5bd462aa2ea96848681b060a8aff2c34bc849ada323b97450b7bb04",
+        "grants": {
+          "format": 1,
+          "capabilities": [
+            "conversations:read",
+            "events:turn",
+            "hooks:prompt",
+            "notify"
+          ],
+          "hooks": [
+            "prompt.before"
+          ],
+          "events": [
+            "turn.completed"
+          ],
+          "execution": [
+            "mcp",
+            "runtime",
+            "tools"
+          ],
+          "mcp": [
+            {
+              "id": "linear",
+              "command": "node",
+              "args": [
+                "mcp/server.js"
+              ],
+              "envKeys": [
+                "LINEAR_TOKEN"
+              ],
+              "agents": "all"
+            }
+          ],
+          "tools": [
+            {
+              "id": "search-issues",
+              "description": {
+                "en": "Search Linear issues."
+              },
+              "input": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "query"
+                ]
+              }
+            }
+          ]
+        },
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "contributes": {
+          "settings": 2,
+          "tools": 1,
+          "commands": 1,
+          "panels": 1,
+          "statusBar": 0,
+          "hooks": 1,
+          "events": 1,
+          "mcp": 1,
+          "agents": 0,
+          "themes": 0,
+          "terminalThemes": 0,
+          "quickMessages": 0,
+          "automationTemplates": 0
+        },
+        "size": {
+          "bytes": 2374,
+          "files": 6
+        }
+      },
+      "versionStateExtension": {
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "approved": true
+      }
+    },
+    {
+      "name": "declarative-extension",
+      "files": [
+        {
+          "path": "codeg-extension.json",
+          "content": "{\n  \"format\": 1,\n  \"id\": \"acme.dusk-theme\",\n  \"version\": \"2.0.0\",\n  \"codeg\": \">=0.53.0\",\n  \"api\": 1,\n  \"title\": {\n    \"en\": \"Dusk\"\n  },\n  \"contributes\": {\n    \"themes\": [\n      {\n        \"id\": \"dusk\",\n        \"title\": {\n          \"en\": \"Dusk\"\n        },\n        \"dark\": {\n          \"background\": \"#1b1d2b\",\n          \"primary\": \"oklch(0.7 0.15 260)\",\n          \"radius\": \"0.5rem\"\n        }\n      }\n    ],\n    \"terminalThemes\": [\n      {\n        \"id\": \"dusk\",\n        \"title\": {\n          \"en\": \"Dusk\"\n        },\n        \"dark\": {\n          \"background\": \"#1b1d2b\",\n          \"foreground\": \"#e5e7eb\"\n        }\n      }\n    ],\n    \"quickMessages\": [\n      {\n        \"id\": \"review\",\n        \"title\": {\n          \"en\": \"Review\"\n        },\n        \"content\": \"Please review the diff.\"\n      }\n    ]\n  }\n}\n"
+        }
+      ],
+      "isCode": false,
+      "installInfoExtension": {
+        "id": "acme.dusk-theme",
+        "version": "2.0.0",
+        "format": 1,
+        "api": 1,
+        "codeg": ">=0.53.0",
+        "contentSha256": "4716980a2d0e2a3e88eac6335db7dd57184357f471d5aa9e18dd7835cbbbdace",
+        "grants": {
+          "format": 1
+        },
+        "consentSha256": "3f0a99256beeb89a6b9f2793885291a6454928fd74903159ab2e51452b13df6f",
+        "contributes": {
+          "settings": 0,
+          "tools": 0,
+          "commands": 0,
+          "panels": 0,
+          "statusBar": 0,
+          "hooks": 0,
+          "events": 0,
+          "mcp": 0,
+          "agents": 0,
+          "themes": 1,
+          "terminalThemes": 1,
+          "quickMessages": 1,
+          "automationTemplates": 0
+        },
+        "size": {
+          "bytes": 799,
+          "files": 1
+        }
+      },
+      "versionStateExtension": {
+        "consentSha256": "3f0a99256beeb89a6b9f2793885291a6454928fd74903159ab2e51452b13df6f",
+        "approved": true
+      }
+    }
+  ],
+  "versionStates": [
+    {
+      "name": "approved",
+      "value": {
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "approved": true
+      },
+      "expected": {
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "approved": true
+      }
+    },
+    {
+      "name": "awaiting-approval",
+      "value": {
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "approved": false
+      },
+      "expected": {
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "approved": false
+      }
+    },
+    {
+      "name": "missing-fields-read-strict",
+      "value": {},
+      "expected": {
+        "approved": false
+      }
+    },
+    {
+      "name": "unknown-fields-ignored",
+      "value": {
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "approved": true,
+        "reviewNote": "ok"
+      },
+      "expected": {
+        "consentSha256": "d0a654179c6a508db00348eae389c082f243ccbbd71f211bb4e02e9d7961effe",
+        "approved": true
+      }
+    }
+  ],
+  "configs": [
+    {
+      "name": "no-extensions-section",
+      "config": {
+        "plugins": {
+          "limits": {
+            "packageBytes": 1
+          }
+        }
+      },
+      "expected": {
+        "limits": {
+          "packageBytes": 25165824,
+          "runtimeBytes": 25165824,
+          "files": 2000,
+          "panelSpecBytes": 262144
+        }
+      }
+    },
+    {
+      "name": "given-values",
+      "config": {
+        "extensions": {
+          "limits": {
+            "packageBytes": 50000000,
+            "runtimeBytes": 20000000,
+            "files": 1500,
+            "panelSpecBytes": 131072
+          },
+          "minCodeg": "0.53.0"
+        }
+      },
+      "expected": {
+        "limits": {
+          "packageBytes": 50000000,
+          "runtimeBytes": 20000000,
+          "files": 1500,
+          "panelSpecBytes": 131072
+        },
+        "minCodeg": "0.53.0"
+      }
+    },
+    {
+      "name": "invalid-values-fall-back",
+      "config": {
+        "extensions": {
+          "limits": {
+            "packageBytes": 0,
+            "runtimeBytes": -5,
+            "files": "many",
+            "panelSpecBytes": 1.5
+          }
+        }
+      },
+      "expected": {
+        "limits": {
+          "packageBytes": 25165824,
+          "runtimeBytes": 25165824,
+          "files": 2000,
+          "panelSpecBytes": 262144
+        }
+      }
+    },
+    {
+      "name": "oversized-values-are-capped",
+      "config": {
+        "extensions": {
+          "limits": {
+            "packageBytes": 1099511627776,
+            "runtimeBytes": 1099511627776,
+            "files": 1000000000,
+            "panelSpecBytes": 1099511627776
+          }
+        }
+      },
+      "expected": {
+        "limits": {
+          "packageBytes": 536870912,
+          "runtimeBytes": 268435456,
+          "files": 50000,
+          "panelSpecBytes": 8388608
+        }
+      }
+    }
+  ]
+}

@@ -12,7 +12,7 @@
 use crate::harness::mcp::model::Reason;
 use crate::models::agent::AgentType;
 use crate::skills::model::SkillOrigin;
-use crate::skills::provenance::UI_IDS;
+use crate::skills::provenance::UI_MARKED_IDS;
 use crate::skills::world::{Entry, World};
 
 use super::manifest::Manifest;
@@ -106,7 +106,7 @@ pub fn reserved(name: &str) -> Option<SkillOrigin> {
         ),
         (
             SkillOrigin::Ui,
-            UI_IDS.iter().map(|id| id.to_string()).collect(),
+            UI_MARKED_IDS.iter().map(|id| id.to_string()).collect(),
         ),
     ];
     packs

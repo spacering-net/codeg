@@ -3,15 +3,17 @@
 # The workspace's dependency direction (the workspace section of `CLAUDE.md`).
 #
 # The crates split out below the app's middle layer (`crates/codeg-base`,
-# `codeg-protocol`, `codeg-db-schema`, `codeg-history`) and the programs
-# (`apps/`) may not reach the app's package `codeg`, the middle-layer crates
-# (`codeg-core` … `codeg-personal-agent`), the desktop runtime (`tauri*`,
-# `wry`), the web server (`axum*`) or the database layer (`sea-orm*`) —
-# except `codeg-db-schema`, which is the entities and migrations and so needs
-# sea-orm, and `codeg-history`, whose Hermes and OpenCode parsers read those
-# agents' own SQLite stores through it (never codeg's database). A dependency
-# on any of them would put that whole graph back into the small programs
-# (`codeg-mcp`, `codeg-cli`, `codeg-computer-helper`).
+# `codeg-protocol`, `codeg-db-schema`, `codeg-history`), the extension
+# contract beside them (`crates/codeg-extension`, which every layer above and
+# `codeg-cli` use) and the programs (`apps/`) may not reach the app's package
+# `codeg`, the middle-layer crates (`codeg-core` … `codeg-personal-agent`),
+# the desktop runtime (`tauri*`, `wry`), the web server (`axum*`) or the
+# database layer (`sea-orm*`) — except `codeg-db-schema`, which is the
+# entities and migrations and so needs sea-orm, and `codeg-history`, whose
+# Hermes and OpenCode parsers read those agents' own SQLite stores through it
+# (never codeg's database). A dependency on any of them would put that whole
+# graph back into the small programs (`codeg-mcp`, `codeg-cli`,
+# `codeg-computer-helper`).
 #
 # The middle layer, bottom to top: codeg-core → codeg-acp → {codeg-work,
 # codeg-harness} → codeg-personal-agent → codeg. Cargo refuses cycles; this
@@ -53,7 +55,7 @@ check() {
   fi
 }
 
-for pkg in codeg-base codeg-protocol codeg-macros codeg-cli codeg-mcp codeg-computer-helper; do
+for pkg in codeg-base codeg-protocol codeg-extension codeg-macros codeg-cli codeg-mcp codeg-computer-helper; do
   check "$pkg" "$forbidden"
 done
 for pkg in codeg-db-schema codeg-history; do

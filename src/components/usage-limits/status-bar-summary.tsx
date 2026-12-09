@@ -1,10 +1,9 @@
 "use client"
 
-import { ChevronRight, Gauge, Wallet } from "lucide-react"
+import { ChevronRight, Gauge } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { useEffect, useMemo, useState } from "react"
 
-import { AgentIcon } from "@/components/agent-icon"
 import {
   Popover,
   PopoverContent,
@@ -12,7 +11,7 @@ import {
 } from "@/components/ui/popover"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
-import { AGENT_DISPLAY_ORDER, type UsageReport } from "@/lib/types"
+import { AGENT_DISPLAY_ORDER } from "@/lib/types"
 import {
   figuresOf,
   headlineWindows,
@@ -27,11 +26,12 @@ import { cn } from "@/lib/utils"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 import {
   TONE_TEXT,
+  UsageReportIcon,
   WindowBar,
   reportIconAgent,
-  reportTitle,
   useHeadlineBalance,
   useProblemText,
+  useReportTitle,
 } from "./usage-limit-card"
 
 /** Windows an account shows in the bubble; the page has the rest. */
@@ -43,21 +43,6 @@ const WINDOWS_PER_ACCOUNT = 2
  */
 export const STATUS_BAR_CAPSULE =
   "flex h-6 items-center gap-1.5 rounded-full px-2 transition-colors outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:bg-foreground/10 aria-expanded:text-foreground"
-
-function ReportIcon({
-  report,
-  className,
-}: {
-  report: UsageReport
-  className?: string
-}) {
-  const agent = reportIconAgent(report)
-  return agent ? (
-    <AgentIcon agentType={agent} className={cn("shrink-0", className)} />
-  ) : (
-    <Wallet className={cn("shrink-0 text-muted-foreground", className)} />
-  )
-}
 
 /**
  * The status bar's limits entry (plan §9.2), beside "N conversations". With
@@ -79,6 +64,7 @@ export function UsageLimitsStatusSummary() {
   const [open, setOpen] = useState(false)
   const problemText = useProblemText()
   const headlineBalance = useHeadlineBalance()
+  const reportTitle = useReportTitle()
   const now = useNow(30_000)
 
   // Watched whenever the summary is switched on, accounts or not: the
@@ -188,7 +174,7 @@ export function UsageLimitsStatusSummary() {
                       </span>
                     ) : null}
                     <span className="flex min-w-0 items-center gap-1">
-                      <ReportIcon report={report} className="size-3" />
+                      <UsageReportIcon report={report} className="size-3" />
                       <span
                         className={cn(
                           "truncate tabular-nums",
@@ -235,7 +221,7 @@ export function UsageLimitsStatusSummary() {
             return (
               <div key={report.id} data-testid="usage-limits-summary-account">
                 <div className="flex items-center gap-1.5 text-xs">
-                  <ReportIcon report={report} className="size-3.5" />
+                  <UsageReportIcon report={report} className="size-3.5" />
                   <span className="truncate font-medium">
                     {reportTitle(report)}
                   </span>

@@ -1,0 +1,23 @@
+{
+  "en": {
+    "install": "Install",
+    "discover": {
+      "title": "Extensions",
+      "empty": "No extensions yet"
+    }
+  },
+  "ja": {
+    "install": "インストール",
+    "discover": {
+      "title": "拡張機能",
+      "empty": "拡張機能はまだありません"
+    }
+  },
+  "zh-CN": {
+    "install": "安装",
+    "discover": {
+      "title": "扩展",
+      "empty": "还没有扩展"
+    }
+  }
+}

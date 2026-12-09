@@ -5443,6 +5443,24 @@ pub async fn bind_work_task_in(
     })
 }
 
+/// Drop dispatch `id`'s link to `conversation_id` — the row its start made for
+/// a first prompt an extension then refused, discarded since — so its failure
+/// does not point at a deleted conversation. Only while the dispatch still
+/// names that row. Returns whether it did.
+pub async fn detach_dispatch_conversation(
+    conn: &DatabaseConnection,
+    id: i32,
+    conversation_id: i32,
+) -> Result<bool, DbError> {
+    let res = dispatch::Entity::update_many()
+        .col_expr(dispatch::Column::ConversationId, Expr::value(None::<i32>))
+        .filter(dispatch::Column::Id.eq(id))
+        .filter(dispatch::Column::ConversationId.eq(conversation_id))
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
+}
+
 /// Update a dispatch. With `expect`, only while it is in one of those states
 /// — the guard that keeps a late event from rolling a settled dispatch back.
 /// Returns the row when the update applied.

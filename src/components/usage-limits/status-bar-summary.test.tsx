@@ -139,6 +139,46 @@ describe("UsageLimitsStatusSummary", () => {
     expect(h.setRoute).toHaveBeenCalledWith("usageLimits")
   })
 
+  it("puts an extension's account after the agents' and names it by its source", async () => {
+    const base = snapshotWith(true)
+    const extension: UsageReport = {
+      ...report("ext:acme.usage:acme#team", "extension", [
+        { ...win("ext:weekly", 55), kind: "other", label: "Weekly quota" },
+      ]),
+      provider_name: "Acme AI",
+      extension: { instance: "acme.usage", source: "acme" },
+    }
+    const withExtension = {
+      ...base,
+      // First in the answer; the bar still lists it after the agents'.
+      reports: [extension, ...base.reports],
+    }
+    h.snapshot.mockResolvedValue(withExtension)
+    h.refresh.mockResolvedValue(withExtension)
+    h.agents.mockResolvedValue(
+      ["kimi_code", "claude_code", "codex"].map((agent_type, sort_order) => ({
+        agent_type,
+        name: agent_type,
+        sort_order,
+      }))
+    )
+    renderSummary()
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("usage-limits-summary-item")
+          .map((item) => item.textContent?.match(/\d+%/)?.[0])
+      ).toEqual(["12%", "71%", "92%", "55%"])
+    )
+
+    await userEvent.click(summary)
+    const accounts = screen.getAllByTestId("usage-limits-summary-account")
+    expect(accounts).toHaveLength(4)
+    expect(accounts[3]).toHaveTextContent("Acme AI")
+    expect(accounts[3]).toHaveTextContent("Weekly quota")
+  })
+
   it("says Limits without accounts, opens the page, and keeps looking for logins", async () => {
     const empty = { ...snapshotWith(true), reports: [] }
     h.snapshot.mockResolvedValue(empty)

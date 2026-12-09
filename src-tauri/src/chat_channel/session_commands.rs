@@ -524,8 +524,9 @@ pub async fn handle_task(
         }
     }
 
-    // 4. Create conversation record
-    let conv = match conversation_service::create(
+    // 4. Create conversation record (extensions hear of it as a new
+    // conversation from this chat channel)
+    let conv = match crate::commands::conversation_ops::create_chat_channel_conversation_core(
         db,
         folder_id,
         agent_type,
@@ -550,6 +551,7 @@ pub async fn handle_task(
     let owner_label = owner_label_for(channel_id, sender_id, &session_target);
     let connection_id = match conn_mgr
         .spawn_agent(
+            crate::acp::ext_launch::LaunchPurpose::Session,
             agent_type,
             Some(folder.path.clone()),
             None,
@@ -672,6 +674,7 @@ pub async fn handle_post_action(
     db: &DatabaseConnection,
     conn_mgr: &ConnectionManager,
     bridge: &Arc<Mutex<SessionBridge>>,
+    emitter: &EventEmitter,
 ) -> Option<(RichMessage, ChannelMessageTarget)> {
     match action {
         CommandPostAction::SendLinkedPrompt {
@@ -694,6 +697,13 @@ pub async fn handle_post_action(
             )
             .await
             {
+                // Refused by an extension: whether the session `/task` started
+                // for this prompt is still untouched, read before the teardown.
+                let unused = if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                    unused_session(conn_mgr, &connection_id).await
+                } else {
+                    None
+                };
                 bridge.lock().await.remove(&connection_id);
                 if response_target.is_telegram_forum_topic() {
                     if let Ok(Some(binding)) =
@@ -705,6 +715,52 @@ pub async fn handle_post_action(
                     let _ = sender_context_service::clear_session(db, channel_id, &sender_id).await;
                 }
                 let _ = conn_mgr.cancel(db, &connection_id).await;
+                // Refused by an extension before anything changed (plan §7.3):
+                // while nothing else used its session, the row `/task` created
+                // for this prompt holds nothing, so it goes rather than staying
+                // behind as an empty cancelled task, and so does the topic's
+                // binding to it (the topic then asks for a new `/task`, as an
+                // unbound one does). Otherwise it is cancelled, as before.
+                if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+                    // Checked again after the teardown's awaits: a send that
+                    // took the session meanwhile keeps the row.
+                    let still = match unused {
+                        Some(_) => unused_session(conn_mgr, &connection_id).await,
+                        None => None,
+                    };
+                    let discarded = match unused.filter(|before| still.as_ref() == Some(before)) {
+                        Some(own_session) => {
+                            crate::commands::conversations::discard_refused_conversation(
+                                emitter,
+                                db,
+                                conversation_id,
+                                own_session.as_deref(),
+                            )
+                            .await
+                        }
+                        None => false,
+                    };
+                    if !discarded {
+                        let _ = conversation_service::update_status(
+                            db,
+                            conversation_id,
+                            conversation::ConversationStatus::Cancelled,
+                        )
+                        .await;
+                    } else if response_target.is_telegram_forum_topic() {
+                        if let Ok(Some(binding)) =
+                            thread_binding_service::get_by_target(db, &response_target).await
+                        {
+                            if binding.conversation_id == conversation_id {
+                                let _ =
+                                    chat_channel_thread_binding::Entity::delete_by_id(binding.id)
+                                        .exec(db)
+                                        .await;
+                            }
+                        }
+                    }
+                    return Some((prompt_denied_message(lang, reason), response_target));
+                }
                 let _ = conversation_service::update_status(
                     db,
                     conversation_id,
@@ -1027,6 +1083,183 @@ pub async fn handle_cancel(
 
 // ── /approve, /deny ──
 
+/// An IM `/approve` or `/deny` whose answer the connection has taken and
+/// will settle. [`Self::finish`] waits for the settlement, then does what
+/// depends on it and builds the reply.
+///
+/// The command dispatcher serves every channel and sender from one loop, so
+/// it runs [`Self::finish`] on a task of its own: a connection busy awaiting
+/// an agent RPC must not hold up everyone else's commands.
+pub struct SubmittedPermissionResponse {
+    pending: crate::acp::ext_permission::PendingSettlement,
+    approve: bool,
+    always: bool,
+    channel_id: i32,
+    sender_id: String,
+    tool_description: String,
+    lang: Lang,
+}
+
+/// What [`submit_permission_response`] did.
+pub enum PermissionResponseStep {
+    /// Nothing was sent to a connection; this is the reply.
+    Replied(RichMessage),
+    /// The answer was handed to the connection, in command order.
+    Submitted(SubmittedPermissionResponse),
+}
+
+/// The first half of [`handle_permission_response`]: finds the pending
+/// request, picks the one-time option and hands the answer to the
+/// connection, without waiting for it to settle. Run it in the dispatcher's
+/// own loop, so answers reach their connections in the order the commands
+/// came in.
+#[allow(clippy::too_many_arguments)]
+pub async fn submit_permission_response(
+    approve: bool,
+    always: bool,
+    db: &DatabaseConnection,
+    channel_id: i32,
+    sender_id: &str,
+    target: &ChannelMessageTarget,
+    conn_mgr: &ConnectionManager,
+    bridge: &Arc<Mutex<SessionBridge>>,
+    lang: Lang,
+) -> PermissionResponseStep {
+    let session_ref = match command_session_ref(db, bridge, channel_id, sender_id, target).await {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return PermissionResponseStep::Replied(RichMessage::info(i18n::no_active_session(
+                lang,
+            )));
+        }
+        Err(e) => {
+            return PermissionResponseStep::Replied(RichMessage::error(format!(
+                "{}{e}",
+                i18n::failed_to_load_context_label(lang)
+            )));
+        }
+    };
+
+    let (pending, option_id) = {
+        let mut bridge_guard = bridge.lock().await;
+        let session = match bridge_guard.get_mut(&session_ref.connection_id) {
+            Some(s) => s,
+            None => {
+                if let Some(binding_id) = session_ref.binding_id {
+                    let _ = thread_binding_service::clear_connection(db, binding_id).await;
+                }
+                return PermissionResponseStep::Replied(RichMessage::info(
+                    i18n::no_active_session_found(lang),
+                ));
+            }
+        };
+        let Some(pending) = session.permission_pending.take() else {
+            return PermissionResponseStep::Replied(RichMessage::info(
+                i18n::no_pending_permission(lang),
+            ));
+        };
+        // A one-time answer, found by kind: see `allow_once_in`.
+        let option = if approve {
+            PermissionOptionInfo::allow_once_in(&pending.options)
+        } else {
+            PermissionOptionInfo::reject_once_in(&pending.options)
+        };
+        let Some(option_id) = option.map(|o| o.option_id.clone()) else {
+            // Left waiting, for the card in codeg or the other command.
+            session.permission_pending = Some(pending);
+            return PermissionResponseStep::Replied(RichMessage::info(if approve {
+                i18n::no_allow_once_option(lang)
+            } else {
+                i18n::no_reject_once_option(lang)
+            }));
+        };
+        (pending, option_id)
+    };
+
+    match conn_mgr
+        .submit_permission_answer(
+            &session_ref.connection_id,
+            &pending.request_id,
+            &option_id,
+            PermissionAnswerOrigin::ChatChannel,
+        )
+        .await
+    {
+        Ok(settlement) => PermissionResponseStep::Submitted(SubmittedPermissionResponse {
+            pending: settlement,
+            approve,
+            always,
+            channel_id,
+            sender_id: sender_id.to_string(),
+            tool_description: pending.tool_description,
+            lang,
+        }),
+        Err(e) => PermissionResponseStep::Replied(RichMessage::error(format!(
+            "{}{e}",
+            i18n::failed_permission_response_label(lang)
+        ))),
+    }
+}
+
+impl SubmittedPermissionResponse {
+    /// The second half of [`handle_permission_response`]: waits for the
+    /// connection to settle the answer, saves `auto_approve` for
+    /// `/approve always` only when it settled, and returns the reply.
+    ///
+    /// Ends when the connection settles the answer or goes away (its loop
+    /// drops the reply: `ProcessExited`).
+    pub async fn finish(self, db: &DatabaseConnection) -> RichMessage {
+        let lang = self.lang;
+        match self.pending.settled().await {
+            Ok(crate::acp::ext_permission::PermissionSettlement::Settled) => {}
+            // Answered first elsewhere, withdrawn, or ended with its turn: this
+            // answer did nothing, so nothing that depends on it happens either.
+            Ok(crate::acp::ext_permission::PermissionSettlement::NotFound) => {
+                return RichMessage::info(i18n::no_pending_permission(lang));
+            }
+            Ok(crate::acp::ext_permission::PermissionSettlement::InvalidState { reason }) => {
+                return RichMessage::error(format!(
+                    "{}{reason}",
+                    i18n::failed_permission_response_label(lang)
+                ));
+            }
+            Err(e) => {
+                return RichMessage::error(format!(
+                    "{}{e}",
+                    i18n::failed_permission_response_label(lang)
+                ));
+            }
+        }
+
+        // Update auto_approve if requested
+        if self.always && self.approve {
+            let _ = sender_context_service::update_auto_approve(
+                db,
+                self.channel_id,
+                &self.sender_id,
+                true,
+            )
+            .await;
+        }
+
+        let action = if self.approve {
+            i18n::approved_label(lang)
+        } else {
+            i18n::denied_label(lang)
+        };
+
+        let mut msg = RichMessage::info(format!("{}: {}", action, self.tool_description));
+        if self.always && self.approve {
+            msg = msg.with_field("", i18n::auto_approve_enabled(lang));
+        }
+        msg.with_title(i18n::permission_response_title(lang))
+    }
+}
+
+/// `/approve` and `/deny` from start to reply: [`submit_permission_response`]
+/// then [`SubmittedPermissionResponse::finish`]. Waits for the settlement, so
+/// do not call it from a loop shared with other connections (the command
+/// dispatcher splits the two halves instead).
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_permission_response(
     approve: bool,
@@ -1039,79 +1272,14 @@ pub async fn handle_permission_response(
     bridge: &Arc<Mutex<SessionBridge>>,
     lang: Lang,
 ) -> RichMessage {
-    let session_ref = match command_session_ref(db, bridge, channel_id, sender_id, target).await {
-        Ok(Some(s)) => s,
-        Ok(None) => {
-            return RichMessage::info(i18n::no_active_session(lang));
-        }
-        Err(e) => {
-            return RichMessage::error(format!("{}{e}", i18n::failed_to_load_context_label(lang)));
-        }
-    };
-
-    let (pending, option_id) = {
-        let mut bridge_guard = bridge.lock().await;
-        let session = match bridge_guard.get_mut(&session_ref.connection_id) {
-            Some(s) => s,
-            None => {
-                if let Some(binding_id) = session_ref.binding_id {
-                    let _ = thread_binding_service::clear_connection(db, binding_id).await;
-                }
-                return RichMessage::info(i18n::no_active_session_found(lang));
-            }
-        };
-        let Some(pending) = session.permission_pending.take() else {
-            return RichMessage::info(i18n::no_pending_permission(lang));
-        };
-        // A one-time answer, found by kind: see `allow_once_in`.
-        let option = if approve {
-            PermissionOptionInfo::allow_once_in(&pending.options)
-        } else {
-            PermissionOptionInfo::reject_once_in(&pending.options)
-        };
-        let Some(option_id) = option.map(|o| o.option_id.clone()) else {
-            // Left waiting, for the card in codeg or the other command.
-            session.permission_pending = Some(pending);
-            return RichMessage::info(if approve {
-                i18n::no_allow_once_option(lang)
-            } else {
-                i18n::no_reject_once_option(lang)
-            });
-        };
-        (pending, option_id)
-    };
-
-    if let Err(e) = conn_mgr
-        .respond_permission_from(
-            &session_ref.connection_id,
-            &pending.request_id,
-            &option_id,
-            PermissionAnswerOrigin::ChatChannel,
-        )
-        .await
+    match submit_permission_response(
+        approve, always, db, channel_id, sender_id, target, conn_mgr, bridge, lang,
+    )
+    .await
     {
-        return RichMessage::error(format!(
-            "{}{e}",
-            i18n::failed_permission_response_label(lang)
-        ));
+        PermissionResponseStep::Replied(message) => message,
+        PermissionResponseStep::Submitted(submitted) => submitted.finish(db).await,
     }
-
-    // Update auto_approve if requested
-    if always && approve {
-        let _ = sender_context_service::update_auto_approve(db, channel_id, sender_id, true).await;
-    }
-
-    let action = if approve {
-        i18n::approved_label(lang)
-    } else {
-        i18n::denied_label(lang)
-    };
-
-    let mut msg = RichMessage::info(format!("{}: {}", action, pending.tool_description));
-    if always && approve {
-        msg = msg.with_field("", i18n::auto_approve_enabled(lang));
-    }
-    msg.with_title(i18n::permission_response_title(lang))
 }
 
 // ── follow-up (non-command text) ──
@@ -1174,6 +1342,11 @@ pub async fn handle_followup(req: FollowupRequest<'_>) -> RichMessage {
         // user to retry once the current turn finishes.
         if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
             return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        }
+        // An extension refused the message before anything changed: the
+        // session is as it was, so it stays bound. Say why.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
         }
         // Otherwise the connection may have died — clean up.
         req.bridge.lock().await.remove(&connection_id);
@@ -1268,6 +1441,9 @@ async fn send_followup_to_session(
     if let Err(e) = send_chat_prompt(req.conn_mgr, &connection_id, req.text).await {
         if matches!(e, crate::acp::error::AcpError::TurnInProgress) {
             return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        }
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            return prompt_denied_message(req.lang, reason);
         }
         req.bridge.lock().await.remove(&connection_id);
         if let Some(binding_id) = session_ref.binding_id {
@@ -1364,6 +1540,34 @@ async fn resume_topic_binding_and_send_followup(
     )
     .await
     {
+        // Refused by an extension: nothing changed, and the reply says why.
+        // The topic lets go of the connection as on any failure, so the next
+        // message resumes afresh through a linked send (its admission names
+        // the conversation and folder again); the topic stays bound. Only a
+        // connection still untouched — started for this resume — is
+        // cancelled: one the resume reused (a tab's, an earlier chat
+        // session's) may be running someone else's turn.
+        if let crate::acp::error::AcpError::PromptDenied(reason) = &e {
+            let untouched = unused_session(req.conn_mgr, &connection_id).await.is_some();
+            req.bridge.lock().await.remove(&connection_id);
+            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+            if untouched {
+                let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
+            }
+            return prompt_denied_message(req.lang, reason);
+        }
+        // With extensions on, a message refused on a busy reused connection
+        // comes back here on its next try (above, the topic let go of the
+        // connection): a turn still running there is someone else's, so it
+        // is not stopped — the topic lets go again and the user retries, as
+        // on a busy follow-up. Extensions off: as it always was.
+        if matches!(e, crate::acp::error::AcpError::TurnInProgress)
+            && crate::acp::prompt_admission::enabled()
+        {
+            req.bridge.lock().await.remove(&connection_id);
+            let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
+            return RichMessage::info(i18n::agent_busy_retry(req.lang).to_string());
+        }
         req.bridge.lock().await.remove(&connection_id);
         let _ = thread_binding_service::clear_connection(req.db, binding.id).await;
         let _ = req.conn_mgr.cancel(req.db, &connection_id).await;
@@ -1560,6 +1764,30 @@ async fn spawn_chat_connection_for_conversation(
     Ok((connection_id, folder))
 }
 
+/// The session `connection_id` runs, while it is still untouched: no send
+/// linked the connection to a row and no turn ran or runs on it. `Some` with
+/// its session id (which the subscriber may already have bound the `/task`
+/// row to, `SessionStarted`), or `Some(None)` before it has one; `None` once
+/// anything used it, or when the connection is gone.
+async fn unused_session(
+    conn_mgr: &ConnectionManager,
+    connection_id: &str,
+) -> Option<Option<String>> {
+    let state = conn_mgr.get_state(connection_id).await?;
+    let s = state.read().await;
+    let unused = s.conversation_id.is_none() && !s.turn_in_flight && s.turns_completed == 0;
+    let session = s.external_id.clone();
+    drop(s);
+    unused.then_some(session)
+}
+
+/// What the user is told when an extension refused their message (plan §7.3):
+/// the refusal and its reason. Informational, like a busy turn — nothing was
+/// sent and the session is untouched.
+fn prompt_denied_message(lang: Lang, reason: &str) -> RichMessage {
+    RichMessage::info(format!("{}{reason}", i18n::prompt_denied_label(lang)))
+}
+
 async fn send_chat_prompt(
     conn_mgr: &ConnectionManager,
     connection_id: &str,
@@ -1571,8 +1799,11 @@ async fn send_chat_prompt(
             vec![PromptInputBlock::Text {
                 text: text.to_string(),
             }],
+            crate::acp::prompt_admission::PromptSource::chat_channel(),
         )
         .await
+        .and_then(crate::acp::types::PromptSendOutcome::into_result)
+        .map(|_| ())
 }
 
 async fn send_chat_prompt_linked(
@@ -1584,7 +1815,7 @@ async fn send_chat_prompt_linked(
     text: &str,
 ) -> Result<(), crate::acp::error::AcpError> {
     conn_mgr
-        .send_prompt_linked(
+        .send_prompt_linked_with_message_id(
             &AppDatabase { conn: db.clone() },
             connection_id,
             vec![PromptInputBlock::Text {
@@ -1593,8 +1824,11 @@ async fn send_chat_prompt_linked(
             Some(folder_id),
             Some(conversation_id),
             None,
+            None,
+            crate::acp::prompt_admission::PromptSource::chat_channel(),
         )
         .await
+        .and_then(crate::acp::types::PromptSendOutcome::into_result)
         .map(|_| ())
 }
 
@@ -2300,6 +2534,7 @@ mod tests {
                 request_id,
                 option_id,
                 origin,
+                reply: _,
             }) => {
                 assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
                 assert_eq!(request_id, "req-1");
@@ -2307,6 +2542,30 @@ mod tests {
             }
             Ok(_) => panic!("expected a permission response"),
             Err(_) => None,
+        }
+    }
+
+    /// Plays the connection for the answer `/approve` or `/deny` sends: waits
+    /// for it, settles it as `settlement`, and returns its option. The command
+    /// waits for the settlement, so this runs beside it (`tokio::join!`).
+    async fn settle_answer(
+        rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>,
+        settlement: crate::acp::ext_permission::PermissionSettlement,
+    ) -> Option<String> {
+        match rx.recv().await {
+            Some(ConnectionCommand::RespondPermission {
+                request_id,
+                option_id,
+                origin,
+                reply,
+            }) => {
+                assert_eq!(origin, PermissionAnswerOrigin::ChatChannel);
+                assert_eq!(request_id, "req-1");
+                let _ = reply.send(settlement);
+                Some(option_id)
+            }
+            Some(_) => panic!("expected a permission response"),
+            None => None,
         }
     }
 
@@ -2327,20 +2586,25 @@ mod tests {
         let (channel_id, target, conn_mgr, mut rx, bridge) =
             pending_permission_session(&db, decline_first_options()).await;
 
-        handle_permission_response(
-            false,
-            false,
-            &db.conn,
-            channel_id,
-            "sender-1",
-            &target,
-            &conn_mgr,
-            &bridge,
-            Lang::En,
-        )
-        .await;
+        let (_, answered) = tokio::join!(
+            handle_permission_response(
+                false,
+                false,
+                &db.conn,
+                channel_id,
+                "sender-1",
+                &target,
+                &conn_mgr,
+                &bridge,
+                Lang::En,
+            ),
+            settle_answer(
+                &mut rx,
+                crate::acp::ext_permission::PermissionSettlement::Settled
+            ),
+        );
 
-        assert_eq!(answered_option(&mut rx).as_deref(), Some("reject"));
+        assert_eq!(answered.as_deref(), Some("reject"));
         assert_eq!(pending_request_id(&bridge).await, None);
     }
 
@@ -2352,21 +2616,61 @@ mod tests {
         let (channel_id, target, conn_mgr, mut rx, bridge) =
             pending_permission_session(&db, decline_first_options()).await;
 
-        handle_permission_response(
-            true,
-            false,
-            &db.conn,
-            channel_id,
-            "sender-1",
-            &target,
-            &conn_mgr,
-            &bridge,
-            Lang::En,
-        )
-        .await;
+        let (_, answered) = tokio::join!(
+            handle_permission_response(
+                true,
+                false,
+                &db.conn,
+                channel_id,
+                "sender-1",
+                &target,
+                &conn_mgr,
+                &bridge,
+                Lang::En,
+            ),
+            settle_answer(
+                &mut rx,
+                crate::acp::ext_permission::PermissionSettlement::Settled
+            ),
+        );
 
-        assert_eq!(answered_option(&mut rx).as_deref(), Some("allow-once"));
+        assert_eq!(answered.as_deref(), Some("allow-once"));
         assert_eq!(pending_request_id(&bridge).await, None);
+    }
+
+    #[tokio::test]
+    async fn approve_always_that_did_not_settle_turns_nothing_on() {
+        // The request was answered first in codeg (or withdrawn) before the
+        // command reached it: `/approve always` took no effect, so neither
+        // does the auto-approve it would have switched on.
+        let db = fresh_in_memory_db().await;
+        let (channel_id, target, conn_mgr, mut rx, bridge) =
+            pending_permission_session(&db, decline_first_options()).await;
+
+        let (reply, answered) = tokio::join!(
+            handle_permission_response(
+                true,
+                true,
+                &db.conn,
+                channel_id,
+                "sender-1",
+                &target,
+                &conn_mgr,
+                &bridge,
+                Lang::En,
+            ),
+            settle_answer(
+                &mut rx,
+                crate::acp::ext_permission::PermissionSettlement::NotFound
+            ),
+        );
+
+        assert_eq!(answered.as_deref(), Some("allow-once"));
+        assert_eq!(reply.body, i18n::no_pending_permission(Lang::En));
+        let ctx = sender_context_service::get_or_create(&db.conn, channel_id, "sender-1")
+            .await
+            .unwrap();
+        assert!(!ctx.auto_approve);
     }
 
     #[tokio::test]
@@ -2437,5 +2741,18 @@ mod tests {
         assert_eq!(answered_option(&mut rx), None);
         assert_eq!(pending_request_id(&bridge).await.as_deref(), Some("req-1"));
         assert_eq!(reply.body, i18n::no_reject_once_option(Lang::En));
+    }
+
+    #[test]
+    fn a_refused_message_is_an_info_reply_with_the_extensions_reason() {
+        let reply = prompt_denied_message(Lang::En, "no tickets in prompts");
+        assert_eq!(reply.level, MessageLevel::Info);
+        assert_eq!(
+            reply.body,
+            format!(
+                "{}no tickets in prompts",
+                i18n::prompt_denied_label(Lang::En)
+            )
+        );
     }
 }

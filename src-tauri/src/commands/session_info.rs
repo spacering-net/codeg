@@ -443,6 +443,8 @@ mod tests {
 
     fn turn(role: TurnRole, blocks: Vec<ContentBlock>) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: "t".into(),
             role,
             blocks,

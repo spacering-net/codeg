@@ -1,0 +1,92 @@
+{
+  "en": {
+    "openWith": "Open with",
+    "openedWith": "Open with: {viewer}",
+    "codegView": "Codeg editor",
+    "fromExtension": "From the extension {name}",
+    "loading": "Loading file…",
+    "unavailable": "This viewer is not available right now. Choose Codeg editor to keep working on the file.",
+    "loadFailed": "Codeg could not read or save this file, so the viewer cannot show it. Choose Codeg editor to see why."
+  },
+  "zh-CN": {
+    "openWith": "打开方式",
+    "openedWith": "打开方式：{viewer}",
+    "codegView": "Codeg 编辑器",
+    "fromExtension": "来自扩展 {name}",
+    "loading": "正在加载文件…",
+    "unavailable": "此查看器暂时不可用。选择 Codeg 编辑器可以继续编辑这个文件。",
+    "loadFailed": "Codeg 无法读取或保存这个文件，查看器无法显示它。选择 Codeg 编辑器查看原因。"
+  },
+  "zh-TW": {
+    "openWith": "開啟方式",
+    "openedWith": "開啟方式：{viewer}",
+    "codegView": "Codeg 編輯器",
+    "fromExtension": "來自擴充 {name}",
+    "loading": "正在載入檔案…",
+    "unavailable": "此檢視器暫時無法使用。選擇 Codeg 編輯器可以繼續編輯這個檔案。",
+    "loadFailed": "Codeg 無法讀取或儲存這個檔案，檢視器無法顯示它。選擇 Codeg 編輯器查看原因。"
+  },
+  "ja": {
+    "openWith": "開く方法",
+    "openedWith": "開く方法: {viewer}",
+    "codegView": "Codeg エディター",
+    "fromExtension": "拡張機能 {name} から",
+    "loading": "ファイルを読み込んでいます…",
+    "unavailable": "このビューアーは現在利用できません。Codeg エディターを選ぶとファイルの編集を続けられます。",
+    "loadFailed": "Codeg がこのファイルを読み込めないか保存できなかったため、ビューアーで表示できません。Codeg エディターを選ぶと理由を確認できます。"
+  },
+  "ko": {
+    "openWith": "열기 방식",
+    "openedWith": "열기 방식: {viewer}",
+    "codegView": "Codeg 편집기",
+    "fromExtension": "확장 {name} 제공",
+    "loading": "파일을 불러오는 중…",
+    "unavailable": "이 뷰어는 지금 사용할 수 없습니다. Codeg 편집기를 선택하면 파일 작업을 계속할 수 있습니다.",
+    "loadFailed": "Codeg가 이 파일을 읽거나 저장하지 못해 뷰어로 표시할 수 없습니다. Codeg 편집기를 선택하면 이유를 볼 수 있습니다."
+  },
+  "es": {
+    "openWith": "Abrir con",
+    "openedWith": "Abrir con: {viewer}",
+    "codegView": "Editor de Codeg",
+    "fromExtension": "De la extensión {name}",
+    "loading": "Cargando archivo…",
+    "unavailable": "Este visor no está disponible ahora. Elige el editor de Codeg para seguir trabajando en el archivo.",
+    "loadFailed": "Codeg no pudo leer o guardar este archivo, así que el visor no puede mostrarlo. Elige el editor de Codeg para ver el motivo."
+  },
+  "de": {
+    "openWith": "Öffnen mit",
+    "openedWith": "Öffnen mit: {viewer}",
+    "codegView": "Codeg-Editor",
+    "fromExtension": "Aus der Erweiterung {name}",
+    "loading": "Datei wird geladen…",
+    "unavailable": "Dieser Viewer ist gerade nicht verfügbar. Wähle den Codeg-Editor, um weiter an der Datei zu arbeiten.",
+    "loadFailed": "Codeg konnte diese Datei nicht lesen oder speichern, daher kann der Viewer sie nicht anzeigen. Wähle den Codeg-Editor, um den Grund zu sehen."
+  },
+  "fr": {
+    "openWith": "Ouvrir avec",
+    "openedWith": "Ouvrir avec : {viewer}",
+    "codegView": "Éditeur Codeg",
+    "fromExtension": "De l’extension {name}",
+    "loading": "Chargement du fichier…",
+    "unavailable": "Ce visualiseur n’est pas disponible pour le moment. Choisissez l’éditeur Codeg pour continuer à travailler sur le fichier.",
+    "loadFailed": "Codeg n’a pas pu lire ou enregistrer ce fichier, le visualiseur ne peut donc pas l’afficher. Choisissez l’éditeur Codeg pour voir pourquoi."
+  },
+  "pt": {
+    "openWith": "Abrir com",
+    "openedWith": "Abrir com: {viewer}",
+    "codegView": "Editor do Codeg",
+    "fromExtension": "Da extensão {name}",
+    "loading": "Carregando arquivo…",
+    "unavailable": "Este visualizador não está disponível agora. Escolha o editor do Codeg para continuar trabalhando no arquivo.",
+    "loadFailed": "O Codeg não conseguiu ler ou salvar este arquivo, então o visualizador não pode exibi-lo. Escolha o editor do Codeg para ver o motivo."
+  },
+  "ar": {
+    "openWith": "فتح باستخدام",
+    "openedWith": "فتح باستخدام: {viewer}",
+    "codegView": "محرر Codeg",
+    "fromExtension": "من الامتداد {name}",
+    "loading": "جارٍ تحميل الملف…",
+    "unavailable": "هذا العارض غير متاح الآن. اختر محرر Codeg لمتابعة العمل على الملف.",
+    "loadFailed": "تعذّر على Codeg قراءة هذا الملف أو حفظه، لذا لا يستطيع العارض عرضه. اختر محرر Codeg لمعرفة السبب."
+  }
+}

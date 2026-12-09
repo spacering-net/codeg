@@ -134,6 +134,8 @@ pub async fn update_system_language_settings(
         LANGUAGE_SETTINGS_UPDATED_EVENT,
         settings.clone(),
     );
+    // The extensions' cached interface language (model tool descriptions).
+    state.extensions.services().interface_locale().await;
 
     Ok(Json(settings))
 }

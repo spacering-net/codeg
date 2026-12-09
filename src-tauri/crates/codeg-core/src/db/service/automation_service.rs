@@ -508,6 +508,47 @@ pub async fn attach_run_runtime(
     Ok(())
 }
 
+/// Drop every link to `conversation_id` that run `run_id` made — the row its
+/// launch made for a prompt an extension then refused, discarded since — so
+/// neither the run's history nor its automation's last run (a cancel may have
+/// settled the run meanwhile) points at a deleted conversation. One
+/// transaction; each only while it still names that row. Returns whether the
+/// run did.
+pub async fn detach_run_conversation(
+    conn: &DatabaseConnection,
+    run_id: i32,
+    conversation_id: i32,
+) -> Result<bool, DbError> {
+    use sea_orm::TransactionTrait;
+    let txn = conn.begin().await?;
+    // The write comes first, so the transaction holds the write lock before
+    // it reads anything (no stale snapshot to upgrade).
+    let res = automation_run::Entity::update_many()
+        .col_expr(
+            automation_run::Column::ConversationId,
+            Expr::value(None::<i32>),
+        )
+        .filter(automation_run::Column::Id.eq(run_id))
+        .filter(automation_run::Column::ConversationId.eq(conversation_id))
+        .exec(&txn)
+        .await?;
+    let Some(run) = automation_run::Entity::find_by_id(run_id).one(&txn).await? else {
+        txn.rollback().await?;
+        return Ok(false);
+    };
+    automation::Entity::update_many()
+        .col_expr(
+            automation::Column::LastRunConversationId,
+            Expr::value(None::<i32>),
+        )
+        .filter(automation::Column::Id.eq(run.automation_id))
+        .filter(automation::Column::LastRunConversationId.eq(conversation_id))
+        .exec(&txn)
+        .await?;
+    txn.commit().await?;
+    Ok(res.rows_affected > 0)
+}
+
 /// Settle a run to a terminal state. CAS on `status = running` so an event-driven
 /// settle and the reconcile backstop can never double-settle. Denormalizes the
 /// outcome onto the parent automation and bumps `unseen_failures` on failure.

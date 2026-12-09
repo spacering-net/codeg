@@ -34,7 +34,9 @@ use serde::Serialize;
 
 use super::*;
 use crate::acp::error::AcpError;
-use crate::acp::feedback::{FeedbackStatus, MAX_FEEDBACK_CHARS};
+use crate::acp::feedback::{FeedbackStatus, FeedbackSubmitOutcome, MAX_FEEDBACK_CHARS};
+use crate::acp::prompt_admission::{self, PromptSource};
+use crate::acp::types::{PromptHandle, PromptSendOutcome};
 
 /// Who sent a guidance: the user, from the board, or an assistant that
 /// dispatched the task (`personal_agent`), with the ledger operation it is
@@ -89,6 +91,9 @@ pub(super) struct PendingGuide {
     id: u64,
     text: String,
     attachments: Vec<PromptInputBlock>,
+    /// The one-shot handle its steer's admission left when the steer was
+    /// rerouted (extensions on, plan §7.3): the turn-end send supersedes it.
+    handle: Option<PromptHandle>,
     done: Option<oneshot::Sender<GuideOutcome>>,
 }
 
@@ -275,6 +280,9 @@ impl TaskEngine {
             return Ok(delivery);
         }
 
+        // The steer's admission handle when the steer was rerouted: the new
+        // turn below supersedes it (plan §7.3).
+        let mut rerouted_handle = None;
         if steerable
             && state
                 .read()
@@ -284,10 +292,12 @@ impl TaskEngine {
         {
             match self
                 .manager
-                .submit_feedback(&conn_id, text.clone(), wire)
+                .submit_feedback_for_turn(&conn_id, text.clone(), wire, None, PromptSource::task())
                 .await
             {
-                Ok(item) if item.status == FeedbackStatus::Delivered => {
+                Ok(FeedbackSubmitOutcome::Submitted { item })
+                    if item.status == FeedbackStatus::Delivered =>
+                {
                     drop(slot);
                     let delivery = GuideDelivery::Steered;
                     self.record_guide(task_id, run_seq, &text, attachments.len(), delivery, &from)
@@ -299,7 +309,13 @@ impl TaskEngine {
                 // on), or the session lost the channel since it was read: a
                 // new turn, below. (A note left on the pull channel by that
                 // last race is the agent's to read as well.)
-                Ok(_) | Err(AcpError::FeedbackDisabled | AcpError::NoActiveTurn) => {}
+                Ok(FeedbackSubmitOutcome::Rerouted(reroute)) => rerouted_handle = reroute.handle,
+                Ok(FeedbackSubmitOutcome::Submitted { .. })
+                | Err(AcpError::FeedbackDisabled | AcpError::NoActiveTurn) => {}
+                // An extension refused it: nothing went anywhere.
+                Ok(FeedbackSubmitOutcome::Denied(denial)) => {
+                    return Err(AcpError::PromptDenied(denial.reason).to_string())
+                }
                 Err(AcpError::InvalidFeedback(why)) => return Err(why),
                 Err(e) => return Err(e.to_string()),
             }
@@ -309,6 +325,9 @@ impl TaskEngine {
         // come on this connection; a cancel's teardown drops the `index` entry
         // before the slot, which would leave this one detached.
         if self.index.lock().await.get(&conn_id).copied() != Some((task_id, run_seq)) {
+            if let Some(handle) = rerouted_handle {
+                prompt_admission::release_prompt_handles(&[handle]);
+            }
             return Err(NOT_RUNNING.to_string());
         }
         let id = NEXT_GUIDE_ID.fetch_add(1, Ordering::Relaxed);
@@ -317,6 +336,7 @@ impl TaskEngine {
             id,
             text: text.clone(),
             attachments: attachments.clone(),
+            handle: rerouted_handle,
             done: Some(done),
         });
         let mut stopped = None;
@@ -487,13 +507,31 @@ impl TaskEngine {
             if native && steerable {
                 match self
                     .manager
-                    .submit_feedback(conn_id, text.to_string(), wire)
+                    .submit_feedback_for_turn(
+                        conn_id,
+                        text.to_string(),
+                        wire,
+                        None,
+                        PromptSource::task(),
+                    )
                     .await
                 {
-                    Ok(item) if item.status == FeedbackStatus::Delivered => {
+                    Ok(FeedbackSubmitOutcome::Submitted { item })
+                        if item.status == FeedbackStatus::Delivered =>
+                    {
                         return Ok(GuideDelivery::Steered);
                     }
-                    Ok(_) | Err(AcpError::FeedbackDisabled | AcpError::NoActiveTurn) => {}
+                    // Refused as busy below; nothing will send its handle.
+                    Ok(FeedbackSubmitOutcome::Rerouted(reroute)) => {
+                        if let Some(handle) = reroute.handle {
+                            prompt_admission::release_prompt_handles(&[handle]);
+                        }
+                    }
+                    Ok(FeedbackSubmitOutcome::Submitted { .. })
+                    | Err(AcpError::FeedbackDisabled | AcpError::NoActiveTurn) => {}
+                    Ok(FeedbackSubmitOutcome::Denied(denial)) => {
+                        return Err(AcpError::PromptDenied(denial.reason).to_string())
+                    }
                     Err(AcpError::InvalidFeedback(why)) => return Err(why),
                     Err(e) => return Err(e.to_string()),
                 }
@@ -639,6 +677,7 @@ impl TaskEngine {
             id: 0,
             text: text.to_string(),
             attachments: attachments.to_vec(),
+            handle: None,
             done: None,
         };
         let Err(e) = self
@@ -890,6 +929,7 @@ impl TaskEngine {
                 id: g.id,
                 text: g.text.clone(),
                 attachments: g.attachments.clone(),
+                handle: g.handle.clone(),
                 done: None,
             })
             .collect();
@@ -984,6 +1024,10 @@ impl TaskEngine {
         guides: Vec<PendingGuide>,
         verdict_set_aside: bool,
     ) -> Result<(), AcpError> {
+        // The guide turn takes the place of the steers that were rerouted
+        // into it (plan §7.3): their admissions are released, not resent.
+        let superseded: Vec<PromptHandle> =
+            guides.iter().filter_map(|g| g.handle.clone()).collect();
         let blocks = guide_prompt(guides, verdict_set_aside);
         let head = prompt_head(&blocks);
         self.manager
@@ -997,8 +1041,10 @@ impl TaskEngine {
                 task.conversation_id,
                 None,
                 None,
+                PromptSource::task().superseding(superseded),
             )
-            .await?;
+            .await
+            .and_then(PromptSendOutcome::into_result)?;
         let _ = work_task_service::record_event(
             &self.db.conn,
             task.id,
@@ -1111,6 +1157,7 @@ mod tests {
             id: 0,
             text: text.into(),
             attachments,
+            handle: None,
             done: None,
         }
     }

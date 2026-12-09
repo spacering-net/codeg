@@ -502,6 +502,36 @@ impl DelegationListener {
                             .feedback
                             .read_pending_feedback(&parent_conn_id)
                             .await;
+                        // Extensions (plan §7.3): each note goes as its admitted
+                        // wire text, its activations checked once more first;
+                        // the guard holds the hand-over in flight until the
+                        // response is written. Switched off since a note was
+                        // admitted: it goes as the person wrote it.
+                        let (pending, _handover) =
+                            if crate::acp::prompt_admission::enabled() {
+                                crate::acp::prompt_admission::recheck_pending_feedback_held(
+                                    &parent_conn_id,
+                                    pending,
+                                )
+                                .await
+                            } else {
+                                (
+                                    crate::acp::prompt_admission::pending_feedback_originals(
+                                        &parent_conn_id,
+                                        pending,
+                                    ),
+                                    None,
+                                )
+                            };
+                        // The wire payloads can be longer than the notes the
+                        // batch was bounded on (extension frames, a fresh
+                        // re-admission): bounded again, so the response stays
+                        // within what the companion reads, and the notes left
+                        // out stay pending for the next check.
+                        let pending = crate::acp::feedback::bounded_feedback_batch(
+                            pending,
+                            crate::acp::feedback::MAX_FEEDBACK_RESPONSE_BYTES,
+                        );
                         // Read-only: the response carries the note ids
                         // (`_commit_ids`); delivery is committed LATER, by the
                         // companion's `CommitFeedback` once it actually returns
@@ -736,6 +766,46 @@ impl DelegationListener {
                 self.process_cancel(cancel).await;
                 // Empty ack — the companion only uses this to detect the
                 // listener has at least seen the cancel before dropping.
+                BrokerResponse {
+                    outcome: Value::Null,
+                }
+            }
+            // Extension seam (§7.7): the launch's extension tools, as bound to
+            // its token at injection. Always answered; empty for an unknown
+            // token or a caller whose agent hosts its own tools.
+            BrokerMessage::ListExtensionTools(req) => {
+                let list = crate::acp::ext_tools::list_launch_tools(&self.tokens, req).await;
+                BrokerResponse {
+                    outcome: serde_json::to_value(&list).map_err(|e| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+                    })?,
+                }
+            }
+            // Extension seam (§7.7): one extension tool call (up to 30 s),
+            // raced against peer-close as `Status` is: a companion that
+            // cancels and drops the socket cancels the call.
+            BrokerMessage::CallExtensionTool(req) => {
+                let call_fut = crate::acp::ext_tools::call_launch_tool(
+                    &self.tokens,
+                    self.parent_lookup.as_ref(),
+                    req,
+                );
+                tokio::pin!(call_fut);
+                let mut probe = [0u8; 1];
+                let outcome = tokio::select! {
+                    biased;
+                    outcome = &mut call_fut => outcome,
+                    _ = conn.read(&mut probe) => return Ok(()),
+                };
+                BrokerResponse {
+                    outcome: serde_json::to_value(&outcome).map_err(|e| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
+                    })?,
+                }
+            }
+            // Extension seam (§7.7): cancel a call by its handle; a null ack.
+            BrokerMessage::CancelExtensionTool(req) => {
+                crate::acp::ext_tools::cancel_launch_tool(&self.tokens, req).await;
                 BrokerResponse {
                     outcome: Value::Null,
                 }

@@ -1,0 +1,20 @@
+{
+  "en": {
+    "switch": {
+      "label": "Experimental: Extensions",
+      "description": "Turn on extensions. Off by default."
+    }
+  },
+  "ja": {
+    "switch": {
+      "label": "実験的機能：拡張機能",
+      "description": "拡張機能を有効にします。既定ではオフです。"
+    }
+  },
+  "zh-CN": {
+    "switch": {
+      "label": "实验性：扩展",
+      "description": "打开扩展功能，默认关闭。"
+    }
+  }
+}

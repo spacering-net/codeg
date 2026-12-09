@@ -769,3 +769,64 @@ export function formatShortcutLabel(shortcut: string, isMac: boolean): string {
   if (modifiers.length === 0) return keyLabel
   return `${modifiers.join("+")}+${keyLabel}`
 }
+
+// ── Dynamic entries ──
+//
+// Shortcuts registered while the app runs rather than declared above: an
+// extension command's keybinding (plan §8.2, deltas D47). They are not part
+// of `ShortcutSettings` — never stored, never shown as rebindable — and a
+// built-in binding always wins over them: whoever registers one checks it
+// with `findBuiltInShortcutConflict` first and leaves out what clashes.
+// One table per window; the owner replaces it whole.
+
+/** One shortcut registered at run time. */
+export interface DynamicShortcut {
+  /** Unique across the table, e.g. `ext:<instance>:<command>`. */
+  key: string
+  /** In the registry's syntax (`parseShortcut` reads it). */
+  shortcut: string
+}
+
+/** Opens the command palette. Fixed, not rebindable; counts as built-in. */
+export const COMMAND_PALETTE_SHORTCUT = "mod+shift+p"
+
+const NO_DYNAMIC_SHORTCUTS: readonly DynamicShortcut[] = []
+let dynamicShortcuts: readonly DynamicShortcut[] = NO_DYNAMIC_SHORTCUTS
+const dynamicShortcutListeners = new Set<() => void>()
+
+/** Replace the table (`[]` clears it). */
+export function setDynamicShortcuts(entries: readonly DynamicShortcut[]): void {
+  const next = entries.length === 0 ? NO_DYNAMIC_SHORTCUTS : entries
+  if (next === dynamicShortcuts) return
+  dynamicShortcuts = next
+  for (const listener of [...dynamicShortcutListeners]) listener()
+}
+
+/** The table as of now; its identity only changes when it is replaced. */
+export function getDynamicShortcuts(): readonly DynamicShortcut[] {
+  return dynamicShortcuts
+}
+
+/** Hear every replacement of the table. Returns the unsubscribe. */
+export function subscribeDynamicShortcuts(listener: () => void): () => void {
+  dynamicShortcutListeners.add(listener)
+  return () => {
+    dynamicShortcutListeners.delete(listener)
+  }
+}
+
+/**
+ * The built-in action whose current binding collides with `shortcut`
+ * (matcher semantics, see `shortcutsConflict`), or `null`. An unbound action
+ * (`""`) collides with nothing.
+ */
+export function findBuiltInShortcutConflict(
+  shortcut: string,
+  settings: ShortcutSettings
+): ShortcutActionId | null {
+  for (const { id } of SHORTCUT_DEFINITIONS) {
+    const bound = settings[id]
+    if (bound && shortcutsConflict(bound, shortcut)) return id
+  }
+  return null
+}

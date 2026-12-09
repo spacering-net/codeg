@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
+use codeg_extension::mounts::ExtensionUsageSourceRef;
 use serde_json::Value;
 
 use crate::acp::provider_binding::{accepts_provider, ResolvedBinding};
@@ -22,16 +23,17 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 
 use super::backoff::Gate;
 use super::model::{
-    AgentUsageRow, AgentUsageStatus, LimitHit, NotApplicable, RefreshMode, UsageFigures,
-    UsageLimitsSettings, UsageLimitsSnapshot, UsageProblem, UsageReport, UsageSource, UsageState,
+    AgentUsageRow, AgentUsageStatus, ExtensionUsageOrigin, LimitHit, NotApplicable, RefreshMode,
+    UsageFigures, UsageLimitsSettings, UsageLimitsSnapshot, UsageProblem, UsageReport, UsageSource,
+    UsageState,
 };
 use super::ownership::{self, BindingView, DiskFacts, EffectiveEnv, Ownership, ProviderTarget};
 use super::passive::{merge_window, PassiveBinding, REJECTIONS_KEPT};
 use super::settings;
 use super::sources::{
     self, antigravity::AntigravityLocation, claude::ClaudeLocation, codex::CodexLocation,
-    cursor::CursorLocation, gemini::GeminiLocation, grok::GrokLocation, kimi::KimiLocation,
-    opencode::OpenCodeLocation, pi::PiLocation, Attempt,
+    cursor::CursorLocation, extensions::ExtensionAccount, gemini::GeminiLocation,
+    grok::GrokLocation, kimi::KimiLocation, opencode::OpenCodeLocation, pi::PiLocation, Attempt,
 };
 
 pub const UPDATED_EVENT: &str = "usage-limits://updated";
@@ -56,6 +58,22 @@ enum Target {
     /// intervals too.
     Pi(PiLocation),
     Provider(ProviderTarget),
+    /// An extension's usage source (`sources::extensions`).
+    Extension(ExtensionTarget),
+}
+
+/// An extension's usage source as a read target. Two are the same target
+/// when they name the same extension instance and source id: the title is
+/// only carried along (the read is asked with the whole reference), so a
+/// title that changes — an update, another wording — does not count as
+/// another credential and does not clear the figures (`sync_entries`).
+#[derive(Debug, Clone)]
+struct ExtensionTarget(ExtensionUsageSourceRef);
+
+impl PartialEq for ExtensionTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.instance == other.0.instance && self.0.id == other.0.id
+    }
 }
 
 impl Target {
@@ -66,7 +84,7 @@ impl Target {
 }
 
 #[derive(Debug, Clone)]
-struct Discovered {
+pub(in crate::usage_limits) struct Discovered {
     id: String,
     source: UsageSource,
     target: Target,
@@ -76,7 +94,7 @@ struct Discovered {
 }
 
 #[derive(Debug)]
-struct Entry {
+pub(in crate::usage_limits) struct Entry {
     report: UsageReport,
     /// The credential the figures belong to (plan §5.3); never leaves here.
     fingerprint: Option<String>,
@@ -93,10 +111,21 @@ struct Entry {
     /// Rises each time the location comes back from Off: a read started
     /// before that is not applied after it.
     listing: u64,
+    /// An extension's source: the accounts of its last successful answer,
+    /// each shown as its own report (`snapshot_of`). Empty for every
+    /// built-in location.
+    extension_accounts: Vec<ExtensionAccount>,
 }
 
 impl Entry {
     fn new(found: Discovered) -> Self {
+        let extension = match &found.target {
+            Target::Extension(ExtensionTarget(source)) => Some(ExtensionUsageOrigin {
+                instance: source.instance.to_string(),
+                source: source.id.clone(),
+            }),
+            _ => None,
+        };
         Self {
             report: UsageReport {
                 id: found.id,
@@ -114,6 +143,7 @@ impl Entry {
                 next_read_at: None,
                 fetching: false,
                 rejections: Vec::new(),
+                extension,
             },
             fingerprint: None,
             gate: Gate::default(),
@@ -122,6 +152,7 @@ impl Entry {
             fetch_started: None,
             passive_at: None,
             listing: 0,
+            extension_accounts: Vec::new(),
         }
     }
 
@@ -136,16 +167,26 @@ impl Entry {
         self.report.rejections.clear();
         self.passive_at = None;
         self.fingerprint = None;
+        self.extension_accounts.clear();
+    }
+
+    /// What the page shows of this entry: its report, or — for an
+    /// extension's source that has answered — one report per account.
+    fn reports(&self) -> Vec<UsageReport> {
+        if self.extension_accounts.is_empty() {
+            return vec![self.report.clone()];
+        }
+        sources::extensions::account_reports(&self.report, &self.extension_accounts)
     }
 }
 
 #[derive(Default)]
-struct State {
+pub(in crate::usage_limits) struct State {
     revision: u64,
     /// Bumped by every settings save: a discovery that began before one
     /// does not publish what it found.
     settings_epoch: u64,
-    entries: BTreeMap<String, Entry>,
+    pub(in crate::usage_limits) entries: BTreeMap<String, Entry>,
     agents: Vec<AgentUsageRow>,
     /// As last loaded; `None` until the page first asks.
     settings: Option<UsageLimitsSettings>,
@@ -171,7 +212,7 @@ static GENERATION: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-fn snapshot_of(state: &mut State) -> UsageLimitsSnapshot {
+pub(in crate::usage_limits) fn snapshot_of(state: &mut State) -> UsageLimitsSnapshot {
     state.revision += 1;
     UsageLimitsSnapshot {
         generation: GENERATION.clone(),
@@ -181,13 +222,16 @@ fn snapshot_of(state: &mut State) -> UsageLimitsSnapshot {
             .entries
             .values()
             .filter(|entry| entry.listed)
-            .map(|entry| {
-                let mut report = entry.report.clone();
-                report.next_read_at = entry
+            .flat_map(|entry| {
+                let next_read_at = entry
                     .gate
                     .last_attempt
                     .map(|last| last + min_interval(&entry.target));
-                report
+                let mut reports = entry.reports();
+                for report in &mut reports {
+                    report.next_read_at = next_read_at;
+                }
+                reports
             })
             .collect(),
         agents: state.agents.clone(),
@@ -264,6 +308,26 @@ async fn discover(
         });
     }
     (found, rows)
+}
+
+/// One location per usage source of the active extensions (extensions plan
+/// §8.5), after the built-in ones. They belong to no agent, so switching
+/// agents off never stops their reads; the master switch does, as for the
+/// built-in ones (`snapshot` does not discover while it is off).
+pub(in crate::usage_limits) fn extension_discovered(
+    refs: Vec<ExtensionUsageSourceRef>,
+) -> Vec<Discovered> {
+    refs.into_iter()
+        .map(|source| Discovered {
+            id: sources::extensions::source_report_id(&source.instance, &source.id),
+            source: UsageSource::Extension,
+            // The fallback name; the page shows the title in its language.
+            provider_name: Some(source.title.resolve("en").to_owned()),
+            target: Target::Extension(ExtensionTarget(source)),
+            refresh: RefreshMode::Auto,
+            agents: Vec::new(),
+        })
+        .collect()
 }
 
 /// A custom agent that is the official claude-agent-acp
@@ -486,7 +550,7 @@ fn min_interval(target: &Target) -> Duration {
 
 /// Bring the entries in line with what discovery found. Locations no
 /// longer found stay, unlisted (see [`Entry::listed`]).
-fn sync_entries(state: &mut State, found: Vec<Discovered>) {
+pub(in crate::usage_limits) fn sync_entries(state: &mut State, found: Vec<Discovered>) {
     let mut was_listed: HashMap<String, bool> = HashMap::new();
     for (id, entry) in state.entries.iter_mut() {
         was_listed.insert(id.clone(), entry.listed);
@@ -619,6 +683,25 @@ fn apply_attempt(
     }
 }
 
+/// Fold one read into its entry: the attempt, then — after an extension
+/// source's successful answer — the accounts it listed. A failure keeps the
+/// accounts the kept figures belong to (unless the attempt forgot them).
+pub(in crate::usage_limits) fn apply_read(
+    entry: &mut Entry,
+    attempt: Attempt,
+    accounts: Option<Vec<ExtensionAccount>>,
+    settings: &UsageLimitsSettings,
+    now: DateTime<Utc>,
+) {
+    let succeeded = attempt.result.is_ok();
+    apply_attempt(entry, attempt, settings, now);
+    if succeeded {
+        if let Some(accounts) = accounts {
+            entry.extension_accounts = accounts;
+        }
+    }
+}
+
 /// The gate part of a read whose figures are dropped: an endpoint's own wait
 /// (a 429, a `Retry-After`) still binds the location.
 fn keep_wait(
@@ -728,7 +811,13 @@ pub async fn snapshot(db: &AppDatabase, data_dir: &Path) -> UsageLimitsSnapshot 
     let epoch = lock().settings_epoch;
     let settings = settings::load(&db.conn).await;
     let (found, rows) = if settings.enabled {
-        discover(db, data_dir, &settings).await
+        let (mut found, rows) = discover(db, data_dir, &settings).await;
+        // The extensions' sources (none while extensions are off). A change
+        // to them shows on the next snapshot; nothing pushes one.
+        found.extend(extension_discovered(
+            sources::extensions::extension_sources(),
+        ));
+        (found, rows)
     } else {
         (Vec::new(), Vec::new())
     };
@@ -765,7 +854,12 @@ pub async fn refresh(
         }
         let mut started = Vec::new();
         for (id, entry) in state.entries.iter_mut() {
-            if ids.as_ref().is_some_and(|ids| !ids.contains(id)) {
+            // An extension account's report is read through its source's
+            // entry.
+            if ids.as_ref().is_some_and(|ids| {
+                !ids.iter()
+                    .any(|wanted| sources::extensions::entry_id_of(wanted) == id.as_str())
+            }) {
                 continue;
             }
             if !due(entry, &settings, now, manual) || all_off(&entry.report.agents, &settings) {
@@ -785,22 +879,24 @@ pub async fn refresh(
         let emitter = emitter.clone();
         let settings = settings.clone();
         tokio::spawn(async move {
-            let attempt = read(&target).await;
-            {
-                let mut state = lock();
-                // A location whose target changed while it was read (another
-                // provider key) keeps nothing of the read.
-                if let Some(entry) = state.entries.get_mut(&id) {
-                    if entry.target == target && entry.listed && entry.listing == listing {
-                        apply_attempt(entry, attempt, &settings, Utc::now());
-                    } else {
-                        // Not this listing's to show — but a wait the
-                        // endpoint asked for still holds for the location.
-                        entry.report.fetching = false;
-                        entry.fetch_started = None;
-                        keep_wait(entry, &attempt, &settings, Utc::now());
-                    }
+            // An extension's answer counts only while the activation asked
+            // is still current (extensions plan §8.5): taken now, checked
+            // where the answer is folded in.
+            let ticket = ticket_for(&target);
+            let outcome = read(&target).await;
+            let fold = |outcome: ReadOutcome| fold_read(&id, &target, listing, outcome, &settings);
+            let folded = match &ticket {
+                None => {
+                    fold(outcome);
+                    true
                 }
+                Some(ticket) => {
+                    sources::extensions::commit_read(ticket, Box::new(move || fold(outcome)))
+                }
+            };
+            if !folded {
+                // Stale: it only ends the read.
+                fold(None);
             }
             emit(&emitter);
         });
@@ -811,9 +907,70 @@ pub async fn refresh(
     snapshot_of(&mut lock())
 }
 
-async fn read(target: &Target) -> Attempt {
-    let now = Utc::now();
+/// What a read produced: the attempt and an extension source's accounts, or
+/// `None` for an answer that came back stale.
+type ReadOutcome = Option<(Attempt, Option<Vec<ExtensionAccount>>)>;
+
+/// The ticket of a read of an extension's source starting now; `None` for
+/// a built-in location.
+fn ticket_for(target: &Target) -> Option<sources::extensions::ReadTicket> {
     match target {
+        Target::Extension(ExtensionTarget(source)) => {
+            Some(sources::extensions::read_ticket(&source.instance))
+        }
+        _ => None,
+    }
+}
+
+/// Fold a finished read of `target` into the entry `id`. A location whose
+/// target changed while it was read (another provider key), that was
+/// unlisted or listed again meanwhile keeps nothing of the read.
+fn fold_read(
+    id: &str,
+    target: &Target,
+    listing: u64,
+    outcome: ReadOutcome,
+    settings: &UsageLimitsSettings,
+) {
+    let mut state = lock();
+    if let Some(entry) = state.entries.get_mut(id) {
+        let current = entry.target == *target && entry.listed && entry.listing == listing;
+        finish_read(entry, outcome, current, settings, Utc::now());
+    }
+}
+
+/// Fold a finished read into its entry. `current`: the entry is still the
+/// one the read was for (same target, listed, same listing).
+/// Otherwise nothing of the read is shown — but a wait the endpoint asked
+/// for still holds for the location. A stale answer (`None`) only ends the
+/// read.
+fn finish_read(
+    entry: &mut Entry,
+    outcome: ReadOutcome,
+    current: bool,
+    settings: &UsageLimitsSettings,
+    now: DateTime<Utc>,
+) {
+    match outcome {
+        Some((attempt, accounts)) if current => apply_read(entry, attempt, accounts, settings, now),
+        Some((attempt, _)) => {
+            entry.report.fetching = false;
+            entry.fetch_started = None;
+            keep_wait(entry, &attempt, settings, now);
+        }
+        None => {
+            entry.report.fetching = false;
+            entry.fetch_started = None;
+        }
+    }
+}
+
+/// One read of `target`, and — for an extension's source — the accounts
+/// its answer listed; `None` for an extension's answer that came back stale
+/// (`sources::extensions::read_of`).
+async fn read(target: &Target) -> ReadOutcome {
+    let now = Utc::now();
+    let attempt = match target {
         Target::Claude(location) => sources::claude::fetch(location, now).await,
         Target::Codex(location) => sources::codex::fetch(location, now).await,
         Target::Antigravity(location) => sources::antigravity::fetch(location).await,
@@ -824,7 +981,12 @@ async fn read(target: &Target) -> Attempt {
         Target::OpenCode(location) => sources::opencode::fetch(location, now).await,
         Target::Pi(location) => sources::pi::fetch(location, now).await,
         Target::Provider(target) => sources::providers::fetch(target, now).await,
-    }
+        Target::Extension(ExtensionTarget(source)) => {
+            let result = sources::extensions::fetch(source).await;
+            return sources::extensions::read_of(source, result);
+        }
+    };
+    Some((attempt, None))
 }
 
 /// Load the saved settings at startup, so a switch saved Off holds from the
@@ -914,6 +1076,23 @@ pub fn observe_claude(
     };
     if changed {
         emit(emitter);
+    }
+}
+
+/// A Codex location as discovery finds it, for the tests of other modules
+/// (`sources::extensions`) that put a built-in report beside theirs.
+#[cfg(test)]
+pub(in crate::usage_limits) fn test_codex_found() -> Discovered {
+    Discovered {
+        id: "codex:1".into(),
+        source: UsageSource::Codex,
+        target: Target::Codex(CodexLocation {
+            home: std::path::PathBuf::from("/h/.codex"),
+            overrides: BTreeMap::new(),
+        }),
+        refresh: RefreshMode::Auto,
+        provider_name: None,
+        agents: vec![AgentType::Codex],
     }
 }
 
@@ -1463,5 +1642,106 @@ mod tests {
             state.entries["claude:1"].report.state,
             UsageState::NotFetched
         );
+    }
+
+    fn extension_source(title: &str) -> ExtensionUsageSourceRef {
+        ExtensionUsageSourceRef {
+            instance: codeg_extension::testing::instance("acme.usage"),
+            id: "acme".into(),
+            title: codeg_extension::LocalizedText::new([("en", title)]).unwrap(),
+        }
+    }
+
+    #[test]
+    fn extension_sources_are_read_whatever_agents_are_switched_off() {
+        let settings = UsageLimitsSettings {
+            disabled_agents: vec![AgentType::Codex, AgentType::ClaudeCode],
+            ..UsageLimitsSettings::default()
+        };
+        let mut state = State::default();
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme AI")]),
+        );
+        let entry = &state.entries["ext:acme.usage:acme"];
+        assert!(entry.report.agents.is_empty());
+        assert!(!all_off(&entry.report.agents, &settings));
+        assert!(due(entry, &settings, at(0), false));
+        // Not Claude's budget: a minute apart at least.
+        assert_eq!(min_interval(&entry.target), Duration::seconds(60));
+    }
+
+    #[test]
+    fn an_extension_source_renamed_keeps_its_figures() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme AI")]),
+        );
+        let entry = state.entries.get_mut("ext:acme.usage:acme").unwrap();
+        let (attempt, accounts) = sources::extensions::read_of(
+            &extension_source("Acme AI"),
+            Ok(codeg_extension::mounts::UsageReportResult {
+                accounts: vec![codeg_extension::mounts::ExtensionUsageAccount {
+                    id: "team".into(),
+                    label: "Team".into(),
+                    plan: None,
+                    windows: Vec::new(),
+                    balances: Vec::new(),
+                }],
+            }),
+        )
+        .expect("not stale");
+        apply_read(entry, attempt, accounts, &settings, at(0));
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme")]),
+        );
+        let entry = &state.entries["ext:acme.usage:acme"];
+        assert!(matches!(entry.report.state, UsageState::Available(_)));
+        assert_eq!(entry.extension_accounts.len(), 1);
+        assert_eq!(entry.report.provider_name.as_deref(), Some("Acme"));
+        // Gone with the extension, then back: it starts over.
+        sync_entries(&mut state, Vec::new());
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme")]),
+        );
+        let entry = &state.entries["ext:acme.usage:acme"];
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        assert!(entry.extension_accounts.is_empty());
+    }
+
+    #[test]
+    fn a_stale_or_unoffered_extension_answer_changes_nothing_but_the_read() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        sync_entries(
+            &mut state,
+            extension_discovered(vec![extension_source("Acme AI")]),
+        );
+        let entry = state.entries.get_mut("ext:acme.usage:acme").unwrap();
+        let answer = || {
+            sources::extensions::read_of(
+                &extension_source("Acme AI"),
+                Ok(codeg_extension::mounts::UsageReportResult::default()),
+            )
+        };
+        // Stale: the read ends, nothing else.
+        entry.report.fetching = true;
+        finish_read(entry, None, true, &settings, at(0));
+        assert!(!entry.report.fetching);
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        assert_eq!(entry.report.checked_at, None);
+        // Not the entry's read any more: dropped the same way.
+        entry.report.fetching = true;
+        finish_read(entry, answer(), false, &settings, at(10));
+        assert!(!entry.report.fetching);
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        // Offered and current: applied.
+        finish_read(entry, answer(), true, &settings, at(20));
+        assert!(matches!(entry.report.state, UsageState::Available(_)));
+        assert_eq!(entry.report.succeeded_at, Some(at(20)));
     }
 }

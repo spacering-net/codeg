@@ -1,0 +1,19 @@
+{
+  "en": {
+    "count": 3,
+    "list": [
+      "a"
+    ],
+    "a.b": "dotted"
+  },
+  "ja": {
+    "count": "3",
+    "list": "a",
+    "a.b": "dotted"
+  },
+  "zh-CN": {
+    "count": "3",
+    "list": "a",
+    "a.b": "dotted"
+  }
+}

@@ -9,6 +9,9 @@
 pub mod archive;
 pub mod core;
 pub mod crypto;
+/// The extensions' part: their snapshot, and their private data restored
+/// owner-only (extensions plan §10.3).
+pub mod extensions;
 pub mod external;
 pub mod manifest;
 pub mod restore;

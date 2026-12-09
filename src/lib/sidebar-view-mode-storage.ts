@@ -1,6 +1,7 @@
 "use client"
 
 import { EMPTY_TAG_FILTER, type TagFilter } from "@/lib/conversation-tags"
+import { isExtensionKey } from "@/lib/extensions/ids"
 
 const FOLDER_EXPANDED_KEY = "workspace:sidebar-folder-expanded"
 const FOLDER_GROUP_EXPANDED_KEY = "workspace:sidebar-folder-group-expanded"
@@ -15,6 +16,7 @@ const SECTION_ORDER_KEY = "workspace:sidebar-section-order"
 const SECTION_COLLAPSED_KEY = "workspace:sidebar-section-collapsed"
 const CONVERSATION_EXPANDED_KEY = "workspace:sidebar-conversation-expanded"
 const TAG_FILTER_KEY = "workspace:sidebar-tag-filter"
+const EXTENSION_VIEW_KEY = "workspace:sidebar-extension-view"
 export const RECENT_GROUPING_MODE_KEY = "workspace:sidebar-recent-grouping-mode"
 
 export type SidebarSortMode = "created" | "updated"
@@ -96,20 +98,56 @@ export const SIDEBAR_NAV_ITEM_IDS = [
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number]
 
+/** An extension page's nav row (plan §8.2): its panel key,
+ *  `ext:<instance>:<panel>`. Not a `WorkbenchRouteId` nor a message key. */
+export type ExtensionNavItemKey = `ext:${string}`
+
+/** Whether `value` is a well-formed extension nav row key. */
+export function isExtensionNavItemKey(
+  value: string
+): value is ExtensionNavItemKey {
+  return isExtensionKey(value)
+}
+
 /** Which optional nav rows are switched off. Absent key = shown (the default),
  *  mirroring {@link SidebarSectionCollapsed}: only rows the user explicitly
  *  hid are persisted, so a store written before a route existed still shows
- *  that route. */
+ *  that route. Extension rows are keyed by panel key and only ever stored as
+ *  `false`; their entries are kept while the extension is away. */
 export type SidebarNavItemVisibility = Partial<
-  Record<SidebarNavItemId, boolean>
+  Record<SidebarNavItemId | ExtensionNavItemKey, boolean>
 >
 
 /** Absent = visible; only an explicitly-stored `false` hides a row. */
 export function isNavItemVisible(
   visibility: SidebarNavItemVisibility,
-  id: SidebarNavItemId
+  id: SidebarNavItemId | ExtensionNavItemKey
 ): boolean {
   return visibility[id] !== false
+}
+
+/** {@link isNavItemVisible} for an extension row by its panel key; a key
+ *  that is not one reads as shown. */
+export function isExtensionNavItemVisible(
+  visibility: SidebarNavItemVisibility,
+  key: string
+): boolean {
+  return !isExtensionNavItemKey(key) || visibility[key] !== false
+}
+
+/**
+ * `visibility` with an extension row shown or hidden: hiding stores `false`,
+ * showing drops the entry (only what the user switched off is kept).
+ */
+export function withExtensionNavItem(
+  visibility: SidebarNavItemVisibility,
+  key: ExtensionNavItemKey,
+  visible: boolean
+): SidebarNavItemVisibility {
+  const next: SidebarNavItemVisibility = { ...visibility }
+  if (visible) delete next[key]
+  else next[key] = false
+  return next
 }
 
 function isSectionId(value: unknown): value is SidebarSectionId {
@@ -407,6 +445,14 @@ export function loadNavItemVisibility(): SidebarNavItemVisibility {
     for (const id of SIDEBAR_NAV_ITEM_IDS) {
       if (typeof obj[id] === "boolean") result[id] = obj[id]
     }
+    // An extension row's entry is kept whether its extension is here or not
+    // (disabled, reloading, or installed on another backend this device
+    // opens): its row shows again as the user left it when it is back.
+    for (const [key, value] of Object.entries(obj)) {
+      if (typeof value === "boolean" && isExtensionNavItemKey(key)) {
+        result[key] = value
+      }
+    }
     return result
   } catch {
     return {}
@@ -564,6 +610,39 @@ export function saveRecentGroupingMode(mode: SidebarRecentGroupingMode): void {
   if (typeof window === "undefined") return
   try {
     localStorage.setItem(RECENT_GROUPING_MODE_KEY, mode)
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * The sidebar view chosen in the display options (plan §8.5 `sidebarViews`):
+ * an extension view's key `ext:<instance>:<view>`, or `null` for the
+ * conversation list (the default). Kept while the extension is away
+ * (disabled, reloading, uninstalled, extensions off) so the view comes back
+ * with it (plan deltas D47); only choosing the conversation list clears it.
+ * Local to this device, like the other sidebar preferences here (D78).
+ */
+export function loadExtensionSidebarView(): string | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = localStorage.getItem(EXTENSION_VIEW_KEY)
+    return raw !== null && isExtensionKey(raw) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+/** Store the chosen sidebar view; `null` (or anything that is not an
+ *  extension key) goes back to the conversation list. */
+export function saveExtensionSidebarView(key: string | null): void {
+  if (typeof window === "undefined") return
+  try {
+    if (key !== null && isExtensionKey(key)) {
+      localStorage.setItem(EXTENSION_VIEW_KEY, key)
+    } else {
+      localStorage.removeItem(EXTENSION_VIEW_KEY)
+    }
   } catch {
     /* ignore */
   }

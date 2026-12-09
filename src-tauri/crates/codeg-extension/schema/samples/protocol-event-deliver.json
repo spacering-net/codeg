@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "method": "event/deliver",
+  "params": {
+    "event": "turn.completed",
+    "payload": {
+      "conversationId": "12",
+      "agent": "claude_code",
+      "folderId": "3",
+      "origin": "prompt",
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 1200,
+        "outputTokens": 340,
+        "cacheCreationTokens": 0,
+        "cacheReadTokens": 800
+      }
+    }
+  }
+}

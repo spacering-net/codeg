@@ -64,6 +64,7 @@ import {
   type Engine,
   type EngineOptions,
 } from "@/lib/skills/test-fixtures"
+import { useExtensionsStore } from "@/stores/extensions-store"
 import { HarnessChromeActions } from "../harness-chrome-actions"
 import { PacksSection } from "./packs-section"
 
@@ -71,6 +72,7 @@ const m = enMessages.Harness.packs
 const ms = enMessages.Harness.skills
 const tUi = enMessages.GenerativeUiSettings
 const tOffice = enMessages.OfficeToolsSettings
+const tAuthoring = enMessages.extensions.SK.authoringSkill
 
 let view: ReturnType<typeof useHarnessView>
 function Capture() {
@@ -874,5 +876,117 @@ describe("the UI tab", () => {
     // Read only here; copied to be changed.
     expect(screen.getByRole("button", { name: m.copyAsCustom })).toBeTruthy()
     expect(screen.getByText(`${STORE}/ui-render`)).toBeTruthy()
+  })
+
+  describe("with the extension authoring skill", () => {
+    const AUTHORING = "codeg-extension-authoring"
+    /** The default skills, plus the authoring skill's marked copy. */
+    const withAuthoring = () =>
+      setup({
+        skills: [
+          {
+            id: "brainstorming",
+            origin: "experts",
+            cells: { claude_code: "linked" },
+          },
+          { id: "hypothesis", origin: "science" },
+          { id: "docx", origin: "office" },
+          { id: "ui-render", origin: "ui", cells: { claude_code: "linked" } },
+          { id: AUTHORING, origin: "ui" },
+        ],
+      })
+
+    afterEach(() => {
+      useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
+    })
+
+    it("adds the extension authoring skill while extensions are on", async () => {
+      useExtensionsStore.setState({ enabled: true })
+      withAuthoring()
+      render(<Page />)
+      await chooseTab("UI")
+      expect(
+        await screen.findByRole("switch", {
+          name: `${tAuthoring.name}, Claude Code: Off`,
+        })
+      ).toHaveAttribute("aria-checked", "false")
+      // ui-render's row is still there, and still first.
+      expect(
+        screen.getByRole("switch", {
+          name: `${tUi.skillName}, Claude Code: On`,
+        })
+      ).toHaveAttribute("aria-checked", "true")
+      expect(screen.getAllByRole("switch")).toHaveLength(8)
+      expect(screen.getByText(tAuthoring.usage)).toBeInTheDocument()
+
+      await userEvent.click(
+        screen.getByRole("switch", { name: `${tAuthoring.name}, Codex: Off` })
+      )
+      await waitFor(() =>
+        expect(engine.writes()[0]).toEqual([
+          { skill: AUTHORING, agent: "codex", action: "enable" },
+        ])
+      )
+      expect(
+        await screen.findByRole("switch", {
+          name: `${tAuthoring.name}, Codex: On`,
+        })
+      ).toHaveAttribute("aria-checked", "true")
+    })
+
+    it("leaves the extension authoring skill out while extensions are off", async () => {
+      withAuthoring()
+      render(<Page />)
+      await chooseTab("UI")
+      await screen.findByRole("switch", {
+        name: `${tUi.skillName}, Claude Code: On`,
+      })
+      expect(screen.getAllByRole("switch")).toHaveLength(4)
+      expect(
+        screen.queryByRole("switch", {
+          name: `${tAuthoring.name}, Claude Code: Off`,
+        })
+      ).toBeNull()
+      expect(screen.queryByText(tAuthoring.usage)).toBeNull()
+    })
+
+    it("keeps the extension authoring skill while an agent has it, extensions off", async () => {
+      setup({
+        skills: [
+          { id: "ui-render", origin: "ui", cells: { claude_code: "linked" } },
+          { id: AUTHORING, origin: "ui", cells: { claude_code: "linked" } },
+        ],
+      })
+      render(<Page />)
+      await chooseTab("UI")
+      await userEvent.click(
+        await screen.findByRole("switch", {
+          name: `${tAuthoring.name}, Claude Code: On`,
+        })
+      )
+      await waitFor(() =>
+        expect(engine.writes()[0]).toEqual([
+          { skill: AUTHORING, agent: "claude_code", action: "disable" },
+        ])
+      )
+    })
+
+    it("previews the extension authoring skill's own SKILL.md", async () => {
+      useExtensionsStore.setState({ enabled: true })
+      withAuthoring()
+      answers.generative_ui_read_content = (args) =>
+        args.skillId === AUTHORING
+          ? "---\nname: codeg-extension-authoring\n---\n# Write an extension\n"
+          : "---\nname: ui-render\n---\n# Show it as UI\n"
+      render(<Page />)
+      await chooseTab("UI")
+      await userEvent.click(
+        await screen.findByRole("button", { name: tAuthoring.name })
+      )
+      expect(await screen.findByText("Write an extension")).toBeInTheDocument()
+      expect(callsOf("generative_ui_read_content")).toEqual([
+        { command: "generative_ui_read_content", args: { skillId: AUTHORING } },
+      ])
+    })
   })
 })

@@ -1,0 +1,112 @@
+{
+  "en": {
+    "slashFailed": "{extension} could not run /{name}",
+    "commandFailed": "{extension} could not run the command",
+    "panelUnavailable": "The panel of {extension} is not available",
+    "searchPlaceholder": "Search",
+    "searching": "Searching…",
+    "searchEmpty": "Nothing found",
+    "searchFailed": "The search failed",
+    "attachFailed": "{extension} could not attach the item",
+    "moreActions": "Extension actions"
+  },
+  "zh-CN": {
+    "slashFailed": "{extension} 没能执行 /{name}",
+    "commandFailed": "{extension} 没能执行这个命令",
+    "panelUnavailable": "{extension} 的面板现在不可用",
+    "searchPlaceholder": "搜索",
+    "searching": "正在搜索…",
+    "searchEmpty": "没有找到",
+    "searchFailed": "搜索失败",
+    "attachFailed": "{extension} 没能添加这个附件",
+    "moreActions": "扩展操作"
+  },
+  "zh-TW": {
+    "slashFailed": "{extension} 沒能執行 /{name}",
+    "commandFailed": "{extension} 沒能執行這個命令",
+    "panelUnavailable": "{extension} 的面板現在無法使用",
+    "searchPlaceholder": "搜尋",
+    "searching": "正在搜尋…",
+    "searchEmpty": "找不到結果",
+    "searchFailed": "搜尋失敗",
+    "attachFailed": "{extension} 沒能加入這個附件",
+    "moreActions": "擴充操作"
+  },
+  "ja": {
+    "slashFailed": "{extension} は /{name} を実行できませんでした",
+    "commandFailed": "{extension} はコマンドを実行できませんでした",
+    "panelUnavailable": "{extension} のパネルは現在利用できません",
+    "searchPlaceholder": "検索",
+    "searching": "検索中…",
+    "searchEmpty": "見つかりませんでした",
+    "searchFailed": "検索に失敗しました",
+    "attachFailed": "{extension} は項目を添付できませんでした",
+    "moreActions": "拡張機能の操作"
+  },
+  "ko": {
+    "slashFailed": "{extension}에서 /{name}을(를) 실행하지 못했습니다",
+    "commandFailed": "{extension}에서 명령을 실행하지 못했습니다",
+    "panelUnavailable": "{extension}의 패널을 지금 사용할 수 없습니다",
+    "searchPlaceholder": "검색",
+    "searching": "검색 중…",
+    "searchEmpty": "찾은 항목이 없습니다",
+    "searchFailed": "검색하지 못했습니다",
+    "attachFailed": "{extension}에서 항목을 첨부하지 못했습니다",
+    "moreActions": "확장 작업"
+  },
+  "es": {
+    "slashFailed": "{extension} no pudo ejecutar /{name}",
+    "commandFailed": "{extension} no pudo ejecutar el comando",
+    "panelUnavailable": "El panel de {extension} no está disponible",
+    "searchPlaceholder": "Buscar",
+    "searching": "Buscando…",
+    "searchEmpty": "No se encontró nada",
+    "searchFailed": "La búsqueda falló",
+    "attachFailed": "{extension} no pudo adjuntar el elemento",
+    "moreActions": "Acciones de extensiones"
+  },
+  "de": {
+    "slashFailed": "{extension} konnte /{name} nicht ausführen",
+    "commandFailed": "{extension} konnte den Befehl nicht ausführen",
+    "panelUnavailable": "Das Panel von {extension} ist nicht verfügbar",
+    "searchPlaceholder": "Suchen",
+    "searching": "Suche läuft…",
+    "searchEmpty": "Nichts gefunden",
+    "searchFailed": "Die Suche ist fehlgeschlagen",
+    "attachFailed": "{extension} konnte den Eintrag nicht anhängen",
+    "moreActions": "Aktionen von Erweiterungen"
+  },
+  "fr": {
+    "slashFailed": "{extension} n’a pas pu exécuter /{name}",
+    "commandFailed": "{extension} n’a pas pu exécuter la commande",
+    "panelUnavailable": "Le panneau de {extension} n’est pas disponible",
+    "searchPlaceholder": "Rechercher",
+    "searching": "Recherche…",
+    "searchEmpty": "Aucun résultat",
+    "searchFailed": "La recherche a échoué",
+    "attachFailed": "{extension} n’a pas pu joindre l’élément",
+    "moreActions": "Actions des extensions"
+  },
+  "pt": {
+    "slashFailed": "{extension} não conseguiu executar /{name}",
+    "commandFailed": "{extension} não conseguiu executar o comando",
+    "panelUnavailable": "O painel de {extension} não está disponível",
+    "searchPlaceholder": "Pesquisar",
+    "searching": "Pesquisando…",
+    "searchEmpty": "Nada encontrado",
+    "searchFailed": "A pesquisa falhou",
+    "attachFailed": "{extension} não conseguiu anexar o item",
+    "moreActions": "Ações de extensões"
+  },
+  "ar": {
+    "slashFailed": "تعذّر على {extension} تنفيذ /{name}",
+    "commandFailed": "تعذّر على {extension} تنفيذ الأمر",
+    "panelUnavailable": "لوحة {extension} غير متاحة الآن",
+    "searchPlaceholder": "بحث",
+    "searching": "جارٍ البحث…",
+    "searchEmpty": "لم يُعثر على شيء",
+    "searchFailed": "فشل البحث",
+    "attachFailed": "تعذّر على {extension} إرفاق العنصر",
+    "moreActions": "إجراءات الامتدادات"
+  }
+}

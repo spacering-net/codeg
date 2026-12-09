@@ -17,6 +17,8 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use codeg_extension::platform::PlatformError;
+
 use crate::app_error::AppCommandError;
 
 use super::manifest::{BackupManifest, ManifestEntry, BACKUP_KIND, MANIFEST_ENTRY_NAME};
@@ -356,11 +358,21 @@ pub fn extract_all(
             continue;
         };
         let out = dest_root.join(&rel);
-        let created = match out.parent() {
-            Some(parent) => std::fs::create_dir_all(parent),
-            None => Ok(()),
-        }
-        .and_then(|()| File::create(&out));
+        // An extension's private data is created owner-only from the start
+        // (`super::extensions`); every other entry as it always was.
+        let created = match super::extensions::create_restored_file(&name, &out) {
+            Ok(Some(file)) => Ok(file),
+            Ok(None) => match out.parent() {
+                Some(parent) => std::fs::create_dir_all(parent),
+                None => Ok(()),
+            }
+            .and_then(|()| File::create(&out)),
+            // The file system's own refusal is judged below like any entry's
+            // (an unusable name is skipped); one to keep the data private is
+            // fatal.
+            Err(PlatformError::Io(e)) => Err(e),
+            Err(other) => return Err(super::extensions::restored_file_error(other)),
+        };
         let file = match created {
             Ok(file) => file,
             // A name the rules let through but this file system refuses (a
@@ -816,6 +828,38 @@ mod tests {
         assert_eq!(skipped, [long]);
         verify_checksums(&out, &manifest, &skipped, &cancel).unwrap();
         assert_eq!(std::fs::read(out.join("skills/ok.md")).unwrap(), b"payload");
+    }
+
+    /// The same for a file in an extension's private data, which is created
+    /// owner-only on its own path: an over-long name there is skipped and
+    /// listed too, not a failed restore.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_data_name_the_file_system_refuses_is_skipped_and_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("payload.bin");
+        std::fs::write(&src, b"payload").unwrap();
+        // Over-long below the private data directory: refused while that
+        // tree is created owner-only, before any file is.
+        let long = format!("extensions/data/acme.board/{}/notes.json", "a".repeat(300));
+        let kept = "extensions/data/acme.board/secrets.json";
+        let zip_path = dir.path().join("backup.zip");
+        let cancel = CancellationToken::new();
+        let mut prog = null_progress();
+        let mut b = ArchiveBuilder::create(&zip_path).unwrap();
+        b.add_file("db/codeg.db", &src, &cancel, &mut prog).unwrap();
+        b.add_file(&long, &src, &cancel, &mut prog).unwrap();
+        b.add_file(kept, &src, &cancel, &mut prog).unwrap();
+        b.finish(sample_manifest()).unwrap();
+
+        let manifest = read_manifest(&zip_path).unwrap();
+        validate_manifest(&manifest).unwrap();
+        let out = dir.path().join("out");
+        let skipped =
+            extract_all(&zip_path, &out, &manifest, &cancel, &mut null_progress()).unwrap();
+        assert_eq!(skipped, [long]);
+        verify_checksums(&out, &manifest, &skipped, &cancel).unwrap();
+        assert_eq!(std::fs::read(out.join(kept)).unwrap(), b"payload");
     }
 
     /// Only entries extraction actually met and skipped are passed over: one

@@ -64,6 +64,11 @@ import {
 import { SessionDetailsDialog } from "./session-details-dialog"
 import { ConversationHeaderTags } from "./conversation-tag-picker"
 import { useIsMobile } from "@/hooks/use-mobile"
+import {
+  ExtensionSessionHeaderActions,
+  ExtensionSessionMenuItems,
+} from "@/components/extensions/mounts/session-actions"
+import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 
 interface ConversationDetailHeaderProps {
   tabId: string
@@ -107,7 +112,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   const tConv = useTranslations("Folder.conversation")
   const tStatus = useTranslations("Folder.statusLabels")
   const tDetails = useTranslations("Folder.sessionDetails")
-  const { closeTab, openNewConversationTab } = useTabActions()
+  const { closeTab, openNewConversationTab, switchTab } = useTabActions()
   const updateConversationLocal = useAppWorkspaceStore(
     (s) => s.updateConversationLocal
   )
@@ -149,6 +154,13 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         null)
   )
   const isMobile = useIsMobile()
+  // The header row is the extension buttons' size container while
+  // extensions are on (extensions plan §8.5).
+  const extensionsOn = useExtensionUiEnabled()
+  // An extension action's panel reads the window's current conversation:
+  // make this header's the current one first (a split pane's header is
+  // otherwise selected only by a pointer press, not by the keyboard).
+  const handleFocusTab = useCallback(() => switchTab(tabId), [switchTab, tabId])
 
   const [details, setDetails] = useState<ActiveSessionDetails | null>(null)
   // Snapshot the action target when a dialog OPENS. The header is a SINGLE
@@ -265,7 +277,11 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
     // message canvas below it rather than as a frosted chrome band. With a
     // workspace background image on, the tab strip above it is transparent too,
     // so the whole top of the column reveals the canvas.
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/50 px-3">
+    // `@container` (extensions on only): the extension header buttons fold
+    // into one menu when this row is narrow (extensions plan §8.5).
+    <div
+      className={`${extensionsOn ? "@container " : ""}flex h-10 shrink-0 items-center gap-2 border-b border-border/50 px-3`}
+    >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         {/* Folder selector — replaces the old folder-name breadcrumb. Switches
             folders for a draft; a static chip for a bound conversation. */}
@@ -298,6 +314,13 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center">
+        {/* Extension session actions (plan §8.5); nothing while extensions
+            are off. */}
+        <ExtensionSessionHeaderActions
+          conversationId={conversationId}
+          folderId={folderId}
+          onOpenConversation={handleFocusTab}
+        />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -364,6 +387,12 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
               <Trash2 className="h-4 w-4" />
               {t("delete")}
             </DropdownMenuItem>
+            <ExtensionSessionMenuItems
+              variant="dropdown"
+              conversationId={conversationId}
+              folderId={folderId}
+              onOpenConversation={handleFocusTab}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

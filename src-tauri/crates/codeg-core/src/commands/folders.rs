@@ -647,9 +647,23 @@ pub async fn remove_folder_from_history_core(
     db: &AppDatabase,
     path: String,
 ) -> Result<(), AppCommandError> {
-    folder_service::remove_folder(&db.conn, &path)
+    // `workspace.archived` (plan §6.4, §7.6) for the row this call removed:
+    // of two removals of the same folder racing, only the one whose write
+    // took the row reports it.
+    let archived = folder_service::remove_folder_reporting(&db.conn, &path)
         .await
-        .map_err(AppCommandError::from)
+        .map_err(AppCommandError::from)?;
+    if let Some(folder_id) = archived {
+        if codeg_extension::events::backend_events_enabled() {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::WorkspaceArchived {
+                    folder_id: Some(folder_id),
+                    path,
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
 pub async fn list_open_folders_core(
@@ -680,13 +694,32 @@ pub async fn open_folder_core(
     db: &AppDatabase,
     path: String,
 ) -> Result<FolderDetail, AppCommandError> {
+    // Extensions' `workspace.open.before` (plan §7.6): the path to open, or
+    // a refusal. The path as given while extensions are off.
+    let path = super::ext_workspace::workspace_open_before(path).await?;
     let entry = folder_service::add_folder(&db.conn, &path)
         .await
         .map_err(AppCommandError::from)?;
-    folder_service::get_folder_by_id(&db.conn, entry.id)
+    let detail = folder_service::get_folder_by_id(&db.conn, entry.id)
         .await
         .map_err(AppCommandError::from)?
-        .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))
+        .ok_or_else(|| AppCommandError::not_found("Folder not found after add"))?;
+    emit_workspace_opened(&detail);
+    Ok(detail)
+}
+
+/// `workspace.opened` (plan §6.4, §7.6) for a folder just opened. Who
+/// opened it is not known here.
+fn emit_workspace_opened(detail: &FolderDetail) {
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorkspaceOpened {
+                folder_id: detail.id,
+                path: detail.path.clone(),
+                origin: None,
+            },
+        );
+    }
 }
 
 /// Open a freshly created git worktree directory as a folder, recording the
@@ -720,6 +753,9 @@ pub async fn open_worktree_folder_core(
         .await
         .map_err(AppCommandError::from)?;
     seed_worktree_alias(db, entry.id, &path).await;
+    // A worktree the branch menu just created (`git_worktree_add`) is
+    // announced now that it has a folder (plan §6.4, §7.6).
+    announce_registered_worktree(&path, entry.id, parent_id);
     folder_service::get_folder_by_id(&db.conn, entry.id)
         .await
         .map_err(AppCommandError::from)?
@@ -827,10 +863,12 @@ pub async fn open_folder_by_id_core(
     folder_service::set_folder_open(&db.conn, folder_id, true)
         .await
         .map_err(AppCommandError::from)?;
-    folder_service::get_folder_by_id(&db.conn, folder_id)
+    let detail = folder_service::get_folder_by_id(&db.conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
-        .ok_or_else(|| AppCommandError::not_found(format!("Folder {folder_id} not found")))
+        .ok_or_else(|| AppCommandError::not_found(format!("Folder {folder_id} not found")))?;
+    emit_workspace_opened(&detail);
+    Ok(detail)
 }
 
 pub async fn remove_folder_from_workspace_core(
@@ -852,6 +890,15 @@ pub async fn remove_folder_from_workspace_core(
     folder_service::set_folder_open(&db.conn, folder_id, false)
         .await
         .map_err(AppCommandError::from)?;
+    // `workspace.closed` (plan §6.4, §7.6).
+    if codeg_extension::events::backend_events_enabled() {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::WorkspaceClosed {
+                folder_id,
+                path: folder_path.clone(),
+            },
+        );
+    }
 
     // Atomically drop this folder's open tabs + bump the version (always, as a
     // barrier so a concurrent stale save can't resurrect them) + snapshot, in one
@@ -2084,6 +2131,22 @@ pub async fn git_push_core(
 
     let upstream_set = needs_set_upstream;
 
+    // Extensions' `git.pushed`, with or without a folder.
+    codeg_extension::events::emit_backend_event(codeg_extension::events::BackendEvent::GitPushed {
+        folder_id,
+        path: path.to_string(),
+        remote: target_remote.to_string(),
+        branch: match branch {
+            Some(explicit) => Some(explicit.to_string()),
+            // `rev-parse --abbrev-ref HEAD` answers `HEAD` when detached.
+            None => {
+                Some(push_ref.clone()).filter(|head| !head.is_empty() && head.as_str() != "HEAD")
+            }
+        },
+        commits: pushed_commits,
+        commit: None,
+    });
+
     if let Some(folder_id) = folder_id {
         crate::web::event_bridge::emit_event(
             emitter,
@@ -2169,8 +2232,162 @@ pub async fn git_new_branch(
     Ok(())
 }
 
+/// `git worktree add` from the branch menu: asks the extensions'
+/// `worktree.create.before` first (plan §7.6) and returns the path the
+/// worktree was created at, which is the one to register (it differs from
+/// `worktree_path` when an extension chose another). While extensions are
+/// off it is `worktree_path`.
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_worktree_add(
+    path: String,
+    branch_name: String,
+    worktree_path: String,
+    base: Option<String>,
+) -> Result<String, AppCommandError> {
+    let admitted =
+        super::ext_workspace::worktree_create_before(super::ext_workspace::WorktreeCandidate {
+            folder_id: None,
+            repository_path: path.clone(),
+            path: worktree_path,
+            branch: branch_name.clone(),
+            origin: codeg_extension::hooks::Origin::User,
+        })
+        .await?;
+    // The add runs in a task that owns the admitted result (and its
+    // in-flight guard), so a caller that goes away (a dropped HTTP request)
+    // cannot release the guard while git is still adding the worktree.
+    let created = admitted.path.clone();
+    // `worktree.created` (plan §6.4, §7.6) once git made it, from the task
+    // (a caller that went away does not lose it). The frontend registers the
+    // folder right after (`open_worktree_folder_core`), which announces it
+    // with its folder; without a registration it goes out after a while,
+    // folder unknown.
+    let created_branch =
+        codeg_extension::events::backend_events_enabled().then(|| branch_name.clone());
+    tokio::spawn(async move {
+        let result = git_worktree_add_at(path, branch_name, admitted.path.clone(), base).await;
+        if let (Ok(()), Some(branch)) = (&result, created_branch) {
+            defer_worktree_created(admitted.path.clone(), branch);
+        }
+        drop(admitted);
+        result
+    })
+    .await
+    .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))??;
+    Ok(created)
+}
+
+/// How long a branch-menu worktree's `worktree.created` waits for the
+/// frontend to register its folder before it goes out without one.
+const WORKTREE_REGISTRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A branch-menu worktree whose `worktree.created` is held.
+struct HeldWorktree {
+    /// Tells a re-creation at the same place apart.
+    ticket: u64,
+    branch: String,
+    /// The path as it was created (what the event names).
+    path: String,
+}
+
+/// Branch-menu worktrees created but not registered as folders yet, by
+/// [`worktree_key`]. Claiming an entry and emitting its event happen under
+/// this lock, so the timer, the registration and the removal announce it
+/// once, and before any `worktree.archived` of it.
+static PENDING_WORKTREES: LazyLock<std::sync::Mutex<HashMap<String, HeldWorktree>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+static PENDING_WORKTREE_TICKETS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn pending_worktrees() -> std::sync::MutexGuard<'static, HashMap<String, HeldWorktree>> {
+    PENDING_WORKTREES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The key a worktree's path is held under: its canonical form while it
+/// exists (creation, registration and removal may spell it differently), the
+/// path itself otherwise.
+fn worktree_key(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|canonical| canonical.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+/// Holds the `worktree.created` of the branch-menu worktree at `path` until
+/// its folder is registered ([`announce_registered_worktree`]), or emits it
+/// without a folder after [`WORKTREE_REGISTRATION_WAIT`].
+fn defer_worktree_created(path: String, branch: String) {
+    let ticket = PENDING_WORKTREE_TICKETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let key = worktree_key(&path);
+    pending_worktrees().insert(
+        key.clone(),
+        HeldWorktree {
+            ticket,
+            branch,
+            path,
+        },
+    );
+    tokio::spawn(async move {
+        tokio::time::sleep(WORKTREE_REGISTRATION_WAIT).await;
+        let mut pending = pending_worktrees();
+        if pending.get(&key).is_some_and(|held| held.ticket == ticket) {
+            if let Some(held) = pending.remove(&key) {
+                emit_user_worktree_created(held.path, None, None, held.branch);
+            }
+        }
+    });
+}
+
+/// The registration of folder `folder_id` (parent `repository_folder_id`) at
+/// `path`: when the branch menu created a worktree there and its
+/// `worktree.created` is still held, it goes out now, naming the folder.
+fn announce_registered_worktree(path: &str, folder_id: i32, repository_folder_id: Option<i32>) {
+    let key = worktree_key(path);
+    let mut pending = pending_worktrees();
+    if let Some(held) = pending.remove(&key) {
+        emit_user_worktree_created(
+            held.path,
+            Some(folder_id),
+            repository_folder_id,
+            held.branch,
+        );
+    }
+}
+
+/// The `worktree.created` still held for the branch-menu worktree under
+/// `key` ([`worktree_key`], taken while it still existed), if any, emitted
+/// now without a folder (it is being removed before one was registered), so
+/// it never comes after its `worktree.archived`.
+fn flush_held_worktree_created(key: &str) {
+    let mut pending = pending_worktrees();
+    if let Some(held) = pending.remove(key) {
+        emit_user_worktree_created(held.path, None, None, held.branch);
+    }
+}
+
+fn emit_user_worktree_created(
+    path: String,
+    folder_id: Option<i32>,
+    repository_folder_id: Option<i32>,
+    branch: String,
+) {
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::WorktreeCreated {
+            folder_id,
+            repository_folder_id,
+            path,
+            branch: Some(branch),
+            origin: codeg_extension::hooks::Origin::User,
+        },
+    );
+}
+
+/// `git worktree add -b <branch> <worktree_path> [<base>]` without asking the
+/// extensions: for the callers that asked `worktree.create.before` for this
+/// exact candidate themselves (board tasks, automation runs).
+pub async fn git_worktree_add_at(
     path: String,
     branch_name: String,
     worktree_path: String,
@@ -2961,6 +3178,16 @@ pub async fn git_commit_core(
         .await
         .unwrap_or(files.len());
 
+    // Extensions' `git.committed`, with or without a folder.
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::GitCommitted {
+            folder_id,
+            path: path.to_string(),
+            files: committed_files,
+            commit: None,
+        },
+    );
+
     if let Some(folder_id) = folder_id {
         crate::web::event_bridge::emit_event(
             emitter,
@@ -3522,6 +3749,26 @@ pub async fn git_remove_worktree_core(
             }
         }
         removal.worktree_path = Some(worktree_path.clone());
+        // A `worktree.created` still held for this checkout (created from
+        // the branch menu, its folder never registered) goes out first:
+        // subscribers see it created, then archived. Keyed by the canonical
+        // path taken while the directory still existed.
+        flush_held_worktree_created(&canonical.to_string_lossy());
+        // `worktree.archived` (plan §6.4, §7.6): removed by a person from
+        // the branch menu.
+        if codeg_extension::events::backend_events_enabled() {
+            codeg_extension::events::emit_backend_event(
+                codeg_extension::events::BackendEvent::WorktreeArchived {
+                    folder_id: wt_folder.as_ref().map(|folder| folder.id),
+                    repository_folder_id: wt_folder.as_ref().and_then(|folder| folder.parent_id),
+                    path: wt_folder
+                        .as_ref()
+                        .map_or_else(|| worktree_path.clone(), |folder| folder.path.clone()),
+                    branch: Some(branch_name.clone()),
+                    origin: codeg_extension::hooks::Origin::User,
+                },
+            );
+        }
 
         // Only the "delete everything" variant drops the folder: removing just
         // the checkout is how you free a branch while keeping the workspace
@@ -3641,6 +3888,15 @@ async fn converge_removed_worktree_folder(
 
     worktree_convergence::announce(emitter, outcome, project_folder_id, worktree_folder_id);
     for task_id in detached {
+        codeg_extension::events::emit_backend_event(
+            codeg_extension::events::BackendEvent::TaskChanged {
+                task_id,
+                folder_id: None,
+                status: None,
+                previous_status: None,
+                deleted: false,
+            },
+        );
         crate::web::event_bridge::emit_event(
             emitter,
             crate::web::event_bridge::WORK_TASK_CHANGED_EVENT,
@@ -9017,6 +9273,213 @@ branch refs/heads/main";
             .await
             .expect("branch diff");
         assert!(names_itself(&branch), "{branch}");
+    }
+
+    /// Every commit reports extensions' `git.committed` (stream EV), with or
+    /// without a folder; the client event is unchanged and, as before, only
+    /// sent with a folder.
+    #[tokio::test]
+    async fn git_commit_core_emits_a_backend_commit_event() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+        use codeg_extension::events::{capture, BackendEvent};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        git_run(root, &["init", "-q", "-b", "main"]);
+        git_run(root, &["config", "user.name", "t"]);
+        git_run(root, &["config", "user.email", "t@example.com"]);
+        git_run(root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let path = root.to_str().unwrap();
+        let db = fresh_in_memory_db().await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        let (recorder, _guard) = capture::record();
+
+        let result = git_commit_core(
+            &emitter,
+            Some(3),
+            &db.conn,
+            path,
+            "feat: a",
+            &["a.txt".to_string()],
+        )
+        .await
+        .expect("commit");
+        assert_eq!(result.committed_files, 1);
+        let evt = rx.try_recv().expect("the client event still goes out");
+        assert_eq!(evt.channel, "folder://git-commit-succeeded");
+        assert_eq!(
+            *evt.payload,
+            serde_json::json!({ "folder_id": 3, "committed_files": 1 })
+        );
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::GitCommitted {
+                folder_id: Some(3),
+                path: path.to_string(),
+                files: 1,
+                commit: None,
+            }]
+        );
+
+        std::fs::write(root.join("b.txt"), "two\n").unwrap();
+        git_commit_core(
+            &emitter,
+            None,
+            &db.conn,
+            path,
+            "feat: b",
+            &["b.txt".to_string()],
+        )
+        .await
+        .expect("commit");
+        assert!(rx.try_recv().is_err(), "no folder, no client event");
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::GitCommitted {
+                folder_id: None,
+                path: path.to_string(),
+                files: 1,
+                commit: None,
+            }]
+        );
+    }
+
+    /// Every push reports extensions' `git.pushed` (stream EV) with the
+    /// branch it pushed; the client event is unchanged.
+    #[tokio::test]
+    async fn git_push_core_emits_a_backend_push_event() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+        use codeg_extension::events::{capture, BackendEvent};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote = dir.path().join("remote.git");
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        git_run(
+            dir.path(),
+            &["init", "-q", "--bare", remote.to_str().unwrap()],
+        );
+        git_run(&work, &["init", "-q", "-b", "main"]);
+        git_run(&work, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git_run(
+            &work,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let path = work.to_str().unwrap();
+        let data_dir = tempfile::tempdir().expect("data dir");
+        let db = fresh_in_memory_db().await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        let (recorder, _guard) = capture::record();
+
+        let result = git_push_core(
+            data_dir.path(),
+            &emitter,
+            Some(3),
+            path,
+            Some("origin"),
+            None,
+            None,
+            &db,
+        )
+        .await
+        .expect("push");
+        let evt = rx.try_recv().expect("the client event still goes out");
+        assert_eq!(evt.channel, "folder://git-push-succeeded");
+        assert_eq!(
+            *evt.payload,
+            serde_json::json!({
+                "folder_id": 3,
+                "pushed_commits": result.pushed_commits,
+                "upstream_set": result.upstream_set,
+            })
+        );
+        assert_eq!(
+            recorder.take(),
+            vec![BackendEvent::GitPushed {
+                folder_id: Some(3),
+                path: path.to_string(),
+                remote: "origin".to_string(),
+                branch: Some("main".to_string()),
+                commits: result.pushed_commits,
+                commit: None,
+            }]
+        );
+    }
+
+    fn user_worktree_created(
+        path: &str,
+        folder_id: Option<i32>,
+        repository_folder_id: Option<i32>,
+        branch: &str,
+    ) -> codeg_extension::events::BackendEvent {
+        codeg_extension::events::BackendEvent::WorktreeCreated {
+            folder_id,
+            repository_folder_id,
+            path: path.to_owned(),
+            branch: Some(branch.to_owned()),
+            origin: codeg_extension::hooks::Origin::User,
+        }
+    }
+
+    #[tokio::test]
+    async fn ext_branch_menu_worktree_created_names_the_registered_folder() {
+        let (recorder, _guard) = codeg_extension::events::capture::record();
+        let path = "/e2efix1/repo-cv-main-abc123";
+        defer_worktree_created(path.to_owned(), "cv-main-abc123".to_owned());
+        // Held until the folder exists.
+        assert!(recorder.take().is_empty());
+
+        announce_registered_worktree(path, 9, Some(3));
+        assert_eq!(
+            recorder.take(),
+            vec![user_worktree_created(
+                path,
+                Some(9),
+                Some(3),
+                "cv-main-abc123"
+            )]
+        );
+        // Registering it again (or any folder nobody waits for) announces
+        // nothing.
+        announce_registered_worktree(path, 9, Some(3));
+        assert!(recorder.take().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ext_branch_menu_worktree_created_goes_out_before_its_archive() {
+        let (recorder, _guard) = codeg_extension::events::capture::record();
+        let path = "/e2efix1/repo-cv-main-ghi789";
+        defer_worktree_created(path.to_owned(), "cv-main-ghi789".to_owned());
+        // Removed before any folder was registered: announced now, folder
+        // unknown, ahead of the archive.
+        flush_held_worktree_created(path);
+        assert_eq!(
+            recorder.take(),
+            vec![user_worktree_created(path, None, None, "cv-main-ghi789")]
+        );
+        // Neither a registration nor the timer announces it again.
+        announce_registered_worktree(path, 9, Some(3));
+        assert!(recorder.take().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ext_branch_menu_worktree_created_goes_out_unregistered_after_the_wait() {
+        let (recorder, _guard) = codeg_extension::events::capture::record();
+        let path = "/e2efix1/repo-cv-main-def456";
+        defer_worktree_created(path.to_owned(), "cv-main-def456".to_owned());
+        tokio::time::sleep(WORKTREE_REGISTRATION_WAIT + std::time::Duration::from_secs(1)).await;
+        assert_eq!(
+            recorder.take(),
+            vec![user_worktree_created(path, None, None, "cv-main-def456")]
+        );
+        // A registration after that announces nothing more.
+        announce_registered_worktree(path, 9, Some(3));
+        assert!(recorder.take().is_empty());
     }
 }
 

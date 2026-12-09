@@ -64,6 +64,7 @@ import {
 import { restoreBlocksIntoEditor } from "@/components/chat/composer/composer-commands"
 import { buildEmbeddedReferenceUri } from "@/components/chat/composer/reference-uri"
 import { pairPastedFilesWithPaths } from "@/components/chat/composer/pasted-file-paths"
+import { textToInlineContent } from "@/components/chat/composer/plain-text-content"
 import type { RichComposerHandle } from "@/components/chat/composer/rich-composer"
 import {
   blobToBase64,
@@ -206,6 +207,15 @@ export interface ComposerAttachments {
   /** The image blocks for a send, in the encoding the agent accepts. Inline
    *  badge payloads are folded in by the caller's document walk. */
   imagePromptBlocks: () => PromptInputBlock[]
+  /** Attach a text snapshot under `name` at the caret (an extension's
+   *  attachment source, plan §8.5): an inline badge whose embedded `resource`
+   *  block is sent with the prompt, or — for an agent that takes no embedded
+   *  context — the name and text as literal prose. */
+  appendTextSnapshotAttachment: (snapshot: {
+    name: string
+    text: string
+    mimeType?: string | null
+  }) => void
 }
 
 export function useComposerAttachments({
@@ -1441,6 +1451,52 @@ export function useComposerAttachments({
     [imageAttachments, promptCapabilities]
   )
 
+  // An extension's attachment source hands over a text snapshot, not a file:
+  // it rides the path a path-less pasted file takes (an inline badge, its
+  // `resource` block held in `embeddedPayloadsRef` until send). The block's
+  // uri only names the snapshot (`codeg://attachment/<name>`); nothing reads
+  // it back. An agent that does not take embedded context gets the text as
+  // LITERAL prose instead (node by node, never parsed as HTML or as
+  // serialized references), headed by the name. Either goes in at the caret.
+  const appendTextSnapshotAttachment = useCallback(
+    (snapshot: { name: string; text: string; mimeType?: string | null }) => {
+      const editor = editorRef.current?.getEditor()
+      if (!editor) return
+      // At the caret, never over a selection: the editor keeps its selection
+      // while the "+" menu is open and while the snapshot is on its way.
+      editor.chain().setTextSelection(editor.state.selection.to).run()
+      if (promptCapabilities.embedded_context) {
+        insertFileReferences(
+          [
+            {
+              name: snapshot.name,
+              realBlock: {
+                type: "resource",
+                uri: `codeg://attachment/${encodeURIComponent(snapshot.name)}`,
+                mime_type: snapshot.mimeType ?? "text/plain",
+                text: snapshot.text,
+                blob: null,
+              },
+            },
+          ],
+          { atCaret: true }
+        )
+        return
+      }
+      const needsBreak = editorRef.current?.isEmpty() === false
+      editor
+        .chain()
+        .focus()
+        .insertContent(
+          textToInlineContent(
+            `${needsBreak ? "\n\n" : ""}${snapshot.name}\n${snapshot.text}`
+          )
+        )
+        .run()
+    },
+    [editorRef, insertFileReferences, promptCapabilities.embedded_context]
+  )
+
   return {
     attachments,
     setAttachments,
@@ -1474,5 +1530,6 @@ export function useComposerAttachments({
     removeAttachment,
     clearAttachments,
     imagePromptBlocks,
+    appendTextSnapshotAttachment,
   }
 }

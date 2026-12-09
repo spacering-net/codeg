@@ -1683,3 +1683,142 @@ fn a_plugin_item_says_its_update_on_the_wire() {
                 "suspended": true })
     );
 }
+
+// ─── Extensions (plan deltas D30) ───────────────────────────────────────
+
+/// The extension side as the check sees it: fixed official installs, and
+/// what it was handed.
+struct FakeExtensions {
+    official: Vec<Installed>,
+    applied: Mutex<Vec<Vec<SrnAnswer>>>,
+    /// How many times the self-installed checks were run.
+    self_checks: Mutex<usize>,
+}
+
+#[async_trait::async_trait]
+impl ExtensionUpdates for FakeExtensions {
+    async fn official_installs(&self) -> Vec<Installed> {
+        self.official.clone()
+    }
+
+    async fn apply_answers(&self, answers: Vec<SrnAnswer>) {
+        self.applied.lock().unwrap().push(answers);
+    }
+
+    async fn check_self_installed(&self) {
+        *self.self_checks.lock().unwrap() += 1;
+    }
+}
+
+#[tokio::test]
+async fn extension_official_installs_are_asked_with_the_other_kinds() {
+    let site = Site::start().await;
+    let sandbox = Sandbox::new();
+    let skill = id(1);
+    let extension = id(2);
+    sandbox.skills(&[("notes", &skill, 1)]);
+    site.says(
+        &skill,
+        Says::Public {
+            latest: 1,
+            status: "ok",
+        },
+    );
+    site.says(&extension, Says::Retired);
+    let fake = Arc::new(FakeExtensions {
+        official: vec![Installed {
+            id: extension.clone(),
+            revision: 3,
+        }],
+        applied: Mutex::default(),
+        self_checks: Mutex::default(),
+    });
+    let checker = sandbox.checker(&site).with_extension_updates(fake.clone());
+    checker.check_now(true).await.unwrap();
+
+    // One batch, the extension with the skill.
+    let requests = site.requests();
+    assert_eq!(requests.len(), 1);
+    let asked: BTreeSet<(String, u64)> = requests[0].iter().cloned().collect();
+    assert_eq!(
+        asked,
+        BTreeSet::from([(skill.clone(), 1), (extension.clone(), 3)])
+    );
+    // Only the extension's answer went to the extension guard.
+    {
+        let applied = fake.applied.lock().unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].len(), 1);
+        assert_eq!(
+            applied[0][0].asked,
+            Installed {
+                id: extension.clone(),
+                revision: 3,
+            }
+        );
+    }
+
+    // A check that got no answer hands nothing over.
+    site.fail_with(Some(StatusCode::SERVICE_UNAVAILABLE));
+    checker.check_now(true).await.unwrap();
+    assert_eq!(fake.applied.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn extension_updates_absent_changes_nothing() {
+    let site = Site::start().await;
+    let sandbox = Sandbox::new();
+    let skill = id(1);
+    sandbox.skills(&[("notes", &skill, 1)]);
+    site.says(
+        &skill,
+        Says::Public {
+            latest: 2,
+            status: "ok",
+        },
+    );
+    let checker = sandbox.checker(&site);
+    assert!(checker.extension_updates().is_none());
+    let updates = checker.check_now(true).await.unwrap();
+    assert_eq!(site.requests(), vec![vec![(skill.clone(), 1)]]);
+    let kept = sandbox.kept();
+    assert_eq!(kept.answers.len(), 1);
+    assert_eq!(kept.answers[0].id, skill);
+    assert_eq!(updates.items.len(), 1);
+}
+
+#[tokio::test]
+async fn switched_off_still_checks_self_installed_extensions() {
+    // D39 as revised: `CODEG_HARNESS=off` closes SRN only. The scheduler's
+    // look runs the self-installed extensions' checks and asks SRN nothing
+    // (not even about the official extensions).
+    let site = Site::start().await;
+    let sandbox = Sandbox::new();
+    sandbox.skills(&[("a", &id(1), 1)]);
+    let fake = Arc::new(FakeExtensions {
+        official: vec![Installed {
+            id: id(2),
+            revision: 3,
+        }],
+        applied: Mutex::default(),
+        self_checks: Mutex::default(),
+    });
+    let checker = sandbox
+        .checker_switched(&site, false)
+        .with_extension_updates(fake.clone());
+    let mut events = sandbox.events.subscribe();
+
+    checker.look().await;
+    checker.look().await;
+    assert_eq!(*fake.self_checks.lock().unwrap(), 2);
+
+    // The SRN side stays off.
+    assert_eq!(
+        checker.check_now(true).await.unwrap(),
+        HarnessUpdates::switched_off()
+    );
+    assert!(site.requests().is_empty());
+    assert!(fake.applied.lock().unwrap().is_empty());
+    assert!(!sandbox.paths.cache.exists());
+    assert!(drain(&mut events).is_empty());
+}

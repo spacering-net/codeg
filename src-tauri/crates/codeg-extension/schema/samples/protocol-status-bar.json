@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "method": "ui/statusBar",
+  "params": {
+    "id": "blocked",
+    "text": "2 blocked today",
+    "icon": "shield",
+    "tone": "warning",
+    "tooltip": "Commands blocked by Command Guard today"
+  }
+}

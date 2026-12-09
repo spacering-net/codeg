@@ -56,6 +56,21 @@ pub struct UsageReport {
     /// limit, and the window each hit — a failed turn's own reset time (plan
     /// §8). Newest last, a few at most.
     pub rejections: Vec<LimitHit>,
+    /// The extension and the source an extension's report comes from
+    /// (`source` is [`UsageSource::Extension`]); absent for every built-in
+    /// report, and then not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<ExtensionUsageOrigin>,
+}
+
+/// Which extension's which usage source a report comes from (extensions plan
+/// §8.5 "额度来源"): the frontend finds the source's title and icon by these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionUsageOrigin {
+    /// The extension instance (`acme.usage`, or `dev:acme.usage`).
+    pub instance: String,
+    /// The source's id in its manifest's `usageSources`.
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -86,6 +101,8 @@ pub enum UsageSource {
     #[serde(rename = "opencode")]
     OpenCode,
     Pi,
+    /// An extension's usage source (`UsageReport::extension` says which).
+    Extension,
 }
 
 impl UsageSource {
@@ -104,6 +121,7 @@ impl UsageSource {
             Self::Gemini => "gemini",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
+            Self::Extension => "extension",
         }
     }
 

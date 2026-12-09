@@ -5,7 +5,12 @@ import type {
   LiveMessage,
   ToolCallInfo,
 } from "@/contexts/acp-connections-context"
-import { getFolderConversation, getFolderConversationTurns } from "@/lib/api"
+import {
+  acpGetPromptOriginal,
+  getFolderConversation,
+  getFolderConversationTurns,
+} from "@/lib/api"
+import type { InstanceId } from "@/lib/extensions/types.gen"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import type {
   AgentExecutionStats,
@@ -13,8 +18,10 @@ import type {
   ContentBlock,
   ConversationTurnsPage,
   DbConversationDetail,
+  FeedbackRewrite,
   MessageTurn,
   PlanEntryInfo,
+  PromptOriginal,
   SessionStats,
   ToolCallStatus,
   TurnUsage,
@@ -299,6 +306,50 @@ export interface ConversationRuntimeSession {
    *  the time it got there). They stay on screen as before; an edit does not
    *  wait on them (`handleEditUserTurn`). */
   unsentOptimisticIds?: string[]
+  /** The extension that sent each prompt an extension sent (plan deltas D4),
+   *  by the prompt's message id. Live only. */
+  promptSenders?: ReadonlyMap<string, InstanceId>
+  /** The send id of each prompt an extension rewrote, by its message id
+   *  (plan §7.3 "display"). A reloaded turn carries its own (`send_id`). */
+  promptSendIds?: ReadonlyMap<string, string>
+  /** What is known of each rewritten prompt, by send id. */
+  promptRewrites?: ReadonlyMap<string, PromptRewriteRecord>
+}
+
+/** A prompt an extension rewrote, as this session knows it. */
+export interface PromptRewriteRecord {
+  /** The extensions that rewrote it, in chain order; empty while unknown. */
+  extensions: InstanceId[]
+  /** What the user sent: `undefined` until asked for, `null` when Codeg
+   *  holds no original for it (`acp_get_prompt_original` answered nothing). */
+  original?: string | null
+}
+
+/** What a `user_message` / `prompt_rewritten` echo says about where its
+ *  prompt came from and what happened to it (`appendViewerUserTurn`). */
+export interface ViewerUserTurnMarks {
+  /** Sent by this extension (`user_message.origin`, plan deltas D4). */
+  sentBy?: InstanceId | null
+  /** Rewritten by extensions (`prompt_rewritten`): the echo's blocks are the
+   *  approved display copy, which takes the place of the optimistic copy. */
+  rewrite?: { sendId: string; extensions: InstanceId[] } | null
+  /** The echo of a held prompt this client sent by its handle: the backend
+   *  may have admitted its original afresh, so the echo's blocks — what was
+   *  actually sent — take the place of the display copy shown meanwhile. */
+  replacesCopy?: boolean
+}
+
+/** The extension traces a user turn shows (`promptExtensionMarkOf`). */
+export interface PromptExtensionMark {
+  /** The extension that sent the prompt. */
+  sentBy: InstanceId | null
+  /** The extensions that rewrote it; `null` when it was not rewritten, or
+   *  when the rewrite cannot be found again (nothing is guessed). */
+  rewrittenBy: InstanceId[] | null
+  /** Its send id, to ask for the original by. */
+  sendId: string | null
+  /** The original, when it was asked for (see `PromptRewriteRecord`). */
+  original: string | null | undefined
 }
 
 interface ConversationRuntimeState {
@@ -461,6 +512,10 @@ type Action =
       type: "REMOVE_OPTIMISTIC_TURN"
       conversationId: number
       id: string
+      /** Also out of `localTurns`: a prompt the backend did not take (an
+       *  extension refused or held it) whose copy a turn completing
+       *  meanwhile (another client's) already promoted. */
+      alsoPromoted?: boolean
     }
   | {
       type: "TRUNCATE_AT_TURN"
@@ -486,6 +541,24 @@ type Action =
       type: "APPEND_VIEWER_USER_TURN"
       conversationId: number
       turn: MessageTurn
+      /** Extension traces the echo carries; absent on every echo before
+       *  extensions, which the reducer handles exactly as it always did. */
+      marks?: ViewerUserTurnMarks
+    }
+  | {
+      // `acp_get_prompt_original`'s answer for a rewritten prompt.
+      type: "SET_PROMPT_ORIGINAL"
+      conversationId: number
+      sendId: string
+      original: PromptOriginal | null
+    }
+  | {
+      // A mid-turn note an extension rewrote, steered into the running turn:
+      // its mark, on the user turn the live message shows it as.
+      type: "SET_STEER_REWRITE"
+      conversationId: number
+      noteId: string
+      rewrite: FeedbackRewrite
     }
   | {
       type: "SET_LIVE_MESSAGE"
@@ -776,6 +849,9 @@ interface BuiltStreamingTurns {
 interface StreamingGroup {
   role: "assistant" | "user" | "system"
   blocks: MessageTurn["blocks"]
+  /** Overrides the positional id: a mid-turn steered message is the turn
+   *  `steeredTurnId` names, so its extension mark can find it. */
+  id?: string
   /**
    * Overrides the live message's start for this group. Only a `user` group sets
    * it, to the instant the message was actually sent (the note's `created_at`)
@@ -1139,6 +1215,12 @@ function mainProseContinuations(
 /** Prefix of every turn id minted from a live message below. */
 const LIVE_TURN_ID_PREFIX = "live-"
 
+/** The id of the user turn a live message shows mid-turn note `noteId` as
+ *  (a native steer), in runtime session `conversationId`. */
+export function steeredTurnId(conversationId: number, noteId: string): string {
+  return `${LIVE_TURN_ID_PREFIX}${conversationId}-steer-${noteId}`
+}
+
 /**
  * True for a turn this client streamed itself, which therefore has no name in
  * the agent's transcript yet. The backend cannot resolve such an id against its
@@ -1421,6 +1503,7 @@ export function buildStreamingTurnsFromLiveMessage(
     if (block.type === "steering") {
       groups.push({
         role: "user",
+        id: steeredTurnId(conversationId, block.id),
         // `blocks` is what the user actually sent and wins whenever it is
         // there; `text` is the composer's display form, which collapses
         // attachments into words, so falling back to it for a draft that had
@@ -1715,9 +1798,10 @@ export function buildStreamingTurnsFromLiveMessage(
     .filter((group) => group.blocks.length > 0)
     .map((group, i) => ({
       id:
-        i === 0
+        group.id ??
+        (i === 0
           ? `${LIVE_TURN_ID_PREFIX}${conversationId}-${liveMessage.id}`
-          : `${LIVE_TURN_ID_PREFIX}${conversationId}-${liveMessage.id}-${i}`,
+          : `${LIVE_TURN_ID_PREFIX}${conversationId}-${liveMessage.id}-${i}`),
       role: group.role,
       blocks: group.blocks,
       timestamp: group.timestamp ?? timestamp,
@@ -2295,6 +2379,155 @@ function userTurnContentKey(turn: MessageTurn): string {
       }
     })
   )
+}
+
+function sameInstanceIds(
+  a: readonly InstanceId[],
+  b: readonly InstanceId[]
+): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i])
+}
+
+/**
+ * `session` with the extension traces of prompt `messageId` recorded; the
+ * very same object when they add nothing (so an echo repeated changes
+ * nothing).
+ */
+function withPromptMarks(
+  session: ConversationRuntimeSession,
+  messageId: string,
+  marks: ViewerUserTurnMarks | undefined
+): ConversationRuntimeSession {
+  if (!marks) return session
+  let next = session
+  const sentBy = marks.sentBy
+  if (sentBy && session.promptSenders?.get(messageId) !== sentBy) {
+    const senders = new Map<string, InstanceId>(session.promptSenders ?? [])
+    senders.set(messageId, sentBy)
+    next = { ...next, promptSenders: senders }
+  }
+  const rewrite = marks.rewrite
+  if (rewrite) {
+    if (session.promptSendIds?.get(messageId) !== rewrite.sendId) {
+      const sendIds = new Map<string, string>(session.promptSendIds ?? [])
+      sendIds.set(messageId, rewrite.sendId)
+      next = { ...next, promptSendIds: sendIds }
+    }
+    const known = session.promptRewrites?.get(rewrite.sendId)
+    if (!known || !sameInstanceIds(known.extensions, rewrite.extensions)) {
+      const rewrites = new Map<string, PromptRewriteRecord>(
+        session.promptRewrites ?? []
+      )
+      rewrites.set(rewrite.sendId, {
+        ...known,
+        extensions: rewrite.extensions,
+      })
+      next = { ...next, promptRewrites: rewrites }
+    }
+  }
+  return next
+}
+
+/**
+ * Show `blocks` (a rewritten prompt's approved display copy) in place of the
+ * live copy of user turn `id` (plan deltas D46). Only the turns this client
+ * holds in memory: a persisted turn already is what the agent got. The very
+ * same object when nothing differs.
+ */
+function withRewrittenUserTurn(
+  session: ConversationRuntimeSession,
+  id: string,
+  blocks: ContentBlock[]
+): ConversationRuntimeSession {
+  const key = userTurnContentKey({ id, role: "user", blocks, timestamp: "" })
+  const swap = (turns: MessageTurn[]): MessageTurn[] => {
+    let changed = false
+    const next = turns.map((turn) => {
+      if (turn.id !== id || turn.role !== "user") return turn
+      if (userTurnContentKey(turn) === key) return turn
+      changed = true
+      return { ...turn, blocks }
+    })
+    return changed ? next : turns
+  }
+  const optimisticTurns = swap(session.optimisticTurns)
+  const localTurns = swap(session.localTurns)
+  if (
+    optimisticTurns === session.optimisticTurns &&
+    localTurns === session.localTurns
+  ) {
+    return session
+  }
+  return { ...session, optimisticTurns, localTurns }
+}
+
+/** What the copies of the user turn `turnId` held by a runtime session say
+ *  about extensions. The same turn can be held twice — the persisted copy
+ *  the timeline shows and a same-id optimistic one — and only the persisted
+ *  copy carries what the history kept (its send id, appended text), so each
+ *  field comes from the first copy that has it, persisted first. */
+export function userTurnExtensionFieldsOf(
+  session:
+    | Pick<
+        ConversationRuntimeSession,
+        "detail" | "localTurns" | "optimisticTurns"
+      >
+    | null
+    | undefined,
+  turnId: string
+): {
+  sendId: string | null
+  appended: MessageTurn["extension_appended"]
+} {
+  if (!session) return { sendId: null, appended: undefined }
+  const isIt = (turn: MessageTurn) => turn.id === turnId && turn.role === "user"
+  const copies = [
+    session.detail?.turns.find(isIt),
+    session.localTurns.find(isIt),
+    session.optimisticTurns.find(isIt),
+  ]
+  let sendId: string | null = null
+  let appended: MessageTurn["extension_appended"] = undefined
+  for (const turn of copies) {
+    if (!turn) continue
+    sendId ??= turn.send_id ?? null
+    if (!appended?.length && turn.extension_appended?.length) {
+      appended = turn.extension_appended
+    }
+  }
+  return { sendId, appended }
+}
+
+/**
+ * The extension traces of a user turn: the extension that sent it (live
+ * only), and the extensions that rewrote it — by the send id the reloaded
+ * turn carries, else by the one its live echo named. A rewrite whose
+ * extensions are not known (an original Codeg cannot find) shows no mark.
+ * `null` when there is nothing to show.
+ */
+export function promptExtensionMarkOf(
+  session:
+    | Pick<
+        ConversationRuntimeSession,
+        "promptSenders" | "promptSendIds" | "promptRewrites"
+      >
+    | null
+    | undefined,
+  turn: Pick<MessageTurn, "id" | "send_id">
+): PromptExtensionMark | null {
+  if (!session) return null
+  const sentBy = session.promptSenders?.get(turn.id) ?? null
+  const sendId = turn.send_id ?? session.promptSendIds?.get(turn.id) ?? null
+  const record = sendId ? session.promptRewrites?.get(sendId) : undefined
+  const rewrittenBy =
+    record && record.extensions.length > 0 ? record.extensions : null
+  if (!sentBy && !rewrittenBy) return null
+  return {
+    sentBy,
+    rewrittenBy,
+    sendId: rewrittenBy ? sendId : null,
+    original: rewrittenBy ? record?.original : undefined,
+  }
 }
 
 /**
@@ -3203,10 +3436,27 @@ function reducer(
       const remaining = current.optimisticTurns.filter(
         (t) => t.id !== action.id
       )
+      const promoted = action.alsoPromoted
+        ? current.localTurns.filter(
+            (t) => !(t.id === action.id && t.role === "user")
+          )
+        : current.localTurns
+      const removedOptimistic =
+        remaining.length !== current.optimisticTurns.length
       // Not found → no-op (avoid a needless re-render / identity change).
-      if (remaining.length === current.optimisticTurns.length) return state
+      if (!removedOptimistic && promoted.length === current.localTurns.length)
+        return state
+      if (!removedOptimistic) {
+        return updateSessionInState(state, action.conversationId, (s) => ({
+          ...s,
+          localTurns: promoted,
+        }))
+      }
       return updateSessionInState(state, action.conversationId, (s) => ({
         ...s,
+        ...(promoted.length !== current.localTurns.length
+          ? { localTurns: promoted }
+          : {}),
         optimisticTurns: remaining,
         unsentOptimisticIds: s.unsentOptimisticIds?.filter(
           (id) => id !== action.id
@@ -3243,6 +3493,22 @@ function reducer(
               batchBoundaryIndex: capture.boundaryIndex,
               batchBoundaryPrefixHash: capture.boundaryHash,
             }))
+      // An echo that carries extension traces (plan deltas D4, D46) records
+      // them, and a rewrite's display copy takes the place of the copy on
+      // screen. Every other echo goes exactly the way it always did, and a
+      // trace already recorded changes nothing (`captureOnly` again).
+      const marks = action.marks
+      const captureMarked = (
+        marked: ConversationRuntimeSession
+      ): ConversationRuntimeState =>
+        marked === current
+          ? captureOnly()
+          : updateSessionInState(state, action.conversationId, () => ({
+              ...marked,
+              historyAssistantBaseline: capture.baseline,
+              batchBoundaryIndex: capture.boundaryIndex,
+              batchBoundaryPrefixHash: capture.boundaryHash,
+            }))
       // EXACT-id dedup (not a heuristic): the sender's OWN optimistic turn
       // shares this id — the UI threaded its optimistic turn id to the backend,
       // which echoed it as the `user_message` message_id — so the sender drops
@@ -3271,7 +3537,13 @@ function reducer(
         (current.detail?.turns.some((t) => t.id === id && t.role === "user") ??
           false)
       ) {
-        return captureOnly()
+        if (!marks) return captureOnly()
+        const marked = withPromptMarks(current, id, marks)
+        return captureMarked(
+          marks.rewrite || marks.replacesCopy
+            ? withRewrittenUserTurn(marked, id, action.turn.blocks)
+            : marked
+        )
       }
       // CONTENT dedup against persisted history. The exact-id guard above is
       // blind to the prompt once the agent has written it to its JSONL
@@ -3310,7 +3582,7 @@ function reducer(
         lastPersisted?.role === "user" &&
         userTurnContentKey(lastPersisted) === userTurnContentKey(action.turn)
       ) {
-        return captureOnly()
+        return captureMarked(withPromptMarks(current, id, marks))
       }
       // Append as an optimistic turn so it flows through the EXISTING promotion
       // (COMPLETE_TURN → localTurns) and reset-on-fetch machinery, identical to
@@ -3319,11 +3591,67 @@ function reducer(
       // detail fetch should cleanly replace the synthesized turn with persisted
       // truth (awaiting_persist would preserve it and risk a duplicate).
       return updateSessionInState(state, action.conversationId, (s) => ({
-        ...s,
+        ...withPromptMarks(s, id, marks),
         optimisticTurns: [...s.optimisticTurns, action.turn],
         historyAssistantBaseline: capture.baseline,
         batchBoundaryIndex: capture.boundaryIndex,
         batchBoundaryPrefixHash: capture.boundaryHash,
+      }))
+    }
+
+    case "SET_PROMPT_ORIGINAL": {
+      const current = state.byConversationId.get(action.conversationId)
+      if (!current) return state
+      const known = current.promptRewrites?.get(action.sendId)
+      const answer = action.original
+      // The live echo's extensions stand if the answer names none; with no
+      // answer, a reloaded turn stays without extensions — and without a mark.
+      const extensions =
+        answer && answer.extensions.length > 0
+          ? answer.extensions
+          : (known?.extensions ?? [])
+      const original = answer ? answer.original : null
+      if (
+        known &&
+        known.original === original &&
+        sameInstanceIds(known.extensions, extensions)
+      ) {
+        return state
+      }
+      const rewrites = new Map<string, PromptRewriteRecord>(
+        current.promptRewrites ?? []
+      )
+      rewrites.set(action.sendId, { extensions, original })
+      return updateSessionInState(state, action.conversationId, (s) => ({
+        ...s,
+        promptRewrites: rewrites,
+      }))
+    }
+
+    case "SET_STEER_REWRITE": {
+      const current = state.byConversationId.get(action.conversationId)
+      if (!current) return state
+      const turnId = steeredTurnId(action.conversationId, action.noteId)
+      const { send_id: sendId, extensions, original } = action.rewrite
+      const known = current.promptRewrites?.get(sendId)
+      if (
+        current.promptSendIds?.get(turnId) === sendId &&
+        known &&
+        known.original === original &&
+        sameInstanceIds(known.extensions, extensions)
+      ) {
+        return state
+      }
+      const sendIds = new Map<string, string>(current.promptSendIds ?? [])
+      sendIds.set(turnId, sendId)
+      const rewrites = new Map<string, PromptRewriteRecord>(
+        current.promptRewrites ?? []
+      )
+      rewrites.set(sendId, { extensions, original })
+      return updateSessionInState(state, action.conversationId, (s) => ({
+        ...s,
+        promptSendIds: sendIds,
+        promptRewrites: rewrites,
       }))
     }
 
@@ -3640,7 +3968,12 @@ export interface RuntimeActions {
     turn: MessageTurn,
     turnToken: string
   ) => void
-  removeOptimisticTurn: (conversationId: number, id: string) => void
+  /** `opts.alsoPromoted`: see `REMOVE_OPTIMISTIC_TURN`. */
+  removeOptimisticTurn: (
+    conversationId: number,
+    id: string,
+    opts?: { alsoPromoted?: boolean }
+  ) => void
   /** Drop the edited message and every turn after it from the view
    *  (`TRUNCATE_AT_TURN`): what its rewind cut from the agent's session.
    *  Returns whether the message was found to cut at. */
@@ -3658,7 +3991,27 @@ export interface RuntimeActions {
       staleLiveTurnIds: string[]
     }
   ) => boolean
-  appendViewerUserTurn: (conversationId: number, turn: MessageTurn) => void
+  /** A `user_message` / `prompt_rewritten` echo of a prompt; `marks` are
+   *  its extension traces (see `ViewerUserTurnMarks`). */
+  appendViewerUserTurn: (
+    conversationId: number,
+    turn: MessageTurn,
+    marks?: ViewerUserTurnMarks
+  ) => void
+  /**
+   * Ask the backend for the original of rewritten prompt `sendId` ("view
+   * original"; on a reload, also what tells which extensions rewrote it).
+   * Once per send id; a failure leaves it unknown, to ask again later.
+   */
+  loadPromptOriginal: (conversationId: number, sendId: string) => Promise<void>
+  /** A mid-turn note an extension rewrote (`feedback_submitted` with a
+   *  `rewrite`), steered into the running turn: marks the user turn it shows
+   *  as, with the original the note carries (it has no stored one). */
+  noteSteerRewrite: (
+    conversationId: number,
+    noteId: string,
+    rewrite: FeedbackRewrite
+  ) => void
   applyBackgroundActivity: (
     conversationId: number,
     turns: MessageTurn[],
@@ -4791,6 +5144,41 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     return getFolderConversation(fetchId, { tailTurns: TAIL_TURNS_DEFAULT })
   }
 
+  /** `${row id}:${send id}` of each original being asked for. */
+  const promptOriginalRequests = new Set<string>()
+  const loadPromptOriginal = async (
+    conversationId: number,
+    sendId: string
+  ): Promise<void> => {
+    const session = get().byConversationId.get(conversationId)
+    if (!session) return
+    if (session.promptRewrites?.get(sendId)?.original !== undefined) return
+    // The row the original is kept under: a draft's session is keyed by its
+    // virtual id until the row exists.
+    const rowId =
+      session.dbConversationId ?? (conversationId > 0 ? conversationId : null)
+    if (rowId == null) return
+    const key = `${rowId}:${sendId}`
+    if (promptOriginalRequests.has(key)) return
+    promptOriginalRequests.add(key)
+    try {
+      const original = await acpGetPromptOriginal(rowId, sendId)
+      dispatch({
+        type: "SET_PROMPT_ORIGINAL",
+        conversationId,
+        sendId,
+        original: original ?? null,
+      })
+    } catch (error) {
+      console.error(
+        "[ConversationRuntime] load prompt original:",
+        toErrorMessage(error)
+      )
+    } finally {
+      promptOriginalRequests.delete(key)
+    }
+  }
+
   const fetchDetail = (conversationId: number): void => {
     const session = get().byConversationId.get(conversationId)
     if (session?.detail || session?.detailLoading) return
@@ -5532,8 +5920,17 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         turn,
         turnToken,
       }),
-    removeOptimisticTurn: (conversationId, id) =>
-      dispatch({ type: "REMOVE_OPTIMISTIC_TURN", conversationId, id }),
+    removeOptimisticTurn: (conversationId, id, opts) =>
+      dispatch(
+        opts?.alsoPromoted
+          ? {
+              type: "REMOVE_OPTIMISTIC_TURN",
+              conversationId,
+              id,
+              alsoPromoted: true,
+            }
+          : { type: "REMOVE_OPTIMISTIC_TURN", conversationId, id }
+      ),
     markOptimisticUnsent: (conversationId, id) =>
       dispatch({ type: "MARK_OPTIMISTIC_UNSENT", conversationId, id }),
     truncateAtTurn: (conversationId, cut) => {
@@ -5561,8 +5958,20 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       })
       return true
     },
-    appendViewerUserTurn: (conversationId, turn) =>
-      dispatch({ type: "APPEND_VIEWER_USER_TURN", conversationId, turn }),
+    appendViewerUserTurn: (conversationId, turn, marks) =>
+      dispatch(
+        marks
+          ? { type: "APPEND_VIEWER_USER_TURN", conversationId, turn, marks }
+          : { type: "APPEND_VIEWER_USER_TURN", conversationId, turn }
+      ),
+    loadPromptOriginal,
+    noteSteerRewrite: (conversationId, noteId, rewrite) =>
+      dispatch({
+        type: "SET_STEER_REWRITE",
+        conversationId,
+        noteId,
+        rewrite,
+      }),
     applyBackgroundActivity: (conversationId, turns, watermark) =>
       dispatch({
         type: "APPLY_BACKGROUND_ACTIVITY",

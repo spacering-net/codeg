@@ -1,0 +1,36 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "api": {
+      "major": 1,
+      "minor": 0
+    },
+    "codegVersion": "0.53.0",
+    "extension": {
+      "id": "acme.jira",
+      "instance": "acme.jira",
+      "activation": "a-migrate-1",
+      "name": "Jira",
+      "version": "2.0.0",
+      "dataDir": "/home/me/.local/share/codeg/extensions/data/acme.jira"
+    },
+    "grantedCapabilities": [
+      "conversations:read"
+    ],
+    "settings": {
+      "team": "a"
+    },
+    "setSecretKeys": [
+      "token"
+    ],
+    "secretSettingKeys": [
+      "token",
+      "webhook"
+    ],
+    "locale": "zh-CN",
+    "platform": "darwin-aarch64",
+    "mode": "migrate"
+  }
+}

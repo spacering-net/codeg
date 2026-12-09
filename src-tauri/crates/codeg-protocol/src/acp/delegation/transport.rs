@@ -538,6 +538,115 @@ pub enum BrokerMessage {
     /// dropping the assistant's options and instructions. That is why the
     /// companion asks before it forwards one (`AssistantSupport`).
     Ping,
+    /// The extension tools bound to this launch's token (§7.7 of the
+    /// extensions plan), for the companion's `tools/list`. Answered with an
+    /// [`ExtensionToolList`]: an empty list for an unknown token, a launch
+    /// that was bound no tools, or a caller whose agent hosts its own tools —
+    /// never an error, like [`Self::ListAssistants`].
+    ListExtensionTools(BrokerListExtensionToolsRequest),
+    /// One call of an extension tool by its model-facing name. Answered with
+    /// an [`ExtensionToolCallOutcome`]. The host may take up to its own call
+    /// timeout (30 s) to answer; closing the connection before that cancels
+    /// the call, exactly like [`Self::CancelExtensionTool`].
+    CallExtensionTool(BrokerCallExtensionToolRequest),
+    /// Cancel an in-flight [`Self::CallExtensionTool`] by the
+    /// `external_handle` it was sent with. Fire-and-forget: acknowledged with
+    /// `Value::Null` whether or not the call was still running.
+    CancelExtensionTool(BrokerCancelExtensionToolRequest),
+}
+
+/// What every extension tool name starts with (`ext_<name>__<tool_id>`). No
+/// built-in companion tool does, so the companion routes the whole namespace
+/// to the host.
+pub const EXTENSION_TOOL_NAME_PREFIX: &str = "ext_";
+
+/// The `--features` word that tells the companion its launch has extension
+/// tools: it then lists them ([`BrokerMessage::ListExtensionTools`]) and routes
+/// calls of their names to the host. The host adds it only for a launch it
+/// bound tools to; a companion that does not know the word ignores it.
+pub const EXTENSION_TOOLS_FEATURE: &str = "extension_tools";
+
+/// See [`BrokerMessage::ListExtensionTools`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerListExtensionToolsRequest {
+    pub token: String,
+}
+
+/// See [`BrokerMessage::CallExtensionTool`]. Like
+/// [`BrokerPersonalAgentRequest`], one message serves every extension tool:
+/// the companion only checks the call's shape, and the host resolves `tool`
+/// against the mapping it bound to `token` when it injected the companion, so a
+/// name is never looked up in whatever happens to be active now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerCallExtensionToolRequest {
+    pub token: String,
+    /// The model-facing name exactly as [`ExtensionToolDescriptor::name`]
+    /// listed it (`ext_<name>__<tool_id>`, normalized).
+    pub tool: String,
+    /// Raw `arguments` from the MCP `tools/call`. The host validates them
+    /// against the tool's declared input schema before the extension sees
+    /// them.
+    #[serde(default)]
+    pub arguments: Value,
+    /// Companion-minted id of this call (one per `tools/call`), the key a
+    /// [`BrokerCancelExtensionToolRequest`] names it by.
+    pub external_handle: String,
+}
+
+/// See [`BrokerMessage::CancelExtensionTool`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokerCancelExtensionToolRequest {
+    pub token: String,
+    pub external_handle: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// One extension tool as the companion lists it to the model. The fields map
+/// one to one onto an MCP `tools/list` entry (`name`, `description`,
+/// `inputSchema`, `outputSchema`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionToolDescriptor {
+    /// `ext_<name>__<tool_id>` after the MCP name rules, with a hash suffix
+    /// when two extensions would otherwise collide. Unique within a launch.
+    pub name: String,
+    /// The manifest's description, resolved to one language.
+    pub description: String,
+    /// The declared input JSON Schema (an object schema).
+    pub input_schema: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
+}
+
+/// The answer to [`BrokerMessage::ListExtensionTools`], carried in
+/// [`BrokerResponse::outcome`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExtensionToolList {
+    #[serde(default)]
+    pub tools: Vec<ExtensionToolDescriptor>,
+}
+
+/// The answer to [`BrokerMessage::CallExtensionTool`], carried in
+/// [`BrokerResponse::outcome`]. Every arm is something the model reads and can
+/// act on, so none of them is a broker error.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ExtensionToolCallOutcome {
+    /// The extension answered. A string result is `text` as is; an object
+    /// result is its JSON text in `text` and the object in `structured`.
+    Completed {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        structured: Option<Value>,
+    },
+    /// The call reached the extension and failed there: it returned an
+    /// error, timed out, or answered with output its schema refuses.
+    Failed { message: String },
+    /// The call never reached the extension: unknown token or tool, input
+    /// that fails the declared schema, a caller whose agent hosts its own
+    /// tools, or an activation that is no longer the one the tool was bound
+    /// to ("the extension was disabled; start a new session").
+    Refused { reason: String },
 }
 
 /// See [`BrokerMessage::ListAssistants`].
@@ -1011,6 +1120,41 @@ pub async fn client_list_assistants_round_trip(
     message_round_trip(socket_path, &BrokerMessage::ListAssistants(req.clone())).await
 }
 
+/// Fetch this launch's extension tools and read back the serialized
+/// [`ExtensionToolList`] (see [`BrokerMessage::ListExtensionTools`]).
+pub async fn client_list_extension_tools_round_trip(
+    socket_path: &str,
+    req: &BrokerListExtensionToolsRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::ListExtensionTools(req.clone())).await
+}
+
+/// Dispatch one extension tool call and read back the serialized
+/// [`ExtensionToolCallOutcome`]. Dropping the future closes the connection,
+/// which the host takes as a cancel of the call.
+pub async fn client_call_extension_tool_round_trip(
+    socket_path: &str,
+    req: &BrokerCallExtensionToolRequest,
+) -> io::Result<BrokerResponse> {
+    message_round_trip(socket_path, &BrokerMessage::CallExtensionTool(req.clone())).await
+}
+
+/// Fire-and-forget cancel of an extension tool call (see
+/// [`BrokerMessage::CancelExtensionTool`]): one round trip with no liveness
+/// check, like [`client_cancel`]. The (always-null) answer is read so the
+/// listener can flush before the socket drops; best effort for the caller.
+pub async fn client_cancel_extension_tool(
+    socket_path: &str,
+    req: &BrokerCancelExtensionToolRequest,
+) -> io::Result<()> {
+    raw_round_trip(
+        socket_path,
+        &BrokerMessage::CancelExtensionTool(req.clone()),
+    )
+    .await
+    .map(drop)
+}
+
 /// Total budget for `open()` retries on Windows named pipes. Has to be
 /// short enough that it nests comfortably inside the companion's
 /// `BROKER_CANCEL_BUDGET` (500 ms) — leaving ≥ 300 ms for the actual
@@ -1194,6 +1338,140 @@ mod tests {
                 assert_eq!(req.reason.as_deref(), Some("user requested"));
             }
             other => panic!("expected Cancel variant, got {other:?}"),
+        }
+    }
+
+    /// The three extension-tool messages are appended variants: their tags are
+    /// new, and every existing variant keeps its wire form.
+    #[test]
+    fn extension_tool_messages_have_their_own_tags() {
+        let list = BrokerMessage::ListExtensionTools(BrokerListExtensionToolsRequest {
+            token: "tok".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            json!({ "kind": "list_extension_tools", "token": "tok" })
+        );
+        let call = BrokerMessage::CallExtensionTool(BrokerCallExtensionToolRequest {
+            token: "tok".into(),
+            tool: "ext_board__search".into(),
+            arguments: json!({ "q": "bug" }),
+            external_handle: "h1".into(),
+        });
+        assert_eq!(
+            serde_json::to_value(&call).unwrap(),
+            json!({
+                "kind": "call_extension_tool",
+                "token": "tok",
+                "tool": "ext_board__search",
+                "arguments": { "q": "bug" },
+                "external_handle": "h1"
+            })
+        );
+        let cancel = BrokerMessage::CancelExtensionTool(BrokerCancelExtensionToolRequest {
+            token: "tok".into(),
+            external_handle: "h1".into(),
+            reason: None,
+        });
+        assert_eq!(
+            serde_json::to_value(&cancel).unwrap(),
+            json!({ "kind": "cancel_extension_tool", "token": "tok", "external_handle": "h1" })
+        );
+        // An older tag still decodes to the variant it always did.
+        let ping: BrokerMessage = serde_json::from_value(json!({ "kind": "ping" })).unwrap();
+        assert!(matches!(ping, BrokerMessage::Ping));
+    }
+
+    #[tokio::test]
+    async fn extension_tool_call_round_trip_in_memory() {
+        let (mut a, mut b) = duplex(8 * 1024);
+        let msg = BrokerMessage::CallExtensionTool(BrokerCallExtensionToolRequest {
+            token: "tok".into(),
+            tool: "ext_board__search".into(),
+            arguments: json!({ "q": "bug" }),
+            external_handle: "h1".into(),
+        });
+        write_frame(&mut a, &msg).await.unwrap();
+        let got: BrokerMessage = read_frame(&mut b).await.unwrap();
+        match got {
+            BrokerMessage::CallExtensionTool(req) => {
+                assert_eq!(req.token, "tok");
+                assert_eq!(req.tool, "ext_board__search");
+                assert_eq!(req.arguments["q"], "bug");
+                assert_eq!(req.external_handle, "h1");
+            }
+            other => panic!("expected CallExtensionTool variant, got {other:?}"),
+        }
+        // `arguments` is optional on the wire, like the personal-agent call's.
+        let bare: BrokerMessage = serde_json::from_value(json!({
+            "kind": "call_extension_tool",
+            "token": "tok",
+            "tool": "ext_board__search",
+            "external_handle": "h2"
+        }))
+        .unwrap();
+        match bare {
+            BrokerMessage::CallExtensionTool(req) => assert!(req.arguments.is_null()),
+            other => panic!("expected CallExtensionTool variant, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extension_tool_answers_have_stable_shapes() {
+        let list = ExtensionToolList {
+            tools: vec![ExtensionToolDescriptor {
+                name: "ext_board__search".into(),
+                description: "Search issues".into(),
+                input_schema: json!({ "type": "object" }),
+                output_schema: None,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&list).unwrap(),
+            json!({ "tools": [{
+                "name": "ext_board__search",
+                "description": "Search issues",
+                "input_schema": { "type": "object" }
+            }] })
+        );
+        // A missing list reads as no tools.
+        assert_eq!(
+            serde_json::from_value::<ExtensionToolList>(json!({})).unwrap(),
+            ExtensionToolList::default()
+        );
+        for (outcome, wire) in [
+            (
+                ExtensionToolCallOutcome::Completed {
+                    text: "3 issues".into(),
+                    structured: None,
+                },
+                json!({ "status": "completed", "text": "3 issues" }),
+            ),
+            (
+                ExtensionToolCallOutcome::Completed {
+                    text: "{\"n\":3}".into(),
+                    structured: Some(json!({ "n": 3 })),
+                },
+                json!({ "status": "completed", "text": "{\"n\":3}", "structured": { "n": 3 } }),
+            ),
+            (
+                ExtensionToolCallOutcome::Failed {
+                    message: "timed out".into(),
+                },
+                json!({ "status": "failed", "message": "timed out" }),
+            ),
+            (
+                ExtensionToolCallOutcome::Refused {
+                    reason: "extension disabled".into(),
+                },
+                json!({ "status": "refused", "reason": "extension disabled" }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&outcome).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<ExtensionToolCallOutcome>(wire).unwrap(),
+                outcome
+            );
         }
     }
 

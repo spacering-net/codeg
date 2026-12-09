@@ -38,8 +38,9 @@ use super::dispatch::{work_of, RoundOf, NO_TURN};
 use super::engine::{enum_str, steering_answers_folded_input, PersonalAgentEngine};
 use super::ledger::{self, FollowupDelivery, OpOutcome, SendTarget};
 use crate::acp::error::AcpError;
-use crate::acp::feedback::{FeedbackStatus, MAX_FEEDBACK_CHARS};
-use crate::acp::types::PromptInputBlock;
+use crate::acp::feedback::{FeedbackStatus, FeedbackSubmitOutcome, MAX_FEEDBACK_CHARS};
+use crate::acp::prompt_admission::PromptSource;
+use crate::acp::types::{PromptHandle, PromptInputBlock, PromptSendOutcome};
 use crate::db::entities::personal_agent_dispatch::{self as dispatch_entity, DispatchMode, DispatchState};
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::service::personal_agent_service as svc;
@@ -128,6 +129,9 @@ pub(super) struct PendingPaGuide {
     /// The turn that asked for it: the next turn runs for it, as a follow-up
     /// round would.
     batch: Option<i32>,
+    /// The one-shot handle its steer's admission left when the steer was
+    /// rerouted (extensions on, plan §7.3): the next turn supersedes it.
+    handle: Option<PromptHandle>,
     done: oneshot::Sender<Result<(), Refused>>,
 }
 
@@ -404,6 +408,9 @@ impl PersonalAgentEngine {
             && steering_answers_folded_input(info.as_ref())
             && text.trim().chars().count() <= MAX_FEEDBACK_CHARS
             && !(crate::acp::registry::steering_waits_out_open_permission(work.agent_type) && asking);
+        // The steer's admission handle when it was rerouted: the next turn
+        // below supersedes it (plan §7.3).
+        let mut rerouted_handle = None;
         if steer {
             if !self
                 .set_send_target(op_id, |t| t.delivery = Some(FollowupDelivery::Steer))
@@ -426,13 +433,20 @@ impl PersonalAgentEngine {
             // backstop wait for it.
             let steered = tokio::time::timeout(
                 STEER_WAIT,
-                self.manager
-                    .submit_feedback_for_turn(&conn_id, text.clone(), Some(wire), Some(turn)),
+                self.manager.submit_feedback_for_turn(
+                    &conn_id,
+                    text.clone(),
+                    Some(wire),
+                    Some(turn),
+                    PromptSource::assistant(),
+                ),
             )
             .await
             .unwrap_or_else(|_| Err(AcpError::protocol("the agent did not answer the steer".to_string())));
             match steered {
-                Ok(item) if item.status == FeedbackStatus::Delivered => {
+                Ok(FeedbackSubmitOutcome::Submitted { item })
+                    if item.status == FeedbackStatus::Delivered =>
+                {
                     let _ = svc::op_received(&self.db.conn, op_id, ledger::observed("steer")).await;
                     self.set_live(op_id, false).await;
                     self.after_op(op_id, &OpOutcome::Committed).await;
@@ -440,7 +454,15 @@ impl PersonalAgentEngine {
                     return Ok(Guided::Steered);
                 }
                 // Not taken, nothing written: as the next turn, below.
+                Ok(FeedbackSubmitOutcome::Rerouted(reroute)) => rerouted_handle = reroute.handle,
                 Err(AcpError::NoActiveTurn | AcpError::FeedbackDisabled | AcpError::InvalidFeedback(_)) => {}
+                // An extension refused it before it went anywhere.
+                Ok(FeedbackSubmitOutcome::Denied(denial)) => {
+                    release_slot(&conn_id, &slot_arc, &slot).await;
+                    return Err(Refused::not_moved(
+                        AcpError::PromptDenied(denial.reason).to_string(),
+                    ));
+                }
                 other => {
                     let why = match other {
                         Err(e) => e.to_string(),
@@ -478,6 +500,7 @@ impl PersonalAgentEngine {
             text,
             blocks,
             batch,
+            handle: rerouted_handle,
             done,
         });
         if slot.interrupt != Some(turn) {
@@ -703,8 +726,10 @@ impl PersonalAgentEngine {
                 Some(g.op_id.clone()),
                 vec![PromptInputBlock::Text { text: frame }],
                 receipt,
+                PromptSource::assistant().superseding(g.handle.clone()),
             )
-            .await;
+            .await
+            .and_then(PromptSendOutcome::into_result);
         match sent {
             Ok(_) => {
                 self.reopen_item(id, &g.op_id).await;

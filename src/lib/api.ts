@@ -23,6 +23,14 @@ import {
 import { TurnBusyError, isTurnInProgressRejection } from "./turn-busy"
 import { asRewindRefusedError } from "./rewind-refused"
 import { asConversationMovedError } from "./conversation-moved"
+import {
+  admittedOrThrow,
+  feedbackItemOrThrow,
+  permissionAnswerOrThrow,
+  readFeedbackOutcome,
+  readPermissionSettlement,
+  readPromptOutcome,
+} from "./extensions/acp-compat"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -132,6 +140,12 @@ import type {
   ConversationConnectionInfo,
   LiveSessionSnapshot,
   FeedbackItem,
+  FeedbackSubmitOutcome,
+  PermissionSettlement,
+  PromptHandle,
+  PromptOriginal,
+  PromptReroute,
+  PromptSendOutcome,
   QuestionAnswer,
   PlanApprovalAnswer,
   AcpAgentInfo,
@@ -412,6 +426,53 @@ export interface PromptRewindTarget {
   text: string
 }
 
+/**
+ * Send a prompt and read what the backend did with it (`PromptSendOutcome`):
+ * `admitted`, `rerouted` (admitted but not consumed — queue the handle) or
+ * `denied` (an extension refused; nothing changed). The rejections are the
+ * ones `acpPrompt` documents. `promptHandle` sends a queued admission instead
+ * of `blocks`; it cannot ride with `rewind`.
+ */
+export async function acpPromptOutcome(
+  connectionId: string,
+  blocks: PromptInputBlock[],
+  opts: {
+    folderId?: number | null
+    conversationId?: number | null
+    clientMessageId?: string | null
+    rewind?: PromptRewindTarget | null
+    promptHandle?: PromptHandle | null
+  } = {}
+): Promise<PromptSendOutcome> {
+  try {
+    const raw = await getTransport().call<unknown>("acp_prompt", {
+      connectionId,
+      // Strip in every mode where the prompt leaves through an HTTP body:
+      // pure web (`!isDesktop`) and desktop-attached-to-remote-workspace.
+      blocks: stripUploadedImagePayloads(
+        blocks,
+        !isDesktop() || getActiveRemoteConnectionId() !== null
+      ),
+      folderId: opts.folderId ?? null,
+      conversationId: opts.conversationId ?? null,
+      clientMessageId: opts.clientMessageId ?? null,
+      ...(opts.rewind ? { rewind: opts.rewind } : {}),
+      ...(opts.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+    })
+    return readPromptOutcome(raw)
+  } catch (e) {
+    if (isTurnInProgressRejection(e)) throw new TurnBusyError()
+    throw asConversationMovedError(e) ?? asRewindRefusedError(e) ?? e
+  }
+}
+
+/**
+ * Send a prompt; resolves once it went out. Rejects with `TurnBusyError`
+ * (a turn is in flight: queue the draft), `ConversationMovedError`,
+ * `RewindRefusedError`, `PromptDeniedError` (an extension refused it), or the
+ * backend's error. A rerouted prompt rejects as `TurnBusyError` until the
+ * composer queues handles (see `admittedOrThrow`).
+ */
 export async function acpPrompt(
   connectionId: string,
   blocks: PromptInputBlock[],
@@ -420,24 +481,13 @@ export async function acpPrompt(
   clientMessageId: string | null = null,
   rewind: PromptRewindTarget | null = null
 ): Promise<void> {
-  try {
-    await getTransport().call("acp_prompt", {
-      connectionId,
-      // Strip in every mode where the prompt leaves through an HTTP body:
-      // pure web (`!isDesktop`) and desktop-attached-to-remote-workspace.
-      blocks: stripUploadedImagePayloads(
-        blocks,
-        !isDesktop() || getActiveRemoteConnectionId() !== null
-      ),
-      folderId,
-      conversationId,
-      clientMessageId,
-      ...(rewind ? { rewind } : {}),
-    })
-  } catch (e) {
-    if (isTurnInProgressRejection(e)) throw new TurnBusyError()
-    throw asConversationMovedError(e) ?? asRewindRefusedError(e) ?? e
-  }
+  const outcome = await acpPromptOutcome(connectionId, blocks, {
+    folderId,
+    conversationId,
+    clientMessageId,
+    rewind,
+  })
+  admittedOrThrow(outcome)
 }
 
 export async function acpSetMode(
@@ -526,16 +576,38 @@ export async function acpStopAsyncTask(
   return getTransport().call("acp_stop_async_task", { connectionId, taskId })
 }
 
+/**
+ * Answer a permission request and read whether the answer took effect
+ * (`PermissionSettlement`): `settled`, `notFound` (the request is gone), or
+ * `invalidState` (refused; the request stays open).
+ */
+export async function acpRespondPermissionSettlement(
+  connectionId: string,
+  requestId: string,
+  optionId: string
+): Promise<PermissionSettlement> {
+  const raw = await getTransport().call<unknown>("acp_respond_permission", {
+    connectionId,
+    requestId,
+    optionId,
+  })
+  return readPermissionSettlement(raw)
+}
+
+/**
+ * Answer a permission request. Resolves when the card may go: the answer
+ * took effect, or the request is already gone. Rejects with
+ * `PermissionAnswerRefusedError` when the answer was refused and the request
+ * is still open (the card stays), or with the backend's error.
+ */
 export async function acpRespondPermission(
   connectionId: string,
   requestId: string,
   optionId: string
 ): Promise<void> {
-  return getTransport().call("acp_respond_permission", {
-    connectionId,
-    requestId,
-    optionId,
-  })
+  return permissionAnswerOrThrow(
+    await acpRespondPermissionSettlement(connectionId, requestId, optionId)
+  )
 }
 
 /**
@@ -3273,16 +3345,34 @@ export async function personalAgentAnswerPlan(
   })
 }
 
+/** The assistant page's mirror of a permission card: answer it and read the
+ *  settlement (see `acpRespondPermissionSettlement`). */
+export async function personalAgentRespondPermissionSettlement(
+  requestId: string,
+  optionId: string,
+  bot?: number | null
+): Promise<PermissionSettlement> {
+  const raw = await getTransport().call<unknown>(
+    "personal_agent_respond_permission",
+    {
+      requestId,
+      optionId,
+      botId: bot ?? null,
+    }
+  )
+  return readPermissionSettlement(raw)
+}
+
+/** Answer a mirrored permission card. Same contract as `acpRespondPermission`:
+ *  rejects with `PermissionAnswerRefusedError` while the request stays open. */
 export async function personalAgentRespondPermission(
   requestId: string,
   optionId: string,
   bot?: number | null
 ): Promise<void> {
-  return getTransport().call("personal_agent_respond_permission", {
-    requestId,
-    optionId,
-    botId: bot ?? null,
-  })
+  return permissionAnswerOrThrow(
+    await personalAgentRespondPermissionSettlement(requestId, optionId, bot)
+  )
 }
 
 export async function personalAgentItems(
@@ -3689,12 +3779,18 @@ export async function gitNewBranch(
 export async function gitWorktreeAdd(
   path: string,
   branchName: string,
-  worktreePath: string
-): Promise<void> {
-  return getTransport().call("git_worktree_add", {
+  worktreePath: string,
+  base?: string | null
+): Promise<string | null> {
+  // The path the worktree was created at: an extension's
+  // `worktree.create.before` may choose another (extensions plan §7.6).
+  // `null` from a server older than that. `base`: what the branch starts
+  // from (a commit or ref); omitted = HEAD.
+  return getTransport().call<string | null>("git_worktree_add", {
     path,
     branchName,
     worktreePath,
+    ...(base ? { base } : {}),
   })
 }
 
@@ -7005,9 +7101,16 @@ export async function generativeUiApplyLinks(
   return getTransport().call("generative_ui_apply_links", { ops })
 }
 
-/** The skill's `SKILL.md`, for the matrix's preview drawer. */
-export async function generativeUiReadContent(): Promise<string> {
-  return getTransport().call("generative_ui_read_content")
+/** A UI pack skill's `SKILL.md`, for the matrix's preview drawer: of
+ *  `skillId` (`ui-render` or `codeg-extension-authoring`), `ui-render`'s
+ *  when left out. */
+export async function generativeUiReadContent(
+  skillId?: string
+): Promise<string> {
+  return getTransport().call(
+    "generative_ui_read_content",
+    skillId === undefined ? undefined : { skillId }
+  )
 }
 
 // ─── Live feedback settings + submit ───────────────────────────────────
@@ -7045,7 +7148,23 @@ export async function submitSessionFeedback(
   text: string,
   blocks?: PromptInputBlock[] | null
 ): Promise<FeedbackItem> {
-  return getTransport().call("submit_session_feedback", {
+  return feedbackItemOrThrow(
+    await submitSessionFeedbackOutcome(connectionId, text, blocks)
+  )
+}
+
+/**
+ * Submit a note and read what happened to it (`FeedbackSubmitOutcome`):
+ * `submitted` (the stored note), `rerouted` (not consumed — every case that
+ * used to be `NoActiveTurn`; `handle` is null unless an extension admitted
+ * it) or `denied`. Same arguments and stripping as `submitSessionFeedback`.
+ */
+export async function submitSessionFeedbackOutcome(
+  connectionId: string,
+  text: string,
+  blocks?: PromptInputBlock[] | null
+): Promise<FeedbackSubmitOutcome> {
+  const raw = await getTransport().call<unknown>("submit_session_feedback", {
     connectionId,
     text,
     blocks:
@@ -7055,6 +7174,38 @@ export async function submitSessionFeedback(
             !isDesktop() || getActiveRemoteConnectionId() !== null
           )
         : null,
+  })
+  return readFeedbackOutcome(raw)
+}
+
+/**
+ * Trade an unread pull-channel note for a one-time prompt handle, to resend
+ * it as a prompt ("resend"). Send the handle with `acpPromptOutcome`'s
+ * `promptHandle`. `handle` is null while no extension admitted the note:
+ * resend `display.text` as an ordinary prompt then.
+ */
+export async function exchangeSessionFeedbackHandle(
+  connectionId: string,
+  feedbackId: string
+): Promise<PromptReroute> {
+  return getTransport().call<PromptReroute>(
+    "exchange_session_feedback_handle",
+    { connectionId, feedbackId }
+  )
+}
+
+/**
+ * The original of a prompt an extension rewrote ("view original", plan §7.3
+ * "display"), by the conversation row and the prompt's send id. `null` when
+ * Codeg holds no original for it — then no rewrite mark is shown.
+ */
+export async function acpGetPromptOriginal(
+  conversationId: number,
+  sendId: string
+): Promise<PromptOriginal | null> {
+  return getTransport().call<PromptOriginal | null>("acp_get_prompt_original", {
+    conversationId,
+    sendId,
   })
 }
 

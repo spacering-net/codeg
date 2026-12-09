@@ -1,0 +1,62 @@
+{
+  "en": {
+    "actionFailed": "The extension action did not finish",
+    "panelUnavailable": "This extension panel is not available right now",
+    "actionsMenu": "Extension actions",
+    "moreActions": "More extension actions"
+  },
+  "zh-CN": {
+    "actionFailed": "扩展操作没有完成",
+    "panelUnavailable": "这个扩展面板现在不可用",
+    "actionsMenu": "扩展操作",
+    "moreActions": "更多扩展操作"
+  },
+  "zh-TW": {
+    "actionFailed": "擴充操作沒有完成",
+    "panelUnavailable": "這個擴充面板現在無法使用",
+    "actionsMenu": "擴充操作",
+    "moreActions": "更多擴充操作"
+  },
+  "ja": {
+    "actionFailed": "拡張機能の操作を完了できませんでした",
+    "panelUnavailable": "この拡張機能のパネルは現在利用できません",
+    "actionsMenu": "拡張機能の操作",
+    "moreActions": "その他の拡張機能の操作"
+  },
+  "ko": {
+    "actionFailed": "확장 작업을 완료하지 못했습니다",
+    "panelUnavailable": "이 확장 패널은 지금 사용할 수 없습니다",
+    "actionsMenu": "확장 작업",
+    "moreActions": "확장 작업 더 보기"
+  },
+  "es": {
+    "actionFailed": "La acción de la extensión no se completó",
+    "panelUnavailable": "Este panel de la extensión no está disponible ahora",
+    "actionsMenu": "Acciones de extensiones",
+    "moreActions": "Más acciones de extensiones"
+  },
+  "de": {
+    "actionFailed": "Die Aktion der Erweiterung wurde nicht abgeschlossen",
+    "panelUnavailable": "Dieses Erweiterungspanel ist gerade nicht verfügbar",
+    "actionsMenu": "Aktionen von Erweiterungen",
+    "moreActions": "Weitere Aktionen von Erweiterungen"
+  },
+  "fr": {
+    "actionFailed": "L’action de l’extension n’a pas abouti",
+    "panelUnavailable": "Ce panneau d’extension n’est pas disponible pour le moment",
+    "actionsMenu": "Actions des extensions",
+    "moreActions": "Autres actions des extensions"
+  },
+  "pt": {
+    "actionFailed": "A ação da extensão não foi concluída",
+    "panelUnavailable": "Este painel da extensão não está disponível agora",
+    "actionsMenu": "Ações de extensões",
+    "moreActions": "Mais ações de extensões"
+  },
+  "ar": {
+    "actionFailed": "لم يكتمل إجراء الامتداد",
+    "panelUnavailable": "لوحة الامتداد هذه غير متاحة الآن",
+    "actionsMenu": "إجراءات الامتدادات",
+    "moreActions": "مزيد من إجراءات الامتدادات"
+  }
+}

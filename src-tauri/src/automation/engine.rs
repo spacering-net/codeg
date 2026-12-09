@@ -29,10 +29,10 @@ use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, EventEnvelope, PromptInputBlock};
 use crate::acp::InternalEventBus;
 use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
-use crate::commands::conversations::{create_conversation_core, emit_conversation_upsert};
+use crate::commands::conversations::{create_conversation_core_from, emit_conversation_upsert};
 use crate::commands::folders::{
     emit_folder_upsert, get_folder_core, git_checkout, git_is_clean, git_list_branches,
-    git_worktree_add, open_worktree_folder_core, resolve_worktree_folder_core,
+    git_worktree_add_at, open_worktree_folder_core, resolve_worktree_folder_core,
 };
 use crate::db::entities::conversation::{self, ConversationStatus};
 use crate::db::service::{automation_service, conversation_service};
@@ -524,6 +524,7 @@ impl AutomationEngine {
         let conn_id = self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(cwd.working_dir.clone()),
                 None,
@@ -546,7 +547,15 @@ impl AutomationEngine {
         // every run of an automation carried the identical one.
         let title = first_chars(&auto.name, 80);
         let conversation_id =
-            match create_conversation_core(&self.db.conn, cwd.folder_id, agent_type, Some(title)).await
+            // An automation run's: said with the extensions' `conversation.created`.
+            match create_conversation_core_from(
+                &self.db.conn,
+                cwd.folder_id,
+                agent_type,
+                Some(title),
+                Some(codeg_extension::hooks::Origin::Automation),
+            )
+            .await
             {
                 Ok(id) => id,
                 Err(e) => {
@@ -617,18 +626,43 @@ impl AutomationEngine {
                 Some(conversation_id),
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::automation(),
             )
             .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result)
         {
             Ok(_) => Ok(()),
             Err(e) => {
                 self.index.lock().await.remove(&conn_id);
                 let _ = self.manager.disconnect(&conn_id).await;
-                // The conversation row was created `InProgress`; with the prompt
-                // never sent and the connection gone, no TurnComplete will flip it
-                // and reconcile won't revisit a Failed run — so flip it terminal
-                // here to avoid stranding a stuck-in-progress conversation.
-                self.cancel_conversation(conversation_id).await;
+                if matches!(e, crate::acp::error::AcpError::PromptDenied(_)) {
+                    // An extension refused the prompt before anything changed
+                    // (plan §7.3): the row made for it above holds nothing, so
+                    // it goes rather than staying behind empty, and the run
+                    // stops naming it. The run fails with the reason.
+                    if crate::commands::conversations::discard_refused_conversation(
+                        &self.emitter,
+                        &self.db.conn,
+                        conversation_id,
+                        None,
+                    )
+                    .await
+                    {
+                        let _ = automation_service::detach_run_conversation(
+                            &self.db.conn,
+                            run_id,
+                            conversation_id,
+                        )
+                        .await;
+                    }
+                } else {
+                    // The conversation row was created `InProgress`; with the
+                    // prompt never sent and the connection gone, no
+                    // TurnComplete will flip it and reconcile won't revisit a
+                    // Failed run — so flip it terminal here to avoid stranding
+                    // a stuck-in-progress conversation.
+                    self.cancel_conversation(conversation_id).await;
+                }
                 Err(e.to_string())
             }
         }
@@ -657,24 +691,72 @@ impl AutomationEngine {
                     name => name,
                 };
                 let dir = format!("{}-automation-{}-run-{}", repo_name, auto.id, run_id);
-                let mut wt_path = sibling_path(&root.path, &dir);
+                // Extensions' `worktree.create.before` (plan §7.6) for each
+                // candidate, before anything is created: the path to use, or
+                // a refusal that fails the run (final: not a collision, no
+                // retry). The candidate itself while extensions are off.
+                let admitted = codeg_core::commands::ext_workspace::worktree_create_before(
+                    codeg_core::commands::ext_workspace::WorktreeCandidate {
+                        folder_id: Some(root_folder_id),
+                        repository_path: root.path.clone(),
+                        path: sibling_path(&root.path, &dir),
+                        branch: branch.clone(),
+                        origin: codeg_extension::hooks::Origin::Automation,
+                    },
+                )
+                .await
+                .map_err(|denied| denied.to_string())?;
+                let mut wt_path = admitted.path;
 
                 // Retry once with a short suffix if a leftover collides (a prior
-                // attempt for this run id that failed before cleanup).
+                // attempt for this run id that failed before cleanup), unless
+                // an extension chose the path.
                 if let Err(e) =
-                    git_worktree_add(root.path.clone(), branch.clone(), wt_path.clone(), None).await
+                    git_worktree_add_at(root.path.clone(), branch.clone(), wt_path.clone(), None)
+                        .await
                 {
+                    if admitted.chosen_by_extension {
+                        return Err(format!("worktree add failed: {e}"));
+                    }
                     let suffix = short_suffix(run_id);
                     let branch2 = format!("{branch}-{suffix}");
-                    wt_path = sibling_path(&root.path, &format!("{dir}-{suffix}"));
-                    git_worktree_add(root.path.clone(), branch2, wt_path.clone(), None)
+                    // Kept until the add returns (its in-flight guard).
+                    let retry = codeg_core::commands::ext_workspace::worktree_create_before(
+                        codeg_core::commands::ext_workspace::WorktreeCandidate {
+                            folder_id: Some(root_folder_id),
+                            repository_path: root.path.clone(),
+                            path: sibling_path(&root.path, &format!("{dir}-{suffix}")),
+                            branch: branch2.clone(),
+                            origin: codeg_extension::hooks::Origin::Automation,
+                        },
+                    )
+                    .await
+                    .map_err(|denied| denied.to_string())?;
+                    wt_path = retry.path.clone();
+                    git_worktree_add_at(root.path.clone(), branch2, wt_path.clone(), None)
                         .await
                         .map_err(|_| format!("worktree add failed: {e}"))?;
+                    drop(retry);
                 }
+                // The add returned: the hook result is used.
+                drop(admitted.guard);
 
                 let wt = open_worktree_folder_core(&self.db, wt_path, root_folder_id)
                     .await
                     .map_err(|e| e.to_string())?;
+                // `worktree.created` (plan §6.4, §7.6). The branch is the
+                // one checked out there (a retry adds a suffix to it).
+                if codeg_extension::events::backend_events_enabled() {
+                    codeg_extension::events::emit_backend_event(
+                        codeg_extension::events::BackendEvent::WorktreeCreated {
+                            folder_id: Some(wt.id),
+                            repository_folder_id: Some(root_folder_id),
+                            path: wt.path.clone(),
+                            branch: None,
+                            origin: codeg_extension::hooks::Origin::Automation,
+                        },
+                    );
+                }
                 Ok(ResolvedCwd {
                     folder_id: wt.id,
                     working_dir: wt.path,
@@ -1136,6 +1218,39 @@ impl AutomationEngine {
     // ── helpers ───────────────────────────────────────────────────────────────
 
     fn emit(&self, change: AutomationChange) {
+        // Extensions' `automation.run.*` (never blocks: may run under the
+        // fire lock). The trigger, conversation and error are read from the
+        // run row by the projection.
+        match &change {
+            AutomationChange::RunStarted {
+                automation_id,
+                run_id,
+            } => {
+                codeg_extension::events::emit_backend_event(
+                    codeg_extension::events::BackendEvent::AutomationRunStarted {
+                        automation_id: *automation_id,
+                        run_id: *run_id,
+                        trigger: String::new(),
+                    },
+                );
+            }
+            AutomationChange::RunSettled {
+                automation_id,
+                run_id,
+                status,
+            } => {
+                codeg_extension::events::emit_backend_event(
+                    codeg_extension::events::BackendEvent::AutomationRunFinished {
+                        automation_id: *automation_id,
+                        run_id: *run_id,
+                        status: status.clone(),
+                        conversation_id: None,
+                        error: None,
+                    },
+                );
+            }
+            AutomationChange::Upsert { .. } | AutomationChange::Deleted { .. } => {}
+        }
         emit_event(&self.emitter, AUTOMATION_CHANGED_EVENT, change);
     }
 

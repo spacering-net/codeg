@@ -11,6 +11,16 @@ import {
 } from "react"
 import { useTranslations } from "next-intl"
 
+import {
+  contractToolKind,
+  contractToolStatus,
+  ExtensionToolReplacement,
+  useExtensionToolRenderAnswer,
+  useExtensionOmittedToolCalls,
+  useExtensionToolRendererTakes,
+  type ExtensionToolCallInfo,
+  type ExtensionToolCallShape,
+} from "@/components/extensions/mounts/tool-renderers"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { hasVisibleAnswer, rowIdentity } from "@/lib/activity/build-activity"
 import type {
@@ -42,6 +52,7 @@ import { GenericRow, ToolResultRow } from "./rows/generic-row"
 import { HostedRow, NoteRow } from "./rows/hosted-row"
 import { McpRow } from "./rows/mcp-row"
 import { ThoughtRow } from "./rows/thought-row"
+import { useTurnAgent } from "../turn-agent-context"
 import { TimelineFoot, type ActivityFoot } from "./timeline-foot"
 import { useLiveToolStep } from "./use-live-step"
 import { useRailGrowth } from "./use-rail-growth"
@@ -206,7 +217,38 @@ export const ActivityTimeline = memo(function ActivityTimeline({
     }),
     [renderPart, isStreaming, model.summary.recoveredKeys, pinnedOnly, nested]
   )
-  const items = model.items
+  // Decided by the extensions' declarations, never by their answers: the
+  // grouping holds while answers come in.
+  const extensionTakes = useExtensionToolRendererTakes()
+  const splitItems = useMemo(
+    () => splitExtensionRenderedGroups(model.items, extensionTakes),
+    [model.items, extensionTakes]
+  )
+  // Calls an extension hides take no row, so no room in a windowed list.
+  const { conversationId } = useTurnAgent()
+  // Not for a folded list, which draws none of these rows.
+  const extensionCalls = useMemo(
+    () =>
+      extensionTakes && !pinnedOnly
+        ? extensionToolCallsOf(splitItems, conversationId)
+        : NO_EXTENSION_CALLS,
+    [extensionTakes, pinnedOnly, splitItems, conversationId]
+  )
+  const omittedCalls = useExtensionOmittedToolCalls(extensionCalls)
+  const items = useMemo(
+    () =>
+      omittedCalls.size === 0
+        ? splitItems
+        : splitItems.filter(
+            (item) =>
+              !(
+                item.type === "step" &&
+                item.step.type === "tool" &&
+                omittedCalls.has(item.step.part.toolCallId)
+              )
+          ),
+    [splitItems, omittedCalls]
+  )
   const listRef = useRef<HTMLOListElement>(null)
   // Under the header, the list is there from the start: with no step yet,
   // it is the rail down to its turning foot (see `headed`).
@@ -331,6 +373,75 @@ function canOutliveTurn(item: ActivityItem): boolean {
   )
 }
 
+/**
+ * The list's items with each group that holds a call an extension could
+ * render (`takes`) split into its calls' own steps, so each is asked on its
+ * own (plan §8.5 `toolRenderers`); before windowing and reveal, which then
+ * see one row per item as always. The items as they are when nothing is
+ * split.
+ */
+const NO_EXTENSION_CALLS: readonly ExtensionToolCallInfo[] = []
+
+/** What an extension's tool renderer is told about a step's call. */
+function extensionToolCall(
+  step: ToolStep,
+  conversationId: number | null
+): ExtensionToolCallInfo {
+  const { tool, part } = step
+  return {
+    conversationId: conversationId ?? 0,
+    toolCallId: part.toolCallId,
+    name: part.toolName || null,
+    kind: contractToolKind(tool.kind),
+    title: part.displayTitle || tool.target?.text || tool.toolName,
+    status: contractToolStatus(tool.status),
+    rawInput: part.input ?? undefined,
+    output: part.output ?? part.errorText ?? null,
+  }
+}
+
+/** The calls of a list's own (ungrouped) tool steps. */
+function extensionToolCallsOf(
+  items: readonly ActivityItem[],
+  conversationId: number | null
+): readonly ExtensionToolCallInfo[] {
+  const calls: ExtensionToolCallInfo[] = []
+  for (const item of items) {
+    if (item.type === "step" && item.step.type === "tool") {
+      calls.push(extensionToolCall(item.step, conversationId))
+    }
+  }
+  return calls
+}
+
+function splitExtensionRenderedGroups(
+  items: ActivityItem[],
+  takes: ((call: ExtensionToolCallShape) => boolean) | null
+): ActivityItem[] {
+  if (!takes) return items
+  let split = false
+  const out: ActivityItem[] = []
+  for (const item of items) {
+    if (
+      item.type === "group" &&
+      item.steps.some((step) =>
+        takes({
+          name: step.part.toolName || null,
+          kind: contractToolKind(step.tool.kind),
+        })
+      )
+    ) {
+      split = true
+      for (const step of item.steps) {
+        out.push({ type: "step", key: step.key, step })
+      }
+    } else {
+      out.push(item)
+    }
+  }
+  return split ? out : items
+}
+
 const ActivityItemView = memo(function ActivityItemView({
   item,
   followed,
@@ -444,10 +555,45 @@ type ToolStep = Extract<ActivityStep, { type: "tool" }>
 
 function ToolStepView({ step: given }: { step: ToolStep }) {
   const t = useTranslations("Folder.chat.activity")
-  const { renderPart } = useActivityRender()
   // A pending approval's call waits on the user, an answered one carries the
   // answer — whatever the transcript says.
   const step = useLiveToolStep(given)
+  const { tool, part } = step
+  // How an extension wants the call shown (plan §8.5 `toolRenderers`):
+  // display only, the call itself is untouched. `null` while extensions are
+  // off or none matches: the row as Codeg draws it.
+  const { conversationId } = useTurnAgent()
+  const extensionView = useExtensionToolRenderAnswer(
+    extensionToolCall(step, conversationId)
+  )
+  if (extensionView?.result.kind === "omit") return null
+  if (extensionView?.result.kind === "replace") {
+    return (
+      <HostedRow
+        stepKey={step.key}
+        icon={toolIcon(tool)}
+        status={tool.status}
+        kindLabel={t(hostedKindKey(tool.kind))}
+      >
+        <ExtensionToolReplacement
+          answer={extensionView}
+          toolCallId={part.toolCallId}
+          renderOriginal={() => (
+            // The row as Codeg draws it, in a list of its own under this one.
+            <ol role="list" className="activity-timeline">
+              <CodegToolStepView step={step} />
+            </ol>
+          )}
+        />
+      </HostedRow>
+    )
+  }
+  return <CodegToolStepView step={step} />
+}
+
+function CodegToolStepView({ step }: { step: ToolStep }) {
+  const t = useTranslations("Folder.chat.activity")
+  const { renderPart } = useActivityRender()
   const { tool, part } = step
   switch (tool.kind) {
     case "read":

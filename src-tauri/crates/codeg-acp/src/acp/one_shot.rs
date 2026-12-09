@@ -160,6 +160,7 @@ pub async fn run(
 
     let connection_id = manager
         .spawn_agent(
+            crate::acp::ext_launch::LaunchPurpose::OneShot,
             agent_type,
             Some(cwd.to_string_lossy().into_owned()),
             None,
@@ -194,8 +195,11 @@ pub async fn run(
         .send_prompt(
             &connection_id,
             vec![PromptInputBlock::Text { text: prompt }],
+            // Codeg's own prompt on a hidden session: no extension sees it.
+            crate::acp::prompt_admission::PromptSource::internal(),
         )
         .await
+        .and_then(crate::acp::types::PromptSendOutcome::into_result)
         .map_err(|e| OneShotError::Failed(e.to_string()))?;
 
     let mut last_error: Option<String> = None;
@@ -337,8 +341,16 @@ async fn refuse(
     let tool_kind = tool_call.get("kind").and_then(|v| v.as_str());
     match decide_permission(PermissionPolicy::Deny, options, tool_kind) {
         PermissionDecision::Answer { option_id, .. } => {
+            // Handed over, not waited for: the run goes on watching its
+            // events and its cancellation while the connection settles it,
+            // and nothing here depends on the outcome.
             let _ = manager
-                .respond_permission(connection_id, request_id, &option_id)
+                .submit_permission_answer(
+                    connection_id,
+                    request_id,
+                    &option_id,
+                    crate::acp::types::PermissionAnswerOrigin::User,
+                )
                 .await;
             Step::Continue
         }

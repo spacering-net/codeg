@@ -11,7 +11,7 @@ default = []
 # package's `tauri-runtime` turns this on.
 tauri-runtime = ["dep:tauri", "dep:tauri-plugin-global-shortcut", "dep:tauri-plugin-opener", "codeg-core/tauri-runtime"]
 # Test scaffolding the crates above use in their tests.
-test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-core/test-utils"]
+test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-extension/test-utils", "codeg-core/test-utils"]
 
 [dependencies]
 codeg-base = { workspace = true }
@@ -19,6 +19,7 @@ codeg-protocol = { workspace = true }
 codeg-db-schema = { workspace = true }
 codeg-history = { workspace = true }
 codeg-macros = { workspace = true }
+codeg-extension = { workspace = true }
 codeg-computer-helper = { workspace = true }
 codeg-core = { workspace = true }
 agent-client-protocol = { workspace = true }
@@ -81,5 +82,6 @@ codeg-base = { workspace = true, features = ["test-utils"] }
 codeg-protocol = { workspace = true, features = ["test-utils"] }
 codeg-db-schema = { workspace = true, features = ["test-utils"] }
 codeg-history = { workspace = true, features = ["test-utils"] }
+codeg-extension = { workspace = true, features = ["test-utils"] }
 
 # build.rs: `computer::protocol::SOURCE_FINGERPRINT` (CODEG_COMPUTER_SOURCE).

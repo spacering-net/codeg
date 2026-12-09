@@ -210,10 +210,22 @@ fn safe_component(s: &str) -> bool {
         && !s.starts_with('.')
 }
 
+/// Whether `s` is safe as the agent directory: [`safe_component`], or a whole,
+/// well-formed extension agent id (`ext~<ext_id>~<agent_id>`, plan deltas
+/// D1). Its two `~` are the only characters outside the plain set, the id is
+/// at most 64 bytes and starts with `ext`, so it stays one component that can
+/// neither climb nor hide. Only the agent directory gets this: a session id
+/// keeps the plain rule. The directory name is the id itself (no mapping), so
+/// an extension agent's history stays readable after the extension is
+/// disabled.
+fn safe_agent_component(s: &str) -> bool {
+    safe_component(s) || codeg_protocol::models::agent::parse_extension_agent_id(s).is_some()
+}
+
 /// `<root>/<agent_dir>/<session_id>.jsonl`, or `None` when either component is
 /// unsafe as a file name.
 pub fn transcript_path_in(root: &Path, agent_dir: &str, session_id: &str) -> Option<PathBuf> {
-    if !safe_component(agent_dir) || !safe_component(session_id) {
+    if !safe_agent_component(agent_dir) || !safe_component(session_id) {
         return None;
     }
     Some(root.join(agent_dir).join(format!("{session_id}.jsonl")))
@@ -1364,7 +1376,7 @@ pub fn superseded_session_ids_in(
 /// Every session id with a transcript under `<root>/<agent_dir>/`. Used by the
 /// generic parser's `list_conversations`.
 pub fn list_session_ids_in(root: &Path, agent_dir: &str) -> Vec<String> {
-    if !safe_component(agent_dir) {
+    if !safe_agent_component(agent_dir) {
         return Vec::new();
     }
     let Ok(entries) = std::fs::read_dir(root.join(agent_dir)) else {
@@ -1384,7 +1396,7 @@ pub fn list_session_ids_in(root: &Path, agent_dir: &str) -> Vec<String> {
 /// Delete a custom agent's whole transcript directory. Called when the user
 /// removes the agent definition and asks for its data to go with it.
 pub fn remove_agent_transcripts_in(root: &Path, agent_dir: &str) -> std::io::Result<()> {
-    if !safe_component(agent_dir) {
+    if !safe_agent_component(agent_dir) {
         return Ok(());
     }
     let dir = root.join(agent_dir);
@@ -1492,6 +1504,44 @@ mod tests {
         let t = read_transcript_in(&root, "goose", "never-written");
         assert!(t.header.is_none());
         assert!(t.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Plan deltas D1: an extension agent's transcripts live under its whole
+    /// `ext~<ext_id>~<agent_id>` id, written and read like any other agent's;
+    /// a malformed `ext~` directory and a `~` in a session id stay refused.
+    #[test]
+    fn transcript_path_accepts_an_extension_agent_dir() {
+        let root = temp_root();
+        let agent = "ext~acme.board~helper";
+        let path = transcript_path_in(&root, agent, "s1").expect("extension agent dir");
+        assert_eq!(path, root.join(agent).join("s1.jsonl"));
+        append_line_in(&root, agent, "s1", &header_line("s1"));
+        assert!(read_transcript_in(&root, agent, "s1").header.is_some());
+        assert_eq!(list_session_ids_in(&root, agent), ["s1"]);
+
+        for bad in [
+            "ext~",
+            "ext~acme~helper",
+            "ext~acme.board~",
+            "ext~acme.board~.hidden",
+            "ext~acme.board~a~b",
+            "ext~acme.board~../x",
+            "ext~Acme.board~helper",
+            "~ext",
+            "goose~x",
+        ] {
+            assert!(transcript_path_in(&root, bad, "s1").is_none(), "{bad}");
+            assert!(list_session_ids_in(&root, bad).is_empty(), "{bad}");
+        }
+        let long = format!("ext~acme.board~{}", "x".repeat(64));
+        assert!(transcript_path_in(&root, &long, "s1").is_none());
+        // The session id keeps the plain rule.
+        assert!(transcript_path_in(&root, agent, "ext~acme.board~helper").is_none());
+        assert!(transcript_path_in(&root, "goose", "a~b").is_none());
+
+        assert!(remove_agent_transcripts_in(&root, agent).is_ok());
+        assert!(!root.join(agent).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

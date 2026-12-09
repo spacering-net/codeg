@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "conversations/create",
+  "params": {
+    "folderId": "3",
+    "agent": "claude_code",
+    "title": "PROJ-123: Login fails on Safari"
+  }
+}

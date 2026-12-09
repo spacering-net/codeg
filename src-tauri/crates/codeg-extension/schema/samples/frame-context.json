@@ -1,0 +1,17 @@
+{
+  "jsonrpc": "2.0",
+  "method": "frame/context",
+  "params": {
+    "theme": {
+      "mode": "light",
+      "variables": {
+        "--background": "oklch(1 0 0)"
+      }
+    },
+    "locale": "zh-CN",
+    "conversation": {
+      "conversationId": "12",
+      "title": "Fix login"
+    }
+  }
+}

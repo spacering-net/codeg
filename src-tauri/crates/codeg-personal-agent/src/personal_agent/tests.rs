@@ -8913,19 +8913,40 @@ fn claude_plan(request_id: &str, plan: &str) -> AcpEvent {
     }
 }
 
-/// The permission answer the engine sent on the executor's connection.
-fn take_permission_answer(rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>) -> (String, String, PermissionAnswerOrigin) {
+/// The permission answer the engine sent on the executor's connection,
+/// settled the way the connection's loop settles it.
+async fn take_permission_answer(rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>) -> (String, String, PermissionAnswerOrigin) {
     loop {
-        match rx.try_recv() {
-            Ok(ConnectionCommand::RespondPermission {
+        match rx.recv().await {
+            Some(ConnectionCommand::RespondPermission {
                 request_id,
                 option_id,
                 origin,
-            }) => return (request_id, option_id, origin),
-            Ok(_) => continue,
-            Err(_) => panic!("a permission answer was sent"),
+                reply,
+            }) => {
+                let _ = reply.send(crate::acp::ext_permission::PermissionSettlement::Settled);
+                return (request_id, option_id, origin);
+            }
+            Some(_) => continue,
+            None => panic!("a permission answer was sent"),
         }
     }
+}
+
+/// Runs `answering`, which answers a permission on an executor's connection
+/// and waits for that answer to settle, while playing that connection.
+/// Returns what `answering` returned and the answer it sent.
+async fn while_answering<F: std::future::Future>(
+    rx: &mut tokio::sync::mpsc::Receiver<ConnectionCommand>,
+    answering: F,
+) -> (F::Output, (String, String, PermissionAnswerOrigin)) {
+    tokio::pin!(answering);
+    let answer = tokio::select! {
+        biased;
+        answer = take_permission_answer(rx) => answer,
+        _ = &mut answering => panic!("a permission answer was sent"),
+    };
+    (answering.await, answer)
 }
 
 /// 1.9 ①: a dispatched session's question wakes the assistant that
@@ -9239,9 +9260,9 @@ async fn a_plan_permission_settles_by_whose_answer_took_effect() {
     let card = ask_cards(&engine).await.remove(0);
     assert_eq!((card.request.as_str(), card.plan.as_deref()), ("plan_permission", Some("1. Add the cache")));
     let (_seg, _b) = event_turn(&engine, "pa-p").await;
-    let out = call(&engine, "dispatch_answer", json!({ "ask_id": card.ask_id, "decision": "approve", "reason": "As asked." })).await;
+    let (out, (rid, option, origin)) =
+        while_answering(&mut rx, call(&engine, "dispatch_answer", json!({ "ask_id": card.ask_id, "decision": "approve", "reason": "As asked." }))).await;
     assert_eq!(out.data["state"], "submitted", "{}", out.text);
-    let (rid, option, origin) = take_permission_answer(&mut rx);
     assert_eq!((rid.as_str(), option.as_str()), ("p1", "exit-plan-default"));
     assert_eq!(origin, PermissionAnswerOrigin::Assistant { bot_id: me });
     assert_eq!(ask_cards(&engine).await[0].state, "submitting");
@@ -9266,8 +9287,9 @@ async fn a_plan_permission_settles_by_whose_answer_took_effect() {
     engine.open_round("c-p2", other).await;
     engine.feed_for_test("c-p2", 1, claude_plan("p2", "1. Rewrite it")).await;
     let second = ask_cards(&engine).await.pop().unwrap();
-    call(&engine, "dispatch_answer", json!({ "ask_id": second.ask_id, "decision": "revise", "feedback": "Keep it small.", "reason": "r" })).await;
-    assert_eq!(take_permission_answer(&mut rx2).1, "reject");
+    let (_, answer) =
+        while_answering(&mut rx2, call(&engine, "dispatch_answer", json!({ "ask_id": second.ask_id, "decision": "revise", "feedback": "Keep it small.", "reason": "r" }))).await;
+    assert_eq!(answer.1, "reject");
     engine
         .feed_for_test(
             "c-p2",
@@ -9296,13 +9318,16 @@ async fn a_plan_sent_back_gets_its_feedback_as_the_next_message() {
     engine.feed_for_test("c-f", 1, claude_plan("pf", "1. Rewrite everything")).await;
     let card = ask_cards(&engine).await.remove(0);
     let (_seg, _b) = event_turn(&engine, "pa-f").await;
-    call(
-        &engine,
-        "dispatch_answer",
-        json!({ "ask_id": card.ask_id, "decision": "revise", "feedback": "Reuse the existing cache.", "reason": "Too big." }),
+    let (_, answer) = while_answering(
+        &mut rx,
+        call(
+            &engine,
+            "dispatch_answer",
+            json!({ "ask_id": card.ask_id, "decision": "revise", "feedback": "Reuse the existing cache.", "reason": "Too big." }),
+        ),
     )
     .await;
-    assert_eq!(take_permission_answer(&mut rx).1, "reject");
+    assert_eq!(answer.1, "reject");
     engine
         .feed_for_test(
             "c-f",
@@ -9641,8 +9666,9 @@ async fn a_losing_plan_answer_neither_reopens_the_card_nor_sends_its_feedback() 
     engine.feed_for_test("c-l", 1, claude_plan("pl", "1. Big rewrite")).await;
     let card = ask_cards(&engine).await.remove(0);
     let (_seg, _b) = event_turn(&engine, "pa-l").await;
-    call(&engine, "dispatch_answer", json!({ "ask_id": card.ask_id, "decision": "abandon", "reason": "r" })).await;
-    assert_eq!(take_permission_answer(&mut rx).1, "reject");
+    let (_, answer) =
+        while_answering(&mut rx, call(&engine, "dispatch_answer", json!({ "ask_id": card.ask_id, "decision": "abandon", "reason": "r" }))).await;
+    assert_eq!(answer.1, "reject");
     // The owner's own reject in the session took effect first.
     engine
         .feed_for_test(
@@ -9699,7 +9725,7 @@ async fn plan_feedback_a_task_cannot_take_goes_to_the_assistant() {
     })
     .await;
     let d = task_dispatch(&engine, coder, project, task.id, "Plan", DispatchState::Running).await;
-    let (_rx, _st) = exec_conn(&engine, "c-tp").await;
+    let (mut rx, _st) = exec_conn(&engine, "c-tp").await;
     host.route(&crate::acp::types::EventEnvelope {
         seq: 1,
         connection_id: "c-tp".into(),
@@ -9712,8 +9738,9 @@ async fn plan_feedback_a_task_cannot_take_goes_to_the_assistant() {
         .iter()
         .find_map(|r| r.data.as_deref().and_then(|x| serde_json::from_str(x).ok()))
         .expect("the plan's card");
-    engine
-        .answer_ask(
+    let (answered, _) = while_answering(
+        &mut rx,
+        engine.answer_ask(
             card.ask_id,
             AskAnswer::Plan {
                 decision: crate::acp::plan_approval::PlanApprovalDecision::RequestChanges,
@@ -9721,9 +9748,10 @@ async fn plan_feedback_a_task_cannot_take_goes_to_the_assistant() {
             },
             Answerer::Assistant,
             Some("r".into()),
-        )
-        .await
-        .unwrap();
+        ),
+    )
+    .await;
+    answered.unwrap();
     host.route(&crate::acp::types::EventEnvelope {
         seq: 2,
         connection_id: "c-tp".into(),
@@ -9838,8 +9866,9 @@ async fn the_owners_session_answer_does_not_carry_the_pages_feedback() {
     engine.open_round("c-oo", id).await;
     engine.feed_for_test("c-oo", 1, claude_plan("po", "1. Rewrite")).await;
     let card = ask_cards(&engine).await.remove(0);
-    engine
-        .answer_ask(
+    let (answered, (_rid, option, origin)) = while_answering(
+        &mut rx,
+        engine.answer_ask(
             card.ask_id,
             AskAnswer::Plan {
                 decision: crate::acp::plan_approval::PlanApprovalDecision::Abandon,
@@ -9847,10 +9876,10 @@ async fn the_owners_session_answer_does_not_carry_the_pages_feedback() {
             },
             Answerer::OwnerPage,
             None,
-        )
-        .await
-        .unwrap();
-    let (_rid, option, origin) = take_permission_answer(&mut rx);
+        ),
+    )
+    .await;
+    answered.unwrap();
     assert_eq!((option.as_str(), origin), ("reject", PermissionAnswerOrigin::AssistantPage));
     engine
         .feed_for_test(

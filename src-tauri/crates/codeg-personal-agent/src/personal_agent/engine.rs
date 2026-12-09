@@ -1960,7 +1960,14 @@ impl PersonalAgentEngine {
         Ok(outcome)
     }
 
-    pub async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<(), String> {
+    /// Answers a permission card on the assistant's page, and says how it
+    /// settled (`ConnectionManager::respond_permission`): the page clears the
+    /// card only when it settled, or when the resolution event arrives.
+    pub async fn respond_permission(
+        &self,
+        request_id: &str,
+        option_id: &str,
+    ) -> Result<crate::acp::ext_permission::PermissionSettlement, String> {
         if let Some(source) = self.mirror_source(TimelineKind::Permission, request_id).await {
             return Box::pin(source.respond_permission(request_id, option_id)).await;
         }
@@ -2815,6 +2822,7 @@ impl PersonalAgentEngine {
         let outcome = self
             .manager
             .spawn_personal_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(workdir.to_string_lossy().to_string()),
                 None,
@@ -2828,7 +2836,9 @@ impl PersonalAgentEngine {
             .map_err(|e| e.to_string())?;
         let conn_id = outcome.connection_id;
         let title = format!("Personal agent · {}", seg.seq);
-        let conversation = crate::db::service::conversation_service::create_personal(
+        // A new conversation for extensions too (`conversation.created`, from
+        // the assistant).
+        let conversation = crate::commands::conversation_ops::create_personal_conversation_core(
             &self.db.conn,
             folder_id,
             agent_type,
@@ -2901,6 +2911,7 @@ impl PersonalAgentEngine {
         let outcome = self
             .manager
             .spawn_personal_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(workdir.to_string_lossy().to_string()),
                 Some(session_id.to_string()),
@@ -3037,7 +3048,8 @@ impl PersonalAgentEngine {
                 session.segment.conversation_id,
                 None,
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.clear_turn(batch.id).await;
             let _ = svc::finish_batch(
@@ -3241,8 +3253,10 @@ impl PersonalAgentEngine {
                 session.segment.conversation_id,
                 None,
                 None,
+                crate::acp::prompt_admission::PromptSource::assistant(),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.clear_turn(batch.id).await;
             let _ = svc::finish_batch(
@@ -4061,7 +4075,8 @@ impl PersonalAgentEngine {
                 session.segment.conversation_id,
                 (reply.is_some() || internal.is_some()).then(|| token.clone()),
             )
-            .await;
+            .await
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
         if let Err(e) = sent {
             self.clear_turn(batch.id).await;
             // Nothing reached the agent: everything goes back as it was —
@@ -5580,8 +5595,15 @@ impl PersonalAgentEngine {
             all
         });
         self.manager
-            .submit_feedback_for_turn(conn_id, text, more, Some(turns_completed))
+            .submit_feedback_for_turn(
+                conn_id,
+                text,
+                more,
+                Some(turns_completed),
+                crate::acp::prompt_admission::PromptSource::assistant(),
+            )
             .await
+            .and_then(crate::acp::feedback::FeedbackSubmitOutcome::into_item)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

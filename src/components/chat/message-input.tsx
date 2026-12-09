@@ -49,6 +49,13 @@ import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { imageFilesFromClipboardApi } from "@/lib/clipboard-images"
 import { toErrorMessage } from "@/lib/app-error"
 import { isNoActiveTurnRejection } from "@/lib/turn-busy"
+import {
+  draftFromDisplayCopy,
+  heldPromptOf,
+  PromptDeniedError,
+  type HeldPrompt,
+} from "@/lib/extensions/acp-compat"
+import { subscribeComposerDraft } from "@/lib/extensions/composer-draft"
 import { buildSteerPayload } from "@/lib/prompt-draft"
 import {
   stepComposerHistory,
@@ -62,6 +69,7 @@ import type {
   AvailableCommandInfo,
   PromptCapabilitiesInfo,
   PromptDraft,
+  PromptHandle,
   PromptInputBlock,
   SessionConfigOptionInfo,
   SessionModeInfo,
@@ -149,6 +157,18 @@ import type { Editor, JSONContent } from "@tiptap/core"
 import { useReferenceSearch } from "@/components/chat/composer/use-reference-search"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
 import { ComposerAddMenu } from "@/components/chat/composer/composer-add-menu"
+import { ExtensionAttachmentSourceItems } from "@/components/extensions/mounts/attachment-sources"
+import { ExtensionComposerActions } from "@/components/extensions/mounts/composer-actions"
+import {
+  ExtensionSlashCommandRows,
+  slashMenuEntryAt,
+  useExtensionSlashCommandRows,
+  type ExtensionSlashCommandRow,
+} from "@/components/extensions/mounts/slash-commands"
+import type {
+  AttachmentResolveResult,
+  SlashCommandResult,
+} from "@/lib/extensions/types.gen"
 import { ComposerImageThumbnails } from "@/components/chat/composer/composer-image-thumbnails"
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
 import { useComposerShortcuts } from "@/components/chat/composer/use-composer-shortcuts"
@@ -197,6 +217,10 @@ interface MessageInputProps {
   onFocus?: () => void
   className?: string
   isPrompting?: boolean
+  /** A prompt sent from here is still being admitted (extension hooks run
+   *  before the turn starts): the stop button stands in for send, and stops
+   *  it before it goes out. */
+  isAdmitting?: boolean
   onCancel?: () => void
   modes?: SessionModeInfo[]
   configOptions?: SessionConfigOptionInfo[]
@@ -234,7 +258,14 @@ interface MessageInputProps {
    *  non-tiled session keeps the plain default border. Independent of
    *  `isActive` (which still drives auto-focus/connect). */
   showActiveFlow?: boolean
-  onEnqueue?: (draft: PromptDraft, modeId: string | null) => void
+  /** Queue the draft. `opts.promptHandle`: the draft is the approved display
+   *  copy of a prompt the backend holds (a steer an extension admitted and
+   *  the turn's end rerouted; plan §7.3), and the row sends that handle. */
+  onEnqueue?: (
+    draft: PromptDraft,
+    modeId: string | null,
+    opts?: { promptHandle?: PromptHandle | null }
+  ) => void
   /** Id of the queue item being edited — the stable key for (re)hydration, so
    *  switching between two items with identical display text still reloads. */
   editingItemId?: string | null
@@ -284,6 +315,14 @@ interface MessageInputProps {
   injectContent?: ComposerInjectContent | null
   onInjectConsumed?: () => void
   /**
+   * The conversation this composer writes to (its database id; `null` for a
+   * conversation without a row yet). Set only by the conversation view: it
+   * makes the composer take the drafts extensions ask for
+   * (`requestComposerDraft`, plan deltas D51) — those for this conversation,
+   * and those for the active one while `isActive`. Left unset, it takes none.
+   */
+  conversationId?: number | null
+  /**
    * Give the composer box the roomier floor, for the welcome (new-conversation)
    * input; active and historical conversations keep the compact default. Owned
    * here rather than passed as a `min-h-*` in `className` because the box's
@@ -330,6 +369,7 @@ export function MessageInput({
   onFocus,
   className,
   isPrompting = false,
+  isAdmitting = false,
   onCancel,
   modes,
   configOptions,
@@ -361,10 +401,12 @@ export function MessageInput({
   feedbackAddDisabled,
   injectContent,
   onInjectConsumed,
+  conversationId,
   getSentHistory,
   tall = false,
 }: MessageInputProps) {
   const t = useTranslations("Folder.chat.messageInput")
+  const tExt = useTranslations("extensions.X3")
   const tQueue = useTranslations("Folder.chat.messageQueue")
   // Kept as a separate binding from `t` so its call sites — exclusively
   // upload / attachment toasts — read as a single coherent group when
@@ -491,7 +533,48 @@ export function MessageInput({
     hasUploadingImage,
     hydrateFromBlocks,
     imagePromptBlocks,
+    appendTextSnapshotAttachment,
   } = attach
+
+  // Extension mount points' edits to the draft (plan §8.5). Their answers
+  // come late (a slash command's result, an attachment source's snapshot
+  // after the "+" menu closed), so each request captures this composer's
+  // context: a generation that moves on whenever the conversation, the
+  // workspace folder or the active tab changes, and when the composer
+  // unmounts. An answer for a generation that has passed is dropped (plan
+  // §8.5: switching workspace or conversation drops late results). A
+  // button's text goes in at the caret. Nothing is sent.
+  // Moved on at commit (layout effects), so no answer slips in between a
+  // context change and passive effects running.
+  const extensionContextGenerationRef = useRef(0)
+  useLayoutEffect(() => {
+    extensionContextGenerationRef.current += 1
+  }, [conversationId, defaultPath, isActive])
+  useLayoutEffect(
+    () => () => {
+      extensionContextGenerationRef.current += 1
+    },
+    []
+  )
+  const captureExtensionContext = useCallback(() => {
+    const generation = extensionContextGenerationRef.current
+    return () => extensionContextGenerationRef.current === generation
+  }, [])
+  const handleExtensionAttach = useCallback(
+    (attachment: AttachmentResolveResult) => {
+      appendTextSnapshotAttachment(attachment)
+      const editor = editorRef.current?.getEditor()
+      if (editor) setComposerEmpty(isComposerEmpty(editor))
+    },
+    [appendTextSnapshotAttachment]
+  )
+  const handleExtensionInsertText = useCallback((text: string) => {
+    const handle = editorRef.current
+    const editor = handle?.getEditor()
+    if (!handle || !editor) return
+    handle.insertTextAtCursor(text)
+    setComposerEmpty(isComposerEmpty(editor))
+  }, [])
   const menuShortcuts = useComposerShortcuts({
     editorRef,
     agentType: agentType ?? null,
@@ -815,6 +898,35 @@ export function MessageInput({
     hydrateFromBlocks,
   ])
 
+  // Drafts extensions ask for (`requestComposerDraft`, plan deltas D51): only
+  // filled in, never sent. An empty composer takes the text as its draft; one
+  // holding the user's own words keeps them and gets the text after a blank
+  // line, so a request never throws away what the user wrote.
+  useEffect(() => {
+    if (conversationId === undefined) return
+    return subscribeComposerDraft((request) => {
+      const target = request.target
+      const mine =
+        target.kind === "active"
+          ? isActive
+          : conversationId !== null && target.conversationId === conversationId
+      if (!mine) return false
+      const handle = editorRef.current
+      const editor = handle?.getEditor()
+      if (!handle || !editor) return false
+      if (isComposerEmpty(editor)) {
+        handle.setText(request.text)
+      } else {
+        const existing = serializeDocToText(editor.state.doc)
+        handle.focus()
+        handle.insertTextAtCursor(`${blankLineAfter(existing)}${request.text}`)
+      }
+      setComposerEmpty(isComposerEmpty(editor))
+      handle.focus()
+      return true
+    })
+  }, [conversationId, isActive])
+
   // A skill / expert badge freezes its invocation prefix (`$` for Codex, `/`
   // elsewhere) at insert time. On the welcome page users routinely click a
   // quick-skill card while the default agent is selected and only then switch to
@@ -1004,6 +1116,9 @@ export function MessageInput({
     null
   )
   const [slashFilter, setSlashFilter] = useState("")
+  // Where the live trigger token that opened the menu starts (document
+  // position), so an extension row only ever removes that token.
+  const slashTriggerFromRef = useRef<number | null>(null)
   const slashCommands = useMemo(
     () => availableCommands ?? [],
     [availableCommands]
@@ -1037,8 +1152,57 @@ export function MessageInput({
     slashTriggerChar,
     slashFilter,
   ])
+  // Extension slash commands (plan §8.5), after the agent's commands and the
+  // disk skills; only on `/`. Handled in Codeg: choosing one removes its
+  // `/name args` text and asks the extension, whose answer edits the draft
+  // here (or runs a command / opens a panel there). Nothing is sent. While
+  // extensions are off there are none and the menu behaves as before.
+  // `spot` is where that request's `insertText` answer goes: the place its
+  // `/name args` text was removed from, while the document is still the one
+  // it was removed from; else the caret (collapsed, so a selection made
+  // meanwhile is never replaced). Each request carries its own spot.
+  const applyExtensionSlashResult = useCallback(
+    (
+      result: SlashCommandResult,
+      spot: { doc: Editor["state"]["doc"]; pos: number } | null
+    ) => {
+      const handle = editorRef.current
+      const editor = handle?.getEditor()
+      if (!handle || !editor) return
+      if (result.kind === "replaceDraft") {
+        handle.setText(result.text)
+        handle.focus()
+      } else if (result.kind === "insertText") {
+        const pos =
+          spot && spot.doc === editor.state.doc
+            ? spot.pos
+            : editor.state.selection.to
+        editor.chain().setTextSelection(pos).run()
+        // `\n` → hard breaks, as a paste or a quick message inserts.
+        handle.insertTextAtCursor(result.text)
+      } else {
+        // `clear`: the `/name args` text is already gone.
+        editor.commands.focus()
+      }
+      setComposerEmpty(isComposerEmpty(editor))
+    },
+    []
+  )
+  const {
+    rows: extensionSlashRows,
+    available: extensionSlashAvailable,
+    choose: chooseExtensionSlash,
+  } = useExtensionSlashCommandRows({
+    filter: slashFilter,
+    conversationId: conversationId ?? null,
+    folderPath: defaultPath ?? null,
+    active: slashMenuOpen && slashTriggerChar === "/",
+    captureContext: captureExtensionContext,
+  })
   const slashAutocompleteCount =
-    filteredSlashCommands.length + filteredSlashSkills.length
+    filteredSlashCommands.length +
+    filteredSlashSkills.length +
+    extensionSlashRows.length
   // `/` is fed by the agent's own command list, which only exists once the
   // connection is up — so while it is being established the panel shows a
   // loading row rather than nothing at all. Disk skills (Codex's `$` list,
@@ -1130,19 +1294,29 @@ export function MessageInput({
     // closing on empty would strand a trigger typed before the scan lands. Left
     // open, the panel simply stays hidden until the skills arrive and then fills
     // itself in — no second keystroke needed.
+    // Extension commands (plan §8.5) keep it open as well: they exist
+    // without any connection.
     if (
       trigger === "/" &&
       skillTrigger !== "/" &&
       slashCommands.length === 0 &&
-      !commandsLoading
+      !commandsLoading &&
+      !extensionSlashAvailable
     ) {
       return close()
     }
+    slashTriggerFromRef.current =
+      $from.pos - (match[2].length + match[3].length)
     setSlashTriggerChar(trigger)
     setSlashFilter(match[3])
     setSlashSelectedIndex(0)
     setSlashMenuOpen(true)
-  }, [slashCommands.length, commandsLoading, skillTrigger])
+  }, [
+    slashCommands.length,
+    commandsLoading,
+    skillTrigger,
+    extensionSlashAvailable,
+  ])
 
   useEffect(() => {
     detectSlashTriggerRef.current = detectSlashTrigger
@@ -1224,6 +1398,79 @@ export function MessageInput({
       replaceTriggerWithReference(skillToReference(skill, skillPrefix))
     },
     [replaceTriggerWithReference, skillPrefix]
+  )
+
+  // An extension slash command (plan §8.5): remove the live `/…` token and the
+  // rest of its line (the command's `args`) first, close the menu, then ask
+  // the extension with the draft as it was. Its answer comes back through
+  // `applyExtensionSlashResult`; nothing is sent to the agent. When the
+  // extension fails the request, the removed `/name args` text goes back
+  // where it was (the caret when the draft changed meanwhile), so the user's
+  // input is never lost. Only with a live `/` token right before a collapsed
+  // caret: a menu left open while the caret moved elsewhere just closes,
+  // deleting nothing.
+  const handleExtensionSlashSelect = useCallback(
+    (row: ExtensionSlashCommandRow) => {
+      const editor = editorRef.current?.getEditor()
+      if (!editor) return
+      const { selection } = editor.state
+      const { $from } = selection
+      const before = selection.empty
+        ? $from.parent.textBetween(0, $from.parentOffset, undefined, " ")
+        : ""
+      const match = before.match(/(^|\s)(\/)(\S*)$/)
+      const tokenFrom = match
+        ? $from.pos - (match[2].length + match[3].length)
+        : null
+      // Only the token the menu's rows were listed for: a caret moved onto
+      // another `/…` text (a path, an earlier command) deletes nothing.
+      if (
+        !match ||
+        tokenFrom === null ||
+        tokenFrom !== slashTriggerFromRef.current ||
+        match[3] !== slashFilter
+      ) {
+        closeSlashMenu()
+        return
+      }
+      const draft = serializeDocToText(editor.state.doc)
+      // One character per inline leaf (a badge, a hard break), so string
+      // offsets are document offsets; the line ends at the first leaf.
+      const rest = $from.parent.textBetween(
+        $from.parentOffset,
+        $from.parent.content.size,
+        undefined,
+        "\n"
+      )
+      const lineEnd = rest.indexOf("\n")
+      const argsText = lineEnd === -1 ? rest : rest.slice(0, lineEnd)
+      const from = tokenFrom
+      const to = $from.pos + argsText.length
+      // Plain text only: the token and its args stop at the first leaf.
+      const removed = editor.state.doc.textBetween(from, to)
+      editor.chain().focus().deleteRange({ from, to }).run()
+      const spot = { doc: editor.state.doc, pos: from }
+      setComposerEmpty(isComposerEmpty(editor))
+      closeSlashMenu()
+      chooseExtensionSlash(row, {
+        args: argsText.trim(),
+        draft,
+        onResult: (result) => applyExtensionSlashResult(result, spot),
+        // Same placement as an `insertText` answer: back at its spot while
+        // the draft is unchanged, else at the caret.
+        onError: () =>
+          applyExtensionSlashResult(
+            { kind: "insertText", text: removed },
+            spot
+          ),
+      })
+    },
+    [
+      closeSlashMenu,
+      chooseExtensionSlash,
+      applyExtensionSlashResult,
+      slashFilter,
+    ]
   )
 
   // Plain-text rendering of the editor's current selection, for the right-click
@@ -1747,9 +1994,18 @@ export function MessageInput({
         resetComposer()
       }
     }
-    const enqueueInstead = () => {
+    // `held`: the backend admitted the steer and holds it (plan §7.3), so
+    // the queue takes its handle and approved display copy, not the draft.
+    const enqueueInstead = (held?: HeldPrompt | null) => {
       if (!onEnqueue) return
-      onEnqueue(draft, showModeSelector ? effectiveModeId : null)
+      const modeId = showModeSelector ? effectiveModeId : null
+      if (held) {
+        onEnqueue(draftFromDisplayCopy(held.display), modeId, {
+          promptHandle: held.handle,
+        })
+      } else {
+        onEnqueue(draft, modeId)
+      }
       clearSentDraft()
       toast.info(t("steerQueuedInstead"))
     }
@@ -1760,9 +2016,16 @@ export function MessageInput({
       await onSteer(payload.text, payload.blocks)
       clearSentDraft()
     } catch (err) {
-      if (isNoActiveTurnRejection(err)) {
+      if (err instanceof PromptDeniedError) {
+        // An extension refused it, or the turn was stopped while it was
+        // admitted: nothing was sent, the draft stays. Only a refusal is
+        // worth telling about.
+        if (!err.cancelled) {
+          toast.error(tExt("steerDenied"), { description: err.reason })
+        }
+      } else if (isNoActiveTurnRejection(err)) {
         // The turn ended in the race window — reroute through the queue.
-        enqueueInstead()
+        enqueueInstead(heldPromptOf(err))
       } else {
         toast.error(
           t(steerChannel === "pull" ? "steerNoteFailed" : "steerFailed"),
@@ -1785,6 +2048,7 @@ export function MessageInput({
     resetComposer,
     steerChannel,
     t,
+    tExt,
   ])
 
   // Navigation/confirm/escape keys for the `/` (commands) and `$` (Codex skills)
@@ -1819,15 +2083,22 @@ export function MessageInput({
         return true
       }
       if (event.key === "Enter" || event.key === "Tab") {
-        // The merged list is [commands, skills].
-        if (slashSelectedIndex < filteredSlashCommands.length) {
-          handleSlashSelect(filteredSlashCommands[slashSelectedIndex])
-        } else {
-          const skill =
-            filteredSlashSkills[
-              slashSelectedIndex - filteredSlashCommands.length
-            ]
+        // The merged list is [commands, skills, extension commands].
+        const entry = slashMenuEntryAt(
+          slashSelectedIndex,
+          {
+            commands: filteredSlashCommands.length,
+            skills: filteredSlashSkills.length,
+          },
+          extensionSlashRows
+        )
+        if (entry?.kind === "command") {
+          handleSlashSelect(filteredSlashCommands[entry.index])
+        } else if (entry?.kind === "skill") {
+          const skill = filteredSlashSkills[entry.index]
           if (skill) handleSkillAutocompleteSelect(skill)
+        } else if (entry?.kind === "extension") {
+          handleExtensionSlashSelect(entry.row)
         }
         return true
       }
@@ -1839,8 +2110,10 @@ export function MessageInput({
       slashSelectedIndex,
       filteredSlashCommands,
       filteredSlashSkills,
+      extensionSlashRows,
       handleSlashSelect,
       handleSkillAutocompleteSelect,
+      handleExtensionSlashSelect,
       closeSlashMenu,
     ]
   )
@@ -2007,6 +2280,20 @@ export function MessageInput({
         <Square className="size-4" />
       </Button>
     )
+  ) : isAdmitting && onCancel ? (
+    // The prompt is on screen but its turn has not started: extension hooks
+    // are still admitting it. Stopping now means it is never sent (the draft
+    // comes back to the composer).
+    <Button
+      onClick={onCancel}
+      variant="destructive"
+      size="icon"
+      className="h-8 w-8"
+      title={t("cancel")}
+      aria-label={t("cancel")}
+    >
+      <Square className="size-4" />
+    </Button>
   ) : (
     <div className="flex items-center gap-1">
       {/* The click twin of Tab for a keyboard without one (a phone reaching
@@ -2123,6 +2410,20 @@ export function MessageInput({
                 </button>
               )
             })}
+            {/* Extension slash commands (plan §8.5); nothing while
+                extensions are off. */}
+            <ExtensionSlashCommandRows
+              filter={slashFilter}
+              conversationId={conversationId ?? null}
+              folderPath={defaultPath ?? null}
+              rows={extensionSlashRows}
+              selectedIndex={
+                slashSelectedIndex -
+                filteredSlashCommands.length -
+                filteredSlashSkills.length
+              }
+              onChoose={handleExtensionSlashSelect}
+            />
           </div>
         </div>
       )}
@@ -2248,6 +2549,14 @@ export function MessageInput({
                     slashCommands={slashCommands}
                     onAddFeedback={onAddFeedback}
                     feedbackAddDisabled={feedbackAddDisabled}
+                    extensionItems={
+                      <ExtensionAttachmentSourceItems
+                        conversationId={conversationId ?? null}
+                        folderPath={defaultPath ?? null}
+                        onAttach={handleExtensionAttach}
+                        captureContext={captureExtensionContext}
+                      />
+                    }
                   />
                   {hasAnySelector && (
                     <SessionSettingsPicker
@@ -2263,6 +2572,14 @@ export function MessageInput({
                       onChange={handleSessionSettingChange}
                     />
                   )}
+                  {/* Extension composer buttons (plan §8.5); nothing while
+                      extensions are off. */}
+                  <ExtensionComposerActions
+                    conversationId={conversationId ?? null}
+                    folderPath={defaultPath ?? null}
+                    disabled={disabled}
+                    onInsertText={handleExtensionInsertText}
+                  />
                 </div>
                 <div className="shrink-0">{actionButtons}</div>
               </div>

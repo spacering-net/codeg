@@ -11,7 +11,7 @@ default = []
 # package's `tauri-runtime` turns this on.
 tauri-runtime = ["dep:tauri", "codeg-core/tauri-runtime", "codeg-acp/tauri-runtime"]
 # Test scaffolding the crates above use in their tests.
-test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-core/test-utils", "codeg-acp/test-utils"]
+test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-extension/test-utils", "codeg-core/test-utils", "codeg-acp/test-utils"]
 
 [dependencies]
 codeg-base = { workspace = true }
@@ -19,6 +19,7 @@ codeg-protocol = { workspace = true }
 codeg-db-schema = { workspace = true }
 codeg-history = { workspace = true }
 codeg-macros = { workspace = true }
+codeg-extension = { workspace = true }
 codeg-core = { workspace = true }
 codeg-acp = { workspace = true }
 async-trait = { workspace = true }
@@ -65,6 +66,8 @@ tokio = { workspace = true, features = ["test-util", "macros", "rt", "sync", "ti
 tempfile = { workspace = true }
 temp-env = { workspace = true }
 flate2 = { workspace = true }
+# npm, GitHub and `.tgz` source tests build tar.gz fixtures.
+tar = { workspace = true }
 tracing-subscriber = { workspace = true }
 codeg-core = { workspace = true, features = ["test-utils"] }
 codeg-acp = { workspace = true, features = ["test-utils"] }
@@ -72,3 +75,4 @@ codeg-base = { workspace = true, features = ["test-utils"] }
 codeg-protocol = { workspace = true, features = ["test-utils"] }
 codeg-db-schema = { workspace = true, features = ["test-utils"] }
 codeg-history = { workspace = true, features = ["test-utils"] }
+codeg-extension = { workspace = true, features = ["test-utils"] }

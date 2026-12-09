@@ -16,6 +16,9 @@ path = "src/main.rs"
 
 [dependencies]
 codeg-protocol = { workspace = true }
+# `codeg-cli extension …`: the manifest rules, packing and the wire types it
+# shares with the host.
+codeg-extension = { workspace = true }
 clap = { workspace = true }
 dirs = { workspace = true }
 reqwest = { workspace = true }
@@ -29,6 +32,8 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["time", "signal", "io-std"] }
 uuid = { workspace = true }
 which = { workspace = true }
+# `codeg-cli extension pack` writes the SRN upload zip.
+zip = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
@@ -38,3 +43,5 @@ windows-sys = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# The fake host and doubles of the extension contract (`codeg_extension::testing`).
+codeg-extension = { workspace = true, features = ["test-utils"] }

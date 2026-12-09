@@ -6,6 +6,13 @@ import { useTranslations } from "next-intl"
 import { Button } from "@/components/ui/button"
 import type { WorkbenchChromeActionsProps } from "@/components/workbench/workbench-content"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { useDiscoverExtensionSource } from "./extensions/discover-source-switch"
+import {
+  DISCOVER_INDEX_ENTRIES,
+  EXTENSIONS_LIST,
+  refreshIndexEntries,
+  reloadExtensionsView,
+} from "./extensions/extensions-state"
 import {
   DISCOVER_DETAIL,
   DISCOVER_LIST,
@@ -26,7 +33,7 @@ import { cn } from "@/lib/utils"
 
 /** Whether the section on show is reading, and how to make it read again. */
 function useSectionRefresh() {
-  const { slots, section } = useHarnessView()
+  const { slots, section, discoverEnabled } = useHarnessView()
   const [list] = useHarnessSlot(DISCOVER_LIST)
   const [detail] = useHarnessSlot(DISCOVER_DETAIL)
   const [mcp] = useHarnessSlot(MCP_INVENTORY)
@@ -34,12 +41,30 @@ function useSectionRefresh() {
   const [agentList] = useHarnessSlot(SKILLS_AGENT_LIST)
   const [packs] = useHarnessSlot(PACKS_LINKS.inventory)
   const [installed] = useHarnessSlot(HARNESS_INSTALLED)
+  const [extensions] = useHarnessSlot(EXTENSIONS_LIST)
+  const [indexEntries] = useHarnessSlot(DISCOVER_INDEX_ENTRIES)
+  // The index Discover lists, as the page itself decides it (still added,
+  // extensions on), or `null` for the catalog.
+  const discoverIndex = useDiscoverExtensionSource().index
   switch (section) {
-    case "discover":
+    case "discover": {
+      // An extension index listed in place of the catalog reads that
+      // index again instead (it only exists with extensions on).
+      const index = discoverIndex
+      if (index !== null && (!detail || !discoverEnabled)) {
+        return {
+          busy: indexEntries.url === index && indexEntries.phase === "loading",
+          run: () => void refreshIndexEntries(slots, index),
+        }
+      }
+      // The catalog switched off (Discover is there for the extensions'
+      // indexes only): nothing to read again.
+      if (!discoverEnabled) return { busy: false, run: () => {} }
       return {
         busy: detail ? detail.phase === "loading" : list.phase === "loading",
         run: () => refreshDiscover(slots),
       }
+    }
     case "mcp":
       return {
         busy: mcp.phase === "loading",
@@ -59,6 +84,11 @@ function useSectionRefresh() {
       return {
         busy: packs.phase === "loading",
         run: () => void reloadPacks(slots, slots.get(PACKS_TAB)),
+      }
+    case "extensions":
+      return {
+        busy: extensions.phase === "loading",
+        run: () => reloadExtensionsView(slots),
       }
   }
 }

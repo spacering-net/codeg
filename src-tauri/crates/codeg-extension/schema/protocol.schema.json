@@ -1,0 +1,4564 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Codeg extension process protocol",
+  "description": "JSON-RPC 2.0 over the extension process's stdin and stdout, one message per line (NDJSON). The document itself validates one line. `x-codeg-methods` lists the protocol's own methods; the host API the extension calls is in api.schema.json.",
+  "$ref": "#/$defs/Message",
+  "x-codeg-protocol": {
+    "jsonrpc": "2.0",
+    "framing": "ndjson",
+    "maxMessageBytes": 4194304
+  },
+  "x-codeg-methods": [
+    {
+      "name": "initialize",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Starts the handshake: who the extension is, what it was granted, its settings.",
+      "timeoutMs": 10000,
+      "params": {
+        "$ref": "#/$defs/InitializeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/InitializeResult"
+      }
+    },
+    {
+      "name": "initialized",
+      "direction": "hostToExtension",
+      "kind": "notification",
+      "summary": "Ends the handshake; from now on either side may send anything.",
+      "params": {
+        "$ref": "#/$defs/EmptyParams"
+      }
+    },
+    {
+      "name": "hook/run",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Asks the extension's handler of a hook; the result is that hook's output.",
+      "timeoutMs": 3000,
+      "params": {
+        "$ref": "#/$defs/HookPayload"
+      },
+      "result": {
+        "$ref": "#/$defs/HookOutput"
+      }
+    },
+    {
+      "name": "command/invoke",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Runs one of the extension's commands; the result goes back to the caller.",
+      "timeoutMs": 30000,
+      "params": {
+        "$ref": "#/$defs/CommandInvokeParams"
+      },
+      "result": true
+    },
+    {
+      "name": "panel/request",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Serves a request from one of the extension's panels; the result goes back to the panel.",
+      "timeoutMs": 30000,
+      "params": {
+        "$ref": "#/$defs/PanelRequestParams"
+      },
+      "result": true
+    },
+    {
+      "name": "tool/call",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Runs one of the extension's model tools for an agent.",
+      "timeoutMs": 30000,
+      "params": {
+        "$ref": "#/$defs/ToolCallParams"
+      },
+      "result": true
+    },
+    {
+      "name": "settings/migrate",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Migrates settings written under an older settings version (migration runs only).",
+      "timeoutMs": 30000,
+      "params": {
+        "$ref": "#/$defs/SettingsMigrateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SettingsMigrateResult"
+      }
+    },
+    {
+      "name": "contrib/request",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Serves one of the phase-two UI mount points.",
+      "timeoutMs": 30000,
+      "params": {
+        "$ref": "#/$defs/ContribRequestParams"
+      },
+      "result": true
+    },
+    {
+      "name": "shutdown",
+      "direction": "hostToExtension",
+      "kind": "request",
+      "summary": "Asks the extension to clean up; `exit` follows.",
+      "timeoutMs": 2000,
+      "params": {
+        "$ref": "#/$defs/EmptyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "event/deliver",
+      "direction": "hostToExtension",
+      "kind": "notification",
+      "summary": "Delivers an event the extension subscribed to.",
+      "params": {
+        "$ref": "#/$defs/ExtensionEvent"
+      }
+    },
+    {
+      "name": "settings/changed",
+      "direction": "hostToExtension",
+      "kind": "notification",
+      "summary": "The user changed the extension's settings; carries all of them.",
+      "params": {
+        "$ref": "#/$defs/SettingsValues"
+      }
+    },
+    {
+      "name": "exit",
+      "direction": "hostToExtension",
+      "kind": "notification",
+      "summary": "The process should exit now; stdin closes next.",
+      "params": {
+        "$ref": "#/$defs/EmptyParams"
+      }
+    },
+    {
+      "name": "$/cancelRequest",
+      "direction": "both",
+      "kind": "notification",
+      "summary": "The sender gives up on one of its requests.",
+      "params": {
+        "$ref": "#/$defs/CancelParams"
+      }
+    }
+  ],
+  "x-codeg-hooks": [
+    {
+      "event": "session.open.before",
+      "capability": "hooks:session",
+      "input": {
+        "$ref": "#/$defs/SessionOpenInput"
+      },
+      "output": {
+        "$ref": "#/$defs/SessionOpenOutput"
+      }
+    },
+    {
+      "event": "prompt.before",
+      "capability": "hooks:prompt",
+      "input": {
+        "$ref": "#/$defs/PromptBeforeInput"
+      },
+      "output": {
+        "$ref": "#/$defs/PromptBeforeOutput"
+      }
+    },
+    {
+      "event": "permission.request",
+      "capability": "hooks:permission",
+      "input": {
+        "$ref": "#/$defs/PermissionRequestInput"
+      },
+      "output": {
+        "$ref": "#/$defs/PermissionRequestOutput"
+      }
+    },
+    {
+      "event": "hostTool.before",
+      "capability": "hooks:hostTool",
+      "input": {
+        "$ref": "#/$defs/HostToolBeforeInput"
+      },
+      "output": {
+        "$ref": "#/$defs/HostToolBeforeOutput"
+      }
+    },
+    {
+      "event": "worktree.create.before",
+      "capability": "hooks:workspace",
+      "input": {
+        "$ref": "#/$defs/WorktreeCreateInput"
+      },
+      "output": {
+        "$ref": "#/$defs/WorktreeCreateOutput"
+      }
+    },
+    {
+      "event": "workspace.open.before",
+      "capability": "hooks:workspace",
+      "input": {
+        "$ref": "#/$defs/WorkspaceOpenInput"
+      },
+      "output": {
+        "$ref": "#/$defs/WorkspaceOpenOutput"
+      }
+    },
+    {
+      "event": "conversation.create.before",
+      "capability": "hooks:workspace",
+      "input": {
+        "$ref": "#/$defs/ConversationCreateInput"
+      },
+      "output": {
+        "$ref": "#/$defs/ConversationCreateOutput"
+      }
+    }
+  ],
+  "x-codeg-events": [
+    {
+      "event": "session.started",
+      "capability": "events:session",
+      "payload": {
+        "$ref": "#/$defs/SessionEvent"
+      }
+    },
+    {
+      "event": "session.closed",
+      "capability": "events:session",
+      "payload": {
+        "$ref": "#/$defs/SessionEvent"
+      }
+    },
+    {
+      "event": "session.error",
+      "capability": "events:session",
+      "payload": {
+        "$ref": "#/$defs/SessionErrorEvent"
+      }
+    },
+    {
+      "event": "turn.completed",
+      "capability": "events:turn",
+      "payload": {
+        "$ref": "#/$defs/TurnCompletedEvent"
+      }
+    },
+    {
+      "event": "tool.called",
+      "capability": "events:tool",
+      "payload": {
+        "$ref": "#/$defs/ToolCalledEvent"
+      }
+    },
+    {
+      "event": "tool.updated",
+      "capability": "events:tool",
+      "payload": {
+        "$ref": "#/$defs/ToolUpdatedEvent"
+      }
+    },
+    {
+      "event": "permission.requested",
+      "capability": "events:permission",
+      "payload": {
+        "$ref": "#/$defs/PermissionRequestedEvent"
+      }
+    },
+    {
+      "event": "permission.resolved",
+      "capability": "events:permission",
+      "payload": {
+        "$ref": "#/$defs/PermissionResolvedEvent"
+      }
+    },
+    {
+      "event": "task.changed",
+      "capability": "events:task",
+      "payload": {
+        "$ref": "#/$defs/TaskChangedEvent"
+      }
+    },
+    {
+      "event": "automation.run.started",
+      "capability": "events:automation",
+      "payload": {
+        "$ref": "#/$defs/AutomationRunStartedEvent"
+      }
+    },
+    {
+      "event": "automation.run.finished",
+      "capability": "events:automation",
+      "payload": {
+        "$ref": "#/$defs/AutomationRunFinishedEvent"
+      }
+    },
+    {
+      "event": "git.committed",
+      "capability": "events:git",
+      "payload": {
+        "$ref": "#/$defs/GitCommittedEvent"
+      }
+    },
+    {
+      "event": "git.pushed",
+      "capability": "events:git",
+      "payload": {
+        "$ref": "#/$defs/GitPushedEvent"
+      }
+    },
+    {
+      "event": "conversation.changed",
+      "capability": "events:conversation",
+      "payload": {
+        "$ref": "#/$defs/ConversationChangedEvent"
+      }
+    },
+    {
+      "event": "workspace.opened",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorkspaceEvent"
+      }
+    },
+    {
+      "event": "workspace.closed",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorkspaceEvent"
+      }
+    },
+    {
+      "event": "workspace.archived",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorkspaceEvent"
+      }
+    },
+    {
+      "event": "worktree.created",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorktreeEvent"
+      }
+    },
+    {
+      "event": "worktree.archived",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/WorktreeEvent"
+      }
+    },
+    {
+      "event": "conversation.created",
+      "capability": "events:workspace",
+      "payload": {
+        "$ref": "#/$defs/ConversationCreatedEvent"
+      }
+    }
+  ],
+  "x-codeg-contrib-kinds": [
+    {
+      "kind": "toolRender",
+      "contribution": "toolRenderer",
+      "input": {
+        "$ref": "#/$defs/ToolRenderInput"
+      },
+      "result": {
+        "$ref": "#/$defs/ToolRenderResult"
+      }
+    },
+    {
+      "kind": "slashCommand",
+      "contribution": "slashCommand",
+      "input": {
+        "$ref": "#/$defs/SlashCommandInput"
+      },
+      "result": {
+        "$ref": "#/$defs/SlashCommandResult"
+      }
+    },
+    {
+      "kind": "attachmentSearch",
+      "contribution": "attachmentSource",
+      "input": {
+        "$ref": "#/$defs/AttachmentSearchInput"
+      },
+      "result": {
+        "$ref": "#/$defs/AttachmentSearchResult"
+      }
+    },
+    {
+      "kind": "attachmentResolve",
+      "contribution": "attachmentSource",
+      "input": {
+        "$ref": "#/$defs/AttachmentResolveInput"
+      },
+      "result": {
+        "$ref": "#/$defs/AttachmentResolveResult"
+      }
+    },
+    {
+      "kind": "workspaceBadges",
+      "contribution": "workspaceBadge",
+      "input": {
+        "$ref": "#/$defs/WorkspaceBadgesInput"
+      },
+      "result": {
+        "$ref": "#/$defs/WorkspaceBadgesResult"
+      }
+    },
+    {
+      "kind": "newWorkspaceOptions",
+      "contribution": "newWorkspaceItem",
+      "input": {
+        "$ref": "#/$defs/NewWorkspaceOptionsInput"
+      },
+      "result": {
+        "$ref": "#/$defs/NewWorkspaceOptionsResult"
+      }
+    },
+    {
+      "kind": "newWorkspaceApply",
+      "contribution": "newWorkspaceItem",
+      "input": {
+        "$ref": "#/$defs/NewWorkspaceApplyInput"
+      },
+      "result": {
+        "$ref": "#/$defs/NewWorkspaceApplyResult"
+      }
+    },
+    {
+      "kind": "usageReport",
+      "contribution": "usageSource",
+      "input": {
+        "$ref": "#/$defs/UsageReportInput"
+      },
+      "result": {
+        "$ref": "#/$defs/UsageReportResult"
+      }
+    }
+  ],
+  "$defs": {
+    "ActivationId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "description": "Opaque id of one enablement of an extension; a new one is minted on every enable, reload and update."
+    },
+    "ApiVersion": {
+      "type": "object",
+      "properties": {
+        "major": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Major version; changes only with breaking changes."
+        },
+        "minor": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Minor version; grows as methods and fields are added."
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "description": "A host API version: major and minor."
+    },
+    "AttachmentItem": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The extension's id for it; `itemId` of `attachmentResolve`."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its name in the list."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A line under the name."
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "description": "One search result of an attachment source."
+    },
+    "AttachmentResolveInput": {
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "description": "The chosen item's `id`."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the input belongs to one that exists."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when there is one."
+        }
+      },
+      "required": [
+        "itemId"
+      ],
+      "description": "Input of `attachmentResolve`."
+    },
+    "AttachmentResolveResult": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The attachment's name, e.g. `ACME-42.md`."
+        },
+        "text": {
+          "type": "string",
+          "description": "Its text."
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its media type; omitted = `text/plain`."
+        }
+      },
+      "required": [
+        "name",
+        "text"
+      ],
+      "description": "Result of `attachmentResolve`: the text sent as an attachment with the\nprompt (at most 1 MiB)."
+    },
+    "AttachmentSearchInput": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "What the person typed (may be empty: show suggestions)."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the input belongs to one that exists."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when there is one."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "description": "Input of `attachmentSearch`."
+    },
+    "AttachmentSearchResult": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttachmentItem"
+          },
+          "description": "The items, best first."
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "description": "Result of `attachmentSearch`: at most 50 items."
+    },
+    "AutomationRunFinishedEvent": {
+      "type": "object",
+      "properties": {
+        "automationId": {
+          "type": "string",
+          "description": "The automation's id."
+        },
+        "runId": {
+          "type": "string",
+          "description": "The run's id."
+        },
+        "status": {
+          "$ref": "#/$defs/AutomationRunStatus",
+          "description": "How it ended: `succeeded`, `failed` or `cancelled`."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation the run worked in, when it got that far."
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why it failed."
+        }
+      },
+      "required": [
+        "automationId",
+        "runId",
+        "status"
+      ],
+      "description": "Payload of `automation.run.finished`: an automation run ended."
+    },
+    "AutomationRunStartedEvent": {
+      "type": "object",
+      "properties": {
+        "automationId": {
+          "type": "string",
+          "description": "The automation's id."
+        },
+        "runId": {
+          "type": "string",
+          "description": "The run's id."
+        },
+        "trigger": {
+          "type": "string",
+          "description": "How it was started: `schedule` or `manual`."
+        }
+      },
+      "required": [
+        "automationId",
+        "runId",
+        "trigger"
+      ],
+      "description": "Payload of `automation.run.started`: an automation run started."
+    },
+    "AutomationRunStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "running",
+          "description": "Still running."
+        },
+        {
+          "type": "string",
+          "const": "succeeded",
+          "description": "The turn ended normally."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "It failed to start, or its turn failed."
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "It was cancelled."
+        },
+        {
+          "type": "string",
+          "const": "skipped",
+          "description": "It did not run: the previous run was still going."
+        }
+      ],
+      "description": "How an automation run stands or ended."
+    },
+    "CancelParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "The `id` of the request to cancel."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `$/cancelRequest`: the sender gives up on one of its own\nrequests. The receiver stops working on it if it can and still answers it\n(usually with an error); a late answer is ignored."
+    },
+    "Capability": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "conversations:read",
+          "description": "`conversations:read`: list conversations, read one and its messages."
+        },
+        {
+          "type": "string",
+          "const": "conversations:write",
+          "description": "`conversations:write`: create conversations, send prompts, cancel."
+        },
+        {
+          "type": "string",
+          "const": "permissions:respond",
+          "description": "`permissions:respond`: answer permission requests, by hook or by\n`permissions/respond`."
+        },
+        {
+          "type": "string",
+          "const": "folders:read",
+          "description": "`folders:read`: list folders, read one, git status and head."
+        },
+        {
+          "type": "string",
+          "const": "tasks:read",
+          "description": "`tasks:read`: list and read board tasks."
+        },
+        {
+          "type": "string",
+          "const": "tasks:write",
+          "description": "`tasks:write`: create, start, cancel tasks and add notes."
+        },
+        {
+          "type": "string",
+          "const": "automations:read",
+          "description": "`automations:read`: list automations."
+        },
+        {
+          "type": "string",
+          "const": "automations:write",
+          "description": "`automations:write`: create automations and run them now."
+        },
+        {
+          "type": "string",
+          "const": "notify",
+          "description": "`notify`: system notifications, toasts and IM channel messages."
+        },
+        {
+          "type": "string",
+          "const": "agents:read",
+          "description": "`agents:read`: list installed agents and their models."
+        },
+        {
+          "type": "string",
+          "const": "usage:read",
+          "description": "`usage:read`: token usage summaries."
+        },
+        {
+          "type": "string",
+          "const": "hooks:session",
+          "description": "`hooks:session`: handle the `session.open.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:prompt",
+          "description": "`hooks:prompt`: handle the `prompt.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:permission",
+          "description": "`hooks:permission`: handle the `permission.request` hook."
+        },
+        {
+          "type": "string",
+          "const": "hooks:hostTool",
+          "description": "`hooks:hostTool`: handle the `hostTool.before` hook."
+        },
+        {
+          "type": "string",
+          "const": "events:session",
+          "description": "`events:session`: `session.started`, `session.closed`, `session.error`."
+        },
+        {
+          "type": "string",
+          "const": "events:turn",
+          "description": "`events:turn`: `turn.completed`."
+        },
+        {
+          "type": "string",
+          "const": "events:tool",
+          "description": "`events:tool`: `tool.called`, `tool.updated`."
+        },
+        {
+          "type": "string",
+          "const": "events:permission",
+          "description": "`events:permission`: `permission.requested`, `permission.resolved`."
+        },
+        {
+          "type": "string",
+          "const": "events:task",
+          "description": "`events:task`: `task.changed`."
+        },
+        {
+          "type": "string",
+          "const": "events:automation",
+          "description": "`events:automation`: `automation.run.started`, `automation.run.finished`."
+        },
+        {
+          "type": "string",
+          "const": "events:git",
+          "description": "`events:git`: `git.committed`, `git.pushed`."
+        },
+        {
+          "type": "string",
+          "const": "events:conversation",
+          "description": "`events:conversation`: `conversation.changed`."
+        },
+        {
+          "type": "string",
+          "const": "timeline:write",
+          "description": "`timeline:write`: add, update and remove the extension's own items in\na conversation's timeline."
+        },
+        {
+          "type": "string",
+          "const": "hooks:workspace",
+          "description": "`hooks:workspace`: handle `worktree.create.before`,\n`workspace.open.before` and `conversation.create.before`."
+        },
+        {
+          "type": "string",
+          "const": "events:workspace",
+          "description": "`events:workspace`: `workspace.opened`, `workspace.closed`,\n`workspace.archived`, `worktree.created`, `worktree.archived`,\n`conversation.created`."
+        }
+      ],
+      "description": "What an extension declares it will do through Codeg. The host API only\nserves calls the granted capabilities cover.\n\nThree groups: host API capabilities (`conversations:read`, …), hook\ncapabilities (`hooks:*`, one per hook event) and event capabilities\n(`events:*`, each covering one or more events)."
+    },
+    "CommandInvokeParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The command's `id` in the manifest."
+        },
+        "args": {
+          "description": "Arguments, when the caller passed any."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `command/invoke`: run one of the extension's commands (from the\ncommand palette, its keybinding, a status bar item or `codeg-cli`). The\nresult is passed back to the caller as is; the palette ignores it."
+    },
+    "CommandRef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The command's `id` in the manifest."
+        },
+        "args": {
+          "description": "Arguments passed to `command/invoke`."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "One of the extension's commands, with arguments."
+    },
+    "ContribRequestParams": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "The mount point, e.g. `slashCommand`."
+        },
+        "id": {
+          "type": "string",
+          "description": "The contribution's `id` in the manifest."
+        },
+        "input": {
+          "description": "The request's input."
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "description": "Params of `contrib/request`: the single entry point of the second phase's\nUI mount points (slash commands, attachment sources, tool renderers, …).\nThe result is checked against the mount point's own schema."
+    },
+    "ConversationChangeKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "updated",
+          "description": "Created, or its fields changed (title, tags, folder, …)."
+        },
+        {
+          "type": "string",
+          "const": "statusChanged",
+          "description": "Its status changed; see `status`."
+        },
+        {
+          "type": "string",
+          "const": "deleted",
+          "description": "Deleted."
+        }
+      ],
+      "description": "How a conversation changed."
+    },
+    "ConversationChangedEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "change": {
+          "$ref": "#/$defs/ConversationChangeKind",
+          "description": "How it changed."
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConversationStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its status now, for `statusChanged` (and when known otherwise)."
+        }
+      },
+      "required": [
+        "conversationId",
+        "change"
+      ],
+      "description": "Payload of `conversation.changed`: a conversation was created, changed or\ndeleted."
+    },
+    "ConversationCreateInput": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, e.g. `claude_code`."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder it belongs to."
+        },
+        "kind": {
+          "$ref": "#/$defs/ConversationCreateKind",
+          "description": "What kind of conversation."
+        },
+        "parentConversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The parent conversation, for a delegated child."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The title Codeg would give it, if it has one yet (a conversation\ncreated by sending a prompt is titled from the prompt)."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who creates it, when known: the same as the `origin` of the\n`conversation.created` that follows (an IM chat channel's is\n`chatChannel`, an ask `user`, a personal assistant's session\n`assistant`, `codeg-cli run` `cli`, an automation `automation`, an\nextension `extension`; a prompt sent without a conversation, its\nsender's)."
+        }
+      },
+      "required": [
+        "agent",
+        "kind"
+      ],
+      "description": "The input of `conversation.create.before`: a conversation Codeg is about\nto save, including one created automatically when a prompt is sent.\nAsked for every new conversation, whoever starts it, as\n`conversation.created` reports them: the UI (an ask, a chat and a check\nof a message included), an automation, a board task, an IM chat channel,\na personal assistant's session, `codeg-cli run`, an extension, a\ndelegated child. Not asked: a row Codeg splits off an existing\nconversation to keep its history, and conversations imported from an\nagent's history."
+    },
+    "ConversationCreateKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "regular",
+          "description": "A conversation of its own (from the UI, an automation, a board task,\nan IM channel, the personal assistant, `codeg-cli`, an extension)."
+        },
+        {
+          "type": "string",
+          "const": "delegation",
+          "description": "A child conversation another agent session delegated work to."
+        }
+      ],
+      "description": "What kind of conversation is being created.\n\nValues may be added in a later minor version: treat an unknown one as\n`regular`."
+    },
+    "ConversationCreateOutput": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Use this title instead (at most 200 characters; longer is cut)."
+        }
+      },
+      "description": "One extension's answer to `conversation.create.before`: `{}` keeps the\ntitle."
+    },
+    "ConversationCreatedEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation's id."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its workspace folder."
+        },
+        "agent": {
+          "type": "string",
+          "description": "Its agent's id."
+        },
+        "kind": {
+          "$ref": "#/$defs/ConversationCreateKind",
+          "description": "What kind of conversation."
+        },
+        "parentConversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The parent conversation, for a delegated child."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its title, when it has one yet."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who created it, when known."
+        }
+      },
+      "required": [
+        "conversationId",
+        "agent",
+        "kind"
+      ],
+      "description": "Payload of `conversation.created` (phase two): a conversation was saved,\nincluding one created automatically when a prompt was sent. Every new\nconversation counts, whoever started it: the UI (an ask included), an\nautomation, a board task, an IM chat channel, a personal assistant's\nsession, `codeg-cli run`, an extension. Not reported: a row Codeg splits\noff an existing conversation to keep its history, and conversations\nimported from an agent's history."
+    },
+    "ConversationStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "inProgress",
+          "description": "The agent is working on a turn."
+        },
+        {
+          "type": "string",
+          "const": "pendingReview",
+          "description": "The agent finished; the user has not looked at the result yet."
+        },
+        {
+          "type": "string",
+          "const": "completed",
+          "description": "Done."
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "Cancelled."
+        }
+      ],
+      "description": "Where a conversation stands."
+    },
+    "Deny": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "Why, in the user's words; shown to the user.",
+          "default": ""
+        }
+      },
+      "description": "An extension's refusal: the action does not happen and the user is told\nwhy."
+    },
+    "EmptyParams": {
+      "type": "object",
+      "description": "No parameters: send `{}`, or leave `params` out."
+    },
+    "EmptyResult": {
+      "type": "object",
+      "description": "Success, with nothing more to say: `{}`."
+    },
+    "EventName": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session.started",
+          "description": "`session.started`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "session.closed",
+          "description": "`session.closed`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "session.error",
+          "description": "`session.error`. Needs `events:session`."
+        },
+        {
+          "type": "string",
+          "const": "turn.completed",
+          "description": "`turn.completed`. Needs `events:turn`."
+        },
+        {
+          "type": "string",
+          "const": "tool.called",
+          "description": "`tool.called`. Needs `events:tool`."
+        },
+        {
+          "type": "string",
+          "const": "tool.updated",
+          "description": "`tool.updated`. Needs `events:tool`."
+        },
+        {
+          "type": "string",
+          "const": "permission.requested",
+          "description": "`permission.requested`. Needs `events:permission`."
+        },
+        {
+          "type": "string",
+          "const": "permission.resolved",
+          "description": "`permission.resolved`. Needs `events:permission`."
+        },
+        {
+          "type": "string",
+          "const": "task.changed",
+          "description": "`task.changed`. Needs `events:task`."
+        },
+        {
+          "type": "string",
+          "const": "automation.run.started",
+          "description": "`automation.run.started`. Needs `events:automation`."
+        },
+        {
+          "type": "string",
+          "const": "automation.run.finished",
+          "description": "`automation.run.finished`. Needs `events:automation`."
+        },
+        {
+          "type": "string",
+          "const": "git.committed",
+          "description": "`git.committed`. Needs `events:git`."
+        },
+        {
+          "type": "string",
+          "const": "git.pushed",
+          "description": "`git.pushed`. Needs `events:git`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.changed",
+          "description": "`conversation.changed`. Needs `events:conversation`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.opened",
+          "description": "`workspace.opened`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.closed",
+          "description": "`workspace.closed`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.archived",
+          "description": "`workspace.archived`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.created",
+          "description": "`worktree.created`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.archived",
+          "description": "`worktree.archived`. Needs `events:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.created",
+          "description": "`conversation.created`. Needs `events:workspace`."
+        }
+      ],
+      "description": "Something that happened in Codeg, delivered to subscribed extensions after\nthe fact: best effort, never replayed. An extension lists the events it\nwants under `contributes.events` and needs the matching `events:*`\ncapability for each."
+    },
+    "ExtError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "description": "What kind of failure this is."
+        },
+        "message": {
+          "type": "string",
+          "description": "A short description for people."
+        },
+        "data": {
+          "description": "Structured detail, where the failing method documents one."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "A failed call, as it travels between the host and an extension, an iframe\npanel, the CLI or the frontend: the JSON-RPC 2.0 error object.\n\n`message` is for people (developers reading logs, a toast); programs branch\non `code` and, where a method documents it, on `data`.\n\nNever put a secret, a credential or a launch token into `message` or\n`data`: both reach extension code and logs. Local paths are fine."
+    },
+    "ExtensionEvent": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "session.started"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`session.started`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "session.closed"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`session.closed`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "session.error"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionErrorEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`session.error`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "turn.completed"
+            },
+            "payload": {
+              "$ref": "#/$defs/TurnCompletedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`turn.completed`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "tool.called"
+            },
+            "payload": {
+              "$ref": "#/$defs/ToolCalledEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`tool.called`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "tool.updated"
+            },
+            "payload": {
+              "$ref": "#/$defs/ToolUpdatedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`tool.updated`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "permission.requested"
+            },
+            "payload": {
+              "$ref": "#/$defs/PermissionRequestedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`permission.requested`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "permission.resolved"
+            },
+            "payload": {
+              "$ref": "#/$defs/PermissionResolvedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`permission.resolved`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "task.changed"
+            },
+            "payload": {
+              "$ref": "#/$defs/TaskChangedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`task.changed`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "automation.run.started"
+            },
+            "payload": {
+              "$ref": "#/$defs/AutomationRunStartedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`automation.run.started`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "automation.run.finished"
+            },
+            "payload": {
+              "$ref": "#/$defs/AutomationRunFinishedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`automation.run.finished`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "git.committed"
+            },
+            "payload": {
+              "$ref": "#/$defs/GitCommittedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`git.committed`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "git.pushed"
+            },
+            "payload": {
+              "$ref": "#/$defs/GitPushedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`git.pushed`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "conversation.changed"
+            },
+            "payload": {
+              "$ref": "#/$defs/ConversationChangedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`conversation.changed`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.opened"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.opened` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.closed"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.closed` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.archived"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.archived` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "worktree.created"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorktreeEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`worktree.created` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "worktree.archived"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorktreeEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`worktree.archived` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "conversation.created"
+            },
+            "payload": {
+              "$ref": "#/$defs/ConversationCreatedEvent"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`conversation.created` (phase two)."
+        }
+      ],
+      "description": "An event as delivered to an extension: the params of the `event/deliver`\nnotification, `{\"event\": \"<name>\", \"payload\": {…}}`."
+    },
+    "ExtensionId": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens."
+    },
+    "ExtensionUsageAccount": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id, unique in the source."
+        },
+        "label": {
+          "type": "string",
+          "description": "The account's name (shown masked where Codeg masks accounts)."
+        },
+        "plan": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plan's name."
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionUsageWindow"
+          },
+          "description": "Usage windows.",
+          "default": []
+        },
+        "balances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionUsageBalance"
+          },
+          "description": "Balances.",
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "description": "One account of a usage source."
+    },
+    "ExtensionUsageBalance": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id, unique in the account."
+        },
+        "label": {
+          "type": "string",
+          "description": "Its name."
+        },
+        "unit": {
+          "type": "string",
+          "description": "`credits`, or an ISO 4217 currency code (`USD`)."
+        },
+        "used": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "How much is used."
+        },
+        "remaining": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "How much is left."
+        },
+        "limit": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "The total."
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "unit"
+      ],
+      "description": "A balance: money or credits."
+    },
+    "ExtensionUsageWindow": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id, unique in the account."
+        },
+        "label": {
+          "type": "string",
+          "description": "Its name, e.g. \"5 hours\", \"Weekly\"."
+        },
+        "usedPercent": {
+          "type": "number",
+          "format": "double",
+          "description": "How much is used, 0–100."
+        },
+        "resetsAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "When it resets (Unix epoch milliseconds)."
+        },
+        "durationMins": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How long the window is, in minutes."
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "usedPercent"
+      ],
+      "description": "A usage window: how much of a limit that resets is used."
+    },
+    "GitCommittedEvent": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the work tree is one."
+        },
+        "path": {
+          "type": "string",
+          "description": "The work tree's absolute path."
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The new commit's hash, when Codeg read it."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch it was made on; absent on a detached HEAD."
+        },
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many files it changed."
+        }
+      },
+      "required": [
+        "path",
+        "files"
+      ],
+      "description": "Payload of `git.committed`: Codeg made a commit (from its git panel or a\ntask merge). Commits made by an agent's own `git` commands, or outside\nCodeg, are not reported."
+    },
+    "GitPushedEvent": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the work tree is one."
+        },
+        "path": {
+          "type": "string",
+          "description": "The work tree's absolute path."
+        },
+        "remote": {
+          "type": "string",
+          "description": "The remote it was pushed to."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The branch that was pushed."
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The commit the remote branch now points at, when Codeg read it."
+        },
+        "commits": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many commits were pushed, as estimated before the push."
+        }
+      },
+      "required": [
+        "path",
+        "remote",
+        "commits"
+      ],
+      "description": "Payload of `git.pushed`: Codeg pushed a branch."
+    },
+    "Handlers": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Command ids it handles (`command/invoke`)."
+        },
+        "panels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Panel ids whose requests it handles (`panel/request`)."
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookEvent"
+          },
+          "description": "Hooks it handles (`hook/run`)."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventName"
+          },
+          "description": "Events it wants (`event/deliver`)."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Model tool ids it handles (`tool/call`)."
+        }
+      },
+      "description": "What a process has handlers for. Each list holds ids its manifest\ndeclares; Codeg only sends a process what it declared and has a handler\nfor."
+    },
+    "HookEvent": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "session.open.before",
+          "description": "`session.open.before`: before an agent process is launched for a\nsession. Needs `hooks:session`."
+        },
+        {
+          "type": "string",
+          "const": "prompt.before",
+          "description": "`prompt.before`: before a prompt is sent to the agent, including one\nthe user typed. Needs `hooks:prompt`."
+        },
+        {
+          "type": "string",
+          "const": "permission.request",
+          "description": "`permission.request`: when an agent asks for permission. Needs\n`hooks:permission`."
+        },
+        {
+          "type": "string",
+          "const": "hostTool.before",
+          "description": "`hostTool.before`: before Codeg writes a file or opens a terminal on an\nagent's behalf. Needs `hooks:hostTool`."
+        },
+        {
+          "type": "string",
+          "const": "worktree.create.before",
+          "description": "`worktree.create.before`: before Codeg creates a git worktree (from\nthe branch menu, a board task, an automation run or `codeg-cli run\n--worktree`), before any directory or branch exists. Needs\n`hooks:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "workspace.open.before",
+          "description": "`workspace.open.before`: before a folder is opened in Codeg by its\npath. Needs `hooks:workspace`."
+        },
+        {
+          "type": "string",
+          "const": "conversation.create.before",
+          "description": "`conversation.create.before`: before a new conversation is saved,\nincluding one created automatically when a prompt is sent. Needs\n`hooks:workspace`."
+        }
+      ],
+      "description": "A point where Codeg asks extensions before it acts. An extension declares\nthe hooks it handles under `contributes.hooks` and needs the matching\n`hooks:*` capability for each."
+    },
+    "HookOutput": {
+      "description": "The answer to `hook/run`: the output type of the hook named by the request's `event` (session.open.before: SessionOpenOutput, prompt.before: PromptBeforeOutput, permission.request: PermissionRequestOutput, hostTool.before: HostToolBeforeOutput, worktree.create.before: WorktreeCreateOutput, workspace.open.before: WorkspaceOpenOutput, conversation.create.before: ConversationCreateOutput). `null` or `{}` changes nothing.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionOpenOutput"
+        },
+        {
+          "$ref": "#/$defs/PromptBeforeOutput"
+        },
+        {
+          "$ref": "#/$defs/PermissionRequestOutput"
+        },
+        {
+          "$ref": "#/$defs/HostToolBeforeOutput"
+        },
+        {
+          "$ref": "#/$defs/WorktreeCreateOutput"
+        },
+        {
+          "$ref": "#/$defs/WorkspaceOpenOutput"
+        },
+        {
+          "$ref": "#/$defs/ConversationCreateOutput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "HookPayload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "session.open.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/SessionOpenInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`session.open.before`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "prompt.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/PromptBeforeInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`prompt.before`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "permission.request"
+            },
+            "payload": {
+              "$ref": "#/$defs/PermissionRequestInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`permission.request`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "hostTool.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/HostToolBeforeInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`hostTool.before`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "worktree.create.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorktreeCreateInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`worktree.create.before` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "workspace.open.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/WorkspaceOpenInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`workspace.open.before` (phase two)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "event": {
+              "type": "string",
+              "const": "conversation.create.before"
+            },
+            "payload": {
+              "$ref": "#/$defs/ConversationCreateInput"
+            }
+          },
+          "required": [
+            "event",
+            "payload"
+          ],
+          "description": "`conversation.create.before` (phase two)."
+        }
+      ],
+      "description": "The `params` of a `hook/run` request: which hook, and its input.\n\nOn the wire: `{\"event\": \"prompt.before\", \"payload\": {…}}`."
+    },
+    "HostToolBeforeInput": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when known."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the conversation belongs to one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, e.g. `claude_code`."
+        },
+        "tool": {
+          "$ref": "#/$defs/HostToolCall",
+          "description": "What Codeg is about to do."
+        }
+      },
+      "required": [
+        "agent",
+        "tool"
+      ],
+      "description": "The input of `hostTool.before`."
+    },
+    "HostToolBeforeOutput": {
+      "type": "object",
+      "properties": {
+        "deny": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deny"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refuse: the agent gets an error with this reason."
+        }
+      },
+      "description": "One extension's answer to `hostTool.before`: `{}` lets it proceed."
+    },
+    "HostToolCall": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "writeFile"
+            },
+            "path": {
+              "type": "string",
+              "description": "The file's absolute path, on the machine Codeg's backend runs on."
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "description": "Write a text file."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "terminal"
+            },
+            "command": {
+              "type": "string",
+              "description": "The command."
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Its arguments.",
+              "default": []
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The directory it runs in, when the agent gave one."
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "description": "Open a terminal and run a command in it."
+        }
+      ],
+      "description": "What Codeg is about to do for the agent."
+    },
+    "InitializeExtension": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ExtensionId",
+          "description": "The manifest `id`."
+        },
+        "instance": {
+          "$ref": "#/$defs/InstanceId",
+          "description": "Which copy runs: the `id`, or `dev:<id>` for a linked development\nfolder."
+        },
+        "activation": {
+          "$ref": "#/$defs/ActivationId",
+          "description": "This activation's id; it changes on every enable, reload and update."
+        },
+        "name": {
+          "type": "string",
+          "description": "The extension's title in Codeg's interface language."
+        },
+        "version": {
+          "type": "string",
+          "description": "The manifest `version`."
+        },
+        "dataDir": {
+          "type": "string",
+          "description": "The extension's own data directory (absolute); it survives updates and\nis deleted on uninstall."
+        }
+      },
+      "required": [
+        "id",
+        "instance",
+        "activation",
+        "name",
+        "version",
+        "dataDir"
+      ],
+      "description": "The extension a process is started for."
+    },
+    "InitializeParams": {
+      "type": "object",
+      "properties": {
+        "api": {
+          "$ref": "#/$defs/ApiVersion",
+          "description": "The host API version Codeg speaks."
+        },
+        "codegVersion": {
+          "type": "string",
+          "description": "Codeg's version."
+        },
+        "extension": {
+          "$ref": "#/$defs/InitializeExtension",
+          "description": "The extension being started."
+        },
+        "grantedCapabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "description": "The capabilities the user granted."
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The extension's settings, by key."
+        },
+        "setSecretKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "In `migrate` mode: the keys of secret settings that have a value\n(their values are not sent)."
+        },
+        "secretSettingKeys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SettingKey"
+          },
+          "description": "In `migrate` mode: the keys of every secret field of the new settings\nschema, whether or not it has a value, so the extension can refuse a\nmigration result that carries one. Omitted when empty."
+        },
+        "locale": {
+          "type": "string",
+          "description": "Codeg's interface language, e.g. `zh-CN`."
+        },
+        "platform": {
+          "$ref": "#/$defs/PlatformKey",
+          "description": "The platform the backend runs on."
+        },
+        "mode": {
+          "$ref": "#/$defs/RunMode",
+          "description": "`normal`, or `migrate` for a settings migration run."
+        }
+      },
+      "required": [
+        "api",
+        "codegVersion",
+        "extension",
+        "grantedCapabilities",
+        "settings",
+        "locale",
+        "platform",
+        "mode"
+      ],
+      "description": "Params of `initialize`, the first message the host sends.\n\nIn `migrate` mode the process is started only to migrate settings:\n`settings` holds no secret values (`setSecretKeys` lists the secret\nsettings that have one; `secretSettingKeys` lists every secret field of\nthe new settings schema), the only request that follows is\n`settings/migrate`, and the only host methods it may call are `log` and\n`settings/get`."
+    },
+    "InitializeResult": {
+      "type": "object",
+      "properties": {
+        "handlers": {
+          "$ref": "#/$defs/Handlers",
+          "description": "What the process has handlers for. Ignored in `migrate` mode."
+        },
+        "statusBar": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatusBarItemUpdate"
+          },
+          "description": "Initial values of status bar items declared in the manifest."
+        },
+        "navBadges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NavBadgeUpdate"
+          },
+          "description": "Initial value of the navigation badge."
+        }
+      },
+      "required": [
+        "handlers"
+      ],
+      "description": "Result of `initialize`: what the process handles, and the status bar and\nnavigation badge values to show right away."
+    },
+    "InstanceId": {
+      "type": "string",
+      "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+      "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
+    },
+    "McpDirective": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The server's `id` in this extension's manifest."
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "`true` adds the server to this session, `false` leaves it out; omitted\nkeeps the manifest's default."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables for the server, over the ones the manifest\ndeclares."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "One extension's change to one of the MCP servers its own manifest declares\nunder `contributes.mcp`. Entries naming any other server are dropped."
+    },
+    "Message": {
+      "description": "One line of the protocol: a request, a notification or a response.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Request"
+        },
+        {
+          "$ref": "#/$defs/Notification"
+        },
+        {
+          "$ref": "#/$defs/Response"
+        }
+      ]
+    },
+    "NavBadgeTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "attention",
+          "description": "The accent color on a light background (like the to-do count)."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Red on a light background (like the failed automations count)."
+        }
+      ],
+      "description": "The color of a navigation badge."
+    },
+    "NavBadgeUpdate": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The count; `0` or omitted hides the badge."
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NavBadgeTone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The color; omitted = `attention`."
+        }
+      },
+      "required": [
+        "panel"
+      ],
+      "description": "Params of `ui/navBadge`: set the count badge of the sidebar navigation\nrow of a panel that declares `nav: {badge: true}`."
+    },
+    "NewWorkspaceApplyInput": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/NewWorkspaceDraft",
+          "description": "The form now."
+        },
+        "value": {
+          "description": "The value chosen (an option's `value`, or `true`/`false` for a\ntoggle)."
+        }
+      },
+      "required": [
+        "draft",
+        "value"
+      ],
+      "description": "Input of `newWorkspaceApply`."
+    },
+    "NewWorkspaceApplyResult": {
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/NewWorkspacePatch",
+          "description": "What to change; `{}` changes nothing.",
+          "default": {}
+        }
+      },
+      "description": "Result of `newWorkspaceApply`."
+    },
+    "NewWorkspaceDraft": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/NewWorkspaceTarget",
+          "description": "Which form."
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder or worktree path so far."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The worktree's branch so far (worktree form)."
+        },
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the worktree starts from (worktree form)."
+        },
+        "repositoryPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The repository the worktree is made from (worktree form)."
+        },
+        "values": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "This extension's fields' current values, by field id.",
+          "default": {}
+        }
+      },
+      "required": [
+        "target"
+      ],
+      "description": "The new-workspace (or new-worktree) form as it is now."
+    },
+    "NewWorkspaceOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "description": "The value `newWorkspaceApply` gets."
+        },
+        "title": {
+          "type": "string",
+          "description": "Its label."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A line under the label."
+        }
+      },
+      "required": [
+        "value",
+        "title"
+      ],
+      "description": "One option of a select or search field."
+    },
+    "NewWorkspaceOptionsInput": {
+      "type": "object",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/NewWorkspaceDraft",
+          "description": "The form now."
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the person typed into a search field."
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "description": "Input of `newWorkspaceOptions`."
+    },
+    "NewWorkspaceOptionsResult": {
+      "type": "object",
+      "properties": {
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NewWorkspaceOption"
+          },
+          "description": "The options."
+        }
+      },
+      "required": [
+        "options"
+      ],
+      "description": "Result of `newWorkspaceOptions`: at most 100 options."
+    },
+    "NewWorkspacePatch": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A new path."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A new branch name (worktree form)."
+        },
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A new starting point (worktree form)."
+        }
+      },
+      "description": "Changes to the form's draft. Codeg checks them (an absolute path, a valid\nbranch name) and applies only what passes; the person still confirms the\nform."
+    },
+    "NewWorkspaceTarget": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "workspace",
+          "description": "Opening a new workspace folder."
+        },
+        {
+          "type": "string",
+          "const": "worktree",
+          "description": "Creating a git worktree from the branch menu."
+        }
+      ],
+      "description": "Which form a new-workspace item appears in."
+    },
+    "Notification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0",
+          "description": "Always `\"2.0\"`."
+        },
+        "method": {
+          "type": "string",
+          "description": "The method name."
+        },
+        "params": {
+          "description": "The params: an object; may be left out when the method takes none."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method"
+      ],
+      "description": "A notification: a call without an `id`, which gets no response."
+    },
+    "Origin": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "user"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A person, in a Codeg window or the web UI."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "automation"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "An automation run."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "task"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A board task."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "chatChannel"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "An IM chat channel."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "assistant"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The personal assistant."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "delegation"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Another agent session delegating work."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cli"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A headless `codeg-cli run`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "extension"
+            },
+            "instance": {
+              "$ref": "#/$defs/InstanceId",
+              "description": "Which extension (`dev:` prefixed for a linked development folder)."
+            }
+          },
+          "required": [
+            "kind",
+            "instance"
+          ],
+          "description": "An extension, through the host API."
+        }
+      ],
+      "description": "Who started what a hook is about."
+    },
+    "PanelContext": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder the window shows, if any."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation the window shows, if any."
+        }
+      },
+      "description": "Where a panel is shown when it makes a request."
+    },
+    "PanelRequestParams": {
+      "type": "object",
+      "properties": {
+        "panel": {
+          "type": "string",
+          "description": "The panel's `id` in the manifest."
+        },
+        "name": {
+          "type": "string",
+          "description": "The request's name, chosen by the extension."
+        },
+        "input": {
+          "description": "The request's input."
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PanelContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the panel is shown."
+        }
+      },
+      "required": [
+        "panel",
+        "name"
+      ],
+      "description": "Params of `panel/request`: a panel (a declarative panel's action, an\niframe panel's `codeg.request`) asks the process for something. The result\ngoes back to the panel as is."
+    },
+    "PanelSpec": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "The key of the root element."
+        },
+        "elements": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The elements by key: `{type, props, children?, slots?, visible?, on?,\nrepeat?, watch?}` as json-render defines them."
+        },
+        "state": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The initial state the elements read and write."
+        }
+      },
+      "required": [
+        "root",
+        "elements"
+      ],
+      "description": "A json-render spec: a flat map of elements and the key of the root one,\noptionally with an initial state."
+    },
+    "PermissionDecision": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "allow_once",
+          "description": "Allow this one call."
+        },
+        {
+          "type": "string",
+          "const": "allow_always",
+          "description": "Allow this call and remember it."
+        },
+        {
+          "type": "string",
+          "const": "reject_once",
+          "description": "Reject this one call."
+        },
+        {
+          "type": "string",
+          "const": "reject_always",
+          "description": "Reject this call and remember it."
+        },
+        {
+          "type": "string",
+          "const": "ask",
+          "description": "No opinion: let the user decide."
+        }
+      ],
+      "description": "An answer to a permission request: from a `permission.request` handler,\nor the `decision` of `permissions/respond`.\n\nThe host picks the one option of this request with the matching kind;\nwhen there is none, or more than one, the user is asked instead."
+    },
+    "PermissionOption": {
+      "type": "object",
+      "properties": {
+        "optionId": {
+          "type": "string",
+          "description": "The option's id in this request."
+        },
+        "name": {
+          "type": "string",
+          "description": "Its label."
+        },
+        "kind": {
+          "$ref": "#/$defs/PermissionOptionKind",
+          "description": "What choosing it means."
+        }
+      },
+      "required": [
+        "optionId",
+        "name",
+        "kind"
+      ],
+      "description": "An option the agent offers for this request."
+    },
+    "PermissionOptionKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "allow_once",
+          "description": "Allow this one call."
+        },
+        {
+          "type": "string",
+          "const": "allow_always",
+          "description": "Allow this call and remember it."
+        },
+        {
+          "type": "string",
+          "const": "reject_once",
+          "description": "Reject this one call."
+        },
+        {
+          "type": "string",
+          "const": "reject_always",
+          "description": "Reject this call and remember it."
+        }
+      ],
+      "description": "The kind of a permission option, as the agent declares it (the Agent\nClient Protocol's spelling)."
+    },
+    "PermissionRequestInput": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when known."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the conversation belongs to one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, e.g. `claude_code`."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "The request's id; `permissions/respond` takes the same id."
+        },
+        "toolCall": {
+          "$ref": "#/$defs/PermissionToolCall",
+          "description": "What the agent wants to do."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PermissionOption"
+          },
+          "description": "The options the agent offers."
+        }
+      },
+      "required": [
+        "agent",
+        "requestId",
+        "toolCall",
+        "options"
+      ],
+      "description": "The input of `permission.request`."
+    },
+    "PermissionRequestOutput": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/PermissionDecision",
+          "description": "The decision; omitted means `ask`.",
+          "default": "ask"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why, for the user; shown with a rejection or on the card."
+        }
+      },
+      "description": "One extension's answer to `permission.request`."
+    },
+    "PermissionRequestedEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the session is bound to one."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the session belongs to one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "The request's id; `permissions/respond` takes it."
+        },
+        "toolCall": {
+          "$ref": "#/$defs/PermissionToolCall",
+          "description": "What the agent wants to do. Its raw input is cut to 16 KB here (the\n`permission.request` hook sees up to 1 MB)."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PermissionOption"
+          },
+          "description": "The options the agent offers."
+        }
+      },
+      "required": [
+        "agent",
+        "requestId",
+        "toolCall",
+        "options"
+      ],
+      "description": "Payload of `permission.requested`: the agent asked for permission and the\nrequest is waiting for an answer."
+    },
+    "PermissionResolvedEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the session is bound to one."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "The request's id."
+        },
+        "optionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The option that took effect; absent when the request was withdrawn\n(by the agent, or because the turn ended) instead of answered."
+        },
+        "optionKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionOptionKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What that option means."
+        },
+        "answeredBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who answered: a person, an IM channel, a `codeg-cli` policy, the\nassistant, or an extension. Absent when withdrawn."
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "description": "Payload of `permission.resolved`: a permission request was answered, or\nwithdrawn."
+    },
+    "PermissionToolCall": {
+      "type": "object",
+      "properties": {
+        "toolCallId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The agent's id for the call."
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The call's kind as the agent reports it (`read`, `edit`, `delete`,\n`move`, `search`, `execute`, `think`, `fetch`, `other`)."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The call's title."
+        },
+        "locations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolLocation"
+          },
+          "description": "Files it touches.",
+          "default": []
+        },
+        "rawInput": {
+          "description": "The call's raw input, as the agent sent it. When its JSON text is\nlarger than 1 MB this is instead a string holding the first 1 MB of\nthat text, and `rawInputTruncated` is `true`."
+        },
+        "rawInputTruncated": {
+          "type": "boolean",
+          "description": "Whether `rawInput` was cut. A truncated request can be rejected by an\nextension but not allowed.",
+          "default": false
+        }
+      },
+      "description": "The tool call a permission request is about."
+    },
+    "PlatformKey": {
+      "type": "string",
+      "enum": [
+        "darwin-aarch64",
+        "darwin-x86_64",
+        "linux-aarch64",
+        "linux-x86_64",
+        "windows-aarch64",
+        "windows-x86_64"
+      ],
+      "description": "Operating system and CPU, in the ACP registry's spelling."
+    },
+    "PromptAppend": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The text."
+        },
+        "visible": {
+          "type": "boolean",
+          "description": "`true` (the default): appended as ordinary text the user sees.\n`false`: sent to the agent in a hidden extension context frame (at most\n32 KB per extension).",
+          "default": true
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "Text to add after the prompt."
+    },
+    "PromptAttachment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifies the attachment within this call; use it in\n`removeAttachments`."
+        },
+        "kind": {
+          "$ref": "#/$defs/PromptAttachmentKind",
+          "description": "What kind of attachment."
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its name, when it has one."
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its MIME type, when known."
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its URI, when it has one."
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "description": "An attachment of the prompt. Its content is not included."
+    },
+    "PromptAttachmentKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "image",
+          "description": "An image."
+        },
+        {
+          "type": "string",
+          "const": "resource",
+          "description": "An embedded resource (file content sent along)."
+        },
+        {
+          "type": "string",
+          "const": "resourceLink",
+          "description": "A link to a resource (a file mention)."
+        }
+      ],
+      "description": "The kind of an attachment."
+    },
+    "PromptBeforeInput": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when it already exists."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the conversation belongs to one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, e.g. `claude_code`."
+        },
+        "kind": {
+          "$ref": "#/$defs/PromptKind",
+          "description": "A prompt, a steer or feedback."
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who is sending it."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text: the prompt's text blocks in order, joined with a blank line\n(usually there is exactly one)."
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptAttachment"
+          },
+          "description": "The attachments, in order.",
+          "default": []
+        }
+      },
+      "required": [
+        "agent",
+        "kind",
+        "origin",
+        "text"
+      ],
+      "description": "The input of `prompt.before`."
+    },
+    "PromptBeforeOutput": {
+      "type": "object",
+      "properties": {
+        "replace": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "New text for the prompt, replacing `text`."
+        },
+        "removeAttachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ids of attachments to remove. Attachments cannot be added."
+        },
+        "append": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PromptAppend"
+          },
+          "description": "Text to add after the prompt."
+        },
+        "deny": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deny"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refuse to send. The user keeps their text and sees the reason."
+        }
+      },
+      "description": "One extension's answer to `prompt.before`. Every field is optional; `{}`\nchanges nothing."
+    },
+    "PromptKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "prompt",
+          "description": "A prompt that starts a turn."
+        },
+        {
+          "type": "string",
+          "const": "steer",
+          "description": "Text typed while a turn is running, steering it."
+        },
+        {
+          "type": "string",
+          "const": "feedback",
+          "description": "Feedback the agent pulls through Codeg's MCP tools."
+        }
+      ],
+      "description": "What is being sent."
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "const": "2.0",
+          "description": "Always `\"2.0\"`."
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "Chosen by the sender, unique among its requests still waiting."
+        },
+        "method": {
+          "type": "string",
+          "description": "The method name."
+        },
+        "params": {
+          "description": "The params: an object; may be left out when the method takes none."
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method"
+      ],
+      "description": "A request: a call that gets exactly one response with the same `id`."
+    },
+    "RequestId": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "int64",
+          "description": "An integer id."
+        },
+        {
+          "type": "string",
+          "description": "A string id."
+        }
+      ],
+      "description": "The id of a request: an integer or a string."
+    },
+    "Response": {
+      "description": "The answer to a request: exactly one of `result` (any JSON value, `null` included) and `error`. `id` is `null` only when the request's id could not be read.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "result": true
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {
+              "type": "string",
+              "const": "2.0"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RequestId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "$ref": "#/$defs/ExtError"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "error"
+          ]
+        }
+      ]
+    },
+    "RunMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "normal",
+          "description": "Normal operation."
+        },
+        {
+          "type": "string",
+          "const": "migrate",
+          "description": "Settings migration after an update (plan §3.2): the process only\nanswers `settings/migrate`, sees no secret values, contributes nothing\nand may only call `log` and `settings/get`."
+        }
+      ],
+      "description": "How an extension process runs (the `mode` of `initialize`, plan §4)."
+    },
+    "SessionErrorEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, once the session is bound to one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the session belongs to one."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who started the session, when known."
+        },
+        "message": {
+          "type": "string",
+          "description": "What went wrong."
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A stable code for it, when Codeg has one (e.g. `initialize_timeout`)."
+        },
+        "fatal": {
+          "type": "boolean",
+          "description": "Whether the session ended because of it; `false` when the session\nlives on and the next prompt can still work."
+        }
+      },
+      "required": [
+        "agent",
+        "message",
+        "fatal"
+      ],
+      "description": "Payload of `session.error`: an agent session reported an error."
+    },
+    "SessionEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, once the session is bound to one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the session belongs to one."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who started the session, when known."
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "description": "Payload of `session.started` and `session.closed`: an agent session of a\nconversation was started, or ended."
+    },
+    "SessionOpenInput": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string",
+          "description": "The agent's id, e.g. `claude_code` or `custom:goose`."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the session belongs to one."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when it already exists."
+        },
+        "workingDir": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The directory the agent runs in, on the machine Codeg's backend runs\non."
+        },
+        "reason": {
+          "$ref": "#/$defs/SessionOpenReason",
+          "description": "Why the agent is being started."
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who started the session."
+        }
+      },
+      "required": [
+        "agent",
+        "reason",
+        "origin"
+      ],
+      "description": "The input of `session.open.before`."
+    },
+    "SessionOpenOutput": {
+      "type": "object",
+      "properties": {
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Environment variables for the agent process. When several extensions\nset the same name, the later one in extension id order wins. Ignored\nfor a fork."
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpDirective"
+          },
+          "description": "Changes to this extension's own MCP servers for this session."
+        },
+        "instructions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Instructions for the agent: each at most 8 KB, at most 32 KB per launch\nover all extensions."
+        },
+        "deny": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deny"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refuse to start the session."
+        }
+      },
+      "description": "One extension's answer to `session.open.before`. Every field is optional;\n`{}` changes nothing."
+    },
+    "SessionOpenReason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "new",
+          "description": "A new agent session."
+        },
+        {
+          "type": "string",
+          "const": "resume",
+          "description": "Resuming an earlier agent session."
+        },
+        {
+          "type": "string",
+          "const": "load",
+          "description": "Loading an earlier agent session."
+        },
+        {
+          "type": "string",
+          "const": "fork",
+          "description": "Forking a session inside the running agent; environment changes do not\napply (the process is shared with the parent session)."
+        }
+      ],
+      "description": "Why a session's agent is being started."
+    },
+    "SettingKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "description": "A setting or secret key: 1 to 128 letters, digits, `_`, `.` or `-`."
+    },
+    "SettingsMigrateParams": {
+      "type": "object",
+      "properties": {
+        "fromVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The settings version `value` was written under."
+        },
+        "value": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The kept values, without any secret setting."
+        },
+        "setSecretKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The keys of secret settings that have a value. Secret values are never\nmigrated: they stay as they are."
+        }
+      },
+      "required": [
+        "fromVersion",
+        "value"
+      ],
+      "description": "Params of `settings/migrate`: turn settings written under an older\nsettings version into the current one. Sent only in `migrate` mode."
+    },
+    "SettingsMigrateResult": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "The settings under the new version, by key."
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "description": "Result of `settings/migrate`: the migrated values. They must pass the new\nsettings schema and must not contain any secret setting, or the migration\nfails and the old values stay."
+    },
+    "SettingsValues": {
+      "type": "object",
+      "properties": {
+        "values": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Values by setting key. A setting without a value and without a default\nis absent."
+        }
+      },
+      "required": [
+        "values"
+      ],
+      "description": "The extension's settings: the result of `settings/get`, and the params of\nthe `settings/changed` notification."
+    },
+    "SlashCommandInput": {
+      "type": "object",
+      "properties": {
+        "args": {
+          "type": "string",
+          "description": "What follows `/name ` in the input."
+        },
+        "draft": {
+          "type": "string",
+          "description": "The whole draft."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the input belongs to one that exists."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when there is one."
+        }
+      },
+      "required": [
+        "args",
+        "draft"
+      ],
+      "description": "Input of `slashCommand`."
+    },
+    "SlashCommandResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "clear"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Remove the `/name args` text and do nothing else."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "insertText"
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "Replace the `/name args` text with this (at most 256 KiB)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "replaceDraft"
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "description": "Replace the whole draft with this (at most 256 KiB)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "runCommand"
+            },
+            "command": {
+              "type": "string",
+              "description": "The command's id."
+            },
+            "args": {
+              "description": "Its arguments."
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "description": "Run one of the extension's commands."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "openPanel"
+            },
+            "panel": {
+              "type": "string",
+              "description": "The panel's id."
+            }
+          },
+          "required": [
+            "kind",
+            "panel"
+          ],
+          "description": "Open one of the extension's panels."
+        }
+      ],
+      "description": "Result of `slashCommand`: what happens in the input. Nothing is sent."
+    },
+    "StatusBarItemUpdate": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The item's `id` in the manifest."
+        },
+        "text": {
+          "type": "string",
+          "description": "The text, at most 64 characters."
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A Lucide icon name shown before the text, e.g. `bug`."
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusBarTone"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The color; omitted = `neutral`."
+        },
+        "tooltip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shown on hover, at most 512 characters."
+        },
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The extension command a click runs."
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Hide the item (until the next update)."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `ui/statusBar`: set one of the status bar items the manifest\ndeclares (`contributes.statusBar`). Each call replaces the item's whole\nstate."
+    },
+    "StatusBarTone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "neutral",
+          "description": "The status bar's own color."
+        },
+        {
+          "type": "string",
+          "const": "attention",
+          "description": "The accent color: something to look at."
+        },
+        {
+          "type": "string",
+          "const": "success",
+          "description": "Green."
+        },
+        {
+          "type": "string",
+          "const": "warning",
+          "description": "Amber."
+        },
+        {
+          "type": "string",
+          "const": "error",
+          "description": "Red."
+        }
+      ],
+      "description": "The color of a status bar item."
+    },
+    "TaskChangeKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "updated",
+          "description": "Created or changed (any field, any status transition)."
+        },
+        {
+          "type": "string",
+          "const": "deleted",
+          "description": "Deleted."
+        }
+      ],
+      "description": "How a board task changed."
+    },
+    "TaskChangedEvent": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "description": "The task's id."
+        },
+        "folderId": {
+          "type": "string",
+          "description": "The workspace folder it belongs to."
+        },
+        "change": {
+          "$ref": "#/$defs/TaskChangeKind",
+          "description": "How it changed."
+        },
+        "status": {
+          "$ref": "#/$defs/TaskStatus",
+          "description": "Its status now (for a deleted task, the last one)."
+        },
+        "previousStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its status before, when the change moved it and Codeg knows from\nwhere."
+        }
+      },
+      "required": [
+        "taskId",
+        "folderId",
+        "change",
+        "status"
+      ],
+      "description": "Payload of `task.changed`: a board task was created, changed or deleted."
+    },
+    "TaskStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "todo",
+          "description": "Waiting in the to-do column."
+        },
+        {
+          "type": "string",
+          "const": "queued",
+          "description": "Claimed, waiting for a free slot."
+        },
+        {
+          "type": "string",
+          "const": "preparing",
+          "description": "Setting up: worktree, the folder's init command, starting the agent."
+        },
+        {
+          "type": "string",
+          "const": "running",
+          "description": "The agent is working."
+        },
+        {
+          "type": "string",
+          "const": "awaitingInput",
+          "description": "The agent waits for an answer (a question, a permission, a plan)."
+        },
+        {
+          "type": "string",
+          "const": "review",
+          "description": "The agent finished; waiting for the user to accept, return or drop\nit."
+        },
+        {
+          "type": "string",
+          "const": "merging",
+          "description": "Its work is being merged."
+        },
+        {
+          "type": "string",
+          "const": "done",
+          "description": "Done."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "Failed."
+        },
+        {
+          "type": "string",
+          "const": "cancelled",
+          "description": "Cancelled; it can be queued again."
+        }
+      ],
+      "description": "Where a board task stands."
+    },
+    "TokenUsage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens."
+        },
+        "outputTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Output tokens."
+        },
+        "cacheCreationTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens written to the prompt cache."
+        },
+        "cacheReadTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Input tokens read from the prompt cache."
+        }
+      },
+      "required": [
+        "inputTokens",
+        "outputTokens",
+        "cacheCreationTokens",
+        "cacheReadTokens"
+      ],
+      "description": "Token counts of one model call or one turn, as the agent reported them."
+    },
+    "ToolCallParams": {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "type": "string",
+          "description": "The tool's `id` in the manifest."
+        },
+        "input": {
+          "description": "The input the agent sent; it matches the tool's declared input\nschema."
+        },
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The calling agent's conversation, when known."
+        }
+      },
+      "required": [
+        "tool",
+        "input"
+      ],
+      "description": "Params of `tool/call`: an agent calls one of the extension's model tools.\n\nA string result is given to the agent as text; an object result as its\nJSON text plus structured content."
+    },
+    "ToolCalledEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the session is bound to one."
+        },
+        "toolCallId": {
+          "type": "string",
+          "description": "The agent's id for the call; `tool.updated` refers to it."
+        },
+        "kind": {
+          "type": "string",
+          "description": "The call's kind as the agent reports it (`read`, `edit`, `delete`,\n`move`, `search`, `execute`, `think`, `fetch`, `other`)."
+        },
+        "title": {
+          "type": "string",
+          "description": "The call's title."
+        },
+        "status": {
+          "type": "string",
+          "description": "Its status: `pending`, `in_progress`, `completed` or `failed`."
+        },
+        "locations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolLocation"
+          },
+          "description": "Files it touches."
+        },
+        "rawInput": {
+          "description": "The call's input, as the agent sent it. When its JSON text is larger\nthan 16 KB this is instead a string holding the first 16 KB of that\ntext, and `rawInputTruncated` is `true`."
+        },
+        "rawInputTruncated": {
+          "type": "boolean",
+          "description": "Whether `rawInput` was cut."
+        }
+      },
+      "required": [
+        "toolCallId",
+        "kind",
+        "title",
+        "status",
+        "locations",
+        "rawInputTruncated"
+      ],
+      "description": "Payload of `tool.called`: the agent started a tool call."
+    },
+    "ToolLocation": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The path, on the machine Codeg's backend runs on."
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The line, when the agent gave one."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "A file location a tool call touches."
+    },
+    "ToolRenderCall": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The tool's name, when the agent gave one (`mcp__jira__search`)."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Codeg's tool kind (`read`, `edit`, `command`, `search`, `fetch`,\n`mcp`, `think`, `other`)."
+        },
+        "title": {
+          "type": "string",
+          "description": "The title the agent gave the call."
+        },
+        "status": {
+          "type": "string",
+          "description": "`pending`, `in_progress`, `completed` or `failed`."
+        },
+        "rawInput": {
+          "description": "The call's input as the agent sent it, cut to 16 KB of JSON text (then\na string, and `rawInputTruncated` is `true`)."
+        },
+        "rawInputTruncated": {
+          "type": "boolean",
+          "description": "Whether `rawInput` was cut.",
+          "default": false
+        },
+        "output": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The call's text output so far, cut to 16 KB."
+        },
+        "outputTruncated": {
+          "type": "boolean",
+          "description": "Whether `output` was cut.",
+          "default": false
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "status"
+      ],
+      "description": "The tool call a renderer is asked about."
+    },
+    "ToolRenderInput": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string",
+          "description": "The conversation."
+        },
+        "toolCallId": {
+          "type": "string",
+          "description": "The tool call's id in the conversation."
+        },
+        "phase": {
+          "$ref": "#/$defs/ToolRenderPhase",
+          "description": "Running or completed."
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolRenderCall",
+          "description": "The call."
+        }
+      },
+      "required": [
+        "conversationId",
+        "toolCallId",
+        "phase",
+        "tool"
+      ],
+      "description": "Input of `toolRender`."
+    },
+    "ToolRenderPhase": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "running",
+          "description": "While the tool call runs."
+        },
+        {
+          "type": "string",
+          "const": "completed",
+          "description": "Once it has finished (successfully or not)."
+        }
+      ],
+      "description": "When a tool renderer is asked."
+    },
+    "ToolRenderResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "keep"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Show it as Codeg would."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "omit"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "Hide it."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "replace"
+            },
+            "spec": {
+              "$ref": "#/$defs/PanelSpec",
+              "description": "The spec."
+            }
+          },
+          "required": [
+            "kind",
+            "spec"
+          ],
+          "description": "Show this json-render spec instead (at most 256 KiB)."
+        }
+      ],
+      "description": "Result of `toolRender`: how the call looks in Codeg (the agent's result\nis never changed)."
+    },
+    "ToolUpdatedEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the session is bound to one."
+        },
+        "toolCallId": {
+          "type": "string",
+          "description": "The call, as `tool.called` named it."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its new title."
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its new status: `pending`, `in_progress`, `completed` or `failed`."
+        },
+        "locations": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ToolLocation"
+          },
+          "description": "Its new file locations."
+        },
+        "rawInput": {
+          "description": "Its new input; cut like `tool.called`'s."
+        },
+        "rawInputTruncated": {
+          "type": "boolean",
+          "description": "Whether `rawInput` was cut."
+        }
+      },
+      "required": [
+        "toolCallId",
+        "rawInputTruncated"
+      ],
+      "description": "Payload of `tool.updated`: a tool call changed. Absent fields did not\nchange."
+    },
+    "TurnCompletedEvent": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The conversation, when the session is bound to one."
+        },
+        "agent": {
+          "type": "string",
+          "description": "The agent's id."
+        },
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder, when the session belongs to one."
+        },
+        "origin": {
+          "$ref": "#/$defs/TurnOrigin",
+          "description": "What produced the turn."
+        },
+        "stopReason": {
+          "type": "string",
+          "description": "Why it ended, as the agent reported it: `end_turn`, `max_tokens`,\n`max_turn_requests`, `refusal`, `cancelled`, or Codeg's `rejected`\nfor a prompt the agent never took."
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn's token usage, when Codeg could get it."
+        }
+      },
+      "required": [
+        "agent",
+        "origin",
+        "stopReason"
+      ],
+      "description": "Payload of `turn.completed`: the agent finished a turn."
+    },
+    "TurnOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "prompt",
+          "description": "A prompt (from the user, an automation, an extension, …)."
+        },
+        {
+          "type": "string",
+          "const": "agentInitiated",
+          "description": "The agent started the turn on its own (e.g. to read a background\ntask's result)."
+        },
+        {
+          "type": "string",
+          "const": "agentInitiatedSuperseded",
+          "description": "An agent-initiated turn Codeg closed to make room for a prompt."
+        }
+      ],
+      "description": "What produced a turn."
+    },
+    "UsageReportInput": {
+      "type": "object",
+      "description": "Input of `usageReport`: nothing."
+    },
+    "UsageReportResult": {
+      "type": "object",
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExtensionUsageAccount"
+          },
+          "description": "The accounts."
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "description": "Result of `usageReport`: at most 16 accounts, each with at most 32\nwindows plus balances."
+    },
+    "WorkspaceBadge": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Short text (at most 12 characters)."
+        },
+        "tone": {
+          "$ref": "#/$defs/StatusBarTone",
+          "description": "The color.",
+          "default": "neutral"
+        },
+        "tooltip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "More detail on hover."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "One workspace row's badge."
+    },
+    "WorkspaceBadgesInput": {
+      "type": "object",
+      "properties": {
+        "folderIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The visible workspace rows' folders (at most 200)."
+        }
+      },
+      "required": [
+        "folderIds"
+      ],
+      "description": "Input of `workspaceBadges`."
+    },
+    "WorkspaceBadgesResult": {
+      "type": "object",
+      "properties": {
+        "badges": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/WorkspaceBadge"
+          },
+          "description": "Folder id → badge."
+        }
+      },
+      "required": [
+        "badges"
+      ],
+      "description": "Result of `workspaceBadges`: a badge per folder id (folders without one\nare left out)."
+    },
+    "WorkspaceEvent": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": "string",
+          "description": "The folder's id."
+        },
+        "path": {
+          "type": "string",
+          "description": "Its absolute path."
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who did it, when known."
+        }
+      },
+      "required": [
+        "folderId",
+        "path"
+      ],
+      "description": "Payload of `workspace.opened`, `workspace.closed` and `workspace.archived`\n(phase two): a workspace folder was opened in Codeg, closed (removed from\nthe open workspace), or archived (removed from the folder history)."
+    },
+    "WorkspaceOpenInput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The folder's path as it was chosen (absolute)."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "The input of `workspace.open.before`: a folder a person is about to open\nin Codeg by its path."
+    },
+    "WorkspaceOpenOutput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Open this folder instead (absolute)."
+        },
+        "deny": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deny"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refuse: the folder is not opened and the user is told why."
+        }
+      },
+      "description": "One extension's answer to `workspace.open.before`: `{}` keeps the path."
+    },
+    "WorktreeCreateInput": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder the worktree is made from, when it is one."
+        },
+        "repositoryPath": {
+          "type": "string",
+          "description": "The repository's working directory (absolute)."
+        },
+        "path": {
+          "type": "string",
+          "description": "Where Codeg would put the worktree (absolute)."
+        },
+        "branch": {
+          "type": "string",
+          "description": "The branch the worktree checks out (new, or existing when a board\ntask's worktree is re-created from its branch)."
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who asked for it: a person (the branch menu), a board task, an\nautomation run, or `codeg-cli run --worktree`."
+        }
+      },
+      "required": [
+        "repositoryPath",
+        "path",
+        "branch",
+        "origin"
+      ],
+      "description": "The input of `worktree.create.before`: a git worktree Codeg is about to\ncreate. Nothing exists yet: no directory, no branch."
+    },
+    "WorktreeCreateOutput": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Put the worktree here instead: an absolute path that does not exist\nyet and is not inside a `.git` directory. Codeg creates, registers and\ncleans up exactly this path; if it is taken, the creation fails (no\nsuffix is added to an extension's choice)."
+        },
+        "deny": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Deny"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Refuse: the worktree is not created and the user is told why. Final:\nCodeg does not retry under another name."
+        }
+      },
+      "description": "One extension's answer to `worktree.create.before`: `{}` keeps the path."
+    },
+    "WorktreeEvent": {
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The worktree's folder, once registered."
+        },
+        "repositoryFolderId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The workspace folder it was made from, when it is one."
+        },
+        "path": {
+          "type": "string",
+          "description": "The worktree's absolute path."
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its branch, when known."
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin",
+          "description": "Who asked for it: a person, a board task, an automation run, or\n`codeg-cli run --worktree`."
+        }
+      },
+      "required": [
+        "path",
+        "origin"
+      ],
+      "description": "Payload of `worktree.created` and `worktree.archived` (phase two): Codeg\ncreated a git worktree (and registered it as a folder), or removed one it\nhad created. Worktrees made or removed by `git` outside Codeg are not\nreported."
+    }
+  }
+}

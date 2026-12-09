@@ -1,0 +1,19 @@
+{
+  "HtmlCodePreview": {
+    "code": "Code",
+    "preview": "Preview",
+    "title": "HTML preview"
+  },
+  "Language": {
+    "followSystem": "Follow System",
+    "english": "English"
+  },
+  "extensions": {
+    "OLD": {
+      "gone": "Old"
+    },
+    "U1": {
+      "install": "Old install"
+    }
+  }
+}

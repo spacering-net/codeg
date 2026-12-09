@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "contrib/request",
+  "params": {
+    "kind": "slashCommand",
+    "id": "issue",
+    "input": {
+      "query": "PROJ"
+    }
+  }
+}

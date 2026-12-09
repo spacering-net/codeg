@@ -11,13 +11,14 @@ default = []
 # package's `tauri-runtime` turns this on.
 tauri-runtime = ["dep:keyring", "dep:tauri", "dep:tauri-plugin-notification"]
 # Test scaffolding the crates above use in their tests.
-test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils"]
+test-utils = ["codeg-base/test-utils", "codeg-protocol/test-utils", "codeg-db-schema/test-utils", "codeg-history/test-utils", "codeg-extension/test-utils"]
 
 [dependencies]
 codeg-base = { workspace = true }
 codeg-protocol = { workspace = true }
 codeg-db-schema = { workspace = true }
 codeg-history = { workspace = true }
+codeg-extension = { workspace = true }
 codeg-macros = { workspace = true }
 agent-client-protocol = { workspace = true }
 async-trait = { workspace = true }
@@ -73,3 +74,4 @@ codeg-base = { workspace = true, features = ["test-utils"] }
 codeg-protocol = { workspace = true, features = ["test-utils"] }
 codeg-db-schema = { workspace = true, features = ["test-utils"] }
 codeg-history = { workspace = true, features = ["test-utils"] }
+codeg-extension = { workspace = true, features = ["test-utils"] }

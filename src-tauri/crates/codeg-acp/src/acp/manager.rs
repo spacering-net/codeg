@@ -37,6 +37,12 @@ use crate::db::service::conversation_service;
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
+use crate::acp::feedback::FeedbackSubmitOutcome;
+use crate::acp::prompt_admission::{
+    self, AdmissionDecision, PromptAdmission, PromptAdmissionRequest, PromptExtras, PromptKind,
+    PromptSource,
+};
+use crate::acp::types::{PromptDisplayCopy, PromptHandle, PromptReroute, PromptSendOutcome};
 use crate::web::event_bridge::EventEmitter;
 
 /// Cap on the number of prompt-text chars kept in the `user_prompt_sent`
@@ -69,6 +75,46 @@ const CONFIRM_GONE_POLL: Duration = Duration::from_millis(50);
 /// because the wait can also end in no answer at all: a child that has already
 /// exited but that nobody has reaped yet never zeroes its cell.
 const SIGKILL_SETTLE: Duration = Duration::from_millis(200);
+
+/// Why [`ConnectionManager::send_prompt_gated`] did not queue a prompt.
+#[derive(Debug)]
+enum SendGateError {
+    /// The concurrency gate turned it away: a turn is in flight, or the
+    /// session is held for an edited message. `TurnInProgress` to a caller
+    /// with nothing admitted; a reroute for one with an admission.
+    Busy,
+    /// An activation the prompt's admission depended on was revoked between
+    /// the caller's re-check and the enqueue: nothing was queued.
+    Revoked(String),
+    /// The connection was stopped since the prompt's admission began (plan
+    /// §7.1, §7.3): the send is void, nothing was queued.
+    Stopped,
+    /// Any other failure, as it always was.
+    Failed(AcpError),
+}
+
+impl From<AcpError> for SendGateError {
+    fn from(error: AcpError) -> Self {
+        SendGateError::Failed(error)
+    }
+}
+
+impl From<SendGateError> for AcpError {
+    fn from(error: SendGateError) -> Self {
+        match error {
+            SendGateError::Busy => AcpError::TurnInProgress,
+            SendGateError::Revoked(why) => AcpError::protocol(why),
+            SendGateError::Stopped => {
+                AcpError::PromptDenied(prompt_admission::stopped_denial().reason)
+            }
+            SendGateError::Failed(error) => error,
+        }
+    }
+}
+
+/// The prompt lock for a send an extension admission let through, or the
+/// refusal its re-admission came to (see `ConnectionManager::lock_admitted`).
+type AdmittedLock = Result<tokio::sync::OwnedMutexGuard<()>, crate::acp::types::PromptDenial>;
 
 /// What one pass of [`kill_tree_pass`] established about the target itself.
 #[derive(Debug, PartialEq, Eq)]
@@ -963,9 +1009,13 @@ impl ConnectionManager {
         rx
     }
 
+    /// Start (or, for a resumed session, reuse) a connection. `purpose` says
+    /// why: only [`crate::acp::ext_launch::LaunchPurpose::Session`] asks the
+    /// extensions (`session.open.before`, extension MCP servers and tools).
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_agent(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -976,6 +1026,7 @@ impl ConnectionManager {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<String, AcpError> {
         self.spawn_agent_with_outcome(
+            purpose,
             agent_type,
             working_dir,
             session_id,
@@ -998,6 +1049,7 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_agent_with_outcome(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -1008,6 +1060,7 @@ impl ConnectionManager {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<SpawnOutcome, AcpError> {
         self.spawn_agent_seeded(
+            purpose,
             agent_type,
             working_dir,
             session_id,
@@ -1021,6 +1074,46 @@ impl ConnectionManager {
         .await
     }
 
+    /// [`Self::spawn_agent`] for a saved conversation being opened (a
+    /// resume from history, or a conversation created before its first
+    /// prompt): `session.open.before` and the extensions' session events are
+    /// told `conversation_id` and `folder_id`. The row is still bound to the
+    /// connection by its first prompt, as before.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_agent_for_conversation(
+        &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
+        agent_type: AgentType,
+        working_dir: Option<String>,
+        session_id: Option<String>,
+        runtime_env: BTreeMap<String, String>,
+        owner_window_label: String,
+        emitter: EventEmitter,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+        conversation_id: Option<i32>,
+        folder_id: Option<i32>,
+    ) -> Result<String, AcpError> {
+        self.spawn_agent_seeded(
+            purpose,
+            agent_type,
+            working_dir,
+            session_id,
+            runtime_env,
+            owner_window_label,
+            emitter,
+            preferred_mode_id,
+            preferred_config_values,
+            crate::acp::connection::SpawnSeed {
+                conversation_id,
+                folder_id,
+                ..Default::default()
+            },
+        )
+        .await
+        .map(|outcome| outcome.connection_id)
+    }
+
     /// A fresh connection for the root of a `codeg-cli` run, marked as the
     /// run's from the moment it exists — before its agent starts, so the
     /// codeg-mcp it is given knows the run ([`crate::cli_run::RootSeed`]).
@@ -1028,6 +1121,7 @@ impl ConnectionManager {
     #[codeg_macros::boxed_async]
     pub async fn spawn_cli_root(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         runtime_env: BTreeMap<String, String>,
@@ -1038,6 +1132,7 @@ impl ConnectionManager {
         seed: crate::cli_run::RootSeed,
     ) -> Result<String, AcpError> {
         self.spawn_agent_seeded(
+            purpose,
             agent_type,
             working_dir,
             None,
@@ -1062,6 +1157,7 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_personal_agent(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -1072,6 +1168,7 @@ impl ConnectionManager {
         preferred_config_values: BTreeMap<String, String>,
     ) -> Result<SpawnOutcome, AcpError> {
         self.spawn_agent_seeded(
+            purpose,
             agent_type,
             working_dir,
             session_id,
@@ -1091,6 +1188,7 @@ impl ConnectionManager {
     #[allow(clippy::too_many_arguments)]
     async fn spawn_agent_seeded(
         &self,
+        purpose: crate::acp::ext_launch::LaunchPurpose,
         agent_type: AgentType,
         working_dir: Option<String>,
         session_id: Option<String>,
@@ -1099,7 +1197,7 @@ impl ConnectionManager {
         emitter: EventEmitter,
         preferred_mode_id: Option<String>,
         preferred_config_values: BTreeMap<String, String>,
-        seed: crate::acp::connection::SpawnSeed,
+        mut seed: crate::acp::connection::SpawnSeed,
     ) -> Result<SpawnOutcome, AcpError> {
         // Held for the whole establishment. A restore writing back to the
         // agents' own directories takes the write side, so it can never see an
@@ -1157,6 +1255,24 @@ impl ConnectionManager {
                 reused: true,
             });
         }
+
+        // Extension seam (§7.2): a real launch for a session asks the
+        // extensions here — after the reuse check, before the agent is built.
+        // Neutral, and nothing awaited, while extensions are off.
+        seed.launch = if crate::acp::ext_launch::runs_session_open(purpose) {
+            crate::acp::ext_launch::open_session(crate::acp::ext_launch::LaunchRequest {
+                purpose,
+                agent_type,
+                working_dir: working_dir.as_deref(),
+                session_id: session_id.as_deref(),
+                owner_window_label: &owner_window_label,
+                conversation_id: seed.conversation_id,
+                folder_id: seed.folder_id,
+            })
+            .await?
+        } else {
+            crate::acp::ext_launch::LaunchExtensions::for_purpose(purpose)
+        };
 
         let connection_id = uuid::Uuid::new_v4().to_string();
         tracing::info!(target: "codeg_lib::acp::manager", 
@@ -1449,10 +1565,49 @@ impl ConnectionManager {
     /// Forwards a prompt to the connection's command channel without
     /// touching `prompt_lock`. Internal helper — both `send_prompt` and
     /// `send_prompt_linked` acquire the lock externally and then call
-    /// this. Re-entering through `send_prompt` from `send_prompt_linked`
-    /// while holding the lock would deadlock, hence the split.
+    /// [`Self::send_prompt_gated`], of which this is the form without an
+    /// admission (the gate's tests drive it). Re-entering through
+    /// `send_prompt` from `send_prompt_linked` while holding the lock would
+    /// deadlock, hence the split.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     async fn send_prompt_inner(
+        &self,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        user_message: Option<(String, Vec<crate::acp::UserMessageBlock>)>,
+        internal_suffix: Vec<PromptInputBlock>,
+        reply_token: Option<String>,
+        receipt: Option<crate::acp::prompt_receipt::PromptReceipt>,
+        hold_token: Option<&str>,
+        extras: PromptExtras,
+    ) -> Result<(), AcpError> {
+        self.send_prompt_gated(
+            conn_id,
+            blocks,
+            user_message,
+            internal_suffix,
+            reply_token,
+            receipt,
+            hold_token,
+            extras,
+            None,
+        )
+        .await
+        .map_err(AcpError::from)
+    }
+
+    /// [`Self::send_prompt_inner`] for a prompt an extension admission let
+    /// through (plan §7.3 "准入阶段" 3): `admission`'s result is used inside
+    /// the revocation gate together with the enqueue — the flag, the hold
+    /// release and `permit.send` run as the gate's synchronous effect, so the
+    /// "no await between `turn_in_flight` and the enqueue" invariant holds and
+    /// a result whose activation was revoked after the caller's re-check is
+    /// never sent ([`SendGateError::Revoked`]). The gate turning it away is
+    /// [`SendGateError::Busy`], for the caller to reroute. `None` is exactly
+    /// `send_prompt_inner`.
+    #[allow(clippy::too_many_arguments)]
+    async fn send_prompt_gated(
         &self,
         conn_id: &str,
         mut blocks: Vec<PromptInputBlock>,
@@ -1462,7 +1617,12 @@ impl ConnectionManager {
         receipt: Option<crate::acp::prompt_receipt::PromptReceipt>,
         // The token of a `RewindHold` this prompt is the edited message for.
         hold_token: Option<&str>,
-    ) -> Result<(), AcpError> {
+        // What admission adds to the command (frames, the echo's origin);
+        // `Default` when no extension touched the prompt.
+        extras: PromptExtras,
+        // The admission whose result this enqueue uses, if any.
+        admission: Option<&PromptAdmission>,
+    ) -> Result<(), SendGateError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
         // — so enqueuing one with the gate set would wedge the connection into
@@ -1470,9 +1630,9 @@ impl ConnectionManager {
         // input blocks is the only way the loop could see an empty prompt; we
         // stop it here at the single shared enqueue path.
         if blocks.is_empty() {
-            return Err(AcpError::protocol(
+            return Err(SendGateError::Failed(AcpError::protocol(
                 "prompt must contain at least one content block".to_string(),
-            ));
+            )));
         }
         if strip_route_separator_from_prompt(&mut blocks) {
             tracing::debug!(target: "codeg_lib::acp::manager", 
@@ -1504,40 +1664,65 @@ impl ConnectionManager {
             .reserve()
             .await
             .map_err(|_| AcpError::ProcessExited)?;
+        let mut s = state_arc.write().await;
+        // Stopped since the admission began: void, in the same critical
+        // section as the enqueue below (a later stop ends the turn instead).
+        // Not for an edited message: its stop boundary was before the
+        // rewind, and once the history changed it has to go out.
+        if hold_token.is_none()
+            && admission
+                .is_some_and(|admitted| prompt_admission::stopped_since_admitted(admitted, &s))
         {
-            let mut s = state_arc.write().await;
-            if s.turn_in_flight {
-                // Names the gate, not just the outcome: the linked path checks
-                // the same flag once before its side effects and again here, and
-                // the two lines share a module target with no file/line in the
-                // default format — identical text would be unattributable.
-                tracing::debug!(target: "codeg_lib::acp::manager", 
-                    connection_id = %conn_id,
-                    "[ACP] prompt rejected at the send gate: a turn is already in flight"
-                );
-                return Err(AcpError::TurnInProgress);
-            }
-            // A rewound session is reserved for its edited message (see
-            // `RewindHold`); that message releases it.
-            let message_id =
-                hold_token.or_else(|| user_message.as_ref().map(|(id, _)| id.as_str()));
-            if crate::acp::rewind::hold_blocks(s.rewind_hold.as_ref(), message_id) {
-                tracing::debug!(target: "codeg_lib::acp::manager", 
-                    connection_id = %conn_id,
-                    "[ACP] prompt rejected at the send gate: the session waits for an edited message"
-                );
-                return Err(AcpError::TurnInProgress);
-            }
-            s.rewind_hold = None;
-            s.turn_in_flight = true;
+            tracing::debug!(target: "codeg_lib::acp::manager",
+                connection_id = %conn_id,
+                "[ACP] prompt dropped at the send gate: the connection was stopped while it was admitted"
+            );
+            return Err(SendGateError::Stopped);
         }
-        permit.send(ConnectionCommand::Prompt {
+        if s.turn_in_flight {
+            // Names the gate, not just the outcome: the linked path checks
+            // the same flag once before its side effects and again here, and
+            // the two lines share a module target with no file/line in the
+            // default format — identical text would be unattributable.
+            tracing::debug!(target: "codeg_lib::acp::manager", 
+                connection_id = %conn_id,
+                "[ACP] prompt rejected at the send gate: a turn is already in flight"
+            );
+            return Err(SendGateError::Busy);
+        }
+        // A rewound session is reserved for its edited message (see
+        // `RewindHold`); that message releases it.
+        let message_id =
+            hold_token.or_else(|| user_message.as_ref().map(|(id, _)| id.as_str()));
+        if crate::acp::rewind::hold_blocks(s.rewind_hold.as_ref(), message_id) {
+            tracing::debug!(target: "codeg_lib::acp::manager", 
+                connection_id = %conn_id,
+                "[ACP] prompt rejected at the send gate: the session waits for an edited message"
+            );
+            return Err(SendGateError::Busy);
+        }
+        let command = ConnectionCommand::Prompt {
             blocks,
             user_message,
             internal_suffix,
             reply_token,
             receipt,
-        });
+            extension_frames: extras.extension_frames,
+            origin: extras.origin,
+        };
+        // Set the flag, release the hold and enqueue — synchronously, with no
+        // await in between — as ONE effect: under the extensions' revocation
+        // gate when an admission's result is being used (plan §7.1: checked,
+        // used and registered in one critical section), plainly otherwise.
+        // The state write guard is lent to the effect; the gate takes no
+        // session lock, so holding it here cannot invert the lock order.
+        prompt_admission::commit_admitted(admission, || {
+            s.rewind_hold = None;
+            s.turn_in_flight = true;
+            permit.send(command);
+        })
+        .map_err(|e| SendGateError::Revoked(e.to_string()))?;
+        drop(s);
         Ok(())
     }
 
@@ -1555,16 +1740,191 @@ impl ConnectionManager {
         Ok(conn.prompt_lock.clone())
     }
 
+    /// Send a prompt without linking a conversation row (an IM channel's
+    /// unlinked session, a one-shot run). `source` is who sends it, for its
+    /// admission (plan §7.3); a one-shot run passes
+    /// [`PromptSource::internal`], which no hook sees.
+    ///
+    /// `Admitted` (with no conversation) once the prompt is queued; `Denied`
+    /// when an extension refused it; `Rerouted` when it was admitted and a
+    /// turn took the connection first. Every failure it had before is the
+    /// same error.
     #[codeg_macros::boxed_async]
     pub async fn send_prompt(
         &self,
         conn_id: &str,
-        blocks: Vec<PromptInputBlock>,
-    ) -> Result<(), AcpError> {
+        mut blocks: Vec<PromptInputBlock>,
+        source: PromptSource,
+    ) -> Result<PromptSendOutcome, AcpError> {
+        // Extensions' `prompt.before` (plan §7.3): before the prompt lock and
+        // before anything is queued. Skipped outright while extensions are
+        // off — no input built, no lock, no await.
+        let mut admission = None;
+        if prompt_admission::enabled() && source.is_admitted() && !blocks.is_empty() {
+            match prompt_admission::admit_prompt(
+                self,
+                PromptAdmissionRequest {
+                    conn_id,
+                    kind: PromptKind::Prompt,
+                    source: &source,
+                    blocks: &blocks,
+                    folder_id: None,
+                    conversation_id: None,
+                },
+            )
+            .await?
+            {
+                AdmissionDecision::Admit(admitted) => admission = Some(admitted),
+                AdmissionDecision::Deny(denial) => return Ok(PromptSendOutcome::Denied(denial)),
+            }
+        }
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
-        let _guard = prompt_lock.lock_owned().await;
-        self.send_prompt_inner(conn_id, blocks, None, Vec::new(), None, None, None)
-            .await
+        // With an admission: re-checked under the lock, admitted again when
+        // an activation it depended on changed meanwhile (plan §7.3 "准入阶段"
+        // 3). Without one: the lock, exactly as before.
+        let _guard = if admission.is_some() {
+            match self
+                .lock_admitted(conn_id, &prompt_lock, &mut admission)
+                .await?
+            {
+                Ok(guard) => guard,
+                Err(denial) => return Ok(PromptSendOutcome::Denied(denial)),
+            }
+        } else {
+            prompt_lock.lock_owned().await
+        };
+        let mut extension_frames = Vec::new();
+        if let Some(admitted) = admission.as_ref() {
+            blocks = admitted.visible.clone();
+            extension_frames = admitted.extension_frames.clone();
+        }
+        let extras = PromptExtras {
+            extension_frames,
+            origin: source.event_origin(),
+        };
+        // A rewritten prompt on a connection bound to a conversation (an IM
+        // follow-up): its original is kept for "view original" like a linked
+        // send's. Prepared before the enqueue — under the prompt lock, which
+        // every link takes — so nothing after the enqueue awaits before it is
+        // handed to a detached write. Nothing to do without a rewrite
+        // (extensions off): no lock, no await.
+        let mut rewrite_record = None;
+        if let Some(admitted) = admission.as_ref().filter(|a| a.rewrite.is_some()) {
+            if let (Some(db), Some(state)) =
+                (self.selection.db().cloned(), self.get_state(conn_id).await)
+            {
+                let bound = state.read().await.conversation_id;
+                if let Some(cid) = bound {
+                    rewrite_record =
+                        prompt_admission::rewrite_record(cid, admitted).map(|record| (db, record));
+                }
+            }
+        }
+        let sent = self
+            .send_prompt_gated(
+                conn_id,
+                blocks,
+                None,
+                Vec::new(),
+                None,
+                None,
+                None,
+                extras,
+                admission.as_ref(),
+            )
+            .await;
+        match sent {
+            Ok(()) => {
+                // Detached, with no await before it: a caller going away now
+                // cannot skip it; a failed write costs the marker, never the
+                // send.
+                if let Some((db, record)) = rewrite_record {
+                    tokio::spawn(async move {
+                        if let Err(e) = prompt_admission::record_prompt_rewrite(&db, &record).await
+                        {
+                            tracing::warn!(target: "codeg_lib::acp::manager",
+                                conversation_id = record.conversation_id,
+                                error = %e,
+                                "[manager] could not keep a rewritten prompt's original"
+                            );
+                        }
+                    });
+                }
+                Ok(PromptSendOutcome::admitted(None))
+            }
+            // Admitted, then a turn took the connection first: kept under a
+            // handle for the caller to queue — unless nothing was admitted
+            // (or an extension sent it), which is the rejection it always was.
+            Err(SendGateError::Busy) => {
+                match prompt_admission::reroute_prompt(admission, conn_id, None) {
+                    Some(reroute) => Ok(PromptSendOutcome::Rerouted(reroute)),
+                    None => Err(AcpError::TurnInProgress),
+                }
+            }
+            // Stopped while it was admitted: void (plan §7.1, §7.3).
+            Err(SendGateError::Stopped) => {
+                Ok(PromptSendOutcome::Denied(prompt_admission::stopped_denial()))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Take `prompt_lock` for a send `admission` let through, re-checking the
+    /// admission under it (plan §7.3 "准入阶段" 3): while every activation it
+    /// depends on is current, the guard comes back with the admission as it
+    /// was; when one changed between the admission and the lock, the lock is
+    /// let go, the original is admitted again (no lock held: the chain may
+    /// take seconds) and the lock taken anew. A re-admission that refuses is
+    /// `Ok(Err(denial))` — nothing has changed yet. Gives up after
+    /// [`prompt_admission::MAX_READMISSIONS`] rounds.
+    async fn lock_admitted(
+        &self,
+        conn_id: &str,
+        prompt_lock: &Arc<tokio::sync::Mutex<()>>,
+        admission: &mut Option<PromptAdmission>,
+    ) -> Result<AdmittedLock, AcpError> {
+        let mut readmissions = 0usize;
+        loop {
+            let guard = prompt_lock.clone().lock_owned().await;
+            let previous = match admission.take() {
+                Some(admitted) if !prompt_admission::still_current(&admitted) => admitted,
+                current => {
+                    // Stopped since the admission began (plan §7.1, §7.3):
+                    // void, before anything below changes (rewind, row,
+                    // `InProgress`). Checked again at the send gate.
+                    if let Some(admitted) = current.as_ref() {
+                        if let Some(state) = self.get_state(conn_id).await {
+                            let stopped = prompt_admission::stopped_since_admitted(
+                                admitted,
+                                &*state.read().await,
+                            );
+                            if stopped {
+                                return Ok(Err(prompt_admission::stopped_denial()));
+                            }
+                        }
+                    }
+                    *admission = current;
+                    return Ok(Ok(guard));
+                }
+            };
+            drop(guard);
+            readmissions += 1;
+            if readmissions > prompt_admission::MAX_READMISSIONS {
+                return Err(AcpError::protocol(
+                    "the extensions that admit this prompt kept changing while it was sent; \
+                     nothing was sent"
+                        .to_string(),
+                ));
+            }
+            tracing::debug!(target: "codeg_lib::acp::manager",
+                connection_id = %conn_id,
+                "[ACP] an extension changed while a prompt waited for the lock; admitting it again"
+            );
+            match prompt_admission::readmit_admission(self, conn_id, &previous).await? {
+                AdmissionDecision::Admit(fresh) => *admission = Some(fresh),
+                AdmissionDecision::Deny(denial) => return Ok(Err(denial)),
+            }
+        }
     }
 
     /// Send a prompt while ensuring a `Conversation` DB row is bound to this
@@ -1585,6 +1945,10 @@ impl ConnectionManager {
     /// (the delegation broker, internal/test paths). The UI send path uses
     /// [`send_prompt_linked_with_message_id`] so the sender's optimistic turn
     /// dedups against the broadcast `UserMessage` echo by exact id.
+    ///
+    /// Admitted as a person's prompt — or a delegation's, with `delegation`.
+    /// What comes back: see [`PromptSendOutcome`]; the bound row is
+    /// `Admitted::conversation_id`.
     pub async fn send_prompt_linked(
         &self,
         db: &AppDatabase,
@@ -1593,7 +1957,12 @@ impl ConnectionManager {
         folder_id: Option<i32>,
         conversation_id: Option<i32>,
         delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
-    ) -> Result<Option<i32>, AcpError> {
+    ) -> Result<PromptSendOutcome, AcpError> {
+        let source = if delegation.is_some() {
+            PromptSource::delegation()
+        } else {
+            PromptSource::user()
+        };
         self.send_prompt_linked_with_message_id(
             db,
             conn_id,
@@ -1602,6 +1971,7 @@ impl ConnectionManager {
             conversation_id,
             delegation,
             None,
+            source,
         )
         .await
     }
@@ -1614,6 +1984,11 @@ impl ConnectionManager {
     /// than a heuristic — and an unrelated optimistic turn on another client
     /// never suppresses a different sender's prompt. `None` falls back to a
     /// connection-scoped id for non-UI senders.
+    ///
+    /// `source` is who sends it, for its admission (plan §7.3): the composer
+    /// passes [`PromptSource::user`], an automation, a board task or the
+    /// assistant theirs, an extension's host-API send
+    /// [`PromptSource::extension`].
     #[allow(clippy::too_many_arguments)]
     #[codeg_macros::boxed_async]
     pub async fn send_prompt_linked_with_message_id(
@@ -1625,7 +2000,8 @@ impl ConnectionManager {
         conversation_id: Option<i32>,
         delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
         client_message_id: Option<String>,
-    ) -> Result<Option<i32>, AcpError> {
+        source: PromptSource,
+    ) -> Result<PromptSendOutcome, AcpError> {
         self.send_prompt_linked_full(
             db,
             conn_id,
@@ -1638,6 +2014,71 @@ impl ConnectionManager {
             None,
             None,
             None,
+            source,
+            None,
+        )
+        .await
+    }
+
+    /// Send what a one-shot prompt handle stands for (plan §7.3): a prompt or
+    /// a steer that was admitted and rerouted to the composer's queue, or a
+    /// feedback note exchanged for a resend
+    /// ([`Self::exchange_feedback_handle`]). The kept admission is used while
+    /// every activation it depends on is current; otherwise the kept original
+    /// is admitted again. Otherwise as
+    /// [`Self::send_prompt_linked_with_message_id`] for a person's send.
+    ///
+    /// An unknown, used, expired or foreign handle — and any handle while
+    /// extensions are off, when none can have been handed out — is
+    /// [`AcpError::PromptHandleRejected`], and nothing is sent.
+    #[codeg_macros::boxed_async]
+    pub async fn send_prompt_by_handle(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        handle: PromptHandle,
+        folder_id: Option<i32>,
+        conversation_id: Option<i32>,
+        client_message_id: Option<String>,
+    ) -> Result<PromptSendOutcome, AcpError> {
+        if !prompt_admission::enabled() {
+            return Err(AcpError::PromptHandleRejected(
+                "extensions are off, so no prompt handle is valid".to_string(),
+            ));
+        }
+        // The handle is taken under a reservation that puts it back unless
+        // the send consumes it — enqueued, refused, or kept under a fresh
+        // handle — so neither a failure nor a caller going away mid-send
+        // loses the queued row.
+        let (decision, mut reservation) =
+            prompt_admission::resolve_prompt_handle(self, conn_id, conversation_id, &handle)
+                .await?;
+        let admitted = match decision {
+            AdmissionDecision::Admit(admitted) => admitted,
+            AdmissionDecision::Deny(denial) => {
+                reservation.consume();
+                return Ok(PromptSendOutcome::Denied(denial));
+            }
+        };
+        let source = admitted.source.clone();
+        let visible = admitted.visible.clone();
+        self.send_prompt_linked_full(
+            db,
+            conn_id,
+            visible,
+            folder_id,
+            conversation_id,
+            None,
+            client_message_id,
+            Vec::new(),
+            None,
+            None,
+            None,
+            source,
+            Some(prompt_admission::PreparedSend {
+                admission: admitted,
+                reservation: Some(reservation),
+            }),
         )
         .await
     }
@@ -1653,7 +2094,7 @@ impl ConnectionManager {
         folder_id: Option<i32>,
         conversation_id: Option<i32>,
         reply_token: Option<String>,
-    ) -> Result<Option<i32>, AcpError> {
+    ) -> Result<PromptSendOutcome, AcpError> {
         self.send_prompt_linked_full(
             db,
             conn_id,
@@ -1666,6 +2107,8 @@ impl ConnectionManager {
             reply_token,
             None,
             None,
+            PromptSource::assistant(),
+            None,
         )
         .await
     }
@@ -1673,7 +2116,9 @@ impl ConnectionManager {
     /// The personal agent's follow-up into a dispatched conversation: as
     /// [`Self::send_prompt_linked_with_message_id`], with `internal_suffix`
     /// (the prompt's operation frame) and the `receipt` that proves — or
-    /// refuses — the send (see [`crate::acp::prompt_receipt`]).
+    /// refuses — the send (see [`crate::acp::prompt_receipt`]). `source` is
+    /// the assistant's, superseding the handle of a guidance that was rerouted
+    /// when it is sent as the next turn.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_prompt_with_receipt(
         &self,
@@ -1685,7 +2130,8 @@ impl ConnectionManager {
         client_message_id: Option<String>,
         internal_suffix: Vec<PromptInputBlock>,
         receipt: crate::acp::prompt_receipt::PromptReceipt,
-    ) -> Result<Option<i32>, AcpError> {
+        source: PromptSource,
+    ) -> Result<PromptSendOutcome, AcpError> {
         self.send_prompt_linked_full(
             db,
             conn_id,
@@ -1698,6 +2144,8 @@ impl ConnectionManager {
             None,
             Some(receipt),
             None,
+            source,
+            None,
         )
         .await
     }
@@ -1706,7 +2154,8 @@ impl ConnectionManager {
     /// blocks appended after `blocks` at the final agent boundary only (the
     /// assistant brief of a delegated child's first and resume prompts). They
     /// never reach the conversation row, a broadcast, the ledger or the title
-    /// seed — see [`ConnectionCommand::Prompt`].
+    /// seed — see [`ConnectionCommand::Prompt`]. `source`: a delegation's,
+    /// or a `codeg-cli run`'s.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_prompt_linked_with_suffix(
         &self,
@@ -1717,7 +2166,8 @@ impl ConnectionManager {
         conversation_id: Option<i32>,
         delegation: Option<crate::acp::delegation::spawner::DelegationLink>,
         internal_suffix: Vec<PromptInputBlock>,
-    ) -> Result<Option<i32>, AcpError> {
+        source: PromptSource,
+    ) -> Result<PromptSendOutcome, AcpError> {
         self.send_prompt_linked_full(
             db,
             conn_id,
@@ -1729,6 +2179,8 @@ impl ConnectionManager {
             internal_suffix,
             None,
             None,
+            None,
+            source,
             None,
         )
         .await
@@ -1747,7 +2199,7 @@ impl ConnectionManager {
         conversation_id: Option<i32>,
         internal_suffix: Vec<PromptInputBlock>,
         client_message_id: String,
-    ) -> Result<Option<i32>, AcpError> {
+    ) -> Result<PromptSendOutcome, AcpError> {
         self.send_prompt_linked_full(
             db,
             conn_id,
@@ -1759,6 +2211,8 @@ impl ConnectionManager {
             internal_suffix,
             None,
             None,
+            None,
+            PromptSource::assistant(),
             None,
         )
         .await
@@ -1780,7 +2234,14 @@ impl ConnectionManager {
         // An edited message's rewind, done in the same step as its admission
         // (see `send_prompt_linked_rewinding`).
         rewind: Option<crate::acp::rewind::RewindTarget>,
-    ) -> Result<Option<i32>, AcpError> {
+        // Who sends it, for the extensions' admission (plan §7.3).
+        source: PromptSource,
+        // An admission already made — a one-shot handle's, resolved by
+        // `send_prompt_by_handle` — instead of admitting `blocks` here, with
+        // the handle's reservation: consumed once the prompt is enqueued,
+        // refused or kept under a fresh handle; put back otherwise.
+        prepared: Option<prompt_admission::PreparedSend>,
+    ) -> Result<PromptSendOutcome, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
         // events. An empty prompt is never accepted, so it must not mutate
@@ -1818,14 +2279,123 @@ impl ConnectionManager {
             ));
         }
 
+        // Extensions' `prompt.before` (plan §7.3): before the prompt lock and
+        // before every state change below — the rewind, linking or creating
+        // the row, `InProgress`, the display copy. Skipped outright while
+        // extensions are off: no input built, no lock, no await.
+        let mut reservation: Option<prompt_admission::HandleReservation> = None;
+        let mut admission = match prepared {
+            Some(prepared) => {
+                reservation = prepared.reservation;
+                Some(prepared.admission)
+            }
+            None if prompt_admission::enabled() && source.is_admitted() => {
+                match prompt_admission::admit_prompt(
+                    self,
+                    PromptAdmissionRequest {
+                        conn_id,
+                        kind: PromptKind::Prompt,
+                        source: &source,
+                        blocks: &blocks,
+                        folder_id,
+                        conversation_id,
+                    },
+                )
+                .await?
+                {
+                    AdmissionDecision::Admit(admitted) => Some(admitted),
+                    AdmissionDecision::Deny(denial) => {
+                        return Ok(PromptSendOutcome::Denied(denial));
+                    }
+                }
+            }
+            None => None,
+        };
+
+        // Extensions' `conversation.create.before` (plan §7.6): when this send
+        // may create the conversation row, its title is asked for here,
+        // before `prompt_lock`; under the lock it is only used (or dropped
+        // for the default title), never asked again. Skipped outright while
+        // no extension handles the hook: no lock, no await.
+        let mut title_admission = None;
+        if conversation_id.is_none()
+            && folder_id.is_some()
+            && codeg_extension::hooks::workspace::workspace_hook_bridge_installed()
+            && codeg_extension::hooks::workspace::workspace_hook_bridge()
+                .wants(codeg_extension::capability::HookEvent::ConversationCreateBefore)
+        {
+            let agent = self
+                .connections
+                .lock()
+                .await
+                .get(conn_id)
+                .map(|conn| conn.agent_type);
+            if let Some(agent) = agent {
+                let shown = admission
+                    .as_ref()
+                    .map_or(blocks.as_slice(), |admitted| admitted.visible.as_slice());
+                title_admission = codeg_core::commands::ext_workspace::conversation_create_before(
+                    codeg_core::commands::ext_workspace::ConversationCandidate {
+                        agent,
+                        folder_id,
+                        kind: if delegation.is_some() {
+                            codeg_extension::hooks::ConversationCreateKind::Delegation
+                        } else {
+                            codeg_extension::hooks::ConversationCreateKind::Regular
+                        },
+                        parent_conversation_id: delegation
+                            .as_ref()
+                            .map(|link| link.parent_conversation_id),
+                        title: delegation_child_title_seed(shown),
+                        // CCR(E2Efix6-1): what its `conversation.created` says.
+                        origin: source.origin().cloned(),
+                    },
+                )
+                .await;
+            }
+        }
+
         // Acquire the per-connection prompt lock for the entire link-check
         // + DB write + emit + cmd_tx.send sequence. Two concurrent prompts
         // (multiple browser tabs of the same conversation; chat-channel
         // racing the UI) are now strictly serialized — the second waiter
         // observes `already_linked == true` after the first commits, so
         // it can't double-create a conversation row.
+        //
+        // An admitted prompt is re-checked under the lock (plan §7.3 "准入阶段"
+        // 3): an activation that changed while the chain ran voids its result,
+        // and the prompt is admitted again before anything below happens.
         let prompt_lock = self.clone_prompt_lock(conn_id).await?;
-        let _prompt_guard = prompt_lock.lock_owned().await;
+        let _prompt_guard = if admission.is_some() {
+            match self
+                .lock_admitted(conn_id, &prompt_lock, &mut admission)
+                .await?
+            {
+                Ok(guard) => guard,
+                Err(mut denial) => {
+                    // A send by handle hands the person's own draft back with
+                    // the refusal (CCR X3-3): its queue row only had the
+                    // display copy. The reservation is consumed only once the
+                    // answer is ready, so a caller going away meanwhile puts
+                    // the handle back.
+                    if let Some(reservation) = reservation.as_mut() {
+                        if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                            denial.original =
+                                Some(prompt_admission::denied_original(&original).await);
+                        }
+                        reservation.consume();
+                    }
+                    return Ok(PromptSendOutcome::Denied(denial));
+                }
+            }
+        } else {
+            prompt_lock.lock_owned().await
+        };
+        let mut extension_frames = Vec::new();
+        if let Some(admitted) = admission.as_ref() {
+            blocks = admitted.visible.clone();
+            extension_frames = admitted.extension_frames.clone();
+        }
 
         // Snapshot what we need from the connection map under one short lock.
         // The conversation-linked check happens INSIDE the prompt lock so
@@ -1869,6 +2439,20 @@ impl ConnectionManager {
             )
         };
 
+        // A handle goes into the conversation it was kept for: checked again
+        // here, under the prompt lock, against the row this connection is
+        // now bound to (a first send may have linked it meanwhile).
+        if let (Some(kept_for), Some(bound)) = (
+            reservation.as_ref().and_then(|r| r.conversation_id()),
+            bound_conversation_id,
+        ) {
+            if kept_for != bound {
+                return Err(AcpError::PromptHandleRejected(format!(
+                    "the prompt handle belongs to conversation {kept_for}, not {bound}"
+                )));
+            }
+        }
+
         // Reject a concurrent prompt while a turn is already in flight, BEFORE
         // any side effects (row creation, InProgress emit, user-message
         // broadcast). `send_prompt_inner` re-checks and sets the flag
@@ -1884,6 +2468,23 @@ impl ConnectionManager {
                 connection_id = %conn_id,
                 "[ACP] prompt rejected before admission: a turn is already in flight"
             );
+            // Admitted by the extensions and not consumed: kept under a
+            // one-shot handle for the composer's queue. Nothing was admitted
+            // (extensions off): the rejection it always was. An edited
+            // message is not kept — a handle sends a plain prompt and would
+            // lose the rewind — and is refused as it always was.
+            if rewind.is_none() {
+                if let Some(reroute) = prompt_admission::reroute_prompt(
+                    admission.take(),
+                    conn_id,
+                    bound_conversation_id.or(conversation_id),
+                ) {
+                    if let Some(reservation) = reservation.as_mut() {
+                        reservation.consume();
+                    }
+                    return Ok(PromptSendOutcome::Rerouted(reroute));
+                }
+            }
             return Err(AcpError::TurnInProgress);
         }
 
@@ -1922,6 +2523,12 @@ impl ConnectionManager {
         // prompt, fork or rewind takes the lock in between, and the hold keeps
         // out the one path that does not take it. A declined rewind changes
         // nothing and sends nothing.
+        // An edited message's admission, held in flight across the rewind
+        // (see `prompt_admission::hold_admitted`): the cut below cannot be
+        // undone, so the result it is cut for is checked before it and its
+        // use registered — a revocation after this waits for the enqueue
+        // instead of leaving the conversation cut with nothing sent.
+        let mut admission_in_flight = None;
         let hold_token = match rewind.as_ref() {
             None => None,
             Some(target) => {
@@ -1960,11 +2567,33 @@ impl ConnectionManager {
                         ));
                     }
                 }
+                // The edit's one stop boundary (plan §7.1, §7.3): stopped
+                // since its admission began, it is void before the history
+                // changes; once rewound, the edited message goes out.
+                if let Some(admitted) = admission.as_ref() {
+                    let stopped = prompt_admission::stopped_since_admitted(
+                        admitted,
+                        &*state_arc.read().await,
+                    );
+                    if stopped {
+                        let mut denial = prompt_admission::stopped_denial();
+                        if let Some(reservation) = reservation.as_mut() {
+                            if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                                denial.original =
+                                    Some(prompt_admission::denied_original(&original).await);
+                            }
+                            reservation.consume();
+                        }
+                        return Ok(PromptSendOutcome::Denied(denial));
+                    }
+                }
+                admission_in_flight =
+                    prompt_admission::hold_admitted(admission.as_ref()).map_err(AcpError::from)?;
                 let token = client_message_id
                     .clone()
                     .filter(|id| !id.trim().is_empty())
                     .unwrap_or_else(|| format!("rewind-{}", uuid::Uuid::new_v4()));
-                let outcome = self
+                let rewound = self
                     .rewind_locked(
                         db,
                         conn_id,
@@ -1972,8 +2601,22 @@ impl ConnectionManager {
                         bound_conversation_id.or(conversation_id),
                         target,
                         &token,
+                        admission.as_ref(),
                     )
                     .await?;
+                // Stopped since the edit's admission began: void, nothing
+                // rewound.
+                let Some(outcome) = rewound else {
+                    let mut denial = prompt_admission::stopped_denial();
+                    if let Some(reservation) = reservation.as_mut() {
+                        if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                            denial.original =
+                                Some(prompt_admission::denied_original(&original).await);
+                        }
+                        reservation.consume();
+                    }
+                    return Ok(PromptSendOutcome::Denied(denial));
+                };
                 if !outcome.rewound {
                     return Err(AcpError::RewindRefused(outcome.reason.unwrap_or_else(
                         || crate::acp::rewind::REASON_UNAVAILABLE.to_string(),
@@ -2025,12 +2668,21 @@ impl ConnectionManager {
             } else {
                 None
             };
+            // The extensions' title for the row Branch B creates (plan §7.6),
+            // committed through the gate now, under the prompt lock, when its
+            // activations are all still current; `None` keeps the default.
+            // Synchronous. The detached task below owns it: its in-flight
+            // guard lives exactly until the row is written.
+            let ext_title =
+                codeg_core::commands::ext_workspace::use_conversation_title(title_admission.take());
             let db_conn = db.conn.clone();
             let task_state = state_arc.clone();
             let task_emitter = emitter.clone();
             let task_conn_id = conn_id.to_string();
             let task_delegation = delegation.clone();
             let task_selection = self.selection.clone();
+            // Who created the row Branch B may create, for `conversation.created`.
+            let task_origin = source.origin().cloned();
             let handle = tokio::spawn(async move {
                 // Holding the owned guard for the whole task is what shields the
                 // bind + publication from caller cancellation.
@@ -2067,6 +2719,15 @@ impl ConnectionManager {
                             let parent_tool_use_id_for_event = task_delegation
                                 .as_ref()
                                 .map(|d| d.parent_tool_use_id.clone());
+                            // An extension's title wins while its
+                            // activations are current (read at the write).
+                            let seed_title = ext_title
+                                .as_ref()
+                                .and_then(
+                                    codeg_core::commands::ext_workspace::CommittedTitle::current,
+                                )
+                                .map(str::to_owned)
+                                .or(seed_title);
                             let row = conversation_service::create_with_delegation(
                                 &db_conn,
                                 folder_id,
@@ -2077,6 +2738,8 @@ impl ConnectionManager {
                             )
                             .await
                             .map_err(|e| AcpError::protocol(e.to_string()))?;
+                            // The title is written: release the extension.
+                            drop(ext_title);
                             (
                                 row.id,
                                 folder_id,
@@ -2194,6 +2857,20 @@ impl ConnectionManager {
                     // Branch B broadcast an `external_id: null` summary and a
                     // second upsert corrected it — this carries the complete
                     // summary first time.
+                    //
+                    // The extensions' `conversation.created` (plan §6.4,
+                    // §7.6) for a row Branch B created: sent with the same
+                    // announcement, never for an adopted row.
+                    if conversation_id.is_none()
+                        && codeg_extension::events::backend_events_enabled()
+                    {
+                        codeg_extension::events::emit_backend_event(
+                            codeg_extension::events::BackendEvent::ConversationCreated {
+                                conversation_id: linked_conversation_id,
+                                origin: task_origin.clone(),
+                            },
+                        );
+                    }
                     crate::commands::conversation_ops::emit_conversation_upsert(
                         &task_emitter,
                         &db_conn,
@@ -2335,8 +3012,32 @@ impl ConnectionManager {
         // for a prompt that never reached the agent, so without this the
         // lifecycle subscriber's PendingReview write also never fires and the
         // row would be stuck until a follow-up `send_prompt_linked` re-flipped it.
-        match self
-            .send_prompt_inner(
+        let extras = PromptExtras {
+            extension_frames,
+            origin: source.event_origin(),
+        };
+        // An extension rewrote what the person sees: the same message id
+        // echoes the approved copy (`prompt_rewritten`, below), projected
+        // from the same hydrated blocks as the `UserMessage` echo; and the
+        // original is kept for "view original" in a bound conversation.
+        let rewrite_event = admission.as_ref().and_then(|admitted| {
+            user_message.as_ref().and_then(|(id, echo)| {
+                prompt_admission::rewrite_event_for_echo(id, admitted, echo)
+            })
+        });
+        let rewrite_record = match (conversation_id_for_status, admission.as_ref()) {
+            (Some(cid), Some(admitted)) => prompt_admission::rewrite_record(cid, admitted),
+            _ => None,
+        };
+        // With the admission held in flight (an edited message), the guard
+        // already stands for its use; the gate is not asked again.
+        let commit_with = if admission_in_flight.is_some() {
+            None
+        } else {
+            admission.as_ref()
+        };
+        let sent = self
+            .send_prompt_gated(
                 conn_id,
                 blocks,
                 user_message,
@@ -2344,10 +3045,56 @@ impl ConnectionManager {
                 reply_token,
                 receipt,
                 hold_token.as_deref(),
+                extras,
+                commit_with,
             )
-            .await
-        {
+            .await;
+        drop(admission_in_flight);
+        match sent {
             Ok(()) => {
+                // Enqueued: the handle it came from, if any, is used up. No
+                // await between the enqueue and here, so a caller going away
+                // cannot put it back.
+                if let Some(reservation) = reservation.as_mut() {
+                    reservation.consume();
+                }
+                // Rewritten by an extension (plan §7.3 "显示"): the original
+                // is written first, then the sender's optimistic copy and
+                // every viewer's echo are replaced by the approved copy under
+                // the same id. Run in a task the send then awaits — the
+                // cancellation shield `fork_session` and the first link use:
+                // a caller going away after the enqueue cannot skip either,
+                // and a caller still there gets its answer only once the
+                // echo is out, ahead of anything the turn produces later. A
+                // failed write costs the "view original", never the send.
+                if rewrite_event.is_some() || rewrite_record.is_some() {
+                    let db_conn = db.conn.clone();
+                    let task_state = state_arc.clone();
+                    let task_emitter = emitter.clone();
+                    let publication = tokio::spawn(async move {
+                        if let Some(record) = rewrite_record {
+                            if let Err(e) =
+                                prompt_admission::record_prompt_rewrite(&db_conn, &record).await
+                            {
+                                tracing::warn!(target: "codeg_lib::acp::manager",
+                                    conversation_id = record.conversation_id,
+                                    error = %e,
+                                    "[manager] could not keep a rewritten prompt's original"
+                                );
+                            }
+                        }
+                        if let Some(event) = rewrite_event {
+                            emit_with_state(&task_state, &task_emitter, event).await;
+                        }
+                    });
+                    if let Err(e) = publication.await {
+                        tracing::warn!(target: "codeg_lib::acp::manager",
+                            connection_id = %conn_id,
+                            error = %e,
+                            "[manager] a rewritten prompt's publication did not complete"
+                        );
+                    }
+                }
                 // The prompt reached the agent: surface it to the chat-channel
                 // "user message" event feed. Notification-only — never gates the
                 // send result.
@@ -2355,7 +3102,10 @@ impl ConnectionManager {
                     emit_with_state(
                         &state_arc,
                         &emitter,
-                        AcpEvent::UserPromptSent { text_preview },
+                        AcpEvent::UserPromptSent {
+                            text_preview,
+                            origin: source.event_origin(),
+                        },
                     )
                     .await;
                 }
@@ -2385,9 +3135,12 @@ impl ConnectionManager {
                         ),
                     }
                 }
-                Ok(conversation_id_for_status)
+                Ok(PromptSendOutcome::admitted(conversation_id_for_status))
             }
-            Err(send_err) => {
+            Err(gate_err) => {
+                let busy = matches!(gate_err, SendGateError::Busy);
+                let stopped = matches!(gate_err, SendGateError::Stopped);
+                let send_err = AcpError::from(gate_err);
                 if let Some(cid) = conversation_id_for_status {
                     match conversation_service::update_status(
                         &db.conn,
@@ -2415,6 +3168,36 @@ impl ConnectionManager {
                                  after send failure (original={send_err}): {rollback_err}"
                             );
                         }
+                    }
+                }
+                // Stopped while it was admitted (plan §7.1, §7.3): void; a
+                // send by handle hands the person's own draft back, as a
+                // refusal does (CCR X3-3).
+                if stopped {
+                    let mut denial = prompt_admission::stopped_denial();
+                    if let Some(reservation) = reservation.as_mut() {
+                        if let Some(original) = reservation.original().map(<[_]>::to_vec) {
+                            denial.original =
+                                Some(prompt_admission::denied_original(&original).await);
+                        }
+                        reservation.consume();
+                    }
+                    return Ok(PromptSendOutcome::Denied(denial));
+                }
+                // Admitted, then the send gate found a turn running: kept
+                // under a handle for the composer's queue. Nothing admitted
+                // (extensions off) or an extension's own send: the rejection
+                // it always was.
+                if busy && hold_token.is_none() {
+                    if let Some(reroute) = prompt_admission::reroute_prompt(
+                        admission.take(),
+                        conn_id,
+                        conversation_id_for_status.or(conversation_id),
+                    ) {
+                        if let Some(reservation) = reservation.as_mut() {
+                            reservation.consume();
+                        }
+                        return Ok(PromptSendOutcome::Rerouted(reroute));
                     }
                 }
                 Err(send_err)
@@ -2672,7 +3455,7 @@ impl ConnectionManager {
         conversation_id: Option<i32>,
         client_message_id: Option<String>,
         rewind: crate::acp::rewind::RewindTarget,
-    ) -> Result<Option<i32>, AcpError> {
+    ) -> Result<PromptSendOutcome, AcpError> {
         self.send_prompt_linked_full(
             db,
             conn_id,
@@ -2685,6 +3468,8 @@ impl ConnectionManager {
             None,
             None,
             Some(rewind),
+            PromptSource::user(),
+            None,
         )
         .await
     }
@@ -2698,6 +3483,7 @@ impl ConnectionManager {
     /// does not change (it still names the same session). The hold named
     /// `hold_token` is set before the rewind goes out and stays only when it
     /// cut the session; the edited prompt's admission releases it.
+    #[allow(clippy::too_many_arguments)]
     async fn rewind_locked(
         &self,
         db: &AppDatabase,
@@ -2706,7 +3492,10 @@ impl ConnectionManager {
         conversation_id: Option<i32>,
         target: &crate::acp::rewind::RewindTarget,
         hold_token: &str,
-    ) -> Result<crate::acp::rewind::RewindOutcome, AcpError> {
+        // The edited message's admission: a stop since it began voids the
+        // edit before the rewind (`Ok(None)`).
+        admission: Option<&PromptAdmission>,
+    ) -> Result<Option<crate::acp::rewind::RewindOutcome>, AcpError> {
         let cmd_tx = {
             let connections = self.connections.lock().await;
             connections
@@ -2752,26 +3541,37 @@ impl ConnectionManager {
             &target.text,
         )?;
 
-        state_arc.write().await.rewind_hold =
-            Some(crate::acp::rewind::RewindHold::new(hold_token.to_string()));
+        // Capacity first: the stop check, the hold and the enqueue below are
+        // one critical section under the session's write guard.
+        let permit = cmd_tx
+            .reserve()
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-        let outcome = match cmd_tx
-            .send(ConnectionCommand::Rewind {
+        {
+            let mut s = state_arc.write().await;
+            // The edit's stop boundary (plan §7.1, §7.3): stopped since its
+            // admission began, it is void before the history changes. Once the
+            // rewind is queued, the edited message has to go out.
+            if admission
+                .is_some_and(|admitted| prompt_admission::stopped_since_admitted(admitted, &s))
+            {
+                return Ok(None);
+            }
+            s.rewind_hold = Some(crate::acp::rewind::RewindHold::new(hold_token.to_string()));
+            permit.send(ConnectionCommand::Rewind {
                 cursor_id,
                 reply: reply_tx,
-            })
+            });
+        }
+        let outcome = reply_rx
             .await
-        {
-            Ok(()) => reply_rx
-                .await
-                .map_err(|_| AcpError::protocol("Rewind reply channel closed".to_string()))
-                .and_then(|r| r),
-            Err(_) => Err(AcpError::ProcessExited),
-        };
+            .map_err(|_| AcpError::protocol("Rewind reply channel closed".to_string()))
+            .and_then(|r| r);
         if !matches!(outcome, Ok(ref o) if o.rewound) {
             state_arc.write().await.rewind_hold = None;
         }
-        outcome
+        outcome.map(Some)
     }
 
     #[codeg_macros::boxed_async]
@@ -2847,6 +3647,12 @@ impl ConnectionManager {
                 conn.emitter.clone(),
             )
         };
+        // A prompt the extensions are still admitting is void from here
+        // (plan §7.1, §7.3): stopping covers what has not gone out yet.
+        {
+            let mut s = state_arc.write().await;
+            s.admission_cancels = s.admission_cancels.wrapping_add(1);
+        }
         cmd_tx
             .send(command)
             .await
@@ -2894,26 +3700,62 @@ impl ConnectionManager {
     }
 
     /// Answer a permission card as the person looking at it.
+    #[codeg_macros::boxed_async]
     pub async fn respond_permission(
         &self,
         conn_id: &str,
         request_id: &str,
         option_id: &str,
-    ) -> Result<(), AcpError> {
+    ) -> Result<crate::acp::ext_permission::PermissionSettlement, AcpError> {
         self.respond_permission_from(conn_id, request_id, option_id, PermissionAnswerOrigin::User)
             .await
     }
 
-    /// Answer a permission card on behalf of `origin`. Queued, like every
-    /// command: success means the connection has it, not that it took effect —
-    /// the first answer wins, and `PermissionResolved` names whose that was.
+    /// Answer a permission card on behalf of `origin`, and wait for the
+    /// connection to settle it: `Settled` when this answer is the one that
+    /// took effect (`PermissionResolved` names it), `NotFound` when the
+    /// request is no longer open (answered first by someone else, withdrawn,
+    /// or ended with its turn), `InvalidState` when the request is open but
+    /// may not be settled by this answer (an extension's, refused — §7.4).
+    /// Only `Settled` may trigger what depends on the answer having worked.
+    ///
+    /// The wait is on the connection's own loop, which settles the answer
+    /// once it takes the command — but that loop may be busy awaiting an
+    /// agent RPC (`SetMode`, …) for as long as the agent takes. So call it
+    /// holding no lock that loop could need (the connection's state or
+    /// permission queue), and never from a loop that serves other
+    /// connections too: there, use [`Self::submit_permission_answer`] and
+    /// await the settlement on a task of its own, or drop it. A loop that
+    /// ends before answering is `ProcessExited`, like one that is gone
+    /// already.
     pub async fn respond_permission_from(
         &self,
         conn_id: &str,
         request_id: &str,
         option_id: &str,
         origin: PermissionAnswerOrigin,
-    ) -> Result<(), AcpError> {
+    ) -> Result<crate::acp::ext_permission::PermissionSettlement, AcpError> {
+        self.submit_permission_answer(conn_id, request_id, option_id, origin)
+            .await?
+            .settled()
+            .await
+    }
+
+    /// The first half of [`Self::respond_permission_from`]: hands the answer
+    /// to the connection's loop, in call order, and returns without waiting
+    /// for it to settle — exactly what answering did before answers reported
+    /// a settlement. Await [`PendingSettlement::settled`] for the outcome, or
+    /// drop it when nothing depends on the outcome.
+    ///
+    /// [`PendingSettlement::settled`]: crate::acp::ext_permission::PendingSettlement::settled
+    #[codeg_macros::boxed_async]
+    pub async fn submit_permission_answer(
+        &self,
+        conn_id: &str,
+        request_id: &str,
+        option_id: &str,
+        origin: PermissionAnswerOrigin,
+    ) -> Result<crate::acp::ext_permission::PendingSettlement, AcpError> {
         let cmd_tx = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -2921,14 +3763,62 @@ impl ConnectionManager {
                 .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
             conn.cmd_tx.clone()
         };
+        let (reply, settlement) = tokio::sync::oneshot::channel();
         cmd_tx
             .send(ConnectionCommand::RespondPermission {
                 request_id: request_id.into(),
                 option_id: option_id.into(),
                 origin,
+                reply,
             })
             .await
-            .map_err(|_| AcpError::ProcessExited)
+            .map_err(|_| AcpError::ProcessExited)?;
+        Ok(crate::acp::ext_permission::PendingSettlement::new(settlement))
+    }
+
+    /// Answer the open permission request `request_id` on `conn_id` with the
+    /// option of that request `decision` picks (`select_option` over the
+    /// request's own options), as `origin`; settled by the one settle path
+    /// like [`Self::respond_permission_from`]. The connection finds the
+    /// request anywhere in its permission queue — on screen, queued behind the
+    /// card, or still being decided by an extension chain — and picks the
+    /// option under the queue's lock; `reason` goes with a rejection, for the
+    /// person. Returns the settlement and, when an option was picked, its id.
+    /// Same waiting rules as `respond_permission_from`: hold no lock the
+    /// connection's loop could need while awaiting it.
+    ///
+    /// A thin forward (CCR M1-1, the extensions' `permissions/respond`): the
+    /// lookup, the option choice and the settlement are the connection's
+    /// (X1).
+    pub async fn respond_permission_decision(
+        &self,
+        conn_id: &str,
+        request_id: &str,
+        decision: codeg_extension::hooks::PermissionDecision,
+        reason: Option<String>,
+        origin: PermissionAnswerOrigin,
+    ) -> Result<(crate::acp::ext_permission::PermissionSettlement, Option<String>), AcpError> {
+        let cmd_tx = {
+            let connections = self.connections.lock().await;
+            let conn = connections
+                .get(conn_id)
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+            conn.cmd_tx.clone()
+        };
+        let (reply, settlement) = tokio::sync::oneshot::channel();
+        // CCR(M1-1): the command and its handling in both connection loops
+        // are X1's; the variant is the one the CCR proposes.
+        cmd_tx
+            .send(ConnectionCommand::RespondPermissionDecision {
+                request_id: request_id.into(),
+                decision,
+                reason,
+                origin,
+                reply,
+            })
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
+        settlement.await.map_err(|_| AcpError::ProcessExited)
     }
 
     /// Fork the agent's session and persist the resulting two-row layout in
@@ -2968,6 +3858,18 @@ impl ConnectionManager {
                 conn.state.clone(),
                 conn.cmd_tx.clone(),
                 conn.emitter.clone(),
+            )
+        };
+
+        // Extension seam (§7.2, D17): an in-process fork launches nothing, so
+        // its own `session.open.before` (reason `fork`) runs here, before the
+        // prompt lock is taken. Neutral, and nothing awaited, while extensions
+        // are off.
+        let fork_launch = if crate::acp::ext_launch::runs_fork_open() {
+            crate::acp::ext_launch::open_fork(conn_id, &state_arc).await?
+        } else {
+            crate::acp::ext_launch::LaunchExtensions::for_purpose(
+                crate::acp::ext_launch::LaunchPurpose::Session,
             )
         };
 
@@ -3092,6 +3994,9 @@ impl ConnectionManager {
         if crate::acp::rewind::hold_blocks(state_arc.read().await.rewind_hold.as_ref(), None) {
             return Err(AcpError::TurnInProgress);
         }
+        // Extension seam (§7.2, D17): under the prompt lock, the fork's result
+        // is checked against the revocation gate before the fork is queued.
+        let fork_launch = crate::acp::ext_launch::commit_fork(fork_launch)?;
 
         // CANCELLATION SHIELD. Up to here the fork is side-effect-free: if THIS
         // future is dropped now (e.g. an HTTP client disconnecting mid-fork), the
@@ -3121,6 +4026,7 @@ impl ConnectionManager {
                 cmd_tx
                     .send(ConnectionCommand::Fork {
                         fork_point,
+                        extensions: fork_launch,
                         reply: reply_tx,
                     })
                     .await
@@ -3523,6 +4429,9 @@ impl ConnectionManager {
             tracing::info!(target: "codeg_lib::acp::manager", "[ACP] disconnect connection={}", conn_id);
             // A dying process may never report its turn's end.
             crate::agent_turn_files::end_turn(conn_id, false, std::time::SystemTime::now());
+            // What prompt admission kept for this connection alone (plan
+            // §7.3): its pulled notes' payloads, its unbound handles.
+            crate::acp::prompt_admission::forget_connection(conn_id);
             // First: a connection still in its handshake is not reading
             // `cmd_tx`, and a full channel would hold the send below until it
             // did. Cancelled, it stops and drops the receiver instead.
@@ -3634,6 +4543,7 @@ impl ConnectionManager {
         let requested = preferred_config_values.clone();
         let conn_id = self
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Probe,
                 agent_type,
                 working_dir,
                 None, // brand-new session — no resume
@@ -3801,6 +4711,7 @@ impl ConnectionManager {
             for id in ids {
                 if let Some(conn) = connections.remove(&id) {
                     crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
+                    crate::acp::prompt_admission::forget_connection(&id);
                     // Same handoff as `disconnect`: closing a window leaves
                     // the agents exiting, not exited.
                     self.park_draining(&conn).await;
@@ -3925,6 +4836,7 @@ impl ConnectionManager {
             for id in ids {
                 if let Some(conn) = connections.remove(&id) {
                     crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
+                    crate::acp::prompt_admission::forget_connection(&id);
                     // Same handoff as every other teardown: the entry goes
                     // immediately, so the child is parked as draining to stay
                     // visible while it exits — and, here, to be swept below.
@@ -4040,6 +4952,7 @@ impl ConnectionManager {
                 .drain()
                 .map(|(id, conn)| {
                     crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
+                    crate::acp::prompt_admission::forget_connection(&id);
                     conn.handshake.cancel();
                     (conn.cmd_tx, conn.child_pid)
                 })
@@ -4412,14 +5325,25 @@ impl ConnectionManager {
     /// image attachments) to deliver on the native wire instead of the bare
     /// `text` — `text` then serves as the recorded note. Only the native
     /// channel can carry blocks; see the pull-path gate below.
+    ///
+    /// What comes back is a [`FeedbackSubmitOutcome`] (plan §11.4.1):
+    /// `Submitted` with the stored note; `Rerouted` — every case this used to
+    /// answer [`AcpError::NoActiveTurn`] — for a note that was not taken and
+    /// goes as a prompt instead; `Denied` when an extension refused it. The
+    /// errors that remain are the definite ones (`FeedbackDisabled`,
+    /// `InvalidFeedback`, `ConnectionNotFound`) and the uncertain ones
+    /// (`ProcessExited`, `Protocol`: the steer may have reached the agent).
+    /// Admitted as a person's note; see [`Self::submit_feedback_for_turn`]
+    /// for another source.
     #[codeg_macros::boxed_async]
     pub async fn submit_feedback(
         &self,
         conn_id: &str,
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
-    ) -> Result<FeedbackItem, AcpError> {
-        self.submit_feedback_for_turn(conn_id, text, blocks, None).await
+    ) -> Result<FeedbackSubmitOutcome, AcpError> {
+        self.submit_feedback_for_turn(conn_id, text, blocks, None, PromptSource::user())
+            .await
     }
 
     /// [`Self::submit_feedback`] aimed at one turn: `expect_turns_completed`
@@ -4429,13 +5353,17 @@ impl ConnectionManager {
     /// [`AcpError::NoActiveTurn`], the caller's reroute, at admission and
     /// again where the connection takes the steer. Native channel only: the
     /// pull path's note waits for whatever turn pulls it.
+    ///
+    /// `source` is who sends it, for its admission (plan §7.3): a board task's
+    /// guidance, the assistant's. Answers as [`Self::submit_feedback`].
     pub async fn submit_feedback_for_turn(
         &self,
         conn_id: &str,
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
         expect_turns_completed: Option<u64>,
-    ) -> Result<FeedbackItem, AcpError> {
+        source: PromptSource,
+    ) -> Result<FeedbackSubmitOutcome, AcpError> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(AcpError::InvalidFeedback("empty note".into()));
@@ -4445,8 +5373,8 @@ impl ConnectionManager {
                 "note exceeds {MAX_FEEDBACK_CHARS} characters"
             )));
         }
-        let text = trimmed.to_string();
-        let blocks = blocks.filter(|b| !b.is_empty());
+        let mut text = trimmed.to_string();
+        let mut blocks = blocks.filter(|b| !b.is_empty());
         let (state, cmd_tx, emitter) = {
             let connections = self.connections.lock().await;
             let conn = connections
@@ -4474,8 +5402,138 @@ impl ConnectionManager {
             return Err(AcpError::FeedbackDisabled);
         }
 
-        if native {
-            return Self::submit_feedback_native(
+        // Extensions' `prompt.before` (plan §7.3): a steer or a pulled note is
+        // admitted like a prompt — before the steer's precheck, before a note
+        // is queued, before anything is written. Skipped outright while
+        // extensions are off: no input built, no lock, no await.
+        let mut admission = None;
+        // The turn the note was sent at, read before the chain runs (a read,
+        // not a state change): a chain can take seconds, and a note must not
+        // land in a turn that started after the person sent it. Carried as
+        // the steer's expected turn, and checked by a pulled note's gate.
+        let mut admitted_turn = None;
+        let mut admission_ran_idle = false;
+        let mut expect_turns_completed = expect_turns_completed;
+        if prompt_admission::enabled() && source.is_admitted() {
+            let (in_flight, turns_completed) = {
+                let s = state.read().await;
+                (s.turn_in_flight, s.turns_completed)
+            };
+            if in_flight {
+                admitted_turn = Some(turns_completed);
+                expect_turns_completed = expect_turns_completed.or(Some(turns_completed));
+            } else {
+                admission_ran_idle = true;
+            }
+            let draft = match blocks.as_ref() {
+                Some(blocks) => blocks.clone(),
+                None => vec![PromptInputBlock::Text { text: text.clone() }],
+            };
+            let kind = if native {
+                PromptKind::Steer
+            } else {
+                PromptKind::Feedback
+            };
+            let mut decision = prompt_admission::admit_prompt(
+                self,
+                PromptAdmissionRequest {
+                    conn_id,
+                    kind,
+                    source: &source,
+                    blocks: &draft,
+                    folder_id: None,
+                    conversation_id: None,
+                },
+            )
+            .await?;
+            // An activation revoked while the chain ran voids the result:
+            // admitted again from the original, a bounded number of times.
+            let mut readmissions = 0usize;
+            loop {
+                match decision {
+                    AdmissionDecision::Deny(denial) => {
+                        return Ok(FeedbackSubmitOutcome::Denied(denial));
+                    }
+                    AdmissionDecision::Admit(admitted)
+                        if !prompt_admission::still_current(&admitted) =>
+                    {
+                        readmissions += 1;
+                        if readmissions > prompt_admission::MAX_READMISSIONS {
+                            return Err(AcpError::protocol(
+                                "the extensions that admit this note kept changing while it \
+                                 was sent; nothing was sent"
+                                    .to_string(),
+                            ));
+                        }
+                        decision =
+                            prompt_admission::readmit_admission(self, conn_id, &admitted).await?;
+                    }
+                    AdmissionDecision::Admit(admitted) => {
+                        admission = Some(admitted);
+                        break;
+                    }
+                }
+            }
+        }
+        // The note's rewrite mark (plan §7.3 "显示"): who rewrote it and what
+        // the person wrote. Carried by the note itself, which has no
+        // `prompt_rewrites` row (plan deltas D84).
+        let rewrite = admission
+            .as_ref()
+            .and_then(|admitted| admitted.rewrite.as_ref())
+            .map(|rewrite| crate::acp::feedback::FeedbackRewrite {
+                send_id: rewrite.send_id.clone(),
+                extensions: rewrite.extensions.clone(),
+                original: rewrite.original_text.clone(),
+            });
+        // Admitted: the note goes as what the extensions approved — its text
+        // is the display copy (what the note records and every viewer sees),
+        // its blocks the approved visible blocks whenever a draft carried
+        // attachments, or a steer's approved prompt is more than one text
+        // block. A text-only note keeps the text-only shape: a steer that
+        // stayed one block, a pulled note (the pull tool reads text; its wire
+        // payload, frames included, is kept beside it).
+        if let Some(admitted) = admission.as_ref() {
+            text = admitted.display.text.clone();
+            let text_only = admitted
+                .visible
+                .iter()
+                .all(|block| matches!(block, PromptInputBlock::Text { .. }));
+            let one_text_block = matches!(
+                admitted.visible.as_slice(),
+                [PromptInputBlock::Text { .. }]
+            );
+            blocks = if blocks.is_none() && text_only && (!native || one_text_block) {
+                None
+            } else {
+                Some(admitted.visible.clone())
+            };
+        }
+        // What a note that is not taken is shown as in the composer's queue.
+        let note_text = text.clone();
+        // Admitted while no turn was running: whatever started during the
+        // chain is not the turn the person sent it into. Sent as a prompt
+        // instead — what the precheck would have answered at the time. So is
+        // a pulled note whose payload the extensions grew past what one
+        // feedback response carries.
+        if let Some(admitted) = admission.as_ref() {
+            if admission_ran_idle
+                || (!native && blocks.is_none() && !prompt_admission::pulled_note_fits(admitted))
+            {
+                return Ok(FeedbackSubmitOutcome::Rerouted(
+                    prompt_admission::reroute_feedback(
+                        admission,
+                        conn_id,
+                        PromptDisplayCopy::of_note(&note_text, None),
+                    ),
+                ));
+            }
+        }
+
+        // Read again when the note is not taken (below).
+        let stop_state = state.clone();
+        let submitted = if native {
+            Self::submit_feedback_native(
                 conn_id,
                 state,
                 cmd_tx,
@@ -4483,44 +5541,92 @@ impl ConnectionManager {
                 text,
                 blocks,
                 expect_turns_completed,
+                admission.clone(),
+                rewrite,
+            )
+            .await
+        } else if blocks.is_some() {
+            // The pull tool delivers plain text (`PendingFeedback`), so a draft
+            // carrying attachment blocks cannot ride it without silently dropping
+            // them. Two ways to get here: an ordinary pull session (the composer
+            // offers its mid-turn send on every session with a delivery channel,
+            // so a codex/grok/gemini draft with an image lands right here), or a
+            // native session that downgraded between the frontend's channel read
+            // and this call (startedNewTurn latch). `NoActiveTurn` is the
+            // rejection the caller already maps to its queue fallback, which
+            // re-routes the WHOLE draft — attachments included — as the next
+            // turn's prompt.
+            Err(AcpError::NoActiveTurn)
+        } else {
+            let mut item = FeedbackItem::new_pending(
+                uuid::Uuid::new_v4().to_string(),
+                text,
+                chrono::Utc::now(),
+            );
+            item.rewrite = rewrite;
+            // An admitted note keeps its admission (wire payload, original,
+            // activations) beside it, keyed by its id — kept inside the gate
+            // below, under the session's write guard and right before the
+            // append: never before the note is readable (the agent cannot pull
+            // it without them), never without the note (the turn's clear, which
+            // takes the same guard, drops both), and nothing kept when the
+            // gate turns it away or the caller goes away first.
+            let kept = admission.clone();
+            let item_id = item.id.clone();
+            // Gate on `turn_in_flight` and append in ONE critical section (via the
+            // gated emit): a `TurnComplete` (flips the flag) or `UserMessage`
+            // (clears `feedback`) can't slip between the gate and the append+seq, so
+            // a note is never stranded on a finished turn nor re-added to a new one.
+            // An admitted note also only joins the turn it was sent at.
+            let applied = emit_with_state_gated(
+                &state,
+                &emitter,
+                AcpEvent::FeedbackSubmitted { item: item.clone() },
+                |s| {
+                    let open = s.turn_in_flight
+                        && admitted_turn.is_none_or(|t| t == s.turns_completed);
+                    if open {
+                        if let Some(admitted) = kept {
+                            prompt_admission::retain_pending_feedback(conn_id, &item_id, admitted);
+                        }
+                    }
+                    open
+                },
             )
             .await;
+            if applied {
+                Ok(item)
+            } else {
+                Err(AcpError::NoActiveTurn)
+            }
+        };
+        // Not taken because the turn was stopped since its admission began
+        // (plan §7.1, §7.3): void — a handle would have the composer send it
+        // as the next prompt and start the turn the person just stopped.
+        if matches!(submitted, Err(AcpError::NoActiveTurn)) {
+            if let Some(admitted) = admission.as_ref() {
+                let stopped =
+                    prompt_admission::stopped_since_admitted(admitted, &*stop_state.read().await);
+                if stopped {
+                    return Ok(FeedbackSubmitOutcome::Denied(
+                        prompt_admission::stopped_denial(),
+                    ));
+                }
+            }
         }
-
-        // The pull tool delivers plain text (`PendingFeedback`), so a draft
-        // carrying attachment blocks cannot ride it without silently dropping
-        // them. Two ways to get here: an ordinary pull session (the composer
-        // offers its mid-turn send on every session with a delivery channel,
-        // so a codex/grok/gemini draft with an image lands right here), or a
-        // native session that downgraded between the frontend's channel read
-        // and this call (startedNewTurn latch). `NoActiveTurn` is the
-        // rejection the caller already maps to its queue fallback, which
-        // re-routes the WHOLE draft — attachments included — as the next
-        // turn's prompt.
-        if blocks.is_some() {
-            return Err(AcpError::NoActiveTurn);
+        match submitted {
+            Ok(item) => Ok(FeedbackSubmitOutcome::Submitted { item }),
+            // Not taken, nothing written: the caller sends it as a prompt
+            // instead — by a one-shot handle when it was admitted.
+            Err(AcpError::NoActiveTurn) => Ok(FeedbackSubmitOutcome::Rerouted(
+                prompt_admission::reroute_feedback(
+                    admission,
+                    conn_id,
+                    PromptDisplayCopy::of_note(&note_text, None),
+                ),
+            )),
+            Err(e) => Err(e),
         }
-
-        let item = FeedbackItem::new_pending(
-            uuid::Uuid::new_v4().to_string(),
-            text,
-            chrono::Utc::now(),
-        );
-        // Gate on `turn_in_flight` and append in ONE critical section (via the
-        // gated emit): a `TurnComplete` (flips the flag) or `UserMessage`
-        // (clears `feedback`) can't slip between the gate and the append+seq, so
-        // a note is never stranded on a finished turn nor re-added to a new one.
-        let applied = emit_with_state_gated(
-            &state,
-            &emitter,
-            AcpEvent::FeedbackSubmitted { item: item.clone() },
-            |s| s.turn_in_flight,
-        )
-        .await;
-        if !applied {
-            return Err(AcpError::NoActiveTurn);
-        }
-        Ok(item)
     }
 
     /// Native `_session/steering` delivery — the push half of
@@ -4550,6 +5656,7 @@ impl ConnectionManager {
     ///   injection can cause. The frontend relies on that ordering to tell the
     ///   agent's own copy of the message from the same words sent in an
     ///   earlier round (`suppressPersistedSteeredPrompts`).
+    #[allow(clippy::too_many_arguments)]
     async fn submit_feedback_native(
         conn_id: &str,
         state: Arc<tokio::sync::RwLock<crate::acp::session_state::SessionState>>,
@@ -4558,6 +5665,11 @@ impl ConnectionManager {
         text: String,
         blocks: Option<Vec<PromptInputBlock>>,
         expect_turns_completed: Option<u64>,
+        // The steer's admission, if one ran: its frames ride the command, and
+        // its result is used inside the revocation gate with the enqueue.
+        admission: Option<PromptAdmission>,
+        // Its rewrite mark, when an extension rewrote it.
+        rewrite: Option<crate::acp::feedback::FeedbackRewrite>,
     ) -> Result<FeedbackItem, AcpError> {
         // Cheap pre-flight, NOT the authoritative check (that's the loop's
         // idle arm replying `NoActiveTurn`): skip the round-trip when no turn
@@ -4670,16 +5782,42 @@ impl ConnectionManager {
                 let created_at = chrono::Utc::now();
                 let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
                 let (published, recorded) = tokio::sync::oneshot::channel();
-                cmd_tx
-                    .send(ConnectionCommand::Steer {
-                        recorded,
-                        admitted_turns_completed,
-                        blocks: wire_blocks,
-                        expect_turns_completed,
-                        reply: reply_tx,
-                    })
-                    .await
-                    .map_err(|_| AcpError::ProcessExited)?;
+                match admission {
+                    // No admission: the enqueue it always was.
+                    None => cmd_tx
+                        .send(ConnectionCommand::Steer {
+                            recorded,
+                            admitted_turns_completed,
+                            blocks: wire_blocks,
+                            expect_turns_completed,
+                            extension_frames: Vec::new(),
+                            reply: reply_tx,
+                        })
+                        .await
+                        .map_err(|_| AcpError::ProcessExited)?,
+                    // Admitted: capacity first, then the result is checked
+                    // and the command enqueued in one revocation-gate
+                    // critical section (plan §7.1) — a result whose
+                    // activation was revoked meanwhile is never sent.
+                    Some(admitted) => {
+                        let permit = cmd_tx
+                            .reserve()
+                            .await
+                            .map_err(|_| AcpError::ProcessExited)?;
+                        let extension_frames = admitted.extension_frames.clone();
+                        prompt_admission::commit_admitted(Some(&admitted), || {
+                            permit.send(ConnectionCommand::Steer {
+                                recorded,
+                                admitted_turns_completed,
+                                blocks: wire_blocks,
+                                expect_turns_completed,
+                                extension_frames,
+                                reply: reply_tx,
+                            })
+                        })
+                        .map_err(AcpError::from)?;
+                    }
+                }
                 let steer = reply_rx.await.map_err(|_| {
                     AcpError::protocol("Steer reply channel closed".to_string())
                 })??;
@@ -4704,13 +5842,14 @@ impl ConnectionManager {
                         state.write().await.native_steering = None;
                     }
                 }
-                let item = FeedbackItem::new_native(
+                let mut item = FeedbackItem::new_native(
                     uuid::Uuid::new_v4().to_string(),
                     text,
                     created_at,
                     record_blocks,
                     steer != SteerOutcome::Submitted,
                 );
+                item.rewrite = rewrite;
                 // Ungated on purpose — see the invariant on this fn's doc.
                 emit_with_state(
                     &state,
@@ -4742,6 +5881,24 @@ impl ConnectionManager {
         }
     }
 
+    /// Exchange an unread feedback note on `conn_id` for a one-shot prompt
+    /// handle (plan §7.3 "重发"): its original is kept under the handle —
+    /// beyond the next turn clearing the notes — until the handle is sent
+    /// ([`Self::send_prompt_by_handle`], admitted again as an ordinary prompt)
+    /// or released. `feedback_id` is the note's stable id, the one its
+    /// `FeedbackSubmitted` event, the snapshot and its submission carry. A note
+    /// that is gone is [`AcpError::PromptHandleRejected`].
+    #[codeg_macros::boxed_async]
+    pub async fn exchange_feedback_handle(
+        &self,
+        conn_id: &str,
+        feedback_id: &str,
+    ) -> Result<PromptReroute, AcpError> {
+        prompt_admission::exchange_feedback_handle(self, conn_id, feedback_id)
+            .await
+            .map_err(AcpError::from)
+    }
+
     /// Read the pending feedback for a connection WITHOUT marking it delivered.
     /// Returns an immediate snapshot. Read-only — backs the READ half of the
     /// `check_user_feedback` round-trip so the listener can commit delivery only
@@ -4762,6 +5919,16 @@ impl ConnectionManager {
                     created_at: f.created_at,
                 })
                 .collect()
+        };
+        // Notes an extension's admission withheld (refused on re-admission,
+        // or grown past one response) stay pending for the person to resend;
+        // they must not take the batch's room from the notes after them.
+        // Only while extensions are on: switched off, every note goes as the
+        // person wrote it (the listener hands over the kept originals).
+        let pending = if prompt_admission::enabled() {
+            prompt_admission::without_withheld_feedback(conn_id, pending)
+        } else {
+            pending
         };
         bounded_feedback_batch(pending, MAX_FEEDBACK_RESPONSE_BYTES)
     }
@@ -5827,6 +6994,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         let connection_id = self
             .manager
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 effective_working_dir,
                 None,
@@ -5880,23 +7048,80 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         // agent picked — a PR checkout under /tmp, a throwaway worktree — into a
         // top-level project in the user's sidebar, and would silently reopen a
         // folder the user had closed.
+        // Extensions' `prompt.before` (plan §7.3) runs before the folder row
+        // below is made or revived: a refused task leaves nothing behind. The
+        // folder it names is the row `ensure_folder_for_path` will hand back —
+        // the live one, or the soft-deleted one it revives under the same id
+        // (a read; a failed read fails the send rather than hide the folder).
+        let blocks = vec![PromptInputBlock::Text { text: task }];
+        let source = PromptSource::delegation();
+        let mut prepared = None;
+        if prompt_admission::enabled() {
+            let known_folder = {
+                use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+                crate::db::entities::folder::Entity::find()
+                    .filter(crate::db::entities::folder::Column::Path.eq(folder_path.as_str()))
+                    .one(&self.db.conn)
+                    .await
+                    .map_err(|e| SpawnerError::Send(format!("folder lookup: {e}")))?
+                    .map(|row| row.id)
+            };
+            match prompt_admission::admit_prompt(
+                &self.manager,
+                PromptAdmissionRequest {
+                    conn_id,
+                    kind: PromptKind::Prompt,
+                    source: &source,
+                    blocks: &blocks,
+                    folder_id: known_folder,
+                    conversation_id: None,
+                },
+            )
+            .await
+            {
+                Ok(AdmissionDecision::Admit(admission)) => {
+                    prepared = Some(prompt_admission::PreparedSend {
+                        admission,
+                        reservation: None,
+                    });
+                }
+                Ok(AdmissionDecision::Deny(denial)) => {
+                    return Err(SpawnerError::Send(
+                        AcpError::PromptDenied(denial.reason).to_string(),
+                    ));
+                }
+                Err(e) => return Err(SpawnerError::Send(AcpError::from(e).to_string())),
+            }
+        }
+
         let folder =
             crate::db::service::folder_service::ensure_folder_for_path(&self.db.conn, &folder_path)
                 .await
                 .map_err(|e| SpawnerError::Send(format!("ensure_folder_for_path: {e}")))?;
 
+        let blocks = match prepared.as_ref() {
+            Some(prepared) => prepared.admission.visible.clone(),
+            None => blocks,
+        };
         let result = self
             .manager
-            .send_prompt_linked_with_suffix(
+            .send_prompt_linked_full(
                 &self.db,
                 conn_id,
-                vec![PromptInputBlock::Text { text: task }],
+                blocks,
                 Some(folder.id),
                 None,
                 Some(link),
+                None,
                 brief_suffix(brief),
+                None,
+                None,
+                None,
+                source,
+                prepared,
             )
             .await
+            .and_then(PromptSendOutcome::into_result)
             .map_err(|e| SpawnerError::Send(e.to_string()))?;
         result.ok_or_else(|| {
             SpawnerError::Send(
@@ -5962,6 +7187,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         let outcome = self
             .manager
             .spawn_agent_with_outcome(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 effective_working_dir,
                 Some(external_session_id.to_string()),
@@ -6007,8 +7233,10 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                 Some(child_conversation_id),
                 None,
                 brief_suffix(brief),
+                PromptSource::delegation(),
             )
             .await
+            .and_then(PromptSendOutcome::into_result)
             .map(|_| ())
             .map_err(|e| SpawnerError::Send(e.to_string()))
     }
@@ -6092,9 +7320,30 @@ impl SessionFeedbackAccess for ConnectionManagerFeedbackLookup {
         child_connection_id: &str,
         text: String,
     ) -> Result<FeedbackItem, AcpError> {
-        self.manager
-            .submit_feedback(child_connection_id, text, None)
-            .await
+        // Admitted as the delegating agent's message (plan §7.3), not a
+        // person's. Only a note the child's session took counts: a reroute
+        // (no turn to take it) is the tool's "no turn right now", its held
+        // admission released, and a refusal is said as such.
+        match self
+            .manager
+            .submit_feedback_for_turn(
+                child_connection_id,
+                text,
+                None,
+                None,
+                PromptSource::delegation(),
+            )
+            .await?
+        {
+            FeedbackSubmitOutcome::Submitted { item } => Ok(item),
+            FeedbackSubmitOutcome::Rerouted(reroute) => {
+                if let Some(handle) = reroute.handle {
+                    prompt_admission::release_prompt_handles(&[handle]);
+                }
+                Err(AcpError::NoActiveTurn)
+            }
+            FeedbackSubmitOutcome::Denied(denial) => Err(AcpError::PromptDenied(denial.reason)),
+        }
     }
 }
 
@@ -7279,6 +8528,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let id = mgr
             .spawn_agent(
+                crate::acp::ext_launch::LaunchPurpose::Session,
                 agent_type,
                 Some(dir.path().to_string_lossy().into_owned()),
                 None,
@@ -7897,6 +9147,7 @@ mod tests {
             None,
             None,
             Some("optimistic-route".into()),
+            PromptSource::user(),
         )
         .await
         .unwrap();
@@ -7978,8 +9229,10 @@ mod tests {
                 vec![PromptInputBlock::Text {
                     text: brief.clone(),
                 }],
+                PromptSource::delegation(),
             )
             .await
+            .and_then(PromptSendOutcome::into_result)
             .unwrap()
             .expect("child row bound");
 
@@ -8086,6 +9339,7 @@ mod tests {
             None,
             None,
             Some("optimistic-reserved".into()),
+            PromptSource::user(),
         )
         .await
         .expect("an invisible control character must not block the send");
@@ -8358,7 +9612,11 @@ mod tests {
             .turn_in_flight = true;
 
         let res = mgr
-            .send_prompt(conn_id, vec![PromptInputBlock::Text { text: "hi".into() }])
+            .send_prompt(
+                conn_id,
+                vec![PromptInputBlock::Text { text: "hi".into() }],
+                PromptSource::chat_channel(),
+            )
             .await;
         assert!(
             matches!(res, Err(AcpError::TurnInProgress)),
@@ -8597,6 +9855,8 @@ mod tests {
                 internal_suffix: Vec::new(),
                 reply_token: None,
                 receipt: None,
+                extension_frames: Vec::new(),
+                origin: None,
             })
             .await
             .unwrap();
@@ -8613,6 +9873,7 @@ mod tests {
             None,
             None,
             None,
+            Default::default(),
         );
         let res = tokio::time::timeout(std::time::Duration::from_millis(50), fut).await;
         assert!(
@@ -8651,20 +9912,47 @@ mod tests {
 
         let (blocks, user) = prompt(Some("optimistic-other"));
         let other = mgr
-            .send_prompt_inner(conn_id, blocks, user, Vec::new(), None, None, None)
+            .send_prompt_inner(
+                conn_id,
+                blocks,
+                user,
+                Vec::new(),
+                None,
+                None,
+                None,
+                Default::default(),
+            )
             .await;
         assert!(matches!(other, Err(AcpError::TurnInProgress)));
         let (blocks, user) = prompt(None);
         let anonymous = mgr
-            .send_prompt_inner(conn_id, blocks, user, Vec::new(), None, None, None)
+            .send_prompt_inner(
+                conn_id,
+                blocks,
+                user,
+                Vec::new(),
+                None,
+                None,
+                None,
+                Default::default(),
+            )
             .await;
         assert!(matches!(anonymous, Err(AcpError::TurnInProgress)));
         assert!(!state.read().await.turn_in_flight);
 
         let (blocks, user) = prompt(Some("optimistic-edit"));
-        mgr.send_prompt_inner(conn_id, blocks, user, Vec::new(), None, None, None)
-            .await
-            .expect("the edited message is admitted");
+        mgr.send_prompt_inner(
+            conn_id,
+            blocks,
+            user,
+            Vec::new(),
+            None,
+            None,
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("the edited message is admitted");
         let s = state.read().await;
         assert!(s.turn_in_flight);
         assert!(s.rewind_hold.is_none());
@@ -8740,6 +10028,7 @@ mod tests {
             None,
             None,
             Some("optimistic-abc".to_string()),
+            PromptSource::user(),
         )
         .await
         .expect("send");
@@ -9042,7 +10331,7 @@ mod tests {
         let mut found = None;
         for _ in 0..5 {
             let env = recv_first_acp_event(&mut stream).await;
-            if let AcpEvent::UserPromptSent { text_preview } = env.payload {
+            if let AcpEvent::UserPromptSent { text_preview, .. } = env.payload {
                 found = Some(text_preview);
                 break;
             }
@@ -11346,7 +12635,11 @@ mod tests {
         // (e.g. its session started before the feature was enabled), even mid-turn.
         let state = mgr.get_state("c1").await.unwrap();
         state.write().await.turn_in_flight = true;
-        let err = mgr.submit_feedback("c1", "note".into(), None).await.unwrap_err();
+        let err = mgr
+            .submit_feedback("c1", "note".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap_err();
         assert!(matches!(err, AcpError::FeedbackDisabled));
         assert!(state.read().await.feedback.is_empty());
     }
@@ -11358,7 +12651,11 @@ mod tests {
             .await;
         // Tool available but no turn in flight → nothing to steer.
         set_feedback_tool_available(&mgr, "c1").await;
-        let err = mgr.submit_feedback("c1", "note".into(), None).await.unwrap_err();
+        let err = mgr
+            .submit_feedback("c1", "note".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap_err();
         assert!(matches!(err, AcpError::NoActiveTurn));
         // And nothing was appended.
         let state = mgr.get_state("c1").await.unwrap();
@@ -11371,6 +12668,7 @@ mod tests {
         let err = mgr
             .submit_feedback("nope", "note".into(), None)
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap_err();
         assert!(matches!(err, AcpError::ConnectionNotFound(_)));
     }
@@ -11384,6 +12682,7 @@ mod tests {
         let item = mgr
             .submit_feedback("c1", "  use UserService  ".into(), None)
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
         assert_eq!(item.status, FeedbackStatus::Pending);
         // Stored text is trimmed.
@@ -11402,16 +12701,28 @@ mod tests {
         mark_feedback_ready(&mgr, "c1").await;
         // Empty / whitespace-only → rejected, nothing appended.
         for empty in ["", "   ", "\n\t "] {
-            let err = mgr.submit_feedback("c1", empty.into(), None).await.unwrap_err();
+            let err = mgr
+                .submit_feedback("c1", empty.into(), None)
+                .await
+                .and_then(FeedbackSubmitOutcome::into_item)
+                .unwrap_err();
             assert!(matches!(err, AcpError::InvalidFeedback(_)));
         }
         // Oversized → rejected.
         let huge = "x".repeat(MAX_FEEDBACK_CHARS + 1);
-        let err = mgr.submit_feedback("c1", huge, None).await.unwrap_err();
+        let err = mgr
+            .submit_feedback("c1", huge, None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap_err();
         assert!(matches!(err, AcpError::InvalidFeedback(_)));
         // Exactly at the bound is accepted.
         let at_bound = "y".repeat(MAX_FEEDBACK_CHARS);
-        assert!(mgr.submit_feedback("c1", at_bound, None).await.is_ok());
+        assert!(mgr
+            .submit_feedback("c1", at_bound, None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .is_ok());
         let state = mgr.get_state("c1").await.unwrap();
         assert_eq!(state.read().await.feedback.len(), 1, "only the valid note stuck");
     }
@@ -11454,8 +12765,15 @@ mod tests {
         mark_native_steering_ready(&mgr, "c1").await;
         mgr.get_state("c1").await.unwrap().write().await.turns_completed = 4;
         let err = mgr
-            .submit_feedback_for_turn("c1", "for the turn before".into(), None, Some(3))
+            .submit_feedback_for_turn(
+                "c1",
+                "for the turn before".into(),
+                None,
+                Some(3),
+                PromptSource::user(),
+            )
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap_err();
         assert!(matches!(err, AcpError::NoActiveTurn));
         assert!(rx.try_recv().is_err(), "nothing went to the loop");
@@ -11472,8 +12790,15 @@ mod tests {
                 _ => panic!("expected a Steer command"),
             }
         });
-        mgr.submit_feedback_for_turn("c1", "for this turn".into(), None, Some(4))
-            .await
+        mgr.submit_feedback_for_turn(
+            "c1",
+            "for this turn".into(),
+            None,
+            Some(4),
+            PromptSource::user(),
+        )
+        .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
         assert_eq!(taken.await.unwrap(), Some(4), "the loop checks it again");
     }
@@ -11536,6 +12861,7 @@ mod tests {
         let item = mgr
             .submit_feedback("c1", "use the other API".into(), None)
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
         let seen_by_agent = fake_loop.await.unwrap();
         assert!(
@@ -11559,7 +12885,11 @@ mod tests {
         set_feedback_tool_available(&mgr, "c1").await;
         let fake_loop = answer_steer(rx, Ok(SteerOutcome::Injected));
 
-        let item = mgr.submit_feedback("c1", "  ship it  ".into(), None).await.unwrap();
+        let item = mgr
+            .submit_feedback("c1", "  ship it  ".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap();
         assert_eq!(item.status, FeedbackStatus::Delivered);
         assert!(item.delivered_at.is_some());
         assert_eq!(item.text, "ship it");
@@ -11619,6 +12949,7 @@ mod tests {
         let item = mgr
             .submit_feedback("c1", "make it match this mock".into(), Some(draft.clone()))
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
         assert_eq!(item.status, FeedbackStatus::Delivered);
         assert_eq!(item.text, "make it match this mock");
@@ -11662,6 +12993,7 @@ mod tests {
                 }]),
             )
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
 
         assert_eq!(item.blocks, None);
@@ -11706,6 +13038,7 @@ mod tests {
                 }]),
             )
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
 
         assert_eq!(
@@ -11767,6 +13100,7 @@ mod tests {
                     }]),
                 )
                 .await
+                .and_then(FeedbackSubmitOutcome::into_item)
                 .unwrap()
             }
         };
@@ -11868,6 +13202,7 @@ mod tests {
         let err = mgr
             .submit_feedback("c1", "1 attachment".into(), Some(draft))
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap_err();
         assert!(matches!(err, AcpError::NoActiveTurn));
         // Nothing recorded: the content is still draft-owned.
@@ -11885,7 +13220,11 @@ mod tests {
         mark_native_steering_ready(&mgr, "c1").await;
         let fake_loop = answer_steer(rx, Ok(SteerOutcome::PromptRequired));
 
-        let err = mgr.submit_feedback("c1", "note".into(), None).await.unwrap_err();
+        let err = mgr
+            .submit_feedback("c1", "note".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap_err();
         assert!(matches!(err, AcpError::NoActiveTurn));
         let _ = fake_loop.await;
 
@@ -11930,6 +13269,7 @@ mod tests {
         )
         .await
         .expect("the submit must not wait on a steer")
+        .and_then(FeedbackSubmitOutcome::into_item)
         .unwrap_err();
         assert!(matches!(err, AcpError::NoActiveTurn), "{err:?}");
         assert!(
@@ -11965,6 +13305,7 @@ mod tests {
         let item = mgr
             .submit_feedback("c1", "ship it".into(), None)
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
         assert_eq!(item.status, FeedbackStatus::Delivered);
         assert_eq!(
@@ -11989,6 +13330,7 @@ mod tests {
         let item = mgr
             .submit_feedback("c1", "note".into(), None)
             .await
+            .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
         assert_eq!(item.status, FeedbackStatus::Delivered);
         let _ = fake_loop.await;
@@ -12006,7 +13348,11 @@ mod tests {
 
         // The adapter ignored the opt-in: content consumed → recorded
         // Delivered (never resent), and the session downgrades to pull.
-        let item = mgr.submit_feedback("c1", "note one".into(), None).await.unwrap();
+        let item = mgr
+            .submit_feedback("c1", "note one".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap();
         assert_eq!(item.status, FeedbackStatus::Delivered);
         let _ = fake_loop.await;
         let state = mgr.get_state("c1").await.unwrap();
@@ -12018,7 +13364,11 @@ mod tests {
         // The NEXT note rides the pull path: lands Pending, no Steer command
         // (the loop receiver was consumed above — a native attempt would fail
         // on the dead channel, so an Ok(Pending) proves the pull branch ran).
-        let second = mgr.submit_feedback("c1", "note two".into(), None).await.unwrap();
+        let second = mgr
+            .submit_feedback("c1", "note two".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap();
         assert_eq!(second.status, FeedbackStatus::Pending);
         let pending = mgr.read_pending_feedback("c1").await;
         assert_eq!(pending.len(), 1);
@@ -12051,7 +13401,11 @@ mod tests {
             }
         });
 
-        let item = mgr.submit_feedback("c1", "late note".into(), None).await.unwrap();
+        let item = mgr
+            .submit_feedback("c1", "late note".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap();
         assert_eq!(item.status, FeedbackStatus::Delivered);
         let _ = fake_loop.await;
         assert_eq!(state.read().await.feedback.len(), 1);
@@ -12061,6 +13415,7 @@ mod tests {
         state.write().await.apply_event(&AcpEvent::UserMessage {
             message_id: "m-next".into(),
             blocks: Vec::new(),
+            origin: None,
         });
         assert!(state.read().await.feedback.is_empty());
     }
@@ -12133,7 +13488,11 @@ mod tests {
         mark_native_steering_ready(&mgr, "c1").await;
         // feedback_tool_available stays false.
         let fake_loop = answer_steer(rx, Ok(SteerOutcome::Injected));
-        let item = mgr.submit_feedback("c1", "no tool needed".into(), None).await.unwrap();
+        let item = mgr
+            .submit_feedback("c1", "no tool needed".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap();
         assert_eq!(item.status, FeedbackStatus::Delivered);
         let _ = fake_loop.await;
     }
@@ -12587,8 +13946,16 @@ mod tests {
         mgr.insert_test_connection("c1", AgentType::ClaudeCode, None, EventEmitter::Noop)
             .await;
         mark_feedback_ready(&mgr, "c1").await;
-        let a = mgr.submit_feedback("c1", "a".into(), None).await.unwrap();
-        let b = mgr.submit_feedback("c1", "b".into(), None).await.unwrap();
+        let a = mgr
+            .submit_feedback("c1", "a".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap();
+        let b = mgr
+            .submit_feedback("c1", "b".into(), None)
+            .await
+            .and_then(FeedbackSubmitOutcome::into_item)
+            .unwrap();
 
         // READ returns both pending notes (insert order) WITHOUT mutating state.
         let pending = mgr.read_pending_feedback("c1").await;

@@ -38,6 +38,11 @@ pub use codeg_work::commit_message;
 pub use codeg_acp::computer;
 pub mod db;
 pub mod deep_link;
+/// The extension system (both runtimes): `extensions::ExtensionHost` and what
+/// it assembles — runtime, gateway, hook chain, event projection,
+/// contributions, MCP relay. Built at both startup points; dormant while
+/// "Experimental: Extensions" is off.
+pub mod extensions;
 pub use codeg_core::folder_links;
 pub use codeg_work::forge;
 pub use codeg_core::git_credential;
@@ -161,6 +166,12 @@ mod tauri_app {
         // Unpublished first: from here on no CLI may pick this process.
         if let Some(access) = app.try_state::<std::sync::Arc<crate::cli_run::listener::CliAccess>>() {
             access.unpublish_now();
+        }
+        // Extensions next, while the agents, terminals and web service they
+        // may be using still stand (extensions plan §5: nothing new starts,
+        // up to 5 s to end, then killed). At once when none ran.
+        if let Some(host) = app.try_state::<std::sync::Arc<crate::extensions::ExtensionHost>>() {
+            tauri::async_runtime::block_on(host.shutdown());
         }
         if let Some(ws) = app.try_state::<web::WebServerState>() {
             tauri::async_runtime::block_on(web::do_stop_web_server(&ws));
@@ -703,6 +714,9 @@ mod tauri_app {
             // Computer use's stop shortcut. Registered from Rust alone; no
             // webview is granted the plugin's commands.
             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            // No webview navigates to the iframe panels' resource listener
+            // (extensions plan §8.4 "导航守卫").
+            .plugin(crate::extensions::frame::listener::navigation_guard())
             // "Launch at login". LaunchAgent rather than AppleScript on macOS:
             // writing `~/Library/LaunchAgents/codeg.plist` needs no Automation
             // consent prompt, where scripting System Events does. No extra
@@ -911,6 +925,43 @@ mod tauri_app {
                 .map_err(|e| e.to_string())?;
                 app.manage(database);
 
+                // "Experimental: Extensions", read once (mirrored in
+                // `bin/codeg_server.rs`): before anything that asks it — the
+                // web service and the extension host below — and moved only by
+                // `set_experimental_feature` from here on.
+                let extensions_switch = tauri::async_runtime::block_on(
+                    crate::commands::experimental::ExtensionsSwitch::load(
+                        &app.state::<db::AppDatabase>().conn,
+                    ),
+                );
+                app.manage(extensions_switch.clone());
+
+                // The extension system (mirrored in `bin/codeg_server.rs`),
+                // dormant while the switch is off. Built before anything that
+                // could launch an agent or answer a command, so its bridges into
+                // the lower crates are in place first; started further down,
+                // once the rest is up. Construction starts nothing.
+                let extension_host = crate::extensions::ExtensionHost::new(
+                    crate::extensions::HostServices::new(
+                        &app.state::<db::AppDatabase>(),
+                        crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                        app.state::<std::sync::Arc<crate::acp::InternalEventBus>>()
+                            .inner()
+                            .clone(),
+                        &app.state::<ConnectionManager>(),
+                        &app.state::<ChatChannelManager>(),
+                        &app.state::<TerminalManager>(),
+                        effective_data_dir.clone(),
+                    ),
+                    extensions_switch.clone(),
+                );
+                // IM channel sessions are under the channel's own permission
+                // policy (plan deltas D11).
+                extension_host.install_process_bridges(Some(
+                    app.state::<ChatChannelManager>().explicit_permission_policy(),
+                ));
+                app.manage(extension_host.clone());
+
                 // The `codeg-cli` startup put first on PATH (`cli_run::shim`),
                 // written off the way of the window.
                 if let Some(layout) = crate::cli_run::shim::layout() {
@@ -1082,7 +1133,8 @@ mod tauri_app {
                 // the items installed from Harness, keeps the answer in the
                 // cache and announces changes; it only tells, except that it
                 // switches off a plugin's autorun parts SRN no longer vouches
-                // for. Not started under CODEG_HARNESS=off. One per process;
+                // for. Under CODEG_HARNESS=off it asks SRN nothing and only
+                // runs the self-installed extensions' checks. One per process;
                 // mirrored in `bin/codeg_server.rs`.
                 if let Some(checker) = crate::harness::updates::build(
                     &effective_data_dir,
@@ -1433,12 +1485,26 @@ mod tauri_app {
                     )));
                     let access =
                         crate::cli_run::listener::CliAccess::new(service.clone(), effective_data_dir.clone());
+                    access.attach_extensions(extension_host.clone());
                     app.manage(service.clone());
                     app.manage(access.clone());
                     let db_conn = app.state::<db::AppDatabase>().conn.clone();
                     tauri::async_runtime::spawn(async move {
                         service.spawn_background();
                         access.start_if_enabled(&db_conn).await;
+                    });
+                }
+
+                // Extensions start (a pending backup restore was applied before
+                // the database opened): replay the cleanup log, play back stop
+                // intents, activate what is enabled — nothing while the switch
+                // is off. Off the way of the window; never fatal.
+                {
+                    let host = extension_host.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = host.start().await {
+                            tracing::warn!("[extensions] startup: {error}");
+                        }
                     });
                 }
 

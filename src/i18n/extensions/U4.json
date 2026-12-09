@@ -1,0 +1,632 @@
+{
+  "en": {
+    "loading": "Loading settings…",
+    "loadFailed": "Could not load the settings: {message}",
+    "retry": "Try again",
+    "noSettings": "This extension has no settings.",
+    "repair": {
+      "title": "Settings need repair",
+      "hint": "Fix the fields below and save. The extension is enabled again once its settings fit."
+    },
+    "issueAt": "{key}: {message}",
+    "changed": "The settings changed since you opened them. The form now shows the current settings; check them and save again.",
+    "fixFields": "Fix the highlighted fields before saving.",
+    "saveFailed": "Could not save the settings: {message}",
+    "resetFailed": "Could not restore the defaults: {message}",
+    "busy": "Another change is still being saved.",
+    "choose": "Choose…",
+    "actions": {
+      "save": "Save",
+      "reset": "Restore defaults",
+      "cancel": "Cancel"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "At least {min}",
+      "atMost": "At most {max}"
+    },
+    "type": {
+      "string": "text",
+      "number": "number",
+      "integer": "whole number",
+      "boolean": "on or off"
+    },
+    "problem": {
+      "notAnObject": "The stored settings are not in a usable form.",
+      "unknownKey": "This setting no longer exists; saving removes it.",
+      "secretInValues": "A secret was stored as a plain value; saving removes it.",
+      "wrongType": "Enter a {type}.",
+      "notAllowed": "Choose one of the listed values.",
+      "belowMin": "Must be at least {min}.",
+      "aboveMax": "Must be at most {max}.",
+      "required": "Required.",
+      "secretRequired": "Required. Set a value.",
+      "notANumber": "Enter a number.",
+      "notAnInteger": "Enter a whole number."
+    },
+    "secret": {
+      "badge": "Secret",
+      "set": "Set",
+      "notSet": "Not set",
+      "setAction": "Set…",
+      "replace": "Replace…",
+      "clear": "Clear",
+      "setLabel": "Set {title}",
+      "clearLabel": "Clear {title}",
+      "dialogTitle": "Set {title}",
+      "dialogHint": "The value is stored securely and never shown again.",
+      "inputLabel": "Value",
+      "cancel": "Cancel",
+      "confirm": "Save",
+      "failed": "Could not save the secret: {message}"
+    },
+    "saved": "Saved"
+  },
+  "zh-CN": {
+    "loading": "正在读取设置…",
+    "loadFailed": "读取设置失败：{message}",
+    "retry": "重试",
+    "noSettings": "这个扩展没有设置项。",
+    "repair": {
+      "title": "设置需要修复",
+      "hint": "改好下面的字段并保存。设置符合要求后扩展会重新启用。"
+    },
+    "issueAt": "{key}：{message}",
+    "changed": "打开表单后设置有变化。表单已换成当前的设置，请核对后再保存。",
+    "fixFields": "请先改好标出的字段再保存。",
+    "saveFailed": "保存设置失败：{message}",
+    "resetFailed": "恢复默认失败：{message}",
+    "busy": "另一项改动还在保存中。",
+    "choose": "请选择…",
+    "actions": {
+      "save": "保存",
+      "reset": "恢复默认",
+      "cancel": "取消"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "至少 {min}",
+      "atMost": "至多 {max}"
+    },
+    "type": {
+      "string": "文本",
+      "number": "数字",
+      "integer": "整数",
+      "boolean": "开关值"
+    },
+    "problem": {
+      "notAnObject": "保存的设置格式不对，无法使用。",
+      "unknownKey": "这个设置项已不存在，保存时会删掉。",
+      "secretInValues": "密钥被存成了普通值，保存时会删掉。",
+      "wrongType": "请输入{type}。",
+      "notAllowed": "请从列出的值里选一个。",
+      "belowMin": "不能小于 {min}。",
+      "aboveMax": "不能大于 {max}。",
+      "required": "必填。",
+      "secretRequired": "必填，请设置一个值。",
+      "notANumber": "请输入数字。",
+      "notAnInteger": "请输入整数。"
+    },
+    "secret": {
+      "badge": "密钥",
+      "set": "已设置",
+      "notSet": "未设置",
+      "setAction": "设置…",
+      "replace": "更换…",
+      "clear": "清除",
+      "setLabel": "设置{title}",
+      "clearLabel": "清除{title}",
+      "dialogTitle": "设置{title}",
+      "dialogHint": "值会安全保存，之后不再显示。",
+      "inputLabel": "值",
+      "cancel": "取消",
+      "confirm": "保存",
+      "failed": "保存密钥失败：{message}"
+    },
+    "saved": "已保存"
+  },
+  "zh-TW": {
+    "loading": "正在讀取設定…",
+    "loadFailed": "讀取設定失敗：{message}",
+    "retry": "重試",
+    "noSettings": "這個擴充沒有設定項。",
+    "repair": {
+      "title": "設定需要修復",
+      "hint": "改好下面的欄位並儲存。設定符合要求後擴充會重新啟用。"
+    },
+    "issueAt": "{key}：{message}",
+    "changed": "開啟表單後設定有變化。表單已換成目前的設定，請核對後再儲存。",
+    "fixFields": "請先改好標出的欄位再儲存。",
+    "saveFailed": "儲存設定失敗：{message}",
+    "resetFailed": "還原預設失敗：{message}",
+    "busy": "另一項變更還在儲存中。",
+    "choose": "請選擇…",
+    "actions": {
+      "save": "儲存",
+      "reset": "還原預設",
+      "cancel": "取消"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "至少 {min}",
+      "atMost": "至多 {max}"
+    },
+    "type": {
+      "string": "文字",
+      "number": "數字",
+      "integer": "整數",
+      "boolean": "開關值"
+    },
+    "problem": {
+      "notAnObject": "儲存的設定格式不對，無法使用。",
+      "unknownKey": "這個設定項已不存在，儲存時會刪除。",
+      "secretInValues": "金鑰被存成了一般值，儲存時會刪除。",
+      "wrongType": "請輸入{type}。",
+      "notAllowed": "請從列出的值裡選一個。",
+      "belowMin": "不能小於 {min}。",
+      "aboveMax": "不能大於 {max}。",
+      "required": "必填。",
+      "secretRequired": "必填，請設定一個值。",
+      "notANumber": "請輸入數字。",
+      "notAnInteger": "請輸入整數。"
+    },
+    "secret": {
+      "badge": "金鑰",
+      "set": "已設定",
+      "notSet": "未設定",
+      "setAction": "設定…",
+      "replace": "更換…",
+      "clear": "清除",
+      "setLabel": "設定{title}",
+      "clearLabel": "清除{title}",
+      "dialogTitle": "設定{title}",
+      "dialogHint": "值會安全儲存，之後不再顯示。",
+      "inputLabel": "值",
+      "cancel": "取消",
+      "confirm": "儲存",
+      "failed": "儲存金鑰失敗：{message}"
+    },
+    "saved": "已儲存"
+  },
+  "ja": {
+    "loading": "設定を読み込んでいます…",
+    "loadFailed": "設定を読み込めませんでした: {message}",
+    "retry": "再試行",
+    "noSettings": "この拡張機能には設定がありません。",
+    "repair": {
+      "title": "設定の修正が必要です",
+      "hint": "下の項目を直して保存してください。設定が条件を満たすと拡張機能が再び有効になります。"
+    },
+    "issueAt": "{key}: {message}",
+    "changed": "フォームを開いた後に設定が変更されました。現在の設定を表示しているので、確認してからもう一度保存してください。",
+    "fixFields": "保存する前に、示された項目を直してください。",
+    "saveFailed": "設定を保存できませんでした: {message}",
+    "resetFailed": "既定値に戻せませんでした: {message}",
+    "busy": "別の変更を保存中です。",
+    "choose": "選択…",
+    "actions": {
+      "save": "保存",
+      "reset": "既定値に戻す",
+      "cancel": "キャンセル"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "{min} 以上",
+      "atMost": "{max} 以下"
+    },
+    "type": {
+      "string": "テキスト",
+      "number": "数値",
+      "integer": "整数",
+      "boolean": "オン/オフ"
+    },
+    "problem": {
+      "notAnObject": "保存された設定の形式が正しくありません。",
+      "unknownKey": "この設定項目はもうありません。保存すると削除されます。",
+      "secretInValues": "シークレットが通常の値として保存されています。保存すると削除されます。",
+      "wrongType": "{type}を入力してください。",
+      "notAllowed": "一覧の値から選んでください。",
+      "belowMin": "{min} 以上にしてください。",
+      "aboveMax": "{max} 以下にしてください。",
+      "required": "必須です。",
+      "secretRequired": "必須です。値を設定してください。",
+      "notANumber": "数値を入力してください。",
+      "notAnInteger": "整数を入力してください。"
+    },
+    "secret": {
+      "badge": "シークレット",
+      "set": "設定済み",
+      "notSet": "未設定",
+      "setAction": "設定…",
+      "replace": "置き換え…",
+      "clear": "消去",
+      "setLabel": "{title}を設定",
+      "clearLabel": "{title}を消去",
+      "dialogTitle": "{title}を設定",
+      "dialogHint": "値は安全に保存され、今後表示されることはありません。",
+      "inputLabel": "値",
+      "cancel": "キャンセル",
+      "confirm": "保存",
+      "failed": "シークレットを保存できませんでした: {message}"
+    },
+    "saved": "保存しました"
+  },
+  "ko": {
+    "loading": "설정을 불러오는 중…",
+    "loadFailed": "설정을 불러오지 못했습니다: {message}",
+    "retry": "다시 시도",
+    "noSettings": "이 확장에는 설정이 없습니다.",
+    "repair": {
+      "title": "설정을 수정해야 합니다",
+      "hint": "아래 항목을 고친 뒤 저장하세요. 설정이 맞으면 확장이 다시 활성화됩니다."
+    },
+    "issueAt": "{key}: {message}",
+    "changed": "양식을 연 뒤 설정이 바뀌었습니다. 현재 설정을 표시했으니 확인한 뒤 다시 저장하세요.",
+    "fixFields": "저장하기 전에 표시된 항목을 고치세요.",
+    "saveFailed": "설정을 저장하지 못했습니다: {message}",
+    "resetFailed": "기본값으로 되돌리지 못했습니다: {message}",
+    "busy": "다른 변경 사항을 저장하는 중입니다.",
+    "choose": "선택…",
+    "actions": {
+      "save": "저장",
+      "reset": "기본값으로 되돌리기",
+      "cancel": "취소"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "{min} 이상",
+      "atMost": "{max} 이하"
+    },
+    "type": {
+      "string": "텍스트",
+      "number": "숫자",
+      "integer": "정수",
+      "boolean": "켜기/끄기 값"
+    },
+    "problem": {
+      "notAnObject": "저장된 설정의 형식이 올바르지 않습니다.",
+      "unknownKey": "이 설정은 더 이상 없습니다. 저장하면 삭제됩니다.",
+      "secretInValues": "비밀 값이 일반 값으로 저장되어 있습니다. 저장하면 삭제됩니다.",
+      "wrongType": "{type}을(를) 입력하세요.",
+      "notAllowed": "목록의 값 중 하나를 선택하세요.",
+      "belowMin": "{min} 이상이어야 합니다.",
+      "aboveMax": "{max} 이하여야 합니다.",
+      "required": "필수 항목입니다.",
+      "secretRequired": "필수 항목입니다. 값을 설정하세요.",
+      "notANumber": "숫자를 입력하세요.",
+      "notAnInteger": "정수를 입력하세요."
+    },
+    "secret": {
+      "badge": "비밀",
+      "set": "설정됨",
+      "notSet": "설정 안 됨",
+      "setAction": "설정…",
+      "replace": "바꾸기…",
+      "clear": "지우기",
+      "setLabel": "{title} 설정",
+      "clearLabel": "{title} 지우기",
+      "dialogTitle": "{title} 설정",
+      "dialogHint": "값은 안전하게 저장되며 다시 표시되지 않습니다.",
+      "inputLabel": "값",
+      "cancel": "취소",
+      "confirm": "저장",
+      "failed": "비밀 값을 저장하지 못했습니다: {message}"
+    },
+    "saved": "저장됨"
+  },
+  "es": {
+    "loading": "Cargando la configuración…",
+    "loadFailed": "No se pudo cargar la configuración: {message}",
+    "retry": "Reintentar",
+    "noSettings": "Esta extensión no tiene configuración.",
+    "repair": {
+      "title": "La configuración necesita reparación",
+      "hint": "Corrige los campos de abajo y guarda. La extensión se vuelve a activar cuando su configuración es válida."
+    },
+    "issueAt": "{key}: {message}",
+    "changed": "La configuración cambió desde que abriste el formulario. Ahora muestra la configuración actual; revísala y guarda de nuevo.",
+    "fixFields": "Corrige los campos marcados antes de guardar.",
+    "saveFailed": "No se pudo guardar la configuración: {message}",
+    "resetFailed": "No se pudieron restaurar los valores predeterminados: {message}",
+    "busy": "Todavía se está guardando otro cambio.",
+    "choose": "Elegir…",
+    "actions": {
+      "save": "Guardar",
+      "reset": "Restaurar valores predeterminados",
+      "cancel": "Cancelar"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "Al menos {min}",
+      "atMost": "Como máximo {max}"
+    },
+    "type": {
+      "string": "texto",
+      "number": "número",
+      "integer": "número entero",
+      "boolean": "valor de activado o desactivado"
+    },
+    "problem": {
+      "notAnObject": "La configuración guardada no tiene un formato válido.",
+      "unknownKey": "Este ajuste ya no existe; al guardar se elimina.",
+      "secretInValues": "Se guardó un secreto como valor normal; al guardar se elimina.",
+      "wrongType": "Introduce un {type}.",
+      "notAllowed": "Elige uno de los valores de la lista.",
+      "belowMin": "Debe ser al menos {min}.",
+      "aboveMax": "Debe ser como máximo {max}.",
+      "required": "Obligatorio.",
+      "secretRequired": "Obligatorio. Establece un valor.",
+      "notANumber": "Introduce un número.",
+      "notAnInteger": "Introduce un número entero."
+    },
+    "secret": {
+      "badge": "Secreto",
+      "set": "Establecido",
+      "notSet": "Sin establecer",
+      "setAction": "Establecer…",
+      "replace": "Reemplazar…",
+      "clear": "Borrar",
+      "setLabel": "Establecer {title}",
+      "clearLabel": "Borrar {title}",
+      "dialogTitle": "Establecer {title}",
+      "dialogHint": "El valor se guarda de forma segura y no se vuelve a mostrar.",
+      "inputLabel": "Valor",
+      "cancel": "Cancelar",
+      "confirm": "Guardar",
+      "failed": "No se pudo guardar el secreto: {message}"
+    },
+    "saved": "Guardado"
+  },
+  "de": {
+    "loading": "Einstellungen werden geladen…",
+    "loadFailed": "Die Einstellungen konnten nicht geladen werden: {message}",
+    "retry": "Erneut versuchen",
+    "noSettings": "Diese Erweiterung hat keine Einstellungen.",
+    "repair": {
+      "title": "Einstellungen müssen korrigiert werden",
+      "hint": "Korrigiere die Felder unten und speichere. Die Erweiterung wird wieder aktiviert, sobald die Einstellungen passen."
+    },
+    "issueAt": "{key}: {message}",
+    "changed": "Die Einstellungen haben sich geändert, seit du das Formular geöffnet hast. Es zeigt jetzt die aktuellen Einstellungen; prüfe sie und speichere erneut.",
+    "fixFields": "Korrigiere vor dem Speichern die markierten Felder.",
+    "saveFailed": "Die Einstellungen konnten nicht gespeichert werden: {message}",
+    "resetFailed": "Die Standardwerte konnten nicht wiederhergestellt werden: {message}",
+    "busy": "Eine andere Änderung wird noch gespeichert.",
+    "choose": "Auswählen…",
+    "actions": {
+      "save": "Speichern",
+      "reset": "Standardwerte wiederherstellen",
+      "cancel": "Abbrechen"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "Mindestens {min}",
+      "atMost": "Höchstens {max}"
+    },
+    "type": {
+      "string": "Text",
+      "number": "Zahl",
+      "integer": "ganze Zahl",
+      "boolean": "Ein- oder Aus-Wert"
+    },
+    "problem": {
+      "notAnObject": "Die gespeicherten Einstellungen haben kein gültiges Format.",
+      "unknownKey": "Diese Einstellung gibt es nicht mehr; beim Speichern wird sie entfernt.",
+      "secretInValues": "Ein Geheimnis wurde als normaler Wert gespeichert; beim Speichern wird es entfernt.",
+      "wrongType": "Gib einen Wert vom Typ {type} ein.",
+      "notAllowed": "Wähle einen der aufgeführten Werte.",
+      "belowMin": "Muss mindestens {min} sein.",
+      "aboveMax": "Darf höchstens {max} sein.",
+      "required": "Pflichtfeld.",
+      "secretRequired": "Pflichtfeld. Lege einen Wert fest.",
+      "notANumber": "Gib eine Zahl ein.",
+      "notAnInteger": "Gib eine ganze Zahl ein."
+    },
+    "secret": {
+      "badge": "Geheim",
+      "set": "Festgelegt",
+      "notSet": "Nicht festgelegt",
+      "setAction": "Festlegen…",
+      "replace": "Ersetzen…",
+      "clear": "Löschen",
+      "setLabel": "{title} festlegen",
+      "clearLabel": "{title} löschen",
+      "dialogTitle": "{title} festlegen",
+      "dialogHint": "Der Wert wird sicher gespeichert und nie wieder angezeigt.",
+      "inputLabel": "Wert",
+      "cancel": "Abbrechen",
+      "confirm": "Speichern",
+      "failed": "Das Geheimnis konnte nicht gespeichert werden: {message}"
+    },
+    "saved": "Gespeichert"
+  },
+  "fr": {
+    "loading": "Chargement des paramètres…",
+    "loadFailed": "Impossible de charger les paramètres : {message}",
+    "retry": "Réessayer",
+    "noSettings": "Cette extension n’a aucun paramètre.",
+    "repair": {
+      "title": "Les paramètres doivent être corrigés",
+      "hint": "Corrigez les champs ci-dessous et enregistrez. L’extension est réactivée dès que ses paramètres conviennent."
+    },
+    "issueAt": "{key} : {message}",
+    "changed": "Les paramètres ont changé depuis l’ouverture du formulaire. Il affiche maintenant les paramètres actuels ; vérifiez-les et enregistrez de nouveau.",
+    "fixFields": "Corrigez les champs signalés avant d’enregistrer.",
+    "saveFailed": "Impossible d’enregistrer les paramètres : {message}",
+    "resetFailed": "Impossible de rétablir les valeurs par défaut : {message}",
+    "busy": "Une autre modification est encore en cours d’enregistrement.",
+    "choose": "Choisir…",
+    "actions": {
+      "save": "Enregistrer",
+      "reset": "Rétablir les valeurs par défaut",
+      "cancel": "Annuler"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "Au moins {min}",
+      "atMost": "Au plus {max}"
+    },
+    "type": {
+      "string": "texte",
+      "number": "nombre",
+      "integer": "nombre entier",
+      "boolean": "valeur activée ou désactivée"
+    },
+    "problem": {
+      "notAnObject": "Les paramètres enregistrés n’ont pas un format valide.",
+      "unknownKey": "Ce paramètre n’existe plus ; l’enregistrement le supprime.",
+      "secretInValues": "Un secret a été enregistré comme valeur ordinaire ; l’enregistrement le supprime.",
+      "wrongType": "Saisissez une valeur de type {type}.",
+      "notAllowed": "Choisissez l’une des valeurs proposées.",
+      "belowMin": "Doit être au moins {min}.",
+      "aboveMax": "Doit être au plus {max}.",
+      "required": "Obligatoire.",
+      "secretRequired": "Obligatoire. Définissez une valeur.",
+      "notANumber": "Saisissez un nombre.",
+      "notAnInteger": "Saisissez un nombre entier."
+    },
+    "secret": {
+      "badge": "Secret",
+      "set": "Défini",
+      "notSet": "Non défini",
+      "setAction": "Définir…",
+      "replace": "Remplacer…",
+      "clear": "Effacer",
+      "setLabel": "Définir {title}",
+      "clearLabel": "Effacer {title}",
+      "dialogTitle": "Définir {title}",
+      "dialogHint": "La valeur est stockée de façon sécurisée et ne sera plus jamais affichée.",
+      "inputLabel": "Valeur",
+      "cancel": "Annuler",
+      "confirm": "Enregistrer",
+      "failed": "Impossible d’enregistrer le secret : {message}"
+    },
+    "saved": "Enregistré"
+  },
+  "pt": {
+    "loading": "Carregando as configurações…",
+    "loadFailed": "Não foi possível carregar as configurações: {message}",
+    "retry": "Tentar novamente",
+    "noSettings": "Esta extensão não tem configurações.",
+    "repair": {
+      "title": "As configurações precisam de correção",
+      "hint": "Corrija os campos abaixo e salve. A extensão volta a ser ativada quando as configurações estiverem válidas."
+    },
+    "issueAt": "{key}: {message}",
+    "changed": "As configurações mudaram desde que você abriu o formulário. Ele agora mostra as configurações atuais; confira e salve de novo.",
+    "fixFields": "Corrija os campos destacados antes de salvar.",
+    "saveFailed": "Não foi possível salvar as configurações: {message}",
+    "resetFailed": "Não foi possível restaurar os padrões: {message}",
+    "busy": "Outra alteração ainda está sendo salva.",
+    "choose": "Escolher…",
+    "actions": {
+      "save": "Salvar",
+      "reset": "Restaurar padrões",
+      "cancel": "Cancelar"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "No mínimo {min}",
+      "atMost": "No máximo {max}"
+    },
+    "type": {
+      "string": "texto",
+      "number": "número",
+      "integer": "número inteiro",
+      "boolean": "valor ligado ou desligado"
+    },
+    "problem": {
+      "notAnObject": "As configurações salvas não estão em um formato válido.",
+      "unknownKey": "Esta configuração não existe mais; salvar a remove.",
+      "secretInValues": "Um segredo foi salvo como valor comum; salvar o remove.",
+      "wrongType": "Insira um {type}.",
+      "notAllowed": "Escolha um dos valores da lista.",
+      "belowMin": "Deve ser no mínimo {min}.",
+      "aboveMax": "Deve ser no máximo {max}.",
+      "required": "Obrigatório.",
+      "secretRequired": "Obrigatório. Defina um valor.",
+      "notANumber": "Insira um número.",
+      "notAnInteger": "Insira um número inteiro."
+    },
+    "secret": {
+      "badge": "Segredo",
+      "set": "Definido",
+      "notSet": "Não definido",
+      "setAction": "Definir…",
+      "replace": "Substituir…",
+      "clear": "Limpar",
+      "setLabel": "Definir {title}",
+      "clearLabel": "Limpar {title}",
+      "dialogTitle": "Definir {title}",
+      "dialogHint": "O valor é armazenado com segurança e nunca mais é exibido.",
+      "inputLabel": "Valor",
+      "cancel": "Cancelar",
+      "confirm": "Salvar",
+      "failed": "Não foi possível salvar o segredo: {message}"
+    },
+    "saved": "Salvo"
+  },
+  "ar": {
+    "loading": "جارٍ تحميل الإعدادات…",
+    "loadFailed": "تعذّر تحميل الإعدادات: {message}",
+    "retry": "إعادة المحاولة",
+    "noSettings": "لا توجد إعدادات لهذا الامتداد.",
+    "repair": {
+      "title": "الإعدادات تحتاج إلى إصلاح",
+      "hint": "أصلح الحقول أدناه ثم احفظ. يُفعَّل الامتداد من جديد عندما تصبح إعداداته صالحة."
+    },
+    "issueAt": "{key}: {message}",
+    "changed": "تغيّرت الإعدادات منذ فتحت النموذج. يعرض النموذج الآن الإعدادات الحالية؛ راجعها ثم احفظ مرة أخرى.",
+    "fixFields": "أصلح الحقول المحددة قبل الحفظ.",
+    "saveFailed": "تعذّر حفظ الإعدادات: {message}",
+    "resetFailed": "تعذّرت استعادة القيم الافتراضية: {message}",
+    "busy": "لا يزال تغيير آخر قيد الحفظ.",
+    "choose": "اختر…",
+    "actions": {
+      "save": "حفظ",
+      "reset": "استعادة القيم الافتراضية",
+      "cancel": "إلغاء"
+    },
+    "range": {
+      "between": "{min}–{max}",
+      "atLeast": "على الأقل {min}",
+      "atMost": "على الأكثر {max}"
+    },
+    "type": {
+      "string": "نص",
+      "number": "رقم",
+      "integer": "عدد صحيح",
+      "boolean": "قيمة تشغيل أو إيقاف"
+    },
+    "problem": {
+      "notAnObject": "الإعدادات المحفوظة ليست بصيغة صالحة.",
+      "unknownKey": "هذا الإعداد لم يعد موجودًا؛ يُحذف عند الحفظ.",
+      "secretInValues": "حُفظ سرّ كقيمة عادية؛ يُحذف عند الحفظ.",
+      "wrongType": "أدخل قيمة من نوع {type}.",
+      "notAllowed": "اختر إحدى القيم المدرجة.",
+      "belowMin": "يجب ألا يقل عن {min}.",
+      "aboveMax": "يجب ألا يزيد عن {max}.",
+      "required": "مطلوب.",
+      "secretRequired": "مطلوب. عيّن قيمة.",
+      "notANumber": "أدخل رقمًا.",
+      "notAnInteger": "أدخل عددًا صحيحًا."
+    },
+    "secret": {
+      "badge": "سرّي",
+      "set": "معيّن",
+      "notSet": "غير معيّن",
+      "setAction": "تعيين…",
+      "replace": "استبدال…",
+      "clear": "مسح",
+      "setLabel": "تعيين {title}",
+      "clearLabel": "مسح {title}",
+      "dialogTitle": "تعيين {title}",
+      "dialogHint": "تُحفظ القيمة بأمان ولن تُعرض مرة أخرى.",
+      "inputLabel": "القيمة",
+      "cancel": "إلغاء",
+      "confirm": "حفظ",
+      "failed": "تعذّر حفظ السرّ: {message}"
+    },
+    "saved": "تم الحفظ"
+  }
+}

@@ -1,3 +1,5 @@
+import type { InstanceId, Origin } from "@/lib/extensions/types.gen"
+
 /** The built-in agents codeg ships hand-written support for. */
 export type BuiltinAgentType =
   | "claude_code"
@@ -365,6 +367,23 @@ export interface MessageTurn {
    * Absent on turns that came from the parser to begin with — those already ARE
    * `turn-N` — so read it as `turn.source_turn_id ?? turn.id`. */
   source_turn_id?: string | null
+  /** The send id of a prompt an extension rewrote (plan §7.3 "display"),
+   *  read back from its `send-ref` frame by the parser. Only on user turns,
+   *  and only when the frame survived; the original is looked up by it
+   *  (`acp_get_prompt_original`). */
+  send_id?: string | null
+  /** Text an extension appended that the agent's history kept as plain text
+   *  (its adapter did not keep the frame), lifted out of the user turn and
+   *  shown under it as "added by the extension". */
+  extension_appended?: ExtensionAppendedText[]
+}
+
+/** One piece of `MessageTurn.extension_appended` (Rust
+ *  `ExtensionAppendedText`). */
+export interface ExtensionAppendedText {
+  /** The extension's instance id (`acme.board`, `dev:acme.board`). */
+  extension: InstanceId
+  text: string
 }
 
 export interface ConversationDetail {
@@ -1633,6 +1652,9 @@ export type PermissionAnswerOrigin =
   | { kind: "assistant"; bot_id: number }
   /** The owner answering such a plan approval on an assistant's page. */
   | { kind: "assistant_page" }
+  /** An extension's permission hook or `permissions/respond` (only while the
+   *  "Experimental: Extensions" switch is on). */
+  | { kind: "extension"; instance: InstanceId }
 
 /** Who answered a question or a plan approval (Rust `AnswerOrigin`). */
 export type AnswerOrigin =
@@ -5675,6 +5697,8 @@ export type UsageSource =
   | "gemini"
   | "opencode"
   | "pi"
+  /** An extension's usage source; `UsageReport.extension` says which. */
+  | "extension"
 
 export type UsageWindowKind = "session" | "weekly" | "monthly" | "other"
 
@@ -5757,6 +5781,17 @@ export interface UsageReport {
     resets_at: string | null
     at: string
   }[]
+  /** The extension and the source an extension's report comes from;
+   *  absent for every built-in report. */
+  extension?: UsageReportExtension | null
+}
+
+/** Which extension's which `usageSources` entry a report comes from. */
+export interface UsageReportExtension {
+  /** The extension instance (`acme.usage`, `dev:acme.usage`). */
+  instance: string
+  /** The source's id in the manifest. */
+  source: string
 }
 
 export type UsageNotApplicable =
@@ -6030,6 +6065,8 @@ export type AcpEvent =
       // The frontend reducer has no case for it — it is consumed backend-side.
       type: "user_prompt_sent"
       text_preview: string
+      /** Present only on a prompt an extension sent through the host API. */
+      origin?: Origin
     }
   | {
       type: "session_started"
@@ -6094,6 +6131,13 @@ export type AcpEvent =
   | {
       type: "fork_supported"
       supported: boolean
+    }
+  | {
+      /** The usage-limits report this session's own login draws on (its
+       *  passive binding). The composer shows that report's limits instead
+       *  of the agent's configured account's. Sent once, when there is one. */
+      type: "usage_limits_report"
+      report_id: string
     }
   | {
       /** Whether the agent offers `_session/rewind`, behind a sent message's
@@ -6367,7 +6411,12 @@ export type AcpEvent =
       type: "user_message"
       message_id: string
       blocks: UserMessageBlock[]
+      /** Present only on a prompt an extension sent through the host API;
+       *  absent means "not an extension". */
+      origin?: Origin
     }
+  /** An extension rewrote that prompt: its copy shows `display` instead. */
+  | PromptRewrittenEvent
   /**
    * The user submitted a live-feedback note while the agent is mid-turn (the
    * `check_user_feedback` steering path). Broadcast so every client viewing
@@ -6627,6 +6676,97 @@ export interface FeedbackItem {
    *  words about an image. Backend-projected by `user_blocks_from_prompt`
    *  after hydration, the same shape `user_message` broadcasts. */
   blocks?: UserMessageBlock[] | null
+  /** Set when an extension rewrote the note before it went out (extensions
+   *  plan §7.3): `text`/`blocks` are then the approved copy. Absent for every
+   *  note no extension rewrote. */
+  rewrite?: FeedbackRewrite | null
+}
+
+/** How an extension rewrote a feedback note (Rust `FeedbackRewrite`). The
+ *  person's own text rides the note: a note has no stored original to ask
+ *  `acp_get_prompt_original` for. */
+export interface FeedbackRewrite {
+  send_id: string
+  /** The rewriting extension instances, in chain order. */
+  extensions: InstanceId[]
+  /** What the person wrote. */
+  original: string
+}
+
+/** An opaque one-time prompt admission handle (Rust `PromptHandle`). Only the
+ *  backend mints one; send it back as `acp_prompt`'s `promptHandle`. */
+export type PromptHandle = string
+
+/** The visible copy of an admitted prompt (Rust `PromptDisplayCopy`). */
+export interface PromptDisplayCopy {
+  text: string
+  blocks: UserMessageBlock[]
+}
+
+/** A prompt or note that was admitted but not consumed (Rust
+ *  `PromptReroute`). `handle: null`: nothing was admitted — resend the
+ *  caller's own draft, as before extensions. */
+export interface PromptReroute {
+  handle: PromptHandle | null
+  display: PromptDisplayCopy
+}
+
+/** An extension refused a prompt (Rust `PromptDenial`). Nothing changed. */
+export interface PromptDenial {
+  reason: string
+  /** The refusing extension's instance id. */
+  extension?: InstanceId | null
+  /** What the person wrote, for the composer to take back (CCR X3-3): only
+   *  for a send by a held prompt's handle, whose queue row showed the
+   *  approved display copy. Absent for every other refusal. */
+  original?: PromptDisplayCopy | null
+  /** Not refused but stopped: the connection was cancelled while the
+   *  extensions admitted the send (plan §7.1, §7.3). Nothing went out; the
+   *  draft goes back without a refusal notice. Absent for every refusal. */
+  cancelled?: boolean
+}
+
+/** What `acp_prompt` answers (Rust `PromptSendOutcome`). With the
+ *  "Experimental: Extensions" switch off only `admitted` occurs. */
+export type PromptSendOutcome =
+  | { kind: "admitted"; conversationId: number | null }
+  | ({ kind: "rerouted" } & PromptReroute)
+  | ({ kind: "denied" } & PromptDenial)
+
+/** What `submit_session_feedback` answers (Rust `FeedbackSubmitOutcome`).
+ *  `rerouted` stands for every case that used to fail with `NoActiveTurn`. */
+export type FeedbackSubmitOutcome =
+  | { kind: "submitted"; item: FeedbackItem }
+  | ({ kind: "rerouted" } & PromptReroute)
+  | ({ kind: "denied" } & PromptDenial)
+
+/** What `acp_respond_permission` and `personal_agent_respond_permission`
+ *  answer (Rust `PermissionSettlement`). Only `settled` means the answer took
+ *  effect; `invalidState` keeps the request open (an extension's answer that
+ *  may not settle it — never a person's). */
+export type PermissionSettlement =
+  | { kind: "settled" }
+  | { kind: "invalidState"; reason: string }
+  | { kind: "notFound" }
+
+/** `prompt_rewritten` on the connection event stream (an `AcpEvent`): an
+ *  extension rewrote a prompt; the optimistic copy with `message_id` shows
+ *  `display` instead. Live only — a reloaded history finds the rewrite by the
+ *  turn's `send_id`. */
+export interface PromptRewrittenEvent {
+  type: "prompt_rewritten"
+  message_id: string
+  display: PromptDisplayCopy
+  send_id: string
+  extensions: InstanceId[]
+}
+
+/** What `acp_get_prompt_original` answers for a rewritten prompt (Rust
+ *  `PromptOriginal`): the text the user sent and the extensions that rewrote
+ *  it, in chain order. */
+export interface PromptOriginal {
+  original: string
+  extensions: InstanceId[]
 }
 
 /** Snapshot of the most recent ACP runtime error. */
@@ -6886,6 +7026,8 @@ export interface LiveSessionSnapshot {
   fork_supported: boolean
   /** See the `rewind_supported` event. Omitted when false. */
   rewind_supported?: boolean
+  /** See the `usage_limits_report` event. Omitted when there is none. */
+  usage_report_id?: string | null
   available_commands: AvailableCommandInfo[]
   selectors_ready: boolean
   /** The composer's pending mode pick (see the `composer_mode_changed`
@@ -7038,6 +7180,12 @@ export interface AcpAgentInfo {
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
   icon_url: string | null
+  /**
+   * The extension instance contributing this agent (`acme.board`, or
+   * `dev:acme.board` for a development link); absent for every other agent.
+   * Such an agent's `distribution_type` is `"extension"`.
+   */
+  extension?: InstanceId
 }
 
 /** Parsed sandbox / approval keys from ~/.codex/config.toml. Serialized

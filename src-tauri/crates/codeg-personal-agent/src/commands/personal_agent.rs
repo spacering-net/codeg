@@ -2092,7 +2092,7 @@ pub async fn personal_agent_respond_permission_core(
     bot_id: Option<i32>,
     request_id: String,
     option_id: String,
-) -> Result<(), AppCommandError> {
+) -> Result<crate::acp::ext_permission::PermissionSettlement, AppCommandError> {
     engine(bot_id)
         .await?
         .respond_permission(&request_id, &option_id)
@@ -2951,7 +2951,7 @@ pub async fn personal_agent_respond_permission(
     bot_id: Option<i32>,
     request_id: String,
     option_id: String,
-) -> Result<(), AppCommandError> {
+) -> Result<crate::acp::ext_permission::PermissionSettlement, AppCommandError> {
     personal_agent_respond_permission_core(bot_id, request_id, option_id).await
 }
 

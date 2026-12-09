@@ -830,6 +830,8 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                         .pointer("/_meta/promptIndex")
                         .and_then(Value::as_i64);
                     out.turns.push(MessageTurn {
+                        send_id: None,
+                        extension_appended: Vec::new(),
                         id: String::new(), // assigned in a final pass
                         role: TurnRole::User,
                         blocks: block.into_iter().collect(),
@@ -1708,6 +1710,8 @@ fn ensure_assistant(
 ) -> &mut MessageTurn {
     if assistant.is_none() {
         *assistant = Some(MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: String::new(),
             role: TurnRole::Assistant,
             blocks: Vec::new(),

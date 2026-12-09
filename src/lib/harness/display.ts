@@ -68,6 +68,7 @@ const KNOWN_KINDS: readonly HarnessKnownKind[] = [
   "assistant",
   "connector",
   "plugin",
+  "extension",
 ]
 
 /** `kind` if this build has a name for it, else `null` ("unknown"). */

@@ -31,6 +31,10 @@ import {
   createChatDir,
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import {
+  deniedDraftBlocks,
+  type PromptDeniedError,
+} from "@/lib/extensions/acp-compat"
 import { notify } from "@/lib/notify"
 import { isConnectionReady } from "@/lib/queue-flush"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -223,6 +227,7 @@ export function CanvasConversationSurface({
   const sharedT = useTranslations("Folder.chat.shared")
   const tAsyncTasks = useTranslations("Folder.chat.asyncTasks")
   const tComposer = useTranslations("Folder.chat.messageInput")
+  const tExt = useTranslations("extensions.X3")
   const acpActions = useAcpActions()
   const {
     appendOptimisticTurn,
@@ -431,6 +436,7 @@ export function CanvasConversationSurface({
     handleSetConfigOption,
     handleCancel,
     handleRespondPermission,
+    admitting,
   } = useConnectionLifecycle({
     contextKey,
     agentType,
@@ -719,6 +725,24 @@ export function CanvasConversationSurface({
           title: tComposer("heldWhileResponding"),
         })
       }
+      // Refused by an extension, or stopped while the extensions admitted it
+      // (plan §7.3): nothing went out, so the draft goes back into the
+      // composer; only a refusal is told about.
+      const onPromptDenied = (error: PromptDeniedError) => {
+        onSendFailed()
+        setComposerHandBacks((pending) => [
+          ...pending,
+          { handBack: deniedDraftBlocks(error, draft.blocks) },
+        ])
+        if (!error.cancelled) {
+          notify({
+            level: "warning",
+            key: `prompt-denied:${contextKey}`,
+            title: tExt("denied"),
+            description: error.reason,
+          })
+        }
+      }
 
       const persistedId = dbConversationIdRef.current
       if (persistedId) {
@@ -728,6 +752,7 @@ export function CanvasConversationSurface({
           clientMessageId: optimisticTurn.id,
           onTurnInProgress,
           onSendFailed,
+          onPromptDenied,
         })
         return
       }
@@ -807,6 +832,7 @@ export function CanvasConversationSurface({
             clientMessageId: optimisticTurn.id,
             onTurnInProgress,
             onSendFailed,
+            onPromptDenied,
           })
         } catch (e) {
           console.error("[canvas] create conversation:", e)
@@ -855,6 +881,7 @@ export function CanvasConversationSurface({
       sharedT,
       t,
       tComposer,
+      tExt,
       upsertFolder,
     ]
   )
@@ -1066,6 +1093,7 @@ export function CanvasConversationSurface({
           onFocus={handleFocus}
           onSend={handleSend}
           onCancel={handleCancel}
+          admitting={admitting}
           onRespondPermission={handleRespondPermission}
           onAnswerQuestion={handleAnswerQuestion}
           onAnswerAskQuestion={handleAnswerAskQuestion}

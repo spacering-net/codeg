@@ -1,11 +1,23 @@
 "use client"
 
-import { RefreshCw, Wallet } from "lucide-react"
+import { Puzzle, RefreshCw, Wallet } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
+import { useCallback } from "react"
 
 import { AgentIcon } from "@/components/agent-icon"
+import { ExtensionIcon } from "@/components/extensions/extension-icon"
+import {
+  useEnabledExtensions,
+  useExtensionName,
+} from "@/components/extensions/use-extension-ui"
 import { Button } from "@/components/ui/button"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { useExtensionText } from "@/lib/extensions/text"
+import type {
+  ExtensionContributions,
+  MountDeclarations,
+  UsageSourceContribution,
+} from "@/lib/extensions/types.gen"
 import type {
   AgentType,
   UsageBalance,
@@ -55,6 +67,9 @@ const SOURCE_NAME: Record<UsageSource, string> = {
   gemini: "Gemini",
   opencode: "OpenCode Go",
   pi: "Pi",
+  // Only when nothing names the source: the backend always sends its
+  // English title as `provider_name`, and `useReportTitle` names it first.
+  extension: "Extension",
 }
 
 /** The agent whose icon stands for a subscription; `null` for a provider. */
@@ -67,6 +82,99 @@ export function reportTitle(report: UsageReport): string {
   return reportIconAgent(report)
     ? SOURCE_NAME[report.source]
     : (report.provider_name ?? SOURCE_NAME[report.source])
+}
+
+/** An extension's report as the extensions store lists it: the extension,
+ *  and its source's declaration (`null` if the extension no longer
+ *  declares it). */
+export interface ExtensionReportSource {
+  extension: ExtensionContributions
+  declaration: UsageSourceContribution | null
+}
+
+/** The contributions snapshot with its phase-two declarations
+ *  (`ExtensionContributions.mounts`, until `types.gen.ts` has it). */
+type ContributionsWithMounts = ExtensionContributions & {
+  mounts?: MountDeclarations | null
+}
+
+/**
+ * The resolver of an extension's report to its extension and source, while
+ * extensions are on and the store lists it; `null` for every other report.
+ */
+export function useExtensionReportSource(): (
+  report: UsageReport
+) => ExtensionReportSource | null {
+  const extensions = useEnabledExtensions()
+  return useCallback(
+    (report: UsageReport) => {
+      const origin = report.extension
+      if (report.source !== "extension" || !origin || !extensions) return null
+      const extension = extensions.get(origin.instance)
+      if (!extension) return null
+      const declaration =
+        (extension as ContributionsWithMounts).mounts?.usageSources?.find(
+          (source) => source.id === origin.source
+        ) ?? null
+      return { extension, declaration }
+    },
+    [extensions]
+  )
+}
+
+/**
+ * The resolver of a report's name: {@link reportTitle}, but an extension's
+ * source by its title in the current language (the store's), else the
+ * English title the backend sent. Extension text: render as text only.
+ */
+export function useReportTitle(): (report: UsageReport) => string {
+  const sourceOf = useExtensionReportSource()
+  const text = useExtensionText()
+  const t = useTranslations("extensions.B7")
+  return useCallback(
+    (report: UsageReport) => {
+      if (report.source !== "extension") return reportTitle(report)
+      const declared = sourceOf(report)?.declaration
+      return (
+        (declared ? text(declared.title).trim() : "") ||
+        report.provider_name?.trim() ||
+        t("unnamedSource")
+      )
+    },
+    [sourceOf, text, t]
+  )
+}
+
+/** A report's icon: its agent's; an extension's source's own (a puzzle
+ *  piece when it has none or the store does not list it); else a wallet,
+ *  for a provider. */
+export function UsageReportIcon({
+  report,
+  className,
+}: {
+  report: UsageReport
+  className?: string
+}) {
+  const sourceOf = useExtensionReportSource()
+  const agent = reportIconAgent(report)
+  if (agent) {
+    return <AgentIcon agentType={agent} className={cn("shrink-0", className)} />
+  }
+  const muted = cn("shrink-0 text-muted-foreground", className)
+  if (report.source === "extension") {
+    const origin = sourceOf(report)
+    return origin ? (
+      <ExtensionIcon
+        icon={origin.declaration?.icon}
+        extension={origin.extension}
+        fallback={Puzzle}
+        className={muted}
+      />
+    ) : (
+      <Puzzle aria-hidden="true" className={muted} />
+    )
+  }
+  return <Wallet className={muted} />
 }
 
 /** Session figures fresher than this mark the card "live". */
@@ -366,13 +474,19 @@ export function UsageLimitCard({
   onRefresh: (id: string) => void
 }) {
   const t = useTranslations("UsageLimits")
+  const tExt = useTranslations("extensions.B7")
   const locale = useLocale()
   const problemText = useProblemText()
+  const titleOf = useReportTitle()
+  const sourceOf = useExtensionReportSource()
+  const extensionName = useExtensionName()
   const figures = figuresOf(report.state)
   const stale = report.state.kind === "unavailable" && figures !== null
   const iconAgent = reportIconAgent(report)
-  const isProvider = !iconAgent
-  const title = reportTitle(report)
+  const fromExtension = report.source === "extension"
+  const isProvider = !iconAgent && !fromExtension
+  const title = titleOf(report)
+  const origin = fromExtension ? sourceOf(report) : null
   const live =
     report.live_at !== null && now - Date.parse(report.live_at) < LIVE_FOR_MS
   const agentNames = report.agents.map(getAgentLabel).join(t("agentSeparator"))
@@ -413,16 +527,24 @@ export function UsageLimitCard({
     >
       <header className="flex items-start gap-3">
         <span className="flex size-9 shrink-0 items-center justify-center">
-          {iconAgent ? (
-            <AgentIcon agentType={iconAgent} className="size-7" />
-          ) : (
-            <Wallet className="size-6 text-muted-foreground" />
-          )}
+          <UsageReportIcon
+            report={report}
+            className={iconAgent ? "size-7" : "size-6"}
+          />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="text-[0.8125rem] font-semibold">{title}</h3>
             {isProvider ? <Badge>{t("badgeProvider")}</Badge> : null}
+            {origin ? (
+              <Badge className="max-w-full min-w-0">
+                <span className="truncate">
+                  {tExt("fromExtension", {
+                    name: extensionName(origin.extension),
+                  })}
+                </span>
+              </Badge>
+            ) : null}
             {report.plan_label ? <Badge>{report.plan_label}</Badge> : null}
             {live ? (
               <Badge className="text-emerald-700 dark:text-emerald-400">

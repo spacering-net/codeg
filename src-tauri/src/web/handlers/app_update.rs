@@ -239,7 +239,7 @@ fn restart_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCommandEr
             busy()
         })?;
     let restart_delay_ms = crate::update::runtime::restart_delay_ms();
-    crate::update::schedule_restart(guard);
+    crate::update::schedule_restart(guard, Arc::clone(&state));
     Ok(UpdateActionResult {
         version: None,
         need_restart: false,
@@ -288,7 +288,7 @@ async fn rollback_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCo
     }
     // Responds first, then exits/re-execs after a short flush delay — the lock
     // is held until the process dies, so nothing can race the relaunch.
-    crate::update::schedule_restart(guard);
+    crate::update::schedule_restart(guard, Arc::clone(&state));
     Ok(UpdateActionResult {
         version: None,
         // Restart is already scheduled server-side; the client must not issue a

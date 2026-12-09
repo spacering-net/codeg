@@ -1,0 +1,33 @@
+{
+  "en": {
+    "panel": {
+      "title": "Panel",
+      "empty": "Nothing"
+    },
+    "k1": "a",
+    "k2": "b"
+  },
+  "ja": {
+    "panel": {
+      "title": "パネル"
+    },
+    "k1": "a",
+    "k2": "b"
+  },
+  "zh-CN": {
+    "panel": {
+      "title": "面板",
+      "empty": "没有"
+    },
+    "k1": "a",
+    "k3": "c"
+  },
+  "fr": {
+    "panel": {
+      "title": "Panneau",
+      "empty": "Rien"
+    },
+    "k1": "a",
+    "k2": "b"
+  }
+}

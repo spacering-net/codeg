@@ -1578,6 +1578,12 @@ pub async fn get_folder_conversation_with_live_core(
         detail.in_flight_user_turn_id =
             apply_in_flight_message_id(&mut detail.turns, &pending, started_at);
     }
+    // A user turn keeps the send id its frame names only when the
+    // conversation holds that extension rewrite and its text still matches
+    // (no stored rewrite, no "view original" marker). Reads nothing when no
+    // turn carries one.
+    crate::acp::prompt_admission::pair_prompt_rewrites(conn, conversation_id, &mut detail.turns)
+        .await;
     if let Some(req) = window {
         apply_turn_window(&mut detail, req);
     }
@@ -1596,7 +1602,9 @@ pub async fn get_folder_conversation_turns_core(
 ) -> Result<ConversationTurnsPage, AppCommandError> {
     use crate::commands::turn_window;
     let (detail, _parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
-    let turns = detail.turns;
+    let mut turns = detail.turns;
+    // Same pairing as the detail fetch, so a page shows the same markers.
+    crate::acp::prompt_admission::pair_prompt_rewrites(conn, conversation_id, &mut turns).await;
     let (start, end) = turn_window::resolve_page_bounds(&turns, before_index, limit);
     let meta = turn_window::window_meta(&turns, start);
     let seam = turn_window::window_meta(&turns, before_index.min(turns.len()));
@@ -1800,6 +1808,13 @@ async fn notify_conversation_title_updates(
 /// Emit a `conversation://changed` Deleted for `conversation_id` so every
 /// client removes the row. No re-fetch: the row is already soft-deleted.
 pub(crate) fn emit_conversation_deleted(emitter: &EventEmitter, conversation_id: i32) {
+    codeg_extension::events::emit_backend_event(
+        codeg_extension::events::BackendEvent::ConversationChanged {
+            conversation_id,
+            change: codeg_extension::events::ConversationChangeKind::Deleted,
+            status: None,
+        },
+    );
     emit_event(
         emitter,
         CONVERSATION_CHANGED_EVENT,
@@ -1890,16 +1905,29 @@ pub async fn create_ask_conversation_core(
         Some(folder) => detect_git_branch(&folder.path).await,
         None => None,
     };
-    let model = conversation_service::create_ask(
-        conn,
-        parent_conversation_id,
-        folder_id,
+    // Extensions' `conversation.create.before` (plan §7.6): an ask is a
+    // conversation of its own (no parent shown, as in `conversation.created`).
+    // No lock is held here; the title as given while extensions are off.
+    // Asked before anything is placed; read right before the insert (after
+    // the parent and folder checks), the guard held until it is done.
+    let ext_title = codeg_core::commands::ext_workspace::new_conversation_title(
         agent_type,
-        title,
-        git_branch,
+        Some(folder_id),
+        title.as_deref(),
+        Some(codeg_extension::hooks::Origin::User),
     )
-    .await
-    .map_err(AppCommandError::from)?;
+    .await;
+    let placement = conversation_service::prepare_ask(conn, parent_conversation_id, folder_id)
+        .await
+        .map_err(AppCommandError::from)?;
+    let title = codeg_core::commands::ext_workspace::title_to_write(ext_title.as_ref(), title);
+    let model = conversation_service::insert_ask(conn, placement, agent_type, title, git_branch)
+        .await
+        .map_err(AppCommandError::from)?;
+    drop(ext_title);
+    // A new conversation for extensions too: an ask is opened by the user,
+    // from a selection in a conversation they are looking at.
+    emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::User));
     emit_conversation_upsert(emitter, conn, model.id).await;
     if let Some(parent_id) = model.parent_id {
         emit_conversation_upsert(emitter, conn, parent_id).await;
@@ -2734,6 +2762,8 @@ mod tests {
 
     fn user_text_turn(id: &str, text: &str, ts: chrono::DateTime<chrono::Utc>) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::User,
             blocks: vec![ContentBlock::Text { text: text.into() }],
@@ -2753,6 +2783,8 @@ mod tests {
         completed: bool,
     ) -> MessageTurn {
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::Text { text: text.into() }],
@@ -3041,6 +3073,8 @@ mod tests {
     #[test]
     fn stamps_image_user_turn_only_on_exact_match() {
         let image_turn = |id: &str, data: &str| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id: id.into(),
             role: TurnRole::User,
             blocks: vec![ContentBlock::Image {
@@ -5138,6 +5172,127 @@ mod tests {
             .await
             .expect("detach again");
         assert!(rx.try_recv().is_err(), "nothing changed, nothing broadcast");
+    }
+
+    /// An ask is a new conversation the user opened: extensions hear of it.
+    #[tokio::test]
+    async fn ask_conversation_is_announced_to_extensions_as_the_users() {
+        use codeg_extension::events::{capture, BackendEvent};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-ask-announced").await;
+        let main = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+            .await
+            .expect("main");
+        let (_broadcaster, emitter) = sync_test_emitter();
+        let (recorder, _guard) = capture::record();
+        let created = create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("why?".into()),
+        )
+        .await
+        .expect("ask");
+        // Beside the `conversation.changed` of the row and of its main one.
+        let created_events: Vec<BackendEvent> = recorder
+            .take()
+            .into_iter()
+            .filter(|event| matches!(event, BackendEvent::ConversationCreated { .. }))
+            .collect();
+        assert_eq!(
+            created_events,
+            vec![BackendEvent::ConversationCreated {
+                conversation_id: created.conversation_id,
+                origin: Some(codeg_extension::hooks::Origin::User),
+            }]
+        );
+    }
+
+    /// An ask runs extensions' `conversation.create.before` (user 12-08),
+    /// asked as a conversation of its own (no parent, as
+    /// `conversation.created` shows it); with the hook off nothing is asked.
+    #[tokio::test]
+    async fn title_hook_renames_an_ask_conversation() {
+        use codeg_extension::hooks::workspace::{
+            ConversationCreateHookResult, ConversationCreateInput, WorkspaceHookBridge,
+        };
+        use codeg_extension::testing::{FakeWorkspaceHooks, WorkspaceHookCall};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-e2efix4-ask-title").await;
+        let main = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+            .await
+            .expect("main");
+        let (_broadcaster, emitter) = sync_test_emitter();
+        let hooks = FakeWorkspaceHooks::new();
+        hooks.on_conversation_create(ConversationCreateHookResult {
+            title: Some("Ask: why?".to_owned()),
+            ..Default::default()
+        });
+        let _routed = codeg_core::commands::ext_workspace::route_titles_through(
+            std::sync::Arc::new(WorkspaceHookBridge {
+                hooks: hooks.clone(),
+                gate: std::sync::Arc::new(codeg_extension::gate::RevocationGate::new()),
+            }),
+        );
+        async fn title_of(conn: &sea_orm::DatabaseConnection, id: i32) -> Option<String> {
+            use sea_orm::EntityTrait;
+            crate::db::entities::conversation::Entity::find_by_id(id)
+                .one(conn)
+                .await
+                .expect("read the row")
+                .expect("the row")
+                .title
+        }
+
+        let created = create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("why?".into()),
+        )
+        .await
+        .expect("ask");
+        assert_eq!(
+            title_of(&db.conn, created.conversation_id).await.as_deref(),
+            Some("Ask: why?")
+        );
+        assert_eq!(created.parent_conversation_id, main);
+        assert_eq!(
+            hooks.calls(),
+            vec![WorkspaceHookCall::ConversationCreate(
+                ConversationCreateInput {
+                    agent: "claude_code".to_owned(),
+                    folder_id: Some(folder_id.to_string()),
+                    kind: codeg_extension::hooks::ConversationCreateKind::Regular,
+                    parent_conversation_id: None,
+                    title: Some("why?".to_owned()),
+                    // CCR(E2Efix6-1): as its `conversation.created` says.
+                    origin: Some(codeg_extension::hooks::Origin::User),
+                }
+            )]
+        );
+
+        // Switched off: not asked, the ask keeps its own title.
+        hooks.set_enabled(false);
+        let plain = create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some("how?".into()),
+        )
+        .await
+        .expect("ask");
+        assert_eq!(
+            title_of(&db.conn, plain.conversation_id).await.as_deref(),
+            Some("how?")
+        );
+        assert_eq!(hooks.calls().len(), 1, "not asked while off");
     }
 
     #[tokio::test]

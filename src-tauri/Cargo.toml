@@ -22,6 +22,7 @@ codeg-base = { path = "crates/codeg-base" }
 codeg-protocol = { path = "crates/codeg-protocol" }
 codeg-db-schema = { path = "crates/codeg-db-schema" }
 codeg-history = { path = "crates/codeg-history" }
+codeg-extension = { path = "crates/codeg-extension" }
 codeg-macros = { path = "crates/codeg-macros" }
 codeg-core = { path = "crates/codeg-core" }
 codeg-acp = { path = "crates/codeg-acp" }
@@ -36,7 +37,7 @@ codeg-mcp = { path = "apps/codeg-mcp" }
 # `serde_json` names `preserve_order` and `raw_value` itself: in the root
 # package they are switched on only by other dependencies, which a member
 # compiled on its own does not have.
-agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork", "unstable_end_turn_token_usage"] }
+agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork", "unstable_end_turn_token_usage", "unstable_session_system_prompt"] }
 async-trait = { version = "0.1" }
 base64 = { version = "0.22" }
 chrono = { version = "0.4", features = ["serde"] }
@@ -61,6 +62,9 @@ rand = { version = "0.8" }
 regex = { version = "1" }
 reqwest = { version = "0.12", features = ["stream", "json", "multipart", "gzip", "brotli"] }
 rusqlite = { version = "0.43", features = ["backup"] }
+# Only `codeg-extension` uses it (the JSON Schemas of the extension manifest,
+# host API and protocol); 1.x, which the lockfile already carries for others.
+schemars = { version = "1" }
 sea-orm = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
 sea-orm-migration = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
 serde = { version = "1", features = ["derive"] }
@@ -202,6 +206,7 @@ test-utils = [
     "codeg-protocol/test-utils",
     "codeg-db-schema/test-utils",
     "codeg-history/test-utils",
+    "codeg-extension/test-utils",
     "codeg-core/test-utils",
     "codeg-acp/test-utils",
     "codeg-work/test-utils",
@@ -259,6 +264,9 @@ codeg-base = { workspace = true }
 codeg-protocol = { workspace = true }
 codeg-db-schema = { workspace = true }
 codeg-history = { workspace = true }
+# The extension contract: the host in `src/extensions` implements its traits
+# and injects them into the crates below.
+codeg-extension = { workspace = true }
 # Only the modules codeg itself shares with the helper; the executor (`exec`)
 # and its `x11rb` stay out of the app.
 codeg-computer-helper = { workspace = true }
@@ -314,16 +322,21 @@ ignore = "0.4"
 # The official ACP runtime (the `sacp` crate was upstreamed into it and renamed).
 # Stable protocol v1 only: `unstable_protocol_v2` is deliberately left off, so
 # `initialize` goes out as codeg writes it, at protocol version 1, and the
-# runtime refuses an answer that names any other version. The two unstable
+# runtime refuses an answer that names any other version. The three unstable
 # features are the surface codeg consumes beyond the stable schema:
-# `session/fork`, and the prompt response's `usage`, which is read only for
-# adapters whose counter contract is known (`acp/reported_usage.rs`); agents
-# with native usage stores keep their own parsers. (The Session Notices and
-# Session Compaction RFDs are stable since schema 1.11.) No default features:
-# codeg runs an agent through its own transport (`acp/agent_process.rs`), not
-# the crate's `process`/`stdio` ones.
-agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork", "unstable_end_turn_token_usage"] }
-tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread"] }
+# `session/fork`; the prompt response's `usage`, which is read only for
+# adapters whose counter contract is known (`acp/reported_usage.rs`), agents
+# with native usage stores keeping their own parsers; and a session request's
+# `systemPrompt`, for the instructions an extension's `session.open.before`
+# gives (unset, the field is left off the wire, so requests are as before).
+# (The Session Notices and Session Compaction RFDs are stable since schema
+# 1.11.) No default features: codeg runs an agent through its own transport
+# (`acp/agent_process.rs`), not the crate's `process`/`stdio` ones.
+agent-client-protocol = { version = "3.4.0", features = ["unstable_session_fork", "unstable_end_turn_token_usage", "unstable_session_system_prompt"] }
+# `signal`: codeg-server's shutdown path hears SIGTERM / SIGINT (Ctrl+C and
+# the console's close events on Windows), so the extension processes it
+# started are stopped before it exits.
+tokio = { version = "1", features = ["process", "io-util", "sync", "macros", "rt", "net", "rt-multi-thread", "signal"] }
 uuid = { version = "1", features = ["v4"] }
 # Version-5 UUIDs (browser profile data-store identifiers) by hand: uuid's
 # own `v5` feature would pull a second SHA-1 crate next to this one.
@@ -506,6 +519,8 @@ codeg-acp = { workspace = true, features = ["test-utils"] }
 codeg-work = { workspace = true, features = ["test-utils"] }
 codeg-harness = { workspace = true, features = ["test-utils"] }
 codeg-personal-agent = { workspace = true, features = ["test-utils"] }
+# The doubles of the extension contract (`codeg_extension::testing`), likewise.
+codeg-extension = { workspace = true, features = ["test-utils"] }
 tempfile = "3"
 temp-env = { version = "0.3", features = ["async_closure"] }
 tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }

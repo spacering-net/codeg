@@ -69,6 +69,11 @@ import {
 } from "@/components/chat/agent-plan-overlay"
 import { SubAgentOverlay } from "@/components/chat/sub-agent-overlay"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
+import {
+  ExtensionSurfaceVisibleProvider,
+  ExtensionTimelineItems,
+} from "@/components/extensions/mounts/timeline-items"
+import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 import { normalizeToolName } from "@/lib/tool-call-normalization"
 import { parseResumeTaskId } from "@/lib/codeg-mcp-tool"
 import {
@@ -218,6 +223,12 @@ interface MessageListViewProps {
    */
   userTurnHeader?: ((group: ResolvedMessageGroup) => string | null) | null
   /**
+   * Optional content under a user turn (extension traces: "rewritten by … ·
+   * View original", text an extension appended). Called at render time per
+   * user-role turn; MUST be pure — the thread is virtualized. `null` = nothing.
+   */
+  userTurnFooter?: ((group: ResolvedMessageGroup) => ReactNode) | null
+  /**
    * Quote a text selection made in this transcript into the conversation
    * composer. Enables the "quote" entry on the selection bubble; omitted on
    * read-only surfaces (sub-agent dialog, task transcripts), which then offer
@@ -363,6 +374,16 @@ export type ThreadRenderItem =
       /** The compaction call's id — the event's own name wherever the live
        *  and history channels agree on one (see `dedupeCompactionItems`). */
       callId?: string
+    }
+  | {
+      // The extensions' items of the conversation (plan §8.5
+      // `timelineItems`), one block after everything else. Appended last,
+      // after the thread's own flags are computed, and only while extensions
+      // are on: it is never a turn, never the tail, never a navigation
+      // target.
+      key: string
+      kind: "extension-timeline"
+      conversationId: number
     }
 
 /**
@@ -1286,6 +1307,8 @@ const UserMessageTaskButton = memo(function UserMessageTaskButton({
 export function markThreadTail(items: ThreadRenderItem[]): void {
   for (let idx = items.length - 1; idx >= 0; idx--) {
     const item = items[idx]
+    // The extensions' block renders after the thread, not in it.
+    if (item.kind === "extension-timeline") continue
     if (item.kind === "turn" && isEmptyTurnItem(item)) continue
     // Nor is a failed round's closing line where a fork lands: a tail fork
     // keeps everything up to the reply before it — the failure is nothing the
@@ -1747,6 +1770,7 @@ export function MessageListView({
   onNewSession,
   insightsInSidebar = false,
   userTurnHeader = null,
+  userTurnFooter = null,
   onQuoteSelection,
   renderAskComposer,
   checksOpenInDrawer = false,
@@ -2085,6 +2109,28 @@ export function MessageListView({
     mergedRunCache,
   ])
   const { threadItems, nonStreamingAdapted, lastAssistantRunning } = threadState
+  // What the virtualized thread draws: the thread, then — while extensions
+  // are on, for a saved conversation with something in it — the extensions'
+  // timeline items (an empty thread shows them under its empty state,
+  // `renderedEmptyState`). Everything else (tail, navigation, checks, jumps)
+  // reads `threadItems`, whose indexes this leaves as they are.
+  const extensionsShown = useExtensionUiEnabled()
+  const extensionTimelineId =
+    dbConversationId ?? (conversationId > 0 ? conversationId : null)
+  const renderedThreadItems = useMemo<ThreadRenderItem[]>(
+    () =>
+      extensionsShown && extensionTimelineId !== null && threadItems.length > 0
+        ? [
+            ...threadItems,
+            {
+              key: "extension-timeline",
+              kind: "extension-timeline",
+              conversationId: extensionTimelineId,
+            },
+          ]
+        : threadItems,
+    [extensionsShown, extensionTimelineId, threadItems]
+  )
 
   // See `ReplyFoldState`. Derived during render rather than in an effect so a
   // send and the fold it causes land in the same commit — an effect would paint
@@ -2177,6 +2223,9 @@ export function MessageListView({
                 }
                 editDisabled={forkBusy}
               />
+              {item.group.role === "user" && userTurnFooter
+                ? userTurnFooter(item.group)
+                : null}
             </div>
           )
         }
@@ -2199,12 +2248,15 @@ export function MessageListView({
               />
             </div>
           )
+        case "extension-timeline":
+          return <ExtensionTimelineItems conversationId={item.conversationId} />
         default:
           return null
       }
     },
     [
       userTurnHeader,
+      userTurnFooter,
       fold.armed,
       fold.roundOpen,
       fold.epoch,
@@ -2226,6 +2278,18 @@ export function MessageListView({
         </div>
       ),
     [hideEmptyState, t]
+  )
+  const renderedEmptyState = useMemo(
+    () =>
+      extensionsShown && extensionTimelineId !== null ? (
+        <>
+          {emptyState}
+          <ExtensionTimelineItems conversationId={extensionTimelineId} />
+        </>
+      ) : (
+        emptyState
+      ),
+    [emptyState, extensionsShown, extensionTimelineId]
   )
 
   // Namespaced with `plan-` so this key can never equal `subAgentOverlayKey`
@@ -2722,10 +2786,10 @@ export function MessageListView({
         >
           <AutoScrollOnSend signal={sendSignal} />
           <VirtualizedMessageThread
-            items={threadItems}
+            items={renderedThreadItems}
             getItemKey={getThreadItemKey}
             renderItem={renderThreadItem}
-            emptyState={emptyState}
+            emptyState={renderedEmptyState}
             scrollApiRef={scrollApiRef}
             hasOlder={hasOlderTurns}
             isLoadingOlder={loadingOlderTurns}
@@ -2810,7 +2874,9 @@ export function MessageListView({
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
               <TurnAgentProvider value={turnAgent}>
                 <KnownInvocationsProvider value={knownInvocations}>
-                  {thread}
+                  <ExtensionSurfaceVisibleProvider visible={surfaceVisible}>
+                    {thread}
+                  </ExtensionSurfaceVisibleProvider>
                 </KnownInvocationsProvider>
               </TurnAgentProvider>
             </RunningBackgroundAgentsProvider>

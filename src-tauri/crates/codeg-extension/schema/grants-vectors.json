@@ -1,0 +1,930 @@
+{
+  "format": 1,
+  "description": "Grant set (format 1), canonical JSON and consent fingerprint test vectors (see src/grants.rs for the specification). `cases`: a valid manifest and a contentSha256; expected `canonical` grant set text, `isCode`, `highImpact`, `grantsSha256` (SHA-256 of the canonical text) and `consentSha256`. `canonicalJson`: a JSON value and its canonical text. `diffs`: the difference of the grant sets of two manifests. Expected values come from tools/grants.py.",
+  "cases": [
+    {
+      "name": "declarative-minimal",
+      "manifest": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        }
+      },
+      "contentSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "canonical": "{\"format\":1}",
+      "isCode": false,
+      "highImpact": [],
+      "grantsSha256": "3f0a99256beeb89a6b9f2793885291a6454928fd74903159ab2e51452b13df6f",
+      "consentSha256": "3f0a99256beeb89a6b9f2793885291a6454928fd74903159ab2e51452b13df6f"
+    },
+    {
+      "name": "declarative-theme-and-quick-messages",
+      "manifest": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "contributes": {
+          "themes": [
+            {
+              "id": "dusk",
+              "title": {
+                "en": "Dusk",
+                "zh-CN": "黄昏"
+              },
+              "dark": {
+                "background": "#1b1d2b",
+                "primary": "oklch(0.7 0.15 260)"
+              }
+            }
+          ],
+          "terminalThemes": [
+            {
+              "id": "dusk",
+              "title": {
+                "en": "Dusk"
+              },
+              "dark": {
+                "background": "#1b1d2b"
+              }
+            }
+          ],
+          "quickMessages": [
+            {
+              "id": "review",
+              "title": {
+                "en": "Review"
+              },
+              "content": "Please review the diff."
+            }
+          ]
+        }
+      },
+      "contentSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "canonical": "{\"format\":1}",
+      "isCode": false,
+      "highImpact": [],
+      "grantsSha256": "3f0a99256beeb89a6b9f2793885291a6454928fd74903159ab2e51452b13df6f",
+      "consentSha256": "3f0a99256beeb89a6b9f2793885291a6454928fd74903159ab2e51452b13df6f"
+    },
+    {
+      "name": "declarative-capabilities-only",
+      "manifest": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "capabilities": [
+          "notify",
+          "conversations:read"
+        ]
+      },
+      "contentSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "canonical": "{\"capabilities\":[\"conversations:read\",\"notify\"],\"format\":1}",
+      "isCode": false,
+      "highImpact": [],
+      "grantsSha256": "f143c6b3c008baf7087fb337ad9703d7681af2f092e96c257308963794c71eb4",
+      "consentSha256": "f143c6b3c008baf7087fb337ad9703d7681af2f092e96c257308963794c71eb4"
+    },
+    {
+      "name": "code-runtime-hooks-events",
+      "manifest": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "runtime": {
+          "node": ">=20",
+          "main": "dist/index.js"
+        },
+        "capabilities": [
+          "tasks:write",
+          "hooks:prompt",
+          "events:turn",
+          "events:task",
+          "notify",
+          "hooks:permission"
+        ],
+        "contributes": {
+          "hooks": [
+            {
+              "event": "prompt.before",
+              "onError": "pass",
+              "timeoutMs": 3000
+            },
+            {
+              "event": "permission.request",
+              "onError": "deny"
+            }
+          ],
+          "events": [
+            "turn.completed",
+            "task.changed"
+          ],
+          "commands": [
+            {
+              "id": "sync",
+              "title": {
+                "en": "Sync"
+              },
+              "keybinding": "Mod+Shift+L"
+            }
+          ]
+        }
+      },
+      "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "canonical": "{\"capabilities\":[\"events:task\",\"events:turn\",\"hooks:permission\",\"hooks:prompt\",\"notify\",\"tasks:write\"],\"events\":[\"task.changed\",\"turn.completed\"],\"execution\":[\"runtime\"],\"format\":1,\"hooks\":[\"permission.request\",\"prompt.before\"]}",
+      "isCode": true,
+      "highImpact": [
+        "runsCode",
+        "answersPermissions",
+        "rewritesPrompts"
+      ],
+      "grantsSha256": "c69812d8d1d25aa8d3ac711cc7cf86b4da7f8e38aabf9fc4893e753ab4762054",
+      "consentSha256": "593e03498a05114d3147331f0a500ee745f0bec09d78cd65eb8ad8f609d00d02"
+    },
+    {
+      "name": "plan-example",
+      "manifest": {
+        "format": 1,
+        "id": "acme.linear-board",
+        "version": "1.2.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Linear board",
+          "zh-CN": "Linear 看板"
+        },
+        "description": {
+          "en": "Linear issues in Codeg"
+        },
+        "icon": "media/icon.png",
+        "runtime": {
+          "node": ">=20",
+          "main": "dist/index.js"
+        },
+        "capabilities": [
+          "conversations:read",
+          "conversations:write",
+          "tasks:write",
+          "notify",
+          "hooks:prompt",
+          "hooks:permission",
+          "events:turn",
+          "events:task"
+        ],
+        "contributes": {
+          "settings": {
+            "version": 2,
+            "migrate": true,
+            "fields": [
+              {
+                "key": "token",
+                "type": "string",
+                "secret": true,
+                "title": {
+                  "en": "API token"
+                }
+              },
+              {
+                "key": "team",
+                "type": "string",
+                "enum": [
+                  "a",
+                  "b"
+                ],
+                "default": "a",
+                "title": {
+                  "en": "Team"
+                }
+              }
+            ]
+          },
+          "tools": [
+            {
+              "id": "search-issues",
+              "description": {
+                "zh-CN": "搜索 Linear 问题",
+                "en": "Search Linear issues"
+              },
+              "input": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string"
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "maximum": 50
+                  }
+                },
+                "required": [
+                  "query"
+                ]
+              }
+            }
+          ],
+          "commands": [
+            {
+              "id": "sync",
+              "title": {
+                "en": "Sync"
+              },
+              "keybinding": "Mod+Shift+L"
+            }
+          ],
+          "panels": [
+            {
+              "id": "board",
+              "title": {
+                "en": "Board"
+              },
+              "icon": "layout-dashboard",
+              "placements": [
+                "workspace",
+                "page"
+              ],
+              "nav": {
+                "badge": true
+              },
+              "ui": "declarative",
+              "entry": "panels/board.json"
+            },
+            {
+              "id": "chart",
+              "title": {
+                "en": "Chart"
+              },
+              "placements": [
+                "page"
+              ],
+              "ui": "frame",
+              "entry": "ui/chart.html"
+            }
+          ],
+          "statusBar": [
+            {
+              "id": "my-issues",
+              "alignment": "right"
+            }
+          ],
+          "hooks": [
+            {
+              "event": "permission.request",
+              "onError": "pass"
+            },
+            {
+              "event": "prompt.before",
+              "onError": "pass",
+              "timeoutMs": 3000
+            }
+          ],
+          "events": [
+            "turn.completed",
+            "task.changed"
+          ],
+          "mcp": [
+            {
+              "id": "linear",
+              "command": "node",
+              "args": [
+                "mcp/server.js"
+              ],
+              "env": {
+                "LINEAR_TOKEN": "${setting:token}",
+                "LINEAR_TEAM": "${setting:team}"
+              },
+              "agents": "all"
+            }
+          ]
+        },
+        "recommends": [
+          {
+            "ref": "obra/superpowers"
+          }
+        ]
+      },
+      "contentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "canonical": "{\"capabilities\":[\"conversations:read\",\"conversations:write\",\"events:task\",\"events:turn\",\"hooks:permission\",\"hooks:prompt\",\"notify\",\"tasks:write\"],\"events\":[\"task.changed\",\"turn.completed\"],\"execution\":[\"frameUi\",\"mcp\",\"runtime\",\"tools\"],\"format\":1,\"hooks\":[\"permission.request\",\"prompt.before\"],\"mcp\":[{\"agents\":\"all\",\"args\":[\"mcp/server.js\"],\"command\":\"node\",\"envKeys\":[\"LINEAR_TEAM\",\"LINEAR_TOKEN\"],\"id\":\"linear\"}],\"tools\":[{\"description\":{\"en\":\"Search Linear issues\",\"zh-CN\":\"搜索 Linear 问题\"},\"id\":\"search-issues\",\"input\":{\"properties\":{\"limit\":{\"maximum\":50,\"type\":\"integer\"},\"query\":{\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}}]}",
+      "isCode": true,
+      "highImpact": [
+        "runsCode",
+        "answersPermissions",
+        "rewritesPrompts",
+        "addsAgentTools"
+      ],
+      "grantsSha256": "61ce8932a7850c9455f9f86e40feaf8aca8ab9cade960f1e41072b9807d75863",
+      "consentSha256": "ecca84f31e9c4d4acd7f1abbc88719ba381447465600340b03d31ff5243d3dc3"
+    },
+    {
+      "name": "agents-every-distribution",
+      "manifest": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "capabilities": [
+          "permissions:respond"
+        ],
+        "contributes": {
+          "agents": [
+            {
+              "id": "helper",
+              "name": "Helper",
+              "distribution": {
+                "npx": {
+                  "package": "@acme/helper-acp@1.2.3",
+                  "args": [
+                    "--acp"
+                  ],
+                  "env": {
+                    "B": "2",
+                    "A": "1"
+                  },
+                  "cmd": "helper-acp"
+                }
+              }
+            },
+            {
+              "id": "fast",
+              "name": "Fast",
+              "distribution": {
+                "uvx": {
+                  "package": "fast-agent-acp==0.9.24",
+                  "cmd": ""
+                }
+              }
+            },
+            {
+              "id": "native",
+              "name": "Native",
+              "distribution": {
+                "binary": {
+                  "linux-x86_64": {
+                    "url": "https://example.com/agent-linux.tar.gz",
+                    "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "cmd": "./agent",
+                    "args": [
+                      "acp"
+                    ],
+                    "env": {
+                      "AGENT_MODE": "acp"
+                    }
+                  },
+                  "darwin-aarch64": {
+                    "archive": "https://example.com/agent-mac.tar.gz",
+                    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                    "cmd": "./agent"
+                  }
+                }
+              }
+            },
+            {
+              "id": "bundled.x",
+              "name": "Bundled",
+              "distribution": {
+                "bundled": {
+                  "binary": {
+                    "windows-x86_64": "bin/windows-x86_64/agent.exe",
+                    "darwin-aarch64": "bin/darwin-aarch64/agent"
+                  },
+                  "env": {
+                    "X": "1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "contentSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "canonical": "{\"agents\":[{\"distribution\":{\"binary\":{\"darwin-aarch64\":\"bin/darwin-aarch64/agent\",\"windows-x86_64\":\"bin/windows-x86_64/agent.exe\"},\"envKeys\":[\"X\"],\"kind\":\"bundled\"},\"id\":\"bundled.x\"},{\"distribution\":{\"kind\":\"uvx\",\"package\":\"fast-agent-acp==0.9.24\"},\"id\":\"fast\"},{\"distribution\":{\"args\":[\"--acp\"],\"cmd\":\"helper-acp\",\"envKeys\":[\"A\",\"B\"],\"kind\":\"npx\",\"package\":\"@acme/helper-acp@1.2.3\"},\"id\":\"helper\"},{\"distribution\":{\"kind\":\"binary\",\"platforms\":{\"darwin-aarch64\":{\"archive\":\"https://example.com/agent-mac.tar.gz\",\"cmd\":\"./agent\",\"sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"},\"linux-x86_64\":{\"archive\":\"https://example.com/agent-linux.tar.gz\",\"args\":[\"acp\"],\"cmd\":\"./agent\",\"envKeys\":[\"AGENT_MODE\"],\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}}},\"id\":\"native\"}],\"capabilities\":[\"permissions:respond\"],\"execution\":[\"agents\"],\"format\":1}",
+      "isCode": true,
+      "highImpact": [
+        "runsCode",
+        "answersPermissions"
+      ],
+      "grantsSha256": "515af2495ae33cc3c70b1eae944ac8207427139e283415d030e2c2a49b2b7ebb",
+      "consentSha256": "5847525536abbae9ce44acf631f1faecccf18f3598bf27dff34019d198ecbc54"
+    },
+    {
+      "name": "mcp-agent-list-and-file-command",
+      "manifest": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "contributes": {
+          "mcp": [
+            {
+              "id": "zeta",
+              "command": "bin/server",
+              "agents": [
+                "codex",
+                "claude_code",
+                "codex"
+              ]
+            },
+            {
+              "id": "alpha",
+              "command": "node",
+              "args": [
+                "mcp/a.js",
+                "--port",
+                "0"
+              ],
+              "env": {
+                "TOKEN": "x"
+              }
+            }
+          ]
+        }
+      },
+      "contentSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "canonical": "{\"execution\":[\"mcp\"],\"format\":1,\"mcp\":[{\"agents\":\"all\",\"args\":[\"mcp/a.js\",\"--port\",\"0\"],\"command\":\"node\",\"envKeys\":[\"TOKEN\"],\"id\":\"alpha\"},{\"agents\":[\"claude_code\",\"codex\"],\"command\":\"bin/server\",\"id\":\"zeta\"}]}",
+      "isCode": true,
+      "highImpact": [
+        "runsCode",
+        "addsAgentTools"
+      ],
+      "grantsSha256": "ce82d5acb9751abec399822dd0300fe7899ef16bd228c6b3bb8d835e26b65914",
+      "consentSha256": "aa0d9a772233b831a4ae1113f924b7a36ce12bf17f153fad682d7fe17adf8257"
+    },
+    {
+      "name": "tool-schema-numbers-strings-and-key-order",
+      "manifest": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "runtime": {
+          "node": ">=20",
+          "main": "dist/index.js"
+        },
+        "contributes": {
+          "tools": [
+            {
+              "id": "b",
+              "description": {
+                "en": "Quote \" backslash \\ newline \n tab \t control \u0001 delete  emoji 😀"
+              },
+              "input": {
+                "type": "object",
+                "properties": {
+                  "": {
+                    "type": "number",
+                    "minimum": -0.0,
+                    "maximum": 1e+21,
+                    "multipleOf": 1.5
+                  },
+                  "😀": {
+                    "type": "integer",
+                    "maximum": 9007199254740993,
+                    "default": 100.0
+                  },
+                  "small": {
+                    "type": "number",
+                    "minimum": 1e-06,
+                    "maximum": 1e-07
+                  }
+                }
+              },
+              "output": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "id": "a",
+              "description": {
+                "en": "A"
+              },
+              "input": {
+                "type": "object"
+              }
+            }
+          ]
+        }
+      },
+      "contentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "canonical": "{\"execution\":[\"runtime\",\"tools\"],\"format\":1,\"tools\":[{\"description\":{\"en\":\"A\"},\"id\":\"a\",\"input\":{\"type\":\"object\"}},{\"description\":{\"en\":\"Quote \\\" backslash \\\\ newline \\n tab \\t control \\u0001 delete  emoji 😀\"},\"id\":\"b\",\"input\":{\"properties\":{\"small\":{\"maximum\":1e-7,\"minimum\":0.000001,\"type\":\"number\"},\"😀\":{\"default\":100,\"maximum\":9007199254740992,\"type\":\"integer\"},\"\":{\"maximum\":1e+21,\"minimum\":0,\"multipleOf\":1.5,\"type\":\"number\"}},\"type\":\"object\"},\"output\":{\"properties\":{},\"type\":\"object\"}}]}",
+      "isCode": true,
+      "highImpact": [
+        "runsCode",
+        "addsAgentTools"
+      ],
+      "grantsSha256": "7cb4af1afcd2bcbff7025837c28635156b3e87f781a4c79f907afc425f9f97ca",
+      "consentSha256": "2f5bc10649d61e00fa4973e45bee21efad7a53d86ff626520d7b9a5983ba8ad3"
+    }
+  ],
+  "canonicalJson": [
+    {
+      "name": "integers",
+      "value": [
+        0,
+        1,
+        -1,
+        100,
+        9007199254740992,
+        9007199254740993,
+        -9007199254740993,
+        18446744073709551615
+      ],
+      "canonical": "[0,1,-1,100,9007199254740992,9007199254740992,-9007199254740992,18446744073709552000]"
+    },
+    {
+      "name": "doubles",
+      "value": [
+        100.0,
+        1.5,
+        -0.0,
+        1e+21,
+        1e+20,
+        1e-06,
+        1e-07,
+        12345600.0,
+        -1.25e-10,
+        0.1,
+        5e-324,
+        1.7976931348623157e+308,
+        1.2345678901234568e+20
+      ],
+      "canonical": "[100,1.5,0,1e+21,100000000000000000000,0.000001,1e-7,12345600,-1.25e-10,0.1,5e-324,1.7976931348623157e+308,123456789012345680000]"
+    },
+    {
+      "name": "strings",
+      "value": [
+        "",
+        "a\"b\\c",
+        "\b\f\n\r\t",
+        "\u0000\u0001\u001f",
+        "é中😀",
+        "  "
+      ],
+      "canonical": "[\"\",\"a\\\"b\\\\c\",\"\\b\\f\\n\\r\\t\",\"\\u0000\\u0001\\u001f\",\"é中😀\",\"  \"]"
+    },
+    {
+      "name": "object-key-order",
+      "value": {
+        "b": 1,
+        "a": {
+          "z": [],
+          "y": {}
+        },
+        "": true,
+        "😀": false,
+        "A": null,
+        "aa": "x",
+        "a-b": 0
+      },
+      "canonical": "{\"A\":null,\"a\":{\"y\":{},\"z\":[]},\"a-b\":0,\"aa\":\"x\",\"b\":1,\"😀\":false,\"\":true}"
+    }
+  ],
+  "diffs": [
+    {
+      "name": "tools-capabilities-hooks",
+      "old": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "runtime": {
+          "node": ">=20",
+          "main": "dist/index.js"
+        },
+        "capabilities": [
+          "notify"
+        ],
+        "contributes": {
+          "tools": [
+            {
+              "id": "a",
+              "description": {
+                "en": "A"
+              },
+              "input": {
+                "type": "object"
+              }
+            },
+            {
+              "id": "b",
+              "description": {
+                "en": "B"
+              },
+              "input": {
+                "type": "object"
+              }
+            }
+          ]
+        }
+      },
+      "new": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "runtime": {
+          "node": ">=20",
+          "main": "dist/index.js"
+        },
+        "capabilities": [
+          "hooks:prompt"
+        ],
+        "contributes": {
+          "hooks": [
+            {
+              "event": "prompt.before"
+            }
+          ],
+          "tools": [
+            {
+              "id": "a",
+              "description": {
+                "en": "A, now different"
+              },
+              "input": {
+                "type": "object"
+              }
+            },
+            {
+              "id": "c",
+              "description": {
+                "en": "C"
+              },
+              "input": {
+                "type": "object"
+              }
+            }
+          ]
+        }
+      },
+      "diff": {
+        "added": [
+          {
+            "kind": "capability",
+            "capability": "hooks:prompt"
+          },
+          {
+            "kind": "hook",
+            "event": "prompt.before"
+          },
+          {
+            "kind": "tool",
+            "id": "c"
+          }
+        ],
+        "removed": [
+          {
+            "kind": "capability",
+            "capability": "notify"
+          },
+          {
+            "kind": "tool",
+            "id": "b"
+          }
+        ],
+        "changed": [
+          {
+            "kind": "tool",
+            "id": "a"
+          }
+        ],
+        "newHighImpact": [
+          "rewritesPrompts"
+        ]
+      }
+    },
+    {
+      "name": "declarative-becomes-code",
+      "old": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        }
+      },
+      "new": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "contributes": {
+          "mcp": [
+            {
+              "id": "m",
+              "command": "node",
+              "args": [
+                "m.js"
+              ]
+            }
+          ]
+        }
+      },
+      "diff": {
+        "added": [
+          {
+            "kind": "execution",
+            "surface": "mcp"
+          },
+          {
+            "kind": "mcp",
+            "id": "m"
+          }
+        ],
+        "removed": [],
+        "changed": [],
+        "newHighImpact": [
+          "runsCode",
+          "addsAgentTools"
+        ]
+      }
+    },
+    {
+      "name": "reordered-locales-are-no-change",
+      "old": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "runtime": {
+          "node": ">=20",
+          "main": "dist/index.js"
+        },
+        "contributes": {
+          "tools": [
+            {
+              "id": "t",
+              "description": {
+                "en": "T",
+                "zh-CN": "工具"
+              },
+              "input": {
+                "type": "object",
+                "properties": {
+                  "a": {},
+                  "b": {}
+                }
+              }
+            }
+          ]
+        }
+      },
+      "new": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "runtime": {
+          "node": ">=20",
+          "main": "dist/index.js"
+        },
+        "contributes": {
+          "tools": [
+            {
+              "id": "t",
+              "description": {
+                "zh-CN": "工具",
+                "en": "T"
+              },
+              "input": {
+                "properties": {
+                  "b": {},
+                  "a": {}
+                },
+                "type": "object"
+              }
+            }
+          ]
+        }
+      },
+      "diff": {
+        "added": [],
+        "removed": [],
+        "changed": [],
+        "newHighImpact": []
+      }
+    },
+    {
+      "name": "agent-version-bump",
+      "old": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "contributes": {
+          "agents": [
+            {
+              "id": "helper",
+              "name": "Helper",
+              "distribution": {
+                "npx": {
+                  "package": "@acme/helper-acp@1.2.3"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "new": {
+        "format": 1,
+        "id": "acme.board",
+        "version": "1.0.0",
+        "codeg": ">=0.53.0",
+        "api": 1,
+        "title": {
+          "en": "Board"
+        },
+        "contributes": {
+          "agents": [
+            {
+              "id": "helper",
+              "name": "Helper",
+              "distribution": {
+                "npx": {
+                  "package": "@acme/helper-acp@1.2.4"
+                }
+              }
+            }
+          ],
+          "events": []
+        },
+        "capabilities": [
+          "permissions:respond"
+        ]
+      },
+      "diff": {
+        "added": [
+          {
+            "kind": "capability",
+            "capability": "permissions:respond"
+          }
+        ],
+        "removed": [],
+        "changed": [
+          {
+            "kind": "agent",
+            "id": "helper"
+          }
+        ],
+        "newHighImpact": [
+          "answersPermissions"
+        ]
+      }
+    }
+  ]
+}

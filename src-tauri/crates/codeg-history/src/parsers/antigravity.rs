@@ -2405,6 +2405,8 @@ impl PendingAssistant {
     pub fn finish(&mut self, id: String, fallback_ts: DateTime<Utc>) -> MessageTurn {
         let timestamp = self.first_ts.unwrap_or(fallback_ts);
         MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
             id,
             role: TurnRole::Assistant,
             blocks: std::mem::take(&mut self.blocks),
@@ -2587,6 +2589,8 @@ pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
                 continue;
             }
             parsed.turns.push(MessageTurn {
+                send_id: None,
+                extension_appended: Vec::new(),
                 id: format!("agy-{idx}-user"),
                 role: TurnRole::User,
                 blocks,
@@ -2637,6 +2641,8 @@ pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
                 ts.unwrap_or_else(Utc::now),
             ) {
                 parsed.turns.push(MessageTurn {
+                    send_id: None,
+                    extension_appended: Vec::new(),
                     id: line.id,
                     role: TurnRole::System,
                     blocks: line.content,

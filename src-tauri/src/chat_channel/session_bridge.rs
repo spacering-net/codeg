@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Instant;
 
 use crate::acp::types::PermissionOptionInfo;
@@ -42,9 +43,52 @@ pub struct ActiveSession {
 /// (a `Lagged` gap, or a removal that lands after that event).
 const ENDED_SESSIONS_CAP: usize = 256;
 
+/// The connections an IM channel session drives right now (plan deltas
+/// D11): such a session is under the channel's own permission policy
+/// (`auto_approve`, `/approve`, `/deny`), so the extensions' permission hook
+/// does not run for it.
+///
+/// Kept apart from the [`SessionBridge`] (which sits behind an async mutex
+/// held across IM sends) so the permission seam can ask synchronously: its
+/// own lock is a leaf, held only for one set operation.
+#[derive(Clone, Default)]
+pub struct ImConnections(Arc<RwLock<HashSet<String>>>);
+
+impl ImConnections {
+    /// Whether an IM channel session drives `connection_id`.
+    pub fn contains(&self, connection_id: &str) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(connection_id)
+    }
+
+    fn insert(&self, connection_id: &str) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(connection_id.to_owned());
+    }
+
+    fn remove(&self, connection_id: &str) {
+        self.0
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(connection_id);
+    }
+}
+
+impl crate::acp::ext_bridge::ExplicitPermissionPolicy for ImConnections {
+    fn governs(&self, connection_id: &str) -> bool {
+        self.contains(connection_id)
+    }
+}
+
 #[derive(Default)]
 pub struct SessionBridge {
     sessions: HashMap<String, ActiveSession>,
+    /// The live sessions' connection ids, readable without the bridge's lock.
+    connections: ImConnections,
     /// Conversation of each session removed while its connection may still
     /// have events queued for a slower bus subscriber. The session relay
     /// removes a session on a terminal error; the global event subscriber can
@@ -59,14 +103,24 @@ impl SessionBridge {
         Self::default()
     }
 
+    /// A bridge that keeps `connections` in step with its live sessions.
+    pub fn with_connections(connections: ImConnections) -> Self {
+        Self {
+            connections,
+            ..Self::default()
+        }
+    }
+
     pub fn register(&mut self, connection_id: String, session: ActiveSession) {
         self.forget_ended(&connection_id);
+        self.connections.insert(&connection_id);
         self.sessions.insert(connection_id, session);
     }
 
     pub fn remove(&mut self, connection_id: &str) -> Option<ActiveSession> {
         let removed = self.sessions.remove(connection_id);
         if let Some(session) = &removed {
+            self.connections.remove(connection_id);
             if self
                 .ended
                 .insert(connection_id.to_string(), session.conversation_id)
@@ -209,6 +263,25 @@ mod tests {
         assert_eq!(bridge.conversation_id_of("c0"), None);
         assert_eq!(bridge.conversation_id_of("c2"), None);
         assert_eq!(bridge.conversation_id_of("c3"), Some(3));
+    }
+
+    #[test]
+    fn im_connections_follow_the_live_sessions() {
+        use crate::acp::ext_bridge::ExplicitPermissionPolicy;
+
+        let connections = ImConnections::default();
+        let mut bridge = SessionBridge::with_connections(connections.clone());
+        assert!(!connections.governs("c1"));
+        bridge.register("c1".into(), session(7));
+        assert!(connections.governs("c1"));
+        assert!(!connections.governs("c2"));
+        bridge.remove("c1");
+        assert!(
+            !connections.governs("c1"),
+            "an ended session no longer governs"
+        );
+        bridge.remove("c1");
+        assert!(!connections.governs("c1"));
     }
 
     #[test]

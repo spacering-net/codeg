@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "{{id}}",
+  "version": "0.1.0",
+  "codeg": "{{codeg}}",
+  "api": 1,
+  "title": { "en": "{{title}}" },
+  "description": { "en": "An MCP server with a hello tool, for every agent." },
+  "contributes": {
+    "mcp": [
+      {
+        "id": "main",
+        "command": "node",
+        "args": ["mcp/server.js"],
+        "agents": "all"
+      }
+    ]
+  }
+}
