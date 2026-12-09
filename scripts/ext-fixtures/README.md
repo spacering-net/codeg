@@ -115,7 +115,7 @@ codeg-server 是 `env -i` 起的（它没有 `--help`，任何参数都会直接
 
 **本机目录**：`/Users/xggz/work/ext-e2e/dirs/cp-<n>/<示例>`（装的是快照：之后改这个目录不影响已装的那份，§11.10）。**本地开发链接**：`codeg-cli extension dev /Users/xggz/work/ext-e2e/dirs/cp-<n>/<示例>`，改里面的文件测热重载。
 
-**SRN**：本机 SRN 里是测试分支上的四个示例，发布者 `codeg`（D75），条目 `codeg/command-guard`、`codeg/jira`、`codeg/sentry`、`codeg/theme-dusk`。**只有 command-guard 已批准**（`exec_approvals`）；jira、sentry 是未批准的代码类扩展（应拒装），theme-dusk 是声明式（不需要批准）。`logs/srn-seed.log` 里有实际种子结果（被检查拦下的会列在 `skipped`）。经 SRN 装和经 GitHub 装的同一份包，树哈希可能不同（D23），别拿两者比。
+**SRN**：本机 SRN 里是测试分支上的四个示例，发布者 `spacering-net`（示例 id 是 `codeg.*`，SRN 的维护者前缀表把 `codeg` 给了 `spacering-net`；D75），条目 `spacering-net/command-guard`、`spacering-net/jira`、`spacering-net/sentry`、`spacering-net/theme-dusk`。**只有 command-guard 已批准**（`exec_approvals`）；jira、sentry 是未批准的代码类扩展（应拒装），theme-dusk 是声明式（不需要批准）。`logs/srn-seed.log` 里有实际种子结果（被检查拦下的会列在 `skipped`）。经 SRN 装和经 GitHub 装的同一份包，树哈希可能不同（D23），别拿两者比。
 
 ## 反例
 
