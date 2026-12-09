@@ -32,14 +32,18 @@ const DEFAULT_IS_OPEN = false
 
 // The tabs sit on the vertical rail at the panel's right edge, below the fixed
 // top-right window-chrome overlay (terminal/aux/settings), so they need no
-// extra width to clear it. The minimum only has to keep that overlay — and, on
-// Windows/Linux, the native caption strip beside it (~116 + 138) — from
-// spilling past the panel's left edge over the middle column. Elsewhere the
-// base 200 is plenty.
+// extra width to clear it. The minimum has to keep that overlay — with room
+// for the extensions' workspace buttons (up to three 28px slots, see
+// `components/extensions/mounts/workspace-actions.tsx`) and, on
+// Windows/Linux, the native caption strip beside it — from spilling past the
+// panel's left edge over the middle column: 116 + 84 = 200 by default,
+// 116 + 84 + 138 = 338 (rounded to 340) on Windows/Linux, at 100% zoom.
+const WIN_LINUX_MIN_WIDTH = 340
+
 function resolveAuxMinWidth(): number {
   const platform = detectPlatform()
   if (isDesktop() && (platform === "windows" || platform === "linux")) {
-    return 260
+    return WIN_LINUX_MIN_WIDTH
   }
   return MIN_WIDTH
 }

@@ -1,6 +1,6 @@
 # `codeg-extension` schemas and test data
 
-Everything here is consumed outside this crate: the SDK (`@codeg/extension`)
+Everything here is consumed outside this crate: the SDK (`@spacering-net/codeg-extension`)
 syncs it from a pinned Codeg commit, the frontend generates its extension
 types from it, SRN validates manifests with it, and the documentation's method
 reference is made from it.

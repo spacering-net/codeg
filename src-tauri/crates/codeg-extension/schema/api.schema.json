@@ -2495,7 +2495,7 @@
           "description": "`{text}`: copies text to the clipboard."
         }
       ],
-      "description": "One of Codeg's actions a declarative panel's element can bind\n(`on: {press: {action: \"codeg.openUrl\", params: {url: …}}}`), next to\njson-render's own (`setState`, …). The names and params are the SDK's\n`HostAction` (`@codeg/extension/spec`). Params may read `$state` or\n`$item`; Codeg checks them after they are resolved. An action that is not\none of these is left to json-render."
+      "description": "One of Codeg's actions a declarative panel's element can bind\n(`on: {press: {action: \"codeg.openUrl\", params: {url: …}}}`), next to\njson-render's own (`setState`, …). The names and params are the SDK's\n`HostAction` (`@spacering-net/codeg-extension/spec`). Params may read `$state` or\n`$item`; Codeg checks them after they are resolved. An action that is not\none of these is left to json-render."
     },
     "PanelPlacement": {
       "oneOf": [

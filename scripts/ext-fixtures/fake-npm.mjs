@@ -15,9 +15,9 @@
 // `fixtures/cp-<n>` of the local examples repository (each example's `dist/`,
 // D87: its `dist/package.json` names the package and version), as npm packs
 // them (everything under `package/`), with their sha512 integrity:
-// - `@codeg/extension-<dir>`: public, dist-tags `latest` (and `next` after an
+// - `@spacering-net/codeg-extension-<dir>`: public, dist-tags `latest` (and `next` after an
 //   advance);
-// - `@fx-private/extension-<dir>`: the same bytes; every request needs
+// - `@fx-private/codeg-extension-<dir>`: the same bytes; every request needs
 //   `Authorization: Bearer <token>` (401 without);
 // - `@fx-negative/bad-integrity`: listed with the integrity of other bytes;
 // - `@fx-negative/no-sha512`: listed without `dist.integrity` (only the
@@ -54,19 +54,19 @@ import {
 } from "./lib/common.mjs"
 
 const SERVICE = "fake-npm"
-export const PUBLIC_SCOPE = "@codeg"
+export const PUBLIC_SCOPE = "@spacering-net"
 export const PRIVATE_SCOPE = "@fx-private"
 export const NEGATIVE_SCOPE = "@fx-negative"
 
-/** The npm package name of an example: its `dist/package.json` name, else `@codeg/extension-<dir>`. */
+/** The npm package name of an example: its `dist/package.json` name, else `@spacering-net/codeg-extension-<dir>`. */
 export function packageName(example) {
   const name = example.pkg?.name
   return typeof name === "string" && name
     ? name
-    : `${PUBLIC_SCOPE}/extension-${example.dir}`
+    : `${PUBLIC_SCOPE}/codeg-extension-${example.dir}`
 }
 
-/** `@codeg/extension-x` → `@fx-private/extension-x`. */
+/** `@spacering-net/codeg-extension-x` → `@fx-private/codeg-extension-x`. */
 const privateName = (name) =>
   `${PRIVATE_SCOPE}/${name.includes("/") ? name.slice(name.indexOf("/") + 1) : name}`
 

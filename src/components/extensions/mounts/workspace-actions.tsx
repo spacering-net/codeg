@@ -20,10 +20,10 @@
  *   rest go into one "more" menu button. Below {@link NARROW_DESKTOP} two or
  *   more actions fold into one menu button. While the aux panel is open the
  *   cluster sits over it, so only the slots that fit inside the panel's
- *   minimum width are used; when not even one does (Windows/Linux, whose
- *   minimum just clears the built-in cluster and caption strip), every
- *   action still folds into one menu button rather than going away (the
- *   panel is not widened for it). The width hook counts exactly the slots
+ *   minimum width are used (the minimum leaves room for all three at 100%
+ *   zoom, on Windows/Linux too); when not even one does (a high zoom), every
+ *   action still folds into one menu button rather than going away. The
+ *   width hook counts exactly the slots
  *   drawn, so the cluster and the columns' reserve grow together and the
  *   cluster's drag head keeps its width.
  * - A chat-mode folder counts as no folder (its folder chrome is hidden).
@@ -139,9 +139,9 @@ export function desktopActionLayout(
  * the panel. The panel is drawn narrower than its stored width when the
  * window is short of room, but never below its minimum: only the slots that
  * fit inside that minimum, so the overlay never spills over the middle
- * column. On Windows/Linux, whose minimum just clears the built-in cluster
- * and caption strip, that is none; `desktopActionLayout` then still keeps
- * one menu button, which may reach past a panel drawn at its minimum.
+ * column. The minimum leaves room for all of them at 100% zoom; past a zoom
+ * where none fits, `desktopActionLayout` still keeps one menu button, which
+ * may reach past a panel drawn at its minimum.
  */
 function useDesktopSlotBudget(): number {
   const aux = useOptionalAuxPanelContext()
@@ -234,9 +234,8 @@ export function useExtensionWorkspaceActionsWidth(): number {
 /**
  * How far (px) the extensions' buttons push the right edge overlay past the
  * left edge of the aux panel drawn `auxDrawnWidth` px wide (`null`: closed).
- * With no slot to spare over the aux panel (Windows/Linux, whose minimum
- * just clears the built-in overlay) the one menu button still shows, and the
- * panel may be drawn that narrow. Only what the extensions add counts: the
+ * With no slot to spare over the aux panel (a high zoom) the one menu button
+ * still shows, and the panel may be drawn that narrow. Only what the extensions add counts: the
  * built-in overlay already fits. Computed once by the workspace shell, which
  * knows the drawn width, and handed down with
  * {@link ExtensionAuxOverhangProvider}.

@@ -4,7 +4,7 @@
  * `extensions_frame_call`, `frame/context` pushes, `frame/resize`, and
  * revocation. The wire is `codeg_extension::frame` (Rust) and
  * `schema/samples/frame-*.json`; the other half is the SDK's
- * `@codeg/extension/frame`.
+ * `@spacering-net/codeg-extension/frame`.
  *
  * Messages on the port are JSON-RPC 2.0 objects (structured clone, not
  * text). The frame is untrusted: everything it sends is checked before use,

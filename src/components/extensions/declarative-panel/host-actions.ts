@@ -1,12 +1,12 @@
 /**
  * The actions Codeg adds to a json-render panel's own (`setState`, …), by
- * the names the SDK publishes (`@codeg/extension/spec`'s `HostAction`,
+ * the names the SDK publishes (`@spacering-net/codeg-extension/spec`'s `HostAction`,
  * deltas D76), and the checks on their params. The params arrive resolved
  * (json-render has read `$state` / `$item` already) and come from the
  * extension: every one is checked here before it is used.
  */
 
-/** `@codeg/extension/spec`'s `HostAction`, name for name. */
+/** `@spacering-net/codeg-extension/spec`'s `HostAction`, name for name. */
 export const HOST_ACTION = {
   /** `{name, input?, resultPath?}`: the process's `panel/request`. */
   request: "codeg.request",

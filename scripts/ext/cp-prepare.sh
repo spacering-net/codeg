@@ -300,11 +300,11 @@ step_examples() {
   # Which package.json files point at the SDK (rewritten to the pack).
   changed="$(py set-sdk-dep --examples "$EXAMPLES" --pack "$PACK" "${DRY_ARGS[@]}")" || return 1
   if [ -n "$changed" ]; then
-    say "  @codeg/extension 改成 file:…/codeg-extension-cp$CP.tgz：$(printf '%s' "$changed" | tr '\n' ' ')"
+    say "  @spacering-net/codeg-extension 改成 file:…/codeg-extension-cp$CP.tgz：$(printf '%s' "$changed" | tr '\n' ' ')"
   fi
   run_in "$EXAMPLES" pnpm install || return 1
   # shellcheck disable=SC2086
-  commit_paths "$EXAMPLES" "chore: use @codeg/extension from the CP-$CP pack" package.json $(printf '%s' "$changed" | grep -v '^package.json$') pnpm-lock.yaml || return 1
+  commit_paths "$EXAMPLES" "chore: use @spacering-net/codeg-extension from the CP-$CP pack" package.json $(printf '%s' "$changed" | grep -v '^package.json$') pnpm-lock.yaml || return 1
   if has_script "$EXAMPLES" build; then
     run_in "$EXAMPLES" pnpm run build || return 1
   fi

@@ -1,6 +1,6 @@
 //! `codeg-cli extension init` (extensions plan §9.2): a new extension from a
 //! template — `codeg-extension.json`, `src/index.ts` written against
-//! `@codeg/extension`, `package.json` and the esbuild script that bundles
+//! `@spacering-net/codeg-extension`, `package.json` and the esbuild script that bundles
 //! `dist/` (dependencies bundled in, plan §3.1), `.gitignore`, README.
 //! Offline. Stream C1.
 //!
@@ -45,12 +45,12 @@ pub struct TemplateFile {
     pub contents: &'static str,
 }
 
-/// The `@codeg/extension` version range a new extension depends on. The SDK
-/// is at `1.0.0-alpha.0`, which `^1.0.0` would not match.
-const SDK_SPEC: &str = "^1.0.0-alpha.0";
+/// The `@spacering-net/codeg-extension` version range a new extension
+/// depends on.
+const SDK_SPEC: &str = "^1.0.0";
 
 /// Overrides [`SDK_SPEC`], e.g. with a `file:` path to a local SDK tarball
-/// before the SDK is on npm (plan §11.9).
+/// (plan §11.9).
 const SDK_SPEC_ENV: &str = "CODEG_EXT_SDK_SPEC";
 
 /// The publisher of a default id (plan deltas D75: no dot in it).
@@ -471,7 +471,10 @@ mod tests {
             let package: serde_json::Value =
                 serde_json::from_str(&package_json).expect("package.json is JSON");
             assert_eq!(package["name"], "sample");
-            assert_eq!(package["devDependencies"]["@codeg/extension"], SDK_SPEC);
+            assert_eq!(
+                package["devDependencies"]["@spacering-net/codeg-extension"],
+                SDK_SPEC
+            );
             // D87: no `"type": "module"`, or Node loads the CJS bundles as ESM.
             assert!(package.get("type").is_none(), "{template:?}");
             for file in template_files(template) {

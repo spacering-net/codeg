@@ -9,7 +9,7 @@
     "pack": "codeg-cli extension pack dist"
   },
   "devDependencies": {
-    "@codeg/extension": "{{sdk}}",
+    "@spacering-net/codeg-extension": "{{sdk}}",
     "@types/node": "^20.17.0",
     "esbuild": "^0.28.2",
     "typescript": "~5.8.3"

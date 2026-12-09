@@ -96,11 +96,11 @@ codeg-server 是 `env -i` 起的（它没有 `--help`，任何参数都会直接
 
 | 场景 | 输入 |
 |---|---|
-| 确切版本 | `npm:@codeg/extension-command-guard@0.1.0` |
-| dist-tag | `npm:@codeg/extension-command-guard`（`latest`）；`advance.sh` 之后有 `next` |
+| 确切版本 | `npm:@spacering-net/codeg-extension-command-guard@0.1.0` |
+| dist-tag | `npm:@spacering-net/codeg-extension-command-guard`（`latest`）；`advance.sh` 之后有 `next` |
 | integrity 不符 | `npm:@fx-negative/bad-integrity` |
 | 没有 sha512 | `npm:@fx-negative/no-sha512`（预览就拒） |
-| 私有 registry（要令牌） | `npm:@fx-private/extension-command-guard`：先在「扩展来源」里给 npm registry 设令牌 `fx-npm-token`（覆盖变量生效时，令牌记在覆盖地址名下） |
+| 私有 registry（要令牌） | `npm:@fx-private/codeg-extension-command-guard`：先在「扩展来源」里给 npm registry 设令牌 `fx-npm-token`（覆盖变量生效时，令牌记在覆盖地址名下） |
 
 **压缩包**（`http://127.0.0.1:47314/archives/sha256.txt` 列出全部 sha256）：
 

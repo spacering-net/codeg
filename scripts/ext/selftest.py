@@ -328,10 +328,10 @@ class CpToolTest(unittest.TestCase):
         ex = os.path.join(d, "codeg-extensions")
         pack = os.path.join(d, "codeg-extension-sdk", ".pack", "codeg-extension-cp9.tgz")
         root_pj = ('{\n    "name": "codeg-extensions",\n    "private": true,\n    "devDependencies": {\n'
-                   '        "@codeg/extension": "file:../codeg-extension-sdk/.pack/codeg-extension-cp8.tgz",\n'
-                   '        "esbuild": "0.25.0"\n    },\n    "peerDependencies": {"@codeg/extension": "*"}\n}\n')
+                   '        "@spacering-net/codeg-extension": "file:../codeg-extension-sdk/.pack/codeg-extension-cp8.tgz",\n'
+                   '        "esbuild": "0.25.0"\n    },\n    "peerDependencies": {"@spacering-net/codeg-extension": "*"}\n}\n')
         write(os.path.join(ex, "package.json"), root_pj)
-        write(os.path.join(ex, "jira", "package.json"), '{"dependencies": {"@codeg/extension": "0.1.0"}}\n')
+        write(os.path.join(ex, "jira", "package.json"), '{"dependencies": {"@spacering-net/codeg-extension": "0.1.0"}}\n')
         write(os.path.join(ex, "theme-dusk", "package.json"), '{"name": "theme"}\n')
         r = run([PY, self.TOOL, "set-sdk-dep", "--examples", ex, "--pack", pack, "--dry-run"])
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -340,7 +340,7 @@ class CpToolTest(unittest.TestCase):
         self.assertEqual(r.stdout.split(), ["package.json", "jira/package.json"])
         self.assertEqual(read(os.path.join(ex, "package.json")),
                          root_pj.replace("cp8.tgz", "cp9.tgz"))
-        self.assertEqual(json.loads(read(os.path.join(ex, "jira", "package.json")))["dependencies"]["@codeg/extension"],
+        self.assertEqual(json.loads(read(os.path.join(ex, "jira", "package.json")))["dependencies"]["@spacering-net/codeg-extension"],
                          "file:../../codeg-extension-sdk/.pack/codeg-extension-cp9.tgz")
         r = run([PY, self.TOOL, "set-sdk-dep", "--examples", os.path.join(ex, "theme-dusk"), "--pack", pack])
         self.assertEqual(r.returncode, 2)
@@ -356,7 +356,7 @@ class CpToolTest(unittest.TestCase):
                  '    ]},\n'
                  '    {"id": "codeg.dusk", "versions": [\n'
                  '      {"version": "0.1.0", "source": {"github": "o/r/dusk/dist#fixtures/cp-2.0"}},\n'
-                 '      {"version": "0.0.9", "source": {"npm": "@codeg/extension-dusk@0.0.9"}}\n'
+                 '      {"version": "0.0.9", "source": {"npm": "@spacering-net/codeg-extension-dusk@0.0.9"}}\n'
                  '    ]}\n  ]\n}\n')
         write(os.path.join(ex, "index.json"), index)
         out = os.path.join(d, "out.json")
@@ -777,7 +777,7 @@ class ShellTest(unittest.TestCase):
         os.makedirs(ex)
         git(ex, "init", "-q")
         write(os.path.join(ex, "package.json"),
-              '{"name": "x", "private": true, "devDependencies": {"@codeg/extension": "0.1.0"}}\n')
+              '{"name": "x", "private": true, "devDependencies": {"@spacering-net/codeg-extension": "0.1.0"}}\n')
         write(os.path.join(ex, "index.json"),
               '{"format": 1, "extensions": [{"id": "codeg.jira", "versions": '
               '[{"version": "0.1.0", "source": {"github": "o/r/jira/dist#fixtures/cp-1"}}]}]}\n')

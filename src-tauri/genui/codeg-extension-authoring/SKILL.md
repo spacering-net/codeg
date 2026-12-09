@@ -1,6 +1,6 @@
 ---
 name: codeg-extension-authoring
-description: Write, test and load Codeg extensions with the @codeg/extension SDK and the codeg-cli extension commands — the codeg-extension.json manifest, hooks (session.open.before, prompt.before, permission.request, hostTool.before), events, commands, declarative and iframe panels, model tools, MCP servers, settings, storage, secrets, themes. Use when the user asks to create, change, fix or package a Codeg extension.
+description: Write, test and load Codeg extensions with the @spacering-net/codeg-extension SDK and the codeg-cli extension commands — the codeg-extension.json manifest, hooks (session.open.before, prompt.before, permission.request, hostTool.before), events, commands, declarative and iframe panels, model tools, MCP servers, settings, storage, secrets, themes. Use when the user asks to create, change, fix or package a Codeg extension.
 ---
 
 # Writing a Codeg extension
@@ -10,7 +10,7 @@ manifest at its root. It may contribute declarative things (themes, terminal
 colours, quick messages, automation templates, agents, MCP servers) and, with
 a `runtime`, run its own Node.js process that handles hooks, events, commands,
 panel requests and model tools, and calls Codeg's host API through the SDK
-`@codeg/extension`.
+`@spacering-net/codeg-extension`.
 
 Ground rules:
 
@@ -22,7 +22,7 @@ Ground rules:
   host method below is the complete list for API version 1. Codeg refuses a
   manifest with a field, capability, hook, event or contribution kind it does
   not know. Do not invent `codeg.*` methods; when unsure, look in
-  `node_modules/@codeg/extension/dist/index.d.ts` (the SDK's types are the
+  `node_modules/@spacering-net/codeg-extension/dist/index.d.ts` (the SDK's types are the
   truth) or run `validate`, which flags host methods Codeg does not have.
 - **Run the CLI as `"${CODEG_CLI:-codeg-cli}"`.** Inside Codeg's terminals and
   agent processes `CODEG_CLI` holds the full path of Codeg's own
@@ -52,13 +52,10 @@ codeg-cli extension logs dev:acme.my-board # read the process's log
   `DIR` defaults to the current folder and must be empty unless `--force`
   (which keeps existing files). Without `--id` the id is `local.<folder>`;
   pick a real publisher.
-- **The SDK is not on npm yet.** Before the first `init`, ask the user for a
-  local SDK tarball (built from the `codeg-extension-sdk` repository with
-  `pnpm install && pnpm build && npm pack`) and run `init` with
-  `CODEG_EXT_SDK_SPEC="file:/absolute/path/codeg-extension-1.0.0-alpha.0.tgz"`
-  set. If the project already exists (`init` refuses a non-empty folder, and
-  `--force` keeps the `package.json` already there), put that `file:` spec as
-  `@codeg/extension` in `devDependencies` yourself and run `npm install` again.
+- The project's `package.json` takes the SDK, `@spacering-net/codeg-extension`,
+  from npm. Only when the user asks for an SDK they built themselves, run
+  `init` with `CODEG_EXT_SDK_SPEC` set to its `file:` path (it replaces the
+  npm version range).
 - While `dev` is linked, Codeg reloads the extension when files in the folder
   change: rebuild (`npm run build`) and read the log again. A change to the
   grants (capabilities, hooks, events, MCP servers, agents, tools, how it runs
@@ -160,7 +157,7 @@ user, and a call without one fails with `capability_denied`.
 
 ```ts
 // src/index.ts
-import { defineExtension } from "@codeg/extension"
+import { defineExtension } from "@spacering-net/codeg-extension"
 
 export default defineExtension({
   activate(codeg) {
@@ -215,7 +212,7 @@ export default defineExtension({
 
   The exact params of every method are in the SDK's types
   (`ListMessagesParams`, `CreateTaskParams`, …, all exported from
-  `@codeg/extension`); read them instead of guessing field names.
+  `@spacering-net/codeg-extension`); read them instead of guessing field names.
 - A failed call rejects with `CodegError` (`error.code` is one of
   `ErrorCode.CapabilityDenied`, `NotFound`, `Conflict`, `Unavailable`,
   `Timeout`, `RateLimited`, `InvalidState`, `InvalidParams`, …;
@@ -383,7 +380,7 @@ codeg.panels.post("main", { state: { "/message": "pushed" } }) // JSON Pointer �
   `Switch`, `Checkbox`, `Progress`, `Separator`, `Link`, `Image`, … and
   `BarChart`, `LineChart`, `AreaChart`, `PieChart`, `RadarChart`,
   `RadialChart`, `ScatterChart` (the full list is `KnownComponent` in
-  `@codeg/extension/spec`). They are the components of Codeg's chat cards,
+  `@spacering-net/codeg-extension/spec`). They are the components of Codeg's chat cards,
   with the same props: `Text { text, variant? }`, `Heading { text, level? }`,
   `Badge { text, variant? }`, `Button { label, variant?, disabled? }`,
   `Card { title?, description? }`, `Stack { direction?, gap?, align?, justify? }`;
@@ -398,7 +395,7 @@ codeg.panels.post("main", { state: { "/message": "pushed" } }) // JSON Pointer �
   (`folderId`), `codeg.openTask` (`taskId`), `codeg.draftMessage` (`text`,
   `conversationId?`; fills the composer, does not send), `codeg.openUrl`
   (`url`), `codeg.copy` (`text`).
-- Build specs in code with `@codeg/extension/spec`: `spec(root, elements, state?)`,
+- Build specs in code with `@spacering-net/codeg-extension/spec`: `spec(root, elements, state?)`,
   `createSpec().add(key, el).state(s).build(root)`, `element(type, props, children?)`,
   `state(path)`, `bindState(path)`, `item(field)`, `request(name, input?)`,
   `hostAction("codeg.openUrl", { url })`, `statePatch({...})`. `spec()`
@@ -411,7 +408,7 @@ scripts and styles inlined), shown in a sandboxed iframe. In the page:
 
 ```ts
 // src/ui/board.ts, bundled (as an IIFE, so no top-level await) and inlined into ui/board.html
-import { connect, type FrameContext } from "@codeg/extension/frame"
+import { connect, type FrameContext } from "@spacering-net/codeg-extension/frame"
 
 function render(items: unknown, context: FrameContext): void {
   const root = document.getElementById("root")
@@ -548,7 +545,7 @@ left external).
 
 ```ts
 import { describe, expect, it } from "vitest"
-import { createTestHost } from "@codeg/extension/testing"
+import { createTestHost } from "@spacering-net/codeg-extension/testing"
 import extension from "../src/index.js"
 
 describe("my extension", () => {

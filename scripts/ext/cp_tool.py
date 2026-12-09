@@ -7,7 +7,7 @@ Subcommands used by cp-prepare.sh:
   markers       count NOT_IMPLEMENTED / #[ignore = "<code>: pending"] / it.todo per stream
   record        write checkpoints/CP-<n>.json and CP-<n>.md in the coord repo
   tag           tag the recorded commits cp/<n> (examples: cp/<n>/src, cp/<n>/fixture)
-  set-sdk-dep   point the examples' @codeg/extension at the checkpoint's SDK pack
+  set-sdk-dep   point the examples' @spacering-net/codeg-extension at the checkpoint's SDK pack
   fixture-index the examples' index.json with its #fixtures/cp-<k> refs at this checkpoint
   sha256        sha256 of a file
 Used by checkpoint.sh:
@@ -56,7 +56,7 @@ from common import (  # noqa: E402
     rev_parse,
 )
 
-SDK_PACKAGE = "@codeg/extension"
+SDK_PACKAGE = "@spacering-net/codeg-extension"
 FRONTEND_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".json")
 DEFAULT_RUSTFMT_SKIP = "connection.rs manager.rs commands/acp.rs delegation/listener.rs"
 TESTDATA_PREFIX = "scripts/ext/testdata/"
@@ -1168,7 +1168,7 @@ def main(argv=None) -> int:
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_tag)
 
-    p = sub.add_parser("set-sdk-dep", help="示例的 @codeg/extension 改成这次的包")
+    p = sub.add_parser("set-sdk-dep", help="示例的 @spacering-net/codeg-extension 改成这次的包")
     p.add_argument("--examples", default=common.EXAMPLES)
     p.add_argument("--pack", required=True)
     p.add_argument("--dry-run", action="store_true")
