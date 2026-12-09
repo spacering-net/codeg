@@ -1815,7 +1815,7 @@ pub(crate) mod tests {
         let budget = Duration::from_millis(400);
         let h = harness_with(
             "a1",
-            "#!/bin/sh\ntrap '' TERM\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n",
+            "#!/bin/sh\ntrap '' TERM\necho $$ > server.pid\necho ready\nexec sleep 86400\n",
             json!({}),
             budget,
         );
@@ -1837,8 +1837,9 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn mcp_relay_launcher_disconnect_ends_the_server() {
-        // `tail` does not read stdin: only the relay can end it.
-        let h = harness("#!/bin/sh\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n");
+        // `sleep` reads no stdin and minds no closed stdout (GNU `tail -f`
+        // leaves when its output pipe closes): only the relay can end it.
+        let h = harness("#!/bin/sh\necho $$ > server.pid\necho ready\nexec sleep 86400\n");
         let port = serve_relay(&h.relay).await;
         let descriptor = h.relay.issue(&h.server).expect("issued");
         let (mut stream, status, head) =
@@ -1878,7 +1879,7 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn mcp_relay_launcher_disconnect_ends_a_server_that_stopped_reading() {
-        let h = harness("#!/bin/sh\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n");
+        let h = harness("#!/bin/sh\necho $$ > server.pid\necho ready\nexec sleep 86400\n");
         let port = serve_relay(&h.relay).await;
         let descriptor = h.relay.issue(&h.server).expect("issued");
         let (mut stream, status, head) =
@@ -1905,7 +1906,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn mcp_relay_kill_all_ends_running_servers() {
         let h = harness(
-            "#!/bin/sh\ntrap '' TERM\necho $$ > server.pid\necho ready\nexec tail -f /dev/null\n",
+            "#!/bin/sh\ntrap '' TERM\necho $$ > server.pid\necho ready\nexec sleep 86400\n",
         );
         let port = serve_relay(&h.relay).await;
         let descriptor = h.relay.issue(&h.server).expect("issued");
