@@ -26,12 +26,12 @@ export type ActivationId = string
  */
 export type Revision =
   | {
-      contentSha256: ContentSha256
       kind: "installed"
+      contentSha256: ContentSha256
     }
   | {
-      linkGeneration: LinkGeneration
       kind: "dev"
+      linkGeneration: LinkGeneration
     }
 /**
  * The revision's tree hash (its directory name).
@@ -128,6 +128,7 @@ export type AgentDistribution1 =
  */
 export type AgentDistributionGrant =
   | {
+      kind: "npx"
       /**
        * `<name>@<version>`.
        */
@@ -144,9 +145,9 @@ export type AgentDistributionGrant =
        * The `bin` entry to run.
        */
       cmd?: string | null
-      kind: "npx"
     }
   | {
+      kind: "uvx"
       /**
        * `<name>==<version>`.
        */
@@ -163,9 +164,9 @@ export type AgentDistributionGrant =
        * The console script to run.
        */
       cmd?: string | null
-      kind: "uvx"
     }
   | {
+      kind: "binary"
       /**
        * Per platform.
        */
@@ -177,9 +178,9 @@ export type AgentDistributionGrant =
         "windows-aarch64"?: BinaryGrant
         "windows-x86_64"?: BinaryGrant
       }
-      kind: "binary"
     }
   | {
+      kind: "bundled"
       /**
        * The script run with Node.js.
        */
@@ -203,13 +204,13 @@ export type AgentDistributionGrant =
        * Environment variable names.
        */
       envKeys?: string[]
-      kind: "bundled"
     }
 /**
  * How it is obtained and started.
  */
 export type AgentDistributionGrant1 =
   | {
+      kind: "npx"
       /**
        * `<name>@<version>`.
        */
@@ -226,9 +227,9 @@ export type AgentDistributionGrant1 =
        * The `bin` entry to run.
        */
       cmd?: string | null
-      kind: "npx"
     }
   | {
+      kind: "uvx"
       /**
        * `<name>==<version>`.
        */
@@ -245,9 +246,9 @@ export type AgentDistributionGrant1 =
        * The console script to run.
        */
       cmd?: string | null
-      kind: "uvx"
     }
   | {
+      kind: "binary"
       /**
        * Per platform.
        */
@@ -259,9 +260,9 @@ export type AgentDistributionGrant1 =
         "windows-aarch64"?: BinaryGrant
         "windows-x86_64"?: BinaryGrant
       }
-      kind: "binary"
     }
   | {
+      kind: "bundled"
       /**
        * The script run with Node.js.
        */
@@ -285,7 +286,6 @@ export type AgentDistributionGrant1 =
        * Environment variable names.
        */
       envKeys?: string[]
-      kind: "bundled"
     }
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
@@ -361,15 +361,15 @@ export type AutomationTrigger2 = "schedule" | "manual"
  */
 export type CallOutcome =
   | {
+      kind: "ok"
       /**
        * The result, as the extension returned it.
        */
       value: unknown
-      kind: "ok"
     }
   | {
-      error: ExtError
       kind: "error"
+      error: ExtError
     }
 /**
  * The `id` of the request to cancel.
@@ -658,6 +658,7 @@ export type InstanceId2 = string
  */
 export type DeltaChange =
   | {
+      kind: "panelPost"
       activation: ActivationId2
       revision: Revision1
       /**
@@ -674,21 +675,21 @@ export type DeltaChange =
       state?: {
         [k: string]: unknown
       } | null
-      kind: "panelPost"
     }
   | {
+      kind: "statusBar"
       activation: ActivationId3
       revision: Revision2
       item: StatusBarItem
-      kind: "statusBar"
     }
   | {
+      kind: "navBadge"
       activation: ActivationId4
       revision: Revision3
       badge: NavBadge
-      kind: "navBadge"
     }
   | {
+      kind: "activation"
       change: ActivationChange1
       /**
        * The new activation; absent when invalidated.
@@ -702,7 +703,6 @@ export type DeltaChange =
        * Why it was invalidated.
        */
       reason?: RevokeReason | null
-      kind: "activation"
     }
 /**
  * The activation that posted it.
@@ -713,12 +713,12 @@ export type ActivationId2 = string
  */
 export type Revision1 =
   | {
-      contentSha256: ContentSha256
       kind: "installed"
+      contentSha256: ContentSha256
     }
   | {
-      linkGeneration: LinkGeneration
       kind: "dev"
+      linkGeneration: LinkGeneration
     }
 /**
  * The activation that set it.
@@ -729,12 +729,12 @@ export type ActivationId3 = string
  */
 export type Revision2 =
   | {
-      contentSha256: ContentSha256
       kind: "installed"
+      contentSha256: ContentSha256
     }
   | {
-      linkGeneration: LinkGeneration
       kind: "dev"
+      linkGeneration: LinkGeneration
     }
 /**
  * Which side it sits on (from the manifest).
@@ -758,12 +758,12 @@ export type ActivationId4 = string
  */
 export type Revision3 =
   | {
-      contentSha256: ContentSha256
       kind: "installed"
+      contentSha256: ContentSha256
     }
   | {
-      linkGeneration: LinkGeneration
       kind: "dev"
+      linkGeneration: LinkGeneration
     }
 /**
  * The color.
@@ -781,12 +781,12 @@ export type ActivationChange1 = "enabled" | "reloaded" | "invalidated"
  */
 export type Revision4 =
   | {
-      contentSha256: ContentSha256
       kind: "installed"
+      contentSha256: ContentSha256
     }
   | {
-      linkGeneration: LinkGeneration
       kind: "dev"
+      linkGeneration: LinkGeneration
     }
 /**
  * Why an activation is being revoked (logs, and the frontend's activation
@@ -819,12 +819,12 @@ export type ActivationId5 = string
  */
 export type Revision5 =
   | {
-      contentSha256: ContentSha256
       kind: "installed"
+      contentSha256: ContentSha256
     }
   | {
-      linkGeneration: LinkGeneration
       kind: "dev"
+      linkGeneration: LinkGeneration
     }
 /**
  * The frontend's id of the panel, `ext:<instance>:<panel>`.
@@ -904,8 +904,8 @@ export type Origin =
       kind: "cli"
     }
   | {
-      instance: InstanceId4
       kind: "extension"
+      instance: InstanceId4
     }
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
@@ -951,20 +951,21 @@ export type MessageRole = "user" | "assistant" | "system"
  */
 export type MessageBlock =
   | {
+      kind: "text"
       /**
        * The text.
        */
       text: string
-      kind: "text"
     }
   | {
+      kind: "thinking"
       /**
        * The reasoning text.
        */
       text: string
-      kind: "thinking"
     }
   | {
+      kind: "image"
       /**
        * The image's MIME type.
        */
@@ -973,9 +974,9 @@ export type MessageBlock =
        * Where it came from, when it has a URI.
        */
       uri?: string | null
-      kind: "image"
     }
   | {
+      kind: "toolUse"
       /**
        * The agent's id for the call.
        */
@@ -993,9 +994,9 @@ export type MessageBlock =
        * `in_progress`, `completed`, `failed`); absent when unknown.
        */
       status?: string | null
-      kind: "toolUse"
     }
   | {
+      kind: "toolResult"
       /**
        * The id of the call it answers.
        */
@@ -1012,14 +1013,13 @@ export type MessageBlock =
        * The exit code of the command it ran, when recorded.
        */
       exitCode?: number | null
-      kind: "toolResult"
     }
   | {
+      kind: "error"
       /**
        * The error message.
        */
       message: string
-      kind: "error"
     }
 /**
  * What changed.
@@ -1029,6 +1029,7 @@ export type MessageBlock =
  */
 export type DeltaChange1 =
   | {
+      kind: "panelPost"
       activation: ActivationId2
       revision: Revision1
       /**
@@ -1045,21 +1046,21 @@ export type DeltaChange1 =
       state?: {
         [k: string]: unknown
       } | null
-      kind: "panelPost"
     }
   | {
+      kind: "statusBar"
       activation: ActivationId3
       revision: Revision2
       item: StatusBarItem
-      kind: "statusBar"
     }
   | {
+      kind: "navBadge"
       activation: ActivationId4
       revision: Revision3
       badge: NavBadge
-      kind: "navBadge"
     }
   | {
+      kind: "activation"
       change: ActivationChange1
       /**
        * The new activation; absent when invalidated.
@@ -1073,7 +1074,6 @@ export type DeltaChange1 =
        * Why it was invalidated.
        */
       reason?: RevokeReason | null
-      kind: "activation"
     }
 /**
  * Answer of [`route::DEV`].
@@ -1083,6 +1083,7 @@ export type DeltaChange1 =
  */
 export type DevLinkResponse =
   | {
+      kind: "linked"
       instance: InstanceId5
       generation: LinkGeneration1
       /**
@@ -1094,11 +1095,10 @@ export type DevLinkResponse =
        * Whether an installed copy of the same id was paused for the link.
        */
       pausedInstalled: boolean
-      kind: "linked"
     }
   | {
-      preview: ExtensionPreview
       kind: "consentRequired"
+      preview: ExtensionPreview
     }
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
@@ -1119,30 +1119,31 @@ export type RuntimeState =
       kind: "starting"
     }
   | {
+      kind: "running"
       /**
        * The process id, when known.
        */
       pid?: number | null
-      kind: "running"
     }
   | {
+      kind: "restarting"
       /**
        * Which restart, from 1.
        */
       attempt: number
-      kind: "restarting"
     }
   | {
       kind: "stopping"
     }
   | {
+      kind: "errored"
       /**
        * What went wrong.
        */
       message: string
-      kind: "errored"
     }
   | {
+      kind: "needsNode"
       /**
        * The manifest's `runtime.node` range.
        */
@@ -1151,7 +1152,6 @@ export type RuntimeState =
        * The version found, if any.
        */
       found?: string | null
-      kind: "needsNode"
     }
 /**
  * The manifest `id`.
@@ -1217,41 +1217,41 @@ export type ExistingChange = "update" | "replaceSource" | "reinstall"
  */
 export type GrantItem =
   | {
-      capability: Capability1
       kind: "capability"
+      capability: Capability1
     }
   | {
-      event: HookEvent2
       kind: "hook"
+      event: HookEvent2
     }
   | {
-      event: EventName1
       kind: "event"
+      event: EventName1
     }
   | {
-      surface: ExecutionSurface1
       kind: "execution"
+      surface: ExecutionSurface1
     }
   | {
-      /**
-       * Its id.
-       */
-      id: string
       kind: "mcp"
-    }
-  | {
       /**
        * Its id.
        */
       id: string
+    }
+  | {
       kind: "agent"
-    }
-  | {
       /**
        * Its id.
        */
       id: string
+    }
+  | {
       kind: "tool"
+      /**
+       * Its id.
+       */
+      id: string
     }
 /**
  * What an extension declares it will do through Codeg. The host API only
@@ -1387,18 +1387,18 @@ export type ExtensionStatus =
       kind: "stopping"
     }
   | {
-      reason: SuspensionReason
       kind: "suspended"
+      reason: SuspensionReason
     }
   | {
       kind: "tampered"
     }
   | {
+      kind: "needsNewerCodeg"
       /**
        * Its `codeg` range.
        */
       required: string
-      kind: "needsNewerCodeg"
     }
   | {
       kind: "unsupportedPlatform"
@@ -1413,6 +1413,7 @@ export type ExtensionStatus =
       kind: "settingsNeedRepair"
     }
   | {
+      kind: "needsNode"
       /**
        * The required range.
        */
@@ -1421,14 +1422,13 @@ export type ExtensionStatus =
        * The version found, if any.
        */
       found?: string | null
-      kind: "needsNode"
     }
   | {
+      kind: "errored"
       /**
        * The last error.
        */
       message: string
-      kind: "errored"
     }
   | {
       kind: "active"
@@ -1447,11 +1447,11 @@ export type SuspensionReason =
       kind: "approvalWithdrawn"
     }
   | {
+      kind: "advisory"
       /**
        * The advisory's id.
        */
       id: string
-      kind: "advisory"
     }
 /**
  * What the runtime is doing.
@@ -1464,30 +1464,31 @@ export type RuntimeState1 =
       kind: "starting"
     }
   | {
+      kind: "running"
       /**
        * The process id, when known.
        */
       pid?: number | null
-      kind: "running"
     }
   | {
+      kind: "restarting"
       /**
        * Which restart, from 1.
        */
       attempt: number
-      kind: "restarting"
     }
   | {
       kind: "stopping"
     }
   | {
+      kind: "errored"
       /**
        * What went wrong.
        */
       message: string
-      kind: "errored"
     }
   | {
+      kind: "needsNode"
       /**
        * The manifest's `runtime.node` range.
        */
@@ -1496,7 +1497,6 @@ export type RuntimeState1 =
        * The version found, if any.
        */
       found?: string | null
-      kind: "needsNode"
     }
 /**
  * When an extension's process runs (plan §5).
@@ -1516,12 +1516,12 @@ export type UpdateCheck =
       kind: "upToDate"
     }
   | {
+      kind: "available"
       /**
        * Its version, when known.
        */
       version?: PackageVersion | null
       resolved: ResolvedSource
-      kind: "available"
     }
   | {
       kind: "pinned"
@@ -1541,6 +1541,7 @@ export type PackageVersion = string
  */
 export type ResolvedSource =
   | {
+      kind: "srn"
       /**
        * SRN's stable item id (what `/resolve` is asked by).
        */
@@ -1565,9 +1566,9 @@ export type ResolvedSource =
        * `/resolve`'s `stateSha256` for this revision.
        */
       stateSha256?: string | null
-      kind: "srn"
     }
   | {
+      kind: "npm"
       /**
        * The registry it came from.
        */
@@ -1585,9 +1586,9 @@ export type ResolvedSource =
        * `dist.integrity` (SRI, e.g. `sha512-…`).
        */
       integrity: string
-      kind: "npm"
     }
   | {
+      kind: "github"
       /**
        * The host.
        */
@@ -1613,16 +1614,16 @@ export type ResolvedSource =
        * The release asset, when one is used instead of the source.
        */
       asset?: ReleaseAsset | null
-      kind: "github"
     }
   | {
+      kind: "dir"
       /**
        * The absolute path it was copied from.
        */
       path: string
-      kind: "dir"
     }
   | {
+      kind: "archive"
       /**
        * The URL.
        */
@@ -1631,9 +1632,9 @@ export type ResolvedSource =
        * The pinned SHA-256 (given, or computed from the first download).
        */
       sha256?: string | null
-      kind: "archive"
     }
   | {
+      kind: "index"
       /**
        * The index's URL.
        */
@@ -1641,7 +1642,6 @@ export type ResolvedSource =
       id: ExtensionId1
       version: PackageVersion2
       inner: ResolvedSource1
-      kind: "index"
     }
 /**
  * A semantic version (SemVer 2.0), e.g. `1.2.0` or `2.0.0-beta.1`.
@@ -1652,35 +1652,35 @@ export type PackageVersion1 = string
  */
 export type GitRefResolution =
   | {
-      /**
-       * Its name.
-       */
-      name: string
       kind: "defaultBranch"
-    }
-  | {
       /**
        * Its name.
        */
       name: string
+    }
+  | {
       kind: "branch"
-    }
-  | {
       /**
        * Its name.
        */
       name: string
+    }
+  | {
       kind: "tag"
+      /**
+       * Its name.
+       */
+      name: string
     }
   | {
       kind: "commit"
     }
   | {
+      kind: "latestRelease"
       /**
        * The release's tag.
        */
       tag: string
-      kind: "latestRelease"
     }
 /**
  * The entry's id.
@@ -1695,6 +1695,7 @@ export type PackageVersion2 = string
  */
 export type ResolvedSource1 =
   | {
+      kind: "srn"
       /**
        * SRN's stable item id (what `/resolve` is asked by).
        */
@@ -1719,9 +1720,9 @@ export type ResolvedSource1 =
        * `/resolve`'s `stateSha256` for this revision.
        */
       stateSha256?: string | null
-      kind: "srn"
     }
   | {
+      kind: "npm"
       /**
        * The registry it came from.
        */
@@ -1739,9 +1740,9 @@ export type ResolvedSource1 =
        * `dist.integrity` (SRI, e.g. `sha512-…`).
        */
       integrity: string
-      kind: "npm"
     }
   | {
+      kind: "github"
       /**
        * The host.
        */
@@ -1767,16 +1768,16 @@ export type ResolvedSource1 =
        * The release asset, when one is used instead of the source.
        */
       asset?: ReleaseAsset | null
-      kind: "github"
     }
   | {
+      kind: "dir"
       /**
        * The absolute path it was copied from.
        */
       path: string
-      kind: "dir"
     }
   | {
+      kind: "archive"
       /**
        * The URL.
        */
@@ -1785,9 +1786,9 @@ export type ResolvedSource1 =
        * The pinned SHA-256 (given, or computed from the first download).
        */
       sha256?: string | null
-      kind: "archive"
     }
   | {
+      kind: "index"
       /**
        * The index's URL.
        */
@@ -1795,7 +1796,6 @@ export type ResolvedSource1 =
       id: ExtensionId1
       version: PackageVersion2
       inner: ResolvedSource1
-      kind: "index"
     }
 /**
  * The extension's identity, `<publisher>.<name>`.
@@ -1824,6 +1824,7 @@ export type VersionRange1 = string
  */
 export type SourceSpec =
   | {
+      kind: "srn"
       /**
        * `publisher/name`.
        */
@@ -1832,17 +1833,17 @@ export type SourceSpec =
        * A revision, or `None` for the latest.
        */
       revision?: number | null
-      kind: "srn"
     }
   | {
+      kind: "npm"
       /**
        * `name` or `@scope/name`.
        */
       package: string
       selector?: NpmSelector
-      kind: "npm"
     }
   | {
+      kind: "github"
       /**
        * `github.com` or a GitHub Enterprise host.
        */
@@ -1864,16 +1865,16 @@ export type SourceSpec =
        * has a `codeg-extension.zip` asset, the latest release.
        */
       ref?: string | null
-      kind: "github"
     }
   | {
+      kind: "dir"
       /**
        * The path as written.
        */
       path: string
-      kind: "dir"
     }
   | {
+      kind: "archive"
       /**
        * The URL without the `#sha256=` fragment.
        */
@@ -1882,31 +1883,30 @@ export type SourceSpec =
        * Expected SHA-256 of the download (from `#sha256=` or an index).
        */
       sha256?: string | null
-      kind: "archive"
     }
   | {
+      kind: "index"
       /**
        * The index's URL.
        */
       indexUrl: string
       inner: SourceSpec1
       expect: IndexExpectation
-      kind: "index"
     }
 /**
  * Which version.
  */
 export type NpmSelector =
   | {
-      version: PackageVersion4
       kind: "exact"
+      version: PackageVersion4
     }
   | {
+      kind: "tag"
       /**
        * The tag.
        */
       tag: string
-      kind: "tag"
     }
 /**
  * A semantic version (SemVer 2.0), e.g. `1.2.0` or `2.0.0-beta.1`.
@@ -1917,6 +1917,7 @@ export type PackageVersion4 = string
  */
 export type SourceSpec1 =
   | {
+      kind: "srn"
       /**
        * `publisher/name`.
        */
@@ -1925,17 +1926,17 @@ export type SourceSpec1 =
        * A revision, or `None` for the latest.
        */
       revision?: number | null
-      kind: "srn"
     }
   | {
+      kind: "npm"
       /**
        * `name` or `@scope/name`.
        */
       package: string
       selector?: NpmSelector
-      kind: "npm"
     }
   | {
+      kind: "github"
       /**
        * `github.com` or a GitHub Enterprise host.
        */
@@ -1957,16 +1958,16 @@ export type SourceSpec1 =
        * has a `codeg-extension.zip` asset, the latest release.
        */
       ref?: string | null
-      kind: "github"
     }
   | {
+      kind: "dir"
       /**
        * The path as written.
        */
       path: string
-      kind: "dir"
     }
   | {
+      kind: "archive"
       /**
        * The URL without the `#sha256=` fragment.
        */
@@ -1975,16 +1976,15 @@ export type SourceSpec1 =
        * Expected SHA-256 of the download (from `#sha256=` or an index).
        */
       sha256?: string | null
-      kind: "archive"
     }
   | {
+      kind: "index"
       /**
        * The index's URL.
        */
       indexUrl: string
       inner: SourceSpec1
       expect: IndexExpectation
-      kind: "index"
     }
 /**
  * The manifest `id` the package must have.
@@ -2003,11 +2003,11 @@ export type IntegrityView =
       kind: "intact"
     }
   | {
+      kind: "tampered"
       /**
        * What did not match, for people.
        */
       message: string
-      kind: "tampered"
     }
   | {
       kind: "notChecked"
@@ -2027,15 +2027,15 @@ export type ExtensionId4 = string
  */
 export type UpdatePreviewResponse =
   | {
+      kind: "upToDate"
       /**
        * The installed version.
        */
       version: string
-      kind: "upToDate"
     }
   | {
-      staged: InstallPreviewResponse1
       kind: "available"
+      staged: InstallPreviewResponse1
     }
 /**
  * Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens.
@@ -2064,30 +2064,31 @@ export type RuntimeState2 =
       kind: "starting"
     }
   | {
+      kind: "running"
       /**
        * The process id, when known.
        */
       pid?: number | null
-      kind: "running"
     }
   | {
+      kind: "restarting"
       /**
        * Which restart, from 1.
        */
       attempt: number
-      kind: "restarting"
     }
   | {
       kind: "stopping"
     }
   | {
+      kind: "errored"
       /**
        * What went wrong.
        */
       message: string
-      kind: "errored"
     }
   | {
+      kind: "needsNode"
       /**
        * The manifest's `runtime.node` range.
        */
@@ -2096,7 +2097,6 @@ export type RuntimeState2 =
        * The version found, if any.
        */
       found?: string | null
-      kind: "needsNode"
     }
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
@@ -2107,12 +2107,12 @@ export type InstanceId8 = string
  */
 export type SettingsTarget =
   | {
-      record: RecordGeneration
       kind: "installed"
+      record: RecordGeneration
     }
   | {
-      link: LinkGeneration3
       kind: "dev"
+      link: LinkGeneration3
     }
 /**
  * The record generation the form was read at.
@@ -2136,25 +2136,25 @@ export type SettingsProblem =
       kind: "secretInValues"
     }
   | {
-      expected: SettingType1
       kind: "wrongType"
+      expected: SettingType1
     }
   | {
       kind: "notAllowed"
     }
   | {
+      kind: "belowMin"
       /**
        * The minimum.
        */
       min: number
-      kind: "belowMin"
     }
   | {
+      kind: "aboveMax"
       /**
        * The maximum.
        */
       max: number
-      kind: "aboveMax"
     }
   | {
       kind: "required"
@@ -2175,12 +2175,12 @@ export type SettingType1 = "string" | "number" | "integer" | "boolean"
  */
 export type SettingsTarget1 =
   | {
-      record: RecordGeneration
       kind: "installed"
+      record: RecordGeneration
     }
   | {
-      link: LinkGeneration3
       kind: "dev"
+      link: LinkGeneration3
     }
 /**
  * A setting or secret key: 1 to 128 letters, digits, `_`, `.` or `-`.
@@ -2377,8 +2377,8 @@ export type Origin1 =
       kind: "cli"
     }
   | {
-      instance: InstanceId4
       kind: "extension"
+      instance: InstanceId4
     }
 /**
  * Frontend id of an extension panel: `ext:<instance>:<panel>`.
@@ -2405,32 +2405,32 @@ export type ToastTone = "info" | "success" | "warning" | "error"
  */
 export type NotifyTarget =
   | {
+      kind: "conversation"
       /**
        * The conversation's id.
        */
       conversationId: string
-      kind: "conversation"
     }
   | {
+      kind: "task"
       /**
        * The task's id.
        */
       taskId: string
-      kind: "task"
     }
   | {
+      kind: "panel"
       /**
        * The panel's `id` in the manifest.
        */
       panel: string
-      kind: "panel"
     }
   | {
+      kind: "url"
       /**
        * An `http` or `https` URL.
        */
       url: string
-      kind: "url"
     }
 /**
  * The one status a row of the extensions list shows, the most important
@@ -2453,18 +2453,18 @@ export type ExtensionStatus1 =
       kind: "stopping"
     }
   | {
-      reason: SuspensionReason
       kind: "suspended"
+      reason: SuspensionReason
     }
   | {
       kind: "tampered"
     }
   | {
+      kind: "needsNewerCodeg"
       /**
        * Its `codeg` range.
        */
       required: string
-      kind: "needsNewerCodeg"
     }
   | {
       kind: "unsupportedPlatform"
@@ -2479,6 +2479,7 @@ export type ExtensionStatus1 =
       kind: "settingsNeedRepair"
     }
   | {
+      kind: "needsNode"
       /**
        * The required range.
        */
@@ -2487,14 +2488,13 @@ export type ExtensionStatus1 =
        * The version found, if any.
        */
       found?: string | null
-      kind: "needsNode"
     }
   | {
+      kind: "errored"
       /**
        * The last error.
        */
       message: string
-      kind: "errored"
     }
   | {
       kind: "active"
@@ -2525,6 +2525,7 @@ export type FrameRevokeReason1 = "deactivated" | "replaced" | "closed"
  * via the `definition` "FrameWindowMessage".
  */
 export type FrameWindowMessage = {
+  type: "codeg-frame-hello"
   /**
    * The bridge version the frame speaks (1).
    */
@@ -2533,7 +2534,6 @@ export type FrameWindowMessage = {
    * The bootstrap's credential.
    */
   credential: string
-  type: "codeg-frame-hello"
 }
 /**
  * What a GitHub ref turned out to be.
@@ -2543,35 +2543,35 @@ export type FrameWindowMessage = {
  */
 export type GitRefResolution1 =
   | {
-      /**
-       * Its name.
-       */
-      name: string
       kind: "defaultBranch"
-    }
-  | {
       /**
        * Its name.
        */
       name: string
+    }
+  | {
       kind: "branch"
-    }
-  | {
       /**
        * Its name.
        */
       name: string
+    }
+  | {
       kind: "tag"
+      /**
+       * Its name.
+       */
+      name: string
     }
   | {
       kind: "commit"
     }
   | {
+      kind: "latestRelease"
       /**
        * The release's tag.
        */
       tag: string
-      kind: "latestRelease"
     }
 /**
  * What happens when the extension's hook fails, times out or answers
@@ -2672,8 +2672,8 @@ export type Origin2 =
       kind: "cli"
     }
   | {
-      instance: InstanceId4
       kind: "extension"
+      instance: InstanceId4
     }
 /**
  * A prompt, a steer or feedback.
@@ -2705,8 +2705,8 @@ export type Origin3 =
       kind: "cli"
     }
   | {
-      instance: InstanceId4
       kind: "extension"
+      instance: InstanceId4
     }
 /**
  * What kind of attachment.
@@ -2717,13 +2717,14 @@ export type PromptAttachmentKind = "image" | "resource" | "resourceLink"
  */
 export type HostToolCall =
   | {
+      kind: "writeFile"
       /**
        * The file's absolute path, on the machine Codeg's backend runs on.
        */
       path: string
-      kind: "writeFile"
     }
   | {
+      kind: "terminal"
       /**
        * The command.
        */
@@ -2736,7 +2737,6 @@ export type HostToolCall =
        * The directory it runs in, when the agent gave one.
        */
       cwd?: string | null
-      kind: "terminal"
     }
 /**
  * Who started what a hook is about.
@@ -2764,8 +2764,8 @@ export type Origin4 =
       kind: "cli"
     }
   | {
-      instance: InstanceId4
       kind: "extension"
+      instance: InstanceId4
     }
 /**
  * What Codeg is about to do for the agent.
@@ -2775,13 +2775,14 @@ export type Origin4 =
  */
 export type HostToolCall1 =
   | {
+      kind: "writeFile"
       /**
        * The file's absolute path, on the machine Codeg's backend runs on.
        */
       path: string
-      kind: "writeFile"
     }
   | {
+      kind: "terminal"
       /**
        * The command.
        */
@@ -2794,7 +2795,6 @@ export type HostToolCall1 =
        * The directory it runs in, when the agent gave one.
        */
       cwd?: string | null
-      kind: "terminal"
     }
 /**
  * Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens.
@@ -2859,11 +2859,11 @@ export type IntegrityView1 =
       kind: "intact"
     }
   | {
+      kind: "tampered"
       /**
        * What did not match, for people.
        */
       message: string
-      kind: "tampered"
     }
   | {
       kind: "notChecked"
@@ -2977,15 +2977,15 @@ export type NotificationKind1 = "toast" | "system"
  */
 export type NpmSelector1 =
   | {
-      version: PackageVersion4
       kind: "exact"
+      version: PackageVersion4
     }
   | {
+      kind: "tag"
       /**
        * The tag.
        */
       tag: string
-      kind: "tag"
     }
 /**
  * One of Codeg's actions a declarative panel's element can bind
@@ -3075,6 +3075,7 @@ export type RecordGeneration1 = number
  */
 export type ResolvedSource2 =
   | {
+      kind: "srn"
       /**
        * SRN's stable item id (what `/resolve` is asked by).
        */
@@ -3099,9 +3100,9 @@ export type ResolvedSource2 =
        * `/resolve`'s `stateSha256` for this revision.
        */
       stateSha256?: string | null
-      kind: "srn"
     }
   | {
+      kind: "npm"
       /**
        * The registry it came from.
        */
@@ -3119,9 +3120,9 @@ export type ResolvedSource2 =
        * `dist.integrity` (SRI, e.g. `sha512-…`).
        */
       integrity: string
-      kind: "npm"
     }
   | {
+      kind: "github"
       /**
        * The host.
        */
@@ -3147,16 +3148,16 @@ export type ResolvedSource2 =
        * The release asset, when one is used instead of the source.
        */
       asset?: ReleaseAsset | null
-      kind: "github"
     }
   | {
+      kind: "dir"
       /**
        * The absolute path it was copied from.
        */
       path: string
-      kind: "dir"
     }
   | {
+      kind: "archive"
       /**
        * The URL.
        */
@@ -3165,9 +3166,9 @@ export type ResolvedSource2 =
        * The pinned SHA-256 (given, or computed from the first download).
        */
       sha256?: string | null
-      kind: "archive"
     }
   | {
+      kind: "index"
       /**
        * The index's URL.
        */
@@ -3175,7 +3176,6 @@ export type ResolvedSource2 =
       id: ExtensionId1
       version: PackageVersion2
       inner: ResolvedSource1
-      kind: "index"
     }
 /**
  * The answer.
@@ -3208,30 +3208,31 @@ export type RuntimeState3 =
       kind: "starting"
     }
   | {
+      kind: "running"
       /**
        * The process id, when known.
        */
       pid?: number | null
-      kind: "running"
     }
   | {
+      kind: "restarting"
       /**
        * Which restart, from 1.
        */
       attempt: number
-      kind: "restarting"
     }
   | {
       kind: "stopping"
     }
   | {
+      kind: "errored"
       /**
        * What went wrong.
        */
       message: string
-      kind: "errored"
     }
   | {
+      kind: "needsNode"
       /**
        * The manifest's `runtime.node` range.
        */
@@ -3240,7 +3241,6 @@ export type RuntimeState3 =
        * The version found, if any.
        */
       found?: string | null
-      kind: "needsNode"
     }
 /**
  * A setting or secret key: 1 to 128 letters, digits, `_`, `.` or `-`.
@@ -3262,6 +3262,7 @@ export type SettingKey4 = string
  */
 export type SendPromptAttachment =
   | {
+      kind: "image"
       /**
        * Its MIME type, e.g. `image/png`.
        */
@@ -3270,16 +3271,16 @@ export type SendPromptAttachment =
        * Its bytes, base64-encoded.
        */
       data: string
-      kind: "image"
     }
   | {
+      kind: "file"
       /**
        * Absolute, or relative to the conversation's folder.
        */
       path: string
-      kind: "file"
     }
   | {
+      kind: "text"
       /**
        * A name for it, e.g. `issue-123.md`.
        */
@@ -3288,7 +3289,6 @@ export type SendPromptAttachment =
        * The text.
        */
       text: string
-      kind: "text"
     }
 /**
  * Result of `conversations/sendPrompt`.
@@ -3298,13 +3298,14 @@ export type SendPromptAttachment =
  */
 export type SendPromptResult =
   | {
+      kind: "sent"
       /**
        * The id of the user message it became, when known.
        */
       messageId?: string | null
-      kind: "sent"
     }
   | {
+      kind: "denied"
       /**
        * The reason the hook gave.
        */
@@ -3313,7 +3314,6 @@ export type SendPromptResult =
        * The extension that refused.
        */
       extension?: InstanceId1 | null
-      kind: "denied"
     }
 /**
  * Why a session's agent is being started.
@@ -3346,25 +3346,25 @@ export type SettingsProblem1 =
       kind: "secretInValues"
     }
   | {
-      expected: SettingType1
       kind: "wrongType"
+      expected: SettingType1
     }
   | {
       kind: "notAllowed"
     }
   | {
+      kind: "belowMin"
       /**
        * The minimum.
        */
       min: number
-      kind: "belowMin"
     }
   | {
+      kind: "aboveMax"
       /**
        * The maximum.
        */
       max: number
-      kind: "aboveMax"
     }
   | {
       kind: "required"
@@ -3383,20 +3383,21 @@ export type SlashCommandResult =
       kind: "clear"
     }
   | {
-      /**
-       * The text.
-       */
-      text: string
       kind: "insertText"
-    }
-  | {
       /**
        * The text.
        */
       text: string
-      kind: "replaceDraft"
     }
   | {
+      kind: "replaceDraft"
+      /**
+       * The text.
+       */
+      text: string
+    }
+  | {
+      kind: "runCommand"
       /**
        * The command's id.
        */
@@ -3405,14 +3406,13 @@ export type SlashCommandResult =
        * Its arguments.
        */
       args?: unknown
-      kind: "runCommand"
     }
   | {
+      kind: "openPanel"
       /**
        * The panel's id.
        */
       panel: string
-      kind: "openPanel"
     }
 /**
  * Where a slash command is offered.
@@ -3445,11 +3445,11 @@ export type SuspensionReason1 =
       kind: "approvalWithdrawn"
     }
   | {
+      kind: "advisory"
       /**
        * The advisory's id.
        */
       id: string
-      kind: "advisory"
     }
 /**
  * Where a board task stands.
@@ -3505,8 +3505,8 @@ export type ToolRenderResult =
       kind: "omit"
     }
   | {
-      spec: PanelSpec1
       kind: "replace"
+      spec: PanelSpec1
     }
 /**
  * What produced a turn.

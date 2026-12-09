@@ -2100,13 +2100,13 @@
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string",
-              "description": "The text."
-            },
             "kind": {
               "type": "string",
               "const": "text"
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
             }
           },
           "required": [
@@ -2118,13 +2118,13 @@
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string",
-              "description": "The reasoning text."
-            },
             "kind": {
               "type": "string",
               "const": "thinking"
+            },
+            "text": {
+              "type": "string",
+              "description": "The reasoning text."
             }
           },
           "required": [
@@ -2136,6 +2136,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "image"
+            },
             "mimeType": {
               "type": "string",
               "description": "The image's MIME type."
@@ -2146,10 +2150,6 @@
                 "null"
               ],
               "description": "Where it came from, when it has a URI."
-            },
-            "kind": {
-              "type": "string",
-              "const": "image"
             }
           },
           "required": [
@@ -2161,6 +2161,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "toolUse"
+            },
             "toolUseId": {
               "type": [
                 "string",
@@ -2185,10 +2189,6 @@
                 "null"
               ],
               "description": "The call's status as the agent recorded it (`pending`,\n`in_progress`, `completed`, `failed`); absent when unknown."
-            },
-            "kind": {
-              "type": "string",
-              "const": "toolUse"
             }
           },
           "required": [
@@ -2200,6 +2200,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "toolResult"
+            },
             "toolUseId": {
               "type": [
                 "string",
@@ -2225,10 +2229,6 @@
               ],
               "format": "int64",
               "description": "The exit code of the command it ran, when recorded."
-            },
-            "kind": {
-              "type": "string",
-              "const": "toolResult"
             }
           },
           "required": [
@@ -2240,13 +2240,13 @@
         {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "string",
-              "description": "The error message."
-            },
             "kind": {
               "type": "string",
               "const": "error"
+            },
+            "message": {
+              "type": "string",
+              "description": "The error message."
             }
           },
           "required": [
@@ -2354,13 +2354,13 @@
         {
           "type": "object",
           "properties": {
-            "conversationId": {
-              "type": "string",
-              "description": "The conversation's id."
-            },
             "kind": {
               "type": "string",
               "const": "conversation"
+            },
+            "conversationId": {
+              "type": "string",
+              "description": "The conversation's id."
             }
           },
           "required": [
@@ -2372,13 +2372,13 @@
         {
           "type": "object",
           "properties": {
-            "taskId": {
-              "type": "string",
-              "description": "The task's id."
-            },
             "kind": {
               "type": "string",
               "const": "task"
+            },
+            "taskId": {
+              "type": "string",
+              "description": "The task's id."
             }
           },
           "required": [
@@ -2390,13 +2390,13 @@
         {
           "type": "object",
           "properties": {
-            "panel": {
-              "type": "string",
-              "description": "The panel's `id` in the manifest."
-            },
             "kind": {
               "type": "string",
               "const": "panel"
+            },
+            "panel": {
+              "type": "string",
+              "description": "The panel's `id` in the manifest."
             }
           },
           "required": [
@@ -2408,13 +2408,13 @@
         {
           "type": "object",
           "properties": {
-            "url": {
-              "type": "string",
-              "description": "An `http` or `https` URL."
-            },
             "kind": {
               "type": "string",
               "const": "url"
+            },
+            "url": {
+              "type": "string",
+              "description": "An `http` or `https` URL."
             }
           },
           "required": [
@@ -2765,6 +2765,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "image"
+            },
             "mimeType": {
               "type": "string",
               "description": "Its MIME type, e.g. `image/png`."
@@ -2772,10 +2776,6 @@
             "data": {
               "type": "string",
               "description": "Its bytes, base64-encoded."
-            },
-            "kind": {
-              "type": "string",
-              "const": "image"
             }
           },
           "required": [
@@ -2788,13 +2788,13 @@
         {
           "type": "object",
           "properties": {
-            "path": {
-              "type": "string",
-              "description": "Absolute, or relative to the conversation's folder."
-            },
             "kind": {
               "type": "string",
               "const": "file"
+            },
+            "path": {
+              "type": "string",
+              "description": "Absolute, or relative to the conversation's folder."
             }
           },
           "required": [
@@ -2806,6 +2806,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "text"
+            },
             "name": {
               "type": "string",
               "description": "A name for it, e.g. `issue-123.md`."
@@ -2813,10 +2817,6 @@
             "text": {
               "type": "string",
               "description": "The text."
-            },
-            "kind": {
-              "type": "string",
-              "const": "text"
             }
           },
           "required": [
@@ -2859,16 +2859,16 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "sent"
+            },
             "messageId": {
               "type": [
                 "string",
                 "null"
               ],
               "description": "The id of the user message it became, when known."
-            },
-            "kind": {
-              "type": "string",
-              "const": "sent"
             }
           },
           "required": [
@@ -2879,6 +2879,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "denied"
+            },
             "reason": {
               "type": "string",
               "description": "The reason the hook gave."
@@ -2893,10 +2897,6 @@
                 }
               ],
               "description": "The extension that refused."
-            },
-            "kind": {
-              "type": "string",
-              "const": "denied"
             }
           },
           "required": [

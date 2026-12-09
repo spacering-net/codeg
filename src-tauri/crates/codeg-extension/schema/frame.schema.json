@@ -456,6 +456,10 @@
         {
           "type": "object",
           "properties": {
+            "type": {
+              "type": "string",
+              "const": "codeg-frame-hello"
+            },
             "version": {
               "type": "integer",
               "format": "uint32",
@@ -465,10 +469,6 @@
             "credential": {
               "type": "string",
               "description": "The bootstrap's credential."
-            },
-            "type": {
-              "type": "string",
-              "const": "codeg-frame-hello"
             }
           },
           "required": [

@@ -1009,6 +1009,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "npx"
+            },
             "package": {
               "type": "string",
               "description": "`<name>@<version>`."
@@ -1034,10 +1038,6 @@
                 "null"
               ],
               "description": "The `bin` entry to run."
-            },
-            "kind": {
-              "type": "string",
-              "const": "npx"
             }
           },
           "required": [
@@ -1049,6 +1049,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "uvx"
+            },
             "package": {
               "type": "string",
               "description": "`<name>==<version>`."
@@ -1074,10 +1078,6 @@
                 "null"
               ],
               "description": "The console script to run."
-            },
-            "kind": {
-              "type": "string",
-              "const": "uvx"
             }
           },
           "required": [
@@ -1089,6 +1089,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "binary"
+            },
             "platforms": {
               "type": "object",
               "additionalProperties": false,
@@ -1113,10 +1117,6 @@
                 }
               },
               "description": "Per platform."
-            },
-            "kind": {
-              "type": "string",
-              "const": "binary"
             }
           },
           "required": [
@@ -1128,6 +1128,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "bundled"
+            },
             "node": {
               "type": [
                 "string",
@@ -1174,10 +1178,6 @@
                 "type": "string"
               },
               "description": "Environment variable names."
-            },
-            "kind": {
-              "type": "string",
-              "const": "bundled"
             }
           },
           "required": [
@@ -1613,12 +1613,12 @@
         {
           "type": "object",
           "properties": {
-            "value": {
-              "description": "The result, as the extension returned it."
-            },
             "kind": {
               "type": "string",
               "const": "ok"
+            },
+            "value": {
+              "description": "The result, as the extension returned it."
             }
           },
           "required": [
@@ -1630,13 +1630,13 @@
         {
           "type": "object",
           "properties": {
-            "error": {
-              "$ref": "#/$defs/ExtError",
-              "description": "The JSON-RPC error."
-            },
             "kind": {
               "type": "string",
               "const": "error"
+            },
+            "error": {
+              "$ref": "#/$defs/ExtError",
+              "description": "The JSON-RPC error."
             }
           },
           "required": [
@@ -2289,6 +2289,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "panelPost"
+            },
             "activation": {
               "$ref": "#/$defs/ActivationId",
               "description": "The activation that posted it."
@@ -2319,10 +2323,6 @@
               ],
               "additionalProperties": true,
               "description": "The panel's whole state after the change, when it changed."
-            },
-            "kind": {
-              "type": "string",
-              "const": "panelPost"
             }
           },
           "required": [
@@ -2336,6 +2336,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "statusBar"
+            },
             "activation": {
               "$ref": "#/$defs/ActivationId",
               "description": "The activation that set it."
@@ -2347,10 +2351,6 @@
             "item": {
               "$ref": "#/$defs/StatusBarItem",
               "description": "The item now."
-            },
-            "kind": {
-              "type": "string",
-              "const": "statusBar"
             }
           },
           "required": [
@@ -2364,6 +2364,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "navBadge"
+            },
             "activation": {
               "$ref": "#/$defs/ActivationId",
               "description": "The activation that set it."
@@ -2375,10 +2379,6 @@
             "badge": {
               "$ref": "#/$defs/NavBadge",
               "description": "The badge now."
-            },
-            "kind": {
-              "type": "string",
-              "const": "navBadge"
             }
           },
           "required": [
@@ -2392,6 +2392,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "activation"
+            },
             "change": {
               "$ref": "#/$defs/ActivationChange",
               "description": "What happened."
@@ -2428,10 +2432,6 @@
                 }
               ],
               "description": "Why it was invalidated."
-            },
-            "kind": {
-              "type": "string",
-              "const": "activation"
             }
           },
           "required": [
@@ -2448,6 +2448,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "linked"
+            },
             "instance": {
               "$ref": "#/$defs/InstanceId",
               "description": "`dev:<id>`."
@@ -2474,10 +2478,6 @@
             "pausedInstalled": {
               "type": "boolean",
               "description": "Whether an installed copy of the same id was paused for the link."
-            },
-            "kind": {
-              "type": "string",
-              "const": "linked"
             }
           },
           "required": [
@@ -2492,13 +2492,13 @@
         {
           "type": "object",
           "properties": {
-            "preview": {
-              "$ref": "#/$defs/ExtensionPreview",
-              "description": "What the user consents to."
-            },
             "kind": {
               "type": "string",
               "const": "consentRequired"
+            },
+            "preview": {
+              "$ref": "#/$defs/ExtensionPreview",
+              "description": "What the user consents to."
             }
           },
           "required": [
@@ -3391,13 +3391,13 @@
         {
           "type": "object",
           "properties": {
-            "reason": {
-              "$ref": "#/$defs/SuspensionReason",
-              "description": "Why."
-            },
             "kind": {
               "type": "string",
               "const": "suspended"
+            },
+            "reason": {
+              "$ref": "#/$defs/SuspensionReason",
+              "description": "Why."
             }
           },
           "required": [
@@ -3422,13 +3422,13 @@
         {
           "type": "object",
           "properties": {
-            "required": {
-              "type": "string",
-              "description": "Its `codeg` range."
-            },
             "kind": {
               "type": "string",
               "const": "needsNewerCodeg"
+            },
+            "required": {
+              "type": "string",
+              "description": "Its `codeg` range."
             }
           },
           "required": [
@@ -3492,6 +3492,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "needsNode"
+            },
             "required": {
               "type": "string",
               "description": "The required range."
@@ -3502,10 +3506,6 @@
                 "null"
               ],
               "description": "The version found, if any."
-            },
-            "kind": {
-              "type": "string",
-              "const": "needsNode"
             }
           },
           "required": [
@@ -3517,13 +3517,13 @@
         {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "string",
-              "description": "The last error."
-            },
             "kind": {
               "type": "string",
               "const": "errored"
+            },
+            "message": {
+              "type": "string",
+              "description": "The last error."
             }
           },
           "required": [
@@ -3876,13 +3876,13 @@
         {
           "type": "object",
           "properties": {
-            "name": {
-              "type": "string",
-              "description": "Its name."
-            },
             "kind": {
               "type": "string",
               "const": "defaultBranch"
+            },
+            "name": {
+              "type": "string",
+              "description": "Its name."
             }
           },
           "required": [
@@ -3894,13 +3894,13 @@
         {
           "type": "object",
           "properties": {
-            "name": {
-              "type": "string",
-              "description": "Its name."
-            },
             "kind": {
               "type": "string",
               "const": "branch"
+            },
+            "name": {
+              "type": "string",
+              "description": "Its name."
             }
           },
           "required": [
@@ -3912,13 +3912,13 @@
         {
           "type": "object",
           "properties": {
-            "name": {
-              "type": "string",
-              "description": "Its name."
-            },
             "kind": {
               "type": "string",
               "const": "tag"
+            },
+            "name": {
+              "type": "string",
+              "description": "Its name."
             }
           },
           "required": [
@@ -3943,13 +3943,13 @@
         {
           "type": "object",
           "properties": {
-            "tag": {
-              "type": "string",
-              "description": "The release's tag."
-            },
             "kind": {
               "type": "string",
               "const": "latestRelease"
+            },
+            "tag": {
+              "type": "string",
+              "description": "The release's tag."
             }
           },
           "required": [
@@ -4033,13 +4033,13 @@
         {
           "type": "object",
           "properties": {
-            "capability": {
-              "$ref": "#/$defs/Capability",
-              "description": "Which."
-            },
             "kind": {
               "type": "string",
               "const": "capability"
+            },
+            "capability": {
+              "$ref": "#/$defs/Capability",
+              "description": "Which."
             }
           },
           "required": [
@@ -4051,13 +4051,13 @@
         {
           "type": "object",
           "properties": {
-            "event": {
-              "$ref": "#/$defs/HookEvent",
-              "description": "Which."
-            },
             "kind": {
               "type": "string",
               "const": "hook"
+            },
+            "event": {
+              "$ref": "#/$defs/HookEvent",
+              "description": "Which."
             }
           },
           "required": [
@@ -4069,13 +4069,13 @@
         {
           "type": "object",
           "properties": {
-            "event": {
-              "$ref": "#/$defs/EventName",
-              "description": "Which."
-            },
             "kind": {
               "type": "string",
               "const": "event"
+            },
+            "event": {
+              "$ref": "#/$defs/EventName",
+              "description": "Which."
             }
           },
           "required": [
@@ -4087,13 +4087,13 @@
         {
           "type": "object",
           "properties": {
-            "surface": {
-              "$ref": "#/$defs/ExecutionSurface",
-              "description": "Which."
-            },
             "kind": {
               "type": "string",
               "const": "execution"
+            },
+            "surface": {
+              "$ref": "#/$defs/ExecutionSurface",
+              "description": "Which."
             }
           },
           "required": [
@@ -4105,13 +4105,13 @@
         {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "string",
-              "description": "Its id."
-            },
             "kind": {
               "type": "string",
               "const": "mcp"
+            },
+            "id": {
+              "type": "string",
+              "description": "Its id."
             }
           },
           "required": [
@@ -4123,13 +4123,13 @@
         {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "string",
-              "description": "Its id."
-            },
             "kind": {
               "type": "string",
               "const": "agent"
+            },
+            "id": {
+              "type": "string",
+              "description": "Its id."
             }
           },
           "required": [
@@ -4141,13 +4141,13 @@
         {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "string",
-              "description": "Its id."
-            },
             "kind": {
               "type": "string",
               "const": "tool"
+            },
+            "id": {
+              "type": "string",
+              "description": "Its id."
             }
           },
           "required": [
@@ -4705,13 +4705,13 @@
         {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "string",
-              "description": "What did not match, for people."
-            },
             "kind": {
               "type": "string",
               "const": "tampered"
+            },
+            "message": {
+              "type": "string",
+              "description": "What did not match, for people."
             }
           },
           "required": [
@@ -5465,13 +5465,13 @@
         {
           "type": "object",
           "properties": {
-            "conversationId": {
-              "type": "string",
-              "description": "The conversation's id."
-            },
             "kind": {
               "type": "string",
               "const": "conversation"
+            },
+            "conversationId": {
+              "type": "string",
+              "description": "The conversation's id."
             }
           },
           "required": [
@@ -5483,13 +5483,13 @@
         {
           "type": "object",
           "properties": {
-            "taskId": {
-              "type": "string",
-              "description": "The task's id."
-            },
             "kind": {
               "type": "string",
               "const": "task"
+            },
+            "taskId": {
+              "type": "string",
+              "description": "The task's id."
             }
           },
           "required": [
@@ -5501,13 +5501,13 @@
         {
           "type": "object",
           "properties": {
-            "panel": {
-              "type": "string",
-              "description": "The panel's `id` in the manifest."
-            },
             "kind": {
               "type": "string",
               "const": "panel"
+            },
+            "panel": {
+              "type": "string",
+              "description": "The panel's `id` in the manifest."
             }
           },
           "required": [
@@ -5519,13 +5519,13 @@
         {
           "type": "object",
           "properties": {
-            "url": {
-              "type": "string",
-              "description": "An `http` or `https` URL."
-            },
             "kind": {
               "type": "string",
               "const": "url"
+            },
+            "url": {
+              "type": "string",
+              "description": "An `http` or `https` URL."
             }
           },
           "required": [
@@ -5567,13 +5567,13 @@
         {
           "type": "object",
           "properties": {
-            "version": {
-              "$ref": "#/$defs/PackageVersion",
-              "description": "The version."
-            },
             "kind": {
               "type": "string",
               "const": "exact"
+            },
+            "version": {
+              "$ref": "#/$defs/PackageVersion",
+              "description": "The version."
             }
           },
           "required": [
@@ -5585,13 +5585,13 @@
         {
           "type": "object",
           "properties": {
-            "tag": {
-              "type": "string",
-              "description": "The tag."
-            },
             "kind": {
               "type": "string",
               "const": "tag"
+            },
+            "tag": {
+              "type": "string",
+              "description": "The tag."
             }
           },
           "required": [
@@ -5957,6 +5957,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "srn"
+            },
             "itemId": {
               "type": "string",
               "description": "SRN's stable item id (what `/resolve` is asked by)."
@@ -5988,10 +5992,6 @@
                 "null"
               ],
               "description": "`/resolve`'s `stateSha256` for this revision."
-            },
-            "kind": {
-              "type": "string",
-              "const": "srn"
             }
           },
           "required": [
@@ -6006,6 +6006,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "npm"
+            },
             "registry": {
               "type": "string",
               "description": "The registry it came from."
@@ -6025,10 +6029,6 @@
             "integrity": {
               "type": "string",
               "description": "`dist.integrity` (SRI, e.g. `sha512-…`)."
-            },
-            "kind": {
-              "type": "string",
-              "const": "npm"
             }
           },
           "required": [
@@ -6044,6 +6044,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "github"
+            },
             "host": {
               "type": "string",
               "description": "The host."
@@ -6081,10 +6085,6 @@
                 }
               ],
               "description": "The release asset, when one is used instead of the source."
-            },
-            "kind": {
-              "type": "string",
-              "const": "github"
             }
           },
           "required": [
@@ -6100,13 +6100,13 @@
         {
           "type": "object",
           "properties": {
-            "path": {
-              "type": "string",
-              "description": "The absolute path it was copied from."
-            },
             "kind": {
               "type": "string",
               "const": "dir"
+            },
+            "path": {
+              "type": "string",
+              "description": "The absolute path it was copied from."
             }
           },
           "required": [
@@ -6118,6 +6118,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "archive"
+            },
             "url": {
               "type": "string",
               "description": "The URL."
@@ -6128,10 +6132,6 @@
                 "null"
               ],
               "description": "The pinned SHA-256 (given, or computed from the first download)."
-            },
-            "kind": {
-              "type": "string",
-              "const": "archive"
             }
           },
           "required": [
@@ -6143,6 +6143,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "index"
+            },
             "indexUrl": {
               "type": "string",
               "description": "The index's URL."
@@ -6158,10 +6162,6 @@
             "inner": {
               "$ref": "#/$defs/ResolvedSource",
               "description": "What the entry's source resolved to."
-            },
-            "kind": {
-              "type": "string",
-              "const": "index"
             }
           },
           "required": [
@@ -6181,13 +6181,13 @@
         {
           "type": "object",
           "properties": {
-            "contentSha256": {
-              "$ref": "#/$defs/ContentSha256",
-              "description": "The revision's tree hash (its directory name)."
-            },
             "kind": {
               "type": "string",
               "const": "installed"
+            },
+            "contentSha256": {
+              "$ref": "#/$defs/ContentSha256",
+              "description": "The revision's tree hash (its directory name)."
             }
           },
           "required": [
@@ -6199,13 +6199,13 @@
         {
           "type": "object",
           "properties": {
-            "linkGeneration": {
-              "$ref": "#/$defs/LinkGeneration",
-              "description": "The link's generation."
-            },
             "kind": {
               "type": "string",
               "const": "dev"
+            },
+            "linkGeneration": {
+              "$ref": "#/$defs/LinkGeneration",
+              "description": "The link's generation."
             }
           },
           "required": [
@@ -6375,6 +6375,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "running"
+            },
             "pid": {
               "type": [
                 "integer",
@@ -6383,10 +6387,6 @@
               "format": "uint32",
               "minimum": 0,
               "description": "The process id, when known."
-            },
-            "kind": {
-              "type": "string",
-              "const": "running"
             }
           },
           "required": [
@@ -6397,15 +6397,15 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "restarting"
+            },
             "attempt": {
               "type": "integer",
               "format": "uint32",
               "minimum": 0,
               "description": "Which restart, from 1."
-            },
-            "kind": {
-              "type": "string",
-              "const": "restarting"
             }
           },
           "required": [
@@ -6430,13 +6430,13 @@
         {
           "type": "object",
           "properties": {
-            "message": {
-              "type": "string",
-              "description": "What went wrong."
-            },
             "kind": {
               "type": "string",
               "const": "errored"
+            },
+            "message": {
+              "type": "string",
+              "description": "What went wrong."
             }
           },
           "required": [
@@ -6448,6 +6448,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "needsNode"
+            },
             "required": {
               "type": "string",
               "description": "The manifest's `runtime.node` range."
@@ -6458,10 +6462,6 @@
                 "null"
               ],
               "description": "The version found, if any."
-            },
-            "kind": {
-              "type": "string",
-              "const": "needsNode"
             }
           },
           "required": [
@@ -6717,13 +6717,13 @@
         {
           "type": "object",
           "properties": {
-            "expected": {
-              "$ref": "#/$defs/SettingType",
-              "description": "The field's type."
-            },
             "kind": {
               "type": "string",
               "const": "wrongType"
+            },
+            "expected": {
+              "$ref": "#/$defs/SettingType",
+              "description": "The field's type."
             }
           },
           "required": [
@@ -6748,13 +6748,13 @@
         {
           "type": "object",
           "properties": {
-            "min": {
-              "type": "number",
-              "description": "The minimum."
-            },
             "kind": {
               "type": "string",
               "const": "belowMin"
+            },
+            "min": {
+              "type": "number",
+              "description": "The minimum."
             }
           },
           "required": [
@@ -6766,13 +6766,13 @@
         {
           "type": "object",
           "properties": {
-            "max": {
-              "type": "number",
-              "description": "The maximum."
-            },
             "kind": {
               "type": "string",
               "const": "aboveMax"
+            },
+            "max": {
+              "type": "number",
+              "description": "The maximum."
             }
           },
           "required": [
@@ -6843,13 +6843,13 @@
         {
           "type": "object",
           "properties": {
-            "record": {
-              "$ref": "#/$defs/RecordGeneration",
-              "description": "The record generation the form was read at."
-            },
             "kind": {
               "type": "string",
               "const": "installed"
+            },
+            "record": {
+              "$ref": "#/$defs/RecordGeneration",
+              "description": "The record generation the form was read at."
             }
           },
           "required": [
@@ -6861,13 +6861,13 @@
         {
           "type": "object",
           "properties": {
-            "link": {
-              "$ref": "#/$defs/LinkGeneration",
-              "description": "The link generation the form was read at."
-            },
             "kind": {
               "type": "string",
               "const": "dev"
+            },
+            "link": {
+              "$ref": "#/$defs/LinkGeneration",
+              "description": "The link generation the form was read at."
             }
           },
           "required": [
@@ -7062,13 +7062,13 @@
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string",
-              "description": "The text."
-            },
             "kind": {
               "type": "string",
               "const": "insertText"
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
             }
           },
           "required": [
@@ -7080,13 +7080,13 @@
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string",
-              "description": "The text."
-            },
             "kind": {
               "type": "string",
               "const": "replaceDraft"
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
             }
           },
           "required": [
@@ -7098,16 +7098,16 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "runCommand"
+            },
             "command": {
               "type": "string",
               "description": "The command's id."
             },
             "args": {
               "description": "Its arguments."
-            },
-            "kind": {
-              "type": "string",
-              "const": "runCommand"
             }
           },
           "required": [
@@ -7119,13 +7119,13 @@
         {
           "type": "object",
           "properties": {
-            "panel": {
-              "type": "string",
-              "description": "The panel's id."
-            },
             "kind": {
               "type": "string",
               "const": "openPanel"
+            },
+            "panel": {
+              "type": "string",
+              "description": "The panel's id."
             }
           },
           "required": [
@@ -7162,6 +7162,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "srn"
+            },
             "itemRef": {
               "type": "string",
               "description": "`publisher/name`."
@@ -7174,10 +7178,6 @@
               "format": "uint64",
               "minimum": 0,
               "description": "A revision, or `None` for the latest."
-            },
-            "kind": {
-              "type": "string",
-              "const": "srn"
             }
           },
           "required": [
@@ -7189,6 +7189,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "npm"
+            },
             "package": {
               "type": "string",
               "description": "`name` or `@scope/name`."
@@ -7200,10 +7204,6 @@
                 "kind": "tag",
                 "tag": "latest"
               }
-            },
-            "kind": {
-              "type": "string",
-              "const": "npm"
             }
           },
           "required": [
@@ -7215,6 +7215,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "github"
+            },
             "host": {
               "type": "string",
               "description": "`github.com` or a GitHub Enterprise host."
@@ -7240,10 +7244,6 @@
                 "null"
               ],
               "description": "A branch, tag or commit; `None` for the default branch or, when it\nhas a `codeg-extension.zip` asset, the latest release."
-            },
-            "kind": {
-              "type": "string",
-              "const": "github"
             }
           },
           "required": [
@@ -7257,13 +7257,13 @@
         {
           "type": "object",
           "properties": {
-            "path": {
-              "type": "string",
-              "description": "The path as written."
-            },
             "kind": {
               "type": "string",
               "const": "dir"
+            },
+            "path": {
+              "type": "string",
+              "description": "The path as written."
             }
           },
           "required": [
@@ -7275,6 +7275,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "archive"
+            },
             "url": {
               "type": "string",
               "description": "The URL without the `#sha256=` fragment."
@@ -7285,10 +7289,6 @@
                 "null"
               ],
               "description": "Expected SHA-256 of the download (from `#sha256=` or an index)."
-            },
-            "kind": {
-              "type": "string",
-              "const": "archive"
             }
           },
           "required": [
@@ -7300,6 +7300,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "index"
+            },
             "indexUrl": {
               "type": "string",
               "description": "The index's URL."
@@ -7311,10 +7315,6 @@
             "expect": {
               "$ref": "#/$defs/IndexExpectation",
               "description": "What the entry promises."
-            },
-            "kind": {
-              "type": "string",
-              "const": "index"
             }
           },
           "required": [
@@ -7556,13 +7556,13 @@
         {
           "type": "object",
           "properties": {
-            "id": {
-              "type": "string",
-              "description": "The advisory's id."
-            },
             "kind": {
               "type": "string",
               "const": "advisory"
+            },
+            "id": {
+              "type": "string",
+              "description": "The advisory's id."
             }
           },
           "required": [
@@ -8014,13 +8014,13 @@
         {
           "type": "object",
           "properties": {
-            "spec": {
-              "$ref": "#/$defs/PanelSpec",
-              "description": "The spec."
-            },
             "kind": {
               "type": "string",
               "const": "replace"
+            },
+            "spec": {
+              "$ref": "#/$defs/PanelSpec",
+              "description": "The spec."
             }
           },
           "required": [
@@ -8098,6 +8098,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "available"
+            },
             "version": {
               "anyOf": [
                 {
@@ -8112,10 +8116,6 @@
             "resolved": {
               "$ref": "#/$defs/ResolvedSource",
               "description": "What it resolves to now."
-            },
-            "kind": {
-              "type": "string",
-              "const": "available"
             }
           },
           "required": [
@@ -8158,13 +8158,13 @@
         {
           "type": "object",
           "properties": {
-            "version": {
-              "type": "string",
-              "description": "The installed version."
-            },
             "kind": {
               "type": "string",
               "const": "upToDate"
+            },
+            "version": {
+              "type": "string",
+              "description": "The installed version."
             }
           },
           "required": [
@@ -8176,13 +8176,13 @@
         {
           "type": "object",
           "properties": {
-            "staged": {
-              "$ref": "#/$defs/InstallPreviewResponse",
-              "description": "The staged preview."
-            },
             "kind": {
               "type": "string",
               "const": "available"
+            },
+            "staged": {
+              "$ref": "#/$defs/InstallPreviewResponse",
+              "description": "The staged preview."
             }
           },
           "required": [

@@ -2093,13 +2093,13 @@
         {
           "type": "object",
           "properties": {
-            "path": {
-              "type": "string",
-              "description": "The file's absolute path, on the machine Codeg's backend runs on."
-            },
             "kind": {
               "type": "string",
               "const": "writeFile"
+            },
+            "path": {
+              "type": "string",
+              "description": "The file's absolute path, on the machine Codeg's backend runs on."
             }
           },
           "required": [
@@ -2111,6 +2111,10 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "terminal"
+            },
             "command": {
               "type": "string",
               "description": "The command."
@@ -2129,10 +2133,6 @@
                 "null"
               ],
               "description": "The directory it runs in, when the agent gave one."
-            },
-            "kind": {
-              "type": "string",
-              "const": "terminal"
             }
           },
           "required": [
@@ -2664,13 +2664,13 @@
         {
           "type": "object",
           "properties": {
-            "instance": {
-              "$ref": "#/$defs/InstanceId",
-              "description": "Which extension (`dev:` prefixed for a linked development folder)."
-            },
             "kind": {
               "type": "string",
               "const": "extension"
+            },
+            "instance": {
+              "$ref": "#/$defs/InstanceId",
+              "description": "Which extension (`dev:` prefixed for a linked development folder)."
             }
           },
           "required": [
@@ -3653,13 +3653,13 @@
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string",
-              "description": "The text."
-            },
             "kind": {
               "type": "string",
               "const": "insertText"
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
             }
           },
           "required": [
@@ -3671,13 +3671,13 @@
         {
           "type": "object",
           "properties": {
-            "text": {
-              "type": "string",
-              "description": "The text."
-            },
             "kind": {
               "type": "string",
               "const": "replaceDraft"
+            },
+            "text": {
+              "type": "string",
+              "description": "The text."
             }
           },
           "required": [
@@ -3689,16 +3689,16 @@
         {
           "type": "object",
           "properties": {
+            "kind": {
+              "type": "string",
+              "const": "runCommand"
+            },
             "command": {
               "type": "string",
               "description": "The command's id."
             },
             "args": {
               "description": "Its arguments."
-            },
-            "kind": {
-              "type": "string",
-              "const": "runCommand"
             }
           },
           "required": [
@@ -3710,13 +3710,13 @@
         {
           "type": "object",
           "properties": {
-            "panel": {
-              "type": "string",
-              "description": "The panel's id."
-            },
             "kind": {
               "type": "string",
               "const": "openPanel"
+            },
+            "panel": {
+              "type": "string",
+              "description": "The panel's id."
             }
           },
           "required": [
@@ -4181,13 +4181,13 @@
         {
           "type": "object",
           "properties": {
-            "spec": {
-              "$ref": "#/$defs/PanelSpec",
-              "description": "The spec."
-            },
             "kind": {
               "type": "string",
               "const": "replace"
+            },
+            "spec": {
+              "$ref": "#/$defs/PanelSpec",
+              "description": "The spec."
             }
           },
           "required": [
