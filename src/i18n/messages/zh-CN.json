@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "去确认",
-        "repair": "去修复",
+        "repair": "去设置",
         "restart": "重启",
         "reinstall": "重装",
         "update": "更新"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "不支持这个平台",
         "pausedForDevLink": "已暂停 · 本地开发链接中",
         "disabled": "已停用",
-        "settingsNeedRepair": "设置需要修复",
+        "settingsNeedRepair": "填写设置后即可使用",
         "needsNode": "需要 Node.js {required}",
         "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
         "errored": "出错：{message}",
-        "unknown": "未知状态"
+        "unknown": "未知状态",
+        "on": "已启用"
       },
       "runtime": {
-        "notRunning": "未运行",
+        "notRunning": "待命，用到时启动",
         "starting": "正在启动…",
         "running": "运行中",
         "restarting": "正在重启（第 {attempt} 次）",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "终端配色「{title}」",
           "quickMessage": "快捷消息「{title}」",
           "automation": "自动化模板「{title}」",
-          "settings": "设置 {count} 项"
+          "settings": "设置 {count} 项",
+          "darkOnly": "仅深色模式",
+          "lightOnly": "仅浅色模式"
         },
         "more": "其他",
         "settingsLabel": "设置",
@@ -14098,7 +14101,7 @@
           "title": "来源",
           "from": "现在",
           "to": "换成",
-          "keeps": "数据目录、设置和设置里的密钥都保留。保留的设置先按新版本的 schema 校验，通不过又没法迁移时，扩展停在「设置需要修复」。"
+          "keeps": "数据目录、设置和设置里的密钥都保留。保留的设置先按新版本的 schema 校验，通不过又没法迁移时，扩展会等你重新填写设置后再启用。"
         },
         "versionChange": "版本 {from} → {to}",
         "agreeAgain": "需要你重新同意：权限或代码有变化。不同意就保持现在的版本。",
@@ -14121,7 +14124,8 @@
         },
         "installed": "已安装 {title}",
         "updated": "{title} 已更新到 {version}",
-        "settingsNeedRepair": "{title} 的设置需要修复，修好后才会启用"
+        "settingsNeedRepair": "已安装 {title}，填写设置后即可使用",
+        "updatedNeedsSettings": "{title} 已更新到 {version}，补全设置后即可继续使用"
       },
       "uninstall": {
         "title": "卸载 {title}？",
@@ -14136,7 +14140,8 @@
         "title": "{title} · 设置",
         "autoAnswer": "自动应答权限",
         "autoAnswerHint": "允许这个扩展替你应答 agent 的权限请求（钩子和 permissions/respond 都算）。关掉后它的决定一律不生效，请求照常交给你。由 Codeg 提供。",
-        "autoAnswerFailed": "更改自动应答权限失败"
+        "autoAnswerFailed": "更改自动应答权限失败",
+        "noOtherSettings": "没有其他设置项。"
       },
       "logs": {
         "title": "日志 · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "在 设置 › 通用 里打开「实验性：扩展」后才能安装扩展。",
         "catalogOff": "这个 Codeg 上只关闭了官方扩展中心。索引、npm、GitHub、链接或本机目录里的扩展仍可安装。",
         "searchLabel": "在这个索引里搜索",
-        "searchPlaceholder": "搜索这个索引里的扩展"
+        "searchPlaceholder": "搜索这个索引里的扩展",
+        "manage": "管理"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "重试",
       "noSettings": "这个扩展没有设置项。",
       "repair": {
-        "title": "设置需要修复",
-        "hint": "改好下面的字段并保存。设置符合要求后扩展会重新启用。"
+        "title": "完成设置",
+        "hint": "填好下面的字段并保存，设置完整后扩展就会启用。"
       },
       "issueAt": "{key}：{message}",
       "changed": "打开表单后设置有变化。表单已换成当前的设置，请核对后再保存。",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "保存",
         "reset": "恢复默认",
-        "cancel": "取消"
+        "cancel": "取消",
+        "close": "关闭"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "终端里文字和背景使用的颜色。扩展可以添加配色。",
         "label": "终端配色",
         "follow": "跟随界面主题"
-      }
+      },
+      "darkOnly": "仅深色",
+      "lightOnly": "仅浅色",
+      "darkOnlyHint": "「{title}」只有深色样式，浅色模式下使用 Codeg 默认配色。",
+      "lightOnlyHint": "「{title}」只有浅色样式，深色模式下使用 Codeg 默认配色。",
+      "switchToDark": "切换到深色模式",
+      "switchToLight": "切换到浅色模式"
     },
     "X3": {
       "sentBy": "由扩展 {name} 发送",

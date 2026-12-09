@@ -7,7 +7,13 @@
       "sectionDescription": "The colors the terminal draws text and its background in. Extensions can add color schemes.",
       "label": "Terminal color scheme",
       "follow": "Follow the interface theme"
-    }
+    },
+    "darkOnly": "Dark only",
+    "lightOnly": "Light only",
+    "darkOnlyHint": "{title} styles dark mode only. In light mode, Codeg's own colors are used.",
+    "lightOnlyHint": "{title} styles light mode only. In dark mode, Codeg's own colors are used.",
+    "switchToDark": "Switch to dark mode",
+    "switchToLight": "Switch to light mode"
   },
   "zh-CN": {
     "fromExtension": "来自扩展",
@@ -17,7 +23,13 @@
       "sectionDescription": "终端里文字和背景使用的颜色。扩展可以添加配色。",
       "label": "终端配色",
       "follow": "跟随界面主题"
-    }
+    },
+    "darkOnly": "仅深色",
+    "lightOnly": "仅浅色",
+    "darkOnlyHint": "「{title}」只有深色样式，浅色模式下使用 Codeg 默认配色。",
+    "lightOnlyHint": "「{title}」只有浅色样式，深色模式下使用 Codeg 默认配色。",
+    "switchToDark": "切换到深色模式",
+    "switchToLight": "切换到浅色模式"
   },
   "zh-TW": {
     "fromExtension": "來自擴充",
@@ -27,7 +39,13 @@
       "sectionDescription": "終端機裡文字和背景使用的顏色。擴充可以加入配色。",
       "label": "終端機配色",
       "follow": "跟隨介面主題"
-    }
+    },
+    "darkOnly": "僅深色",
+    "lightOnly": "僅淺色",
+    "darkOnlyHint": "「{title}」只有深色樣式，淺色模式下使用 Codeg 預設配色。",
+    "lightOnlyHint": "「{title}」只有淺色樣式，深色模式下使用 Codeg 預設配色。",
+    "switchToDark": "切換到深色模式",
+    "switchToLight": "切換到淺色模式"
   },
   "ja": {
     "fromExtension": "拡張機能から",
@@ -37,7 +55,13 @@
       "sectionDescription": "ターミナルの文字と背景の色です。拡張機能で配色を追加できます。",
       "label": "ターミナルの配色",
       "follow": "インターフェースのテーマに合わせる"
-    }
+    },
+    "darkOnly": "ダークのみ",
+    "lightOnly": "ライトのみ",
+    "darkOnlyHint": "「{title}」はダークモード用のテーマです。ライトモードでは Codeg 標準の配色になります。",
+    "lightOnlyHint": "「{title}」はライトモード用のテーマです。ダークモードでは Codeg 標準の配色になります。",
+    "switchToDark": "ダークモードにする",
+    "switchToLight": "ライトモードにする"
   },
   "ko": {
     "fromExtension": "확장에서",
@@ -47,7 +71,13 @@
       "sectionDescription": "터미널의 글자와 배경에 쓰는 색입니다. 확장으로 색 구성을 추가할 수 있습니다.",
       "label": "터미널 색 구성",
       "follow": "인터페이스 테마 따르기"
-    }
+    },
+    "darkOnly": "다크 전용",
+    "lightOnly": "라이트 전용",
+    "darkOnlyHint": "“{title}”은(는) 다크 모드 전용 테마입니다. 라이트 모드에서는 Codeg 기본 색상을 씁니다.",
+    "lightOnlyHint": "“{title}”은(는) 라이트 모드 전용 테마입니다. 다크 모드에서는 Codeg 기본 색상을 씁니다.",
+    "switchToDark": "다크 모드로 전환",
+    "switchToLight": "라이트 모드로 전환"
   },
   "es": {
     "fromExtension": "De una extensión",
@@ -57,7 +87,13 @@
       "sectionDescription": "Los colores del texto y del fondo del terminal. Las extensiones pueden añadir esquemas de color.",
       "label": "Esquema de color del terminal",
       "follow": "Seguir el tema de la interfaz"
-    }
+    },
+    "darkOnly": "Solo oscuro",
+    "lightOnly": "Solo claro",
+    "darkOnlyHint": "{title} solo da estilo al modo oscuro. En modo claro se usan los colores de Codeg.",
+    "lightOnlyHint": "{title} solo da estilo al modo claro. En modo oscuro se usan los colores de Codeg.",
+    "switchToDark": "Cambiar a modo oscuro",
+    "switchToLight": "Cambiar a modo claro"
   },
   "de": {
     "fromExtension": "Aus einer Erweiterung",
@@ -67,7 +103,13 @@
       "sectionDescription": "Die Farben für Text und Hintergrund im Terminal. Erweiterungen können Farbschemata hinzufügen.",
       "label": "Farbschema des Terminals",
       "follow": "Dem Oberflächendesign folgen"
-    }
+    },
+    "darkOnly": "Nur dunkel",
+    "lightOnly": "Nur hell",
+    "darkOnlyHint": "{title} gestaltet nur den dunklen Modus. Im hellen Modus gelten die Farben von Codeg.",
+    "lightOnlyHint": "{title} gestaltet nur den hellen Modus. Im dunklen Modus gelten die Farben von Codeg.",
+    "switchToDark": "Zum dunklen Modus wechseln",
+    "switchToLight": "Zum hellen Modus wechseln"
   },
   "fr": {
     "fromExtension": "D’une extension",
@@ -77,7 +119,13 @@
       "sectionDescription": "Les couleurs du texte et du fond du terminal. Les extensions peuvent ajouter des jeux de couleurs.",
       "label": "Jeu de couleurs du terminal",
       "follow": "Suivre le thème de l’interface"
-    }
+    },
+    "darkOnly": "Sombre uniquement",
+    "lightOnly": "Clair uniquement",
+    "darkOnlyHint": "{title} ne stylise que le mode sombre. En mode clair, les couleurs de Codeg sont utilisées.",
+    "lightOnlyHint": "{title} ne stylise que le mode clair. En mode sombre, les couleurs de Codeg sont utilisées.",
+    "switchToDark": "Passer en mode sombre",
+    "switchToLight": "Passer en mode clair"
   },
   "pt": {
     "fromExtension": "De uma extensão",
@@ -87,7 +135,13 @@
       "sectionDescription": "As cores do texto e do fundo do terminal. As extensões podem adicionar esquemas de cores.",
       "label": "Esquema de cores do terminal",
       "follow": "Seguir o tema da interface"
-    }
+    },
+    "darkOnly": "Só escuro",
+    "lightOnly": "Só claro",
+    "darkOnlyHint": "{title} estiliza só o modo escuro. No modo claro, são usadas as cores do Codeg.",
+    "lightOnlyHint": "{title} estiliza só o modo claro. No modo escuro, são usadas as cores do Codeg.",
+    "switchToDark": "Mudar para o modo escuro",
+    "switchToLight": "Mudar para o modo claro"
   },
   "ar": {
     "fromExtension": "من امتداد",
@@ -97,6 +151,12 @@
       "sectionDescription": "الألوان التي تستخدمها الطرفية للنص والخلفية. يمكن للامتدادات إضافة مخططات ألوان.",
       "label": "مخطط ألوان الطرفية",
       "follow": "اتباع سمة الواجهة"
-    }
+    },
+    "darkOnly": "داكن فقط",
+    "lightOnly": "فاتح فقط",
+    "darkOnlyHint": "«{title}» للوضع الداكن فقط. في الوضع الفاتح تُستخدم ألوان Codeg الافتراضية.",
+    "lightOnlyHint": "«{title}» للوضع الفاتح فقط. في الوضع الداكن تُستخدم ألوان Codeg الافتراضية.",
+    "switchToDark": "التبديل إلى الوضع الداكن",
+    "switchToLight": "التبديل إلى الوضع الفاتح"
   }
 }

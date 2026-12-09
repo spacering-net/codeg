@@ -163,14 +163,21 @@ export function InstallPreviewDialog({
       // Committed: nothing left to discard.
       pendingRef.current = null
       forgetPreviewOrigin(current.previewId)
+      // One message. An extension waiting for its settings is installed
+      // fine: the next step is the user's (filling them in), not a fault.
+      const updated = change === "update"
       toast.success(
-        change === "update"
-          ? t("preview.updated", { title, version: result.version })
-          : t("preview.installed", { title })
+        result.settingsNeedRepair
+          ? updated
+            ? t("preview.updatedNeedsSettings", {
+                title,
+                version: result.version,
+              })
+            : t("preview.settingsNeedRepair", { title })
+          : updated
+            ? t("preview.updated", { title, version: result.version })
+            : t("preview.installed", { title })
       )
-      if (result.settingsNeedRepair) {
-        toast.warning(t("preview.settingsNeedRepair", { title }))
-      }
       onInstalled?.(result)
       onClose()
     } catch (error) {

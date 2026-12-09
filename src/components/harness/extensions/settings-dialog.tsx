@@ -12,7 +12,6 @@ import { useId, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { ExtensionSettingsForm } from "@/components/extensions/settings-form"
 import { McpDialogFrame } from "@/components/harness/mcp/mcp-dialog-frame"
@@ -64,11 +63,8 @@ export function ExtensionSettingsDialog({
       title={t("settings.title", { title })}
       onRequestClose={onClose}
       size="wide"
-      footer={
-        <Button type="button" variant="outline" onClick={onClose}>
-          {t("common.close")}
-        </Button>
-      }
+      // The form ends in its own buttons (Cancel and Save, or Close when
+      // there is nothing to set): one row, not a second one under it.
     >
       <div className="space-y-4">
         {autoAnswer !== null && (
@@ -95,6 +91,9 @@ export function ExtensionSettingsDialog({
             if (view) void reloadExtensions(view.slots)
           }}
           onCancel={onClose}
+          emptyText={
+            autoAnswer !== null ? t("settings.noOtherSettings") : undefined
+          }
         />
       </div>
     </McpDialogFrame>

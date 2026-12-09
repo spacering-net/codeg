@@ -199,6 +199,9 @@ export interface ExtensionThemeChoice {
   extensionTitle: string
   /** The theme's `primary` per mode, checked, for the picker's swatch. */
   swatch: { light: string | null; dark: string | null }
+  /** Which modes it styles (any checked token); in the other, Codeg's own
+   *  colors stay. */
+  styles: { light: boolean; dark: boolean }
 }
 
 /** The interface themes extensions offer now; none while the switch is off. */
@@ -217,6 +220,10 @@ export function offeredThemes(
         swatch: {
           light: tokens.light.primary ?? null,
           dark: tokens.dark.primary ?? null,
+        },
+        styles: {
+          light: Object.keys(tokens.light).length > 0,
+          dark: Object.keys(tokens.dark).length > 0,
         },
       }
     }

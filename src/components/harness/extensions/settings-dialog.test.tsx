@@ -13,8 +13,22 @@ const toasts = vi.hoisted(() => ({
 }))
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
 vi.mock("@/components/extensions/settings-form", () => ({
-  ExtensionSettingsForm: ({ instance }: { instance: string }) => (
-    <div data-testid="settings-form">{instance}</div>
+  ExtensionSettingsForm: ({
+    instance,
+    onCancel,
+    emptyText,
+  }: {
+    instance: string
+    onCancel?: () => void
+    emptyText?: string
+  }) => (
+    <div data-testid="settings-form">
+      {instance}
+      {emptyText && <p data-testid="empty-text">{emptyText}</p>}
+      <button type="button" onClick={onCancel}>
+        form-close
+      </button>
+    </div>
   ),
 }))
 
@@ -65,12 +79,22 @@ describe("harness settings dialog", () => {
       await screen.findByText(fill(m.settings.title, { title: "Board" }))
     ).toBeInTheDocument()
     expect(screen.getByTestId("settings-form")).toHaveTextContent("acme.board")
+    // One row of buttons: the form's own. The frame adds no footer, so the
+    // only other Close is the frame's header button.
+    expect(
+      screen.getAllByRole("button", { name: m.common.close })
+    ).toHaveLength(1)
+    expect(screen.queryByTestId("empty-text")).toBeNull()
     const user = userEvent.setup()
-    // The footer's Close (the frame's own close button in the header has
-    // the same name).
-    const closes = screen.getAllByRole("button", { name: m.common.close })
-    await user.click(closes[closes.length - 1])
+    await user.click(screen.getByRole("button", { name: "form-close" }))
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it("says there is nothing else to set beside the permission switch", async () => {
+    renderDialog(listItem({ autoAnswerPermissions: false }))
+    expect(await screen.findByTestId("empty-text")).toHaveTextContent(
+      m.settings.noOtherSettings
+    )
   })
 
   it("shows the answer-permissions switch only when the grant allows it", async () => {

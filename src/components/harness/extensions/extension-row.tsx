@@ -3,8 +3,9 @@
 /**
  * One row of the extensions list (prototype ①②): icon, title, version,
  * source label ("from npm · not reviewed"), the one status
- * (`ExtensionStatus`), the runtime, high-impact marks, an update hint, and
- * the row's actions. Export name and props are final.
+ * (`ExtensionStatus`), the runtime, an update hint, and the row's actions.
+ * What it may do (the high-impact marks) is the detail's to show: the list
+ * stays a list. Export name and props are final.
  */
 
 import { useTranslations } from "next-intl"
@@ -47,7 +48,6 @@ export function statusTone(
     case "tampered":
     case "errored":
       return "danger"
-    case "settingsNeedRepair":
     case "needsNode":
     case "needsNewerCodeg":
     case "unsupportedPlatform":
@@ -59,6 +59,9 @@ export function statusTone(
     case "stopping":
     case "switching":
       return "muted"
+    // Waiting for settings the user has not filled in yet (or that a new
+    // version reads differently): a step to take, not a fault.
+    case "settingsNeedRepair":
     case "active":
       return "normal"
     default:
@@ -205,16 +208,6 @@ export function ExtensionRow({ item, selected, onSelect }: ExtensionRowProps) {
           >
             {statusText}
           </span>
-          {item.highImpact.length > 0 && (
-            // Spans, not the shared list: this is inside a button.
-            <span className="flex min-w-0 flex-wrap gap-1 pt-0.5">
-              {item.highImpact.map((ability) => (
-                <DiscoverMark key={ability} size="sm" tone="warning">
-                  {labels.highImpact(ability)}
-                </DiscoverMark>
-              ))}
-            </span>
-          )}
         </span>
         {action && (
           <span

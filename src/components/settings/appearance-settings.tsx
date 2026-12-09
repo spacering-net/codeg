@@ -96,7 +96,20 @@ export function ExtensionThemeOptions({
 }) {
   const t = useTranslations("extensions.U6")
   const { extensionTheme, setExtensionTheme, isDarkMode } = useAppearance()
+  const { setTheme } = useTheme()
   if (choices.length === 0) return null
+  // A theme may style one mode only: in the other, Codeg's own colors stay.
+  // Said on the theme, and once more when it is the one chosen and the
+  // interface is in the mode it leaves alone.
+  const onlyOf = (choice: ExtensionThemeChoice) =>
+    choice.styles.dark && !choice.styles.light
+      ? "dark"
+      : choice.styles.light && !choice.styles.dark
+        ? "light"
+        : null
+  const active = choices.find((choice) => choice.key === extensionTheme)
+  const activeOnly = active ? onlyOf(active) : null
+  const unstyled = activeOnly !== null && (activeOnly === "dark") !== isDarkMode
   return (
     <div className="space-y-2">
       <p className="text-xs font-medium text-muted-foreground">
@@ -132,12 +145,36 @@ export function ExtensionThemeOptions({
               />
               <span className="min-w-0 truncate">{choice.title}</span>
               <span className="ms-auto shrink-0 text-2xs text-muted-foreground">
-                {t("fromExtension")}
+                {onlyOf(choice) === "dark"
+                  ? t("darkOnly")
+                  : onlyOf(choice) === "light"
+                    ? t("lightOnly")
+                    : t("fromExtension")}
               </span>
             </button>
           )
         })}
       </div>
+      {active && unstyled && (
+        <div
+          role="status"
+          className="flex min-w-0 flex-wrap items-center gap-2 rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <span className="min-w-0 flex-1">
+            {activeOnly === "dark"
+              ? t("darkOnlyHint", { title: active.title })
+              : t("lightOnlyHint", { title: active.title })}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => setTheme(activeOnly === "dark" ? "dark" : "light")}
+          >
+            {activeOnly === "dark" ? t("switchToDark") : t("switchToLight")}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

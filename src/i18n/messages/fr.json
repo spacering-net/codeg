@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "Examiner",
-        "repair": "Corriger les réglages",
+        "repair": "Configurer",
         "restart": "Redémarrer",
         "reinstall": "Réinstaller",
         "update": "Mettre à jour"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "Indisponible sur cette plateforme",
         "pausedForDevLink": "En pause · un lien de développement tourne à la place",
         "disabled": "Désactivée",
-        "settingsNeedRepair": "Les réglages sont à corriger",
+        "settingsNeedRepair": "Prête dès que ses réglages sont remplis",
         "needsNode": "Nécessite Node.js {required}",
         "needsNodeFound": "Nécessite Node.js {required} (trouvé : {found})",
         "errored": "Erreur : {message}",
-        "unknown": "État inconnu"
+        "unknown": "État inconnu",
+        "on": "Activée"
       },
       "runtime": {
-        "notRunning": "Arrêtée",
+        "notRunning": "En attente, démarre au besoin",
         "starting": "Démarrage…",
         "running": "En cours d’exécution",
         "restarting": "Redémarrage (tentative {attempt})",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "Couleurs de terminal « {title} »",
           "quickMessage": "Message rapide « {title} »",
           "automation": "Modèle d’automatisation « {title} »",
-          "settings": "{count, plural, one {# réglage} other {# réglages}}"
+          "settings": "{count, plural, one {# réglage} other {# réglages}}",
+          "darkOnly": "Mode sombre uniquement",
+          "lightOnly": "Mode clair uniquement"
         },
         "more": "Plus",
         "settingsLabel": "Réglages",
@@ -14098,7 +14101,7 @@
           "title": "Source",
           "from": "Actuelle",
           "to": "Nouvelle",
-          "keeps": "Ses données, ses réglages et ses réglages secrets sont conservés. Les réglages conservés sont vérifiés par la nouvelle version ; s’ils ne passent pas et ne peuvent pas être migrés, l’extension attend qu’ils soient corrigés."
+          "keeps": "Ses données, ses réglages et ses réglages secrets sont conservés. Les réglages conservés sont vérifiés par la nouvelle version ; s’ils ne conviennent pas et ne peuvent pas être migrés, l’extension attend que vous les remplissiez à nouveau."
         },
         "versionChange": "Version {from} → {to}",
         "agreeAgain": "Vous devez accepter à nouveau : les autorisations ou le code ont changé. Sinon, la version actuelle reste.",
@@ -14121,7 +14124,8 @@
         },
         "installed": "{title} est installée",
         "updated": "{title} est mise à jour en {version}",
-        "settingsNeedRepair": "{title} attend que ses réglages soient corrigés"
+        "settingsNeedRepair": "{title} est installée. Remplissez ses réglages pour commencer à l’utiliser.",
+        "updatedNeedsSettings": "{title} est mise à jour en {version}. Vérifiez ses réglages pour continuer à l’utiliser."
       },
       "uninstall": {
         "title": "Désinstaller {title} ?",
@@ -14136,7 +14140,8 @@
         "title": "{title} · Réglages",
         "autoAnswer": "Répondre automatiquement aux autorisations",
         "autoAnswerHint": "Permet à cette extension de répondre à votre place aux demandes d’autorisation des agents (son hook et permissions/respond comptent tous deux). Désactivé : ses réponses ne s’appliquent jamais et les demandes vous parviennent comme d’habitude. Fourni par Codeg.",
-        "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations"
+        "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations",
+        "noOtherSettings": "Elle n’a pas d’autres réglages."
       },
       "logs": {
         "title": "Journaux · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "Activez « Expérimental : Extensions » dans Réglages › Général pour installer des extensions.",
         "catalogOff": "Sur ce Codeg, seul le centre officiel des extensions est fermé. Les extensions d’un index, de npm, de GitHub, d’un lien ou d’un dossier local peuvent toujours être installées.",
         "searchLabel": "Rechercher dans cet index",
-        "searchPlaceholder": "Rechercher des extensions dans cet index"
+        "searchPlaceholder": "Rechercher des extensions dans cet index",
+        "manage": "Gérer"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "Réessayer",
       "noSettings": "Cette extension n’a aucun paramètre.",
       "repair": {
-        "title": "Les paramètres doivent être corrigés",
-        "hint": "Corrigez les champs ci-dessous et enregistrez. L’extension est réactivée dès que ses paramètres conviennent."
+        "title": "Terminez les réglages",
+        "hint": "Remplissez les champs ci-dessous et enregistrez. L’extension démarre dès que ses réglages sont complets."
       },
       "issueAt": "{key} : {message}",
       "changed": "Les paramètres ont changé depuis l’ouverture du formulaire. Il affiche maintenant les paramètres actuels ; vérifiez-les et enregistrez de nouveau.",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "Enregistrer",
         "reset": "Rétablir les valeurs par défaut",
-        "cancel": "Annuler"
+        "cancel": "Annuler",
+        "close": "Fermer"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "Les couleurs du texte et du fond du terminal. Les extensions peuvent ajouter des jeux de couleurs.",
         "label": "Jeu de couleurs du terminal",
         "follow": "Suivre le thème de l’interface"
-      }
+      },
+      "darkOnly": "Sombre uniquement",
+      "lightOnly": "Clair uniquement",
+      "darkOnlyHint": "{title} ne stylise que le mode sombre. En mode clair, les couleurs de Codeg sont utilisées.",
+      "lightOnlyHint": "{title} ne stylise que le mode clair. En mode sombre, les couleurs de Codeg sont utilisées.",
+      "switchToDark": "Passer en mode sombre",
+      "switchToLight": "Passer en mode clair"
     },
     "X3": {
       "sentBy": "Envoyé par l’extension {name}",

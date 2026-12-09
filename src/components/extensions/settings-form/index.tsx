@@ -69,8 +69,12 @@ export interface ExtensionSettingsFormProps {
   instance: InstanceId
   /** A save or reset succeeded; `view` is what the backend holds now. */
   onSaved?: (view: SettingsView) => void
-  /** The user left without saving. */
+  /** The user left without saving. With nothing to save (no fields), the
+   *  button that calls it says "Close". */
   onCancel?: () => void
+  /** What to say when there are no fields, in place of "no settings" (a
+   *  dialog that shows other settings beside the form). */
+  emptyText?: string
   className?: string
 }
 
@@ -107,6 +111,7 @@ export function ExtensionSettingsForm({
   instance,
   onSaved,
   onCancel,
+  emptyText,
   className,
 }: ExtensionSettingsFormProps) {
   const t = useTranslations("extensions.U4")
@@ -393,7 +398,9 @@ export function ExtensionSettingsForm({
       {actionError && <SettingsError>{actionError}</SettingsError>}
 
       {fields.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t("noSettings")}</p>
+        <p className="text-xs text-muted-foreground">
+          {emptyText ?? t("noSettings")}
+        </p>
       ) : (
         <div className="min-w-0 space-y-4">
           {fields.map((field) => {
@@ -445,52 +452,54 @@ export function ExtensionSettingsForm({
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-        {canWrite && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={disabled}
-            onClick={() => void reset()}
-          >
-            {busy === "reset" && (
-              <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-            )}
-            {t("actions.reset")}
-          </Button>
-        )}
-        {saved && (
-          <span role="status" className="text-xs text-muted-foreground">
-            {t("saved")}
-          </span>
-        )}
-        <span className="ms-auto" />
-        {onCancel && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy === "save" || busy === "reset"}
-            onClick={onCancel}
-          >
-            {t("actions.cancel")}
-          </Button>
-        )}
-        {canWrite && (
-          <Button
-            type="button"
-            size="sm"
-            disabled={disabled}
-            onClick={() => void save()}
-          >
-            {busy === "save" && (
-              <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-            )}
-            {t("actions.save")}
-          </Button>
-        )}
-      </div>
+      {(canWrite || onCancel) && (
+        <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+          {canWrite && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              onClick={() => void reset()}
+            >
+              {busy === "reset" && (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              )}
+              {t("actions.reset")}
+            </Button>
+          )}
+          {saved && (
+            <span role="status" className="text-xs text-muted-foreground">
+              {t("saved")}
+            </span>
+          )}
+          <span className="ms-auto" />
+          {onCancel && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy === "save" || busy === "reset"}
+              onClick={onCancel}
+            >
+              {canWrite ? t("actions.cancel") : t("actions.close")}
+            </Button>
+          )}
+          {canWrite && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={disabled}
+              onClick={() => void save()}
+            >
+              {busy === "save" && (
+                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+              )}
+              {t("actions.save")}
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

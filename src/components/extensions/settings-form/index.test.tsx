@@ -96,6 +96,8 @@ function renderForm(
   options: {
     locale?: "en" | "zh-CN"
     onSaved?: (view: SettingsView) => void
+    onCancel?: () => void
+    emptyText?: string
   } = {}
 ) {
   const locale = options.locale ?? "en"
@@ -106,7 +108,12 @@ function renderForm(
       messages={{ extensions: { U4: fragment[locale] } } as never}
       onError={() => {}}
     >
-      <ExtensionSettingsForm instance="acme.board" onSaved={onSaved} />
+      <ExtensionSettingsForm
+        instance="acme.board"
+        onSaved={onSaved}
+        onCancel={options.onCancel}
+        emptyText={options.emptyText}
+      />
     </NextIntlClientProvider>
   )
   return { onSaved, ...view }
@@ -137,6 +144,38 @@ describe("extension settings form", () => {
     expect(backend.lastCall("extensions_settings_get")?.args).toEqual({
       instance: "acme.board",
     })
+  })
+
+  it("ends in Cancel and Save when there is something to set", async () => {
+    backend.answer("extensions_settings_get", settingsView())
+    renderForm({ onCancel: vi.fn() })
+
+    expect(await saveButton()).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: m.actions.cancel })
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: m.actions.close })).toBeNull()
+  })
+
+  it("offers only Close when there is nothing to set", async () => {
+    backend.answer(
+      "extensions_settings_get",
+      settingsView({ schema: { version: 1, fields: [] }, values: {} })
+    )
+    const onCancel = vi.fn()
+    const first = renderForm({ onCancel })
+
+    expect(await screen.findByText(m.noSettings)).toBeInTheDocument()
+    expect(screen.getAllByRole("button")).toHaveLength(1)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: m.actions.close }))
+    expect(onCancel).toHaveBeenCalled()
+    first.unmount()
+
+    // Without a way to leave, no row at all; a caller may say it its way.
+    renderForm({ emptyText: "Nothing else to set." })
+    expect(await screen.findByText("Nothing else to set.")).toBeInTheDocument()
+    expect(screen.queryAllByRole("button")).toHaveLength(0)
   })
 
   it("renders a multiline string as a text area", async () => {

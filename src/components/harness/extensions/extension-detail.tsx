@@ -32,6 +32,7 @@ import {
 import { MachineText } from "@/components/harness/machine-text"
 import { FailureNote } from "@/components/harness/skills/skill-bits"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
+import { themeContributionTokens } from "@/lib/extensions/declarative-contributions"
 import { extensionIdOf, isDevInstance } from "@/lib/extensions/ids"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
@@ -245,9 +246,17 @@ function ContributionList({ contributes }: { contributes: Contributes }) {
     })
   }
   for (const theme of contributes.themes ?? []) {
+    // A theme may style one mode only; the other keeps Codeg's own colors.
+    // Counted as the appearance settings count it: the tokens Codeg applies.
+    const tokens = themeContributionTokens(theme)
+    const light = Object.keys(tokens.light).length > 0
+    const dark = Object.keys(tokens.dark).length > 0
+    const only =
+      dark && !light ? "darkOnly" : light && !dark ? "lightOnly" : null
     lines.push({
       key: `theme:${theme.id}`,
       main: t("detail.contrib.theme", { title: text(theme.title) }),
+      note: only ? t(`detail.contrib.${only}`) : undefined,
     })
   }
   for (const theme of contributes.terminalThemes ?? []) {
@@ -401,6 +410,12 @@ export function ExtensionDetailPane({
   const latestCheck = item.update ?? null
   const fields = detail?.manifest.contributes?.settings?.fields ?? []
   const secrets = fields.filter((field) => field.secret === true).length
+  // Nothing to set (a theme, say): no Settings button and no empty dialog.
+  // Until the detail is in, the fields are not known.
+  const hasSettings =
+    item.autoAnswerPermissions != null ||
+    fields.length > 0 ||
+    item.status.kind === "settingsNeedRepair"
 
   return (
     <HarnessScroller className="h-full">
@@ -454,15 +469,17 @@ export function ExtensionDetailPane({
                 {item.enabled ? t("actions.enabled") : t("actions.disabled")}
               </label>
             )}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="max-md:h-10"
-              onClick={() => actions.settings(item)}
-            >
-              {t("actions.settings")}
-            </Button>
+            {hasSettings && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="max-md:h-10"
+                onClick={() => actions.settings(item)}
+              >
+                {t("actions.settings")}
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

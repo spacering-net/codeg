@@ -229,6 +229,14 @@ describe("harness extensions section", () => {
           },
         },
       ],
+      // No code to run: on is all there is to say.
+      [
+        "Theme",
+        { kind: "active" },
+        { runsCode: false, runtime: { kind: "notRunning" }, highImpact: [] },
+      ],
+      // Code that starts on demand: idle, not "not running".
+      ["Idle", { kind: "active" }, { runtime: { kind: "notRunning" } }],
     ]
     backend.answer(
       "extensions_list",
@@ -261,6 +269,8 @@ describe("harness extensions section", () => {
         m.rowActions.restart,
       ],
       ["Fine", m.runtime.running, m.rowActions.update],
+      ["Theme", m.status.on, null],
+      ["Idle", m.runtime.notRunning, null],
     ]
     for (const [title, text, action] of expectations) {
       const item = await row(title)
@@ -441,9 +451,56 @@ describe("harness extensions section", () => {
     expect(contributions).toHaveTextContent("search-issues")
     // The data directory's size.
     expect(detail).toHaveTextContent("12 KB")
+    // It has settings to open.
+    expect(
+      within(detail).getByRole("button", { name: m.actions.settings })
+    ).toBeInTheDocument()
   })
 
-  it("marks high-impact abilities", async () => {
+  it("offers no settings for an extension without any and says a theme styles one mode", async () => {
+    const theme = listItem({
+      title: { en: "Dusk" },
+      runsCode: false,
+      runtime: { kind: "notRunning" },
+      highImpact: [],
+    })
+    const base = detailOf(theme)
+    backend.answer("extensions_list", [theme])
+    backend.answer(
+      "extensions_get",
+      detailOf(theme, {
+        manifest: {
+          ...base.manifest,
+          capabilities: [],
+          contributes: {
+            themes: [
+              {
+                id: "dusk",
+                title: { en: "Dusk" },
+                dark: { primary: "oklch(0.7 0.1 250)" },
+              },
+            ],
+          },
+        },
+      })
+    )
+    renderSection()
+    await openDetail("Dusk")
+
+    const detail = await screen.findByRole("article")
+    const contributions = await within(detail).findByRole("list", {
+      name: m.detail.contrib.title,
+    })
+    expect(contributions).toHaveTextContent(
+      fill(m.detail.contrib.theme, { title: "Dusk" })
+    )
+    expect(contributions).toHaveTextContent(m.detail.contrib.darkOnly)
+    expect(
+      within(detail).queryByRole("button", { name: m.actions.settings })
+    ).not.toBeInTheDocument()
+  })
+
+  it("marks high-impact abilities in the detail, not in the list", async () => {
     const item = listItem({
       highImpact: [
         "runsCode",
@@ -456,6 +513,7 @@ describe("harness extensions section", () => {
     backend.answer("extensions_get", detailOf(item))
     renderSection()
 
+    // The list stays a list: what an extension may do is the detail's.
     const line = await row("Board")
     for (const label of [
       m.highImpact.runsCode,
@@ -463,7 +521,7 @@ describe("harness extensions section", () => {
       m.highImpact.rewritesPrompts,
       m.highImpact.addsAgentTools,
     ]) {
-      expect(line).toHaveTextContent(label)
+      expect(line).not.toHaveTextContent(label)
     }
 
     await openDetail("Board")

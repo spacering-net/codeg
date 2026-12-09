@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "확인하기",
-        "repair": "설정 고치기",
+        "repair": "설정하기",
         "restart": "다시 시작",
         "reinstall": "다시 설치",
         "update": "업데이트"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "이 플랫폼에서는 사용할 수 없음",
         "pausedForDevLink": "일시 중지됨 · 개발 링크가 대신 실행 중",
         "disabled": "꺼짐",
-        "settingsNeedRepair": "설정을 고쳐야 함",
+        "settingsNeedRepair": "설정을 입력하면 사용할 수 있습니다",
         "needsNode": "Node.js {required} 필요",
         "needsNodeFound": "Node.js {required} 필요(찾은 버전 {found})",
         "errored": "오류: {message}",
-        "unknown": "알 수 없는 상태"
+        "unknown": "알 수 없는 상태",
+        "on": "켜짐"
       },
       "runtime": {
-        "notRunning": "실행 중 아님",
+        "notRunning": "대기 중(필요할 때 시작)",
         "starting": "시작하는 중…",
         "running": "실행 중",
         "restarting": "다시 시작하는 중({attempt}번째)",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "터미널 색상 “{title}”",
           "quickMessage": "빠른 메시지 “{title}”",
           "automation": "자동화 템플릿 “{title}”",
-          "settings": "설정 {count}개"
+          "settings": "설정 {count}개",
+          "darkOnly": "다크 모드 전용",
+          "lightOnly": "라이트 모드 전용"
         },
         "more": "기타",
         "settingsLabel": "설정",
@@ -14098,7 +14101,7 @@
           "title": "소스",
           "from": "현재",
           "to": "변경 후",
-          "keeps": "데이터, 설정, 설정의 비밀 값은 유지됩니다. 유지된 설정은 새 버전의 스키마로 검사하며, 통과하지 못하고 옮길 수도 없으면 설정을 고칠 때까지 기다립니다."
+          "keeps": "데이터, 설정, 설정의 비밀 값은 유지됩니다. 유지된 설정은 새 버전의 스키마로 검사하며, 맞지 않고 옮길 수도 없으면 설정을 다시 입력할 때까지 기다립니다."
         },
         "versionChange": "버전 {from} → {to}",
         "agreeAgain": "다시 동의해야 합니다: 권한이나 코드가 바뀌었습니다. 동의하지 않으면 지금 버전이 유지됩니다.",
@@ -14121,7 +14124,8 @@
         },
         "installed": "{title}을(를) 설치했습니다",
         "updated": "{title}을(를) {version}(으)로 업데이트했습니다",
-        "settingsNeedRepair": "{title}은(는) 설정을 고칠 때까지 기다립니다"
+        "settingsNeedRepair": "{title}을(를) 설치했습니다. 설정을 입력하면 사용할 수 있습니다",
+        "updatedNeedsSettings": "{title}을(를) {version}(으)로 업데이트했습니다. 설정을 확인하면 계속 사용할 수 있습니다"
       },
       "uninstall": {
         "title": "{title}을(를) 제거할까요?",
@@ -14136,7 +14140,8 @@
         "title": "{title} · 설정",
         "autoAnswer": "권한에 자동 응답",
         "autoAnswerHint": "이 확장이 에이전트의 권한 요청에 대신 응답하도록 허용합니다(훅과 permissions/respond 모두 포함). 끄면 응답이 전혀 반영되지 않고 요청은 평소처럼 사용자에게 옵니다. Codeg가 제공합니다.",
-        "autoAnswerFailed": "권한 자동 응답을 바꾸지 못했습니다"
+        "autoAnswerFailed": "권한 자동 응답을 바꾸지 못했습니다",
+        "noOtherSettings": "다른 설정은 없습니다."
       },
       "logs": {
         "title": "로그 · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "확장을 설치하려면 설정 › 일반에서 “실험적: 확장”을 켜세요.",
         "catalogOff": "이 Codeg에서는 공식 확장 센터만 닫혀 있습니다. 인덱스, npm, GitHub, 링크, 로컬 폴더의 확장은 계속 설치할 수 있습니다.",
         "searchLabel": "이 인덱스에서 검색",
-        "searchPlaceholder": "이 인덱스의 확장 검색"
+        "searchPlaceholder": "이 인덱스의 확장 검색",
+        "manage": "관리"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "다시 시도",
       "noSettings": "이 확장에는 설정이 없습니다.",
       "repair": {
-        "title": "설정을 수정해야 합니다",
-        "hint": "아래 항목을 고친 뒤 저장하세요. 설정이 맞으면 확장이 다시 활성화됩니다."
+        "title": "설정을 완료하세요",
+        "hint": "아래 항목을 입력하고 저장하세요. 설정이 갖춰지면 확장이 활성화됩니다."
       },
       "issueAt": "{key}: {message}",
       "changed": "양식을 연 뒤 설정이 바뀌었습니다. 현재 설정을 표시했으니 확인한 뒤 다시 저장하세요.",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "저장",
         "reset": "기본값으로 되돌리기",
-        "cancel": "취소"
+        "cancel": "취소",
+        "close": "닫기"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "터미널의 글자와 배경에 쓰는 색입니다. 확장으로 색 구성을 추가할 수 있습니다.",
         "label": "터미널 색 구성",
         "follow": "인터페이스 테마 따르기"
-      }
+      },
+      "darkOnly": "다크 전용",
+      "lightOnly": "라이트 전용",
+      "darkOnlyHint": "“{title}”은(는) 다크 모드 전용 테마입니다. 라이트 모드에서는 Codeg 기본 색상을 씁니다.",
+      "lightOnlyHint": "“{title}”은(는) 라이트 모드 전용 테마입니다. 다크 모드에서는 Codeg 기본 색상을 씁니다.",
+      "switchToDark": "다크 모드로 전환",
+      "switchToLight": "라이트 모드로 전환"
     },
     "X3": {
       "sentBy": "확장 {name}에서 보냄",

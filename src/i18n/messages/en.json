@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "Review",
-        "repair": "Fix settings",
+        "repair": "Set up",
         "restart": "Restart",
         "reinstall": "Reinstall",
         "update": "Update"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "Not available for this platform",
         "pausedForDevLink": "Paused · a development link runs instead",
         "disabled": "Off",
-        "settingsNeedRepair": "Settings need fixing",
+        "settingsNeedRepair": "Ready once its settings are filled in",
         "needsNode": "Needs Node.js {required}",
         "needsNodeFound": "Needs Node.js {required} (found {found})",
         "errored": "Error: {message}",
-        "unknown": "Unknown state"
+        "unknown": "Unknown state",
+        "on": "On"
       },
       "runtime": {
-        "notRunning": "Not running",
+        "notRunning": "Idle, starts when needed",
         "starting": "Starting…",
         "running": "Running",
         "restarting": "Restarting (attempt {attempt})",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "Terminal colors “{title}”",
           "quickMessage": "Quick message “{title}”",
           "automation": "Automation template “{title}”",
-          "settings": "{count, plural, one {# setting} other {# settings}}"
+          "settings": "{count, plural, one {# setting} other {# settings}}",
+          "darkOnly": "Dark mode only",
+          "lightOnly": "Light mode only"
         },
         "more": "More",
         "settingsLabel": "Settings",
@@ -14098,7 +14101,7 @@
           "title": "Source",
           "from": "Now",
           "to": "Becomes",
-          "keeps": "Its data, settings and setting secrets are kept. The kept settings are checked against the new version; if they don't pass and can't be migrated, the extension waits until they are fixed."
+          "keeps": "Its data, settings and setting secrets are kept. The kept settings are checked against the new version; if they don't fit and can't be carried over, the extension waits until you fill them in again."
         },
         "versionChange": "Version {from} → {to}",
         "agreeAgain": "You need to agree again: the permissions or the code changed. If you don't, the current version stays.",
@@ -14121,7 +14124,8 @@
         },
         "installed": "{title} is installed",
         "updated": "{title} is updated to {version}",
-        "settingsNeedRepair": "{title} waits for its settings to be fixed"
+        "settingsNeedRepair": "{title} is installed. Fill in its settings to start using it.",
+        "updatedNeedsSettings": "{title} is updated to {version}. Check its settings to keep using it."
       },
       "uninstall": {
         "title": "Uninstall {title}?",
@@ -14136,7 +14140,8 @@
         "title": "{title} · Settings",
         "autoAnswer": "Answer permissions automatically",
         "autoAnswerHint": "Lets this extension answer agents' permission requests for you (its hook and permissions/respond both count). Off: its answers never take effect and requests come to you as usual. Provided by Codeg.",
-        "autoAnswerFailed": "Couldn't change automatic permission answers"
+        "autoAnswerFailed": "Couldn't change automatic permission answers",
+        "noOtherSettings": "It has no other settings."
       },
       "logs": {
         "title": "Logs · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "Turn on “Experimental: Extensions” in Settings › General to install extensions.",
         "catalogOff": "Only the official extension center is closed on this Codeg. Extensions from an index, npm, GitHub, a link or a local folder can still be installed.",
         "searchLabel": "Search this index",
-        "searchPlaceholder": "Search extensions in this index"
+        "searchPlaceholder": "Search extensions in this index",
+        "manage": "Manage"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "Try again",
       "noSettings": "This extension has no settings.",
       "repair": {
-        "title": "Settings need repair",
-        "hint": "Fix the fields below and save. The extension is enabled again once its settings fit."
+        "title": "Finish the settings",
+        "hint": "Fill in the fields below and save. The extension starts once its settings are complete."
       },
       "issueAt": "{key}: {message}",
       "changed": "The settings changed since you opened them. The form now shows the current settings; check them and save again.",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "Save",
         "reset": "Restore defaults",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "close": "Close"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "The colors the terminal draws text and its background in. Extensions can add color schemes.",
         "label": "Terminal color scheme",
         "follow": "Follow the interface theme"
-      }
+      },
+      "darkOnly": "Dark only",
+      "lightOnly": "Light only",
+      "darkOnlyHint": "{title} styles dark mode only. In light mode, Codeg's own colors are used.",
+      "lightOnlyHint": "{title} styles light mode only. In dark mode, Codeg's own colors are used.",
+      "switchToDark": "Switch to dark mode",
+      "switchToLight": "Switch to light mode"
     },
     "X3": {
       "sentBy": "Sent by extension {name}",

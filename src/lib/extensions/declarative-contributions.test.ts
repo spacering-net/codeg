@@ -192,6 +192,7 @@ describe("declarative contributions", () => {
           light: "hsl(250deg 60% 50%)",
           dark: "oklch(0.7 0.15 260 / 90%)",
         },
+        styles: { light: true, dark: true },
       },
     ])
     // A group of its own: the built-in presets stay the closed set.
@@ -201,6 +202,33 @@ describe("declarative contributions", () => {
     expect(offeredThemes(useExtensionsStore.getState(), "ja")[0].title).toBe(
       "Dusk"
     )
+  })
+
+  it("says which modes a theme styles, so the picker can say it of one that styles only one", () => {
+    const [theme] = sample.contributes.themes!
+    showExtensions(
+      dusk({ themes: [{ id: theme.id, title: theme.title, dark: theme.dark }] })
+    )
+    const [darkOnly] = offeredThemes(useExtensionsStore.getState(), "en")
+    expect(darkOnly.styles).toEqual({ light: false, dark: true })
+
+    // A palette without a `primary` still styles its mode: no swatch, but
+    // not "dark only".
+    showExtensions(
+      dusk({
+        themes: [
+          {
+            id: theme.id,
+            title: theme.title,
+            light: { background: "oklch(0.98 0 0)" },
+            dark: theme.dark,
+          },
+        ],
+      })
+    )
+    const [both] = offeredThemes(useExtensionsStore.getState(), "en")
+    expect(both.swatch.light).toBeNull()
+    expect(both.styles).toEqual({ light: true, dark: true })
   })
 
   it("names the shown extension theme as the current one, while it is offered", () => {

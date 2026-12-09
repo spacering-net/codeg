@@ -226,7 +226,7 @@ export function useExtensionLabels() {
   /** The one status a row says (`ExtensionStatus`, 13 kinds). */
   const status = (
     value: ExtensionStatus,
-    item: Pick<ExtensionListItem, "runtime" | "switchingTo">
+    item: Pick<ExtensionListItem, "runtime" | "switchingTo" | "runsCode">
   ): string => {
     switch (value.kind) {
       case "pendingCleanup":
@@ -261,7 +261,9 @@ export function useExtensionLabels() {
       case "errored":
         return t("status.errored", { message: value.message })
       case "active":
-        return runtime(item.runtime)
+        // One without a process (a theme, a declarative panel) is simply
+        // on: "not running" would read as a fault.
+        return item.runsCode ? runtime(item.runtime) : t("status.on")
       default:
         return t("status.unknown")
     }

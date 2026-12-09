@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "Prüfen",
-        "repair": "Einstellungen korrigieren",
+        "repair": "Einrichten",
         "restart": "Neu starten",
         "reinstall": "Neu installieren",
         "update": "Aktualisieren"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "Für diese Plattform nicht verfügbar",
         "pausedForDevLink": "Pausiert · ein Entwicklungslink läuft stattdessen",
         "disabled": "Aus",
-        "settingsNeedRepair": "Einstellungen müssen korrigiert werden",
+        "settingsNeedRepair": "Bereit, sobald die Einstellungen ausgefüllt sind",
         "needsNode": "Benötigt Node.js {required}",
         "needsNodeFound": "Benötigt Node.js {required} (gefunden: {found})",
         "errored": "Fehler: {message}",
-        "unknown": "Unbekannter Zustand"
+        "unknown": "Unbekannter Zustand",
+        "on": "An"
       },
       "runtime": {
-        "notRunning": "Läuft nicht",
+        "notRunning": "Bereit, startet bei Bedarf",
         "starting": "Startet…",
         "running": "Läuft",
         "restarting": "Startet neu (Versuch {attempt})",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "Terminalfarben „{title}“",
           "quickMessage": "Schnellnachricht „{title}“",
           "automation": "Automatisierungsvorlage „{title}“",
-          "settings": "{count, plural, one {# Einstellung} other {# Einstellungen}}"
+          "settings": "{count, plural, one {# Einstellung} other {# Einstellungen}}",
+          "darkOnly": "Nur dunkler Modus",
+          "lightOnly": "Nur heller Modus"
         },
         "more": "Weiteres",
         "settingsLabel": "Einstellungen",
@@ -14098,7 +14101,7 @@
           "title": "Quelle",
           "from": "Jetzt",
           "to": "Neu",
-          "keeps": "Daten, Einstellungen und geheime Einstellungen bleiben erhalten. Die behaltenen Einstellungen werden gegen die neue Version geprüft; bestehen sie nicht und lassen sie sich nicht übernehmen, wartet die Erweiterung, bis sie korrigiert sind."
+          "keeps": "Daten, Einstellungen und geheime Einstellungen bleiben erhalten. Die behaltenen Einstellungen werden gegen die neue Version geprüft; passen sie nicht und lassen sie sich nicht übernehmen, wartet die Erweiterung, bis du sie neu ausfüllst."
         },
         "versionChange": "Version {from} → {to}",
         "agreeAgain": "Du musst erneut zustimmen: die Berechtigungen oder der Code haben sich geändert. Sonst bleibt die aktuelle Version.",
@@ -14121,7 +14124,8 @@
         },
         "installed": "{title} ist installiert",
         "updated": "{title} wurde auf {version} aktualisiert",
-        "settingsNeedRepair": "{title} wartet, bis ihre Einstellungen korrigiert sind"
+        "settingsNeedRepair": "{title} ist installiert. Fülle die Einstellungen aus, um sie zu nutzen.",
+        "updatedNeedsSettings": "{title} wurde auf {version} aktualisiert. Prüfe die Einstellungen, um sie weiter zu nutzen."
       },
       "uninstall": {
         "title": "{title} deinstallieren?",
@@ -14136,7 +14140,8 @@
         "title": "{title} · Einstellungen",
         "autoAnswer": "Berechtigungen automatisch beantworten",
         "autoAnswerHint": "Lässt diese Erweiterung Berechtigungsanfragen von Agenten für dich beantworten (ihr Hook und permissions/respond zählen beide). Aus: ihre Antworten wirken nie, und Anfragen kommen wie gewohnt zu dir. Von Codeg bereitgestellt.",
-        "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden"
+        "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden",
+        "noOtherSettings": "Weitere Einstellungen gibt es nicht."
       },
       "logs": {
         "title": "Logs · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "Schalte „Experimentell: Erweiterungen“ unter Einstellungen › Allgemein ein, um Erweiterungen zu installieren.",
         "catalogOff": "Auf diesem Codeg ist nur das offizielle Erweiterungszentrum geschlossen. Erweiterungen aus einem Index, von npm, GitHub, einem Link oder aus einem lokalen Ordner lassen sich weiterhin installieren.",
         "searchLabel": "Diesen Index durchsuchen",
-        "searchPlaceholder": "Erweiterungen in diesem Index suchen"
+        "searchPlaceholder": "Erweiterungen in diesem Index suchen",
+        "manage": "Verwalten"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "Erneut versuchen",
       "noSettings": "Diese Erweiterung hat keine Einstellungen.",
       "repair": {
-        "title": "Einstellungen müssen korrigiert werden",
-        "hint": "Korrigiere die Felder unten und speichere. Die Erweiterung wird wieder aktiviert, sobald die Einstellungen passen."
+        "title": "Einstellungen vervollständigen",
+        "hint": "Fülle die Felder unten aus und speichere. Die Erweiterung startet, sobald die Einstellungen vollständig sind."
       },
       "issueAt": "{key}: {message}",
       "changed": "Die Einstellungen haben sich geändert, seit du das Formular geöffnet hast. Es zeigt jetzt die aktuellen Einstellungen; prüfe sie und speichere erneut.",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "Speichern",
         "reset": "Standardwerte wiederherstellen",
-        "cancel": "Abbrechen"
+        "cancel": "Abbrechen",
+        "close": "Schließen"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "Die Farben für Text und Hintergrund im Terminal. Erweiterungen können Farbschemata hinzufügen.",
         "label": "Farbschema des Terminals",
         "follow": "Dem Oberflächendesign folgen"
-      }
+      },
+      "darkOnly": "Nur dunkel",
+      "lightOnly": "Nur hell",
+      "darkOnlyHint": "{title} gestaltet nur den dunklen Modus. Im hellen Modus gelten die Farben von Codeg.",
+      "lightOnlyHint": "{title} gestaltet nur den hellen Modus. Im dunklen Modus gelten die Farben von Codeg.",
+      "switchToDark": "Zum dunklen Modus wechseln",
+      "switchToLight": "Zum hellen Modus wechseln"
     },
     "X3": {
       "sentBy": "Von der Erweiterung {name} gesendet",

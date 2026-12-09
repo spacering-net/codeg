@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "去確認",
-        "repair": "去修復",
+        "repair": "去設定",
         "restart": "重新啟動",
         "reinstall": "重新安裝",
         "update": "更新"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "不支援這個平台",
         "pausedForDevLink": "已暫停 · 本機開發連結中",
         "disabled": "已停用",
-        "settingsNeedRepair": "設定需要修復",
+        "settingsNeedRepair": "填寫設定後即可使用",
         "needsNode": "需要 Node.js {required}",
         "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
         "errored": "出錯：{message}",
-        "unknown": "未知狀態"
+        "unknown": "未知狀態",
+        "on": "已啟用"
       },
       "runtime": {
-        "notRunning": "未執行",
+        "notRunning": "待命，用到時啟動",
         "starting": "正在啟動…",
         "running": "執行中",
         "restarting": "正在重新啟動（第 {attempt} 次）",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "終端機配色「{title}」",
           "quickMessage": "快捷訊息「{title}」",
           "automation": "自動化範本「{title}」",
-          "settings": "設定 {count} 項"
+          "settings": "設定 {count} 項",
+          "darkOnly": "僅深色模式",
+          "lightOnly": "僅淺色模式"
         },
         "more": "其他",
         "settingsLabel": "設定",
@@ -14098,7 +14101,7 @@
           "title": "來源",
           "from": "現在",
           "to": "換成",
-          "keeps": "資料目錄、設定和設定裡的金鑰都保留。保留的設定先依新版本的 schema 校驗，通不過又無法遷移時，擴充停在「設定需要修復」。"
+          "keeps": "資料目錄、設定和設定裡的金鑰都保留。保留的設定先依新版本的 schema 校驗，通不過又無法遷移時，擴充會等你重新填寫設定後再啟用。"
         },
         "versionChange": "版本 {from} → {to}",
         "agreeAgain": "需要你重新同意：權限或程式碼有變化。不同意就保持現在的版本。",
@@ -14121,7 +14124,8 @@
         },
         "installed": "已安裝 {title}",
         "updated": "{title} 已更新到 {version}",
-        "settingsNeedRepair": "{title} 的設定需要修復，修好後才會啟用"
+        "settingsNeedRepair": "已安裝 {title}，填寫設定後即可使用",
+        "updatedNeedsSettings": "{title} 已更新到 {version}，補全設定後即可繼續使用"
       },
       "uninstall": {
         "title": "解除安裝 {title}？",
@@ -14136,7 +14140,8 @@
         "title": "{title} · 設定",
         "autoAnswer": "自動回應權限",
         "autoAnswerHint": "允許這個擴充替你回應智慧體的權限請求（鉤子和 permissions/respond 都算）。關掉後它的決定一律不生效，請求照常交給你。由 Codeg 提供。",
-        "autoAnswerFailed": "變更自動回應權限失敗"
+        "autoAnswerFailed": "變更自動回應權限失敗",
+        "noOtherSettings": "沒有其他設定項。"
       },
       "logs": {
         "title": "日誌 · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "在 設定 › 一般 裡開啟「實驗性：擴充」後才能安裝擴充。",
         "catalogOff": "這個 Codeg 上只關閉了官方擴充中心。索引、npm、GitHub、連結或本機目錄裡的擴充仍可安裝。",
         "searchLabel": "在這個索引裡搜尋",
-        "searchPlaceholder": "搜尋這個索引裡的擴充"
+        "searchPlaceholder": "搜尋這個索引裡的擴充",
+        "manage": "管理"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "重試",
       "noSettings": "這個擴充沒有設定項。",
       "repair": {
-        "title": "設定需要修復",
-        "hint": "改好下面的欄位並儲存。設定符合要求後擴充會重新啟用。"
+        "title": "完成設定",
+        "hint": "填好下面的欄位並儲存，設定完整後擴充就會啟用。"
       },
       "issueAt": "{key}：{message}",
       "changed": "開啟表單後設定有變化。表單已換成目前的設定，請核對後再儲存。",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "儲存",
         "reset": "還原預設",
-        "cancel": "取消"
+        "cancel": "取消",
+        "close": "關閉"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "終端機裡文字和背景使用的顏色。擴充可以加入配色。",
         "label": "終端機配色",
         "follow": "跟隨介面主題"
-      }
+      },
+      "darkOnly": "僅深色",
+      "lightOnly": "僅淺色",
+      "darkOnlyHint": "「{title}」只有深色樣式，淺色模式下使用 Codeg 預設配色。",
+      "lightOnlyHint": "「{title}」只有淺色樣式，深色模式下使用 Codeg 預設配色。",
+      "switchToDark": "切換到深色模式",
+      "switchToLight": "切換到淺色模式"
     },
     "X3": {
       "sentBy": "由擴充 {name} 傳送",

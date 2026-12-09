@@ -213,12 +213,36 @@ describe("harness install dialogs", () => {
     expect(onInstalled).toHaveBeenCalledWith(
       expect.objectContaining({ id: "acme.board" })
     )
+    expect(toasts.success).toHaveBeenCalledWith(
+      fill(m.preview.installed, { title: "Board" })
+    )
     // Installed: nothing is left to discard.
     expect(
       backend
         .callsTo("extensions_discard_preview")
         .filter((call) => call.args.previewId === "p-install")
     ).toHaveLength(0)
+  })
+
+  it("says in one message that an install waiting for its settings is ready once they are filled in", async () => {
+    backend.answer("extensions_confirm_install", {
+      id: "acme.board",
+      version: "1.2.0",
+      enabled: true,
+      settingsNeedRepair: true,
+    })
+    const { onClose } = renderPreview(staged({}, "p-settings"))
+    const user = userEvent.setup()
+
+    await user.click(
+      await screen.findByRole("button", { name: m.preview.confirm.install })
+    )
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(toasts.success).toHaveBeenCalledTimes(1)
+    expect(toasts.success).toHaveBeenCalledWith(
+      fill(m.preview.settingsNeedRepair, { title: "Board" })
+    )
+    expect(toasts.warning).not.toHaveBeenCalled()
   })
 
   it("discards the preview on cancel", async () => {

@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "確認する",
-        "repair": "設定を直す",
+        "repair": "設定する",
         "restart": "再起動",
         "reinstall": "再インストール",
         "update": "更新"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "このプラットフォームには対応していません",
         "pausedForDevLink": "一時停止中 · 開発用リンクが代わりに動作中",
         "disabled": "オフ",
-        "settingsNeedRepair": "設定の修正が必要です",
+        "settingsNeedRepair": "設定を入力すると使えます",
         "needsNode": "Node.js {required} が必要です",
         "needsNodeFound": "Node.js {required} が必要です（見つかったのは {found}）",
         "errored": "エラー：{message}",
-        "unknown": "不明な状態"
+        "unknown": "不明な状態",
+        "on": "オン"
       },
       "runtime": {
-        "notRunning": "停止中",
+        "notRunning": "待機中（必要なときに起動）",
         "starting": "起動中…",
         "running": "実行中",
         "restarting": "再起動中（{attempt} 回目）",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "ターミナル配色「{title}」",
           "quickMessage": "クイックメッセージ「{title}」",
           "automation": "自動化テンプレート「{title}」",
-          "settings": "設定 {count} 項目"
+          "settings": "設定 {count} 項目",
+          "darkOnly": "ダークモードのみ",
+          "lightOnly": "ライトモードのみ"
         },
         "more": "その他",
         "settingsLabel": "設定",
@@ -14098,7 +14101,7 @@
           "title": "ソース",
           "from": "現在",
           "to": "変更後",
-          "keeps": "データ、設定、設定内のシークレットは残ります。残した設定は新しいバージョンのスキーマで検証され、通らず移行もできない場合は設定を直すまで待機します。"
+          "keeps": "データ、設定、設定内のシークレットは残ります。残した設定は新しいバージョンのスキーマで検証され、合わず移行もできない場合は、設定を入力し直すまで待機します。"
         },
         "versionChange": "バージョン {from} → {to}",
         "agreeAgain": "もう一度同意が必要です：権限かコードが変わりました。同意しなければ今のバージョンのままです。",
@@ -14121,7 +14124,8 @@
         },
         "installed": "{title} をインストールしました",
         "updated": "{title} を {version} に更新しました",
-        "settingsNeedRepair": "{title} は設定を直すまで待機します"
+        "settingsNeedRepair": "{title} をインストールしました。設定を入力すると使えます",
+        "updatedNeedsSettings": "{title} を {version} に更新しました。設定を確認すると引き続き使えます"
       },
       "uninstall": {
         "title": "{title} をアンインストールしますか？",
@@ -14136,7 +14140,8 @@
         "title": "{title} · 設定",
         "autoAnswer": "権限に自動応答",
         "autoAnswerHint": "この拡張機能が、エージェントの権限リクエストにあなたの代わりに応答できるようにします（フックと permissions/respond の両方）。オフにすると応答は一切反映されず、リクエストはいつも通りあなたに届きます。Codeg が提供します。",
-        "autoAnswerFailed": "権限の自動応答を変更できませんでした"
+        "autoAnswerFailed": "権限の自動応答を変更できませんでした",
+        "noOtherSettings": "ほかの設定はありません。"
       },
       "logs": {
         "title": "ログ · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "拡張機能をインストールするには、設定 › 一般 で「試験運用：拡張機能」をオンにしてください。",
         "catalogOff": "この Codeg で閉じているのは公式拡張機能センターだけです。インデックス、npm、GitHub、リンク、ローカルフォルダーからの拡張機能は引き続きインストールできます。",
         "searchLabel": "このインデックスを検索",
-        "searchPlaceholder": "このインデックスの拡張機能を検索"
+        "searchPlaceholder": "このインデックスの拡張機能を検索",
+        "manage": "管理"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "再試行",
       "noSettings": "この拡張機能には設定がありません。",
       "repair": {
-        "title": "設定の修正が必要です",
-        "hint": "下の項目を直して保存してください。設定が条件を満たすと拡張機能が再び有効になります。"
+        "title": "設定を完了してください",
+        "hint": "下の項目を入力して保存してください。設定がそろうと拡張機能が有効になります。"
       },
       "issueAt": "{key}: {message}",
       "changed": "フォームを開いた後に設定が変更されました。現在の設定を表示しているので、確認してからもう一度保存してください。",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "保存",
         "reset": "既定値に戻す",
-        "cancel": "キャンセル"
+        "cancel": "キャンセル",
+        "close": "閉じる"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "ターミナルの文字と背景の色です。拡張機能で配色を追加できます。",
         "label": "ターミナルの配色",
         "follow": "インターフェースのテーマに合わせる"
-      }
+      },
+      "darkOnly": "ダークのみ",
+      "lightOnly": "ライトのみ",
+      "darkOnlyHint": "「{title}」はダークモード用のテーマです。ライトモードでは Codeg 標準の配色になります。",
+      "lightOnlyHint": "「{title}」はライトモード用のテーマです。ダークモードでは Codeg 標準の配色になります。",
+      "switchToDark": "ダークモードにする",
+      "switchToLight": "ライトモードにする"
     },
     "X3": {
       "sentBy": "拡張機能 {name} が送信",

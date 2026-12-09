@@ -45,7 +45,7 @@
     },
     "rowActions": {
       "confirmDev": "Review",
-      "repair": "Fix settings",
+      "repair": "Set up",
       "restart": "Restart",
       "reinstall": "Reinstall",
       "update": "Update"
@@ -80,14 +80,15 @@
       "unsupportedPlatform": "Not available for this platform",
       "pausedForDevLink": "Paused · a development link runs instead",
       "disabled": "Off",
-      "settingsNeedRepair": "Settings need fixing",
+      "settingsNeedRepair": "Ready once its settings are filled in",
       "needsNode": "Needs Node.js {required}",
       "needsNodeFound": "Needs Node.js {required} (found {found})",
       "errored": "Error: {message}",
-      "unknown": "Unknown state"
+      "unknown": "Unknown state",
+      "on": "On"
     },
     "runtime": {
-      "notRunning": "Not running",
+      "notRunning": "Idle, starts when needed",
       "starting": "Starting…",
       "running": "Running",
       "restarting": "Restarting (attempt {attempt})",
@@ -244,7 +245,9 @@
         "terminalTheme": "Terminal colors “{title}”",
         "quickMessage": "Quick message “{title}”",
         "automation": "Automation template “{title}”",
-        "settings": "{count, plural, one {# setting} other {# settings}}"
+        "settings": "{count, plural, one {# setting} other {# settings}}",
+        "darkOnly": "Dark mode only",
+        "lightOnly": "Light mode only"
       },
       "more": "More",
       "settingsLabel": "Settings",
@@ -310,7 +313,7 @@
         "title": "Source",
         "from": "Now",
         "to": "Becomes",
-        "keeps": "Its data, settings and setting secrets are kept. The kept settings are checked against the new version; if they don't pass and can't be migrated, the extension waits until they are fixed."
+        "keeps": "Its data, settings and setting secrets are kept. The kept settings are checked against the new version; if they don't fit and can't be carried over, the extension waits until you fill them in again."
       },
       "versionChange": "Version {from} → {to}",
       "agreeAgain": "You need to agree again: the permissions or the code changed. If you don't, the current version stays.",
@@ -333,7 +336,8 @@
       },
       "installed": "{title} is installed",
       "updated": "{title} is updated to {version}",
-      "settingsNeedRepair": "{title} waits for its settings to be fixed"
+      "settingsNeedRepair": "{title} is installed. Fill in its settings to start using it.",
+      "updatedNeedsSettings": "{title} is updated to {version}. Check its settings to keep using it."
     },
     "uninstall": {
       "title": "Uninstall {title}?",
@@ -348,7 +352,8 @@
       "title": "{title} · Settings",
       "autoAnswer": "Answer permissions automatically",
       "autoAnswerHint": "Lets this extension answer agents' permission requests for you (its hook and permissions/respond both count). Off: its answers never take effect and requests come to you as usual. Provided by Codeg.",
-      "autoAnswerFailed": "Couldn't change automatic permission answers"
+      "autoAnswerFailed": "Couldn't change automatic permission answers",
+      "noOtherSettings": "It has no other settings."
     },
     "logs": {
       "title": "Logs · {title}",
@@ -457,7 +462,8 @@
       "switchOff": "Turn on “Experimental: Extensions” in Settings › General to install extensions.",
       "catalogOff": "Only the official extension center is closed on this Codeg. Extensions from an index, npm, GitHub, a link or a local folder can still be installed.",
       "searchLabel": "Search this index",
-      "searchPlaceholder": "Search extensions in this index"
+      "searchPlaceholder": "Search extensions in this index",
+      "manage": "Manage"
     }
   },
   "zh-CN": {
@@ -506,7 +512,7 @@
     },
     "rowActions": {
       "confirmDev": "去确认",
-      "repair": "去修复",
+      "repair": "去设置",
       "restart": "重启",
       "reinstall": "重装",
       "update": "更新"
@@ -541,14 +547,15 @@
       "unsupportedPlatform": "不支持这个平台",
       "pausedForDevLink": "已暂停 · 本地开发链接中",
       "disabled": "已停用",
-      "settingsNeedRepair": "设置需要修复",
+      "settingsNeedRepair": "填写设置后即可使用",
       "needsNode": "需要 Node.js {required}",
       "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
       "errored": "出错：{message}",
-      "unknown": "未知状态"
+      "unknown": "未知状态",
+      "on": "已启用"
     },
     "runtime": {
-      "notRunning": "未运行",
+      "notRunning": "待命，用到时启动",
       "starting": "正在启动…",
       "running": "运行中",
       "restarting": "正在重启（第 {attempt} 次）",
@@ -705,7 +712,9 @@
         "terminalTheme": "终端配色「{title}」",
         "quickMessage": "快捷消息「{title}」",
         "automation": "自动化模板「{title}」",
-        "settings": "设置 {count} 项"
+        "settings": "设置 {count} 项",
+        "darkOnly": "仅深色模式",
+        "lightOnly": "仅浅色模式"
       },
       "more": "其他",
       "settingsLabel": "设置",
@@ -771,7 +780,7 @@
         "title": "来源",
         "from": "现在",
         "to": "换成",
-        "keeps": "数据目录、设置和设置里的密钥都保留。保留的设置先按新版本的 schema 校验，通不过又没法迁移时，扩展停在「设置需要修复」。"
+        "keeps": "数据目录、设置和设置里的密钥都保留。保留的设置先按新版本的 schema 校验，通不过又没法迁移时，扩展会等你重新填写设置后再启用。"
       },
       "versionChange": "版本 {from} → {to}",
       "agreeAgain": "需要你重新同意：权限或代码有变化。不同意就保持现在的版本。",
@@ -794,7 +803,8 @@
       },
       "installed": "已安装 {title}",
       "updated": "{title} 已更新到 {version}",
-      "settingsNeedRepair": "{title} 的设置需要修复，修好后才会启用"
+      "settingsNeedRepair": "已安装 {title}，填写设置后即可使用",
+      "updatedNeedsSettings": "{title} 已更新到 {version}，补全设置后即可继续使用"
     },
     "uninstall": {
       "title": "卸载 {title}？",
@@ -809,7 +819,8 @@
       "title": "{title} · 设置",
       "autoAnswer": "自动应答权限",
       "autoAnswerHint": "允许这个扩展替你应答 agent 的权限请求（钩子和 permissions/respond 都算）。关掉后它的决定一律不生效，请求照常交给你。由 Codeg 提供。",
-      "autoAnswerFailed": "更改自动应答权限失败"
+      "autoAnswerFailed": "更改自动应答权限失败",
+      "noOtherSettings": "没有其他设置项。"
     },
     "logs": {
       "title": "日志 · {title}",
@@ -918,7 +929,8 @@
       "switchOff": "在 设置 › 通用 里打开「实验性：扩展」后才能安装扩展。",
       "catalogOff": "这个 Codeg 上只关闭了官方扩展中心。索引、npm、GitHub、链接或本机目录里的扩展仍可安装。",
       "searchLabel": "在这个索引里搜索",
-      "searchPlaceholder": "搜索这个索引里的扩展"
+      "searchPlaceholder": "搜索这个索引里的扩展",
+      "manage": "管理"
     }
   },
   "zh-TW": {
@@ -967,7 +979,7 @@
     },
     "rowActions": {
       "confirmDev": "去確認",
-      "repair": "去修復",
+      "repair": "去設定",
       "restart": "重新啟動",
       "reinstall": "重新安裝",
       "update": "更新"
@@ -1002,14 +1014,15 @@
       "unsupportedPlatform": "不支援這個平台",
       "pausedForDevLink": "已暫停 · 本機開發連結中",
       "disabled": "已停用",
-      "settingsNeedRepair": "設定需要修復",
+      "settingsNeedRepair": "填寫設定後即可使用",
       "needsNode": "需要 Node.js {required}",
       "needsNodeFound": "需要 Node.js {required}（找到的是 {found}）",
       "errored": "出錯：{message}",
-      "unknown": "未知狀態"
+      "unknown": "未知狀態",
+      "on": "已啟用"
     },
     "runtime": {
-      "notRunning": "未執行",
+      "notRunning": "待命，用到時啟動",
       "starting": "正在啟動…",
       "running": "執行中",
       "restarting": "正在重新啟動（第 {attempt} 次）",
@@ -1166,7 +1179,9 @@
         "terminalTheme": "終端機配色「{title}」",
         "quickMessage": "快捷訊息「{title}」",
         "automation": "自動化範本「{title}」",
-        "settings": "設定 {count} 項"
+        "settings": "設定 {count} 項",
+        "darkOnly": "僅深色模式",
+        "lightOnly": "僅淺色模式"
       },
       "more": "其他",
       "settingsLabel": "設定",
@@ -1232,7 +1247,7 @@
         "title": "來源",
         "from": "現在",
         "to": "換成",
-        "keeps": "資料目錄、設定和設定裡的金鑰都保留。保留的設定先依新版本的 schema 校驗，通不過又無法遷移時，擴充停在「設定需要修復」。"
+        "keeps": "資料目錄、設定和設定裡的金鑰都保留。保留的設定先依新版本的 schema 校驗，通不過又無法遷移時，擴充會等你重新填寫設定後再啟用。"
       },
       "versionChange": "版本 {from} → {to}",
       "agreeAgain": "需要你重新同意：權限或程式碼有變化。不同意就保持現在的版本。",
@@ -1255,7 +1270,8 @@
       },
       "installed": "已安裝 {title}",
       "updated": "{title} 已更新到 {version}",
-      "settingsNeedRepair": "{title} 的設定需要修復，修好後才會啟用"
+      "settingsNeedRepair": "已安裝 {title}，填寫設定後即可使用",
+      "updatedNeedsSettings": "{title} 已更新到 {version}，補全設定後即可繼續使用"
     },
     "uninstall": {
       "title": "解除安裝 {title}？",
@@ -1270,7 +1286,8 @@
       "title": "{title} · 設定",
       "autoAnswer": "自動回應權限",
       "autoAnswerHint": "允許這個擴充替你回應智慧體的權限請求（鉤子和 permissions/respond 都算）。關掉後它的決定一律不生效，請求照常交給你。由 Codeg 提供。",
-      "autoAnswerFailed": "變更自動回應權限失敗"
+      "autoAnswerFailed": "變更自動回應權限失敗",
+      "noOtherSettings": "沒有其他設定項。"
     },
     "logs": {
       "title": "日誌 · {title}",
@@ -1379,7 +1396,8 @@
       "switchOff": "在 設定 › 一般 裡開啟「實驗性：擴充」後才能安裝擴充。",
       "catalogOff": "這個 Codeg 上只關閉了官方擴充中心。索引、npm、GitHub、連結或本機目錄裡的擴充仍可安裝。",
       "searchLabel": "在這個索引裡搜尋",
-      "searchPlaceholder": "搜尋這個索引裡的擴充"
+      "searchPlaceholder": "搜尋這個索引裡的擴充",
+      "manage": "管理"
     }
   },
   "ja": {
@@ -1428,7 +1446,7 @@
     },
     "rowActions": {
       "confirmDev": "確認する",
-      "repair": "設定を直す",
+      "repair": "設定する",
       "restart": "再起動",
       "reinstall": "再インストール",
       "update": "更新"
@@ -1463,14 +1481,15 @@
       "unsupportedPlatform": "このプラットフォームには対応していません",
       "pausedForDevLink": "一時停止中 · 開発用リンクが代わりに動作中",
       "disabled": "オフ",
-      "settingsNeedRepair": "設定の修正が必要です",
+      "settingsNeedRepair": "設定を入力すると使えます",
       "needsNode": "Node.js {required} が必要です",
       "needsNodeFound": "Node.js {required} が必要です（見つかったのは {found}）",
       "errored": "エラー：{message}",
-      "unknown": "不明な状態"
+      "unknown": "不明な状態",
+      "on": "オン"
     },
     "runtime": {
-      "notRunning": "停止中",
+      "notRunning": "待機中（必要なときに起動）",
       "starting": "起動中…",
       "running": "実行中",
       "restarting": "再起動中（{attempt} 回目）",
@@ -1627,7 +1646,9 @@
         "terminalTheme": "ターミナル配色「{title}」",
         "quickMessage": "クイックメッセージ「{title}」",
         "automation": "自動化テンプレート「{title}」",
-        "settings": "設定 {count} 項目"
+        "settings": "設定 {count} 項目",
+        "darkOnly": "ダークモードのみ",
+        "lightOnly": "ライトモードのみ"
       },
       "more": "その他",
       "settingsLabel": "設定",
@@ -1693,7 +1714,7 @@
         "title": "ソース",
         "from": "現在",
         "to": "変更後",
-        "keeps": "データ、設定、設定内のシークレットは残ります。残した設定は新しいバージョンのスキーマで検証され、通らず移行もできない場合は設定を直すまで待機します。"
+        "keeps": "データ、設定、設定内のシークレットは残ります。残した設定は新しいバージョンのスキーマで検証され、合わず移行もできない場合は、設定を入力し直すまで待機します。"
       },
       "versionChange": "バージョン {from} → {to}",
       "agreeAgain": "もう一度同意が必要です：権限かコードが変わりました。同意しなければ今のバージョンのままです。",
@@ -1716,7 +1737,8 @@
       },
       "installed": "{title} をインストールしました",
       "updated": "{title} を {version} に更新しました",
-      "settingsNeedRepair": "{title} は設定を直すまで待機します"
+      "settingsNeedRepair": "{title} をインストールしました。設定を入力すると使えます",
+      "updatedNeedsSettings": "{title} を {version} に更新しました。設定を確認すると引き続き使えます"
     },
     "uninstall": {
       "title": "{title} をアンインストールしますか？",
@@ -1731,7 +1753,8 @@
       "title": "{title} · 設定",
       "autoAnswer": "権限に自動応答",
       "autoAnswerHint": "この拡張機能が、エージェントの権限リクエストにあなたの代わりに応答できるようにします（フックと permissions/respond の両方）。オフにすると応答は一切反映されず、リクエストはいつも通りあなたに届きます。Codeg が提供します。",
-      "autoAnswerFailed": "権限の自動応答を変更できませんでした"
+      "autoAnswerFailed": "権限の自動応答を変更できませんでした",
+      "noOtherSettings": "ほかの設定はありません。"
     },
     "logs": {
       "title": "ログ · {title}",
@@ -1840,7 +1863,8 @@
       "switchOff": "拡張機能をインストールするには、設定 › 一般 で「試験運用：拡張機能」をオンにしてください。",
       "catalogOff": "この Codeg で閉じているのは公式拡張機能センターだけです。インデックス、npm、GitHub、リンク、ローカルフォルダーからの拡張機能は引き続きインストールできます。",
       "searchLabel": "このインデックスを検索",
-      "searchPlaceholder": "このインデックスの拡張機能を検索"
+      "searchPlaceholder": "このインデックスの拡張機能を検索",
+      "manage": "管理"
     }
   },
   "ko": {
@@ -1889,7 +1913,7 @@
     },
     "rowActions": {
       "confirmDev": "확인하기",
-      "repair": "설정 고치기",
+      "repair": "설정하기",
       "restart": "다시 시작",
       "reinstall": "다시 설치",
       "update": "업데이트"
@@ -1924,14 +1948,15 @@
       "unsupportedPlatform": "이 플랫폼에서는 사용할 수 없음",
       "pausedForDevLink": "일시 중지됨 · 개발 링크가 대신 실행 중",
       "disabled": "꺼짐",
-      "settingsNeedRepair": "설정을 고쳐야 함",
+      "settingsNeedRepair": "설정을 입력하면 사용할 수 있습니다",
       "needsNode": "Node.js {required} 필요",
       "needsNodeFound": "Node.js {required} 필요(찾은 버전 {found})",
       "errored": "오류: {message}",
-      "unknown": "알 수 없는 상태"
+      "unknown": "알 수 없는 상태",
+      "on": "켜짐"
     },
     "runtime": {
-      "notRunning": "실행 중 아님",
+      "notRunning": "대기 중(필요할 때 시작)",
       "starting": "시작하는 중…",
       "running": "실행 중",
       "restarting": "다시 시작하는 중({attempt}번째)",
@@ -2088,7 +2113,9 @@
         "terminalTheme": "터미널 색상 “{title}”",
         "quickMessage": "빠른 메시지 “{title}”",
         "automation": "자동화 템플릿 “{title}”",
-        "settings": "설정 {count}개"
+        "settings": "설정 {count}개",
+        "darkOnly": "다크 모드 전용",
+        "lightOnly": "라이트 모드 전용"
       },
       "more": "기타",
       "settingsLabel": "설정",
@@ -2154,7 +2181,7 @@
         "title": "소스",
         "from": "현재",
         "to": "변경 후",
-        "keeps": "데이터, 설정, 설정의 비밀 값은 유지됩니다. 유지된 설정은 새 버전의 스키마로 검사하며, 통과하지 못하고 옮길 수도 없으면 설정을 고칠 때까지 기다립니다."
+        "keeps": "데이터, 설정, 설정의 비밀 값은 유지됩니다. 유지된 설정은 새 버전의 스키마로 검사하며, 맞지 않고 옮길 수도 없으면 설정을 다시 입력할 때까지 기다립니다."
       },
       "versionChange": "버전 {from} → {to}",
       "agreeAgain": "다시 동의해야 합니다: 권한이나 코드가 바뀌었습니다. 동의하지 않으면 지금 버전이 유지됩니다.",
@@ -2177,7 +2204,8 @@
       },
       "installed": "{title}을(를) 설치했습니다",
       "updated": "{title}을(를) {version}(으)로 업데이트했습니다",
-      "settingsNeedRepair": "{title}은(는) 설정을 고칠 때까지 기다립니다"
+      "settingsNeedRepair": "{title}을(를) 설치했습니다. 설정을 입력하면 사용할 수 있습니다",
+      "updatedNeedsSettings": "{title}을(를) {version}(으)로 업데이트했습니다. 설정을 확인하면 계속 사용할 수 있습니다"
     },
     "uninstall": {
       "title": "{title}을(를) 제거할까요?",
@@ -2192,7 +2220,8 @@
       "title": "{title} · 설정",
       "autoAnswer": "권한에 자동 응답",
       "autoAnswerHint": "이 확장이 에이전트의 권한 요청에 대신 응답하도록 허용합니다(훅과 permissions/respond 모두 포함). 끄면 응답이 전혀 반영되지 않고 요청은 평소처럼 사용자에게 옵니다. Codeg가 제공합니다.",
-      "autoAnswerFailed": "권한 자동 응답을 바꾸지 못했습니다"
+      "autoAnswerFailed": "권한 자동 응답을 바꾸지 못했습니다",
+      "noOtherSettings": "다른 설정은 없습니다."
     },
     "logs": {
       "title": "로그 · {title}",
@@ -2301,7 +2330,8 @@
       "switchOff": "확장을 설치하려면 설정 › 일반에서 “실험적: 확장”을 켜세요.",
       "catalogOff": "이 Codeg에서는 공식 확장 센터만 닫혀 있습니다. 인덱스, npm, GitHub, 링크, 로컬 폴더의 확장은 계속 설치할 수 있습니다.",
       "searchLabel": "이 인덱스에서 검색",
-      "searchPlaceholder": "이 인덱스의 확장 검색"
+      "searchPlaceholder": "이 인덱스의 확장 검색",
+      "manage": "관리"
     }
   },
   "es": {
@@ -2350,7 +2380,7 @@
     },
     "rowActions": {
       "confirmDev": "Revisar",
-      "repair": "Corregir ajustes",
+      "repair": "Configurar",
       "restart": "Reiniciar",
       "reinstall": "Reinstalar",
       "update": "Actualizar"
@@ -2385,14 +2415,15 @@
       "unsupportedPlatform": "No disponible para esta plataforma",
       "pausedForDevLink": "En pausa · se ejecuta un enlace de desarrollo",
       "disabled": "Desactivada",
-      "settingsNeedRepair": "Hay que corregir los ajustes",
+      "settingsNeedRepair": "Lista en cuanto completes sus ajustes",
       "needsNode": "Requiere Node.js {required}",
       "needsNodeFound": "Requiere Node.js {required} (se encontró {found})",
       "errored": "Error: {message}",
-      "unknown": "Estado desconocido"
+      "unknown": "Estado desconocido",
+      "on": "Activada"
     },
     "runtime": {
-      "notRunning": "Sin ejecutar",
+      "notRunning": "En espera; se inicia cuando hace falta",
       "starting": "Iniciando…",
       "running": "En ejecución",
       "restarting": "Reiniciando (intento {attempt})",
@@ -2549,7 +2580,9 @@
         "terminalTheme": "Colores de terminal «{title}»",
         "quickMessage": "Mensaje rápido «{title}»",
         "automation": "Plantilla de automatización «{title}»",
-        "settings": "{count, plural, one {# ajuste} other {# ajustes}}"
+        "settings": "{count, plural, one {# ajuste} other {# ajustes}}",
+        "darkOnly": "Solo modo oscuro",
+        "lightOnly": "Solo modo claro"
       },
       "more": "Más",
       "settingsLabel": "Ajustes",
@@ -2615,7 +2648,7 @@
         "title": "Origen",
         "from": "Ahora",
         "to": "Pasa a",
-        "keeps": "Se conservan sus datos, ajustes y secretos. Los ajustes conservados se validan con la nueva versión; si no pasan y no se pueden migrar, la extensión espera hasta que se corrijan."
+        "keeps": "Se conservan sus datos, ajustes y secretos. Los ajustes conservados se validan con la nueva versión; si no encajan y no se pueden migrar, la extensión espera a que vuelvas a completarlos."
       },
       "versionChange": "Versión {from} → {to}",
       "agreeAgain": "Tienes que aceptarlo de nuevo: cambiaron los permisos o el código. Si no, se mantiene la versión actual.",
@@ -2638,7 +2671,8 @@
       },
       "installed": "{title} está instalada",
       "updated": "{title} se actualizó a {version}",
-      "settingsNeedRepair": "{title} espera a que se corrijan sus ajustes"
+      "settingsNeedRepair": "{title} está instalada. Completa sus ajustes para empezar a usarla.",
+      "updatedNeedsSettings": "{title} se actualizó a {version}. Revisa sus ajustes para seguir usándola."
     },
     "uninstall": {
       "title": "¿Desinstalar {title}?",
@@ -2653,7 +2687,8 @@
       "title": "{title} · Ajustes",
       "autoAnswer": "Responder permisos automáticamente",
       "autoAnswerHint": "Permite que esta extensión responda por ti a las solicitudes de permiso de los agentes (cuentan su hook y permissions/respond). Desactivado: sus respuestas nunca tienen efecto y las solicitudes te llegan como siempre. Lo proporciona Codeg.",
-      "autoAnswerFailed": "No se pudo cambiar la respuesta automática de permisos"
+      "autoAnswerFailed": "No se pudo cambiar la respuesta automática de permisos",
+      "noOtherSettings": "No tiene más ajustes."
     },
     "logs": {
       "title": "Registros · {title}",
@@ -2762,7 +2797,8 @@
       "switchOff": "Activa «Experimental: Extensiones» en Ajustes › General para instalar extensiones.",
       "catalogOff": "En este Codeg solo está cerrado el centro oficial de extensiones. Las extensiones de un índice, npm, GitHub, un enlace o una carpeta local se pueden seguir instalando.",
       "searchLabel": "Buscar en este índice",
-      "searchPlaceholder": "Buscar extensiones en este índice"
+      "searchPlaceholder": "Buscar extensiones en este índice",
+      "manage": "Gestionar"
     }
   },
   "de": {
@@ -2811,7 +2847,7 @@
     },
     "rowActions": {
       "confirmDev": "Prüfen",
-      "repair": "Einstellungen korrigieren",
+      "repair": "Einrichten",
       "restart": "Neu starten",
       "reinstall": "Neu installieren",
       "update": "Aktualisieren"
@@ -2846,14 +2882,15 @@
       "unsupportedPlatform": "Für diese Plattform nicht verfügbar",
       "pausedForDevLink": "Pausiert · ein Entwicklungslink läuft stattdessen",
       "disabled": "Aus",
-      "settingsNeedRepair": "Einstellungen müssen korrigiert werden",
+      "settingsNeedRepair": "Bereit, sobald die Einstellungen ausgefüllt sind",
       "needsNode": "Benötigt Node.js {required}",
       "needsNodeFound": "Benötigt Node.js {required} (gefunden: {found})",
       "errored": "Fehler: {message}",
-      "unknown": "Unbekannter Zustand"
+      "unknown": "Unbekannter Zustand",
+      "on": "An"
     },
     "runtime": {
-      "notRunning": "Läuft nicht",
+      "notRunning": "Bereit, startet bei Bedarf",
       "starting": "Startet…",
       "running": "Läuft",
       "restarting": "Startet neu (Versuch {attempt})",
@@ -3010,7 +3047,9 @@
         "terminalTheme": "Terminalfarben „{title}“",
         "quickMessage": "Schnellnachricht „{title}“",
         "automation": "Automatisierungsvorlage „{title}“",
-        "settings": "{count, plural, one {# Einstellung} other {# Einstellungen}}"
+        "settings": "{count, plural, one {# Einstellung} other {# Einstellungen}}",
+        "darkOnly": "Nur dunkler Modus",
+        "lightOnly": "Nur heller Modus"
       },
       "more": "Weiteres",
       "settingsLabel": "Einstellungen",
@@ -3076,7 +3115,7 @@
         "title": "Quelle",
         "from": "Jetzt",
         "to": "Neu",
-        "keeps": "Daten, Einstellungen und geheime Einstellungen bleiben erhalten. Die behaltenen Einstellungen werden gegen die neue Version geprüft; bestehen sie nicht und lassen sie sich nicht übernehmen, wartet die Erweiterung, bis sie korrigiert sind."
+        "keeps": "Daten, Einstellungen und geheime Einstellungen bleiben erhalten. Die behaltenen Einstellungen werden gegen die neue Version geprüft; passen sie nicht und lassen sie sich nicht übernehmen, wartet die Erweiterung, bis du sie neu ausfüllst."
       },
       "versionChange": "Version {from} → {to}",
       "agreeAgain": "Du musst erneut zustimmen: die Berechtigungen oder der Code haben sich geändert. Sonst bleibt die aktuelle Version.",
@@ -3099,7 +3138,8 @@
       },
       "installed": "{title} ist installiert",
       "updated": "{title} wurde auf {version} aktualisiert",
-      "settingsNeedRepair": "{title} wartet, bis ihre Einstellungen korrigiert sind"
+      "settingsNeedRepair": "{title} ist installiert. Fülle die Einstellungen aus, um sie zu nutzen.",
+      "updatedNeedsSettings": "{title} wurde auf {version} aktualisiert. Prüfe die Einstellungen, um sie weiter zu nutzen."
     },
     "uninstall": {
       "title": "{title} deinstallieren?",
@@ -3114,7 +3154,8 @@
       "title": "{title} · Einstellungen",
       "autoAnswer": "Berechtigungen automatisch beantworten",
       "autoAnswerHint": "Lässt diese Erweiterung Berechtigungsanfragen von Agenten für dich beantworten (ihr Hook und permissions/respond zählen beide). Aus: ihre Antworten wirken nie, und Anfragen kommen wie gewohnt zu dir. Von Codeg bereitgestellt.",
-      "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden"
+      "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden",
+      "noOtherSettings": "Weitere Einstellungen gibt es nicht."
     },
     "logs": {
       "title": "Logs · {title}",
@@ -3223,7 +3264,8 @@
       "switchOff": "Schalte „Experimentell: Erweiterungen“ unter Einstellungen › Allgemein ein, um Erweiterungen zu installieren.",
       "catalogOff": "Auf diesem Codeg ist nur das offizielle Erweiterungszentrum geschlossen. Erweiterungen aus einem Index, von npm, GitHub, einem Link oder aus einem lokalen Ordner lassen sich weiterhin installieren.",
       "searchLabel": "Diesen Index durchsuchen",
-      "searchPlaceholder": "Erweiterungen in diesem Index suchen"
+      "searchPlaceholder": "Erweiterungen in diesem Index suchen",
+      "manage": "Verwalten"
     }
   },
   "fr": {
@@ -3272,7 +3314,7 @@
     },
     "rowActions": {
       "confirmDev": "Examiner",
-      "repair": "Corriger les réglages",
+      "repair": "Configurer",
       "restart": "Redémarrer",
       "reinstall": "Réinstaller",
       "update": "Mettre à jour"
@@ -3307,14 +3349,15 @@
       "unsupportedPlatform": "Indisponible sur cette plateforme",
       "pausedForDevLink": "En pause · un lien de développement tourne à la place",
       "disabled": "Désactivée",
-      "settingsNeedRepair": "Les réglages sont à corriger",
+      "settingsNeedRepair": "Prête dès que ses réglages sont remplis",
       "needsNode": "Nécessite Node.js {required}",
       "needsNodeFound": "Nécessite Node.js {required} (trouvé : {found})",
       "errored": "Erreur : {message}",
-      "unknown": "État inconnu"
+      "unknown": "État inconnu",
+      "on": "Activée"
     },
     "runtime": {
-      "notRunning": "Arrêtée",
+      "notRunning": "En attente, démarre au besoin",
       "starting": "Démarrage…",
       "running": "En cours d’exécution",
       "restarting": "Redémarrage (tentative {attempt})",
@@ -3471,7 +3514,9 @@
         "terminalTheme": "Couleurs de terminal « {title} »",
         "quickMessage": "Message rapide « {title} »",
         "automation": "Modèle d’automatisation « {title} »",
-        "settings": "{count, plural, one {# réglage} other {# réglages}}"
+        "settings": "{count, plural, one {# réglage} other {# réglages}}",
+        "darkOnly": "Mode sombre uniquement",
+        "lightOnly": "Mode clair uniquement"
       },
       "more": "Plus",
       "settingsLabel": "Réglages",
@@ -3537,7 +3582,7 @@
         "title": "Source",
         "from": "Actuelle",
         "to": "Nouvelle",
-        "keeps": "Ses données, ses réglages et ses réglages secrets sont conservés. Les réglages conservés sont vérifiés par la nouvelle version ; s’ils ne passent pas et ne peuvent pas être migrés, l’extension attend qu’ils soient corrigés."
+        "keeps": "Ses données, ses réglages et ses réglages secrets sont conservés. Les réglages conservés sont vérifiés par la nouvelle version ; s’ils ne conviennent pas et ne peuvent pas être migrés, l’extension attend que vous les remplissiez à nouveau."
       },
       "versionChange": "Version {from} → {to}",
       "agreeAgain": "Vous devez accepter à nouveau : les autorisations ou le code ont changé. Sinon, la version actuelle reste.",
@@ -3560,7 +3605,8 @@
       },
       "installed": "{title} est installée",
       "updated": "{title} est mise à jour en {version}",
-      "settingsNeedRepair": "{title} attend que ses réglages soient corrigés"
+      "settingsNeedRepair": "{title} est installée. Remplissez ses réglages pour commencer à l’utiliser.",
+      "updatedNeedsSettings": "{title} est mise à jour en {version}. Vérifiez ses réglages pour continuer à l’utiliser."
     },
     "uninstall": {
       "title": "Désinstaller {title} ?",
@@ -3575,7 +3621,8 @@
       "title": "{title} · Réglages",
       "autoAnswer": "Répondre automatiquement aux autorisations",
       "autoAnswerHint": "Permet à cette extension de répondre à votre place aux demandes d’autorisation des agents (son hook et permissions/respond comptent tous deux). Désactivé : ses réponses ne s’appliquent jamais et les demandes vous parviennent comme d’habitude. Fourni par Codeg.",
-      "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations"
+      "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations",
+      "noOtherSettings": "Elle n’a pas d’autres réglages."
     },
     "logs": {
       "title": "Journaux · {title}",
@@ -3684,7 +3731,8 @@
       "switchOff": "Activez « Expérimental : Extensions » dans Réglages › Général pour installer des extensions.",
       "catalogOff": "Sur ce Codeg, seul le centre officiel des extensions est fermé. Les extensions d’un index, de npm, de GitHub, d’un lien ou d’un dossier local peuvent toujours être installées.",
       "searchLabel": "Rechercher dans cet index",
-      "searchPlaceholder": "Rechercher des extensions dans cet index"
+      "searchPlaceholder": "Rechercher des extensions dans cet index",
+      "manage": "Gérer"
     }
   },
   "pt": {
@@ -3733,7 +3781,7 @@
     },
     "rowActions": {
       "confirmDev": "Revisar",
-      "repair": "Corrigir configurações",
+      "repair": "Configurar",
       "restart": "Reiniciar",
       "reinstall": "Reinstalar",
       "update": "Atualizar"
@@ -3768,14 +3816,15 @@
       "unsupportedPlatform": "Indisponível para esta plataforma",
       "pausedForDevLink": "Pausada · um link de desenvolvimento está rodando no lugar",
       "disabled": "Desativada",
-      "settingsNeedRepair": "As configurações precisam de correção",
+      "settingsNeedRepair": "Pronta assim que as configurações forem preenchidas",
       "needsNode": "Requer Node.js {required}",
       "needsNodeFound": "Requer Node.js {required} (encontrado: {found})",
       "errored": "Erro: {message}",
-      "unknown": "Estado desconhecido"
+      "unknown": "Estado desconhecido",
+      "on": "Ativada"
     },
     "runtime": {
-      "notRunning": "Parada",
+      "notRunning": "Em espera; inicia quando necessário",
       "starting": "Iniciando…",
       "running": "Em execução",
       "restarting": "Reiniciando (tentativa {attempt})",
@@ -3932,7 +3981,9 @@
         "terminalTheme": "Cores do terminal “{title}”",
         "quickMessage": "Mensagem rápida “{title}”",
         "automation": "Modelo de automação “{title}”",
-        "settings": "{count, plural, one {# configuração} other {# configurações}}"
+        "settings": "{count, plural, one {# configuração} other {# configurações}}",
+        "darkOnly": "Somente modo escuro",
+        "lightOnly": "Somente modo claro"
       },
       "more": "Mais",
       "settingsLabel": "Configurações",
@@ -3998,7 +4049,7 @@
         "title": "Origem",
         "from": "Agora",
         "to": "Passa a ser",
-        "keeps": "Os dados, as configurações e os segredos das configurações são mantidos. As configurações mantidas são validadas pela nova versão; se não passarem e não puderem ser migradas, a extensão espera até que sejam corrigidas."
+        "keeps": "Os dados, as configurações e os segredos das configurações são mantidos. As configurações mantidas são validadas pela nova versão; se não servirem e não puderem ser migradas, a extensão espera até você preenchê-las novamente."
       },
       "versionChange": "Versão {from} → {to}",
       "agreeAgain": "Você precisa aceitar de novo: as permissões ou o código mudaram. Se não aceitar, a versão atual continua.",
@@ -4021,7 +4072,8 @@
       },
       "installed": "{title} está instalada",
       "updated": "{title} foi atualizada para {version}",
-      "settingsNeedRepair": "{title} espera que as configurações sejam corrigidas"
+      "settingsNeedRepair": "{title} está instalada. Preencha as configurações para começar a usá-la.",
+      "updatedNeedsSettings": "{title} foi atualizada para {version}. Revise as configurações para continuar usando-a."
     },
     "uninstall": {
       "title": "Desinstalar {title}?",
@@ -4036,7 +4088,8 @@
       "title": "{title} · Configurações",
       "autoAnswer": "Responder permissões automaticamente",
       "autoAnswerHint": "Permite que esta extensão responda por você aos pedidos de permissão dos agentes (o hook dela e permissions/respond contam). Desativado: as respostas dela nunca têm efeito e os pedidos chegam a você como sempre. Fornecido pelo Codeg.",
-      "autoAnswerFailed": "Não foi possível mudar a resposta automática de permissões"
+      "autoAnswerFailed": "Não foi possível mudar a resposta automática de permissões",
+      "noOtherSettings": "Não há outras configurações."
     },
     "logs": {
       "title": "Logs · {title}",
@@ -4145,7 +4198,8 @@
       "switchOff": "Ative “Experimental: Extensões” em Configurações › Geral para instalar extensões.",
       "catalogOff": "Neste Codeg, apenas a central oficial de extensões está fechada. Extensões de um índice, do npm, do GitHub, de um link ou de uma pasta local ainda podem ser instaladas.",
       "searchLabel": "Pesquisar neste índice",
-      "searchPlaceholder": "Pesquisar extensões neste índice"
+      "searchPlaceholder": "Pesquisar extensões neste índice",
+      "manage": "Gerenciar"
     }
   },
   "ar": {
@@ -4194,7 +4248,7 @@
     },
     "rowActions": {
       "confirmDev": "مراجعة",
-      "repair": "إصلاح الإعدادات",
+      "repair": "إعداد",
       "restart": "إعادة التشغيل",
       "reinstall": "إعادة التثبيت",
       "update": "تحديث"
@@ -4229,14 +4283,15 @@
       "unsupportedPlatform": "غير متاح لهذه المنصة",
       "pausedForDevLink": "متوقف مؤقتًا · يعمل رابط تطوير بدلًا منه",
       "disabled": "معطّل",
-      "settingsNeedRepair": "الإعدادات تحتاج إلى إصلاح",
+      "settingsNeedRepair": "جاهز بعد ملء إعداداته",
       "needsNode": "يتطلب ⁦Node.js {required}⁩",
       "needsNodeFound": "يتطلب ⁦Node.js {required}⁩ (وُجد ⁦{found}⁩)",
       "errored": "خطأ: {message}",
-      "unknown": "حالة غير معروفة"
+      "unknown": "حالة غير معروفة",
+      "on": "مفعّل"
     },
     "runtime": {
-      "notRunning": "لا يعمل",
+      "notRunning": "في الانتظار، يبدأ عند الحاجة",
       "starting": "جارٍ التشغيل…",
       "running": "يعمل",
       "restarting": "جارٍ إعادة التشغيل (المحاولة ⁦{attempt}⁩)",
@@ -4393,7 +4448,9 @@
         "terminalTheme": "ألوان الطرفية «{title}»",
         "quickMessage": "رسالة سريعة «{title}»",
         "automation": "قالب أتمتة «{title}»",
-        "settings": "الإعدادات: {count}"
+        "settings": "الإعدادات: {count}",
+        "darkOnly": "الوضع الداكن فقط",
+        "lightOnly": "الوضع الفاتح فقط"
       },
       "more": "المزيد",
       "settingsLabel": "الإعدادات",
@@ -4459,7 +4516,7 @@
         "title": "المصدر",
         "from": "الحالي",
         "to": "الجديد",
-        "keeps": "تُحفظ بياناته وإعداداته وأسرار إعداداته. تُتحقق الإعدادات المحفوظة وفق الإصدار الجديد؛ وإن لم تنجح ولم يمكن ترحيلها، ينتظر الامتداد حتى تُصلح."
+        "keeps": "تُحفظ بياناته وإعداداته وأسرار إعداداته. تُتحقق الإعدادات المحفوظة وفق الإصدار الجديد؛ وإن لم تتوافق ولم يمكن ترحيلها، ينتظر الامتداد حتى تملأها من جديد."
       },
       "versionChange": "الإصدار ⁦{from} → {to}⁩",
       "agreeAgain": "يجب أن توافق مجددًا: تغيّرت الأذونات أو الشيفرة. إن لم توافق يبقى الإصدار الحالي.",
@@ -4482,7 +4539,8 @@
       },
       "installed": "ثُبّت {title}",
       "updated": "حُدّث {title} إلى ⁦{version}⁩",
-      "settingsNeedRepair": "ينتظر {title} إصلاح إعداداته"
+      "settingsNeedRepair": "ثُبّت {title}. املأ إعداداته لبدء استخدامه.",
+      "updatedNeedsSettings": "حُدّث {title} إلى ⁦{version}⁩. راجع إعداداته لمواصلة استخدامه."
     },
     "uninstall": {
       "title": "إلغاء تثبيت {title}؟",
@@ -4497,7 +4555,8 @@
       "title": "{title} · الإعدادات",
       "autoAnswer": "الرد على الأذونات تلقائيًا",
       "autoAnswerHint": "يسمح لهذا الامتداد بالرد على طلبات أذونات الوكلاء نيابةً عنك (يُحتسب خطافه و⁦permissions/respond⁩ كلاهما). عند الإيقاف لا تسري ردوده أبدًا وتصلك الطلبات كالمعتاد. يوفّره ⁦Codeg⁩.",
-      "autoAnswerFailed": "تعذّر تغيير الرد التلقائي على الأذونات"
+      "autoAnswerFailed": "تعذّر تغيير الرد التلقائي على الأذونات",
+      "noOtherSettings": "لا توجد إعدادات أخرى."
     },
     "logs": {
       "title": "السجلات · {title}",
@@ -4606,7 +4665,8 @@
       "switchOff": "فعّل «تجريبي: الامتدادات» في الإعدادات › عام لتثبيت الامتدادات.",
       "catalogOff": "على Codeg هذا، أُغلق مركز الامتدادات الرسمي فقط. لا يزال بالإمكان تثبيت الامتدادات من فهرس أو npm أو GitHub أو رابط أو مجلد محلي.",
       "searchLabel": "البحث في هذا الفهرس",
-      "searchPlaceholder": "ابحث عن امتدادات في هذا الفهرس"
+      "searchPlaceholder": "ابحث عن امتدادات في هذا الفهرس",
+      "manage": "إدارة"
     }
   }
 }

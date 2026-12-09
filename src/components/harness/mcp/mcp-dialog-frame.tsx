@@ -31,7 +31,9 @@ interface McpDialogFrameProps {
    *  through here, so a dialog with unsaved changes can ask first. */
   onRequestClose: () => void
   children: ReactNode
-  footer: ReactNode
+  /** The buttons. Without them there is no footer: a dialog whose body
+   *  ends in its own row of buttons (a form's) gets one row, not two. */
+  footer?: ReactNode
   /** Changes with the step, so the focus can follow it. */
   step?: string
   /** Where the focus goes when the dialog opens. */
@@ -120,9 +122,11 @@ export function McpDialogFrame({
         <HarnessScroller ref={bodyRef} tabIndex={-1} className="flex-1">
           <div className="px-5 py-4 max-md:px-4">{children}</div>
         </HarnessScroller>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3 max-md:px-4 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))] [&_button]:max-md:h-10">
-          {footer}
-        </div>
+        {footer !== undefined && (
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3 max-md:px-4 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))] [&_button]:max-md:h-10">
+            {footer}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   )

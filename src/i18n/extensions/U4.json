@@ -5,8 +5,8 @@
     "retry": "Try again",
     "noSettings": "This extension has no settings.",
     "repair": {
-      "title": "Settings need repair",
-      "hint": "Fix the fields below and save. The extension is enabled again once its settings fit."
+      "title": "Finish the settings",
+      "hint": "Fill in the fields below and save. The extension starts once its settings are complete."
     },
     "issueAt": "{key}: {message}",
     "changed": "The settings changed since you opened them. The form now shows the current settings; check them and save again.",
@@ -18,7 +18,8 @@
     "actions": {
       "save": "Save",
       "reset": "Restore defaults",
-      "cancel": "Cancel"
+      "cancel": "Cancel",
+      "close": "Close"
     },
     "range": {
       "between": "{min}–{max}",
@@ -68,8 +69,8 @@
     "retry": "重试",
     "noSettings": "这个扩展没有设置项。",
     "repair": {
-      "title": "设置需要修复",
-      "hint": "改好下面的字段并保存。设置符合要求后扩展会重新启用。"
+      "title": "完成设置",
+      "hint": "填好下面的字段并保存，设置完整后扩展就会启用。"
     },
     "issueAt": "{key}：{message}",
     "changed": "打开表单后设置有变化。表单已换成当前的设置，请核对后再保存。",
@@ -81,7 +82,8 @@
     "actions": {
       "save": "保存",
       "reset": "恢复默认",
-      "cancel": "取消"
+      "cancel": "取消",
+      "close": "关闭"
     },
     "range": {
       "between": "{min}–{max}",
@@ -131,8 +133,8 @@
     "retry": "重試",
     "noSettings": "這個擴充沒有設定項。",
     "repair": {
-      "title": "設定需要修復",
-      "hint": "改好下面的欄位並儲存。設定符合要求後擴充會重新啟用。"
+      "title": "完成設定",
+      "hint": "填好下面的欄位並儲存，設定完整後擴充就會啟用。"
     },
     "issueAt": "{key}：{message}",
     "changed": "開啟表單後設定有變化。表單已換成目前的設定，請核對後再儲存。",
@@ -144,7 +146,8 @@
     "actions": {
       "save": "儲存",
       "reset": "還原預設",
-      "cancel": "取消"
+      "cancel": "取消",
+      "close": "關閉"
     },
     "range": {
       "between": "{min}–{max}",
@@ -194,8 +197,8 @@
     "retry": "再試行",
     "noSettings": "この拡張機能には設定がありません。",
     "repair": {
-      "title": "設定の修正が必要です",
-      "hint": "下の項目を直して保存してください。設定が条件を満たすと拡張機能が再び有効になります。"
+      "title": "設定を完了してください",
+      "hint": "下の項目を入力して保存してください。設定がそろうと拡張機能が有効になります。"
     },
     "issueAt": "{key}: {message}",
     "changed": "フォームを開いた後に設定が変更されました。現在の設定を表示しているので、確認してからもう一度保存してください。",
@@ -207,7 +210,8 @@
     "actions": {
       "save": "保存",
       "reset": "既定値に戻す",
-      "cancel": "キャンセル"
+      "cancel": "キャンセル",
+      "close": "閉じる"
     },
     "range": {
       "between": "{min}–{max}",
@@ -257,8 +261,8 @@
     "retry": "다시 시도",
     "noSettings": "이 확장에는 설정이 없습니다.",
     "repair": {
-      "title": "설정을 수정해야 합니다",
-      "hint": "아래 항목을 고친 뒤 저장하세요. 설정이 맞으면 확장이 다시 활성화됩니다."
+      "title": "설정을 완료하세요",
+      "hint": "아래 항목을 입력하고 저장하세요. 설정이 갖춰지면 확장이 활성화됩니다."
     },
     "issueAt": "{key}: {message}",
     "changed": "양식을 연 뒤 설정이 바뀌었습니다. 현재 설정을 표시했으니 확인한 뒤 다시 저장하세요.",
@@ -270,7 +274,8 @@
     "actions": {
       "save": "저장",
       "reset": "기본값으로 되돌리기",
-      "cancel": "취소"
+      "cancel": "취소",
+      "close": "닫기"
     },
     "range": {
       "between": "{min}–{max}",
@@ -320,8 +325,8 @@
     "retry": "Reintentar",
     "noSettings": "Esta extensión no tiene configuración.",
     "repair": {
-      "title": "La configuración necesita reparación",
-      "hint": "Corrige los campos de abajo y guarda. La extensión se vuelve a activar cuando su configuración es válida."
+      "title": "Completa los ajustes",
+      "hint": "Completa los campos de abajo y guarda. La extensión se activa en cuanto sus ajustes están completos."
     },
     "issueAt": "{key}: {message}",
     "changed": "La configuración cambió desde que abriste el formulario. Ahora muestra la configuración actual; revísala y guarda de nuevo.",
@@ -333,7 +338,8 @@
     "actions": {
       "save": "Guardar",
       "reset": "Restaurar valores predeterminados",
-      "cancel": "Cancelar"
+      "cancel": "Cancelar",
+      "close": "Cerrar"
     },
     "range": {
       "between": "{min}–{max}",
@@ -383,8 +389,8 @@
     "retry": "Erneut versuchen",
     "noSettings": "Diese Erweiterung hat keine Einstellungen.",
     "repair": {
-      "title": "Einstellungen müssen korrigiert werden",
-      "hint": "Korrigiere die Felder unten und speichere. Die Erweiterung wird wieder aktiviert, sobald die Einstellungen passen."
+      "title": "Einstellungen vervollständigen",
+      "hint": "Fülle die Felder unten aus und speichere. Die Erweiterung startet, sobald die Einstellungen vollständig sind."
     },
     "issueAt": "{key}: {message}",
     "changed": "Die Einstellungen haben sich geändert, seit du das Formular geöffnet hast. Es zeigt jetzt die aktuellen Einstellungen; prüfe sie und speichere erneut.",
@@ -396,7 +402,8 @@
     "actions": {
       "save": "Speichern",
       "reset": "Standardwerte wiederherstellen",
-      "cancel": "Abbrechen"
+      "cancel": "Abbrechen",
+      "close": "Schließen"
     },
     "range": {
       "between": "{min}–{max}",
@@ -446,8 +453,8 @@
     "retry": "Réessayer",
     "noSettings": "Cette extension n’a aucun paramètre.",
     "repair": {
-      "title": "Les paramètres doivent être corrigés",
-      "hint": "Corrigez les champs ci-dessous et enregistrez. L’extension est réactivée dès que ses paramètres conviennent."
+      "title": "Terminez les réglages",
+      "hint": "Remplissez les champs ci-dessous et enregistrez. L’extension démarre dès que ses réglages sont complets."
     },
     "issueAt": "{key} : {message}",
     "changed": "Les paramètres ont changé depuis l’ouverture du formulaire. Il affiche maintenant les paramètres actuels ; vérifiez-les et enregistrez de nouveau.",
@@ -459,7 +466,8 @@
     "actions": {
       "save": "Enregistrer",
       "reset": "Rétablir les valeurs par défaut",
-      "cancel": "Annuler"
+      "cancel": "Annuler",
+      "close": "Fermer"
     },
     "range": {
       "between": "{min}–{max}",
@@ -509,8 +517,8 @@
     "retry": "Tentar novamente",
     "noSettings": "Esta extensão não tem configurações.",
     "repair": {
-      "title": "As configurações precisam de correção",
-      "hint": "Corrija os campos abaixo e salve. A extensão volta a ser ativada quando as configurações estiverem válidas."
+      "title": "Conclua as configurações",
+      "hint": "Preencha os campos abaixo e salve. A extensão é ativada assim que as configurações estiverem completas."
     },
     "issueAt": "{key}: {message}",
     "changed": "As configurações mudaram desde que você abriu o formulário. Ele agora mostra as configurações atuais; confira e salve de novo.",
@@ -522,7 +530,8 @@
     "actions": {
       "save": "Salvar",
       "reset": "Restaurar padrões",
-      "cancel": "Cancelar"
+      "cancel": "Cancelar",
+      "close": "Fechar"
     },
     "range": {
       "between": "{min}–{max}",
@@ -572,8 +581,8 @@
     "retry": "إعادة المحاولة",
     "noSettings": "لا توجد إعدادات لهذا الامتداد.",
     "repair": {
-      "title": "الإعدادات تحتاج إلى إصلاح",
-      "hint": "أصلح الحقول أدناه ثم احفظ. يُفعَّل الامتداد من جديد عندما تصبح إعداداته صالحة."
+      "title": "أكمل الإعدادات",
+      "hint": "املأ الحقول أدناه ثم احفظ. يبدأ الامتداد بمجرد اكتمال إعداداته."
     },
     "issueAt": "{key}: {message}",
     "changed": "تغيّرت الإعدادات منذ فتحت النموذج. يعرض النموذج الآن الإعدادات الحالية؛ راجعها ثم احفظ مرة أخرى.",
@@ -585,7 +594,8 @@
     "actions": {
       "save": "حفظ",
       "reset": "استعادة القيم الافتراضية",
-      "cancel": "إلغاء"
+      "cancel": "إلغاء",
+      "close": "إغلاق"
     },
     "range": {
       "between": "{min}–{max}",

@@ -13833,7 +13833,7 @@
       },
       "rowActions": {
         "confirmDev": "Revisar",
-        "repair": "Corrigir configurações",
+        "repair": "Configurar",
         "restart": "Reiniciar",
         "reinstall": "Reinstalar",
         "update": "Atualizar"
@@ -13868,14 +13868,15 @@
         "unsupportedPlatform": "Indisponível para esta plataforma",
         "pausedForDevLink": "Pausada · um link de desenvolvimento está rodando no lugar",
         "disabled": "Desativada",
-        "settingsNeedRepair": "As configurações precisam de correção",
+        "settingsNeedRepair": "Pronta assim que as configurações forem preenchidas",
         "needsNode": "Requer Node.js {required}",
         "needsNodeFound": "Requer Node.js {required} (encontrado: {found})",
         "errored": "Erro: {message}",
-        "unknown": "Estado desconhecido"
+        "unknown": "Estado desconhecido",
+        "on": "Ativada"
       },
       "runtime": {
-        "notRunning": "Parada",
+        "notRunning": "Em espera; inicia quando necessário",
         "starting": "Iniciando…",
         "running": "Em execução",
         "restarting": "Reiniciando (tentativa {attempt})",
@@ -14032,7 +14033,9 @@
           "terminalTheme": "Cores do terminal “{title}”",
           "quickMessage": "Mensagem rápida “{title}”",
           "automation": "Modelo de automação “{title}”",
-          "settings": "{count, plural, one {# configuração} other {# configurações}}"
+          "settings": "{count, plural, one {# configuração} other {# configurações}}",
+          "darkOnly": "Somente modo escuro",
+          "lightOnly": "Somente modo claro"
         },
         "more": "Mais",
         "settingsLabel": "Configurações",
@@ -14098,7 +14101,7 @@
           "title": "Origem",
           "from": "Agora",
           "to": "Passa a ser",
-          "keeps": "Os dados, as configurações e os segredos das configurações são mantidos. As configurações mantidas são validadas pela nova versão; se não passarem e não puderem ser migradas, a extensão espera até que sejam corrigidas."
+          "keeps": "Os dados, as configurações e os segredos das configurações são mantidos. As configurações mantidas são validadas pela nova versão; se não servirem e não puderem ser migradas, a extensão espera até você preenchê-las novamente."
         },
         "versionChange": "Versão {from} → {to}",
         "agreeAgain": "Você precisa aceitar de novo: as permissões ou o código mudaram. Se não aceitar, a versão atual continua.",
@@ -14121,7 +14124,8 @@
         },
         "installed": "{title} está instalada",
         "updated": "{title} foi atualizada para {version}",
-        "settingsNeedRepair": "{title} espera que as configurações sejam corrigidas"
+        "settingsNeedRepair": "{title} está instalada. Preencha as configurações para começar a usá-la.",
+        "updatedNeedsSettings": "{title} foi atualizada para {version}. Revise as configurações para continuar usando-a."
       },
       "uninstall": {
         "title": "Desinstalar {title}?",
@@ -14136,7 +14140,8 @@
         "title": "{title} · Configurações",
         "autoAnswer": "Responder permissões automaticamente",
         "autoAnswerHint": "Permite que esta extensão responda por você aos pedidos de permissão dos agentes (o hook dela e permissions/respond contam). Desativado: as respostas dela nunca têm efeito e os pedidos chegam a você como sempre. Fornecido pelo Codeg.",
-        "autoAnswerFailed": "Não foi possível mudar a resposta automática de permissões"
+        "autoAnswerFailed": "Não foi possível mudar a resposta automática de permissões",
+        "noOtherSettings": "Não há outras configurações."
       },
       "logs": {
         "title": "Logs · {title}",
@@ -14245,7 +14250,8 @@
         "switchOff": "Ative “Experimental: Extensões” em Configurações › Geral para instalar extensões.",
         "catalogOff": "Neste Codeg, apenas a central oficial de extensões está fechada. Extensões de um índice, do npm, do GitHub, de um link ou de uma pasta local ainda podem ser instaladas.",
         "searchLabel": "Pesquisar neste índice",
-        "searchPlaceholder": "Pesquisar extensões neste índice"
+        "searchPlaceholder": "Pesquisar extensões neste índice",
+        "manage": "Gerenciar"
       }
     },
     "U3": {
@@ -14280,8 +14286,8 @@
       "retry": "Tentar novamente",
       "noSettings": "Esta extensão não tem configurações.",
       "repair": {
-        "title": "As configurações precisam de correção",
-        "hint": "Corrija os campos abaixo e salve. A extensão volta a ser ativada quando as configurações estiverem válidas."
+        "title": "Conclua as configurações",
+        "hint": "Preencha os campos abaixo e salve. A extensão é ativada assim que as configurações estiverem completas."
       },
       "issueAt": "{key}: {message}",
       "changed": "As configurações mudaram desde que você abriu o formulário. Ele agora mostra as configurações atuais; confira e salve de novo.",
@@ -14293,7 +14299,8 @@
       "actions": {
         "save": "Salvar",
         "reset": "Restaurar padrões",
-        "cancel": "Cancelar"
+        "cancel": "Cancelar",
+        "close": "Fechar"
       },
       "range": {
         "between": "{min}–{max}",
@@ -14380,7 +14387,13 @@
         "sectionDescription": "As cores do texto e do fundo do terminal. As extensões podem adicionar esquemas de cores.",
         "label": "Esquema de cores do terminal",
         "follow": "Seguir o tema da interface"
-      }
+      },
+      "darkOnly": "Só escuro",
+      "lightOnly": "Só claro",
+      "darkOnlyHint": "{title} estiliza só o modo escuro. No modo claro, são usadas as cores do Codeg.",
+      "lightOnlyHint": "{title} estiliza só o modo claro. No modo escuro, são usadas as cores do Codeg.",
+      "switchToDark": "Mudar para o modo escuro",
+      "switchToLight": "Mudar para o modo claro"
     },
     "X3": {
       "sentBy": "Enviado pela extensão {name}",
