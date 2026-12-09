@@ -406,7 +406,10 @@ export function optionsFrom(argv) {
       "api-port": { type: "string" },
       "codeload-port": { type: "string" },
       host: { type: "string", default: DEFAULT_HOST },
-      name: { type: "string", default: "spacering-net/codeg-extension-examples" },
+      name: {
+        type: "string",
+        default: "spacering-net/codeg-extension-examples",
+      },
       "private-name": {
         type: "string",
         default: "fx-private/codeg-extension-examples",

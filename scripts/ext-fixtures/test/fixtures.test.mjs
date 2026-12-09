@@ -271,9 +271,12 @@ describe("fake github", () => {
     )
     assert.equal(
       (
-        await get(`${github.api.origin}/repos/fx-limited/codeg-extension-examples`, {
-          authorization: `token ${TOKEN}`,
-        })
+        await get(
+          `${github.api.origin}/repos/fx-limited/codeg-extension-examples`,
+          {
+            authorization: `token ${TOKEN}`,
+          }
+        )
       ).status,
       200
     )
