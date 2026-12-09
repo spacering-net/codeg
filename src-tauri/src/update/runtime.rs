@@ -39,6 +39,54 @@ pub const ENV_UPGRADE_TRIAL_SECS: &str = "CODEG_UPGRADE_TRIAL_SECS";
 /// misfire on a server that is genuinely (if slowly) coming up.
 pub const DEFAULT_UPGRADE_TRIAL_SECS: u64 = 30;
 
+/// Set by the Windows re-exec path on the process it spawns: the pid of the
+/// server being replaced. Windows has no atomic `exec`, so the new process can
+/// reach its port bind while the old one still holds it; binding waits for this
+/// pid to exit instead of losing the race (see [`wait_for_predecessor_exit`]).
+/// Unix re-exec replaces the image in place and never sets it.
+pub const ENV_REEXEC_PREDECESSOR_PID: &str = "CODEG_REEXEC_PREDECESSOR_PID";
+
+/// The predecessor pid, when the environment names a valid pid that is not
+/// this process (a stale value must not make the server wait for itself).
+pub fn predecessor_pid() -> Option<u32> {
+    std::env::var(ENV_REEXEC_PREDECESSOR_PID)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|pid| *pid != std::process::id())
+}
+
+/// Wait (bounded by `budget`) for a re-exec predecessor to exit before the
+/// server binds its port. Returns immediately everywhere the wait is not
+/// needed — Unix (exec replaced the process, so the port is already ours), a
+/// missing or bogus pid, or a process that already exited. On a wait that hits
+/// the budget the caller binds anyway: the port is then taken by something
+/// else, and the plain bind error says so.
+pub fn wait_for_predecessor_exit(budget: std::time::Duration) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+        use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+        let Some(pid) = predecessor_pid() else { return };
+        // SAFETY: OpenProcess only looks up a process; a null handle means the
+        // pid is gone or not ours to wait on, and the bind is the arbiter.
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            return;
+        }
+        let ms = budget.as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+        // SAFETY: `handle` is a live handle owned here; one blocking wait.
+        unsafe { WaitForSingleObject(handle, ms) };
+        unsafe { CloseHandle(handle) };
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = budget;
+    }
+}
+
 /// How the running server applies an in-place update + restart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -132,4 +180,44 @@ pub fn self_exe() -> PathBuf {
             })
         })
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predecessor_pid_reads_a_usable_pid() {
+        temp_env::with_var(ENV_REEXEC_PREDECESSOR_PID, Some(" 4242 "), || {
+            assert_eq!(predecessor_pid(), Some(4242));
+        });
+        temp_env::with_var(ENV_REEXEC_PREDECESSOR_PID, Some("not-a-pid"), || {
+            assert_eq!(predecessor_pid(), None);
+        });
+        temp_env::with_var(ENV_REEXEC_PREDECESSOR_PID, Some("0"), || {
+            assert_eq!(predecessor_pid(), Some(0));
+        });
+        // A stale value naming this very process must not make it wait.
+        temp_env::with_var(
+            ENV_REEXEC_PREDECESSOR_PID,
+            Some(std::process::id().to_string()),
+            || {
+                assert_eq!(predecessor_pid(), None);
+            },
+        );
+    }
+
+    #[test]
+    fn waiting_for_an_absent_predecessor_returns_at_once() {
+        // A pid that surely does not exist (reserved low + huge), and no env
+        // at all: both must fall through without spending the budget.
+        temp_env::with_var(ENV_REEXEC_PREDECESSOR_PID, Some("4294967295"), || {
+            let start = std::time::Instant::now();
+            wait_for_predecessor_exit(std::time::Duration::from_secs(30));
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        });
+        temp_env::with_var(ENV_REEXEC_PREDECESSOR_PID, None::<String>, || {
+            wait_for_predecessor_exit(std::time::Duration::from_secs(30));
+        });
+    }
 }

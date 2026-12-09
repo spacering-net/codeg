@@ -861,7 +861,11 @@ async fn async_main(
         shutdown_signal,
     );
 
-    // Bind
+    // Bind. A re-exec replacement (Windows) starts while the replaced
+    // process still holds the port; wait it out rather than lose the bind.
+    // The marker is dropped either way so agent children never inherit it.
+    codeg_lib::update::runtime::wait_for_predecessor_exit(std::time::Duration::from_secs(30));
+    std::env::remove_var(codeg_lib::update::runtime::ENV_REEXEC_PREDECESSOR_PID);
     let addr = format!("{}:{}", host, port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,

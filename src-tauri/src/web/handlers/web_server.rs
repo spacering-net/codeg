@@ -141,11 +141,12 @@ fn server_self_update_supported() -> bool {
 
 #[cfg(not(feature = "tauri-runtime"))]
 fn server_self_update_supported() -> bool {
-    // Windows server self-update is intentionally disabled: swapping a running
-    // .exe and the standalone re-exec port rebind have not been validated on a
-    // real Windows host. Only Linux/macOS are supported for now. (The desktop
-    // Windows app is unaffected — it updates via tauri-plugin-updater.)
-    !cfg!(target_os = "windows") && crate::update::install::asset_basename().is_some()
+    // Windows takes the spawn re-exec: the swap renames the running .exe
+    // aside (Windows permits renaming an in-use image), and the replacement
+    // process waits for this pid before rebinding the port, so neither the
+    // swap nor the rebind races. (The desktop Windows app is unaffected — it
+    // updates via tauri-plugin-updater.)
+    crate::update::install::asset_basename().is_some()
 }
 
 #[cfg(feature = "tauri-runtime")]
