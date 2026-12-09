@@ -15,9 +15,9 @@ import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { AGENT_DISPLAY_ORDER, type UsageReport } from "@/lib/types"
 import {
   figuresOf,
-  headlineWindows,
   reportsInAgentOrder,
   shownPercent,
+  statusSummaryWindows,
   timeAgo,
   usageTone,
 } from "@/lib/usage-limits/format"
@@ -33,9 +33,6 @@ import {
   useHeadlineBalance,
   useProblemText,
 } from "./usage-limit-card"
-
-/** Windows an account shows in the bubble; the page has the rest. */
-const WINDOWS_PER_ACCOUNT = 2
 
 /**
  * A status-bar entry's look: a capsule on hover, or while its bubble is open,
@@ -61,7 +58,7 @@ function ReportIcon({
 
 /**
  * The status bar's limits entry (plan §9.2), beside "N conversations". With
- * figures to show it is each account's most strained window, in the agents'
+ * figures to show it is each account's headline percentage, in the agents'
  * order and as many as fit, one capsule; a click opens a bubble listing every
  * account in the same order; without (no account yet,
  * or none read) it is "Limits", and a click opens the limits page. While it
@@ -109,13 +106,17 @@ export function UsageLimitsStatusSummary() {
       agents.length > 0 ? agents.map((a) => a.agent_type) : AGENT_DISPLAY_ORDER
     return reportsInAgentOrder(snapshot.reports, order, reportIconAgent)
   }, [snapshot, agents])
-  const headlines = useMemo(() => headlineWindows(reports), [reports])
+  const summaries = useMemo(
+    () =>
+      reports.map((report) => ({ report, ...statusSummaryWindows(report) })),
+    [reports]
+  )
 
   if (!on) return null
 
-  // Each read account's figure: its most strained window, or, with balances
-  // only (credits, money left), its headline balance.
-  const tight = headlines.flatMap(({ report, window }) => {
+  // Only the popover shows figures kept from a previous successful read.
+  const tight = summaries.flatMap(({ report, headline: window }) => {
+    if (report.state.kind !== "available") return []
     if (window) {
       return [
         {
@@ -125,8 +126,7 @@ export function UsageLimitsStatusSummary() {
         },
       ]
     }
-    const figures = figuresOf(report.state)
-    const balance = figures ? headlineBalance(figures) : null
+    const balance = headlineBalance(report.state)
     return balance ? [{ report, text: balance, tone: "ok" as const }] : []
   })
 
@@ -217,13 +217,8 @@ export function UsageLimitsStatusSummary() {
           ) : null}
         </div>
         <div className="flex flex-col gap-3">
-          {reports.map((report) => {
+          {summaries.map(({ report, windows }) => {
             const figures = figuresOf(report.state)
-            const windows = figures
-              ? [...figures.windows]
-                  .sort((a, b) => b.used_percent - a.used_percent)
-                  .slice(0, WINDOWS_PER_ACCOUNT)
-              : []
             const balance =
               figures && windows.length === 0 ? headlineBalance(figures) : null
             const note =

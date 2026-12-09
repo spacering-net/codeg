@@ -75,31 +75,25 @@ export function reportsInAgentOrder(
   )
 }
 
-/** A read account's most strained window; `null` when it has balances
- *  only (credits, money left), which the bar shows instead. */
-export interface HeadlineWindow {
-  report: UsageReport
-  window: UsageWindow | null
-}
-
-/**
- * The status bar's accounts: each read one with its most strained window, in
- * the order the reports come in. Kept figures of a failed read are left out —
- * the bar shows what holds now, the bubble says what failed.
- */
-export function headlineWindows(
-  reports: readonly UsageReport[]
-): HeadlineWindow[] {
-  const picks: HeadlineWindow[] = []
-  for (const report of reports) {
-    if (report.state.kind !== "available") continue
-    let top: UsageWindow | null = null
-    for (const window of report.state.windows) {
-      if (!top || window.used_percent > top.used_percent) top = window
+/** The status bar shows one percentage per account, with up to two in its popover. */
+export function statusSummaryWindows(report: UsageReport) {
+  const windows = figuresOf(report.state)?.windows ?? []
+  if (report.source === "cursor") {
+    const primary = windows.find((w) => w.id === "cursor:auto")
+    const other = windows.find((w) => w.id === "cursor:api")
+    const monthly = windows.find((w) => w.id === "monthly")
+    // If the primary pool is missing, fall back to the account total.
+    // Other models is only meaningful alongside its label in the popover.
+    const headline = primary ?? monthly
+    return {
+      headline,
+      windows: [headline, other].filter((w) => w !== undefined),
     }
-    picks.push({ report, window: top })
   }
-  return picks
+  const tightest = [...windows]
+    .sort((a, b) => b.used_percent - a.used_percent)
+    .slice(0, 2)
+  return { headline: tightest[0], windows: tightest }
 }
 
 export type UsageTone = "ok" | "warn" | "danger"

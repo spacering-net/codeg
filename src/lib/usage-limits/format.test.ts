@@ -6,7 +6,7 @@ import {
   orderWindows,
   resetPhrase,
   shownPercent,
-  headlineWindows,
+  statusSummaryWindows,
   reportsInAgentOrder,
   sortReports,
   usageTone,
@@ -74,38 +74,49 @@ describe("sortReports", () => {
   })
 })
 
-describe("headlineWindows", () => {
-  it("takes each account's most strained window, current figures only", () => {
-    const available = (id: string, used: number[]) =>
-      report(id, {
+describe("statusSummaryWindows", () => {
+  const monthly = { ...win(47), id: "monthly" }
+  const primary = { ...win(0), id: "cursor:auto" }
+  const other = { ...win(100), id: "cursor:api" }
+
+  it.each([
+    {
+      windows: [monthly, other, primary],
+      headline: primary,
+      rows: [primary, other],
+    },
+    { windows: [monthly, primary], headline: primary, rows: [primary] },
+    { windows: [monthly, other], headline: monthly, rows: [monthly, other] },
+    { windows: [other], headline: undefined, rows: [other] },
+    { windows: [monthly], headline: monthly, rows: [monthly] },
+    { windows: [], headline: undefined, rows: [] },
+  ])(
+    "uses the reported Cursor pools for $windows",
+    ({ windows, headline, rows }) => {
+      const cursor = report("cursor:1", {
         kind: "available",
-        windows: used.map(win),
+        windows,
         balances: [],
         reset_credits: null,
       })
-    const picks = headlineWindows([
-      available("calm", [10, 30]),
-      available("tight", [41, 92]),
-      available("middle", [71]),
-      report("stale", {
-        kind: "unavailable",
-        problem: { kind: "not_signed_in" },
-        last: {
-          windows: [win(99)],
-          balances: [],
-          reset_credits: null,
-        },
-      }),
-      available("balance-only", []),
-    ])
-    expect(
-      picks.map((p) => [p.report.id, p.window?.used_percent ?? null])
-    ).toEqual([
-      ["calm", 30],
-      ["tight", 92],
-      ["middle", 71],
-      ["balance-only", null],
-    ])
+      expect(statusSummaryWindows({ ...cursor, source: "cursor" })).toEqual({
+        headline,
+        windows: rows,
+      })
+    }
+  )
+
+  it("keeps the two most strained windows for other sources", () => {
+    const codex = report("codex:1", {
+      kind: "available",
+      windows: [win(30), win(90), win(55)],
+      balances: [],
+      reset_credits: null,
+    })
+    expect(statusSummaryWindows(codex)).toEqual({
+      headline: win(90),
+      windows: [win(90), win(55)],
+    })
   })
 })
 
