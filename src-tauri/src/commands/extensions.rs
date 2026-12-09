@@ -160,6 +160,39 @@ pub async fn extensions_contributions(
 
 // ---------------------------------------------------------------------------
 
+/// `extensions_set_shown_locale`: the language a window shows (`zh-CN`, an
+/// entry of `codeg_extension::text::APP_LOCALES`). With the language set to
+/// "follow the system", which the backend cannot resolve, it is the one
+/// extensions are told (`initialize.locale`, `locale/changed`). Answers
+/// while extensions are off too, so they start in it once turned on.
+///
+/// Errors: `InvalidInput` for a language Codeg does not ship.
+pub async fn extensions_set_shown_locale_core(
+    host: &ExtensionHost,
+    locale: String,
+) -> Result<(), AppCommandError> {
+    if !codeg_extension::text::APP_LOCALES.contains(&locale.as_str()) {
+        return Err(AppCommandError::invalid_input(format!(
+            "unknown interface language {locale:?}"
+        )));
+    }
+    if host.services().set_shown_locale(&locale) {
+        host.refresh_interface_locale().await;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn extensions_set_shown_locale(
+    host: tauri::State<'_, Arc<ExtensionHost>>,
+    locale: String,
+) -> Result<(), AppCommandError> {
+    extensions_set_shown_locale_core(host.inner(), locale).await
+}
+
+// ---------------------------------------------------------------------------
+
 /// `extensions_contribution_deltas`: The buffered deltas after `after` (§8.1).
 pub async fn extensions_contribution_deltas_core(
     host: &ExtensionHost,
@@ -1127,6 +1160,11 @@ mod tests {
             .collect()
     }
 
+    /// The `_core` functions that answer while extensions are off: the
+    /// interface language a window shows touches no extension, and must be
+    /// known before extensions are turned on.
+    const ANSWERS_WHILE_OFF: [&str; 1] = ["extensions_set_shown_locale_core"];
+
     /// The `_core` functions whose body does not start with
     /// `require_enabled(host)?;`: a refusal that comes after some work would
     /// still answer "disabled" while having done it, which the calls below
@@ -1186,7 +1224,7 @@ mod tests {
             || AppState::new_for_test(db, dir.path().to_path_buf()),
         );
         let host: &ExtensionHost = &state.extensions;
-        assert_eq!(core_functions_not_guarded_first(), Vec::<String>::new());
+        assert_eq!(core_functions_not_guarded_first(), ANSWERS_WHILE_OFF);
         let settings_before = stored_source_settings(&state.db.conn).await;
         assert!(
             !host.is_enabled(),
@@ -1290,8 +1328,14 @@ mod tests {
         ));
         refused!(extensions_timeline_items_core("1".to_owned()));
 
+        // Answers, and touches nothing below.
+        extensions_set_shown_locale_core(host, "ja".to_owned())
+            .await
+            .expect("the shown language is taken while extensions are off");
+        assert!(called.insert("extensions_set_shown_locale_core".to_owned()));
+
         assert_eq!(called, core_functions_in_this_file());
-        assert_eq!(called.len(), 35);
+        assert_eq!(called.len(), 36);
 
         // Nothing reached the installer: no records, lock, secret index,
         // development link or update status appeared.

@@ -172,6 +172,14 @@ pub struct HostServices {
     /// (`en` until then), for readers that cannot await. A leaf lock, held
     /// only to copy or replace the value.
     locale: Mutex<String>,
+    /// The language the interface last said it shows
+    /// ([`HostServices::set_shown_locale`]): what "follow the system" comes
+    /// to, which only the interface knows. `None` until one says. A leaf
+    /// lock.
+    shown_locale: Mutex<Option<String>>,
+    /// Held across [`HostServices::interface_locale`]'s read and its store
+    /// into `locale`, so an older read never replaces a newer one.
+    locale_read: tokio::sync::Mutex<()>,
 }
 
 impl HostServices {
@@ -202,7 +210,29 @@ impl HostServices {
             data_dir,
             layout,
             locale: Mutex::new("en".to_owned()),
+            shown_locale: Mutex::new(None),
+            locale_read: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// Records the language the interface shows (an entry of
+    /// `codeg_extension::text::APP_LOCALES`; anything else is ignored), for
+    /// the "follow the system" setting, which the backend cannot resolve on
+    /// its own. With several clients (the server), the last one to say wins.
+    /// Whether it differs from what was recorded before.
+    pub fn set_shown_locale(&self, locale: &str) -> bool {
+        if !codeg_extension::text::APP_LOCALES.contains(&locale) {
+            return false;
+        }
+        let mut shown = self
+            .shown_locale
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if shown.as_deref() == Some(locale) {
+            return false;
+        }
+        *shown = Some(locale.to_owned());
+        true
     }
 
     /// The interface language as last read by
@@ -221,9 +251,11 @@ impl HostServices {
     /// message files name it: `en`, `zh-CN`, …; plan deltas D42), read from
     /// the stored language settings; `en` when they cannot be read. In
     /// "follow the system" mode the backend has no system language of its
-    /// own and answers `en`. Also keeps the answer for
-    /// [`HostServices::cached_interface_locale`].
+    /// own: the language the interface last said it shows
+    /// ([`HostServices::set_shown_locale`]), `en` before it said. Also keeps
+    /// the answer for [`HostServices::cached_interface_locale`].
     pub async fn interface_locale(&self) -> String {
+        let _serial = self.locale_read.lock().await;
         let locale = self.read_interface_locale().await;
         *self.locale.lock().unwrap_or_else(PoisonError::into_inner) = locale.clone();
         locale
@@ -244,7 +276,12 @@ impl HostServices {
             }
         };
         if settings.mode != LanguageMode::Manual {
-            return "en".to_owned();
+            return self
+                .shown_locale
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .unwrap_or_else(|| "en".to_owned());
         }
         // The message files' names (`codeg_extension::text::APP_LOCALES`),
         // not the settings values (`zh_cn`): plan deltas D42.
@@ -742,6 +779,15 @@ impl ExtensionHost {
     /// Codeg's services as the host sees them.
     pub fn services(&self) -> &Arc<HostServices> {
         &self.services
+    }
+
+    /// Reads the interface language again (after a change of the language
+    /// settings, or of the language the interface shows) and tells every
+    /// running process that was told another one (`locale/changed`). The
+    /// model tool descriptions read the new one from here on.
+    pub async fn refresh_interface_locale(&self) {
+        self.services.interface_locale().await;
+        self.transport.announce_locale();
     }
 
     /// The extensions root and its files.

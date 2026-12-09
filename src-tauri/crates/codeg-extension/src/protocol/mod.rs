@@ -19,7 +19,8 @@
 //! `tool/call`, `settings/migrate` (migration runs only), `contrib/request`
 //! (phase-two mount points), `shutdown`. Notifications: `event/deliver`
 //! ([`crate::events::ExtensionEvent`]), `settings/changed`
-//! ([`crate::api::storage::SettingsValues`]), `exit`.
+//! ([`crate::api::storage::SettingsValues`]), `locale/changed`
+//! ([`LocaleChangedParams`]), `exit`.
 //!
 //! # Extension → host
 //!
@@ -55,8 +56,8 @@ pub use jsonrpc::{
 };
 pub use messages::{
     CommandInvokeParams, ContribRequestParams, Handlers, HookOutput, InitializeExtension,
-    InitializeParams, InitializeResult, PanelContext, PanelRequestParams, SettingsMigrateParams,
-    SettingsMigrateResult, ToolCallParams,
+    InitializeParams, InitializeResult, LocaleChangedParams, PanelContext, PanelRequestParams,
+    SettingsMigrateParams, SettingsMigrateResult, ToolCallParams,
 };
 
 // ---------------------------------------------------------------------------
@@ -85,6 +86,8 @@ pub const SHUTDOWN: &str = "shutdown";
 pub const EVENT_DELIVER: &str = "event/deliver";
 /// `settings/changed` (host → extension, notification).
 pub const SETTINGS_CHANGED: &str = "settings/changed";
+/// `locale/changed` (host → extension, notification).
+pub const LOCALE_CHANGED: &str = "locale/changed";
 /// `exit` (host → extension, notification).
 pub const EXIT: &str = "exit";
 
@@ -304,6 +307,15 @@ pub static PROTOCOL_METHODS: &[ProtocolMethod] = &[
         result_schema: schema_of::<()>,
     },
     ProtocolMethod {
+        name: LOCALE_CHANGED,
+        direction: Direction::HostToExtension,
+        kind: MethodKind::Notification,
+        summary: "Codeg's interface language changed; carries the new one.",
+        timeout: None,
+        params_schema: schema_of::<LocaleChangedParams>,
+        result_schema: schema_of::<()>,
+    },
+    ProtocolMethod {
         name: EXIT,
         direction: Direction::HostToExtension,
         kind: MethodKind::Notification,
@@ -362,6 +374,7 @@ mod tests {
                 "hook/run",
                 "initialize",
                 "initialized",
+                "locale/changed",
                 "panel/request",
                 "settings/changed",
                 "settings/migrate",

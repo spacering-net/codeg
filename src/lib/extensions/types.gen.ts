@@ -6319,6 +6319,12 @@ export interface ExtensionCommandMap {
     }
     result: null
   }
+  extensions_set_shown_locale: {
+    params: {
+      locale?: string
+    }
+    result: null
+  }
   extensions_list: {
     params: {}
     result: ExtensionListItem[]
@@ -9424,6 +9430,21 @@ export interface ListTasksParams {
    * The `nextCursor` of the previous page; omit for the first page.
    */
   cursor?: string | null
+}
+/**
+ * Params of `locale/changed`: Codeg's interface language changed since the
+ * process was told it (`initialize.locale`, or an earlier `locale/changed`).
+ * Sent only in `normal` mode.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "LocaleChangedParams".
+ */
+export interface LocaleChangedParams {
+  /**
+   * The interface language now, spelled as `initialize.locale` is
+   * (`zh-CN`).
+   */
+  locale: string
 }
 /**
  * Params of the `log` notification.

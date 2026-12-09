@@ -22,6 +22,7 @@
  *   and never cache them.
  */
 
+import { useLocale } from "next-intl"
 import { useEffect } from "react"
 import { create } from "zustand"
 
@@ -32,6 +33,7 @@ import {
   onContributionDelta,
   onContributionsChanged,
   onExperimentalSettingsChanged,
+  setExtensionsShownLocale,
 } from "@/lib/extensions/api"
 import {
   extErrorOf,
@@ -763,9 +765,35 @@ export function useExtensionsSync(): void {
   }, [enabled])
 }
 
-/** The layout bridge for {@link useExtensionsSync}. */
+/**
+ * Tells the backend the language this window shows, whenever it changes and
+ * after each reconnect (a restarted server knows none): with the language
+ * set to "follow the system" only the interface knows it, and extensions are
+ * told it (`initialize.locale`, `locale/changed`). Sent while extensions are
+ * off too, so they start in it once turned on.
+ */
+export function useReportShownLocale(): void {
+  const locale = useLocale()
+  useEffect(() => {
+    const report = () => {
+      setExtensionsShownLocale(locale).catch((error: unknown) => {
+        console.error(
+          "[Extensions] report the interface language failed:",
+          error
+        )
+      })
+    }
+    report()
+    const offReconnect = onTransportReconnect(report)
+    return () => offReconnect?.()
+  }, [locale])
+}
+
+/** The layout bridge for {@link useExtensionsSync} and
+ *  {@link useReportShownLocale}. */
 export function ExtensionsSync(): null {
   useExtensionsSync()
+  useReportShownLocale()
   return null
 }
 

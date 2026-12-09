@@ -2578,6 +2578,10 @@ pub fn build_router_with_srn(
             post(handlers::extensions::extensions_contributions),
         )
         .route(
+            "/extensions_set_shown_locale",
+            post(handlers::extensions::extensions_set_shown_locale),
+        )
+        .route(
             "/extensions_contribution_deltas",
             post(handlers::extensions::extensions_contribution_deltas),
         )

@@ -136,6 +136,12 @@ export async function getContributions(): Promise<ContributionSnapshot> {
   return getTransport().call<ContributionSnapshot>("extensions_contributions")
 }
 
+/** The language this window shows (`zh-CN`): what extensions are told when
+ *  the language follows the system, which only the interface can resolve. */
+export async function setExtensionsShownLocale(locale: string): Promise<void> {
+  await getTransport().call<null>("extensions_set_shown_locale", { locale })
+}
+
 /** 2. The buffered deltas after `after` in `generation`; `complete: false`
  *  means refetch the snapshot. */
 export async function getContributionDeltas(

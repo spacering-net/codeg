@@ -133,6 +133,15 @@
       }
     },
     {
+      "name": "locale/changed",
+      "direction": "hostToExtension",
+      "kind": "notification",
+      "summary": "Codeg's interface language changed; carries the new one.",
+      "params": {
+        "$ref": "#/$defs/LocaleChangedParams"
+      }
+    },
+    {
       "name": "exit",
       "direction": "hostToExtension",
       "kind": "notification",
@@ -2279,6 +2288,19 @@
       "type": "string",
       "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
       "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
+    },
+    "LocaleChangedParams": {
+      "type": "object",
+      "properties": {
+        "locale": {
+          "type": "string",
+          "description": "The interface language now, spelled as `initialize.locale` is\n(`zh-CN`)."
+        }
+      },
+      "required": [
+        "locale"
+      ],
+      "description": "Params of `locale/changed`: Codeg's interface language changed since the\nprocess was told it (`initialize.locale`, or an earlier `locale/changed`).\nSent only in `normal` mode."
     },
     "McpDirective": {
       "type": "object",

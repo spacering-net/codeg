@@ -3652,6 +3652,7 @@ impl ConnectionManager {
         {
             let mut s = state_arc.write().await;
             s.admission_cancels = s.admission_cancels.wrapping_add(1);
+            s.admission_stopped.notify_waiters();
         }
         cmd_tx
             .send(command)

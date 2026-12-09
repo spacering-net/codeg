@@ -150,6 +150,19 @@ impl Transport {
         lock(&self.connections).get(activation).cloned()
     }
 
+    /// Tells every attached process whose language is not the current one
+    /// (`HostServices::cached_interface_locale`, read again for each process
+    /// under its lock) the current one (`locale/changed`). Call after the
+    /// cached language changed. A process still in its handshake is not
+    /// attached yet: attach compares what its `initialize` said with the
+    /// language current once it is in the table, so it is told as well.
+    pub fn announce_locale(&self) {
+        let attached: Vec<Arc<RpcConnection>> = lock(&self.connections).values().cloned().collect();
+        for connection in attached {
+            connection.tell_locale(|| self.deps.services.cached_interface_locale());
+        }
+    }
+
     /// Closes every connection at once (the end of the stop budget at
     /// shutdown); pending requests fail `unavailable`.
     pub fn close_all(&self, reason: &str) {
@@ -393,6 +406,7 @@ impl TransportLifecycle for Transport {
         let steps = async {
             let locale = self.deps.services.interface_locale().await;
             let params = initialize_params(&spec, &activation, &locale)?;
+            connection.set_told_locale(&locale);
             run_handshake(&connection, params, before_initialized).await
         };
         let initialize_result =
@@ -415,6 +429,9 @@ impl TransportLifecycle for Transport {
             }
         }
         self.forget_when_closed(&connection);
+        // A language change during the handshake was announced before this
+        // connection was in the table; it reads the language now instead.
+        connection.tell_locale(|| self.deps.services.cached_interface_locale());
         Ok(AttachedRuntime {
             handle: connection,
             initialize_result,
@@ -458,7 +475,9 @@ mod tests {
     use codeg_extension::gate::RevocationGate;
     use codeg_extension::ids::{ActivationRef, InstanceId};
     use codeg_extension::platform_key::PlatformKey;
-    use codeg_extension::protocol::{InitializeResult, INITIALIZE, INITIALIZED};
+    use codeg_extension::protocol::{
+        InitializeResult, EXIT, INITIALIZE, INITIALIZED, LOCALE_CHANGED,
+    };
     use codeg_extension::runtime::{
         ActivationSpec, AttachedRuntime, BeforeInitialized, ProcessAttachment, ProcessExit,
         RunMode, RuntimeHandle, TransportLifecycle,
@@ -678,6 +697,73 @@ mod tests {
         assert!(connection.is_open());
         // The handshake went out although the activation is not published.
         assert!(!f.gate.is_valid(&a1));
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_announce_locale_tells_each_process_once() {
+        let f = fixture().await;
+        let services = Arc::clone(f.state.extensions.services());
+        let a1 = activation("acme.board", "a1");
+        let (_attached, mut ext, _exit) = attached(&f, &a1, 64 * 1024).await;
+        // Not published yet: `locale/changed` is not held back by the gate.
+        assert!(!f.gate.is_valid(&a1));
+
+        // What it was told already: nothing to send.
+        f.transport.announce_locale();
+        for shown in ["zh-CN", "zh-CN", "ja"] {
+            services.set_shown_locale(shown);
+            services.interface_locale().await;
+            f.transport.announce_locale();
+            f.transport.announce_locale();
+        }
+        let first = ext.next().await;
+        assert_eq!(first["method"], LOCALE_CHANGED);
+        assert!(first.get("id").is_none());
+        assert_eq!(first["params"], json!({ "locale": "zh-CN" }));
+        let second = ext.next().await;
+        assert_eq!(second["method"], LOCALE_CHANGED);
+        assert_eq!(second["params"], json!({ "locale": "ja" }));
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_a_language_change_during_the_handshake_is_sent_after_it() {
+        let f = fixture().await;
+        let services = Arc::clone(f.state.extensions.services());
+        let a1 = activation("acme.board", "a1");
+        let (attachment, mut ext, _exit) = process(&a1, 64 * 1024);
+        let task = spawn_attach(&f.transport, attachment, spec(RunMode::Normal));
+        let initialize = ext.next().await;
+        assert_eq!(initialize["params"]["locale"], "en");
+
+        // The interface says it shows Korean while the process is starting:
+        // the announcement finds no attached process.
+        assert!(services.set_shown_locale("ko"));
+        assert_eq!(services.interface_locale().await, "ko");
+        f.transport.announce_locale();
+
+        ext.answer(&initialize["id"], json!({ "handlers": {} })).await;
+        assert_eq!(ext.next().await["method"], INITIALIZED);
+        task.await.expect("join").expect("attached");
+        let changed = ext.next().await;
+        assert_eq!(changed["method"], LOCALE_CHANGED);
+        assert_eq!(changed["params"], json!({ "locale": "ko" }));
+    }
+
+    #[tokio::test]
+    async fn runtime_transport_a_migration_run_is_never_told_a_language_change() {
+        let f = fixture().await;
+        let a1 = activation("acme.board", "a1");
+        let (attachment, mut ext, _exit) = process(&a1, 64 * 1024);
+        let task = spawn_attach(&f.transport, attachment, spec(RunMode::Migrate));
+        ext.handshake(json!({ "handlers": {} })).await;
+        let attached = task.await.expect("join").expect("attached");
+        let services = f.state.extensions.services();
+        services.set_shown_locale("fr");
+        services.interface_locale().await;
+        f.transport.announce_locale();
+        // What it reads next is what the host sends next, not the language.
+        attached.handle.notify(EXIT, json!(null)).expect("exit");
+        assert_eq!(ext.next().await["method"], EXIT);
     }
 
     #[tokio::test]
@@ -1089,5 +1175,40 @@ mod tests {
                 "{locale}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn runtime_host_services_follow_the_system_uses_the_shown_language() {
+        use crate::commands::system_settings_store::SYSTEM_LANGUAGE_SETTINGS_KEY;
+        use crate::db::service::app_metadata_service::upsert_value;
+
+        let f = fixture().await;
+        let services = Arc::clone(f.state.extensions.services());
+        // A language Codeg does not ship is not taken.
+        assert!(!services.set_shown_locale("xx"));
+        assert!(!services.set_shown_locale("zh_cn"));
+        assert_eq!(services.interface_locale().await, "en");
+
+        assert!(services.set_shown_locale("zh-TW"));
+        assert!(!services.set_shown_locale("zh-TW"), "the same again");
+        assert_eq!(services.interface_locale().await, "zh-TW");
+        assert_eq!(services.cached_interface_locale(), "zh-TW");
+        upsert_value(
+            &services.db.conn,
+            SYSTEM_LANGUAGE_SETTINGS_KEY,
+            r#"{"mode":"system","language":"ja"}"#,
+        )
+        .await
+        .expect("store");
+        assert_eq!(services.interface_locale().await, "zh-TW");
+        // A language picked in the settings wins over the shown one.
+        upsert_value(
+            &services.db.conn,
+            SYSTEM_LANGUAGE_SETTINGS_KEY,
+            r#"{"mode":"manual","language":"de"}"#,
+        )
+        .await
+        .expect("store");
+        assert_eq!(services.interface_locale().await, "de");
     }
 }

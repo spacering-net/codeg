@@ -589,6 +589,10 @@ pub struct SessionState {
     /// is void (extensions plan §7.1, §7.3: stopped while admitted, nothing
     /// goes out). Backend-internal; not serialized.
     pub admission_cancels: u64,
+    /// Woken (`notify_waiters`) each time `admission_cancels` grows, so an
+    /// admission still waiting for slow extension hooks ends at the stop
+    /// instead of after the hooks. Backend-internal; not serialized.
+    pub admission_stopped: Arc<tokio::sync::Notify>,
     /// A mode the user picked in a tab's composer that the tab applies at its
     /// next send (legacy-modes picks are deferred to send time), recorded so a
     /// close-and-reopen without sending keeps the pick. Never sent to the
@@ -1108,6 +1112,7 @@ impl SessionState {
             opened_conversation_id: None,
             opened_folder_id: None,
             admission_cancels: 0,
+            admission_stopped: Arc::new(tokio::sync::Notify::new()),
             composer_mode_id: None,
             composer_mode_touched: false,
             selection_finalized: false,

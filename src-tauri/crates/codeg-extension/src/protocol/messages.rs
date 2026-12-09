@@ -204,6 +204,17 @@ pub struct ToolCallParams {
     pub conversation_id: Option<String>,
 }
 
+/// Params of `locale/changed`: Codeg's interface language changed since the
+/// process was told it (`initialize.locale`, or an earlier `locale/changed`).
+/// Sent only in `normal` mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LocaleChangedParams {
+    /// The interface language now, spelled as `initialize.locale` is
+    /// (`zh-CN`).
+    pub locale: String,
+}
+
 /// Params of `settings/migrate`: turn settings written under an older
 /// settings version into the current one. Sent only in `migrate` mode.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

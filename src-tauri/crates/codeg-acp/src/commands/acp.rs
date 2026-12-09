@@ -13319,7 +13319,13 @@ pub async fn spawn_and_bind_conversation_selection(
     )
     .await;
     // The resolved row (and its folder) are told to `session.open.before`
-    // and the extensions' session events; binding is unchanged (below).
+    // and the extensions' session events; binding is unchanged (below). A
+    // draft has no row yet: its folder is the one it is opened in, when the
+    // working directory is a workspace folder's path.
+    let folder_id = match selection.folder_id {
+        Some(folder_id) => Some(folder_id),
+        None => draft_folder_id(db, working_dir.as_deref()).await,
+    };
     let connection_id = manager
         .spawn_agent_for_conversation(
             crate::acp::ext_launch::LaunchPurpose::Session,
@@ -13332,7 +13338,7 @@ pub async fn spawn_and_bind_conversation_selection(
             selection.mode_id.clone(),
             selection.config_values.clone(),
             selection.row_id,
-            selection.folder_id,
+            folder_id,
         )
         .await?;
     // Before returning, so a setter right after connect finds the binding.
@@ -13350,6 +13356,28 @@ pub async fn spawn_and_bind_conversation_selection(
     })
 }
 
+/// The workspace folder a draft opened in `working_dir` belongs to: the live
+/// folder whose path is exactly `working_dir` (a draft's working directory is
+/// its folder's stored path). `None` without a working directory, when no
+/// folder has that path, or when the lookup fails (only the extensions are
+/// told it; the connection does not depend on it).
+async fn draft_folder_id(
+    db: &sea_orm::DatabaseConnection,
+    working_dir: Option<&str>,
+) -> Option<i32> {
+    let path = working_dir.filter(|path| !path.is_empty())?;
+    match crate::db::service::folder_service::live_folder_id_by_path(db, path).await {
+        Ok(folder_id) => folder_id,
+        Err(error) => {
+            tracing::debug!(
+                target: "codeg_lib::commands::acp",
+                "[ACP] draft folder lookup failed: {error}"
+            );
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod connect_selection_tests {
     use super::*;
@@ -13362,6 +13390,26 @@ mod connect_selection_tests {
         v.insert("model".to_string(), "default-model".to_string());
         v.insert("effort".to_string(), "high".to_string());
         (Some("default-mode".to_string()), v)
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_told_the_folder_whose_path_it_opens_in() {
+        let db = fresh_in_memory_db().await;
+        let path = "/tmp/codeg-draft-folder";
+        let folder = seed_folder(&db, path).await;
+        assert_eq!(draft_folder_id(&db.conn, Some(path)).await, Some(folder));
+        // Only an exact path: a subdirectory or another path is no folder.
+        assert_eq!(
+            draft_folder_id(&db.conn, Some("/tmp/codeg-draft-folder/sub")).await,
+            None
+        );
+        assert_eq!(draft_folder_id(&db.conn, Some("")).await, None);
+        assert_eq!(draft_folder_id(&db.conn, None).await, None);
+        // A folder removed from the workspace is not one.
+        crate::db::service::folder_service::soft_delete_folder(&db.conn, folder)
+            .await
+            .unwrap();
+        assert_eq!(draft_folder_id(&db.conn, Some(path)).await, None);
     }
 
     #[tokio::test]

@@ -623,6 +623,13 @@ fn frontend_commands(g: &mut SchemaGenerator) -> Vec<Value> {
             vec![param::<String>(g, "frameId")],
             unit_result(),
         ),
+        // The language a window shows, for "follow the system" (Codeg's own
+        // interface, not an extension contribution).
+        command(
+            "extensions_set_shown_locale",
+            vec![param::<String>(g, "locale")],
+            unit_result(),
+        ),
         // Install and manage (plan §9.3, §10.3, §10.4).
         command(
             "extensions_list",
@@ -1070,9 +1077,9 @@ mod tests {
         let document = frontend_schema();
         let commands = document["x-codeg-commands"].as_array().expect("commands");
         // contract-draft/commands.md §2 (7, and CCR FR2-1's desktop-only
-        // `extensions_frame_resource_base`), §3 (26), and the two of phase two
-        // (§2b).
-        assert_eq!(commands.len(), 36);
+        // `extensions_frame_resource_base`), §3 (26), the two of phase two
+        // (§2b), and `extensions_set_shown_locale`.
+        assert_eq!(commands.len(), 37);
         let mut names = std::collections::BTreeSet::new();
         for entry in commands {
             let name = entry["name"].as_str().expect("name");

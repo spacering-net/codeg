@@ -161,6 +161,21 @@ pub async fn extensions_frame_call(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SetShownLocaleParams {
+    pub locale: String,
+}
+
+/// `POST /api/extensions_set_shown_locale`.
+pub async fn extensions_set_shown_locale(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<SetShownLocaleParams>,
+) -> Result<Json<Value>, AppCommandError> {
+    core::extensions_set_shown_locale_core(&state.extensions, params.locale).await?;
+    Ok(Json(Value::Null))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FrameCloseParams {
     pub frame_id: String,
 }

@@ -25,8 +25,8 @@ use codeg_extension::frame::{
 use codeg_extension::hooks::{HookPayload, PromptBeforeOutput};
 use codeg_extension::protocol::{
     CancelParams, CommandInvokeParams, ContribRequestParams, HookOutput, InitializeParams,
-    InitializeResult, Message, PanelRequestParams, SettingsMigrateParams, SettingsMigrateResult,
-    ToolCallParams,
+    InitializeResult, LocaleChangedParams, Message, PanelRequestParams, SettingsMigrateParams,
+    SettingsMigrateResult, ToolCallParams,
 };
 use codeg_extension::runtime::RunMode;
 use serde::de::DeserializeOwned;
@@ -124,6 +124,7 @@ const ALL_SAMPLES: &[&str] = &[
     "protocol-initialize-result.json",
     "protocol-initialize.json",
     "protocol-initialized.json",
+    "protocol-locale-changed.json",
     "protocol-log.json",
     "protocol-nav-badge.json",
     "protocol-panel-post.json",
@@ -228,6 +229,11 @@ fn samples_protocol_host_to_extension() {
         "protocol-settings-changed.json",
         &params("protocol-settings-changed.json", "settings/changed"),
     );
+    let locale: LocaleChangedParams = round_trip(
+        "protocol-locale-changed.json",
+        &params("protocol-locale-changed.json", "locale/changed"),
+    );
+    assert_eq!(locale.locale, "zh-CN");
     let _: CommandInvokeParams = round_trip(
         "protocol-command-invoke.json",
         &params("protocol-command-invoke.json", "command/invoke"),

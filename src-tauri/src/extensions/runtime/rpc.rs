@@ -42,7 +42,9 @@
 //!   calls hold one of a separate, larger set of slots, and running out of
 //!   those means the extension stopped reading its stdin while still
 //!   calling: the connection is closed. `$/cancelRequest` and the lifecycle
-//!   frames need no slot, so they are never refused.
+//!   frames need no slot, so they are never refused; neither does
+//!   `locale/changed`, of which at most one waits (a later change replaces
+//!   its language).
 //! - **Revocation**: the gate cancels every in-flight item of the activation.
 //!   Requests not yet started are dropped and settled `unavailable`; for one
 //!   already started a `$/cancelRequest` is queued on the same FIFO, so it
@@ -100,7 +102,7 @@ use codeg_extension::ids::ActivationRef;
 use codeg_extension::protocol::{
     encode_line_with_limit, CancelParams, FrameError, JsonRpcVersion, LineDecoder, Message,
     Notification, Request, RequestId, Response, CANCEL_REQUEST, EXIT, HOOK_RUN, INITIALIZE,
-    INITIALIZED, SETTINGS_MIGRATE, SHUTDOWN,
+    INITIALIZED, LOCALE_CHANGED, SETTINGS_MIGRATE, SHUTDOWN,
 };
 use codeg_extension::runtime::{
     CallCompleter, CallContext, CallSurface, InboundDispatcher, PendingCall, RequestOptions,
@@ -210,13 +212,14 @@ pub struct RpcDeps {
 
 /// One frame on its way to stdin.
 struct Frame {
-    /// The encoded line, `\n` included (empty for [`FrameKind::Finish`]).
+    /// The encoded line, `\n` included (empty for [`FrameKind::Finish`] and
+    /// [`FrameKind::Locale`]).
     bytes: Vec<u8>,
     kind: FrameKind,
     /// The queue slot the frame holds until the writer takes it: an outbound
     /// slot for what callers queue, a response slot for an answer to the
-    /// extension; `None` for `$/cancelRequest` and the lifecycle frames,
-    /// which must never be refused.
+    /// extension; `None` for `$/cancelRequest`, the lifecycle frames and
+    /// the `locale/changed` marker, which must never be refused.
     slot: Option<OwnedSemaphorePermit>,
 }
 
@@ -238,6 +241,10 @@ enum FrameKind {
     /// `initialized`: once written, the handshake is complete and calls
     /// from the extension are let through.
     Initialized,
+    /// Where `locale/changed` goes: the writer sends the language waiting in
+    /// [`Shared::pending_locale`] when it reaches the marker, so a process
+    /// that stops reading holds at most one language change, the latest.
+    Locale,
     /// Everything queued before has been written: close stdin, then the
     /// connection (draining).
     Finish { reason: String },
@@ -320,7 +327,8 @@ struct Shared {
     /// The single FIFO the writer drains. Unbounded as a channel, bounded by
     /// the slots: callers' frames by `outbound_slots`, answers by
     /// `response_slots`, `$/cancelRequest` by the pending requests (one
-    /// each), the lifecycle frames by the handshake and draining (a few).
+    /// each), the lifecycle frames by the handshake and draining (a few),
+    /// the `locale/changed` marker by [`Shared::pending_locale`] (one).
     frames: mpsc::UnboundedSender<Frame>,
     /// Bounds the frames callers queue (`max_queued_outbound`).
     outbound_slots: Arc<Semaphore>,
@@ -337,6 +345,9 @@ struct Shared {
     closed: CancellationToken,
     /// Fired once the writer has written `initialized`.
     ready: CancellationToken,
+    /// The language for the queued [`FrameKind::Locale`] marker; `Some`
+    /// exactly while one is queued. A later change replaces it in place.
+    pending_locale: Mutex<Option<String>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -454,7 +465,10 @@ impl Shared {
 
     /// Whether a notification for `method` is written only while the
     /// activation is current: every one but the lifecycle notifications, and
-    /// none on a migration run.
+    /// none on a migration run. (`locale/changed` is queued ungated by
+    /// [`RpcConnection::tell_locale`]: it tells the process nothing about the
+    /// user's work, and goes out right after the handshake, before a starting
+    /// activation is published.)
     fn is_gated_notification(&self, method: &str) -> bool {
         self.mode == RunMode::Normal
             && method != INITIALIZED
@@ -1266,11 +1280,36 @@ async fn write_frames(
                 None => break,
             },
         };
-        let Frame { bytes, kind, slot } = frame;
+        let Frame {
+            mut bytes,
+            kind,
+            slot,
+        } = frame;
         // The frame left the queue: its slot is free again.
         drop(slot);
         let completes_handshake = matches!(kind, FrameKind::Initialized);
         match kind {
+            FrameKind::Locale => {
+                let Some(locale) = lock(&shared.pending_locale).take() else {
+                    continue;
+                };
+                let message = Message::Notification(Notification {
+                    jsonrpc: JsonRpcVersion,
+                    method: LOCALE_CHANGED.to_owned(),
+                    params: params_member(serde_json::json!({ "locale": locale })),
+                });
+                match shared.encode(&message) {
+                    Ok(encoded) => bytes = encoded,
+                    Err(error) => {
+                        tracing::debug!(
+                            target: "codeg_lib::extensions::runtime",
+                            instance = %shared.activation.instance,
+                            "[extensions] locale/changed not sent: {error}"
+                        );
+                        continue;
+                    }
+                }
+            }
             FrameKind::Finish { reason } => {
                 finish = Some(reason);
                 break;
@@ -1413,6 +1452,11 @@ pub struct RpcConnection {
     /// The activation's notification delivery lane (also held by this
     /// connection's notification worker while it delivers).
     lane: Arc<DeliveryLane>,
+    /// The interface language the process was last told
+    /// (`initialize.locale`, then each `locale/changed`); empty before the
+    /// handshake. Held while a `locale/changed` is queued, so two changes
+    /// reach the process in the order they were recorded.
+    told_locale: Mutex<String>,
 }
 
 impl std::fmt::Debug for RpcConnection {
@@ -1478,6 +1522,7 @@ impl RpcConnection {
             state: Mutex::new(State::default()),
             closed: CancellationToken::new(),
             ready: CancellationToken::new(),
+            pending_locale: Mutex::new(None),
         });
         runtime.spawn(write_frames(Arc::clone(&shared), frame_rx, stdin));
         runtime.spawn(read_frames(Arc::clone(&shared), stdout, notes));
@@ -1491,7 +1536,78 @@ impl RpcConnection {
             mode,
             shared,
             lane,
+            told_locale: Mutex::new(String::new()),
         }))
+    }
+
+    /// Records that the process is told `locale` by its `initialize`.
+    pub(super) fn set_told_locale(&self, locale: &str) {
+        let mut told = self
+            .told_locale
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locale.clone_into(&mut told);
+    }
+
+    /// Sends `locale/changed` when the current language (`current()`, read
+    /// under this connection's lock, so two callers never queue an older
+    /// language after a newer one) is not the one the process was last
+    /// told; nothing for a settings migration run, which only migrates.
+    /// Whether the change was queued. It takes no queue slot, so a full
+    /// queue never loses it, and at most one waits per connection: a change
+    /// made before the writer reaches the waiting one replaces its language.
+    /// A closing connection is not told.
+    pub(super) fn tell_locale(&self, current: impl FnOnce() -> String) -> bool {
+        if self.mode != RunMode::Normal {
+            return false;
+        }
+        let mut told = lock(&self.told_locale);
+        let locale = current();
+        if *told == locale {
+            return false;
+        }
+        let mut pending = lock(&self.shared.pending_locale);
+        let queued = if pending.is_some() {
+            // Replacing the waiting language is refused like a new frame
+            // once draining, and decided under the same lock as the drain.
+            let state = self.shared.lock();
+            if state.closed {
+                drop(state);
+                Err(self.shared.closed_error())
+            } else if state.draining {
+                drop(state);
+                Err(self.shared.stopping_error())
+            } else {
+                *pending = Some(locale.clone());
+                Ok(())
+            }
+        } else {
+            self.shared
+                .push(
+                    Frame {
+                        bytes: Vec::new(),
+                        kind: FrameKind::Locale,
+                        slot: None,
+                    },
+                    true,
+                )
+                // The writer waits for this lock, so it reads the language.
+                .map(|()| *pending = Some(locale.clone()))
+        };
+        match queued {
+            Ok(()) => {
+                *told = locale;
+                true
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[extensions] {}: locale/changed not sent: {error}",
+                    self.activation
+                );
+                false
+            }
+        }
     }
 
     /// The process's mode.
@@ -1740,7 +1856,7 @@ mod tests {
     use codeg_extension::gate::{ExpectedActivation, InFlightKind, RevocationGate};
     use codeg_extension::ids::{ActivationRef, InstanceId};
     use codeg_extension::protocol::{
-        CANCEL_REQUEST, EXIT, HOOK_RUN, INITIALIZE, INITIALIZED, SHUTDOWN,
+        CANCEL_REQUEST, EXIT, HOOK_RUN, INITIALIZE, INITIALIZED, LOCALE_CHANGED, SHUTDOWN,
     };
     use codeg_extension::runtime::{
         CallContext, CallSurface, InboundDispatcher, RequestOptions, RunMode, RuntimeHandle,
@@ -2319,6 +2435,66 @@ mod tests {
         assert!(error.is(ExtErrorCode::RateLimited), "{error}");
 
         s.connection.close("test over");
+    }
+
+    #[tokio::test]
+    async fn runtime_rpc_tell_locale_is_queued_while_the_queue_is_full() {
+        let limits = RpcLimits {
+            max_queued_outbound: 1,
+            ..RpcLimits::default()
+        };
+        let mut s = setup(RunMode::Normal, true, 16, limits).await;
+        // A full queue: the writer is stuck on the first frame, the second
+        // waits.
+        s.connection
+            .notify("event/deliver", json!({ "payload": "x".repeat(256) }))
+            .expect("first");
+        until(|| s.connection.shared.outbound_slots.available_permits() == 1).await;
+        s.connection
+            .notify("event/deliver", json!({ "n": 2 }))
+            .expect("second waits in the queue");
+        assert!(s
+            .connection
+            .notify("settings/changed", json!({ "values": {} }))
+            .is_err());
+
+        // A language change still goes out, once; changes made while it
+        // waits replace it, so only the latest is sent.
+        assert!(s.connection.tell_locale(|| "ja".to_owned()));
+        assert!(!s.connection.tell_locale(|| "ja".to_owned()));
+        for locale in ["ko", "ja", "ko", "de"] {
+            assert!(s.connection.tell_locale(|| locale.to_owned()));
+        }
+        assert_eq!(s.ext.next().await["method"], "event/deliver");
+        assert_eq!(s.ext.next().await["method"], "event/deliver");
+        let changed = s.ext.next().await;
+        assert_eq!(changed["method"], LOCALE_CHANGED);
+        assert_eq!(changed["params"], json!({ "locale": "de" }));
+        // Written: the next change is queued anew.
+        assert!(s.connection.tell_locale(|| "fr".to_owned()));
+        let changed = s.ext.next().await;
+        assert_eq!(changed["params"], json!({ "locale": "fr" }));
+        s.connection
+            .notify("event/deliver", json!({ "n": 3 }))
+            .expect("third");
+        assert_eq!(s.ext.next().await["method"], "event/deliver");
+
+        // Draining: a language change waiting from before still goes, a
+        // later one neither replaces it nor is queued.
+        s.connection
+            .notify("event/deliver", json!({ "payload": "y".repeat(256) }))
+            .expect("fourth");
+        until(|| s.connection.shared.outbound_slots.available_permits() == 1).await;
+        assert!(s.connection.tell_locale(|| "it".to_owned()));
+        assert!(s.connection.begin_drain("the extension is stopping"));
+        assert!(!s.connection.tell_locale(|| "pt".to_owned()));
+        assert_eq!(s.ext.next().await["method"], "event/deliver");
+        let changed = s.ext.next().await;
+        assert_eq!(changed["params"], json!({ "locale": "it" }));
+        assert!(!s.connection.tell_locale(|| "pt".to_owned()));
+
+        s.connection.close("test over");
+        assert!(!s.connection.tell_locale(|| "es".to_owned()));
     }
 
     #[tokio::test]

@@ -187,6 +187,9 @@ export default defineExtension({
   `codeg.locale` (such as `zh-CN`), `codeg.platform`, `codeg.codegVersion`,
   `codeg.api`, `codeg.mode`, `codeg.grantedCapabilities`,
   `codeg.has(method)`, `codeg.call(method, params, options?)`.
+- `codeg.onDidChangeLocale((locale) => …)` (SDK 1.1.0+): the user switched
+  Codeg's language; `codeg.locale` already says the new one. Write again in
+  it what the process showed (status bar text, panel state).
 - **Host API** by namespace, each method takes one params object and an
   optional `{ signal, timeoutMs }`:
   - `codeg.conversations`: `list({ folderId?, limit?, cursor? })`,

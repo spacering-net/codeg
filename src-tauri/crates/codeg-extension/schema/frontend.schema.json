@@ -211,6 +211,20 @@
       }
     },
     {
+      "name": "extensions_set_shown_locale",
+      "params": {
+        "locale": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "locale"
+      ],
+      "result": {
+        "type": "null"
+      }
+    },
+    {
       "name": "extensions_list",
       "params": {},
       "required": [],

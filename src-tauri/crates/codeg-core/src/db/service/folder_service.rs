@@ -91,6 +91,20 @@ pub async fn get_folder_by_id(
     Ok(row.map(to_detail))
 }
 
+/// The id of the live (not deleted) folder whose stored path is exactly
+/// `path`, if any. Paths are unique, so there is at most one.
+pub async fn live_folder_id_by_path(
+    conn: &DatabaseConnection,
+    path: &str,
+) -> Result<Option<i32>, DbError> {
+    let row = folder::Entity::find()
+        .filter(folder::Column::Path.eq(path))
+        .filter(folder::Column::DeletedAt.is_null())
+        .one(conn)
+        .await?;
+    Ok(row.map(|row| row.id))
+}
+
 /// How [`add_folder_inner`] writes the `parent_id` column. The two callers want
 /// different semantics on reopen of an existing path, which a bare `Option<i32>`
 /// could not express (it conflates "no parent" with "don't touch the parent").

@@ -768,7 +768,9 @@ pub async fn admit_prompt(
     )
     .await?;
     let hooks = crate::acp::ext_bridge::current().hooks.clone();
-    let decision = admit_with(
+    let decision = admit_until_stopped(
+        manager,
+        request.conn_id,
         hooks.as_ref(),
         request.kind,
         request.source,
@@ -778,10 +780,61 @@ pub async fn admit_prompt(
     .await;
     // Whether it went through or not, this send stands in for them.
     release_prompt_handles(request.source.supersedes());
-    if stopped_since(manager, request.conn_id, context.stops).await {
-        return Ok(AdmissionDecision::Deny(stopped_denial()));
-    }
     Ok(decision)
+}
+
+/// [`admit_with`] for a send on `conn_id`, given up as soon as the connection
+/// is stopped (plan §7.1, §7.3: stopped while admitted, nothing goes out):
+/// a stop during a slow hook chain answers [`stopped_denial`] at once rather
+/// than after the chain. Dropping the chain drops its pending hook calls,
+/// which cancels them (`$/cancelRequest` to a process that was sent one). A
+/// stop that lands as the chain finishes is caught by the check after it.
+async fn admit_until_stopped(
+    manager: &ConnectionManager,
+    conn_id: &str,
+    hooks: &dyn ExtensionHooks,
+    kind: PromptKind,
+    source: &PromptSource,
+    draft: &[PromptInputBlock],
+    context: &AdmissionContext,
+) -> AdmissionDecision {
+    tokio::select! {
+        biased;
+        () = stopped(manager, conn_id, context.stops) => {
+            AdmissionDecision::Deny(stopped_denial())
+        }
+        decision = admit_with(hooks, kind, source, draft, context) => {
+            if stopped_since(manager, conn_id, context.stops).await {
+                AdmissionDecision::Deny(stopped_denial())
+            } else {
+                decision
+            }
+        }
+    }
+}
+
+/// Resolves once `conn_id` is stopped after its stop count read `stops`
+/// ([`stopped_since`]); never when `stops` is `None` or the connection is
+/// gone (the send then fails on its own).
+async fn stopped(manager: &ConnectionManager, conn_id: &str, stops: Option<u64>) {
+    let Some(stops) = stops else {
+        return std::future::pending().await;
+    };
+    let Some(state) = manager.get_state(conn_id).await else {
+        return std::future::pending().await;
+    };
+    let signal = std::sync::Arc::clone(&state.read().await.admission_stopped);
+    loop {
+        // Registered before the count is read: a stop between the read and
+        // the wait still wakes it.
+        let notified = signal.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if state.read().await.admission_cancels != stops {
+            return;
+        }
+        notified.await;
+    }
 }
 
 /// Whether `conn_id` was stopped (`ConnectionManager::cancel`, `stop_work`)
@@ -1633,11 +1686,16 @@ async fn readmit_draft(
         context.stops = Some(stops);
     }
     let hooks = crate::acp::ext_bridge::current().hooks.clone();
-    let decision = admit_with(hooks.as_ref(), kind, source, original, &context).await;
-    if stopped_since(manager, conn_id, context.stops).await {
-        return Ok(AdmissionDecision::Deny(stopped_denial()));
-    }
-    Ok(decision)
+    Ok(admit_until_stopped(
+        manager,
+        conn_id,
+        hooks.as_ref(),
+        kind,
+        source,
+        original,
+        &context,
+    )
+    .await)
 }
 
 /// Use an admission's result inside the revocation gate (plan §7.1): check
@@ -3085,5 +3143,168 @@ mod tests {
         let denial = stopped_denial();
         assert!(denial.cancelled);
         assert_eq!(denial.extension, None);
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use codeg_extension::hooks::{
+        ExtensionHooks, HostToolBeforeInput, HostToolHookResult, PermissionHookResult,
+        PermissionRequestInput, PromptBeforeInput, PromptHookResult, SessionOpenHookResult,
+        SessionOpenInput,
+    };
+    use codeg_extension::{HookEvent, InstanceId};
+
+    use super::*;
+    use crate::models::agent::AgentType;
+    use crate::web::event_bridge::EventEmitter;
+
+    /// A `prompt.before` chain that never answers (a hung extension within
+    /// its time).
+    struct StuckHooks;
+
+    #[async_trait]
+    impl ExtensionHooks for StuckHooks {
+        fn enabled(&self) -> bool {
+            true
+        }
+        fn handles(&self, _event: HookEvent) -> bool {
+            true
+        }
+        fn auto_answer_permissions(&self, _instance: &InstanceId) -> bool {
+            false
+        }
+        async fn session_open_before(&self, _input: SessionOpenInput) -> SessionOpenHookResult {
+            SessionOpenHookResult::default()
+        }
+        async fn prompt_before(&self, _input: PromptBeforeInput) -> PromptHookResult {
+            std::future::pending().await
+        }
+        async fn permission_request(&self, _input: PermissionRequestInput) -> PermissionHookResult {
+            PermissionHookResult::default()
+        }
+        async fn host_tool_before(&self, _input: HostToolBeforeInput) -> HostToolHookResult {
+            HostToolHookResult::default()
+        }
+    }
+
+    async fn manager_with(conn: &str) -> ConnectionManager {
+        let manager = ConnectionManager::new();
+        manager
+            .insert_test_connection(conn, AgentType::ClaudeCode, None, EventEmitter::Noop)
+            .await;
+        manager
+    }
+
+    fn context(stops: Option<u64>) -> AdmissionContext {
+        AdmissionContext {
+            agent: "claude_code".into(),
+            conversation_id: None,
+            folder_id: None,
+            stops,
+        }
+    }
+
+    /// What `ConnectionManager::send_cancel` does to the session's state.
+    async fn stop(manager: &ConnectionManager, conn: &str) {
+        let state = manager.get_state(conn).await.expect("state");
+        let mut s = state.write().await;
+        s.admission_cancels = s.admission_cancels.wrapping_add(1);
+        s.admission_stopped.notify_waiters();
+    }
+
+    #[tokio::test]
+    async fn prompt_admission_a_stop_ends_a_hung_chain_at_once() {
+        let manager = manager_with("c-stop").await;
+        let draft = [PromptInputBlock::Text { text: "hi".into() }];
+        let source = PromptSource::user();
+        let admission = context(Some(0));
+        let admitting = admit_until_stopped(
+            &manager,
+            "c-stop",
+            &StuckHooks,
+            PromptKind::Prompt,
+            &source,
+            &draft,
+            &admission,
+        );
+        let stopping = async {
+            tokio::task::yield_now().await;
+            stop(&manager, "c-stop").await;
+        };
+        let (decision, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(admitting, stopping)
+        })
+        .await
+        .expect("the stop ends the admission");
+        match decision {
+            AdmissionDecision::Deny(denial) => assert!(denial.cancelled),
+            other => panic!("expected the stopped denial, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn prompt_admission_a_stop_before_the_wait_still_counts() {
+        let manager = manager_with("c-early").await;
+        // Stopped after the attempt began (count 0), before the chain runs.
+        stop(&manager, "c-early").await;
+        let draft = [PromptInputBlock::Text { text: "hi".into() }];
+        let source = PromptSource::user();
+        let decision = tokio::time::timeout(
+            Duration::from_secs(5),
+            admit_until_stopped(
+                &manager,
+                "c-early",
+                &StuckHooks,
+                PromptKind::Prompt,
+                &source,
+                &draft,
+                &context(Some(0)),
+            ),
+        )
+        .await
+        .expect("answered without waiting for the chain");
+        assert!(matches!(decision, AdmissionDecision::Deny(denial) if denial.cancelled));
+    }
+
+    #[tokio::test]
+    async fn prompt_admission_without_a_stop_waits_for_the_chain() {
+        let manager = manager_with("c-wait").await;
+        let draft = [PromptInputBlock::Text { text: "hi".into() }];
+        let source = PromptSource::user();
+        // Nothing stops it: still waiting for the hung chain.
+        let waited = tokio::time::timeout(
+            Duration::from_millis(50),
+            admit_until_stopped(
+                &manager,
+                "c-wait",
+                &StuckHooks,
+                PromptKind::Prompt,
+                &source,
+                &draft,
+                &context(Some(0)),
+            ),
+        )
+        .await;
+        assert!(waited.is_err());
+        // An admission no stop applies to (`stops: None`) never ends on one.
+        stop(&manager, "c-wait").await;
+        let waited = tokio::time::timeout(
+            Duration::from_millis(50),
+            admit_until_stopped(
+                &manager,
+                "c-wait",
+                &StuckHooks,
+                PromptKind::Prompt,
+                &source,
+                &draft,
+                &context(None),
+            ),
+        )
+        .await;
+        assert!(waited.is_err());
     }
 }

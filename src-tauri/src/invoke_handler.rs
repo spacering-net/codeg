@@ -1033,6 +1033,7 @@ mod group_24 {
 mod extensions {
     command_group! {
         crate::commands::extensions::extensions_contributions,
+        crate::commands::extensions::extensions_set_shown_locale,
         crate::commands::extensions::extensions_contribution_deltas,
         crate::commands::extensions::extensions_panel_request,
         crate::commands::extensions::extensions_command_invoke,
