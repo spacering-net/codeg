@@ -152,9 +152,9 @@ before(async () => {
     apiPort: 0,
     codeloadPort: 0,
     host: "127.0.0.1",
-    name: "spacering-net/codeg-extensions",
-    privateName: "fx-private/codeg-extensions",
-    limitedName: "fx-limited/codeg-extensions",
+    name: "spacering-net/codeg-extension-examples",
+    privateName: "fx-private/codeg-extension-examples",
+    limitedName: "fx-limited/codeg-extension-examples",
     token: TOKEN,
     login: "fx-user",
     releaseExample: "theme-dusk",
@@ -171,7 +171,7 @@ before(async () => {
     cp: "3",
     port: 0,
     host: "127.0.0.1",
-    githubName: "spacering-net/codeg-extensions",
+    githubName: "spacering-net/codeg-extension-examples",
     sources: parseSources("board=archive,command-guard=npm"),
   })
 })
@@ -189,13 +189,13 @@ after(() => {
 
 describe("fake github", () => {
   const repoUrl = () =>
-    `${github.api.origin}/repos/spacering-net/codeg-extensions`
+    `${github.api.origin}/repos/spacering-net/codeg-extension-examples`
 
   it("fake github serves the fixture branch, its tags and the repository as GitHub does", async () => {
     const repo = await getJson(repoUrl())
     assert.equal(repo.status, 200)
     assert.equal(repo.body.default_branch, "fixtures/cp-3")
-    assert.equal(repo.body.full_name, "spacering-net/codeg-extensions")
+    assert.equal(repo.body.full_name, "spacering-net/codeg-extension-examples")
 
     const head = await getJson(`${repoUrl()}/git/ref/heads/fixtures/cp-3`)
     assert.deepEqual(head.body.object, { type: "commit", sha: fx.fixture })
@@ -205,13 +205,13 @@ describe("fake github", () => {
     assert.equal((await get(`${repoUrl()}/git/ref/heads/fixtures`)).status, 404)
 
     const tarball = await get(
-      `${github.codeload.origin}/spacering-net/codeg-extensions/tar.gz/${fx.fixture}`
+      `${github.codeload.origin}/spacering-net/codeg-extension-examples/tar.gz/${fx.fixture}`
     )
     assert.equal(tarball.status, 200)
     const paths = tarEntries(await body(tarball)).map((e) => e.path)
     assert.ok(
       paths.includes(
-        `spacering-net-codeg-extensions-${fx.fixture.slice(0, 7)}/theme-dusk/dist/codeg-extension.json`
+        `spacering-net-codeg-extension-examples-${fx.fixture.slice(0, 7)}/theme-dusk/dist/codeg-extension.json`
       ),
       paths.join("\n")
     )
@@ -241,7 +241,7 @@ describe("fake github", () => {
     assert.equal(
       (
         await get(
-          `${github.codeload.origin}/spacering-net/codeg-extensions/tar.gz/${fx.main}`
+          `${github.codeload.origin}/spacering-net/codeg-extension-examples/tar.gz/${fx.main}`
         )
       ).status,
       404
@@ -249,7 +249,7 @@ describe("fake github", () => {
   })
 
   it("fake github hides a private repository from anonymous requests and limits the limited one", async () => {
-    const privateUrl = `${github.api.origin}/repos/fx-private/codeg-extensions`
+    const privateUrl = `${github.api.origin}/repos/fx-private/codeg-extension-examples`
     assert.equal((await get(privateUrl)).status, 404)
     assert.equal(
       (await get(privateUrl, { authorization: "Bearer wrong" })).status,
@@ -262,7 +262,7 @@ describe("fake github", () => {
     assert.equal(opened.body.private, true)
 
     const limited = await get(
-      `${github.api.origin}/repos/fx-limited/codeg-extensions`
+      `${github.api.origin}/repos/fx-limited/codeg-extension-examples`
     )
     assert.equal(limited.status, 403)
     assert.equal(limited.headers.get("x-ratelimit-remaining"), "0")
@@ -271,7 +271,7 @@ describe("fake github", () => {
     )
     assert.equal(
       (
-        await get(`${github.api.origin}/repos/fx-limited/codeg-extensions`, {
+        await get(`${github.api.origin}/repos/fx-limited/codeg-extension-examples`, {
           authorization: `token ${TOKEN}`,
         })
       ).status,
@@ -290,7 +290,7 @@ describe("fake github", () => {
   })
 
   it("fake github redirects the Enterprise tarball and the release asset to codeload", async () => {
-    const enterprise = `${github.api.origin}/api/v3/repos/fx-private/codeg-extensions`
+    const enterprise = `${github.api.origin}/api/v3/repos/fx-private/codeg-extension-examples`
     const redirected = await get(`${enterprise}/tarball/${fx.fixture}`, {
       authorization: `Bearer ${TOKEN}`,
     })
@@ -298,7 +298,7 @@ describe("fake github", () => {
     const location = redirected.headers.get("location")
     assert.ok(
       location.startsWith(
-        `${github.codeload.origin}/fx-private/codeg-extensions/tar.gz/${fx.fixture}?fx_sig=`
+        `${github.codeload.origin}/fx-private/codeg-extension-examples/tar.gz/${fx.fixture}?fx_sig=`
       ),
       location
     )
@@ -439,7 +439,7 @@ describe("fixtures http", () => {
       {
         version: "0.1.0",
         source: {
-          github: `spacering-net/codeg-extensions/theme-dusk/dist#${fx.fixture}`,
+          github: `spacering-net/codeg-extension-examples/theme-dusk/dist#${fx.fixture}`,
         },
       },
     ])
@@ -465,7 +465,7 @@ describe("fixtures http", () => {
     )
     assert.equal(
       theme.versions[1].source.github,
-      `spacering-net/codeg-extensions/theme-dusk/dist#${fx.next}`
+      `spacering-net/codeg-extension-examples/theme-dusk/dist#${fx.next}`
     )
     assert.equal((await post(`${fixtures.origin}/_fx/reset`)).status, 200)
   })

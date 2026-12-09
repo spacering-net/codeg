@@ -7,8 +7,8 @@
 //
 //   node fake-github.mjs [--repo <examples repo>] [--cp <n>]
 //        [--api-port 47311] [--codeload-port 47312] [--host 127.0.0.1]
-//        [--name spacering-net/codeg-extensions]
-//        [--private-name fx-private/codeg-extensions] [--limited-name fx-limited/codeg-extensions]
+//        [--name spacering-net/codeg-extension-examples]
+//        [--private-name fx-private/codeg-extension-examples] [--limited-name fx-limited/codeg-extension-examples]
 //        [--token fx-github-token] [--login fx-user] [--release-example theme-dusk]
 //
 // What it serves, all from the local examples repository (`git archive`
@@ -406,14 +406,14 @@ export function optionsFrom(argv) {
       "api-port": { type: "string" },
       "codeload-port": { type: "string" },
       host: { type: "string", default: DEFAULT_HOST },
-      name: { type: "string", default: "spacering-net/codeg-extensions" },
+      name: { type: "string", default: "spacering-net/codeg-extension-examples" },
       "private-name": {
         type: "string",
-        default: "fx-private/codeg-extensions",
+        default: "fx-private/codeg-extension-examples",
       },
       "limited-name": {
         type: "string",
-        default: "fx-limited/codeg-extensions",
+        default: "fx-limited/codeg-extension-examples",
       },
       token: { type: "string", default: "fx-github-token" },
       login: { type: "string", default: "fx-user" },

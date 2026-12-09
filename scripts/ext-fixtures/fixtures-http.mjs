@@ -6,7 +6,7 @@
 // index of packages Codeg must refuse.
 //
 //   node fixtures-http.mjs [--repo <examples repo>] [--cp <n>] [--port 47314]
-//        [--host 127.0.0.1] [--github-name spacering-net/codeg-extensions]
+//        [--host 127.0.0.1] [--github-name spacering-net/codeg-extension-examples]
 //        [--sources jira=github,command-guard=npm,sentry=archive,theme-dusk=github]
 //
 // Routes:
@@ -351,7 +351,7 @@ export function optionsFrom(argv) {
       host: { type: "string", default: DEFAULT_HOST },
       "github-name": {
         type: "string",
-        default: "spacering-net/codeg-extensions",
+        default: "spacering-net/codeg-extension-examples",
       },
       sources: { type: "string", default: DEFAULT_SOURCES },
     },

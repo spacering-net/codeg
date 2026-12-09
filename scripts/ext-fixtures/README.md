@@ -82,14 +82,14 @@ codeg-server 是 `env -i` 起的（它没有 `--help`，任何参数都会直接
 
 | 场景 | 输入 |
 |---|---|
-| 分支 | `github:spacering-net/codeg-extensions/jira/dist#fixtures/cp-<n>` |
-| 默认分支（不写 ref） | `github:spacering-net/codeg-extensions/jira/dist` |
-| 轻量 tag | `github:spacering-net/codeg-extensions/jira/dist#fixtures/cp-<n>/light` |
-| 注解 tag | `github:spacering-net/codeg-extensions/jira/dist#fixtures/cp-<n>/annotated` |
-| sha | `github:spacering-net/codeg-extensions/jira/dist#<sha>` |
-| 最新 Release 资产 | `github:spacering-net/codeg-extensions`（不写子目录、不写 ref；资产是 `theme-dusk/dist` 打的 zip，`--release-example` 可换） |
-| 匿名被限流 | `github:fx-limited/codeg-extensions/jira/dist`（403 + `x-ratelimit-remaining: 0`，应提示添加账号） |
-| 私有仓库、匿名 | `github:fx-private/codeg-extensions/jira/dist`（404 → 应报需要账号） |
+| 分支 | `github:spacering-net/codeg-extension-examples/jira/dist#fixtures/cp-<n>` |
+| 默认分支（不写 ref） | `github:spacering-net/codeg-extension-examples/jira/dist` |
+| 轻量 tag | `github:spacering-net/codeg-extension-examples/jira/dist#fixtures/cp-<n>/light` |
+| 注解 tag | `github:spacering-net/codeg-extension-examples/jira/dist#fixtures/cp-<n>/annotated` |
+| sha | `github:spacering-net/codeg-extension-examples/jira/dist#<sha>` |
+| 最新 Release 资产 | `github:spacering-net/codeg-extension-examples`（不写子目录、不写 ref；资产是 `theme-dusk/dist` 打的 zip，`--release-example` 可换） |
+| 匿名被限流 | `github:fx-limited/codeg-extension-examples/jira/dist`（403 + `x-ratelimit-remaining: 0`，应提示添加账号） |
+| 私有仓库、匿名 | `github:fx-private/codeg-extension-examples/jira/dist`（404 → 应报需要账号） |
 | 私有仓库、有账号 | 见下文「账号」 |
 
 **npm**（包名是各示例 `dist/package.json` 的 `name`，D87）：
@@ -136,7 +136,7 @@ codeg-server 是 `env -i` 起的（它没有 `--help`，任何参数都会直接
 
 ## 账号
 
-- **GitHub 私有仓库（有账号）**：github.com 的账号用的是真 `https://api.github.com`，覆盖变量不替换账号自己的 API（I3 假设 4，免得 debug 版把真令牌发到覆盖地址），所以在本机走 GitHub Enterprise 写法：在 Codeg 的 forge 设置里加一个 **GitHub** 账号，服务器地址 `http://127.0.0.1:47311`、令牌 `fx-github-token`（Codeg 按它算出 API `http://127.0.0.1:47311/api/v3`，假 GitHub 两种前缀都认，`GET /user` 答 `fx-user`）。然后装 `https://127.0.0.1/fx-private/codeg-extensions/tree/<sha>/jira/dist`（主机 `127.0.0.1` 对上账号；URL 写法里 `tree/` 后面只取一段当 ref，所以用 sha）。源码 tarball 走 API 的 `/tarball/<sha>`，302 到 codeload 端口（另一个源，令牌在这一跳去掉；私有仓库的地址带签名）。
+- **GitHub 私有仓库（有账号）**：github.com 的账号用的是真 `https://api.github.com`，覆盖变量不替换账号自己的 API（I3 假设 4，免得 debug 版把真令牌发到覆盖地址），所以在本机走 GitHub Enterprise 写法：在 Codeg 的 forge 设置里加一个 **GitHub** 账号，服务器地址 `http://127.0.0.1:47311`、令牌 `fx-github-token`（Codeg 按它算出 API `http://127.0.0.1:47311/api/v3`，假 GitHub 两种前缀都认，`GET /user` 答 `fx-user`）。然后装 `https://127.0.0.1/fx-private/codeg-extension-examples/tree/<sha>/jira/dist`（主机 `127.0.0.1` 对上账号；URL 写法里 `tree/` 后面只取一段当 ref，所以用 sha）。源码 tarball 走 API 的 `/tarball/<sha>`，302 到 codeload 端口（另一个源，令牌在这一跳去掉；私有仓库的地址带签名）。
 - **npm 私有 registry**：见上表。
 
 ## agent
@@ -151,7 +151,7 @@ codeg-server 的 `HOME` 是 `E2E_ROOT/home`，读不到你真实 home 里 agent 
 
 - **Sentry 的 MCP 工具**要等 CCR X1-1（`McpServerRef.env` 转发钩子给的 env）落地才可用，之前按设计一律回「没有绑定的项目」（EX 报告 §5 第 5 条）。
 - **本机 SRN 不是 wrangler**：用 Node 跑 SRN 自己的 Hono 应用（`harnessApi`，只挂 `/api/harness/v1`），D1 是 `node:sqlite` 文件、R2 是目录（`srn-env.mjs`），和 `tests/harness/env.mjs` 同形。种子直接调 `readExtension`/`extensionInput`/`saveVersions`（导入时用的同一组函数），不走假 GitHub 导入；条目不管检查结果一律上架（`status = 'public'`）。要测 SRN 自己的导入流程，用 `ext-srn` 的 `pnpm ext:dev`（wrangler 本地）另测。
-- **GitHub 的 Release 资产**只在「不写子目录、不写 ref」时用（I3 假设 3），所以只有 `github:spacering-net/codeg-extensions` 这一个写法走它。
+- **GitHub 的 Release 资产**只在「不写子目录、不写 ref」时用（I3 假设 3），所以只有 `github:spacering-net/codeg-extension-examples` 这一个写法走它。
 - `stop.sh` 按进程组停服务；扩展进程如果自己另起了进程组且 codeg-server 没来得及收拾，`stop.sh` 会列出来，`--sweep` 才结束（先看清单）。
 - 端口被占（比如另一个 `E2E_ROOT` 的环境还开着）时 `start.sh` 直接报错，不会把别人的服务当成自己的。
 - 脚本是 bash + Node，只在 macOS、Linux 上起；假服务的地址都是 `127.0.0.1`（SRN 的 http 也只认回环），Windows 的验收由 E2E-2 另行安排。
