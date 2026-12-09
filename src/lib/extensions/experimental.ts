@@ -2,10 +2,11 @@
 
 /**
  * The "Experimental: Extensions" switch, as this window knows it
- * (`contract-draft/switch.md`, plan deltas D49). Off by default: until the
- * stored value has been read, and whenever it cannot be read (an older
- * backend without the command), extensions count as off, so no extension UI
- * renders and no `extensions_*` request goes out.
+ * (`contract-draft/switch.md`, plan deltas D49). The backend reads it as on
+ * unless the user turned it off. This window counts extensions as off until
+ * the stored value has been read, and whenever it cannot be read (an older
+ * backend without the command), so no extension UI renders and no
+ * `extensions_*` request goes out before the backend has said yes.
  *
  * The value lives in the backend's database. One read per window, then the
  * backend's `experimental-settings://changed` broadcast keeps every window in

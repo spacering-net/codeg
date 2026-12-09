@@ -530,7 +530,7 @@ export function GeneralSettings() {
 
         <NotificationSoundSettingsSection />
 
-        {/* Last on the page: features still being built, off by default. */}
+        {/* Last on the page: features still settling. */}
         <ExperimentalSettingsSection />
       </div>
     </ScrollArea>

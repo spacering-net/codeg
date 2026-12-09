@@ -2,7 +2,7 @@
 
 /**
  * Settings › General › Experimental: the "Extensions" switch (plan deltas
- * D49). Off by default. The value is stored by the backend this window
+ * D49). On by default. The value is stored by the backend this window
  * talks to; every window follows it (`@/lib/extensions/experimental`).
  *
  * The switch stays inert until the stored value has been read, so a click

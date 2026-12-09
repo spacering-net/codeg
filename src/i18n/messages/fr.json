@@ -13754,7 +13754,7 @@
         "description": "Fonctionnalités encore en développement. Elles peuvent changer ou disparaître dans les prochaines versions.",
         "extensions": {
           "title": "Extensions",
-          "description": "Installer des extensions qui ajoutent des panneaux, des commandes, des hooks et des outils pour les agents. Désactivé par défaut ; le désactiver arrête toutes les extensions."
+          "description": "Installer des extensions qui ajoutent des panneaux, des commandes, des hooks et des outils pour les agents. Activé par défaut ; le désactiver arrête toutes les extensions."
         },
         "saveFailed": "Impossible d’enregistrer le réglage"
       },

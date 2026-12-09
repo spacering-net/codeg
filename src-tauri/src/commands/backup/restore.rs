@@ -734,8 +734,18 @@ pub(crate) fn apply_pending_restore_with(
     // cannot change before the swap, and a start that cannot have them leaves
     // no rollback-capable snapshot behind.
     write_snapshot_manifest(&backup_dir, &pending.created_at, &units)?;
+    // A restore without the extensions' part keeps the live extensions, so it
+    // keeps the user's "Extensions: off" with them (see
+    // `remember_live_extensions_off`).
+    let keeps_live_extensions = extensions_backup.is_none();
+    if keeps_live_extensions {
+        remember_live_extensions_off(&state_dir, data_dir)?;
+    }
     for unit in &units {
         swap_unit(&state_dir, unit)?;
+    }
+    if keeps_live_extensions {
+        carry_extensions_off(&state_dir, data_dir)?;
     }
     if let Some(unit) = skills_unit {
         // The link record from before the restore knows the copies made
@@ -956,6 +966,99 @@ impl SwapState {
     }
 }
 
+/// The swap-state entry recording whether the live database had
+/// "Experimental: Extensions" turned off before this restore replaced it.
+/// Not a unit id: no unit is named like this.
+const EXTENSIONS_OFF_STATE: &str = "experimental-extensions";
+
+/// Before anything moves, when the restore keeps the live extensions: note
+/// whether the live database stores "Experimental: Extensions" as off.
+///
+/// Extensions are on unless `"false"` is stored, and a backup made before
+/// extensions existed has no value at all; restored as it is, it would turn
+/// back on the extensions the user had turned off, which this restore keeps.
+/// Written once, before the database moves: a retry finds the record (the
+/// live database may already be the restored one by then). A record missing
+/// after the database unit started moving (a marker this build did not
+/// start) is not guessed at. An unreadable live database is no opt-out.
+fn remember_live_extensions_off(state_dir: &Path, data_dir: &Path) -> std::io::Result<()> {
+    if state_dir.join(EXTENSIONS_OFF_STATE).exists()
+        || read_swap_state(state_dir, DB_STAGING_DIR).is_some()
+    {
+        return Ok(());
+    }
+    let live_db = data_dir.join(crate::db::database_file_name());
+    let off = match read_extensions_switch(&live_db) {
+        Ok(stored) => stored.as_deref() == Some("false"),
+        Err(err) => {
+            tracing::warn!("[RESTORE] could not read the live extensions switch: {err}");
+            false
+        }
+    };
+    write_state_file(
+        state_dir,
+        EXTENSIONS_OFF_STATE,
+        if off { "off" } else { "on" },
+    )
+}
+
+/// The stored "Experimental: Extensions" value of the database at `db`
+/// (`None`: not stored, or no database there). Read-only.
+fn read_extensions_switch(db: &Path) -> rusqlite::Result<Option<String>> {
+    use rusqlite::{OpenFlags, OptionalExtension};
+    if !db.is_file() {
+        return Ok(None);
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.query_row(
+        "SELECT value FROM app_metadata WHERE key = ?1 AND deleted_at IS NULL",
+        [crate::commands::experimental::KEY_EXPERIMENTAL_EXTENSIONS],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+/// After the swap: when the live database had extensions off and the
+/// restored one stores no value, store `"false"` in it. A value the backup
+/// does store is the backup's to keep. Repeating it is harmless. A failure
+/// fails the restore like any other step: the marker and the record stay,
+/// startup stops, and the next start writes it (the swaps are not
+/// repeated) — booting without it would start the extensions the user
+/// turned off.
+fn carry_extensions_off(state_dir: &Path, data_dir: &Path) -> std::io::Result<()> {
+    let recorded = std::fs::read_to_string(state_dir.join(EXTENSIONS_OFF_STATE));
+    if recorded.ok().as_deref().map(str::trim) != Some("off") {
+        return Ok(());
+    }
+    let live_db = data_dir.join(crate::db::database_file_name());
+    store_extensions_off_if_unset(&live_db).map_err(|err| {
+        std::io::Error::other(format!(
+            "could not keep \"Experimental: Extensions\" off in the restored database: {err}; \
+             the restore will be finished at the next start"
+        ))
+    })
+}
+
+fn store_extensions_off_if_unset(db: &Path) -> rusqlite::Result<()> {
+    let conn = rusqlite::Connection::open(db)?;
+    // The timestamp as the app's own writes store it.
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, false);
+    conn.execute(
+        "INSERT INTO app_metadata (key, value, created_at, updated_at) \
+         VALUES (?1, 'false', ?2, ?2) \
+         ON CONFLICT(key) DO UPDATE SET value = 'false', updated_at = ?2, deleted_at = NULL \
+         WHERE app_metadata.deleted_at IS NOT NULL",
+        rusqlite::params![
+            crate::commands::experimental::KEY_EXPERIMENTAL_EXTENSIONS,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
 fn read_swap_state(state_dir: &Path, id: &str) -> Option<SwapState> {
     match std::fs::read_to_string(state_dir.join(id)).ok()?.trim() {
         "published" => Some(SwapState::Published),
@@ -974,10 +1077,16 @@ fn read_swap_state(state_dir: &Path, id: &str) -> Option<SwapState> {
 /// machine exists to prevent. A rename is all-or-nothing, so the file is
 /// always one of the two valid values.
 fn write_swap_state(state_dir: &Path, id: &str, state: SwapState) -> std::io::Result<()> {
+    write_state_file(state_dir, id, state.as_str())
+}
+
+/// One entry of the swap-state directory, written durably and atomically
+/// ([`write_swap_state`]).
+fn write_state_file(state_dir: &Path, id: &str, contents: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(state_dir)?;
     let tmp = state_dir.join(format!(".{id}.tmp"));
     let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(state.as_str().as_bytes())?;
+    f.write_all(contents.as_bytes())?;
     f.sync_all()?;
     drop(f);
     std::fs::rename(&tmp, state_dir.join(id))?;
@@ -1588,6 +1697,108 @@ mod tests {
         swap_unit(&state, &unit).unwrap();
         assert_eq!(std::fs::read(&unit.live).unwrap(), b"new");
         assert_eq!(std::fs::read(&unit.snapshot).unwrap(), b"old");
+    }
+
+    /// A database with the `app_metadata` table, storing `switch` (when
+    /// given) as "Experimental: Extensions".
+    fn metadata_db(path: &Path, switch: Option<&str>) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        metadata_db_table(path);
+        let conn = rusqlite::Connection::open(path).unwrap();
+        if let Some(value) = switch {
+            conn.execute(
+                "INSERT INTO app_metadata (key, value, created_at, updated_at) \
+                 VALUES (?1, ?2, 'x', 'x')",
+                rusqlite::params![
+                    crate::commands::experimental::KEY_EXPERIMENTAL_EXTENSIONS,
+                    value
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Adds the `app_metadata` table to the database at `path`.
+    fn metadata_db_table(path: &Path) {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE app_metadata (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+                 key TEXT NOT NULL UNIQUE, value TEXT NOT NULL, created_at TEXT NOT NULL, \
+                 updated_at TEXT NOT NULL, deleted_at TEXT NULL)",
+            )
+            .unwrap();
+    }
+
+    /// Restores a backup without the extensions' part (one made before
+    /// extensions existed) whose database stores `staged`, over a live
+    /// database storing `live`; returns what the restored database stores.
+    fn restore_switch_over(live: Option<&str>, staged: Option<&str>) -> Option<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        metadata_db(&data_dir.join(crate::db::database_file_name()), live);
+        let staging = data_dir.join(STAGING_DIR).join("op1");
+        metadata_db(&staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME), staged);
+        write_marker(data_dir, &staging, &[]);
+
+        let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+        apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+        read_extensions_switch(&data_dir.join(crate::db::database_file_name())).unwrap()
+    }
+
+    /// Extensions are on unless "false" is stored, and a restore that keeps
+    /// the live extensions keeps the user's opt-out with them: a backup from
+    /// before extensions existed must not turn them back on.
+    #[test]
+    fn restore_keeping_live_extensions_keeps_them_off() {
+        assert_eq!(
+            restore_switch_over(Some("false"), None).as_deref(),
+            Some("false")
+        );
+    }
+
+    /// Only an opt-out is carried, and only into a database that stores no
+    /// value: one the backup stores is the backup's.
+    #[test]
+    fn restore_carries_only_an_opt_out_into_an_unset_switch() {
+        assert_eq!(restore_switch_over(None, None), None);
+        assert_eq!(restore_switch_over(Some("true"), None), None);
+        assert_eq!(
+            restore_switch_over(Some("false"), Some("true")).as_deref(),
+            Some("true")
+        );
+    }
+
+    /// A failed write of the carried opt-out fails the restore with the
+    /// marker and the record kept, and the next start writes it.
+    #[test]
+    fn restore_retries_a_failed_opt_out_write_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let live_db = data_dir.join(crate::db::database_file_name());
+        metadata_db(&live_db, Some("false"));
+        let staging = data_dir.join(STAGING_DIR).join("op1");
+        // A database without the table: the write fails.
+        let staged_db = staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME);
+        std::fs::create_dir_all(staged_db.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(&staged_db)
+            .unwrap()
+            .execute_batch("CREATE TABLE other (id INTEGER)")
+            .unwrap();
+        write_marker(data_dir, &staging, &[]);
+        let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+
+        assert!(apply_pending_restore_with_paths(data_dir, &roots).is_err());
+        assert!(data_dir.join(PENDING_MARKER).is_file(), "marker survives");
+
+        // The restored database becomes writable; the next start finishes.
+        metadata_db_table(&live_db);
+        apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+        assert!(!data_dir.join(PENDING_MARKER).exists());
+        assert_eq!(
+            read_extensions_switch(&live_db).unwrap().as_deref(),
+            Some("false")
+        );
     }
 
     /// Write a marker for a staging dir under `data_dir`, declaring `sections`.

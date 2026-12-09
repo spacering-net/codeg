@@ -1,10 +1,11 @@
-//! The settings page's "Experimental" group: switches for work that ships
-//! turned off until it is ready. One so far, "Experimental: Extensions"
-//! (extensions plan §11.3): off, no extension process runs, no hook fires and
-//! every seam takes the path it took before extensions existed.
+//! The settings page's "Experimental" group: switches for work that is still
+//! settling. One so far, "Experimental: Extensions" (extensions plan §11.3),
+//! on by default since the final end-to-end run passed (E2E-2). Turned off,
+//! no extension process runs, no hook fires and every seam takes the path it
+//! took before extensions existed.
 //!
-//! Stored in `app_metadata`, one key per switch (`"true"` / `"false"`;
-//! absent is off). Each runtime reads it once at startup into an
+//! Stored in `app_metadata`, one key per switch (`"true"` / `"false"`).
+//! Absent is on: only a user who turned it off has `"false"` stored. Each runtime reads it once at startup into an
 //! [`ExtensionsSwitch`], the live and synchronous view the extension host
 //! asks, and [`set_experimental_feature_core`] moves both together and tells
 //! every client ([`EXPERIMENTAL_SETTINGS_CHANGED_EVENT`]).
@@ -21,7 +22,8 @@ use crate::app_error::AppCommandError;
 use crate::db::service::app_metadata_service;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
-/// The `app_metadata` key of "Experimental: Extensions". Absent means off.
+/// The `app_metadata` key of "Experimental: Extensions". Absent means on;
+/// only the literal `"false"` turns it off.
 pub const KEY_EXPERIMENTAL_EXTENSIONS: &str = "experimental.extensions";
 
 /// Global side-channel announcing a change to the experimental switches, so
@@ -70,7 +72,8 @@ impl ExtensionsSwitch {
         Self { tx: Arc::new(tx) }
     }
 
-    /// A switch at the stored setting (off when it is missing or unreadable).
+    /// A switch at the stored setting (on unless `"false"` is stored, off
+    /// when the setting cannot be read).
     /// Both startup points call this once, after the database opens and
     /// before the extension host is built.
     pub async fn load(conn: &DatabaseConnection) -> Self {
@@ -148,17 +151,21 @@ impl std::fmt::Debug for ExtensionsSwitch {
     }
 }
 
-/// Read the stored switches. A missing or unreadable value is off; never
-/// errors hard.
+/// Read the stored switches. Extensions are on unless the literal `"false"`
+/// is stored: a missing value (nobody touched the switch) or one this build
+/// cannot read is the default, on. A failed read is off — a stored opt-out
+/// must not be lost to a database error. Never errors hard.
 pub async fn load_experimental_settings(conn: &DatabaseConnection) -> ExperimentalSettings {
-    let extensions = matches!(
-        app_metadata_service::get_value(conn, KEY_EXPERIMENTAL_EXTENSIONS)
-            .await
-            .ok()
-            .flatten()
-            .as_deref(),
-        Some("true")
-    );
+    let extensions = match app_metadata_service::get_value(conn, KEY_EXPERIMENTAL_EXTENSIONS).await
+    {
+        Ok(stored) => stored.as_deref() != Some("false"),
+        Err(err) => {
+            tracing::warn!(
+                "[Extensions] reading \"Experimental: Extensions\" failed, keeping extensions off: {err}"
+            );
+            false
+        }
+    };
     ExperimentalSettings { extensions }
 }
 
@@ -240,35 +247,45 @@ mod tests {
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::web::event_bridge::WebEventBroadcaster;
 
-    /// The default is the point of the group: nobody runs extensions until
-    /// they turn the switch on.
+    /// The in-process defaults stay off: a runtime has not read the setting
+    /// yet, and a test runs extensions only when it turns them on.
     #[test]
-    fn experimental_extensions_are_off_until_someone_turns_them_on() {
+    fn experimental_switch_is_off_until_the_setting_is_read() {
         assert!(!ExperimentalSettings::default().extensions);
         assert!(!ExtensionsSwitch::default().is_on());
     }
 
+    /// Nobody touched the switch (a new install, or an upgrade from a build
+    /// without extensions): extensions are on.
     #[tokio::test]
-    async fn experimental_extensions_read_off_from_a_fresh_database() {
+    async fn experimental_extensions_read_on_from_a_fresh_database() {
         let db = fresh_in_memory_db().await;
-        assert!(!load_experimental_settings(&db.conn).await.extensions);
-        assert!(!ExtensionsSwitch::load(&db.conn).await.is_on());
+        assert!(load_experimental_settings(&db.conn).await.extensions);
+        assert!(ExtensionsSwitch::load(&db.conn).await.is_on());
     }
 
-    /// Only the literal `"true"` turns it on: a value some other build wrote
-    /// that this one cannot read leaves extensions off.
+    /// Only the literal `"false"` turns it off: a value some other build
+    /// wrote that this one cannot read is the default, on.
     #[tokio::test]
-    async fn experimental_extensions_stay_off_on_an_unreadable_value() {
+    async fn experimental_extensions_stay_on_unless_false_is_stored() {
         let db = fresh_in_memory_db().await;
         app_metadata_service::upsert_value(&db.conn, KEY_EXPERIMENTAL_EXTENSIONS, "yes")
             .await
             .expect("stored");
+        assert!(load_experimental_settings(&db.conn).await.extensions);
+        app_metadata_service::upsert_value(&db.conn, KEY_EXPERIMENTAL_EXTENSIONS, "false")
+            .await
+            .expect("stored");
         assert!(!load_experimental_settings(&db.conn).await.extensions);
+        assert!(!ExtensionsSwitch::load(&db.conn).await.is_on());
     }
 
     #[tokio::test]
     async fn experimental_set_stores_moves_the_live_switch_and_broadcasts_once() {
         let db = fresh_in_memory_db().await;
+        app_metadata_service::upsert_value(&db.conn, KEY_EXPERIMENTAL_EXTENSIONS, "false")
+            .await
+            .expect("stored");
         let broadcaster = Arc::new(WebEventBroadcaster::new());
         let mut events = broadcaster.subscribe();
         let emitter = EventEmitter::test_web_only(broadcaster);

@@ -13754,7 +13754,7 @@
         "description": "Recursos ainda em desenvolvimento. Podem mudar ou ser removidos em versões futuras.",
         "extensions": {
           "title": "Extensões",
-          "description": "Instale extensões que adicionam painéis, comandos, hooks e ferramentas para agentes. Desativado por padrão; ao desativar, todas as extensões param."
+          "description": "Instale extensões que adicionam painéis, comandos, hooks e ferramentas para agentes. Ativado por padrão; ao desativar, todas as extensões param."
         },
         "saveFailed": "Não foi possível salvar a configuração"
       },

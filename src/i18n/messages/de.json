@@ -13754,7 +13754,7 @@
         "description": "Funktionen, die noch entwickelt werden. Sie können sich in späteren Versionen ändern oder entfallen.",
         "extensions": {
           "title": "Erweiterungen",
-          "description": "Erweiterungen installieren, die Panels, Befehle, Hooks und Agent-Werkzeuge hinzufügen. Standardmäßig aus; beim Ausschalten werden alle Erweiterungen beendet."
+          "description": "Erweiterungen installieren, die Panels, Befehle, Hooks und Agent-Werkzeuge hinzufügen. Standardmäßig an; beim Ausschalten werden alle Erweiterungen beendet."
         },
         "saveFailed": "Die Einstellung konnte nicht gespeichert werden"
       },

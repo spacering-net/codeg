@@ -13754,7 +13754,7 @@
         "description": "Features still being built. They may change or go away in later versions.",
         "extensions": {
           "title": "Extensions",
-          "description": "Install extensions that add panels, commands, hooks and agent tools. Off by default; turning it off stops every extension."
+          "description": "Install extensions that add panels, commands, hooks and agent tools. On by default; turning it off stops every extension."
         },
         "saveFailed": "Could not save the setting"
       },

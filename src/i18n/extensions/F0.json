@@ -5,7 +5,7 @@
       "description": "Features still being built. They may change or go away in later versions.",
       "extensions": {
         "title": "Extensions",
-        "description": "Install extensions that add panels, commands, hooks and agent tools. Off by default; turning it off stops every extension."
+        "description": "Install extensions that add panels, commands, hooks and agent tools. On by default; turning it off stops every extension."
       },
       "saveFailed": "Could not save the setting"
     },
@@ -23,7 +23,7 @@
       "description": "仍在开发中的功能，以后的版本可能会调整或移除。",
       "extensions": {
         "title": "扩展",
-        "description": "安装扩展，为 Codeg 增加面板、命令、钩子和智能体工具。默认关闭；关闭后所有扩展都会停止。"
+        "description": "安装扩展，为 Codeg 增加面板、命令、钩子和智能体工具。默认开启；关闭后所有扩展都会停止。"
       },
       "saveFailed": "设置没有保存"
     },
@@ -41,7 +41,7 @@
       "description": "仍在開發中的功能，之後的版本可能會調整或移除。",
       "extensions": {
         "title": "擴充",
-        "description": "安裝擴充，為 Codeg 增加面板、命令、鉤子和智慧體工具。預設關閉；關閉後所有擴充都會停止。"
+        "description": "安裝擴充，為 Codeg 增加面板、命令、鉤子和智慧體工具。預設開啟；關閉後所有擴充都會停止。"
       },
       "saveFailed": "設定沒有儲存"
     },
@@ -59,7 +59,7 @@
       "description": "開発中の機能です。今後のバージョンで変更または削除される可能性があります。",
       "extensions": {
         "title": "拡張機能",
-        "description": "パネル、コマンド、フック、エージェントツールを追加する拡張機能をインストールできます。既定ではオフです。オフにするとすべての拡張機能が停止します。"
+        "description": "パネル、コマンド、フック、エージェントツールを追加する拡張機能をインストールできます。既定ではオンです。オフにするとすべての拡張機能が停止します。"
       },
       "saveFailed": "設定を保存できませんでした"
     },
@@ -77,7 +77,7 @@
       "description": "아직 개발 중인 기능입니다. 이후 버전에서 바뀌거나 없어질 수 있습니다.",
       "extensions": {
         "title": "확장",
-        "description": "패널, 명령, 훅, 에이전트 도구를 추가하는 확장을 설치합니다. 기본값은 꺼짐이며, 끄면 모든 확장이 중지됩니다."
+        "description": "패널, 명령, 훅, 에이전트 도구를 추가하는 확장을 설치합니다. 기본값은 켜짐이며, 끄면 모든 확장이 중지됩니다."
       },
       "saveFailed": "설정을 저장하지 못했습니다"
     },
@@ -95,7 +95,7 @@
       "description": "Funciones aún en desarrollo. Pueden cambiar o desaparecer en versiones futuras.",
       "extensions": {
         "title": "Extensiones",
-        "description": "Instala extensiones que añaden paneles, comandos, hooks y herramientas para agentes. Desactivado de forma predeterminada; al desactivarlo se detienen todas las extensiones."
+        "description": "Instala extensiones que añaden paneles, comandos, hooks y herramientas para agentes. Activado de forma predeterminada; al desactivarlo se detienen todas las extensiones."
       },
       "saveFailed": "No se pudo guardar el ajuste"
     },
@@ -113,7 +113,7 @@
       "description": "Funktionen, die noch entwickelt werden. Sie können sich in späteren Versionen ändern oder entfallen.",
       "extensions": {
         "title": "Erweiterungen",
-        "description": "Erweiterungen installieren, die Panels, Befehle, Hooks und Agent-Werkzeuge hinzufügen. Standardmäßig aus; beim Ausschalten werden alle Erweiterungen beendet."
+        "description": "Erweiterungen installieren, die Panels, Befehle, Hooks und Agent-Werkzeuge hinzufügen. Standardmäßig an; beim Ausschalten werden alle Erweiterungen beendet."
       },
       "saveFailed": "Die Einstellung konnte nicht gespeichert werden"
     },
@@ -131,7 +131,7 @@
       "description": "Fonctionnalités encore en développement. Elles peuvent changer ou disparaître dans les prochaines versions.",
       "extensions": {
         "title": "Extensions",
-        "description": "Installer des extensions qui ajoutent des panneaux, des commandes, des hooks et des outils pour les agents. Désactivé par défaut ; le désactiver arrête toutes les extensions."
+        "description": "Installer des extensions qui ajoutent des panneaux, des commandes, des hooks et des outils pour les agents. Activé par défaut ; le désactiver arrête toutes les extensions."
       },
       "saveFailed": "Impossible d’enregistrer le réglage"
     },
@@ -149,7 +149,7 @@
       "description": "Recursos ainda em desenvolvimento. Podem mudar ou ser removidos em versões futuras.",
       "extensions": {
         "title": "Extensões",
-        "description": "Instale extensões que adicionam painéis, comandos, hooks e ferramentas para agentes. Desativado por padrão; ao desativar, todas as extensões param."
+        "description": "Instale extensões que adicionam painéis, comandos, hooks e ferramentas para agentes. Ativado por padrão; ao desativar, todas as extensões param."
       },
       "saveFailed": "Não foi possível salvar a configuração"
     },
@@ -167,7 +167,7 @@
       "description": "ميزات ما زالت قيد التطوير، وقد تتغير أو تُزال في الإصدارات القادمة.",
       "extensions": {
         "title": "الامتدادات",
-        "description": "ثبّت امتدادات تضيف لوحات وأوامر وخطافات وأدوات للوكلاء. معطّل افتراضيًا؛ وعند تعطيله تتوقف كل الامتدادات."
+        "description": "ثبّت امتدادات تضيف لوحات وأوامر وخطافات وأدوات للوكلاء. مفعّل افتراضيًا؛ وعند تعطيله تتوقف كل الامتدادات."
       },
       "saveFailed": "تعذّر حفظ الإعداد"
     },

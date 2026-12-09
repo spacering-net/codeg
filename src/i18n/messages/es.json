@@ -13754,7 +13754,7 @@
         "description": "Funciones aún en desarrollo. Pueden cambiar o desaparecer en versiones futuras.",
         "extensions": {
           "title": "Extensiones",
-          "description": "Instala extensiones que añaden paneles, comandos, hooks y herramientas para agentes. Desactivado de forma predeterminada; al desactivarlo se detienen todas las extensiones."
+          "description": "Instala extensiones que añaden paneles, comandos, hooks y herramientas para agentes. Activado de forma predeterminada; al desactivarlo se detienen todas las extensiones."
         },
         "saveFailed": "No se pudo guardar el ajuste"
       },
