@@ -764,10 +764,17 @@ pub(crate) fn normalize_declaration(declared: &[String]) -> Vec<String> {
 /// for every other entry too.
 ///
 /// Errors (before any secret byte is written): the volume keeps no ACLs, or
-/// a directory or the file cannot be created owner-only.
-pub(crate) fn create_restored_file(rel: &str, out: &Path) -> Result<Option<File>, AppCommandError> {
+/// a directory or the file cannot be created owner-only. A failed file system
+/// call comes back as [`PlatformError::Io`] with its kind, so extraction can
+/// skip a name this file system refuses like any other entry's; the rest go
+/// through [`restored_file_error`].
+pub(crate) fn create_restored_file(rel: &str, out: &Path) -> Result<Option<File>, PlatformError> {
     restored_file_with(rel, out, &platform::volume_supports_persistent_acls)
-        .map_err(platform_command_error)
+}
+
+/// A [`create_restored_file`] failure as the restore reports it.
+pub(crate) fn restored_file_error(error: PlatformError) -> AppCommandError {
+    platform_command_error(error)
 }
 
 /// The file a restore's copy across filesystems (`restore::copy_durable`,

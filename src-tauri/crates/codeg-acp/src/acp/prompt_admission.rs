@@ -1478,8 +1478,10 @@ pub async fn exchange_feedback_handle(
             "feedback {feedback_id} is no longer there to resend"
         )));
     };
-    // Unread, or a native prompt the agent rejected (it never reached it).
-    if !matches!(note.status, FeedbackStatus::Pending | FeedbackStatus::Failed) {
+    // Only an unread note was kept as an admitted original. A native prompt
+    // the agent rejected was not: the frontend resends its draft as a fresh
+    // prompt instead of trading it here.
+    if note.status != FeedbackStatus::Pending {
         return Err(AdmissionError::HandleRejected(format!(
             "feedback {feedback_id} was already read by the agent"
         )));

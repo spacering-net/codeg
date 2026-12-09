@@ -634,7 +634,11 @@ export function useSessionFeedback({
       const draft = blocks?.length ? blocks : undefined
       const resend = onResendAsPrompt
       if (!resend) return
-      if (!extensionsEnabled || !connectionId) {
+      // A native prompt the agent rejected never reached it and was never
+      // kept as an admitted original: the composer let go of its draft on
+      // submit, so this note's draft (attachments included) is the only copy.
+      // It goes as a fresh prompt and is admitted like one.
+      if (!extensionsEnabled || !connectionId || note.status === "failed") {
         resend(plainResend(note.text), draft)
         return
       }
@@ -647,13 +651,6 @@ export function useSessionFeedback({
               ? resend(reroute)
               : resend(plainResend(reroute.display.text), draft),
           (error: unknown) => {
-            // A native prompt the agent rejected never reached it, and the
-            // composer let go of its draft on submit: this note is the only
-            // copy, so it goes as its own draft rather than being lost.
-            if (note.status === "failed") {
-              resend(plainResend(note.text), draft)
-              return
-            }
             // No handle this time. The note's text is the display copy,
             // extension additions included, so it is never resent in the
             // original's place; the user is told. A failure worth a retry
