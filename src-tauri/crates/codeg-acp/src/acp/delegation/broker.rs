@@ -474,6 +474,11 @@ struct PendingInner {
     /// conversations hold orphans. A torn-down connection never adopts.
     /// Pruned lazily on teardown, insert and conversation-scoped access.
     dead_connections: HashMap<String, Instant>,
+    /// Conversations that are delegation children (recorded when a delegation
+    /// or resume registers its child). Their orphans are results only a resume
+    /// of that child could read, so the orphan cap drops them before any other
+    /// conversation's. Grows by one id per delegation for the process lifetime.
+    child_conversations: HashSet<i32>,
     /// Per-parent byte budget for retained completed result text. `0` =
     /// unlimited (no eviction). Seeded by `set_config` from the live
     /// `DelegationConfig` (default until then: `0`, but `set_config` always runs
@@ -865,12 +870,14 @@ impl PendingInner {
         out
     }
 
-    /// Drop orphaned results past [`ORPHAN_TTL`], then the orphans of the
-    /// conversations orphaned longest ago while more than
-    /// [`MAX_ORPHANED_CONVERSATIONS`] hold any, then forget torn-down
-    /// connections past the TTL with no setup left in flight (nothing of
-    /// theirs can be inserted any more), except `keep`. Linear in the
-    /// completed-cache; a no-op while no connection has torn down.
+    /// Drop orphaned results past [`ORPHAN_TTL`], then, while more than
+    /// [`MAX_ORPHANED_CONVERSATIONS`] hold any, the orphans of delegation-child
+    /// conversations and then of the rest, each orphaned longest ago first (so
+    /// nested children finishing cannot evict a user conversation's unread
+    /// results), then forget torn-down connections past the TTL with no setup
+    /// left in flight (nothing of theirs can be inserted any more), except
+    /// `keep`. Linear in the completed-cache; a no-op while no connection has
+    /// torn down.
     fn prune_orphans(&mut self, now: Instant, keep: Option<&str>) {
         if self.dead_connections.is_empty() {
             return;
@@ -888,7 +895,13 @@ impl PendingInner {
             .collect();
         let mut orphaned: Vec<(i32, Instant)> = self.orphaned_conversations().into_iter().collect();
         if orphaned.len() > MAX_ORPHANED_CONVERSATIONS {
-            orphaned.sort_by_key(|(conversation, at)| (*at, *conversation));
+            orphaned.sort_by_key(|(conversation, at)| {
+                (
+                    !self.child_conversations.contains(conversation),
+                    *at,
+                    *conversation,
+                )
+            });
             let excess = orphaned.len() - MAX_ORPHANED_CONVERSATIONS;
             let evicted: HashSet<i32> = orphaned[..excess].iter().map(|(c, _)| *c).collect();
             victims.extend(
@@ -3330,6 +3343,7 @@ impl DelegationBroker {
         let setup_duration_ms = started_at.elapsed().as_millis() as u64;
         let disposition = {
             let mut inner = self.pending.inner.lock().await;
+            inner.child_conversations.insert(child_conversation_id);
             // Each buffered child terminal carries (arrival_stamp, outcome).
             let child_terminal: Option<(u64, DelegationOutcome)> =
                 if let Some((stamp, outcome)) = inner.take_early_complete(&call_id) {
@@ -5265,6 +5279,7 @@ impl DelegationBroker {
         let setup_duration_ms = started_at.elapsed().as_millis() as u64;
         let disposition = {
             let mut inner = self.pending.inner.lock().await;
+            inner.child_conversations.insert(ctx.child_conversation_id);
             inner.remove_completed(&call_id);
             let child_terminal: Option<(u64, DelegationOutcome)> =
                 if let Some((stamp, outcome)) = inner.take_early_complete(&call_id) {
@@ -11286,6 +11301,82 @@ mod tests {
         let inner = broker.pending.inner.lock().await;
         assert_eq!(inner.completed[&done].parent_connection_id, "P1");
         assert!(inner.orphaned_conversations().contains_key(&7));
+    }
+
+    /// A user conversation's unread result, orphaned by its parent's teardown,
+    /// survives more than `MAX_ORPHANED_CONVERSATIONS` delegation children
+    /// tearing down with orphaned results of their own (from grandchildren):
+    /// those children's orphans are dropped first.
+    #[tokio::test]
+    async fn child_teardowns_do_not_evict_a_user_conversations_orphan() {
+        let ok = |text: &str, child_conversation_id: i32| {
+            DelegationOutcome::Ok(DelegationSuccess {
+                text: text.into(),
+                child_conversation_id,
+                child_agent_type: AgentType::ClaudeCode,
+                turn_count: 1,
+                duration_ms: 5,
+                token_usage: None,
+            })
+        };
+        let mock = Arc::new(MockSpawner::new());
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        mock.queue_spawn(Ok("child-of-7".into())).await;
+        mock.queue_send(Ok(70)).await;
+        let unread = broker
+            .start_delegation(request_on("P7", 7, "pt-user"))
+            .await
+            .task_id
+            .unwrap();
+        broker.complete_call(&unread, ok("for 7", 70)).await;
+        broker.cancel_by_parent("P7").await;
+
+        for i in 0..=MAX_ORPHANED_CONVERSATIONS as i32 {
+            let child_conn = format!("child-{i}");
+            let child_conv = 1000 + i;
+            mock.queue_spawn(Ok(child_conn.clone())).await;
+            mock.queue_send(Ok(child_conv)).await;
+            let child = broker
+                .start_delegation(request_on("Q", 500, &format!("pt-child-{i}")))
+                .await
+                .task_id
+                .unwrap();
+            mock.queue_spawn(Ok(format!("grandchild-{i}"))).await;
+            mock.queue_send(Ok(2000 + i)).await;
+            let grandchild = broker
+                .start_delegation(request_on(
+                    &child_conn,
+                    child_conv,
+                    &format!("pt-grandchild-{i}"),
+                ))
+                .await
+                .task_id
+                .unwrap();
+            broker
+                .complete_call(&grandchild, ok("for the child", 2000 + i))
+                .await;
+            broker.complete_call(&child, ok("for Q", child_conv)).await;
+            broker.cancel_by_parent(&child_conn).await;
+        }
+
+        let report = broker
+            .get_task_status("P7b", Some(7), &unread, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("for 7"));
+        let orphaned = broker.pending.inner.lock().await.orphaned_conversations();
+        assert_eq!(
+            orphaned.len(),
+            MAX_ORPHANED_CONVERSATIONS - 1,
+            "children still capped; 7 adopted by the reconnect"
+        );
+        assert!(
+            !orphaned.contains_key(&1000),
+            "oldest child orphan dropped"
+        );
     }
 
     fn request_on(parent_conn: &str, parent_conv: i32, tool_use: &str) -> DelegationRequest {
