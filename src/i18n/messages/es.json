@@ -13836,8 +13836,7 @@
         "version": "v{version}",
         "updateTo": "Actualizable a {version}",
         "updateAvailable": "Hay una actualización",
-        "devLink": "Desarrollo local",
-        "notReviewed": "{channel} · sin revisar"
+        "devLink": "Desarrollo local"
       },
       "rowActions": {
         "confirmDev": "Revisar",

@@ -455,9 +455,11 @@ export function ExtensionSettingsForm({
       {(canWrite || onCancel) && (
         <div className="flex flex-wrap items-center gap-2 border-t pt-3">
           {canWrite && (
+            // Outlined, not ghost: its edge is where the fields start, at
+            // rest and on hover alike.
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
               disabled={disabled}
               onClick={() => void reset()}

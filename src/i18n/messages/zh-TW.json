@@ -13836,8 +13836,7 @@
         "version": "v{version}",
         "updateTo": "可更新到 {version}",
         "updateAvailable": "有更新",
-        "devLink": "本機開發",
-        "notReviewed": "{channel} · 未經審核"
+        "devLink": "本機開發"
       },
       "rowActions": {
         "confirmDev": "去確認",

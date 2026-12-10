@@ -13836,8 +13836,7 @@
         "version": "v{version}",
         "updateTo": "Mise à jour vers {version}",
         "updateAvailable": "Mise à jour disponible",
-        "devLink": "Développement local",
-        "notReviewed": "{channel} · non vérifiée"
+        "devLink": "Développement local"
       },
       "rowActions": {
         "confirmDev": "Examiner",

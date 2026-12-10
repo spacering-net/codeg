@@ -13836,8 +13836,7 @@
         "version": "⁦v{version}⁩",
         "updateTo": "تحديث إلى ⁦{version}⁩",
         "updateAvailable": "يتوفر تحديث",
-        "devLink": "تطوير محلي",
-        "notReviewed": "{channel} · غير مراجَع"
+        "devLink": "تطوير محلي"
       },
       "rowActions": {
         "confirmDev": "مراجعة",

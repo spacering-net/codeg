@@ -9,13 +9,7 @@
 
 import { useTranslations } from "next-intl"
 
-import {
-  ArrowRight,
-  Code2,
-  Loader2,
-  ShieldAlert,
-  ShieldCheck,
-} from "lucide-react"
+import { ArrowRight, Loader2, ShieldAlert, ShieldCheck } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { DiscoverMark } from "@/components/harness/discover/discover-card"
@@ -23,6 +17,7 @@ import {
   HARNESS_ROW_CLASS,
   HARNESS_ROW_TILE_CLASS,
 } from "@/components/harness/harness-styles"
+import { extensionIdOf } from "@/lib/extensions/ids"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
   ExtensionListItem,
@@ -210,49 +205,41 @@ export function StatusBadge({
   )
 }
 
-/** Where it came from, as a row's second line says it: the official
- *  catalog with its review shield, or the channel and "not reviewed". */
-function RowSource({ item }: { item: ExtensionListItem }) {
-  const t = useTranslations("extensions.U1")
+/** The row's second line starts with the extension's ID: the group above
+ *  already says where it came from. An official one's shield says whether
+ *  Codeg's catalog still vouches for it. */
+function RowId({ item }: { item: ExtensionListItem }) {
   const labels = useExtensionLabels()
-  if (item.dev) {
-    return (
-      <span className="flex min-w-0 items-center gap-1">
-        <Code2 aria-hidden="true" className="size-3.5 shrink-0" />
-        <span className="truncate">{t("row.devLink")}</span>
-      </span>
-    )
-  }
-  if (item.source.official) {
-    const review = labels.review(item.source, item.approved)
-    return (
-      <span className="flex min-w-0 items-center gap-1">
-        {item.approved === true ? (
+  const review =
+    item.source.official && item.approved != null
+      ? labels.review(item.source, item.approved)
+      : null
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      {review &&
+        (item.approved ? (
           <span
             role="img"
-            aria-label={review ?? undefined}
-            title={review ?? undefined}
+            aria-label={review}
+            title={review}
             className="inline-flex shrink-0 text-tone-success"
           >
             <ShieldCheck aria-hidden="true" className="size-3.5" />
           </span>
-        ) : item.approved === false ? (
+        ) : (
           <span
             role="img"
-            aria-label={review ?? undefined}
-            title={review ?? undefined}
+            aria-label={review}
+            title={review}
             className="inline-flex shrink-0 text-tone-warning"
           >
             <ShieldAlert aria-hidden="true" className="size-3.5" />
           </span>
-        ) : null}
-        <span className="truncate">{t("source.official")}</span>
+        ))}
+      {/* An ID reads left to right in every language. */}
+      <span dir="ltr" className="truncate">
+        {extensionIdOf(item.instance)}
       </span>
-    )
-  }
-  return (
-    <span className="truncate">
-      {t("row.notReviewed", { channel: labels.channel(item.source) })}
     </span>
   )
 }
@@ -283,7 +270,7 @@ export function ExtensionRow({ item, selected, onSelect }: ExtensionRowProps) {
             {title}
           </span>
           <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs whitespace-nowrap text-muted-foreground">
-            <RowSource item={item} />
+            <RowId item={item} />
             <span aria-hidden="true">·</span>
             <span className="shrink-0 tabular-nums">
               {t("row.version", { version: item.version })}

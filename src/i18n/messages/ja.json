@@ -13836,8 +13836,7 @@
         "version": "v{version}",
         "updateTo": "{version} に更新可能",
         "updateAvailable": "更新あり",
-        "devLink": "ローカル開発",
-        "notReviewed": "{channel} · 未審査"
+        "devLink": "ローカル開発"
       },
       "rowActions": {
         "confirmDev": "確認する",

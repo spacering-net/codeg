@@ -39,8 +39,7 @@
       "version": "v{version}",
       "updateTo": "Update to {version}",
       "updateAvailable": "Update available",
-      "devLink": "Local development",
-      "notReviewed": "{channel} · not reviewed"
+      "devLink": "Local development"
     },
     "rowActions": {
       "confirmDev": "Review",
@@ -573,8 +572,7 @@
       "version": "v{version}",
       "updateTo": "可更新到 {version}",
       "updateAvailable": "有更新",
-      "devLink": "本地开发",
-      "notReviewed": "{channel} · 未经审核"
+      "devLink": "本地开发"
     },
     "rowActions": {
       "confirmDev": "去确认",
@@ -1107,8 +1105,7 @@
       "version": "v{version}",
       "updateTo": "可更新到 {version}",
       "updateAvailable": "有更新",
-      "devLink": "本機開發",
-      "notReviewed": "{channel} · 未經審核"
+      "devLink": "本機開發"
     },
     "rowActions": {
       "confirmDev": "去確認",
@@ -1641,8 +1638,7 @@
       "version": "v{version}",
       "updateTo": "{version} に更新可能",
       "updateAvailable": "更新あり",
-      "devLink": "ローカル開発",
-      "notReviewed": "{channel} · 未審査"
+      "devLink": "ローカル開発"
     },
     "rowActions": {
       "confirmDev": "確認する",
@@ -2175,8 +2171,7 @@
       "version": "v{version}",
       "updateTo": "{version}(으)로 업데이트 가능",
       "updateAvailable": "업데이트 있음",
-      "devLink": "로컬 개발",
-      "notReviewed": "{channel} · 검토 안 됨"
+      "devLink": "로컬 개발"
     },
     "rowActions": {
       "confirmDev": "확인하기",
@@ -2709,8 +2704,7 @@
       "version": "v{version}",
       "updateTo": "Actualizable a {version}",
       "updateAvailable": "Hay una actualización",
-      "devLink": "Desarrollo local",
-      "notReviewed": "{channel} · sin revisar"
+      "devLink": "Desarrollo local"
     },
     "rowActions": {
       "confirmDev": "Revisar",
@@ -3243,8 +3237,7 @@
       "version": "v{version}",
       "updateTo": "Update auf {version}",
       "updateAvailable": "Update verfügbar",
-      "devLink": "Lokale Entwicklung",
-      "notReviewed": "{channel} · nicht geprüft"
+      "devLink": "Lokale Entwicklung"
     },
     "rowActions": {
       "confirmDev": "Prüfen",
@@ -3777,8 +3770,7 @@
       "version": "v{version}",
       "updateTo": "Mise à jour vers {version}",
       "updateAvailable": "Mise à jour disponible",
-      "devLink": "Développement local",
-      "notReviewed": "{channel} · non vérifiée"
+      "devLink": "Développement local"
     },
     "rowActions": {
       "confirmDev": "Examiner",
@@ -4311,8 +4303,7 @@
       "version": "v{version}",
       "updateTo": "Atualizar para {version}",
       "updateAvailable": "Atualização disponível",
-      "devLink": "Desenvolvimento local",
-      "notReviewed": "{channel} · não revisada"
+      "devLink": "Desenvolvimento local"
     },
     "rowActions": {
       "confirmDev": "Revisar",
@@ -4845,8 +4836,7 @@
       "version": "⁦v{version}⁩",
       "updateTo": "تحديث إلى ⁦{version}⁩",
       "updateAvailable": "يتوفر تحديث",
-      "devLink": "تطوير محلي",
-      "notReviewed": "{channel} · غير مراجَع"
+      "devLink": "تطوير محلي"
     },
     "rowActions": {
       "confirmDev": "مراجعة",

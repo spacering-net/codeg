@@ -13836,8 +13836,7 @@
         "version": "v{version}",
         "updateTo": "可更新到 {version}",
         "updateAvailable": "有更新",
-        "devLink": "本地开发",
-        "notReviewed": "{channel} · 未经审核"
+        "devLink": "本地开发"
       },
       "rowActions": {
         "confirmDev": "去确认",

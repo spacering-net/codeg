@@ -136,10 +136,13 @@ describe("harness extensions section", () => {
     expect(
       within(official).getByRole("img", { name: m.source.approved })
     ).toBeInTheDocument()
-    expect(within(official).getByText(m.source.official)).toBeInTheDocument()
+    // The group says where it came from; the row says which one it is.
+    expect(within(official).getByText("codeg.jira")).toBeInTheDocument()
+    expect(within(official).queryByText(m.source.official)).toBeNull()
     expect(within(self).getByText("Board")).toBeInTheDocument()
     expect(within(dev).getByText("Linear")).toBeInTheDocument()
-    expect(within(dev).getByText(m.row.devLink)).toBeInTheDocument()
+    expect(within(dev).getByText("acme.linear")).toBeInTheDocument()
+    expect(within(dev).queryByText(m.row.devLink)).toBeNull()
     // In this order: official, self-installed, development.
     const lists = screen
       .getAllByRole("list")
@@ -191,7 +194,7 @@ describe("harness extensions section", () => {
     )
   })
 
-  it("labels a self-installed extension's source as not reviewed", async () => {
+  it("starts a self-installed row's second line with its ID, not its channel", async () => {
     backend.answer("extensions_list", [
       listItem(),
       listItem({
@@ -208,15 +211,11 @@ describe("harness extensions section", () => {
     renderSection()
 
     const npm = await row("Board")
-    expect(npm).toHaveTextContent(
-      fill(m.row.notReviewed, { channel: m.channel.npm })
-    )
+    expect(npm).toHaveTextContent("acme.board")
+    expect(npm).not.toHaveTextContent(m.channel.npm)
     const index = await row("Release check")
-    expect(index).toHaveTextContent(
-      fill(m.row.notReviewed, {
-        channel: fill(m.channel.index, { name: "ACME" }),
-      })
-    )
+    expect(index).toHaveTextContent("acme.release")
+    expect(index).not.toHaveTextContent("ACME")
   })
 
   it("ends each row with its status as one badge, and nothing else to press", async () => {
