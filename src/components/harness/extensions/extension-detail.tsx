@@ -130,7 +130,7 @@ function Card({
         {children}
       </div>
       {footer && (
-        <div className="flex min-h-11 min-w-0 items-center justify-between gap-2 border-t py-2 ps-4 pe-2.5 text-xs text-muted-foreground">
+        <div className="flex min-h-11 min-w-0 items-center justify-between gap-2 border-t px-4 py-2 text-xs text-muted-foreground">
           {footer}
         </div>
       )}
@@ -446,9 +446,11 @@ function VersionCard({
                   : t("detail.updates.never")}
       </span>
       {checkable && (
+        // Outlined, not ghost: its edge is the card's inset, at rest and on
+        // hover alike.
         <Button
           type="button"
-          variant="ghost"
+          variant="outline"
           size="xs"
           className="shrink-0 max-md:h-9"
           disabled={checking || switching}
