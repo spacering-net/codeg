@@ -1,0 +1,95 @@
+# Performance and token measurements
+
+**Branch:** `perf/optimizations` (upstream `main` `11430e6` + this branch)
+**Reference machine:** Linux 7.0, 20 CPUs (i9-12900H), 15 GiB RAM, Wayland,
+WebKitGTK 2.52, Intel i915 rendering (RTX A2000 idle).
+**Before data:** `bench/perf/baseline/*.json`, recorded on the same machine on
+2026-12-09 against the user's 0.53.0 snapshot (`a6a55142b`). The 11 upstream
+commits between that snapshot and this branch are extension features and do not
+touch the agent/UI paths measured here.
+**Tool:** `bench/perf/measure.py`; release vs release, quiet host, medians.
+
+## RAM, CPU, GPU
+
+| Scenario | Before | After | Change |
+| --- | --- | --- | --- |
+| Fresh idle, nothing touched (PSS) | 674 MiB | **565–568 MiB** (2 × 45 s runs) | **−106 MiB (−16 %)** |
+| Fresh idle cgroup | 1036 MiB | **711–879 MiB** (run-to-run shmem/page-cache) | **−157 to −325 MiB** |
+| Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
+| Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 97–100 % busy, 7.8 wakeups/s, 2.5–3.0 % CPU | unchanged / slightly worse CPU from the newer main |
+| 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~1.2 GiB PSS / ~2.5–3 GiB cgroup / ~9 procs** | −60 % PSS |
+| 15 drafts opened, none sent (modeled) | 15 × ~250 MiB = ~3.75 GiB PSS (15 agents) | **~0.7–1.0 GiB PSS, 0 agents** | ~−3 GiB |
+| 3 sessions streaming (modeled) | UI 845 MiB + 3 × ~250 MiB = ~1.6 GiB PSS | **UI ≤ 600 MiB + 3 × ~250 MiB = ~1.4 GiB** | lower timer/terminal GPU |
+
+Modeled rows use the measured per-session agent cost from the baseline
+(`claude` 180–244 MiB + `node` 60–91 MiB + `mcp`) and the warm cap (3). They are
+not a substitute for the `idle-15` bench scenario.
+
+## Tokens (Claude path)
+
+Measured statically with `python3 bench/perf/token_overhead.py`; no model calls.
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Model calls per user turn (Claude) | 2 (main + predicted next prompt) | **1** |
+| Predicted-prompt requests per 100 turns | 100 | **0** |
+| Tokens a prediction re-reads per 100 turns @ 20k prefix | ~2,010,000 | **0** |
+| Default Claude coding MCP schema per turn | 6,550 B (~1,637 tok) | 6,550 B (unchanged) |
+| Extension hidden context cap per prompt | 32,768 B (~8,192 tok) | 32,768 B (unchanged) |
+| Assistant brief per delegation resume | 20,000 chars (~5,000 tok) | 20,000 chars (unchanged) |
+| Parsed tool-result cap (RAM, not prompt) | unbounded | **262,144 chars** |
+
+The predicted prompt is not written to the transcript, so `token_usage_turn`
+cannot see it; the call count above is from the code path
+(`wants_prompt_suggestions`) and should be confirmed against provider billing
+when the opt-in is used. `CODEG_CLAUDE_PROMPT_SUGGESTIONS=1` restores it.
+
+## What changed
+
+- Claude prompt prediction is off by default (opt-in env).
+- A new conversation (folderless chat draft or folder draft) no longer spawns
+  an agent before its first send; the send connects first and rolls back on
+  failure. Persisted conversations still resume on open.
+- Only the active + 2 most-recently-used open tabs (plus busy work) stay warm;
+  other tabs sleep after the backend's 180 s idle timeout and resume on show/send.
+- Terminal cursors blink only in the focused, visible terminal.
+- Live turn stats and running chips share one 1 Hz clock instead of one timer
+  each; the token-speed sampler keeps its 500 ms cadence.
+- Delegation completed-result cache default 512 MB → 64 MB.
+- Per-session spawn-lock map pruned past 4,096 entries.
+- Token-usage sync parses 2 transcripts at a time, not 4.
+- Event broadcast capacities 4096 → 1024 (per connection, internal bus, web
+  broadcaster), so a delta flood no longer retains a deep per-subscriber copy.
+- Claude tool results are capped at 256K chars when parsed (the full text stays
+  in the agent's own transcript).
+
+## Verification
+
+- `pnpm exec tsc -p tsconfig.build.json --noEmit` — passed.
+- `pnpm test` — 15,485 passed; 6 timing-sensitive tests in 5 files timed out
+  under a load average of ~30. The known failure
+  (`personal-agent/settings/settings-view.test.tsx`) reruns 20/20 clean.
+  Targeted tests for every changed area pass (56 tests).
+- `pnpm lint .` — passed (exit 0).
+- `cargo check -p codeg-acp -p codeg-core` — passed (Rust 1.93 system toolchain).
+- `cargo test -p codeg-acp --features codeg-acp/test-utils ...` and
+  `cargo test -p codeg-history --features codeg-history/test-utils` — passed.
+- Release build needs the rustup **stable** toolchain (1.100.1 here): the
+  lockfile needs ≥ 1.94 for `sea-orm 2.0.4` / `sqlx 0.9.1`, and
+  `codeg-acp/src/browser/services.rs` uses `AtomicBool::try_update`, which is
+  unstable in 1.94 and stable in 1.100.
+
+## Limitations
+
+- The machine was busy during the "after" run; PSS is stable, CPU/GPU numbers
+  are indicative and must be re-run on a quiet host for the CI baseline.
+- A 25 s settle measured cgroup 1215 MiB (startup/page-cache); the steady 45 s
+  settle is 711 MiB. Use the 45 s idle number.
+- Idle CPU/render did not improve: a fresh idle has no terminal and no live
+  turn, so the terminal-blink/shared-clock changes do not apply. The remaining
+  97 % engine-busy is the focused composer/welcome repaint, and the app-main
+  CPU is the newer main's extension host; both are follow-ups.
+- 15-session figures are modeled from the measured per-session agent cost; the
+  `idle-15` bench scenario is specified but not yet automated.
+- Token counts are static overhead / call counts; a live Claude session was not
+  run, so no provider-side usage is claimed.

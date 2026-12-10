@@ -614,10 +614,10 @@ const ConversationTabView = memo(function ConversationTabView({
   const hasPersistedConversation = dbConversationId != null
 
   // A folderless chat draft before its first send (chat tab, not yet persisted).
-  // Used to trigger the eager scratch-dir prepare below, which gives the draft a
-  // real workingDir so the ACP connection can spawn BEFORE the first send — the
-  // composer is gated on `connected` like any normal conversation (no offline
-  // compose). Once bound it has a persisted row + workingDir and this is false.
+  // Used to trigger the eager scratch-dir prepare below, which gives the first
+  // send a real cwd to connect at. The draft itself composes offline and spawns
+  // no agent until that send (see `autoConnect`/`allowOfflineCompose`). Once
+  // bound it has a persisted row + workingDir and this is false.
   const isChatDraft = useMemo(
     () => ownTab?.isChat === true && !hasPersistedConversation,
     [ownTab, hasPersistedConversation]
@@ -678,8 +678,8 @@ const ConversationTabView = memo(function ConversationTabView({
   }, [selectedAgent])
 
   // Eagerly create the chat-mode scratch dir the moment this becomes an unbound
-  // chat draft, so the ACP connection can spawn at a real cwd BEFORE the first
-  // send — picking "no-folder mode" no longer leaves the agent unconnected.
+  // chat draft, so the first send can connect at a real cwd — picking
+  // "no-folder mode" must not leave the send without a directory.
   // Filesystem-only (writes no DB rows), so the lazy-conversation invariant
   // holds; the first send reuses this dir via createChatConversation(existingDir),
   // keeping the connection's cwd put across the bind. Single-flight and
@@ -696,11 +696,10 @@ const ConversationTabView = memo(function ConversationTabView({
           setChatDraftWorkingDir(tabId, res.path)
         }
       } catch (e) {
-        // The composer is gated on a live connection (no offline compose), and
-        // the connection needs this scratch dir. If the mkdir fails the draft
-        // would otherwise sit with a permanently disabled composer and no
-        // explanation — surface it on the welcome screen's error banner so the
-        // user can re-enter chat mode to retry.
+        // The first send connects at this scratch dir; without it the send
+        // cannot start. Surface the failure on the welcome screen's error
+        // banner so the user can re-enter chat mode to retry instead of
+        // watching a send fail silently.
         console.error("[ConversationTabView] prepare chat dir:", e)
         if (mountedRef.current) {
           setAgentConnectError(tWelcome("prepareSessionFailed"))
@@ -902,6 +901,17 @@ const ConversationTabView = memo(function ConversationTabView({
     contextKey: tabId,
     agentType: selectedAgent,
     isActive: isActive && canAutoConnect,
+    // A new conversation is a draft until its first send. Spawning an agent
+    // just because a tab opened pins ~200 MiB per draft (a folderless chat
+    // draft, a new folder tab, a restored draft) and is what turned five open
+    // sessions into gigabytes. A persisted conversation still auto-connects to
+    // resume; a draft connects on send.
+    autoConnect: hasPersistedConversation,
+    // A split pane that is on screen reconnects after the warm-tab LRU let it
+    // sleep; `isActive` alone is the group's selected tab, not visibility.
+    // Gated by the same readiness as `isActive`: a historical tab must not
+    // connect before its `external_id` resolves.
+    visible: isVisible && canAutoConnect,
     workingDir: workingDirForConnection,
     sessionId:
       dbConversationId != null && selectedAgent !== "cline"
@@ -3316,6 +3326,9 @@ const ConversationTabView = memo(function ConversationTabView({
                 // reads "connecting" until the connection's cwd matches, so the
                 // send affordance stays disabled until handleSend would accept it.
                 status={composerConnStatus}
+                // A new draft stays editable before it connects; the first
+                // send connects and delivers in one step (see `handleSend`).
+                allowOfflineCompose={!hasPersistedConversation}
                 promptCapabilities={conn.promptCapabilities}
                 defaultPath={workingDirForConnection}
                 agentName={getAgentLabel(selectedAgent)}

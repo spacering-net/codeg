@@ -1,0 +1,2 @@
+# The shebang must survive Windows checkouts.
+* text eol=lf

@@ -76,6 +76,12 @@ const CONFIRM_GONE_POLL: Duration = Duration::from_millis(50);
 /// exited but that nobody has reaped yet never zeroes its cell.
 const SIGKILL_SETTLE: Duration = Duration::from_millis(200);
 
+/// When the per-session spawn-lock map grows past this, drop entries nobody is
+/// waiting on. The map otherwise lives for the process lifetime, one entry per
+/// distinct session ever connected; a waiter holds its own `Arc`, so
+/// `strong_count > 1` is exactly "keep".
+const SPAWN_LOCK_PRUNE_THRESHOLD: usize = 4096;
+
 /// Why [`ConnectionManager::send_prompt_gated`] did not queue a prompt.
 #[derive(Debug)]
 enum SendGateError {
@@ -1231,6 +1237,14 @@ impl ConnectionManager {
             };
             let mu = {
                 let mut locks = self.spawn_locks.lock().await;
+                // The map holds one entry per distinct session ever connected.
+                // A long-lived app can see thousands; only entries a caller is
+                // currently waiting on (strong_count > 1) need to stay. Prune
+                // idle entries occasionally instead of leaking them for the
+                // process lifetime.
+                if locks.len() > SPAWN_LOCK_PRUNE_THRESHOLD {
+                    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+                }
                 locks
                     .entry(key)
                     .or_insert_with(|| Arc::new(Mutex::new(())))

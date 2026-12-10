@@ -529,8 +529,10 @@ pub struct SessionState {
     /// `promptSuggestions` (see `connection::claude_raw_sdk_session_meta`), and
     /// codex-acp's and deepseek-acp's (see
     /// `connection::apply_prompt_suggestion_env_policy`).
-    /// Fixed at creation by [`owner_composes_prompts`]. Backend-internal — not
-    /// serialized, not carried on `to_snapshot()`.
+    /// Fixed at creation by [`owner_composes_prompts`]. Claude prediction is
+    /// off by default (opt in with `CODEG_CLAUDE_PROMPT_SUGGESTIONS=1`) because
+    /// it is a per-turn model call that never reaches the token ledger.
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
     pub wants_prompt_suggestions: bool,
     /// The `--settings` a Claude launch hands every session request of its
     /// connection (`connection::ClaudeSessionOptions::settings`): the
@@ -1053,7 +1055,11 @@ impl SessionState {
         owner_window_label: String,
         folder_id: Option<i32>,
     ) -> Self {
-        let wants_prompt_suggestions = owner_composes_prompts(&owner_window_label);
+        let wants_prompt_suggestions = wants_prompt_suggestions(
+            &owner_window_label,
+            agent_type,
+            claude_prompt_suggestions_enabled(),
+        );
         Self {
             connection_id,
             conversation_id: None,
@@ -3026,6 +3032,40 @@ pub fn owner_composes_prompts(owner_window_label: &str) -> bool {
         && !owner_window_label.starts_with("chat_channel:")
 }
 
+/// Whether Claude Code's predicted follow-up prompt is allowed.
+///
+/// Claude Code predicts the user's next prompt after every turn but the first:
+/// one extra request carrying the whole conversation, the main model, its
+/// adaptive thinking and every tool. It is positioned to read the turn's
+/// prompt cache, but the request, output and thinking are still paid every
+/// turn, and the prediction never appears in the transcript, so the token
+/// dashboard cannot see it. Codeg ships it **off**; set
+/// `CODEG_CLAUDE_PROMPT_SUGGESTIONS=1` (or `true`) to opt in. Other agents keep
+/// their existing behavior; this function only gates Claude.
+fn claude_prompt_suggestions_enabled() -> bool {
+    std::env::var("CODEG_CLAUDE_PROMPT_SUGGESTIONS")
+        .map(|value| {
+            let value = value.trim();
+            !(value.is_empty()
+                || value == "0"
+                || value.eq_ignore_ascii_case("false")
+                || value.eq_ignore_ascii_case("off"))
+        })
+        .unwrap_or(false)
+}
+
+/// The decision recorded on a new [`SessionState`]. Pulled out as a pure
+/// function so the owner rule and the Claude opt-in are testable without
+/// touching the process environment.
+fn wants_prompt_suggestions(
+    owner_window_label: &str,
+    agent_type: AgentType,
+    claude_predictions_enabled: bool,
+) -> bool {
+    owner_composes_prompts(owner_window_label)
+        && (agent_type != AgentType::ClaudeCode || claude_predictions_enabled)
+}
+
 /// `content` without the failure account `title` a reply chunk told (see
 /// `SessionFailureRecord::echoed_in_reply`): its LAST occurrence in the last
 /// main-thread text block is cut out — anything the agent appended after it
@@ -4742,7 +4782,9 @@ mod tests {
     }
 
     /// The owners codeg drives without a composer ask for no predicted prompt;
-    /// every other one does, decided once when the state is made.
+    /// every other one does, decided once when the state is made. Claude's
+    /// prediction is opt-in (see `claude_prompt_suggestions_enabled`), so a
+    /// fresh Claude state starts with it off.
     #[test]
     fn only_owners_someone_types_into_ask_for_predicted_prompts() {
         for owner in [
@@ -4763,7 +4805,20 @@ mod tests {
         ] {
             assert!(!owner_composes_prompts(owner), "{owner}");
         }
-        assert!(fresh_state().wants_prompt_suggestions);
+        // Claude prediction is an extra per-turn request and ships off; a user
+        // opts in with the env var. Other agents keep their behavior.
+        assert!(!fresh_state().wants_prompt_suggestions);
+        assert!(!wants_prompt_suggestions(
+            "main",
+            AgentType::ClaudeCode,
+            false
+        ));
+        assert!(wants_prompt_suggestions(
+            "main",
+            AgentType::ClaudeCode,
+            true
+        ));
+        assert!(wants_prompt_suggestions("main", AgentType::Codex, false));
         let automation = SessionState::new(
             "conn-auto".to_string(),
             AgentType::ClaudeCode,

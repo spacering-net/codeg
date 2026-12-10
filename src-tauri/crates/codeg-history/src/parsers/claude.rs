@@ -50,6 +50,12 @@ pub const BACKGROUND_TASK_MARKER: &str = "[[codeg-background-task]]";
 /// oversized report can't blow the event-stream size budget.
 pub const BACKGROUND_RESULT_MAX_CHARS: usize = 16_000;
 
+/// Longest tool-result output kept in a parsed detail. The full text stays in
+/// the agent's own transcript; this bounds the copy the app holds, clones and
+/// serializes. 256K chars is far above ordinary command/test output and only
+/// cuts the pathological case (a build log or a dumped file) with a marker.
+const TOOL_RESULT_MAX_CHARS: usize = 256 * 1024;
+
 /// Latest `<task-notification>` observed for a background task id.
 struct BackgroundNotification {
     status: String,
@@ -3106,7 +3112,14 @@ fn user_content_blocks(content: &serde_json::Value) -> Vec<ContentBlock> {
                         .get("tool_use_id")
                         .and_then(|n| n.as_str())
                         .map(|s| s.to_string());
-                    let output = extract_tool_result_text(item);
+                    // Claude's transcript keeps a tool result's output in
+                    // full. A single command can return hundreds of MB; the
+                    // detail then holds it, clones it through the domain
+                    // model, serializes it to IPC/HTTP and keeps it in the
+                    // WebView. Cap the pathological tail here (the marker
+                    // says it was cut); ordinary results are untouched.
+                    let output = extract_tool_result_text(item)
+                        .map(|text| truncate_str(&text, TOOL_RESULT_MAX_CHARS));
                     let images = extract_tool_result_images(item);
                     let is_error = item
                         .get("is_error")
