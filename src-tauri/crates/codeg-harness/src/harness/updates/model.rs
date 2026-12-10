@@ -97,6 +97,14 @@ pub struct Answer {
     /// out (action `disable` or `remove`, for it or for every revision).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disable_advisory: bool,
+    /// The first such advisory's id (shown on an official extension).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisory_id: Option<String>,
+    /// An extension's revision (`public` and `listed` only, when the catalog
+    /// told it): its consent fingerprint and whether a maintainer approved
+    /// it. Shown on the extension, never acted on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<codeg_extension::install::SrnExtensionState>,
 }
 
 /// A plugin revision's standing, as the answer told it (`PluginState`).
@@ -117,10 +125,16 @@ impl Answer {
     /// What is kept of `/resolve`'s answer about `asked`.
     pub fn of(asked: &Installed, resolved: Resolved) -> Self {
         let told = matches!(resolved.status, ItemStatus::Public | ItemStatus::Listed);
-        let disable_advisory = resolved
+        let advisory_id = resolved
             .advisories
             .iter()
-            .any(|advisory| advisory.disables(asked.revision));
+            .find(|advisory| advisory.disables(asked.revision))
+            .map(|advisory| advisory.id.clone());
+        let extension = resolved
+            .installed
+            .as_ref()
+            .and_then(|state| state.extension.clone())
+            .filter(|_| told);
         let plugin = resolved
             .installed
             .as_ref()
@@ -148,7 +162,9 @@ impl Answer {
                 }),
             item_ref: resolved.r#ref.filter(|_| told),
             plugin,
-            disable_advisory,
+            disable_advisory: advisory_id.is_some(),
+            advisory_id,
+            extension,
         }
     }
 }

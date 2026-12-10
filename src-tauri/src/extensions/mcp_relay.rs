@@ -170,6 +170,11 @@ pub struct McpRelay {
     /// it is held, so it is taken inside the gate's effect.
     groups: Mutex<HashMap<u64, OwnedGroup>>,
     next_serial: AtomicU64,
+    /// Set by [`McpRelay::kill_all`]: Codeg is closing. A launch holds it
+    /// from its check through spawning and registering (taken before
+    /// `groups`, which the reapers take alone, so a slow spawn holds up no
+    /// reaper), so the kill pass sees every server that started.
+    closed: Mutex<bool>,
 }
 
 /// A server the handshake started and registered, not yet relaying.
@@ -203,6 +208,7 @@ impl McpRelay {
             ended: watch::Sender::new(0),
             groups: Mutex::new(HashMap::new()),
             next_serial: AtomicU64::new(1),
+            closed: Mutex::new(false),
         })
     }
 
@@ -213,6 +219,9 @@ impl McpRelay {
     /// signal is otherwise killed only when its relay's own grace ends, which
     /// may be after Codeg exited. Returns how many.
     pub fn kill_all(&self) -> usize {
+        // No launch starts after this, nor registers unseen.
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        *closed = true;
         // Signalled under the lock: no root is reaped meanwhile.
         let groups = self.lock_groups();
         for group in groups.values() {
@@ -478,6 +487,7 @@ impl McpRelay {
         let server_id = server.server_id.clone();
         let serial = self.next_serial.fetch_add(1, Ordering::Relaxed);
         let groups = &self.groups;
+        let closed = &self.closed;
         let committed =
             self.deps
                 .gate
@@ -488,16 +498,23 @@ impl McpRelay {
                             "Experimental: Extensions was switched off".to_owned(),
                         ));
                     }
+                    // Spawned and registered for `kill_all` before anyone can
+                    // revoke it, under `closed`: the exit's kill pass sees
+                    // it, or ran first and no server starts.
+                    let closing = closed.lock().unwrap_or_else(PoisonError::into_inner);
+                    if *closing {
+                        return Err(McpLaunchError::Unavailable("Codeg is closing".to_owned()));
+                    }
                     let child = spawn_owned(command).map_err(|error| {
                         McpLaunchError::Unavailable(format!(
                             "starting MCP server {server_id:?} failed: {error}"
                         ))
                     })?;
-                    // Registered for `kill_all` before anyone can revoke it.
                     groups
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .insert(serial, child.group());
+                    drop(closing);
                     Ok(child)
                 });
         let (mut child, guard) = match committed {

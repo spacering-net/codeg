@@ -26,8 +26,10 @@
 //! approved revision is an update to offer, never a reason to switch off.
 //! A check that failed, or an answer that does not tell, switches nothing
 //! off; nor does the server's adapter switch (only new installs and updates
-//! follow it). Otherwise the records are read, never written, and the one
-//! file written is the cache.
+//! follow it). Official extensions are never switched off: what the answers
+//! say of them is only shown (the extensions view reads the cache).
+//! Otherwise the records are read, never written, and the one file written
+//! is the cache.
 //!
 //! # When it asks
 //!
@@ -159,6 +161,9 @@ pub struct UpdateChecker {
     /// This checker's own extension side (tests); otherwise the one
     /// installed for the process ([`install_extension_updates`]).
     extensions: Option<Arc<dyn ExtensionUpdates>>,
+    /// The self-installed extensions' checks, while they run (a look that
+    /// finds them still running starts no second round).
+    self_checks: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 static CHECKER: OnceLock<Arc<UpdateChecker>> = OnceLock::new();
@@ -167,17 +172,18 @@ static CHECKER: OnceLock<Arc<UpdateChecker>> = OnceLock::new();
 /// by the root crate once the installer exists; absent = no extensions.
 ///
 /// Official extensions are asked about with the other categories, in the
-/// same `/resolve` batches, and their answers go to the extension guard at
-/// the moment the plugins guard acts (only on a check that got an answer).
-/// Self-installed extensions are checked by their own sources at the
-/// scheduler's looks (the installer keeps each one to a day).
+/// same `/resolve` batches; once a check that got an answer has kept it,
+/// the extension side is told which ones it was about (it only shows what
+/// SRN said). Self-installed extensions are checked by their own sources at
+/// the scheduler's looks, in a task of their own (the installer keeps each
+/// one to a day).
 #[async_trait::async_trait]
 pub trait ExtensionUpdates: Send + Sync {
     /// The official installs, `(SRN item id, revision)`. A failure is
     /// logged and reads as none.
     async fn official_installs(&self) -> Vec<Installed>;
 
-    /// The guard on this check's answers about them.
+    /// This check's answers about them, already kept in the cache.
     async fn apply_answers(&self, answers: Vec<SrnAnswer>);
 
     /// The checks of the self-installed extensions that are due.
@@ -227,6 +233,7 @@ pub fn build(
         kicks: Some(kicks),
         receiver: Mutex::new(Some(receiver)),
         extensions: None,
+        self_checks: Mutex::new(None),
     });
     CHECKER.set(checker.clone()).ok()?;
     Some(checker)
@@ -363,8 +370,8 @@ struct Read {
     installed: InstalledRevisions,
     plugins: PluginsModes,
     kept: Kept,
-    /// The official extension installs among `installed` (their answers go
-    /// to the extension guard).
+    /// The official extension installs among `installed` (the extension
+    /// side is told about their answers).
     extensions: Vec<Installed>,
 }
 
@@ -394,6 +401,7 @@ impl UpdateChecker {
             kicks: None,
             receiver: Mutex::new(None),
             extensions: None,
+            self_checks: Mutex::new(None),
         }
     }
 
@@ -426,17 +434,34 @@ impl UpdateChecker {
         read.extensions = items;
     }
 
-    /// The extension guard on this check's answers about official
-    /// extensions. Only a checker that may switch things off acts (the
-    /// scheduled one, which has the plugins guard, or one given its own
-    /// extension side).
-    async fn enforce_extensions(&self, answers: Vec<SrnAnswer>) {
-        if answers.is_empty() || (self.guard.is_none() && self.extensions.is_none()) {
+    /// Tells the extension side which official extensions this check's
+    /// (kept) answers are about.
+    async fn tell_extensions(&self, answers: Vec<SrnAnswer>) {
+        if answers.is_empty() {
             return;
         }
         if let Some(hook) = self.extension_updates() {
             hook.apply_answers(answers).await;
         }
+    }
+
+    /// Starts the self-installed extensions' checks in a task of their own,
+    /// unless a round is still running: a slow registry or host holds no
+    /// check of SRN, and no look of the scheduler.
+    fn spawn_self_checks(&self) {
+        let Some(hook) = self.extension_updates() else {
+            return;
+        };
+        let mut running = self
+            .self_checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if running.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        *running = Some(tokio::spawn(async move {
+            hook.check_self_installed().await;
+        }));
     }
 
     /// With the plugins guard `guard` (tests: stand-in hosts).
@@ -567,7 +592,7 @@ impl UpdateChecker {
             if self.enforce(answers).await {
                 read = self.reread(read).await;
             }
-            self.enforce_extensions(extension_answers).await;
+            self.tell_extensions(extension_answers).await;
         }
         self.announce(&read);
         Some(read)
@@ -646,10 +671,20 @@ impl UpdateChecker {
         }
     }
 
-    /// One look of the scheduler now (tests).
+    /// One look of the scheduler now, and the self-installed extensions'
+    /// checks it started, to their end (tests).
     #[cfg(test)]
     pub async fn look(&self) -> DateTime<Utc> {
-        self.turn_now().await
+        let next = self.turn_now().await;
+        let started = self
+            .self_checks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(task) = started {
+            let _ = task.await;
+        }
+        next
     }
 
     /// One look of the scheduler, at the moment it gets its turn: a check
@@ -657,12 +692,10 @@ impl UpdateChecker {
     /// what this look asks is never taken for an older answer.
     async fn turn_now(&self) -> DateTime<Utc> {
         // Self-installed extensions follow their own sources, at the same
-        // looks (each due once a day, or at once when installed since);
-        // outside the gate, so a slow registry holds no check of SRN. Also
+        // looks (each due once a day, or at once when installed since); in
+        // their own task, so a slow registry holds no check of SRN. Also
         // under `CODEG_HARNESS=off`, which closes SRN only (D39 as revised).
-        if let Some(hook) = self.extension_updates() {
-            hook.check_self_installed().await;
-        }
+        self.spawn_self_checks();
         if !(self.harness)().enabled() {
             return now() + MAX_SLEEP;
         }

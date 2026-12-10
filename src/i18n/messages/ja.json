@@ -13858,19 +13858,22 @@
         "dev": "ローカル開発",
         "other": "{kind} から"
       },
+      "srnStatus": {
+        "label": "公式センター",
+        "notChecked": "まだ確認していません",
+        "ok": "正常",
+        "itemUnavailable": "公式センターから削除されました",
+        "revisionWithdrawn": "公式センターがこのリビジョンを取り下げました",
+        "approvalWithdrawn": "公式センターが承認を取り消しました",
+        "consentMismatch": "権限が公式の登録内容と一致しません",
+        "advisory": "公式センターが無効化を推奨しています（アドバイザリー {id}）",
+        "shownOnly": "お知らせのみです。Codeg はこれを理由に停止しません"
+      },
       "status": {
         "pendingCleanup": "削除中…",
         "switching": "切り替え中…",
         "switchingTo": "{version} に更新中…",
         "stopping": "停止中…",
-        "suspended": {
-          "itemUnavailable": "公式センターから削除されました",
-          "revisionWithdrawn": "公式センターがこのリビジョンを取り下げました",
-          "approvalWithdrawn": "公式センターが承認を取り消しました",
-          "advisory": "公式センターが一時停止しました（アドバイザリー {id}）",
-          "other": "公式センターが一時停止しました"
-        },
-        "tampered": "ファイルが変更されています。再インストールしてください",
         "needsNewerCodeg": "Codeg {required} が必要です",
         "unsupportedPlatform": "このプラットフォームには対応していません",
         "pausedForDevLink": "一時停止中 · 開発用リンクが代わりに動作中",
@@ -13998,12 +14001,7 @@
         "loadFailed": "この拡張機能を読み込めませんでした。",
         "source": "ソース",
         "integrity": {
-          "label": "状態",
-          "treeHash": "ツリーハッシュ {hash}",
-          "devShort": "フォルダーは随時変わります",
-          "intactShort": "一致",
-          "tamperedShort": "改変あり",
-          "notCheckedShort": "確認なし"
+          "treeHash": "ツリーハッシュ {hash}"
         },
         "updates": {
           "checking": "確認中…",
@@ -14283,8 +14281,6 @@
         "unknown": "不明",
         "disabled": "オフ",
         "needsSettings": "設定待ち",
-        "tampered": "改変あり",
-        "suspended": "一時停止",
         "needsNewerCodeg": "Codeg の更新が必要",
         "unsupported": "非対応",
         "paused": "一時停止",

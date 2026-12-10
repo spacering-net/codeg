@@ -4,7 +4,8 @@
 //!
 //! Owner after wave 0: H.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use codeg_extension::api::logging::LogLevel;
@@ -17,19 +18,30 @@ use codeg_extension::protocol::{HookOutput, HOOK_RUN};
 use codeg_extension::runtime::{
     ActivationSet, ActiveExtension, ExtensionLifecycle, RequestOptions, RuntimeState,
 };
-use codeg_extension::ExtErrorCode;
 use codeg_history::acp::agent_mentions::ROUTE_FRAME_SEPARATOR;
 use serde_json::Value;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{HandlerLookup, HookChain, HookChainDeps, SwitchInProgress};
+use super::{Boot, HandlerLookup, HookChain, HookChainDeps, SwitchInProgress};
+
+/// How much later than the hook's deadline the request's own timer is set:
+/// the deadline is kept by `timeout_at` here, so a `timeout` error that
+/// comes back as the request's result is always the extension's own reply.
+const RPC_TIMER_MARGIN: Duration = Duration::from_secs(1);
 
 /// The whole chain's budget (10 s).
 pub const CHAIN_BUDGET: Duration = codeg_extension::protocol::HOOK_CHAIN_BUDGET;
 
 /// How long a resident process that is still starting is waited for (5 s).
 pub const STARTUP_WAIT: Duration = codeg_extension::protocol::HOOK_STARTUP_WAIT;
+
+/// After this many hook timeouts in a row an extension is not asked for
+/// [`BREAKER_PAUSE`] ([`Breakers`]).
+pub const BREAKER_TIMEOUTS: u32 = 3;
+
+/// How long an extension that keeps timing out is not asked.
+pub const BREAKER_PAUSE: Duration = Duration::from_secs(60);
 
 /// One extension taking part in a chain.
 #[derive(Debug, Clone)]
@@ -299,12 +311,46 @@ impl Observed {
     }
 }
 
-/// Waits until Codeg's own start of the enabled extensions is through
-/// (`booting` reads `false`, or its sender is gone) and no state switch
-/// that may take part in `event` is between its old and its new activation
-/// ([`look_at_switches`], E2Efix5), but not past `until`. Returns at once
-/// when there is nothing to wait for. Adds what it saw meanwhile (looked at
-/// every [`BOOT_LOOK`]) to `observed`: the resident starts in progress, so
+/// Whether a chain of `event` waits for Codeg's own start of the
+/// extensions (`boot`, plan §7.1): while what it starts is not known yet,
+/// always; then only while one of the extensions it starts that may take
+/// part in `event` (granted the hook's capability) has not shown up yet —
+/// neither noted as on its way to an activation (from there its switch is
+/// waited for, E2Efix5), nor starting, nor on the board. Read in the order
+/// an activation moves through them, so one that moves on in between is
+/// still seen. One that ends up not starting (refused by its check) is
+/// waited for until the start is through.
+pub(super) fn boot_waits(deps: &HookChainDeps, boot: &Boot, event: HookEvent) -> bool {
+    let plan = match boot {
+        Boot::Done => return false,
+        Boot::Running(None) => return true,
+        Boot::Running(Some(plan)) => plan,
+    };
+    let capability = event.required_capability();
+    let expected: Vec<&InstanceId> = plan
+        .iter()
+        .filter(|(_, granted)| granted.contains(&capability))
+        .map(|(instance, _)| instance)
+        .collect();
+    if expected.is_empty() {
+        return false;
+    }
+    let noted = (deps.switching.as_ref())();
+    let starting = (deps.starting.as_ref())();
+    let set = deps.activations.current();
+    expected.into_iter().any(|instance| {
+        !noted.iter().any(|switch| switch.instance == *instance)
+            && !starting.iter().any(|active| active.instance() == instance)
+            && set.get(instance).is_none()
+    })
+}
+
+/// Waits until Codeg's own start of the enabled extensions no longer
+/// concerns `event` ([`boot_waits`]; its sender gone counts as through)
+/// and no state switch that may take part in `event` is between its old
+/// and its new activation ([`look_at_switches`], E2Efix5), but not past
+/// `until`. Returns at once when there is nothing to wait for. Adds what
+/// it saw meanwhile (looked at every [`BOOT_LOOK`]) to `observed`: the resident starts in progress, so
 /// a start that fails during the wait still takes part ([`snapshot_with`]),
 /// and the switches waited for, so one that failed or is not through by
 /// `until` still takes part ([`switch_failures`]).
@@ -315,11 +361,15 @@ async fn wait_for_starts(
     observed: &mut Observed,
 ) {
     let mut booting = deps.booting.clone();
-    let mut boot_on = *booting.borrow();
+    // The host is gone: nothing is starting any more.
+    let mut host_gone = false;
     loop {
         let look = look_at_switches(deps, event);
         observed.note_starts(look.starts);
         observed.note_switches(look.concerning);
+        // Copied out: no lookup runs under the watch's lock.
+        let boot = booting.borrow_and_update().clone();
+        let boot_on = !host_gone && boot_waits(deps, &boot, event);
         if !boot_on && !look.waiting {
             return;
         }
@@ -331,13 +381,10 @@ async fn wait_for_starts(
         }
         let look = (Instant::now() + BOOT_LOOK).min(until);
         if boot_on {
-            // `Ok(true)`: through; `Ok(false)`: the host is gone (nothing is
-            // starting any more); `Err`: still running at this look.
-            let waited =
-                tokio::time::timeout_at(look, async { booting.wait_for(|on| !*on).await.is_ok() })
-                    .await;
-            if waited.is_ok() {
-                boot_on = false;
+            // Woken when the start changes (through, or what it starts now
+            // known), else at the next look; `Ok(Err)`: the host is gone.
+            if let Ok(Err(_closed)) = tokio::time::timeout_at(look, booting.changed()).await {
+                host_gone = true;
             }
         } else {
             tokio::time::sleep_until(look).await;
@@ -591,6 +638,7 @@ pub async fn run_participant(
 ) -> StepOutcome {
     let startup_deadline = Instant::now() + STARTUP_WAIT;
     let mut got_process = false;
+    let mut asked = false;
     run_participant_within(
         lifecycle,
         handlers,
@@ -600,6 +648,7 @@ pub async fn run_participant(
         startup_deadline,
         admit,
         &mut got_process,
+        &mut asked,
     )
     .await
 }
@@ -609,7 +658,8 @@ pub async fn run_participant(
 /// from now: a resident start in progress when the chain began is waited
 /// for at most [`STARTUP_WAIT`] from then, whatever came before its turn.
 /// `got_process` is set once the lifecycle handed out the participant's
-/// process (its activation was current then).
+/// process (its activation was current then), `asked` once `hook/run` was
+/// sent to it.
 #[allow(clippy::too_many_arguments)]
 async fn run_participant_within(
     lifecycle: &dyn ExtensionLifecycle,
@@ -620,6 +670,7 @@ async fn run_participant_within(
     startup_deadline: Instant,
     admit: &(dyn Fn() -> bool + Sync),
     got_process: &mut bool,
+    asked: &mut bool,
 ) -> StepOutcome {
     let event = payload.event();
     let activation = &participant.active.activation;
@@ -696,7 +747,8 @@ async fn run_participant_within(
     // extension is told with `$/cancelRequest` rather than left working.
     let cancel = CancellationToken::new();
     let _cancel_on_drop = cancel.clone().drop_guard();
-    let options = RequestOptions::with_timeout(limit).cancelled_by(cancel);
+    let options = RequestOptions::with_timeout(limit + RPC_TIMER_MARGIN).cancelled_by(cancel);
+    *asked = true;
     // The request carries its own timeout; the outer deadline guarantees the
     // chain budget even if a transport were slow to honour it.
     let answer =
@@ -707,10 +759,12 @@ async fn run_participant_within(
             // taken when the deadline has already passed is still checked here.
             Ok(Ok(answer)) if Instant::now() < request_deadline => answer,
             Ok(Ok(_late)) => return failed(HookFailure::Timeout, timed_out(limit)),
-            Ok(Err(error)) if error.is(ExtErrorCode::Timeout) => {
-                return failed(HookFailure::Timeout, timed_out(limit));
+            // An error reply in time, a `timeout` one included (the deadline
+            // is `timeout_at`'s); taken after it, the deadline was missed.
+            Ok(Err(error)) if Instant::now() < request_deadline => {
+                return failed(HookFailure::Error, error.to_string())
             }
-            Ok(Err(error)) => return failed(HookFailure::Error, error.to_string()),
+            Ok(Err(_late)) => return failed(HookFailure::Timeout, timed_out(limit)),
             Err(_elapsed) => return failed(HookFailure::Timeout, timed_out(limit)),
         };
 
@@ -825,6 +879,90 @@ pub(super) fn record(
         }
         trace.push(trace_entry(participant, action));
     }
+}
+
+/// The hook timeouts in a row of each extension: one alive but never
+/// answering would otherwise cost its whole timeout (3–10 s) on every hook.
+/// After [`BREAKER_TIMEOUTS`] in a row it is not asked for [`BREAKER_PAUSE`]
+/// (each of its turns fails at once, its `onError` applies); then it is
+/// asked again, and one more timeout pauses it again. An answer, or a new
+/// activation of the instance, starts the count afresh. One entry per
+/// instance at most, gone once it answers.
+#[derive(Default)]
+pub(super) struct Breakers {
+    by_instance: Mutex<HashMap<InstanceId, Breaker>>,
+}
+
+struct Breaker {
+    /// The activation the timeouts were counted for.
+    activation: ActivationRef,
+    /// Timeouts in a row.
+    timeouts: u32,
+    /// Not asked until then.
+    paused_until: Option<Instant>,
+}
+
+impl Breakers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<InstanceId, Breaker>> {
+        self.by_instance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `activation` is paused now.
+    fn paused(&self, activation: &ActivationRef) -> bool {
+        let now = Instant::now();
+        let breakers = self.lock();
+        breakers.get(&activation.instance).is_some_and(|breaker| {
+            breaker.activation == *activation
+                && breaker.paused_until.is_some_and(|until| now < until)
+        })
+    }
+
+    /// Counts a timeout of `activation`; `true` when it pauses it.
+    fn timed_out(&self, activation: &ActivationRef) -> bool {
+        let mut breakers = self.lock();
+        let breaker = breakers
+            .entry(activation.instance.clone())
+            .or_insert_with(|| Breaker {
+                activation: activation.clone(),
+                timeouts: 0,
+                paused_until: None,
+            });
+        if breaker.activation != *activation {
+            breaker.activation = activation.clone();
+            breaker.timeouts = 0;
+            breaker.paused_until = None;
+        }
+        breaker.timeouts += 1;
+        if breaker.timeouts < BREAKER_TIMEOUTS {
+            return false;
+        }
+        // Kept one short: asked again after the pause, one more timeout
+        // pauses it again.
+        breaker.timeouts = BREAKER_TIMEOUTS - 1;
+        breaker.paused_until = Some(Instant::now() + BREAKER_PAUSE);
+        true
+    }
+
+    /// `activation` answered: its count starts afresh.
+    fn answered(&self, activation: &ActivationRef) {
+        let mut breakers = self.lock();
+        if breakers
+            .get(&activation.instance)
+            .is_some_and(|breaker| breaker.activation == *activation)
+        {
+            breakers.remove(&activation.instance);
+        }
+    }
+}
+
+fn breaker_paused() -> String {
+    format!(
+        "the extension did not answer its last {BREAKER_TIMEOUTS} hooks in time; it is not \
+         asked for {} s",
+        BREAKER_PAUSE.as_secs()
+    )
 }
 
 /// How one participant's turn ended, for the hook's merge rule.
@@ -1006,10 +1144,21 @@ impl ChainRun {
         // ask it.
         let published_before = pending && chain.deps().gate.is_valid(activation);
         let mut got_process = false;
+        let mut asked = false;
+        // Timed out too often in a row: not asked for a while, it fails at
+        // once (logged once, when it was paused).
+        let paused = stand_in_failure.is_none() && chain.breakers.paused(activation);
         let outcome = match stand_in_failure {
             // Never asked (revoked, or never published).
             Some(message) if admit() => failed(HookFailure::NotRunning, message),
             Some(_) => StepOutcome::Skipped,
+            None if paused => {
+                if admit() {
+                    failed(HookFailure::Timeout, breaker_paused())
+                } else {
+                    StepOutcome::Skipped
+                }
+            }
             None => {
                 run_participant_within(
                     chain.deps().lifecycle.as_ref(),
@@ -1020,9 +1169,36 @@ impl ChainRun {
                     startup_deadline,
                     &admit,
                     &mut got_process,
+                    &mut asked,
                 )
                 .await
             }
+        };
+        let paused_now = match &outcome {
+            // It answered: a result, one of the wrong shape, or an error
+            // reply. Timeouts are counted in a row only.
+            StepOutcome::Answered(_)
+            | StepOutcome::Failed {
+                failure: HookFailure::InvalidResult,
+                ..
+            } => {
+                chain.breakers.answered(activation);
+                false
+            }
+            StepOutcome::Failed {
+                failure: HookFailure::Error,
+                ..
+            } if asked => {
+                chain.breakers.answered(activation);
+                false
+            }
+            // Only a request that was sent and not answered in time counts
+            // (not a chain budget spent before its turn).
+            StepOutcome::Failed {
+                failure: HookFailure::Timeout,
+                ..
+            } if asked => chain.breakers.timed_out(activation),
+            _ => false,
         };
         if outcome == StepOutcome::Skipped {
             return Step::Skipped;
@@ -1059,17 +1235,31 @@ impl ChainRun {
             StepOutcome::Failed { failure, message } => {
                 let denies = participant.denies_on_error();
                 trace.push(failure_trace(participant, failure, &message));
-                chain.deps().logs.append(
-                    participant.active.instance(),
-                    LogLevel::Warn,
-                    LogSource::Host,
-                    &format!(
-                        "{} failed ({}): {message}; {}",
-                        participant.hook.event.as_str(),
-                        failure_name(failure),
-                        failure_effect(participant)
-                    ),
-                );
+                if !paused {
+                    chain.deps().logs.append(
+                        participant.active.instance(),
+                        LogLevel::Warn,
+                        LogSource::Host,
+                        &format!(
+                            "{} failed ({}): {message}; {}",
+                            participant.hook.event.as_str(),
+                            failure_name(failure),
+                            failure_effect(participant)
+                        ),
+                    );
+                }
+                if paused_now {
+                    chain.deps().logs.append(
+                        participant.active.instance(),
+                        LogLevel::Warn,
+                        LogSource::Host,
+                        &format!(
+                            "did not answer {BREAKER_TIMEOUTS} hooks in a row in time: not asked \
+                             for {} s; each of its hooks meanwhile counts as a failure",
+                            BREAKER_PAUSE.as_secs()
+                        ),
+                    );
+                }
                 Step::Failed { message, denies }
             }
         }

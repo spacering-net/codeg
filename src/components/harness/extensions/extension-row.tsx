@@ -2,7 +2,8 @@
 
 /**
  * One row of the extensions list: icon; the title over where it came from
- * and its version (with an update hint); the one status, as a badge. Its
+ * and its version (with an update hint, and a mark when the official center
+ * said something not normal of it); the one status, as a badge. Its
  * actions are the detail's, and so is what it may do (the high-impact
  * marks): the list stays a list.
  */
@@ -26,7 +27,11 @@ import type {
 } from "@/lib/extensions/types.gen"
 import { cn } from "@/lib/utils"
 import { useExtensionActions, type RowAction } from "./extension-actions"
-import { ExtensionTile, useExtensionLabels } from "./extension-parts"
+import {
+  ExtensionTile,
+  SrnStatusMark,
+  useExtensionLabels,
+} from "./extension-parts"
 
 export interface ExtensionRowProps {
   item: ExtensionListItem
@@ -40,13 +45,11 @@ export function statusTone(
   status: ExtensionStatus
 ): "danger" | "warning" | "muted" | "normal" {
   switch (status.kind) {
-    case "tampered":
     case "errored":
       return "danger"
     case "needsNode":
     case "needsNewerCodeg":
     case "unsupportedPlatform":
-    case "suspended":
       return "warning"
     case "disabled":
     case "pausedForDevLink":
@@ -99,9 +102,6 @@ export function RowActionButton({
         return
       case "restart":
         wait(actions.restart(item.instance))
-        return
-      case "reinstall":
-        wait(actions.reinstall(item))
         return
       case "update":
         wait(actions.update(item))
@@ -166,10 +166,6 @@ export function useStatusBadge() {
         return { tone: "danger", text: t("badge.errored") }
       case "needsNode":
         return { tone: "warning", text: t("badge.needsNode") }
-      case "tampered":
-        return { tone: "danger", text: t("badge.tampered") }
-      case "suspended":
-        return { tone: "warning", text: t("badge.suspended") }
       case "needsNewerCodeg":
         return { tone: "warning", text: t("badge.needsNewerCodeg") }
       case "unsupportedPlatform":
@@ -281,6 +277,7 @@ export function ExtensionRow({ item, selected, onSelect }: ExtensionRowProps) {
                 )}
               </span>
             )}
+            <SrnStatusMark status={item.srnStatus} />
           </span>
         </span>
         <StatusBadge item={item} />

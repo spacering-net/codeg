@@ -219,12 +219,18 @@ async fn resolve_revision(
             ),
         });
     }
-    if decision
-        .and_then(|decision| decision.consent_sha256.as_ref())
-        .is_none()
-    {
+    let Some(vouched) = decision.and_then(|decision| decision.consent_sha256.as_ref()) else {
         return Err(SourceError::Unsupported {
             message: format!("SRN gives no consent fingerprint for revision {revision} of {item}"),
+        });
+    };
+    // What SRN approved is what the install metadata describes; the staged
+    // package is then held to the metadata (`stage`), so confirm needs no
+    // second look at SRN.
+    if *vouched != extension.consent_sha256 {
+        return Err(SourceError::Integrity {
+            expected: format!("consentSha256 {}", vouched.as_str()),
+            actual: extension.consent_sha256.as_str().to_owned(),
         });
     }
     Ok(Resolution {
@@ -398,6 +404,12 @@ async fn stage(
             actual: staged.content_sha256.as_str().to_owned(),
         });
     }
+    if staged.consent_sha256 != extension.consent_sha256 {
+        return Err(SourceError::Integrity {
+            expected: format!("consentSha256 {}", extension.consent_sha256.as_str()),
+            actual: staged.consent_sha256.as_str().to_owned(),
+        });
+    }
     if staged.manifest.id != extension.id {
         return Err(SourceError::Integrity {
             expected: format!("manifest id {}", extension.id.as_str()),
@@ -499,7 +511,16 @@ async fn fetch_archive(harness: &Harness, archive: &Archive) -> Result<Vec<u8>, 
             actual: format!("{} bytes", body.len()),
         });
     }
-    let actual = format!("{:x}", Sha256::digest(&body));
+    // Hashed off the async threads: an archive may be hundreds of
+    // megabytes, long enough to stall every other task on the worker.
+    let (body, actual) = tokio::task::spawn_blocking(move || {
+        let actual = format!("{:x}", Sha256::digest(&body));
+        (body, actual)
+    })
+    .await
+    .map_err(|error| SourceError::Network {
+        message: format!("checking the SRN package failed: {error}"),
+    })?;
     if !actual.eq_ignore_ascii_case(&archive.sha256) {
         return Err(SourceError::Integrity {
             expected: archive.sha256.clone(),

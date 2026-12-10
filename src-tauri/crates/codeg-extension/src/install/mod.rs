@@ -5,7 +5,7 @@
 //! GitHub credentials. What they agree on is here:
 //!
 //! - [`record`]: the install records file (`records.json`), its states (stop
-//!   intent, suspension, "settings need repair"), the development link record
+//!   intent, "settings need repair"), the development link record
 //!   and the status a list row shows;
 //! - [`source`]: [`SourceSpec`] and the parsing of what the user types,
 //!   [`ResolvedSource`], [`StagedPackage`], and the [`Source`] and
@@ -43,8 +43,7 @@ pub use index::{
 pub use overrides::SourceOverrides;
 pub use record::{
     now_ms, web_origin, DevLinkRecord, ExtensionStatus, InstallChannel, InstallRecord,
-    InstallRecords, PreviousRevision, SettingsBinding, SettingsRepair, StopIntent, Suspension,
-    SuspensionReason, RECORDS_FORMAT,
+    InstallRecords, PreviousRevision, SettingsBinding, SettingsRepair, StopIntent, RECORDS_FORMAT,
 };
 pub use source::{
     parse_source_input, GitRefResolution, IndexExpectation, Integrity, NpmSelector, ReleaseAsset,
@@ -57,6 +56,6 @@ pub use srn::{
 };
 pub use view::{
     DevLinkView, ExtensionDetail, ExtensionListItem, ExtensionSourcesView, ExtensionUpdateStatus,
-    GithubHostView, IndexListing, IndexListingEntry, IndexStatus, IntegrityView, NpmRegistryView,
-    SrnItemView,
+    GithubHostView, IndexListing, IndexListingEntry, IndexStatus, NpmRegistryView, SrnItemView,
+    SrnStatus,
 };

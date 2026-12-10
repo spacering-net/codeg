@@ -572,7 +572,7 @@ pub struct ListedExtension {
     /// Whether it is enabled.
     pub enabled: bool,
     /// A short state for people: `active`, `disabled`, `paused`,
-    /// `settings need repair`, `suspended`, `cleanup pending`, …
+    /// `settings need repair`, `cleanup pending`, …
     pub status: String,
     /// Why, for a state that has a reason: what went wrong (`errored`), or
     /// the Node.js found (`needs Node.js …`). CCR E2Efix7-1.

@@ -1011,18 +1011,25 @@ impl EventProjection {
                 folder_id: *folder_id,
             }];
         }
-        let Some(event) = Self::project_envelope(envelope) else {
+        // Named before anything is projected: projecting copies the payload
+        // (a tool call's raw input parsed, a permission request's
+        // serialized), which only an event someone wants is worth.
+        let Some(name) = envelope_event_name(&envelope.payload) else {
             return Vec::new();
         };
-        let closes = matches!(event, ExtensionEvent::SessionClosed(_));
-        let items_for_start =
-            matches!(event, ExtensionEvent::SessionStarted(_)) && self.tracks_sessions();
+        let closes = name == EventName::SessionClosed;
+        let items_for_start = name == EventName::SessionStarted && self.tracks_sessions();
         // A request's options name the kind of the option that resolves it
         // later: keep them while `permission.resolved` is wanted.
-        let tracks_options = matches!(event, ExtensionEvent::PermissionRequested(_))
-            && self.wanted(EventName::PermissionResolved);
+        let tracks_options =
+            name == EventName::PermissionRequested && self.wanted(EventName::PermissionResolved);
         let mut items = Vec::new();
-        if self.wanted(event.name()) || tracks_options {
+        let projected = if self.wanted(name) || tracks_options {
+            Self::project_envelope(envelope)
+        } else {
+            None
+        };
+        if let Some(event) = projected {
             items.push(BusItem::Event {
                 connection_id: connection_id.clone(),
                 event,
@@ -1234,6 +1241,13 @@ impl EventProjection {
         self.wanted(EventName::SessionClosed) || self.wanted(EventName::SessionError)
     }
 
+    /// Whether some active instance wants what the backend event `event`
+    /// becomes ([`Self::wanted`]); `false` for one this version does not
+    /// project.
+    fn backend_wanted(&self, event: &BackendEvent) -> bool {
+        backend_event_name(event).is_some_and(|name| self.wanted(name))
+    }
+
     /// Whether some active instance subscribes to `name` and holds its
     /// capability.
     fn wanted(&self, name: EventName) -> bool {
@@ -1273,6 +1287,11 @@ impl EventProjection {
                      {} dropped so far",
                     self.backend_drops.load(Ordering::Relaxed)
                 );
+            }
+            // Nobody subscribes to it (any more): its rows are not read, git
+            // does not run.
+            if !self.backend_wanted(&event) {
+                continue;
             }
             // Reading rows and running git can take a while: never past the
             // run's end.
@@ -1431,7 +1450,9 @@ impl BackendEventSink for EventProjection {
             self.announce_queued_permission(event);
             return;
         }
-        if !self.enabled() {
+        // Only what some extension subscribes to is queued: the projector
+        // reads rows and runs git for each.
+        if !self.enabled() || !self.backend_wanted(&event) {
             return;
         }
         // The lock is held only to copy the sender out.
@@ -1829,6 +1850,47 @@ fn permission_options(options: &[PermissionOptionInfo]) -> Vec<PermissionOption>
             })
         })
         .collect()
+}
+
+/// The name of the event [`EventProjection::project_envelope`] makes of
+/// `payload`, if any, without projecting it.
+fn envelope_event_name(payload: &AcpEvent) -> Option<EventName> {
+    Some(match payload {
+        AcpEvent::SessionStarted { .. } => EventName::SessionStarted,
+        AcpEvent::StatusChanged {
+            status: ConnectionStatus::Disconnected,
+        } => EventName::SessionClosed,
+        AcpEvent::Error { .. } | AcpEvent::SessionLoadFailed { .. } => EventName::SessionError,
+        AcpEvent::TurnComplete { .. } => EventName::TurnCompleted,
+        AcpEvent::ToolCall { .. } => EventName::ToolCalled,
+        AcpEvent::ToolCallUpdate { .. } => EventName::ToolUpdated,
+        AcpEvent::PermissionRequest { .. } => EventName::PermissionRequested,
+        AcpEvent::PermissionResolved { .. } => EventName::PermissionResolved,
+        AcpEvent::ConversationStatusChanged { .. } => EventName::ConversationChanged,
+        _ => return None,
+    })
+}
+
+/// The name of the event [`EventProjection::project_backend`] makes of
+/// `event`, if any.
+fn backend_event_name(event: &BackendEvent) -> Option<EventName> {
+    Some(match event {
+        BackendEvent::TaskChanged { .. } => EventName::TaskChanged,
+        BackendEvent::AutomationRunStarted { .. } => EventName::AutomationRunStarted,
+        BackendEvent::AutomationRunFinished { .. } => EventName::AutomationRunFinished,
+        BackendEvent::GitCommitted { .. } => EventName::GitCommitted,
+        BackendEvent::GitPushed { .. } => EventName::GitPushed,
+        BackendEvent::ConversationChanged { .. } => EventName::ConversationChanged,
+        BackendEvent::WorkspaceOpened { .. } => EventName::WorkspaceOpened,
+        BackendEvent::WorkspaceClosed { .. } => EventName::WorkspaceClosed,
+        BackendEvent::WorkspaceArchived { .. } => EventName::WorkspaceArchived,
+        BackendEvent::WorktreeCreated { .. } => EventName::WorktreeCreated,
+        BackendEvent::WorktreeArchived { .. } => EventName::WorktreeArchived,
+        BackendEvent::ConversationCreated { .. } => EventName::ConversationCreated,
+        // Announced through the bus task (`announce_queued_permission`);
+        // variants a later phase adds are not projected by this version.
+        _ => return None,
+    })
 }
 
 fn subscribes(active: &ActiveExtension, name: EventName) -> bool {
@@ -3217,10 +3279,97 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(BACKEND_QUEUE_CAPACITY);
         *lock(&h.projection.backend_tx) = Some(tx);
         assert!(h.projection.enabled());
+        // Only the event it subscribes to is queued for projection.
         h.projection.emit(BackendEvent::WorkspaceArchived {
             folder_id: Some(1),
             path: "/tmp/codeg-ev-x".to_owned(),
         });
+        assert!(rx.try_recv().is_err(), "nobody subscribes to it");
+        h.projection.emit(BackendEvent::WorktreeCreated {
+            folder_id: Some(1),
+            repository_folder_id: None,
+            path: "/tmp/codeg-ev-x".to_owned(),
+            branch: None,
+            origin: Origin::User,
+        });
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn events_nothing_is_projected_for_an_event_nobody_subscribes_to() {
+        let h = harness(true).await;
+        h.activate(
+            "acme.a",
+            &[EventName::TurnCompleted],
+            &[Capability::EventsTurn],
+            true,
+        );
+        let tool_call = envelope(
+            "conn-1",
+            AcpEvent::ToolCall {
+                tool_call_id: "t1".to_owned(),
+                title: "Write file".to_owned(),
+                kind: "edit".to_owned(),
+                status: "pending".to_owned(),
+                content: None,
+                raw_input: Some(r#"{"path":"/work/a.txt"}"#.to_owned()),
+                raw_output: None,
+                locations: None,
+                meta: None,
+                images: None,
+            },
+        );
+        assert_eq!(
+            envelope_event_name(&tool_call.payload),
+            Some(EventName::ToolCalled)
+        );
+        // Not wanted: not projected, nothing handed on.
+        assert!(h.projection.bus_items(&tool_call).is_empty());
+        let permission = envelope(
+            "conn-1",
+            AcpEvent::PermissionRequest {
+                request_id: "r1".to_owned(),
+                tool_call: json!({ "rawInput": { "command": "rm -rf build" } }),
+                options: Vec::new(),
+                queued: 0,
+            },
+        );
+        assert!(h.projection.bus_items(&permission).is_empty());
+
+        // Subscribed: projected and handed on.
+        h.activate(
+            "acme.b",
+            &[EventName::ToolCalled],
+            &[Capability::EventsTool],
+            true,
+        );
+        let items = h.projection.bus_items(&tool_call);
+        assert_eq!(items.len(), 1);
+        assert!(matches!(
+            &items[0],
+            BusItem::Event {
+                event: ExtensionEvent::ToolCalled(_),
+                ..
+            }
+        ));
+
+        // A backend event nobody subscribes to is not even queued.
+        let (tx, mut rx) = mpsc::channel(BACKEND_QUEUE_CAPACITY);
+        *lock(&h.projection.backend_tx) = Some(tx);
+        h.activate(
+            "acme.c",
+            &[EventName::TaskChanged],
+            &[Capability::EventsTask],
+            true,
+        );
+        h.projection.emit(BackendEvent::GitCommitted {
+            folder_id: Some(1),
+            path: "/tmp/codeg-ev-x".to_owned(),
+            files: 1,
+            commit: None,
+        });
+        assert!(rx.try_recv().is_err(), "nobody subscribes to git.committed");
+        h.projection.emit(task_changed(1));
         assert!(rx.try_recv().is_ok());
     }
 }

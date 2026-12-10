@@ -13858,19 +13858,22 @@
         "dev": "Lokale Entwicklung",
         "other": "Von {kind}"
       },
+      "srnStatus": {
+        "label": "Offizielles Zentrum",
+        "notChecked": "Noch nicht geprüft",
+        "ok": "Normal",
+        "itemUnavailable": "Aus dem offiziellen Zentrum entfernt",
+        "revisionWithdrawn": "Das offizielle Zentrum hat diese Revision zurückgezogen",
+        "approvalWithdrawn": "Das offizielle Zentrum hat die Freigabe zurückgezogen",
+        "consentMismatch": "Die Berechtigungen weichen vom offiziellen Eintrag ab",
+        "advisory": "Das offizielle Zentrum rät, sie auszuschalten (Hinweis {id})",
+        "shownOnly": "Nur zur Information: Codeg hält sie deshalb nicht an"
+      },
       "status": {
         "pendingCleanup": "Wird entfernt…",
         "switching": "Wird umgestellt…",
         "switchingTo": "Wird auf {version} aktualisiert…",
         "stopping": "Wird beendet…",
-        "suspended": {
-          "itemUnavailable": "Aus dem offiziellen Zentrum entfernt",
-          "revisionWithdrawn": "Das offizielle Zentrum hat diese Revision zurückgezogen",
-          "approvalWithdrawn": "Das offizielle Zentrum hat die Freigabe zurückgezogen",
-          "advisory": "Vom offiziellen Zentrum pausiert (Hinweis {id})",
-          "other": "Vom offiziellen Zentrum pausiert"
-        },
-        "tampered": "Dateien geändert, bitte neu installieren",
         "needsNewerCodeg": "Benötigt Codeg {required}",
         "unsupportedPlatform": "Für diese Plattform nicht verfügbar",
         "pausedForDevLink": "Pausiert · ein Entwicklungslink läuft stattdessen",
@@ -13998,12 +14001,7 @@
         "loadFailed": "Diese Erweiterung konnte nicht gelesen werden.",
         "source": "Quelle",
         "integrity": {
-          "label": "Zustand",
-          "treeHash": "Baum-Hash {hash}",
-          "devShort": "Der Ordner ändert sich laufend",
-          "intactShort": "Unverändert",
-          "tamperedShort": "Verändert",
-          "notCheckedShort": "Nicht geprüft"
+          "treeHash": "Baum-Hash {hash}"
         },
         "updates": {
           "checking": "Wird geprüft…",
@@ -14283,8 +14281,6 @@
         "unknown": "Unbekannt",
         "disabled": "Aus",
         "needsSettings": "Einrichten",
-        "tampered": "Verändert",
-        "suspended": "Ausgesetzt",
         "needsNewerCodeg": "Codeg aktualisieren",
         "unsupported": "Nicht unterstützt",
         "paused": "Pausiert",

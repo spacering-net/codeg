@@ -666,11 +666,23 @@ pub async fn get_json(
     cap: u64,
     cancel: &CancellationToken,
 ) -> Result<Value, SourceError> {
+    get_json_accepting(url, bearer, "application/json", timeout, cap, cancel).await
+}
+
+/// [`get_json`] with another `Accept` header (npm's abbreviated packument).
+pub async fn get_json_accepting(
+    url: &str,
+    bearer: Option<&SecretValue>,
+    accept: &str,
+    timeout: Duration,
+    cap: u64,
+    cancel: &CancellationToken,
+) -> Result<Value, SourceError> {
     let parsed = parse_url(url)?;
     if cancel.is_cancelled() {
         return Err(SourceError::Cancelled);
     }
-    match tokio::time::timeout(timeout, read_json(&parsed, bearer, cap, cancel)).await {
+    match tokio::time::timeout(timeout, read_json(&parsed, bearer, accept, cap, cancel)).await {
         Ok(result) => result,
         Err(_) => Err(SourceError::Network {
             message: format!(
@@ -685,12 +697,12 @@ pub async fn get_json(
 async fn read_json(
     url: &Url,
     bearer: Option<&SecretValue>,
+    accept: &str,
     cap: u64,
     cancel: &CancellationToken,
 ) -> Result<Value, SourceError> {
     let client = http_client()?;
-    let (mut response, final_url) =
-        open(&client, url, bearer, Some("application/json"), None, cancel).await?;
+    let (mut response, final_url) = open(&client, url, bearer, Some(accept), None, cancel).await?;
     if let Some(error) = status_error(&final_url, &response) {
         return Err(error);
     }
@@ -714,9 +726,18 @@ async fn read_json(
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|error| SourceError::Network {
-        message: format!("{} did not answer with JSON: {error}", location(&final_url)),
-    })
+    // Parsed off the async threads: a packument can be tens of megabytes,
+    // long enough to stall every other task on the worker.
+    let location = location(&final_url);
+    match tokio::task::spawn_blocking(move || serde_json::from_slice::<Value>(&body)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(SourceError::Network {
+            message: format!("{location} did not answer with JSON: {error}"),
+        }),
+        Err(error) => Err(SourceError::Network {
+            message: format!("reading the answer of {location} failed: {error}"),
+        }),
+    }
 }
 
 // ---------------------------------------------------------------------------

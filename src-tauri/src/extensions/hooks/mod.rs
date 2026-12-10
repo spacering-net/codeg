@@ -22,7 +22,9 @@
 //! - Each handler gets its own limit (3 s default, at most 10 s), the whole
 //!   chain at most 10 s; a resident process still starting is waited for at
 //!   most 5 s. A failure (error, timeout, invalid result, not running) is
-//!   `onError: pass` (go on) or `deny`.
+//!   `onError: pass` (go on) or `deny`. An extension that timed out on
+//!   [`chain::BREAKER_TIMEOUTS`] hooks in a row is not asked for
+//!   [`chain::BREAKER_PAUSE`]: each of its turns then fails at once.
 //! - The chain never commits: it returns the merged result with its
 //!   [`codeg_extension::hooks::HookDeps`] (every participant's activation)
 //!   and the trace; the seam commits through the gate.
@@ -36,10 +38,11 @@ pub mod prompt;
 pub mod session;
 pub mod workspace;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use codeg_extension::capability::HookEvent;
+use codeg_extension::capability::{Capability, HookEvent};
 use codeg_extension::gate::RevocationGate;
 use codeg_extension::hooks::{
     ExtensionHooks, HostToolBeforeInput, HostToolHookResult, PermissionHookResult,
@@ -97,6 +100,24 @@ pub type SwitchFailedLookup = Arc<dyn Fn(&InstanceId, u64) -> bool + Send + Sync
 /// and lock-safe.
 pub type SwitchCameBackLookup = Arc<dyn Fn(&InstanceId, u64, u64) -> bool + Send + Sync>;
 
+/// What Codeg's own start of the extensions is about to start: every
+/// installed extension the records enable, with the capabilities granted to
+/// it, read before the activations begin. An extension only takes part in a
+/// hook whose capability it holds, so a chain that begins meanwhile only
+/// waits for the ones that may take part in its hook.
+pub type BootPlan = BTreeMap<InstanceId, BTreeSet<Capability>>;
+
+/// Codeg's own start of the enabled extensions, as the hook chain sees it
+/// ([`HookChainDeps::booting`]).
+#[derive(Debug, Clone)]
+pub enum Boot {
+    /// Not running: nothing to wait for.
+    Done,
+    /// Running, or about to. `None` while what it starts is not known yet:
+    /// every hook waits for it then.
+    Running(Option<Arc<BootPlan>>),
+}
+
 /// What [`HookChain`] needs.
 pub struct HookChainDeps {
     /// The experimental switch: off means `enabled() == false`.
@@ -129,11 +150,12 @@ pub struct HookChainDeps {
     /// published an activation no stop ended since), maybe too late for it:
     /// past the wait, their `onError` applies (`Coordinator::switch_came_back`).
     pub switch_came_back: SwitchCameBackLookup,
-    /// `true` while Codeg's own start of the enabled extensions runs (the
-    /// installer's startup, which activates them one after another): a chain
-    /// that begins meanwhile waits for it, at most
-    /// [`chain::STARTUP_WAIT`], before it takes its participants.
-    pub booting: watch::Receiver<bool>,
+    /// Codeg's own start of the enabled extensions (the installer's
+    /// startup, which activates them): while it runs, a chain that begins
+    /// meanwhile waits, at most [`chain::STARTUP_WAIT`], before it takes its
+    /// participants — only while one of the extensions it starts that may
+    /// take part in the hook has not shown up yet ([`chain::boot_waits`]).
+    pub booting: watch::Receiver<Boot>,
     /// The "answer permissions automatically" switches.
     pub auto_answer: AutoAnswerLookup,
     /// Where per-extension failures and dropped fields are logged.
@@ -143,12 +165,17 @@ pub struct HookChainDeps {
 /// The hook chain. One per host.
 pub struct HookChain {
     deps: HookChainDeps,
+    /// The extensions that keep timing out ([`chain::Breakers`]).
+    breakers: chain::Breakers,
 }
 
 impl HookChain {
     /// A chain over `deps`.
     pub fn new(deps: HookChainDeps) -> Arc<Self> {
-        Arc::new(Self { deps })
+        Arc::new(Self {
+            deps,
+            breakers: chain::Breakers::default(),
+        })
     }
 
     /// The chain's dependencies (for the per-hook modules).
@@ -173,9 +200,11 @@ impl ExtensionHooks for HookChain {
         if !self.enabled() {
             return false;
         }
-        // Who takes part is not known until Codeg's start of the extensions
-        // is through: the chain runs, waits for it and finds out.
-        if *self.deps.booting.borrow() {
+        // While Codeg's start of the extensions runs, one it starts that may
+        // take part has not shown up yet: the chain runs, waits for it and
+        // finds out.
+        let boot = self.deps.booting.borrow().clone();
+        if chain::boot_waits(&self.deps, &boot, event) {
             return true;
         }
         // The switches are read before and after the snapshot (E2Efix5): one
@@ -263,7 +292,7 @@ mod tests {
     use serde_json::{json, Map, Value};
     use tokio::time::Instant;
 
-    use super::chain::{Participant, CHAIN_BUDGET};
+    use super::chain::{Participant, BREAKER_PAUSE, BREAKER_TIMEOUTS, CHAIN_BUDGET};
     use super::*;
 
     // -----------------------------------------------------------------------
@@ -379,7 +408,7 @@ mod tests {
         failed_switches: Arc<Mutex<Vec<(InstanceId, u64)>>>,
         came_back: Arc<Mutex<Vec<(InstanceId, u64)>>>,
         last_switch: Mutex<u64>,
-        booting: watch::Sender<bool>,
+        booting: watch::Sender<Boot>,
         pub(super) chain: Arc<HookChain>,
     }
 
@@ -409,7 +438,7 @@ mod tests {
             let lookup_failed_switches = Arc::clone(&failed_switches);
             let came_back: Arc<Mutex<Vec<(InstanceId, u64)>>> = Arc::default();
             let lookup_came_back = Arc::clone(&came_back);
-            let (booting, booting_now) = watch::channel(false);
+            let (booting, booting_now) = watch::channel(Boot::Done);
             let chain = HookChain::new(HookChainDeps {
                 switch: switch.clone(),
                 gate: Arc::clone(&gate),
@@ -541,9 +570,22 @@ mod tests {
             lock(&self.came_back).push((instance.clone(), serial));
         }
 
-        /// Whether Codeg's own start of the extensions runs.
+        /// Whether Codeg's own start of the extensions runs (what it starts
+        /// not known yet).
         pub(super) fn set_booting(&self, on: bool) {
-            self.booting.send_replace(on);
+            self.booting
+                .send_replace(if on { Boot::Running(None) } else { Boot::Done });
+        }
+
+        /// Codeg's own start of the extensions runs, about to start `plan`:
+        /// each instance with the capabilities granted to it.
+        pub(super) fn set_boot_plan(&self, plan: &[(&str, &[Capability])]) {
+            let plan: BootPlan = plan
+                .iter()
+                .map(|(id, granted)| (testing::instance(id), granted.iter().copied().collect()))
+                .collect();
+            self.booting
+                .send_replace(Boot::Running(Some(Arc::new(plan))));
         }
 
         /// Publishes `active` in the activation source (replacing its
@@ -1407,6 +1449,150 @@ mod tests {
 
         fx.set_booting(false);
         assert!(!fx.chain.handles(HookEvent::PermissionRequest));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_codeg_start_is_waited_for_only_by_hooks_what_it_starts_may_take_part_in() {
+        let fx = Fixture::new();
+        // Codeg's start is about to start acme.a, granted the prompt hook
+        // only.
+        fx.set_boot_plan(&[("acme.a", &[Capability::HooksPrompt])]);
+
+        // Nothing it starts may take part in permissions: no wait at all.
+        assert!(!fx.chain.handles(HookEvent::PermissionRequest));
+        let started = Instant::now();
+        let result = fx
+            .chain
+            .permission_request(permission_input(vec![option(
+                "ok",
+                PermissionOptionKind::AllowOnce,
+            )]))
+            .await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(result.trace.is_empty(), "{:?}", result.trace);
+
+        // The prompt hook waits for acme.a, until it shows up rather than
+        // until Codeg's start is through.
+        assert!(fx.chain.handles(HookEvent::PromptBefore));
+        let chain = Arc::clone(&fx.chain);
+        let started = Instant::now();
+        let running = tokio::spawn(async move { chain.prompt_before(prompt_input("hi")).await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let a = fx.add(prompt_ext("acme.a"));
+        fx.runtime(&a)
+            .reply(HOOK_RUN, json!({ "replace": "from a" }));
+        let result = running.await.expect("the chain task");
+        let elapsed = started.elapsed();
+        assert_eq!(result.replace_text.as_deref(), Some("from a"));
+        assert!(elapsed >= Duration::from_secs(1), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(1100), "{elapsed:?}");
+
+        // Nothing to start at all (the switch on, no extension installed):
+        // no hook waits.
+        fx.source.clear();
+        fx.set_boot_plan(&[]);
+        for event in HookEvent::ALL.iter().copied() {
+            assert!(!fx.chain.handles(event), "{event:?}");
+        }
+        let started = Instant::now();
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(result.trace.is_empty(), "{:?}", result.trace);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_an_extension_that_keeps_timing_out_is_paused_for_a_while() {
+        let fx = Fixture::new();
+        let a = fx.add(extension(
+            "acme.a",
+            vec![denying(HookEvent::PromptBefore)],
+            Vec::new(),
+        ));
+        let runtime = fx.runtime(&a);
+        runtime.hold(HOOK_RUN);
+        let timed_out = |result: &PromptHookResult| {
+            matches!(
+                &result.trace[0].action,
+                HookAction::Failed {
+                    failure: HookFailure::Timeout,
+                    denied: true,
+                    ..
+                }
+            )
+        };
+        for _ in 0..BREAKER_TIMEOUTS {
+            let result = fx.chain.prompt_before(prompt_input("hi")).await;
+            assert!(timed_out(&result), "{:?}", result.trace);
+        }
+        assert_eq!(
+            runtime.requests_for(HOOK_RUN).len(),
+            BREAKER_TIMEOUTS as usize
+        );
+        // One line per failure, and one saying it is paused.
+        let logged = fx.logs.messages(&a.instance);
+        assert_eq!(logged.len(), BREAKER_TIMEOUTS as usize + 1, "{logged:?}");
+        assert!(
+            logged[logged.len() - 1].contains("not asked for 60 s"),
+            "{logged:?}"
+        );
+
+        // Paused: not asked, it fails at once by its `onError` (deny), and
+        // nothing more is logged.
+        let started = Instant::now();
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(timed_out(&result), "{:?}", result.trace);
+        assert_eq!(
+            result.deny.as_ref().map(|denial| &denial.instance),
+            Some(&a.instance)
+        );
+        assert_eq!(
+            runtime.requests_for(HOOK_RUN).len(),
+            BREAKER_TIMEOUTS as usize
+        );
+        assert_eq!(fx.logs.messages(&a.instance).len(), logged.len());
+
+        // After the pause it is asked again; one more timeout pauses it
+        // again.
+        tokio::time::advance(BREAKER_PAUSE).await;
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert!(timed_out(&result), "{:?}", result.trace);
+        assert_eq!(
+            runtime.requests_for(HOOK_RUN).len(),
+            BREAKER_TIMEOUTS as usize + 1
+        );
+        let started = Instant::now();
+        fx.chain.prompt_before(prompt_input("hi")).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+
+        // A new activation of the instance starts afresh; an answer resets
+        // the count.
+        let first = fx
+            .source
+            .current()
+            .get(&a.instance)
+            .cloned()
+            .expect("published");
+        let b = fx.add(next_of(&first));
+        let next_runtime = fx.runtime(&b);
+        next_runtime.hold(HOOK_RUN);
+        for _ in 0..BREAKER_TIMEOUTS - 1 {
+            let result = fx.chain.prompt_before(prompt_input("hi")).await;
+            assert!(timed_out(&result), "{:?}", result.trace);
+        }
+        next_runtime.reply(HOOK_RUN, json!({}));
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert!(result.deny.is_none(), "{:?}", result.deny);
+        next_runtime.hold(HOOK_RUN);
+        for _ in 0..BREAKER_TIMEOUTS - 1 {
+            fx.chain.prompt_before(prompt_input("hi")).await;
+        }
+        // Two timeouts since the answer: still asked.
+        let asked = next_runtime.requests_for(HOOK_RUN).len();
+        next_runtime.reply(HOOK_RUN, json!({}));
+        let result = fx.chain.prompt_before(prompt_input("hi")).await;
+        assert!(result.deny.is_none(), "{:?}", result.deny);
+        assert_eq!(next_runtime.requests_for(HOOK_RUN).len(), asked + 1);
     }
 
     #[tokio::test(start_paused = true)]

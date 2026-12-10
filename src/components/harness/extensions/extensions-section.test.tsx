@@ -41,6 +41,7 @@ import type {
   ExtensionContributions,
   ExtensionListItem,
   ExtensionStatus,
+  SrnStatus,
 } from "@/lib/extensions/types.gen"
 import type { HarnessSectionId } from "@/lib/harness-sections"
 import { ExtensionsSection } from "./extensions-section"
@@ -221,12 +222,6 @@ describe("harness extensions section", () => {
       ["Cleanup", { kind: "pendingCleanup" }, {}],
       ["Switch", { kind: "switching" }, { switchingTo: "1.2.0" }],
       ["Stop", { kind: "stopping" }, {}],
-      [
-        "Suspend",
-        { kind: "suspended", reason: { kind: "approvalWithdrawn" } },
-        {},
-      ],
-      ["Tamper", { kind: "tampered" }, {}],
       ["Newer", { kind: "needsNewerCodeg", required: ">=0.60.0" }, {}],
       ["Platform", { kind: "unsupportedPlatform" }, {}],
       ["Linked away", { kind: "pausedForDevLink" }, {}],
@@ -276,8 +271,6 @@ describe("harness extensions section", () => {
         fill(m.status.switchingTo, { version: "1.2.0" }),
       ],
       ["Stop", m.badge.stopping, m.status.stopping],
-      ["Suspend", m.badge.suspended, m.status.suspended.approvalWithdrawn],
-      ["Tamper", m.badge.tampered, m.status.tampered],
       [
         "Newer",
         m.badge.needsNewerCodeg,
@@ -419,51 +412,6 @@ describe("harness extensions section", () => {
     )
   })
 
-  it("puts files found changed on the strip, even before the list says so", async () => {
-    // The list does not check the files; the detail read does.
-    backend.answer("extensions_list", [listItem()])
-    backend.answer("extensions_get", {
-      ...detailOf(listItem({ status: { kind: "tampered" } })),
-      integrity: { kind: "tampered", message: "main.js changed" },
-    })
-    renderSection()
-    await openDetail("Board")
-
-    const strip = (await screen.findByText("main.js changed")).closest(
-      '[role="status"]'
-    ) as HTMLElement
-    expect(
-      within(strip).getByRole("button", { name: m.rowActions.reinstall })
-    ).toBeInTheDocument()
-    expect(
-      within(strip).queryByRole("button", { name: m.actions.restart })
-    ).toBeNull()
-  })
-
-  it.each<[string, ExtensionStatus]>([
-    ["turned off", { kind: "disabled" }],
-    ["waiting for settings", { kind: "settingsNeedRepair" }],
-  ])(
-    "puts files found changed on the strip of an extension %s too",
-    async (_, status) => {
-      const listed = listItem({ status })
-      backend.answer("extensions_list", [listed])
-      backend.answer("extensions_get", {
-        ...detailOf({ ...listed, status: { kind: "tampered" } }),
-        integrity: { kind: "tampered", message: "main.js changed" },
-      })
-      renderSection()
-      await openDetail("Board")
-
-      const strip = (await screen.findByText("main.js changed")).closest(
-        '[role="status"]'
-      ) as HTMLElement
-      expect(
-        within(strip).getByRole("button", { name: m.rowActions.reinstall })
-      ).toBeInTheDocument()
-    }
-  )
-
   it("keeps a development link's settings form when only its version moves", async () => {
     let version = "1.0.0"
     let generation = 1
@@ -510,47 +458,6 @@ describe("harness extensions section", () => {
     await waitFor(() =>
       expect(screen.getByTestId("settings-form").dataset.mount).not.toBe(before)
     )
-  })
-
-  it("keeps a suspension's word over files an earlier read found changed", async () => {
-    backend.answer("extensions_list", [
-      listItem({
-        status: { kind: "suspended", reason: { kind: "approvalWithdrawn" } },
-      }),
-    ])
-    backend.answer("extensions_get", {
-      ...detailOf(listItem({ status: { kind: "tampered" } })),
-      integrity: { kind: "tampered", message: "main.js changed" },
-    })
-    renderSection()
-    await openDetail("Board")
-
-    await screen.findByText(m.status.suspended.approvalWithdrawn, {
-      selector: '[role="status"] *',
-    })
-    expect(
-      screen.queryByRole("button", { name: m.rowActions.reinstall })
-    ).toBeNull()
-  })
-
-  it("leaves a row busy with something else to say so itself", async () => {
-    // A reinstall under way: the earlier read's "changed" no longer holds.
-    backend.answer("extensions_list", [
-      listItem({ status: { kind: "switching" }, switchingTo: "1.0.0" }),
-    ])
-    backend.answer("extensions_get", {
-      ...detailOf(listItem({ status: { kind: "tampered" } })),
-      integrity: { kind: "tampered", message: "main.js changed" },
-    })
-    renderSection()
-    await openDetail("Board")
-
-    await screen.findByText(fill(m.status.switchingTo, { version: "1.0.0" }), {
-      selector: '[role="status"] *',
-    })
-    expect(
-      screen.queryByRole("button", { name: m.rowActions.reinstall })
-    ).toBeNull()
   })
 
   it("offers no logs for an errored extension that runs no code", async () => {
@@ -668,6 +575,35 @@ describe("harness extensions section", () => {
     )
   })
 
+  it("reads the list once for a burst of installs-changed", async () => {
+    backend.answer("extensions_list", [listItem()])
+    backend.answer("extensions_get", detailOf(listItem()))
+    renderSection()
+    await waitFor(() =>
+      expect(backend.listenerCount("extensions://installs-changed")).toBe(1)
+    )
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_list").length).toBeGreaterThan(0)
+    )
+    const lists = backend.callsTo("extensions_list").length
+
+    // An extension restarting after crashes: one event each time.
+    act(() => {
+      for (let i = 0; i < 5; i += 1) {
+        backend.emit("extensions://installs-changed", {
+          instance: "acme.board",
+        })
+      }
+    })
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_list")).toHaveLength(lists + 1)
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    })
+    expect(backend.callsTo("extensions_list")).toHaveLength(lists + 1)
+  })
+
   it("does not read the detail of an extension the list no longer has", async () => {
     backend.answer("extensions_list", [listItem()])
     backend.answer("extensions_get", detailOf(listItem()))
@@ -694,7 +630,7 @@ describe("harness extensions section", () => {
     expect(backend.callsTo("extensions_get")).toHaveLength(reads)
   })
 
-  it("shows the detail with integrity, grants and contributions", async () => {
+  it("shows the detail with its source, grants and contributions", async () => {
     backend.answer("extensions_list", [listItem()])
     backend.answer("extensions_get", detailOf(listItem()))
     renderSection()
@@ -704,11 +640,9 @@ describe("harness extensions section", () => {
     const source = (
       await within(detail).findByRole("heading", { name: m.detail.source })
     ).closest("section")!
-    // The tree hash on one line, with a mark that says it matches.
-    await within(source).findByText(m.detail.integrity.intactShort)
-    expect(within(source).getByText("9f2c…e41a")).toBeInTheDocument()
-    // The data directory's size.
-    expect(source).toHaveTextContent("12 KB")
+    // The data directory's size; nothing checks the installed files.
+    await waitFor(() => expect(source).toHaveTextContent("12 KB"))
+    expect(source).not.toHaveTextContent("9f2c…e41a")
     expect(backend.lastCall("extensions_get")?.args).toEqual({
       instance: "acme.board",
     })
@@ -844,6 +778,7 @@ describe("harness extensions section", () => {
         official: true,
       },
       approved: true,
+      srnStatus: { kind: "revisionWithdrawn" },
     })
     backend.answer("extensions_list", [official])
     backend.answer(
@@ -860,6 +795,10 @@ describe("harness extensions section", () => {
     ).closest("section")!
     expect(source).toHaveTextContent(m.detail.channel + "spacering-net/jira")
     expect(source).toHaveTextContent(m.detail.review + m.source.approved)
+    // What the official center last said of it: shown, nothing more.
+    expect(source).toHaveTextContent(
+      m.srnStatus.label + m.srnStatus.revisionWithdrawn
+    )
     // Which release it is, on the version card.
     const version = screen
       .getByRole("heading", { name: m.version.title })
@@ -880,6 +819,61 @@ describe("harness extensions section", () => {
     ).closest("section")!
     expect(source).toHaveTextContent(m.detail.channel + "npm:@acme/board")
     expect(source).toHaveTextContent(m.detail.review + m.source.notReviewed)
+    expect(source).not.toHaveTextContent(m.srnStatus.label)
+  })
+
+  it("says the official center has not been asked yet in the detail", async () => {
+    const official = listItem({
+      channel: "official",
+      source: { kind: "srn", spec: "srn:acme/board", official: true },
+      approved: true,
+      srnStatus: { kind: "notChecked" },
+    })
+    backend.answer("extensions_list", [official])
+    backend.answer("extensions_get", detailOf(official))
+    renderSection()
+    await openDetail("Board")
+
+    const source = (
+      await screen.findByRole("heading", { name: m.detail.source })
+    ).closest("section")!
+    expect(source).toHaveTextContent(m.srnStatus.label + m.srnStatus.notChecked)
+  })
+
+  it("marks a row only when the official center's word is not normal", async () => {
+    const official = (title: string, srnStatus: SrnStatus) =>
+      listItem({
+        instance: `codeg.${title.toLowerCase()}`,
+        title: { en: title },
+        channel: "official",
+        source: { kind: "srn", spec: `srn:acme/${title}`, official: true },
+        approved: true,
+        srnStatus,
+      })
+    backend.answer("extensions_list", [
+      official("Fine", { kind: "ok" }),
+      official("Unchecked", { kind: "notChecked" }),
+      official("Yanked", { kind: "revisionWithdrawn" }),
+      official("Advised", { kind: "advisory", id: "adv-7" }),
+      listItem(),
+    ])
+    renderSection()
+
+    const yanked = await row("Yanked")
+    expect(
+      within(yanked).getByRole("img", { name: m.srnStatus.revisionWithdrawn })
+    ).toBeInTheDocument()
+    // Only a mark: it still runs.
+    expect(yanked).toHaveTextContent(m.badge.running)
+    const advised = await row("Advised")
+    expect(
+      within(advised).getByRole("img", {
+        name: fill(m.srnStatus.advisory, { id: "adv-7" }),
+      })
+    ).toBeInTheDocument()
+    for (const title of ["Fine", "Unchecked", "Board"]) {
+      expect(within(await row(title)).queryByRole("img")).toBeNull()
+    }
   })
 
   it("marks high-impact abilities in the detail, not in the list", async () => {

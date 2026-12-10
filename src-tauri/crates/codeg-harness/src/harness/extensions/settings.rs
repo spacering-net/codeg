@@ -990,8 +990,7 @@ async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
                 transition::settle_switch(lease, SwitchEnd::Done);
                 return;
             };
-            let runs =
-                record.enabled && record.stop_intent.is_none() && record.suspension.is_none();
+            let runs = record.enabled && record.stop_intent.is_none();
             if !runs && record.settings_repair.is_some() {
                 clear_repair_if_fits(ctx, &record).await;
             }
@@ -1000,7 +999,7 @@ async fn after_write(ctx: &Arc<ExtensionsCtx>, lease: &SwitchLease) {
         InstanceId::Dev(id) => dev_link::may_run(ctx, id),
     };
     if !should_run {
-        // Not meant to run (disabled, stopping, suspended): a drain above
+        // Not meant to run (disabled, stopping): a drain above
         // took nothing down that should come back (E2Efix5).
         transition::settle_switch(lease, SwitchEnd::Done);
         return;

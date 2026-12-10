@@ -32,11 +32,11 @@
 //!   drops the guard once the process has exited.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use codeg_extension::api::logging::LogLevel;
 use codeg_extension::cli_wire::{ExtensionLogLine, LogSource};
@@ -266,6 +266,27 @@ pub async fn find_node(required: &VersionRange) -> Result<NodeRuntime, ProcessEr
     check_node(required, found).await
 }
 
+/// A node executable's identity: the file it resolves to (symlinks
+/// followed), its modification time and size. A node upgraded or switched in
+/// place changes one of them.
+type NodeIdentity = (PathBuf, Option<SystemTime>, u64);
+
+/// The versions `--version` printed, by [`NodeIdentity`], for the life of
+/// the process: an on-demand extension restarting after an idle recycle,
+/// each of an extension's Node MCP servers and every npx agent launch would
+/// otherwise start a node just to ask its version. Only a version that was
+/// read is kept; a node that failed the probe is asked again next time.
+static NODE_VERSIONS: LazyLock<Mutex<HashMap<NodeIdentity, semver::Version>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// `path`'s [`NodeIdentity`]; `None` when it cannot be read (then nothing is
+/// cached).
+fn node_identity(path: &Path) -> Option<NodeIdentity> {
+    let real = std::fs::canonicalize(path).ok()?;
+    let meta = std::fs::metadata(&real).ok()?;
+    Some((real, meta.modified().ok(), meta.len()))
+}
+
 /// [`find_node`] for the `node` already looked up (absolute; `None`: none on
 /// the search path).
 async fn check_node(
@@ -294,35 +315,61 @@ async fn check_node(
     if let Some(problem) = node_launch_problem(&path) {
         return Err(unusable(problem));
     }
-    let mut command = crate::process::tokio_command(&path);
-    command.arg("--version").kill_on_drop(true);
-    let output = match tokio::time::timeout(NODE_VERSION_TIMEOUT, command.output()).await {
-        Ok(Ok(output)) if output.status.success() => output,
-        Ok(Ok(output)) => {
-            return Err(unusable(format!("`--version` failed: {}", output.status)));
-        }
-        Ok(Err(error)) => {
-            return Err(unusable(format!("running `--version` failed: {error}")));
-        }
-        Err(_elapsed) => {
-            return Err(unusable(format!(
-                "`--version` did not answer within {} s",
-                NODE_VERSION_TIMEOUT.as_secs()
-            )));
+    let identity = node_identity(&path);
+    let cached = identity.as_ref().and_then(|identity| {
+        NODE_VERSIONS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(identity)
+            .cloned()
+    });
+    let version = match cached {
+        Some(version) => version,
+        None => {
+            let version = probe_node_version(&path).await.map_err(unusable)?;
+            if let Some(identity) = identity {
+                NODE_VERSIONS
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(identity, version.clone());
+            }
+            version
         }
     };
-    let printed = String::from_utf8_lossy(&output.stdout);
-    let Some((major, minor, patch)) = crate::acp::preflight::parse_node_version(&printed) else {
-        return Err(unusable(format!(
-            "`--version` printed an unknown version: {:?}",
-            printed.trim()
-        )));
-    };
-    let version = semver::Version::new(u64::from(major), u64::from(minor), u64::from(patch));
     if !required.matches(&version) {
         return Err(unavailable(Some(version.to_string())));
     }
     Ok(NodeRuntime { path, version })
+}
+
+/// Runs `<path> --version` (bounded by [`NODE_VERSION_TIMEOUT`]) and reads
+/// the version it prints; `Err` says why the node cannot be used.
+async fn probe_node_version(path: &Path) -> Result<semver::Version, String> {
+    let mut command = crate::process::tokio_command(path);
+    command.arg("--version").kill_on_drop(true);
+    let output = match tokio::time::timeout(NODE_VERSION_TIMEOUT, command.output()).await {
+        Ok(Ok(output)) if output.status.success() => output,
+        Ok(Ok(output)) => return Err(format!("`--version` failed: {}", output.status)),
+        Ok(Err(error)) => return Err(format!("running `--version` failed: {error}")),
+        Err(_elapsed) => {
+            return Err(format!(
+                "`--version` did not answer within {} s",
+                NODE_VERSION_TIMEOUT.as_secs()
+            ));
+        }
+    };
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let Some((major, minor, patch)) = crate::acp::preflight::parse_node_version(&printed) else {
+        return Err(format!(
+            "`--version` printed an unknown version: {:?}",
+            printed.trim()
+        ));
+    };
+    Ok(semver::Version::new(
+        u64::from(major),
+        u64::from(minor),
+        u64::from(patch),
+    ))
 }
 
 /// What [`ProcessError::NodeUnavailable`] says was found for a node at
@@ -1264,6 +1311,49 @@ pub struct LogPage {
     pub gap: bool,
 }
 
+/// How many lines per second of one instance go on to Codeg's own log
+/// after [`TRACE_LINES_BURST`]. The extension's ring keeps every line; Codeg's
+/// log has a daily size budget shared by everything, which one chatty
+/// extension (stderr, stray stdout, `log` calls) could otherwise use up.
+const TRACE_LINES_PER_SECOND: f64 = 20.0;
+
+/// How many lines of one instance may go to Codeg's log at once.
+const TRACE_LINES_BURST: f64 = 40.0;
+
+/// One instance's share of Codeg's log: a token bucket, and how many lines
+/// it held back since the last one it let through.
+#[derive(Default)]
+struct TraceBudget {
+    tokens: f64,
+    /// When `tokens` was last brought up to date; `None` before the first
+    /// line (a full bucket).
+    at: Option<Instant>,
+    held_back: u64,
+}
+
+impl TraceBudget {
+    /// Whether a line arriving at `now` goes to Codeg's log, and, when it
+    /// does, how many lines were held back before it (to be reported first).
+    fn admit(&mut self, now: Instant) -> (bool, u64) {
+        let tokens = match self.at {
+            None => TRACE_LINES_BURST,
+            Some(at) => {
+                let elapsed = now.saturating_duration_since(at).as_secs_f64();
+                (self.tokens + elapsed * TRACE_LINES_PER_SECOND).min(TRACE_LINES_BURST)
+            }
+        };
+        self.at = Some(now);
+        if tokens >= 1.0 {
+            self.tokens = tokens - 1.0;
+            (true, std::mem::take(&mut self.held_back))
+        } else {
+            self.tokens = tokens;
+            self.held_back += 1;
+            (false, 0)
+        }
+    }
+}
+
 /// One instance's ring.
 #[derive(Default)]
 struct Ring {
@@ -1272,6 +1362,8 @@ struct Ring {
     bytes: usize,
     /// The `seq` of the newest line dropped from the ring (0: none).
     evicted_through: u64,
+    /// Its share of Codeg's own log.
+    trace: TraceBudget,
 }
 
 /// Every instance's in-memory log: a ring of the last [`LOG_RING_LINES`]
@@ -1350,6 +1442,63 @@ impl LogSink for ExtensionLogs {
     fn append(&self, instance: &InstanceId, level: LogLevel, source: LogSource, message: &str) {
         let message = cap_message(message, LOG_RING_BYTES);
         let from = source_name(source);
+        // A line Codeg's log filters out anyway does not count against the
+        // instance's share of it.
+        let traced = match level {
+            LogLevel::Error => {
+                tracing::enabled!(target: "codeg_lib::extensions::ext", tracing::Level::ERROR)
+            }
+            LogLevel::Warn => {
+                tracing::enabled!(target: "codeg_lib::extensions::ext", tracing::Level::WARN)
+            }
+            LogLevel::Info => {
+                tracing::enabled!(target: "codeg_lib::extensions::ext", tracing::Level::INFO)
+            }
+            LogLevel::Debug => {
+                tracing::enabled!(target: "codeg_lib::extensions::ext", tracing::Level::DEBUG)
+            }
+            LogLevel::Trace => {
+                tracing::enabled!(target: "codeg_lib::extensions::ext", tracing::Level::TRACE)
+            }
+        };
+        let (write, held_back) = {
+            let mut rings = lock(&self.rings);
+            let ring = rings.entry(instance.clone()).or_default();
+            let verdict = if traced {
+                ring.trace.admit(Instant::now())
+            } else {
+                (false, 0)
+            };
+            // Taken under the lock, so lines enter each ring in `seq` order.
+            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+            ring.bytes += message.len();
+            ring.lines.push_back(ExtensionLogLine {
+                seq,
+                at: now_millis(),
+                level,
+                source,
+                message: message.to_string(),
+            });
+            while ring.lines.len() > LOG_RING_LINES || ring.bytes > LOG_RING_BYTES {
+                let Some(dropped) = ring.lines.pop_front() else {
+                    break;
+                };
+                ring.bytes = ring.bytes.saturating_sub(dropped.message.len());
+                ring.evicted_through = dropped.seq;
+            }
+            verdict
+        };
+        self.appended.notify_waiters();
+        if held_back > 0 {
+            tracing::warn!(
+                target: "codeg_lib::extensions::ext",
+                ext_id = %instance,
+                "{held_back} lines from {instance} not logged (more than {TRACE_LINES_PER_SECOND} per second; the extension's own log has them)"
+            );
+        }
+        if !write {
+            return;
+        }
         match level {
             LogLevel::Error => tracing::error!(
                 target: "codeg_lib::extensions::ext",
@@ -1382,28 +1531,6 @@ impl LogSink for ExtensionLogs {
                 "{message}"
             ),
         }
-        {
-            let mut rings = lock(&self.rings);
-            let ring = rings.entry(instance.clone()).or_default();
-            // Taken under the lock, so lines enter each ring in `seq` order.
-            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-            ring.bytes += message.len();
-            ring.lines.push_back(ExtensionLogLine {
-                seq,
-                at: now_millis(),
-                level,
-                source,
-                message: message.into_owned(),
-            });
-            while ring.lines.len() > LOG_RING_LINES || ring.bytes > LOG_RING_BYTES {
-                let Some(dropped) = ring.lines.pop_front() else {
-                    break;
-                };
-                ring.bytes = ring.bytes.saturating_sub(dropped.message.len());
-                ring.evicted_through = dropped.seq;
-            }
-        }
-        self.appended.notify_waiters();
     }
 }
 
@@ -1628,6 +1755,33 @@ pub struct ServerShutdownReport {
     pub terminals_killed: usize,
 }
 
+/// The most an exit path waits for
+/// [`ExtensionHost::shutdown`](crate::extensions::ExtensionHost::shutdown).
+/// Its own budget covers the extension
+/// processes, but before it starts it waits for whatever holds the host's
+/// transition (the startup sequence, an install or update in flight), which
+/// has no bound of its own; quitting must not hang on it.
+pub const EXIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The extension host's shutdown on an exit path (the desktop's and the
+/// server's), given up after [`EXIT_SHUTDOWN_TIMEOUT`] with a log line; the
+/// extension processes and MCP servers still running are then killed at
+/// once (`ExtensionHost::kill_now`): a Unix process group outlives Codeg.
+pub async fn shut_down_extensions_on_exit(host: &crate::extensions::ExtensionHost) {
+    if tokio::time::timeout(EXIT_SHUTDOWN_TIMEOUT, host.shutdown())
+        .await
+        .is_err()
+    {
+        let killed = host.kill_now();
+        tracing::warn!(
+            target: "codeg_lib::extensions::runtime",
+            killed,
+            "[extensions] shutting the extensions down took more than {} s; killed what was left and exiting",
+            EXIT_SHUTDOWN_TIMEOUT.as_secs()
+        );
+    }
+}
+
 /// The server's one shutdown path (plan §5, deltas D54), once the
 /// [`ExitTrigger`] fired: stop new launches; give the extension subsystem its
 /// 5 s budget (`ExtensionHost::shutdown`, which force-ends what is left);
@@ -1653,7 +1807,7 @@ pub async fn shut_down_server(state: &Arc<AppState>) -> ServerShutdownReport {
     // `join!` polls in order: the host's shutdown (its first step, refusing
     // new starts, is synchronous) starts before the agents' disconnect.
     let ((), agents_disconnected) = tokio::join!(
-        state.extensions.shutdown(),
+        shut_down_extensions_on_exit(&state.extensions),
         state.connection_manager.disconnect_all(),
     );
     let terminals_killed = match terminals.await {
@@ -2004,6 +2158,53 @@ mod tests {
         assert_eq!(node.path, expected);
         assert!(node.path.is_absolute());
         assert_eq!(node.version, semver::Version::new(22, 11, 0));
+    }
+
+    // The version probe runs once per node file; a node changed in place
+    // (another size here, so mtime granularity does not matter) is asked
+    // again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_process_find_node_caches_the_version_probe() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("node");
+        let runs = dir.path().join("runs");
+        let script = |version: &str| {
+            format!(
+                "#!/bin/sh\necho run >> '{}'\necho {version}\n",
+                runs.display()
+            )
+        };
+        crate::process::write_test_script(&path, &script("v22.11.0"));
+        let count = || {
+            std::fs::read_to_string(&runs)
+                .map(|text| text.lines().count())
+                .unwrap_or(0)
+        };
+
+        for _ in 0..3 {
+            let node = check_node(&range(">=20"), Some(path.clone()))
+                .await
+                .expect("a node");
+            assert_eq!(node.version, semver::Version::new(22, 11, 0));
+        }
+        assert_eq!(count(), 1, "probed once");
+        // The cached version is still checked against each requirement.
+        let error = check_node(&range(">=23"), Some(path.clone()))
+            .await
+            .expect_err("too old");
+        assert!(
+            matches!(&error, ProcessError::NodeUnavailable { found: Some(found), .. } if found == "22.11.0"),
+            "{error:?}"
+        );
+        assert_eq!(count(), 1);
+
+        crate::process::write_test_script(&path, &script("v24.10.10"));
+        let node = check_node(&range(">=20"), Some(path.clone()))
+            .await
+            .expect("the new node");
+        assert_eq!(node.version, semver::Version::new(24, 10, 10));
+        assert_eq!(count(), 2);
     }
 
     #[cfg(unix)]
@@ -2525,6 +2726,51 @@ mod tests {
     }
 
     #[test]
+    fn runtime_logs_codeg_log_share_is_rate_limited_with_a_summary() {
+        let mut budget = TraceBudget::default();
+        let start = Instant::now();
+        let burst = TRACE_LINES_BURST as usize;
+        for _ in 0..burst {
+            assert_eq!(budget.admit(start), (true, 0));
+        }
+        // Past the burst, lines are held back and counted…
+        for _ in 0..7 {
+            assert_eq!(budget.admit(start), (false, 0));
+        }
+        // …and the next line let through reports them, once.
+        let later = start + Duration::from_secs(1);
+        assert_eq!(budget.admit(later), (true, 7));
+        assert_eq!(budget.admit(later), (true, 0));
+        // The bucket refills at its rate and never past the burst.
+        let much_later = start + Duration::from_secs(3600);
+        for _ in 0..burst {
+            assert!(budget.admit(much_later).0);
+        }
+        assert_eq!(budget.admit(much_later), (false, 0));
+    }
+
+    #[test]
+    fn runtime_logs_ring_keeps_lines_held_back_from_codeg_log() {
+        // A flood well past the share of Codeg's log: the ring still has
+        // every line.
+        let logs = ExtensionLogs::new();
+        let board = instance("acme.board");
+        let flood = TRACE_LINES_BURST as usize * 5;
+        assert!(flood <= LOG_RING_LINES);
+        for n in 0..flood {
+            logs.append(
+                &board,
+                LogLevel::Error,
+                LogSource::Stderr,
+                &format!("line {n}"),
+            );
+        }
+        let page = logs.read(&board, 0);
+        assert_eq!(page.lines.len(), flood);
+        assert_eq!(page.lines[flood - 1].message, format!("line {}", flood - 1));
+    }
+
+    #[test]
     fn runtime_logs_ring_caps_bytes_at_256_kb() {
         let logs = ExtensionLogs::new();
         let board = instance("acme.board");
@@ -2699,12 +2945,9 @@ mod tests {
             )
             .expect("a terminal");
 
-        let report = tokio::time::timeout(
-            PATIENCE,
-            shut_down_server(&state),
-        )
-        .await
-        .expect("the shutdown path ends");
+        let report = tokio::time::timeout(PATIENCE, shut_down_server(&state))
+            .await
+            .expect("the shutdown path ends");
 
         // The extension host went first (nothing ran: nothing to revoke),
         // then every agent connection and every terminal.

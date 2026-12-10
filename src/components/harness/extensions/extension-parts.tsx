@@ -2,15 +2,16 @@
 
 /**
  * The pieces the extension rows, the detail and the dialogs share: how a
- * source, a status, a runtime, a grant and a high-impact ability are worded,
- * and the blocks that list grants and grant changes.
+ * source, a status, the official center's word, a runtime, a grant and a
+ * high-impact ability are worded, and the blocks that list grants and grant
+ * changes.
  *
  * Extension text (titles, tool descriptions) is untrusted: it is rendered as
  * text only.
  */
 
 import { useCallback, useSyncExternalStore } from "react"
-import { Puzzle } from "lucide-react"
+import { Puzzle, ShieldAlert } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
@@ -32,7 +33,7 @@ import type {
   RuntimeMode,
   RuntimeState,
   SourceView,
-  SuspensionReason,
+  SrnStatus,
 } from "@/lib/extensions/types.gen"
 import { formatBytes } from "@/lib/harness/display"
 import { cn } from "@/lib/utils"
@@ -215,18 +216,26 @@ export function useExtensionLabels() {
     return null
   }
 
-  const suspension = (reason: SuspensionReason): string => {
-    switch (reason.kind) {
+  /** What the official center last said of an official extension's
+   *  revision (shown only: it never stops the extension). */
+  const srnStatus = (value: SrnStatus): string => {
+    switch (value.kind) {
+      case "notChecked":
+        return t("srnStatus.notChecked")
+      case "ok":
+        return t("srnStatus.ok")
       case "itemUnavailable":
-        return t("status.suspended.itemUnavailable")
+        return t("srnStatus.itemUnavailable")
       case "revisionWithdrawn":
-        return t("status.suspended.revisionWithdrawn")
+        return t("srnStatus.revisionWithdrawn")
       case "approvalWithdrawn":
-        return t("status.suspended.approvalWithdrawn")
+        return t("srnStatus.approvalWithdrawn")
+      case "consentMismatch":
+        return t("srnStatus.consentMismatch")
       case "advisory":
-        return t("status.suspended.advisory", { id: reason.id })
+        return t("srnStatus.advisory", { id: value.id })
       default:
-        return t("status.suspended.other")
+        return t("status.unknown")
     }
   }
 
@@ -274,10 +283,6 @@ export function useExtensionLabels() {
           : t("status.switching")
       case "stopping":
         return t("status.stopping")
-      case "suspended":
-        return suspension(value.reason)
-      case "tampered":
-        return t("status.tampered")
       case "needsNewerCodeg":
         return t("status.needsNewerCodeg", { required: value.required })
       case "unsupportedPlatform":
@@ -342,6 +347,7 @@ export function useExtensionLabels() {
     source,
     channel,
     review,
+    srnStatus,
     runtime,
     mode,
     status,
@@ -410,6 +416,35 @@ export function SourceLabel({
     <span className={cn("min-w-0", className)}>
       {labels.source(source)}
       {review ? ` · ${review}` : null}
+    </span>
+  )
+}
+
+/** Whether the official center's word on a revision is worth a mark: not
+ *  when it is fine or not heard yet. */
+export function srnStatusIsAbnormal(
+  status: SrnStatus | null | undefined
+): boolean {
+  return !!status && status.kind !== "ok" && status.kind !== "notChecked"
+}
+
+/** A small warning mark for what the official center said, only when it is
+ *  not normal; nothing for a self-installed extension. */
+export function SrnStatusMark({
+  status,
+}: {
+  status: SrnStatus | null | undefined
+}) {
+  const t = useTranslations("extensions.U1")
+  const labels = useExtensionLabels()
+  if (!status || !srnStatusIsAbnormal(status)) return null
+  const text = labels.srnStatus(status)
+  return (
+    <span
+      title={`${text} · ${t("srnStatus.shownOnly")}`}
+      className="inline-flex shrink-0 text-tone-warning"
+    >
+      <ShieldAlert role="img" aria-label={text} className="size-3" />
     </span>
   )
 }

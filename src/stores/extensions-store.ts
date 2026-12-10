@@ -20,6 +20,14 @@
  *   voids every request in flight.
  * - Only this store keeps contributions; components read it with selectors
  *   and never cache them.
+ * - Declarations and live parts are kept apart: `extensions` changes only
+ *   with a snapshot, an activation delta or the switch (and a snapshot
+ *   keeps an extension's object when its declarations are the same), so the
+ *   many mount points that list contributions do not re-render while an
+ *   extension pushes. What the pushes move (a panel's spec and state, the
+ *   status bar items, the nav badges) is in `panelStates`, `statusBars` and
+ *   `navBadges`; read it through {@link livePanelView}, {@link statusBarOf}
+ *   and {@link navBadgesOf}, never from the declarations' own copies.
  */
 
 import { useLocale } from "next-intl"
@@ -48,6 +56,7 @@ import {
   extensionIdOf,
   formatExtensionKey,
   isDevInstance,
+  panelKeyInstance,
   parsePanelKey,
 } from "@/lib/extensions/ids"
 import type {
@@ -87,6 +96,9 @@ export type ExtensionsPhase =
   /** The backend has no extension commands (an older codeg-server). */
   | "unsupported"
 
+/** The part of a panel its pushes (`panelPost`) move. */
+export type PanelLiveState = Pick<PanelView, "spec" | "state">
+
 export interface ExtensionsState {
   /** Mirror of the experimental switch, set by the sync hook. */
   enabled: boolean
@@ -97,8 +109,17 @@ export interface ExtensionsState {
   seq: number
   /** The activation table at `seq`: `null` = no current activation. */
   activations: ReadonlyMap<InstanceId, ActivationId | null>
-  /** Contributions by instance, deltas folded in. A new Map per change. */
+  /** Contributions by instance: the declarations, with the live parts as
+   *  of when they were read (stale since: see `panelStates`, `statusBars`,
+   *  `navBadges`). A new Map only when an extension's declarations or
+   *  activation change, or one comes or goes. */
   extensions: ReadonlyMap<InstanceId, ExtensionContributions>
+  /** Each panel's current spec and state, by panel key (`panelPost`). */
+  panelStates: ReadonlyMap<PanelKey, PanelLiveState>
+  /** Each extension's status bar items as they are now (`statusBar`). */
+  statusBars: ReadonlyMap<InstanceId, readonly StatusBarItem[]>
+  /** Each extension's nav badges as they are now (`navBadge`). */
+  navBadges: ReadonlyMap<InstanceId, readonly NavBadge[]>
   /** The last read's failure, cleared by the next success. */
   loadError: string | null
   /** The request number of the snapshot read the state waits for (0: none). */
@@ -138,6 +159,9 @@ function initialState(): Pick<
   | "seq"
   | "activations"
   | "extensions"
+  | "panelStates"
+  | "statusBars"
+  | "navBadges"
   | "loadError"
   | "request"
   | "pageTarget"
@@ -149,6 +173,9 @@ function initialState(): Pick<
     seq: 0,
     activations: new Map(),
     extensions: new Map(),
+    panelStates: new Map(),
+    statusBars: new Map(),
+    navBadges: new Map(),
     loadError: null,
     request: 0,
     pageTarget: null,
@@ -300,11 +327,10 @@ function turnOffForBackend(epoch: number): boolean {
  *  ask for them as a changed signal would, so it works even when that
  *  signal was missed, and coalesces with it when not. */
 function showFold(generation: string, folded: Folded): void {
-  useExtensionsStore.setState({
+  useExtensionsStore.setState((state) => ({
     seq: folded.seq,
-    activations: folded.activations,
-    extensions: folded.extensions,
-  })
+    ...keptCollections(state, folded),
+  }))
   if (folded.reloadedAt > 0) {
     useExtensionsStore
       .getState()
@@ -320,12 +346,74 @@ function failureText(error: unknown): string {
 // Folding deltas
 // ---------------------------------------------------------------------------
 
+/** The collections a fold or a snapshot writes. */
+type Collections = Pick<
+  ExtensionsState,
+  "activations" | "extensions" | "panelStates" | "statusBars" | "navBadges"
+>
+
 interface Folded {
   seq: number
   activations: Map<InstanceId, ActivationId | null>
   extensions: Map<InstanceId, ExtensionContributions>
+  panelStates: Map<PanelKey, PanelLiveState>
+  statusBars: Map<InstanceId, readonly StatusBarItem[]>
+  navBadges: Map<InstanceId, readonly NavBadge[]>
   /** The seq of the last `enabled`/`reloaded` delta folded in (0: none). */
   reloadedAt: number
+}
+
+/** `next`, or `previous` when it holds the same entries (values compared by
+ *  identity): a collection a change did not touch keeps its reference, so
+ *  its subscribers do not re-render. */
+function sameOr<K, V>(
+  previous: ReadonlyMap<K, V>,
+  next: ReadonlyMap<K, V>
+): ReadonlyMap<K, V> {
+  if (previous.size !== next.size) return next
+  for (const [key, value] of next) {
+    if (!previous.has(key) || previous.get(key) !== value) return next
+  }
+  return previous
+}
+
+/** The folded collections, each the state's own where it did not change. */
+function keptCollections(state: Collections, folded: Collections): Collections {
+  return {
+    activations: sameOr(state.activations, folded.activations),
+    extensions: sameOr(state.extensions, folded.extensions),
+    panelStates: sameOr(state.panelStates, folded.panelStates),
+    statusBars: sameOr(state.statusBars, folded.statusBars),
+    navBadges: sameOr(state.navBadges, folded.navBadges),
+  }
+}
+
+/** `previous` when it has the same content as `next` (a snapshot read again
+ *  with nothing new in it), else `next`. */
+function sameValue<T>(previous: T | undefined, next: T): T {
+  if (previous === undefined) return next
+  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next
+}
+
+const declarationPrints = new WeakMap<ExtensionContributions, string>()
+
+/** An extension's declarations as text: everything but the live parts. */
+function declarationPrint(extension: ExtensionContributions): string {
+  let print = declarationPrints.get(extension)
+  if (print === undefined) {
+    print = JSON.stringify({
+      ...extension,
+      panels: extension.panels.map(({ key, panel }) => ({ key, panel })),
+      statusBar: null,
+      navBadges: null,
+    })
+    declarationPrints.set(extension, print)
+  }
+  return print
+}
+
+function liveStateOf(view: PanelView): PanelLiveState {
+  return { spec: view.spec, state: view.state }
 }
 
 function replaceBy<T>(
@@ -338,16 +426,26 @@ function replaceBy<T>(
     : [...items, next]
 }
 
+/** Drops everything `instance` contributes. */
+function forgetInstance(target: Folded, instance: InstanceId): void {
+  target.activations.delete(instance)
+  target.extensions.delete(instance)
+  target.statusBars.delete(instance)
+  target.navBadges.delete(instance)
+  for (const key of [...target.panelStates.keys()]) {
+    if (panelKeyInstance(key) === instance) target.panelStates.delete(key)
+  }
+}
+
 /** Apply one delta (the next seq) to `target`. The activation table moves
  *  with activation deltas; any other delta applies only when its activation
- *  is the table's at this point. */
+ *  is the table's at this point, and writes only the live collections. */
 function foldDelta(target: Folded, delta: ContributionDelta): void {
   target.seq = delta.seq
   const { instance, change } = delta
   if (change.kind === "activation") {
     if (change.change === "invalidated") {
-      target.activations.delete(instance)
-      target.extensions.delete(instance)
+      forgetInstance(target, instance)
       return
     }
     const activation = change.activation ?? null
@@ -375,38 +473,40 @@ function foldDelta(target: Folded, delta: ContributionDelta): void {
   if (!current) return
   switch (change.kind) {
     case "panelPost": {
-      const panels = current.panels.map((view) => {
-        if (view.panel.id !== change.panel) return view
-        const next: PanelView = { ...view }
-        if (change.spec != null) next.spec = change.spec
-        if (change.state != null) next.state = change.state
-        return next
-      })
-      target.extensions.set(instance, { ...current, panels })
+      const view = current.panels.find(
+        (candidate) => candidate.panel.id === change.panel
+      )
+      if (!view) return
+      const next: PanelLiveState = {
+        ...(target.panelStates.get(view.key) ?? liveStateOf(view)),
+      }
+      if (change.spec != null) next.spec = change.spec
+      if (change.state != null) next.state = change.state
+      target.panelStates.set(view.key, next)
       return
     }
     case "statusBar": {
       const item = change.item
-      target.extensions.set(instance, {
-        ...current,
-        statusBar: replaceBy(
-          current.statusBar,
+      target.statusBars.set(
+        instance,
+        replaceBy(
+          statusBarOf(target, current),
           (existing) => existing.id === item.id,
           item
-        ),
-      })
+        )
+      )
       return
     }
     case "navBadge": {
       const badge = change.badge
-      target.extensions.set(instance, {
-        ...current,
-        navBadges: replaceBy(
-          current.navBadges,
+      target.navBadges.set(
+        instance,
+        replaceBy(
+          navBadgesOf(target, current),
           (existing) => existing.panel === badge.panel,
           badge
-        ),
-      })
+        )
+      )
       return
     }
     default:
@@ -417,13 +517,16 @@ function foldDelta(target: Folded, delta: ContributionDelta): void {
 
 /** `deltas` (consecutive, after `state.seq`) folded into new collections. */
 function fold(
-  state: Pick<ExtensionsState, "seq" | "activations" | "extensions">,
+  state: Pick<ExtensionsState, "seq"> & Collections,
   deltas: readonly ContributionDelta[]
 ): Folded {
   const target: Folded = {
     seq: state.seq,
     activations: new Map(state.activations),
     extensions: new Map(state.extensions),
+    panelStates: new Map(state.panelStates),
+    statusBars: new Map(state.statusBars),
+    navBadges: new Map(state.navBadges),
     reloadedAt: 0,
   }
   for (const delta of deltas) foldDelta(target, delta)
@@ -431,10 +534,13 @@ function fold(
 }
 
 /** `snapshot` with the deltas heard during its read that follow it in
- *  order folded on (it may be older than some of them). */
+ *  order folded on (it may be older than some of them). What it holds the
+ *  same as `shown` keeps `shown`'s objects: an extension whose declarations
+ *  did not change, a panel state, status bar or badges that did not move. */
 function stage(
   snapshot: ContributionSnapshot,
-  held: readonly ContributionDelta[]
+  held: readonly ContributionDelta[],
+  shown: Collections
 ): Folded {
   const target: Folded = {
     seq: snapshot.seq,
@@ -443,12 +549,41 @@ function stage(
         (entry) => [entry.instance, entry.activation] as const
       )
     ),
-    extensions: new Map<InstanceId, ExtensionContributions>(
-      snapshot.extensions.map(
-        (extension) => [extension.instance, extension] as const
-      )
-    ),
+    extensions: new Map(),
+    panelStates: new Map(),
+    statusBars: new Map(),
+    navBadges: new Map(),
     reloadedAt: 0,
+  }
+  for (const fresh of snapshot.extensions) {
+    const { instance } = fresh
+    const before = shown.extensions.get(instance)
+    target.extensions.set(
+      instance,
+      before && declarationPrint(before) === declarationPrint(fresh)
+        ? before
+        : fresh
+    )
+    target.statusBars.set(
+      instance,
+      sameValue<readonly StatusBarItem[]>(
+        shown.statusBars.get(instance),
+        fresh.statusBar
+      )
+    )
+    target.navBadges.set(
+      instance,
+      sameValue<readonly NavBadge[]>(
+        shown.navBadges.get(instance),
+        fresh.navBadges
+      )
+    )
+    for (const view of fresh.panels) {
+      target.panelStates.set(
+        view.key,
+        sameValue(shown.panelStates.get(view.key), liveStateOf(view))
+      )
+    }
   }
   const after = held
     .filter(
@@ -511,9 +646,9 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
       return
     }
     if (!current()) return
-    const staged = stage(snapshot, heldDeltas)
-    heldDeltas = []
     const live = get()
+    const staged = stage(snapshot, heldDeltas, live)
+    heldDeltas = []
     if (live.generation === snapshot.generation && staged.seq < live.seq) {
       // Older than what is shown even with the deltas heard meanwhile (some
       // were missed): showing it would undo them. Keep the state; read
@@ -526,8 +661,7 @@ export const useExtensionsStore = create<ExtensionsState>()((set, get) => ({
     set({
       generation: snapshot.generation,
       seq: staged.seq,
-      activations: staged.activations,
-      extensions: staged.extensions,
+      ...keptCollections(live, staged),
       request: 0,
       phase: "ready",
       loadError: null,
@@ -766,15 +900,17 @@ export function useExtensionsSync(): void {
 }
 
 /**
- * Tells the backend the language this window shows, whenever it changes and
- * after each reconnect (a restarted server knows none): with the language
- * set to "follow the system" only the interface knows it, and extensions are
- * told it (`initialize.locale`, `locale/changed`). Sent while extensions are
- * off too, so they start in it once turned on.
+ * Tells the backend the language this window shows while the extensions
+ * switch is on: on turning it on, whenever the language changes, and after
+ * each reconnect (a restarted server knows none). With the language set to
+ * "follow the system" only the interface knows it, and extensions are told
+ * it (`initialize.locale`, `locale/changed`). Off: nothing is sent.
  */
 export function useReportShownLocale(): void {
   const locale = useLocale()
+  const enabled = useExtensionsEnabled()
   useEffect(() => {
+    if (!enabled) return
     const report = () => {
       setExtensionsShownLocale(locale).catch((error: unknown) => {
         console.error(
@@ -786,7 +922,7 @@ export function useReportShownLocale(): void {
     report()
     const offReconnect = onTransportReconnect(report)
     return () => offReconnect?.()
-  }, [locale])
+  }, [locale, enabled])
 }
 
 /** The layout bridge for {@link useExtensionsSync} and
@@ -795,6 +931,59 @@ export function ExtensionsSync(): null {
   useExtensionsSync()
   useReportShownLocale()
   return null
+}
+
+// ---------------------------------------------------------------------------
+// Live parts: what pushes move, read over the declarations' own copies.
+// ---------------------------------------------------------------------------
+
+/** An extension's status bar items as they are now. */
+export function statusBarOf(
+  source: Pick<ExtensionsState, "statusBars">,
+  extension: ExtensionContributions
+): readonly StatusBarItem[] {
+  return source.statusBars.get(extension.instance) ?? extension.statusBar
+}
+
+/** An extension's nav badges as they are now. */
+export function navBadgesOf(
+  source: Pick<ExtensionsState, "navBadges">,
+  extension: ExtensionContributions
+): readonly NavBadge[] {
+  return source.navBadges.get(extension.instance) ?? extension.navBadges
+}
+
+/** `view` with its current spec and state (`live`: its `panelStates`
+ *  entry); `view` itself when they are the ones it has. */
+export function livePanelView(
+  view: PanelView,
+  live: PanelLiveState | undefined
+): PanelView {
+  if (!live || (live.spec === view.spec && live.state === view.state)) {
+    return view
+  }
+  return { ...view, spec: live.spec, state: live.state }
+}
+
+/** An extension with its live parts folded in (a new object each call: for
+ *  one-off reads and tests, never as a zustand selector). */
+export function selectLiveExtension(
+  state: Pick<
+    ExtensionsState,
+    "extensions" | "panelStates" | "statusBars" | "navBadges"
+  >,
+  instance: InstanceId
+): ExtensionContributions | undefined {
+  const extension = state.extensions.get(instance)
+  if (!extension) return undefined
+  return {
+    ...extension,
+    panels: extension.panels.map((view) =>
+      livePanelView(view, state.panelStates.get(view.key))
+    ),
+    statusBar: [...statusBarOf(state, extension)],
+    navBadges: [...navBadgesOf(state, extension)],
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -904,16 +1093,18 @@ export function selectPanelsFor(
   )
 }
 
-/** The sidebar navigation rows. */
+/** The sidebar navigation rows (`navBadges`: the store's, for the badges
+ *  as they are now). */
 export function selectNavEntries(
-  extensions: ReadonlyMap<InstanceId, ExtensionContributions>
+  extensions: ReadonlyMap<InstanceId, ExtensionContributions>,
+  navBadges: ReadonlyMap<InstanceId, readonly NavBadge[]> = new Map()
 ): ExtensionNavEntry[] {
   const rows: ExtensionNavEntry[] = []
   for (const extension of selectExtensionList(extensions)) {
     const view = extension.panels.find((panel) => panel.panel.nav != null)
     if (!view) continue
     const badge = view.panel.nav?.badge
-      ? (extension.navBadges.find(
+      ? (navBadgesOf({ navBadges }, extension).find(
           (candidate) =>
             candidate.panel === view.panel.id && candidate.count > 0
         ) ?? null)
@@ -923,12 +1114,14 @@ export function selectNavEntries(
   return rows
 }
 
-/** The visible status bar items (at most 3 per extension). */
+/** The visible status bar items (at most 3 per extension; `statusBars`:
+ *  the store's, for the items as they are now). */
 export function selectStatusBarItems(
-  extensions: ReadonlyMap<InstanceId, ExtensionContributions>
+  extensions: ReadonlyMap<InstanceId, ExtensionContributions>,
+  statusBars: ReadonlyMap<InstanceId, readonly StatusBarItem[]> = new Map()
 ): ExtensionStatusBarEntry[] {
   return selectExtensionList(extensions).flatMap((extension) =>
-    extension.statusBar
+    statusBarOf({ statusBars }, extension)
       .filter((item) => !item.hidden)
       .slice(0, MAX_STATUS_BAR_ITEMS_PER_EXTENSION)
       .map((item) => ({ extension, item }))

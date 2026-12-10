@@ -13858,19 +13858,22 @@
         "dev": "本機開發",
         "other": "來自 {kind}"
       },
+      "srnStatus": {
+        "label": "官方狀態",
+        "notChecked": "尚未檢查",
+        "ok": "正常",
+        "itemUnavailable": "官方已下架",
+        "revisionWithdrawn": "官方已撤回此修訂",
+        "approvalWithdrawn": "官方已撤回核准",
+        "consentMismatch": "權限與官方登記的不一致",
+        "advisory": "官方建議停用此修訂（公告 {id}）",
+        "shownOnly": "僅作提示：Codeg 不會因此停用它"
+      },
       "status": {
         "pendingCleanup": "正在清理…",
         "switching": "正在切換…",
         "switchingTo": "正在更新到 {version}…",
         "stopping": "正在停止…",
-        "suspended": {
-          "itemUnavailable": "官方已下架",
-          "revisionWithdrawn": "官方已撤回此修訂",
-          "approvalWithdrawn": "官方已撤回核准",
-          "advisory": "官方已暫停此修訂（公告 {id}）",
-          "other": "官方已暫停此修訂"
-        },
-        "tampered": "檔案被改動，請重新安裝",
         "needsNewerCodeg": "需要 Codeg {required}",
         "unsupportedPlatform": "不支援這個平台",
         "pausedForDevLink": "已暫停 · 本機開發連結中",
@@ -13998,12 +14001,7 @@
         "loadFailed": "讀取這個擴充失敗。",
         "source": "來源",
         "integrity": {
-          "label": "狀態",
-          "treeHash": "樹雜湊 {hash}",
-          "devShort": "資料夾隨時在變",
-          "intactShort": "一致",
-          "tamperedShort": "已被改動",
-          "notCheckedShort": "不檢查"
+          "treeHash": "樹雜湊 {hash}"
         },
         "updates": {
           "checking": "正在檢查…",
@@ -14283,8 +14281,6 @@
         "unknown": "未知",
         "disabled": "已停用",
         "needsSettings": "待設定",
-        "tampered": "已被改動",
-        "suspended": "已暫停",
         "needsNewerCodeg": "需更新 Codeg",
         "unsupported": "不支援",
         "paused": "已暫停",

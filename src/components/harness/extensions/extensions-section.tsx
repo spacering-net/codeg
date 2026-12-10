@@ -61,6 +61,7 @@ import { ExtensionDetailPane } from "./extension-detail"
 import { ExtensionDialogs } from "./extension-dialogs"
 import { ExtensionRow } from "./extension-row"
 import {
+  coalesceInstallsChanged,
   EXTENSIONS_LIST,
   EXTENSIONS_QUERY,
   EXTENSIONS_SELECTED,
@@ -135,17 +136,21 @@ function ListSkeleton() {
 }
 
 /** Keeps the list current while the section is on show: once on opening,
- *  on every `extensions://installs-changed`, and after a reconnect (events
- *  sent while the stream was down are lost). */
+ *  once per burst of `extensions://installs-changed`
+ *  (`coalesceInstallsChanged`), and after a reconnect (events sent while
+ *  the stream was down are lost). */
 function useExtensionsSync() {
   const { slots } = useHarnessView()
   useEffect(() => {
     reloadExtensionsView(slots)
     let disposed = false
     let unsubscribe: (() => void) | null = null
+    const changed = coalesceInstallsChanged((instance) =>
+      reloadExtensionsView(slots, instance)
+    )
     void subscribeSafely(() =>
       onInstallsChanged((payload) => {
-        reloadExtensionsView(slots, payload?.instance ?? null)
+        changed.cue(payload?.instance ?? null)
       })
     ).then((off) => {
       if (disposed) off?.()
@@ -159,6 +164,7 @@ function useExtensionsSync() {
     }
     return () => {
       disposed = true
+      changed.cancel()
       unsubscribe?.()
       offReconnect?.()
     }

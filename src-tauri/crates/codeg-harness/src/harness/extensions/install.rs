@@ -12,8 +12,9 @@
 //!    `cli_wire::PREVIEW_TTL_MS`.
 //! 2. [`confirm`] (steps 4–8): commits exactly the staged bytes, never a new
 //!    download. Checks, in this order: the preview still exists; the
-//!    consent sent equals the staged fingerprint (official channel: and
-//!    SRN's fresh `consentSha256` and approval, three-way); a movable spec
+//!    consent sent equals the staged fingerprint (an official revision's
+//!    approval and `consentSha256` were checked against SRN when it was
+//!    staged, and are not asked again); a movable spec
 //!    re-resolves to the same thing; switch ownership of the id
 //!    (`transition::acquire`); under `extensions.lock` the record is still
 //!    the expected generation and a pending cleanup is replayed first; the
@@ -39,8 +40,8 @@ use codeg_extension::cli_wire::{
 use codeg_extension::grants::{consent_sha256, diff_grants};
 use codeg_extension::ids::{ConsentSha256, ContentSha256, InstanceId, RecordGeneration};
 use codeg_extension::install::{
-    now_ms, official_consent_agrees, InstallChannel, InstallRecord, ResolvedSource, SourceContext,
-    SourceKind, SourceProvenance, SourceSpec, StagedPackage,
+    now_ms, InstallChannel, InstallRecord, ResolvedSource, SourceContext, SourceKind,
+    SourceProvenance, SourceSpec, StagedPackage,
 };
 use codeg_extension::layout::{new_op_id, ExtensionsLayout};
 use codeg_extension::manifest::{AgentDistribution, PackageRules};
@@ -48,8 +49,6 @@ use codeg_extension::runtime::{ActivationSpec, LaunchSettings, Revision, RevokeR
 use codeg_extension::tree_hash::{digest_tree, ExecutableBits};
 use serde_json::Map;
 use tokio_util::sync::CancellationToken;
-
-use crate::harness::types::{Installed, ItemStatus, VersionStatus};
 
 use super::eligibility::Ineligible;
 use super::secrets_index::{self, SecretBackend};
@@ -437,13 +436,12 @@ pub async fn confirm(
             // (it may have drained the running revision), a dropped request
             // does not stop it half-way; it finishes or rolls back.
             let owner = Arc::clone(ctx);
-            let consent = consent.clone();
             let task = tokio::spawn(async move {
                 let _admitted = admitted;
                 // Step 8: the staging directory goes on every outcome (after
                 // a successful move it holds nothing any more).
                 let staging = StagingGuard::new(&owner, pending.staging.clone(), None);
-                let result = commit(&owner, pending, &consent).await;
+                let result = commit(&owner, pending).await;
                 staging.discard().await;
                 result
             });
@@ -458,7 +456,6 @@ pub async fn confirm(
 async fn commit(
     ctx: &Arc<ExtensionsCtx>,
     pending: PendingPreview,
-    consent: &ConsentSha256,
 ) -> Result<InstallConfirmResponse, InstallError> {
     let id = pending.staged.manifest.id.clone();
     let instance = InstanceId::installed(id.clone());
@@ -510,9 +507,6 @@ async fn commit(
             }
         }
     }
-    if pending.spec.channel() == InstallChannel::Official {
-        official_check(ctx, &pending, consent).await?;
-    }
     let op = match pending.change {
         None | Some(ExistingChange::Reinstall) => SwitchOp::Install,
         Some(ExistingChange::Update) => SwitchOp::Update,
@@ -523,7 +517,7 @@ async fn commit(
     // for the instance while nothing of it is current, for the hooks the
     // staged manifest declares and its grants allow. Only when it is meant
     // to run afterwards (a fresh install, or an enabled record without a
-    // stop intent; the switch lifts a suspension): an update of a disabled
+    // stop intent): an update of a disabled
     // or stopping extension starts nothing, and its policy must not stop
     // anything meanwhile.
     let runs = match store::load_records(ctx).await {
@@ -638,7 +632,6 @@ async fn place(
             auto_answer_permissions: true,
             open_url_origins: Default::default(),
             stop_intent: None,
-            suspension: None,
             settings: None,
             settings_repair: None,
             previous: None,
@@ -754,69 +747,6 @@ async fn reinstall_replaces(
         return Err(InstallError::RecordChanged { id });
     }
     Ok(!intact)
-}
-
-/// The official channel's three-way check at confirm: a fresh `/resolve`
-/// of the item and revision must vouch for it (listed, revision `ok`, no
-/// disabling advisory), its `consentSha256` must equal the computed and
-/// the confirmed one, and a code revision must be approved.
-async fn official_check(
-    ctx: &Arc<ExtensionsCtx>,
-    pending: &PendingPreview,
-    consent: &ConsentSha256,
-) -> Result<(), InstallError> {
-    let instance = pending.staged.manifest.id.to_string();
-    let refuse = |message: String| InstallError::NotEligible {
-        instance: instance.clone(),
-        message,
-    };
-    let ResolvedSource::Srn {
-        item_id, revision, ..
-    } = &pending.staged.resolved
-    else {
-        return Err(refuse("the package is not an SRN revision".to_owned()));
-    };
-    let asked = Installed {
-        id: item_id.clone(),
-        revision: *revision,
-    };
-    let answers = (ctx.harness)()
-        .resolve(std::slice::from_ref(&asked))
-        .await
-        .map_err(|error| refuse(error.to_string()))?;
-    let Some(resolved) = answers.into_iter().next() else {
-        return Err(refuse("SRN gave no answer".to_owned()));
-    };
-    let state = resolved
-        .installed
-        .as_ref()
-        .filter(|state| state.revision == *revision);
-    let listed = matches!(resolved.status, ItemStatus::Public | ItemStatus::Listed)
-        && state.is_some_and(|state| state.status == VersionStatus::Ok)
-        && !resolved
-            .advisories
-            .iter()
-            .any(|advisory| advisory.disables(*revision));
-    if !listed {
-        return Err(refuse("SRN does not offer this revision now".to_owned()));
-    }
-    let extension = state.and_then(|state| state.extension.as_ref());
-    let agreed = extension.is_some_and(|extension| {
-        official_consent_agrees(extension, &pending.staged.consent_sha256, consent)
-    });
-    if !agreed {
-        return Err(refuse(
-            "SRN's consent fingerprint is not the one computed and confirmed".to_owned(),
-        ));
-    }
-    let approved =
-        !pending.staged.grants.is_code() || extension.is_some_and(|extension| extension.approved);
-    if !approved {
-        return Err(refuse(
-            "a maintainer has not approved this revision".to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 /// Removes a staging directory (best effort: startup recovery empties
@@ -1096,9 +1026,7 @@ mod tests {
     };
     use serde_json::{json, Value};
 
-    use super::super::transition::test_kit::{
-        field, id, instance, vouching, with_settings, Kit, Options,
-    };
+    use super::super::transition::test_kit::{field, id, instance, with_settings, Kit, Options};
     use super::*;
     use crate::harness::test_support::{Site, DEFAULT_ITEM_ID};
 
@@ -1217,9 +1145,14 @@ mod tests {
             assert_eq!(mode & 0o777, 0o755, "{path}");
             assert!(!record.executables.contains(*path), "{path}");
         }
-        assert_eq!(
-            super::super::eligibility::verify_files(kit.layout(), &record).expect("verify"),
-            None,
+        assert!(
+            store::revision_intact(
+                kit.layout(),
+                &record.id,
+                &record.content_sha256,
+                &record.executables
+            )
+            .expect("hash"),
             "the files are still the ones installed"
         );
     }
@@ -1722,8 +1655,10 @@ mod tests {
             .expect("unknown ids are fine");
     }
 
+    // The official revision's approval and consent were checked when it was
+    // staged: the confirm asks SRN nothing, and works while it is down.
     #[tokio::test]
-    async fn install_official_requires_three_way_consent() {
+    async fn install_official_confirm_asks_srn_nothing() {
         let site = Site::start().await;
         let kit = Kit::with(Options {
             harness_origin: Some(site.origin.clone()),
@@ -1745,39 +1680,19 @@ mod tests {
         };
         kit.sources
             .serve(FakePackage::new(spec.clone(), resolved, &dir));
-        let says = |value: Value| {
-            site.catalog
-                .lock()
-                .expect("catalog")
-                .resolved
-                .insert(3, value);
-        };
+        site.catalog.lock().expect("catalog").resolve_missing = true;
 
-        let preview = kit.preview(spec.clone()).await;
-        let consent = preview.preview.consent_sha256.clone();
+        let preview = kit.preview(spec).await;
         assert!(preview.preview.source.official);
-        for refusal in [
-            vouching(3, &consent, false),
-            vouching(3, &ConsentSha256::new("f".repeat(64)).expect("hex"), true),
-        ] {
-            says(refusal);
-            let preview = kit.preview(spec.clone()).await;
-            let refused = kit
-                .installer
-                .confirm_install(&preview.preview_id, &consent)
-                .await;
-            assert!(
-                matches!(refused, Err(InstallError::NotEligible { .. })),
-                "{refused:?}"
-            );
-            assert!(kit.records().get(&id("acme.board")).is_none());
-        }
-        says(vouching(3, &consent, true));
         kit.installer
-            .confirm_install(&preview.preview_id, &consent)
+            .confirm_install(&preview.preview_id, &preview.preview.consent_sha256)
             .await
-            .expect("three-way agreement");
+            .expect("installed with SRN unreachable");
         assert_eq!(kit.record("acme.board").channel(), InstallChannel::Official);
+        assert!(site
+            .seen()
+            .iter()
+            .all(|(_, path)| !path.ends_with("/resolve")));
     }
 
     #[tokio::test]

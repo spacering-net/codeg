@@ -32,7 +32,9 @@ export function useExtensionUiEnabled(): boolean {
 /**
  * The contributions while the switch is on, else `null`: the one store read
  * a mount point that lists contributions makes. While the switch is off it
- * changes only with the switch, so nothing else re-renders the mount point.
+ * changes only with the switch, so nothing else re-renders the mount point;
+ * while it is on, only with the declarations (not with what extensions push:
+ * read that through the store's live parts, `statusBarOf` and the like).
  */
 export function useEnabledExtensions(): ReadonlyMap<
   InstanceId,

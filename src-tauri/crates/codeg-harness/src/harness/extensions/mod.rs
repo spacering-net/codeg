@@ -18,11 +18,11 @@
 //! | [`store`] | `extensions.lock`, `records.json`, revision directories, settings snapshot files, staging, trash, startup recovery | I0 |
 //! | [`install`] | preview (§10.3 steps 1–3), confirm (steps 4–8), the preview table | I0 |
 //! | [`transition`] | switch ownership per instance, the activation entry point, stop intents, enable / disable / uninstall / restart, the revision switch (step 7), startup and shutdown | I0 |
-//! | [`eligibility`] | the checks before any code runs: record, files, consent, SRN, settings, platform | I0 |
+//! | [`eligibility`] | the checks before any code runs: record, manifest, host and platform, settings | I0 |
 //! | [`settings`] | `SettingsAccess`, settings snapshots, the migration of §3.2 | I0 |
 //! | [`secrets_index`] | where secret values live ([`SecretBackend`]), the secret key index and the uninstall cleanup log | I0 |
 //! | [`backup`] | `ExtensionsBackup` for stream BK | I0 |
-//! | [`guard`] | official channel: suspension, withdrawn approval, late answers | I0 |
+//! | [`srn_status`] | official channel: which installs to ask SRN about, and what its kept answers say (shown only) | I0 |
 //! | [`dev_link`] | local development links (`dev:<id>`), reload requests | I0 |
 //! | [`update`] | update checks and update previews | I0 |
 //! | [`view`] | list rows, the detail page, the one status of a row | I0 |
@@ -41,7 +41,6 @@
 //!        ─► transition::activate ─► eligibility ─► settings::launch_settings ─► ExtensionLifecycle::start
 //!        ─► transition::startup ─► store::recover, transition::replay_stop_intents,
 //!                                   secrets_index::replay_all, transition::activate (each enabled)
-//!        ─► guard::enforce ─► transition (take_over, write_stop_intent, deactivate)
 //!        ─► dev_link ─► eligibility::check_dev, transition (acquire / take_over, activate, deactivate)
 //!        ─► update ─► sources (check_update), install::preview
 //!        ─► settings (InstallerSettings) ─► store, secrets_index, transition (switch ownership)
@@ -61,7 +60,7 @@
 //! - **Switch ownership** ([`transition::acquire`]): in memory, per
 //!   instance. One state switch at a time per extension (install, update,
 //!   source replacement, enable, restart, development link, reload, settings
-//!   repair). A stop (disable, uninstall, unlink, suspension) takes it over:
+//!   repair). A stop (disable, uninstall, unlink) takes it over:
 //!   the running switch's `SwitchToken` is revoked and the switch gives up.
 //!   Held across awaits (the token is the proof), never across a lock wait
 //!   of `extensions.lock` in the other order.
@@ -69,11 +68,11 @@
 pub mod backup;
 pub mod dev_link;
 pub mod eligibility;
-pub mod guard;
 pub mod install;
 pub mod secrets_index;
 pub mod settings;
 pub mod sources;
+pub mod srn_status;
 pub mod store;
 pub mod transition;
 pub mod update;
@@ -115,10 +114,10 @@ use crate::harness::Harness;
 use crate::web::event_bridge::EventEmitter;
 
 pub use backup::ExtensionsBackupStore;
-pub use guard::{GuardAction, SrnAnswer};
 pub use secrets_index::{default_secret_backend, SecretBackend, SecretBackendError};
 pub use settings::InstallerSettings;
 pub use sources::{Sources, StandardSources};
+pub use srn_status::SrnAnswer;
 pub use transition::StartupReport;
 
 /// How long a write waits for `extensions.lock` before answering "busy".
@@ -147,7 +146,7 @@ pub struct InstallerDeps {
     pub db: DatabaseConnection,
     /// Where `extensions://installs-changed` goes.
     pub emitter: EventEmitter,
-    /// The SRN catalog client (official channel: resolve, eligibility, guard).
+    /// The SRN catalog client (official channel: preview and download).
     pub harness: HarnessFactory,
     /// The lifecycle coordinator (stream R1); the installer drives it.
     pub lifecycle: Arc<dyn ExtensionLifecycle>,
@@ -534,21 +533,7 @@ impl ExtensionInstaller {
     /// The official installs to ask `/resolve` about (item id and revision),
     /// for the Harness update check (`harness/updates`, D30). No lock.
     pub async fn official_installs(&self) -> Result<Vec<Installed>, InstallError> {
-        guard::official_items(&self.ctx).await
-    }
-
-    /// The guard (official channel only, plan §10.3 "guard"): applies fresh
-    /// `/resolve` answers. Suspends only when an answer says so plainly
-    /// (item unavailable, revision withdrawn, approval withdrawn, a disabling
-    /// advisory); an unclear answer does nothing. A late answer applies only
-    /// when, under `extensions.lock`, the record is still official with the
-    /// same item and revision. The suspension intent is written before the
-    /// activation is drained.
-    pub async fn apply_srn_answers(
-        &self,
-        answers: &[SrnAnswer],
-    ) -> Result<Vec<GuardAction>, InstallError> {
-        guard::enforce(&self.ctx, answers).await
+        srn_status::official_items(&self.ctx).await
     }
 
     // ── Settings ───────────────────────────────────────────────────────
@@ -789,8 +774,8 @@ pub enum InstallError {
         /// The extension.
         id: ExtensionId,
     },
-    /// The eligibility check refused (official channel at confirm, tampered
-    /// files on restart, …).
+    /// The eligibility check refused (staged files changed since the
+    /// preview, …).
     #[error("{instance} cannot run: {message}")]
     NotEligible {
         /// The instance.

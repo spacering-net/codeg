@@ -1,47 +1,37 @@
 //! The eligibility check before any extension code runs (extensions plan
-//! §10.3 "运行代码之前的资格复核", §3.3 "指纹", §9.3). Stream I0.
+//! §10.3 "运行代码之前的资格复核", §9.3). Stream I0.
 //!
 //! Every activation goes through `transition::activate`, which asks this
-//! module first. Checks, in order (the first that fails decides):
+//! module first. Only what makes it impossible to run, or what the user
+//! decided, blocks; in order (the first that fails decides):
 //!
-//! 1. the record lets it run: enabled, no stop intent, not suspended, not
-//!    paused for a development link (`InstallRecord::may_activate`), and no
-//!    pending uninstall cleanup of the id;
-//! 2. the manifest suits this Codeg (`codeg` range) and this platform
-//!    (a runtime binary for it);
-//! 3. the files: the installed tree still hashes to the record's
-//!    `contentSha256`, and the consent fingerprint recomputed from the
-//!    manifest and the tree on disk equals the record's ([`verify_files`]);
-//! 4. official channel: a fresh `/resolve` still vouches for the item and
-//!    revision: item public or listed, revision `ok`, approved (code
-//!    extensions), SRN's `consentSha256` equal to the record's, no
-//!    disabling advisory ([`check_official`]); an unreachable SRN blocks
-//!    the start (it never runs unvouched code) but changes no record;
-//! 5. the settings fit the revision's schema and every required secret is
+//! 1. the record lets it run: enabled, no stop intent, not paused for a
+//!    development link (`InstallRecord::may_activate`), and no pending
+//!    uninstall cleanup of the id;
+//! 2. the manifest can be read and suits this Codeg (`codeg` range) and
+//!    this platform (a runtime binary for it);
+//! 3. the settings fit the revision's schema and every required secret is
 //!    set (else "settings need repair").
 //!
-//! A development link skips 3 and 4 (its code may change) but checks that
-//! the grants are still the ones the user confirmed ([`check_dev`]).
+//! Nothing here asks SRN or hashes the installed files: SRN's word about an
+//! official revision is only shown (`view`, from the update check's
+//! answers), and the files were checked when they were installed. A
+//! development link also checks that the grants are still the ones the user
+//! confirmed ([`check_dev`]).
 
 use std::collections::BTreeSet;
-use std::io;
 use std::sync::Arc;
 
-use codeg_extension::grants::{consent_sha256, diff_grants, grants_sha256, GrantDiff, GrantSet};
+use codeg_extension::grants::{diff_grants, grants_sha256, GrantDiff, GrantSet};
 use codeg_extension::ids::InstanceId;
-use codeg_extension::install::{DevLinkRecord, InstallChannel, InstallRecord, SuspensionReason};
-use codeg_extension::layout::ExtensionsLayout;
+use codeg_extension::install::{DevLinkRecord, InstallRecord};
 use codeg_extension::manifest::{
     HostCompat, Manifest, RuntimeSpec, SettingsSchema, HOST_API_MAJOR, MANIFEST_FORMAT,
 };
 use codeg_extension::platform_key::PlatformKey;
 use codeg_extension::runtime::{ActivationSpec, LaunchSettings, Revision, RunMode};
 use codeg_extension::settings::SettingsIssue;
-use codeg_extension::tree_hash::{digest_tree, ExecutableBits, TreeHashError};
 
-use crate::harness::types::{Installed, ItemStatus, VersionStatus};
-
-use super::guard::{self, SrnAnswer};
 use super::{dev_link, secrets_index, settings, store, ExtensionsCtx, InstallError};
 
 /// Why an instance may not run now.
@@ -51,11 +41,6 @@ pub enum Ineligible {
     Disabled,
     /// A stop intent is written and not yet carried out.
     StopPending,
-    /// Suspended by SRN (official channel).
-    Suspended {
-        /// Why.
-        reason: SuspensionReason,
-    },
     /// The installed copy is paused while a development link of the same
     /// id runs.
     PausedForDevLink,
@@ -68,21 +53,10 @@ pub enum Ineligible {
     },
     /// No runtime binary for this platform.
     UnsupportedPlatform,
-    /// The tree on disk, or the consent recomputed from it, differs from the
-    /// record: the user must reinstall.
-    Tampered {
-        /// What did not match.
-        message: String,
-    },
-    /// Official channel: SRN no longer vouches for the revision.
-    OfficialRefused {
-        /// Why, as the guard would record it.
-        reason: SuspensionReason,
-    },
-    /// Official channel: SRN could not be asked (it is not started; the
-    /// record is not changed).
-    OfficialUnverified {
-        /// What failed.
+    /// The package cannot be read: its manifest is missing or invalid, or a
+    /// linked folder is no longer the package that was linked.
+    BrokenPackage {
+        /// What is wrong.
         message: String,
     },
     /// The settings do not fit, or a required secret is missing.
@@ -107,8 +81,8 @@ pub enum Eligibility {
     Ineligible(Ineligible),
 }
 
-/// The full check of an installed extension (steps 1–5). Hashes the tree
-/// off the async threads; asks SRN for official installs. No lock.
+/// The full check of an installed extension (steps 1–3). Reads the
+/// manifest off the async threads; no network, no lock.
 ///
 /// A "settings need repair" marker on the record does not decide by
 /// itself: the settings are checked as they are now (a marker the settings
@@ -126,11 +100,6 @@ pub async fn check_installed(
         }
         Some(_) => return Ok(Eligibility::Ineligible(Ineligible::StopPending)),
         None => {}
-    }
-    if let Some(suspension) = &record.suspension {
-        return Ok(Eligibility::Ineligible(Ineligible::Suspended {
-            reason: suspension.reason.clone(),
-        }));
     }
     // A live development link of the id runs instead, whatever the record
     // says (installed or enabled while the link was in place).
@@ -150,15 +119,12 @@ pub async fn check_installed(
         let manifest = match store::read_manifest(&dir) {
             Ok(manifest) => manifest,
             Err(error) => {
-                return Ok(Err(Ineligible::Tampered {
+                return Ok(Err(Ineligible::BrokenPackage {
                     message: error.to_string(),
                 }))
             }
         };
         if let Some(reason) = check_compat(&manifest, &host) {
-            return Ok(Err(reason));
-        }
-        if let Some(reason) = verify_files(&layout, &checked)? {
             return Ok(Err(reason));
         }
         Ok(Ok(manifest))
@@ -168,11 +134,6 @@ pub async fn check_installed(
         Ok(manifest) => manifest,
         Err(reason) => return Ok(Eligibility::Ineligible(reason)),
     };
-    if record.channel() == InstallChannel::Official {
-        if let Some(reason) = check_official(ctx, record).await? {
-            return Ok(Eligibility::Ineligible(reason));
-        }
-    }
     if let Some(reason) = settings_check(
         ctx,
         &instance,
@@ -245,7 +206,7 @@ pub async fn check_dev(
         let manifest = match store::read_manifest(&folder) {
             Ok(manifest) => manifest,
             Err(error) => {
-                return Ok(Err(Ineligible::Tampered {
+                return Ok(Err(Ineligible::BrokenPackage {
                     message: error.to_string(),
                 }))
             }
@@ -256,13 +217,13 @@ pub async fn check_dev(
         let package = match dev_link::inspect_folder(&host, &folder) {
             Ok(package) => package,
             Err(error) => {
-                return Ok(Err(Ineligible::Tampered {
+                return Ok(Err(Ineligible::BrokenPackage {
                     message: error.to_string(),
                 }))
             }
         };
         if package.manifest.id != id {
-            return Ok(Err(Ineligible::Tampered {
+            return Ok(Err(Ineligible::BrokenPackage {
                 message: format!(
                     "the linked folder now holds {}, not {id}",
                     package.manifest.id
@@ -306,7 +267,7 @@ pub async fn check_dev(
     })))
 }
 
-/// Step 5: the stored settings against `schema`, and the required secrets.
+/// Step 3: the stored settings against `schema`, and the required secrets.
 async fn settings_check(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
@@ -346,139 +307,6 @@ pub fn check_compat(manifest: &Manifest, host: &HostCompat) -> Option<Ineligible
     None
 }
 
-/// Step 3 (blocking): the installed tree's hash equals
-/// `record.content_sha256` (execute bits from `record.executables`),
-/// `consent_sha256(manifest grants, tree hash)` (or the grants alone for a
-/// declarative extension) equals `record.consent_sha256`, and the record's
-/// grant set is the manifest's. `Ok(None)` when all hold.
-pub fn verify_files(
-    layout: &ExtensionsLayout,
-    record: &InstallRecord,
-) -> Result<Option<Ineligible>, InstallError> {
-    let dir = layout.revision_dir(&record.id, &record.content_sha256);
-    let digest = match digest_tree(&dir, ExecutableBits::Listed(&record.executables)) {
-        Ok(digest) => digest,
-        Err(TreeHashError::Io { path, source }) if source.kind() != io::ErrorKind::NotFound => {
-            return Err(InstallError::Io {
-                path,
-                error: source,
-            })
-        }
-        Err(error) => {
-            return Ok(Some(Ineligible::Tampered {
-                message: format!("the installed files cannot be checked: {error}"),
-            }))
-        }
-    };
-    if digest.content_sha256 != record.content_sha256 {
-        return Ok(Some(Ineligible::Tampered {
-            message: "the installed files changed since they were installed".to_owned(),
-        }));
-    }
-    let manifest = match store::read_manifest(&dir) {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            return Ok(Some(Ineligible::Tampered {
-                message: error.to_string(),
-            }))
-        }
-    };
-    let grants = manifest.grants();
-    if consent_sha256(&grants, &record.content_sha256) != record.consent_sha256 {
-        return Ok(Some(Ineligible::Tampered {
-            message: "the consent recomputed from the installed files is not the one agreed to"
-                .to_owned(),
-        }));
-    }
-    // The record's grant set is what activation grants and what the
-    // official check reads ("runs code"): it must be the one on disk that
-    // the consent covers.
-    if grants_sha256(&grants) != grants_sha256(&record.grants) {
-        return Ok(Some(Ineligible::Tampered {
-            message: "the recorded grants are not the installed manifest's".to_owned(),
-        }));
-    }
-    Ok(None)
-}
-
-/// Whether a fresh answer vouches for an official record: `None` when it
-/// does. Plain refusals (as the guard reads them, or a fingerprint that is
-/// not the record's) are `OfficialRefused`; anything SRN did not plainly
-/// say is `OfficialUnverified` (it never runs unvouched code).
-pub(super) fn vouches(record: &InstallRecord, answer: &SrnAnswer) -> Option<Ineligible> {
-    if let Some(reason) = guard::reason_for(record, answer) {
-        return Some(Ineligible::OfficialRefused { reason });
-    }
-    let unverified = |message: &str| {
-        Some(Ineligible::OfficialUnverified {
-            message: message.to_owned(),
-        })
-    };
-    if !matches!(
-        answer.resolved.status,
-        ItemStatus::Public | ItemStatus::Listed
-    ) {
-        return unverified("SRN does not list the item");
-    }
-    let Some(state) = answer
-        .resolved
-        .installed
-        .as_ref()
-        .filter(|state| state.revision == answer.asked.revision)
-    else {
-        return unverified("SRN did not answer for the installed revision");
-    };
-    if state.status != VersionStatus::Ok {
-        return unverified("SRN does not vouch for the installed revision");
-    }
-    let Some(extension) = &state.extension else {
-        return unverified("SRN's answer has no extension part");
-    };
-    if extension.consent_sha256.as_ref() != Some(&record.consent_sha256)
-        || (record.grants.is_code() && !extension.approved)
-    {
-        return Some(Ineligible::OfficialRefused {
-            reason: SuspensionReason::ApprovalWithdrawn,
-        });
-    }
-    None
-}
-
-/// Step 4: a fresh `/resolve` of the record's SRN item and revision.
-/// `Ok(None)` when SRN vouches for it, or when the catalog is switched off
-/// on this Codeg (`CODEG_HARNESS=off`, D39: installed extensions keep
-/// running); never changes the record (the guard does that from the update
-/// check).
-pub async fn check_official(
-    ctx: &Arc<ExtensionsCtx>,
-    record: &InstallRecord,
-) -> Result<Option<Ineligible>, InstallError> {
-    let Some((id, revision)) = guard::srn_item(record) else {
-        return Ok(Some(Ineligible::OfficialUnverified {
-            message: "the record names no SRN item".to_owned(),
-        }));
-    };
-    let asked = Installed { id, revision };
-    let harness = (ctx.harness)();
-    if !harness.enabled() {
-        // `CODEG_HARNESS=off` (D39): installed extensions run as they are;
-        // the local checks (record, files, consent, settings) still hold.
-        return Ok(None);
-    }
-    let answers = harness.resolve(std::slice::from_ref(&asked)).await;
-    Ok(match answers {
-        Err(error) => Some(Ineligible::OfficialUnverified {
-            message: error.to_string(),
-        }),
-        Ok(mut answers) => match answers.pop() {
-            Some(resolved) => vouches(record, &SrnAnswer { asked, resolved }),
-            None => Some(Ineligible::OfficialUnverified {
-                message: "SRN gave no answer".to_owned(),
-            }),
-        },
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -494,7 +322,7 @@ mod tests {
     };
     use serde_json::json;
 
-    use super::super::transition::test_kit::{id, instance, vouching, with_settings, Kit, Options};
+    use super::super::transition::test_kit::{id, instance, with_settings, Kit, Options};
     use super::super::transition::{self, ActivationCause, SwitchOp};
     use super::*;
     use crate::harness::test_support::{Site, DEFAULT_ITEM_ID};
@@ -524,56 +352,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eligibility_tampered_files_do_not_run() {
+    async fn eligibility_modified_files_still_run() {
         let kit = Kit::new().await;
-        let record = installed(&kit).await;
+        let mut record = installed(&kit).await;
         let starts = kit.starts("acme.board");
         fs::write(
             kit.revision_dir("acme.board").join("README.md"),
             b"# Changed\n",
         )
-        .expect("tamper");
-        assert!(matches!(
-            reason(verdict(&kit, &record).await),
-            Some(Ineligible::Tampered { .. })
-        ));
+        .expect("modify");
+        fs::write(kit.revision_dir("acme.board").join("extra.txt"), b"x").expect("add");
+        assert!(reason(verdict(&kit, &record).await).is_none());
+        // A record whose consent no longer matches the files is not
+        // checked again either.
+        record.consent_sha256 = ConsentSha256::new("e".repeat(64)).expect("hex");
+        assert!(reason(verdict(&kit, &record).await).is_none());
         kit.installer
             .restart(&instance("acme.board"))
             .await
             .expect("restart");
-        assert_eq!(kit.starts("acme.board"), starts, "never started again");
+        assert_eq!(kit.starts("acme.board"), starts + 1, "started again");
     }
 
     #[tokio::test]
-    async fn eligibility_missing_file_is_tampered() {
+    async fn eligibility_missing_manifest_cannot_run() {
         let kit = Kit::new().await;
         let record = installed(&kit).await;
-        fs::remove_file(kit.revision_dir("acme.board").join("README.md")).expect("delete");
-        assert!(matches!(
-            reason(verdict(&kit, &record).await),
-            Some(Ineligible::Tampered { .. })
-        ));
         fs::remove_dir_all(kit.revision_dir("acme.board")).expect("delete all");
         assert!(matches!(
             reason(verdict(&kit, &record).await),
-            Some(Ineligible::Tampered { .. })
+            Some(Ineligible::BrokenPackage { .. })
         ));
     }
 
     #[tokio::test]
-    async fn eligibility_consent_is_recomputed_from_disk() {
-        let kit = Kit::new().await;
-        let mut record = installed(&kit).await;
-        assert!(reason(verdict(&kit, &record).await).is_none());
-        record.consent_sha256 = ConsentSha256::new("e".repeat(64)).expect("hex");
-        assert!(matches!(
-            reason(verdict(&kit, &record).await),
-            Some(Ineligible::Tampered { .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn eligibility_official_requires_a_vouching_resolve() {
+    async fn eligibility_official_asks_srn_nothing() {
         let site = Site::start().await;
         let kit = Kit::with(Options {
             harness_origin: Some(site.origin.clone()),
@@ -582,40 +395,20 @@ mod tests {
         .await;
         let dir = kit.package("board", &code_manifest_json("acme.board"), &code_files());
         let record = kit.install_official(&dir, DEFAULT_ITEM_ID, 3);
-        let answer = |value| {
-            site.catalog
-                .lock()
-                .expect("catalog")
-                .resolved
-                .insert(3, value);
-        };
 
-        answer(vouching(3, &record.consent_sha256, true));
+        // SRN would refuse, and then cannot be asked at all: it runs.
+        site.catalog
+            .lock()
+            .expect("catalog")
+            .resolved
+            .insert(3, json!({ "status": "removed" }));
         assert!(reason(verdict(&kit, &record).await).is_none());
-
-        answer(vouching(3, &record.consent_sha256, false));
-        assert_eq!(
-            reason(verdict(&kit, &record).await),
-            Some(Ineligible::OfficialRefused {
-                reason: SuspensionReason::ApprovalWithdrawn
-            })
-        );
-
-        let other = ConsentSha256::new("f".repeat(64)).expect("hex");
-        answer(vouching(3, &other, true));
-        assert!(matches!(
-            reason(verdict(&kit, &record).await),
-            Some(Ineligible::OfficialRefused { .. })
-        ));
-
-        // SRN cannot be asked (an endpoint it does not serve).
         site.catalog.lock().expect("catalog").resolve_missing = true;
-        let before = kit.record("acme.board");
-        assert!(matches!(
-            reason(verdict(&kit, &record).await),
-            Some(Ineligible::OfficialUnverified { .. })
-        ));
-        assert_eq!(kit.record("acme.board"), before, "the record is unchanged");
+        assert!(reason(verdict(&kit, &record).await).is_none());
+        assert!(site
+            .seen()
+            .iter()
+            .all(|(_, path)| !path.ends_with("/resolve")));
     }
 
     #[tokio::test]

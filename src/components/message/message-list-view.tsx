@@ -72,8 +72,8 @@ import { SessionViewerHost } from "@/components/message/session-viewer-host"
 import {
   ExtensionSurfaceVisibleProvider,
   ExtensionTimelineItems,
+  useExtensionTimelineItemsShown,
 } from "@/components/extensions/mounts/timeline-items"
-import { useExtensionUiEnabled } from "@/components/extensions/use-extension-ui"
 import { normalizeToolName } from "@/lib/tool-call-normalization"
 import { parseResumeTaskId } from "@/lib/codeg-mcp-tool"
 import {
@@ -2109,12 +2109,12 @@ export function MessageListView({
     mergedRunCache,
   ])
   const { threadItems, nonStreamingAdapted, lastAssistantRunning } = threadState
-  // What the virtualized thread draws: the thread, then — while extensions
-  // are on, for a saved conversation with something in it — the extensions'
-  // timeline items (an empty thread shows them under its empty state,
+  // What the virtualized thread draws: the thread, then — while an enabled
+  // extension declares timeline items, for a saved conversation with
+  // something in it — the extensions' timeline items (an empty thread shows them under its empty state,
   // `renderedEmptyState`). Everything else (tail, navigation, checks, jumps)
   // reads `threadItems`, whose indexes this leaves as they are.
-  const extensionsShown = useExtensionUiEnabled()
+  const extensionsShown = useExtensionTimelineItemsShown()
   const extensionTimelineId =
     dbConversationId ?? (conversationId > 0 ? conversationId : null)
   const renderedThreadItems = useMemo<ThreadRenderItem[]>(

@@ -580,7 +580,11 @@ impl<'a> Extractor<'a> {
             }
             file.write_all(&buffer[..read]).map_err(io_at(&target))?;
         }
-        file.sync_all().map_err(io_at(&target))?;
+        // Not synced, nor are the directories (see `finish`): the tree is
+        // unpacked into a staging directory, a crash leaves only that
+        // behind, and the tree hash recorded at install catches a torn
+        // file later. A sync per file (a full flush on macOS) made a large
+        // package's preview take seconds.
         self.report.files += 1;
         self.report.bytes = self.report.bytes.saturating_add(written);
         if executable {
@@ -711,19 +715,6 @@ impl<'a> Extractor<'a> {
             created += 1;
         }
         self.report.symlinks = created;
-        let dirs: Vec<PathBuf> = self
-            .kinds
-            .iter()
-            .filter(|(_, kind)| **kind == Kind::Dir)
-            .map(|(path, _)| self.dest_path(path))
-            .collect();
-        for dir in dirs
-            .iter()
-            .map(PathBuf::as_path)
-            .chain(std::iter::once(self.dest))
-        {
-            crate::atomic::sync_dir(dir).map_err(io_at(dir))?;
-        }
         Ok(self.report)
     }
 }
@@ -849,8 +840,10 @@ pub fn unpack_zip<R: Read + Seek>(
         match mode.map(|mode| mode & 0o170000) {
             Some(0o120000) => {
                 let mut target = Vec::new();
+                // One byte past the limit, so an overlong target reaches
+                // `add_symlink` too long and is refused, as from a tar.
                 file.by_ref()
-                    .take(4096)
+                    .take(MAX_SYMLINK_TARGET_BYTES as u64 + 1)
                     .read_to_end(&mut target)
                     .map_err(archive_error)?;
                 let target = utf8(target)?;
@@ -1392,6 +1385,27 @@ mod tests {
             .add_symlink("l", &long)
             .expect_err("overlong target");
         assert_eq!(error.code(), "symlinkEscapes");
+
+        // From a zip too: the target is read one byte past the limit, not
+        // cut to it (which made it pass).
+        let zip_link = |target: &str| {
+            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            writer
+                .add_symlink("l", target, zip::write::SimpleFileOptions::default())
+                .expect("add link");
+            writer.finish().expect("finish").into_inner()
+        };
+        let over = "a/".repeat(MAX_SYMLINK_TARGET_BYTES / 2) + "x";
+        assert_eq!(over.len(), MAX_SYMLINK_TARGET_BYTES + 1);
+        let dest = tempfile::tempdir().expect("tempdir");
+        let error = unpack_zip(
+            Cursor::new(zip_link(&over)),
+            dest.path(),
+            &UnpackOptions::default(),
+        )
+        .expect_err("overlong zip target");
+        assert_eq!(error.code(), "symlinkEscapes");
+        assert!(fs::symlink_metadata(dest.path().join("l")).is_err());
     }
 
     #[test]

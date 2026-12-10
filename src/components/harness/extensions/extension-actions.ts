@@ -39,12 +39,7 @@ import {
 } from "./extensions-state"
 
 /** The one action a row offers beside its status, if any. */
-export type RowAction =
-  | "confirmDev"
-  | "repair"
-  | "restart"
-  | "reinstall"
-  | "update"
+export type RowAction = "confirmDev" | "repair" | "restart" | "update"
 
 /** Which action goes with a row's status (prototype ②). */
 export function rowActionOf(item: ExtensionListItem): RowAction | null {
@@ -54,8 +49,6 @@ export function rowActionOf(item: ExtensionListItem): RowAction | null {
       return "repair"
     case "errored":
       return "restart"
-    case "tampered":
-      return "reinstall"
     case "active":
     case "disabled":
       return item.update?.kind === "available" ? "update" : null

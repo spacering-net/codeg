@@ -329,6 +329,8 @@ fn answer(
         item_ref: latest.map(|_| "acme/x".to_string()),
         plugin: None,
         disable_advisory: false,
+        advisory_id: None,
+        extension: None,
     }
 }
 
@@ -1628,6 +1630,11 @@ fn an_answer_keeps_a_plugins_standing_and_the_advisories_that_switch_it_off() {
             resolved(json!([advisory(action, revisions.clone())])),
         );
         assert_eq!(kept.disable_advisory, disables, "{action} {revisions}");
+        assert_eq!(
+            kept.advisory_id.as_deref(),
+            disables.then_some("a"),
+            "{action} {revisions}"
+        );
     }
     // Kept in the file and read back alike; an older answer without them
     // reads as none.
@@ -1744,7 +1751,7 @@ async fn extension_official_installs_are_asked_with_the_other_kinds() {
         asked,
         BTreeSet::from([(skill.clone(), 1), (extension.clone(), 3)])
     );
-    // Only the extension's answer went to the extension guard.
+    // Only the extension's answer went to the extension side.
     {
         let applied = fake.applied.lock().unwrap();
         assert_eq!(applied.len(), 1);
@@ -1821,4 +1828,62 @@ async fn switched_off_still_checks_self_installed_extensions() {
     assert!(fake.applied.lock().unwrap().is_empty());
     assert!(!sandbox.paths.cache.exists());
     assert!(drain(&mut events).is_empty());
+}
+
+/// An extension side whose self-installed checks wait until released.
+struct SlowExtensions {
+    release: tokio::sync::Notify,
+    /// How many rounds of self-installed checks started.
+    rounds: Mutex<usize>,
+}
+
+#[async_trait::async_trait]
+impl ExtensionUpdates for SlowExtensions {
+    async fn official_installs(&self) -> Vec<Installed> {
+        Vec::new()
+    }
+
+    async fn apply_answers(&self, _answers: Vec<SrnAnswer>) {}
+
+    async fn check_self_installed(&self) {
+        *self.rounds.lock().unwrap() += 1;
+        self.release.notified().await;
+    }
+}
+
+#[tokio::test]
+async fn slow_self_installed_checks_hold_no_check_of_srn() {
+    let site = Site::start().await;
+    let sandbox = Sandbox::new();
+    let skill = id(1);
+    sandbox.skills(&[("notes", &skill, 1)]);
+    site.says(
+        &skill,
+        Says::Public {
+            latest: 1,
+            status: "ok",
+        },
+    );
+    let fake = Arc::new(SlowExtensions {
+        release: tokio::sync::Notify::new(),
+        rounds: Mutex::default(),
+    });
+    let checker = sandbox.checker(&site).with_extension_updates(fake.clone());
+
+    // SRN is asked while the self-installed checks still wait.
+    checker.turn_now().await;
+    assert_eq!(site.requests(), vec![vec![(skill.clone(), 1)]]);
+    for _ in 0..100 {
+        if *fake.rounds.lock().unwrap() == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*fake.rounds.lock().unwrap(), 1);
+
+    // A look while that round still runs starts no second one.
+    checker.turn_now().await;
+    tokio::task::yield_now().await;
+    assert_eq!(*fake.rounds.lock().unwrap(), 1);
+    fake.release.notify_one();
 }

@@ -169,9 +169,12 @@ mod tauri_app {
         }
         // Extensions next, while the agents, terminals and web service they
         // may be using still stand (extensions plan §5: nothing new starts,
-        // up to 5 s to end, then killed). At once when none ran.
+        // up to 5 s to end, then killed). At once when none ran; never more
+        // than `EXIT_SHUTDOWN_TIMEOUT` in all.
         if let Some(host) = app.try_state::<std::sync::Arc<crate::extensions::ExtensionHost>>() {
-            tauri::async_runtime::block_on(host.shutdown());
+            tauri::async_runtime::block_on(
+                crate::extensions::runtime::process::shut_down_extensions_on_exit(&host),
+            );
         }
         if let Some(ws) = app.try_state::<web::WebServerState>() {
             tauri::async_runtime::block_on(web::do_stop_web_server(&ws));

@@ -2999,10 +2999,6 @@
           ],
           "description": "The install source, to reinstall or update from (`None` for a\ndevelopment link): hand it to `extensions_preview_install`."
         },
-        "integrity": {
-          "$ref": "#/$defs/IntegrityView",
-          "description": "The eligibility check's result as of now: whether the files on disk\nstill match the record (plan §10.3 \"资格复核\")."
-        },
         "srn": {
           "anyOf": [
             {
@@ -3043,8 +3039,7 @@
       "required": [
         "item",
         "manifest",
-        "grants",
-        "integrity"
+        "grants"
       ],
       "description": "The detail page of one extension."
     },
@@ -3100,7 +3095,18 @@
             "boolean",
             "null"
           ],
-          "description": "Official channel: whether a maintainer approved this revision."
+          "description": "Official channel: whether a maintainer approved this revision (as\nfar as the last update check heard)."
+        },
+        "srnStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SrnStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Official channel: what SRN said of the installed revision at the last\nupdate check. Shown only: it never stops the extension. `None` for a\nself-installed extension or a development link."
         },
         "status": {
           "$ref": "#/$defs/ExtensionStatus",
@@ -3456,37 +3462,6 @@
           "properties": {
             "kind": {
               "type": "string",
-              "const": "suspended"
-            },
-            "reason": {
-              "$ref": "#/$defs/SuspensionReason",
-              "description": "Why."
-            }
-          },
-          "required": [
-            "kind",
-            "reason"
-          ],
-          "description": "Suspended by SRN."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "tampered"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "The files on disk no longer match the record; reinstall."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
               "const": "needsNewerCodeg"
             },
             "required": {
@@ -3609,7 +3584,7 @@
           "description": "Enabled and running (or ready to start on demand)."
         }
       ],
-      "description": "The one status a row of the extensions list shows, the most important\napplicable one first in this order: pending cleanup, switching, stopping,\nsuspended, tampered, needs a newer Codeg, unsupported platform, paused for\na development link, disabled, settings need repair, needs Node.js,\nerrored, active."
+      "description": "The one status a row of the extensions list shows, the most important\napplicable one first in this order: pending cleanup, switching, stopping,\nneeds a newer Codeg, unsupported platform, paused for a development link,\ndisabled, settings need repair, needs Node.js, errored, active."
     },
     "ExtensionUpdateStatus": {
       "type": "object",
@@ -4658,7 +4633,7 @@
         {
           "type": "string",
           "const": "official",
-          "description": "From SRN: reviewed, code revisions approved by a maintainer, can be\nsuspended."
+          "description": "From SRN: reviewed, code revisions approved by a maintainer."
         },
         {
           "type": "string",
@@ -4749,55 +4724,6 @@
       "type": "string",
       "pattern": "^(?:dev:)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
       "description": "Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder."
-    },
-    "IntegrityView": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "intact"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "The tree hash and the consent fingerprint match the record."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "tampered"
-            },
-            "message": {
-              "type": "string",
-              "description": "What did not match, for people."
-            }
-          },
-          "required": [
-            "kind",
-            "message"
-          ],
-          "description": "They do not: the extension does not run; reinstall it."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "notChecked"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "Not checked (a development link: its code may change)."
-        }
-      ],
-      "description": "Whether the installed files still are what was consented to."
     },
     "Keybinding": {
       "type": "string",
@@ -7495,6 +7421,107 @@
       ],
       "description": "The SRN item an official extension came from."
     },
+    "SrnStatus": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "notChecked"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "No answer about this revision yet (installed since the last check,\nor the catalog is switched off)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "ok"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "SRN lists the item and the revision, and withdrew nothing."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "itemUnavailable"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The item was retired, removed or is unavailable."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "revisionWithdrawn"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The installed revision was yanked or blocked."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "approvalWithdrawn"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "The maintainer's approval of this code revision was withdrawn."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "consentMismatch"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "SRN's consent fingerprint of the revision is not the one agreed to."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "advisory"
+            },
+            "id": {
+              "type": "string",
+              "description": "The advisory's id."
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "description": "An advisory asks to disable or remove the revision."
+        }
+      ],
+      "description": "What the last update check heard from SRN about an official\nextension's installed revision, the most pressing first. Only shown (the\ndetail's source card; a mark on the row when it is not `ok`): Codeg never\nstops an extension over it."
+    },
     "StatusBarAlignment": {
       "oneOf": [
         {
@@ -7616,68 +7643,6 @@
         }
       ],
       "description": "The color of a status bar item."
-    },
-    "SuspensionReason": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "itemUnavailable"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "The item was retired, removed or became unavailable."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "revisionWithdrawn"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "The installed revision was yanked or blocked."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "approvalWithdrawn"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "description": "The maintainer's approval of the revision was withdrawn."
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "advisory"
-            },
-            "id": {
-              "type": "string",
-              "description": "The advisory's id."
-            }
-          },
-          "required": [
-            "kind",
-            "id"
-          ],
-          "description": "An advisory asks to disable or remove the revision."
-        }
-      ],
-      "description": "Why SRN suspended an extension (plan §10.3 \"guard\")."
     },
     "TerminalColors": {
       "type": "object",

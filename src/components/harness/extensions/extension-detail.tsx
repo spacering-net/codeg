@@ -11,7 +11,8 @@
  *   that (restart, logs, fill in the settings, confirm, reinstall);
  * - the tabs (about, settings, grants and contributions, logs) beside the
  *   version card (its version, updates and the update check) and the source
- *   card (channel, review, integrity, data, install time, allowed sites).
+ *   card (channel, review, what the official center says of it, data,
+ *   install time, allowed sites).
  *
  * Reads `extensions_get`. Export name and props are final.
  */
@@ -71,7 +72,6 @@ import type {
   Contributes,
   ExtensionDetail,
   ExtensionListItem,
-  ExtensionStatus,
   InstanceId,
   PanelPlacement,
 } from "@/lib/extensions/types.gen"
@@ -81,7 +81,7 @@ import {
   ExtensionTile,
   GrantList,
   HighImpactMarks,
-  shortHash,
+  srnStatusIsAbnormal,
   useExtensionLabels,
 } from "./extension-parts"
 import { RowActionButton } from "./extension-row"
@@ -550,8 +550,9 @@ function VersionCard({
   )
 }
 
-/** Where it came from: channel, review, integrity, data, install time and
- *  the sites its panels may open. */
+/** Where it came from: channel, review, what the official center last said
+ *  of it (shown only), data, install time and the sites its panels may
+ *  open. */
 function SourceCard({
   item,
   detail,
@@ -568,8 +569,8 @@ function SourceCard({
     : item.dev
       ? item.dev.path
       : item.source.spec
-  const integrity = detail?.integrity ?? null
-  const hash = detail?.contentSha256 ?? null
+  const srn = item.srnStatus ?? null
+  const abnormal = srnStatusIsAbnormal(srn)
   return (
     <Card title={t("detail.source")}>
       <Row label={t("detail.channel")}>
@@ -595,36 +596,20 @@ function SourceCard({
           </span>
         </Row>
       )}
-      {integrity && (
-        <Row label={t("detail.integrity.label")}>
-          {integrity.kind === "notChecked" ? (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">
-              {t("detail.integrity.devShort")}
-            </span>
-          ) : (
-            <span
-              title={hash ?? undefined}
-              className="min-w-0 flex-1 truncate font-mono text-xs"
-            >
-              {hash ? shortHash(hash) : null}
-            </span>
-          )}
-          {integrity.kind === "intact" ? (
-            <DiscoverMark tone="success" size="sm">
-              <Check aria-hidden="true" />
-              {t("detail.integrity.intactShort")}
-            </DiscoverMark>
-          ) : integrity.kind === "tampered" ? (
-            <DiscoverMark tone="danger" size="sm">
-              <span title={integrity.message}>
-                {t("detail.integrity.tamperedShort")}
-              </span>
-            </DiscoverMark>
-          ) : (
-            <DiscoverMark size="sm">
-              {t("detail.integrity.notCheckedShort")}
-            </DiscoverMark>
-          )}
+      {srn && (
+        <Row label={t("srnStatus.label")}>
+          <span
+            title={abnormal ? t("srnStatus.shownOnly") : undefined}
+            className={cn(
+              "min-w-0 truncate",
+              abnormal
+                ? "text-tone-warning"
+                : srn.kind === "notChecked" && "text-muted-foreground"
+            )}
+            data-srn-status={srn.kind}
+          >
+            {labels.srnStatus(srn)}
+          </span>
         </Row>
       )}
       {detail?.dataBytes != null && (
@@ -665,24 +650,13 @@ const STRIP_ICON_CLASS: Record<StripTone, string> = {
   danger: "bg-tone-danger/10 text-tone-danger",
 }
 
-/** The statuses that outrank changed files (the backend's `status_of`
- *  order): a row saying one of these keeps it over the detail's "tampered". */
-const ABOVE_TAMPERED = new Set<ExtensionStatus["kind"]>([
-  "pendingCleanup",
-  "switching",
-  "stopping",
-  "suspended",
-])
-
 /** What the extension's process is doing, and what to do about it. */
 function StatusStrip({
   item,
-  detail,
   tab,
   onTab,
 }: {
   item: ExtensionListItem
-  detail: ExtensionDetail | null
   tab: ExtensionDetailTab
   onTab: (tab: ExtensionDetailTab) => void
 }) {
@@ -830,15 +804,6 @@ function StatusStrip({
             {restartButton}
           </>
         )
-        break
-      case "tampered":
-        tone = "danger"
-        glyph = <XCircle className="size-4" />
-        meta =
-          detail?.integrity.kind === "tampered"
-            ? detail.integrity.message
-            : null
-        buttons = <RowActionButton item={item} action="reinstall" />
         break
       case "switching":
       case "pendingCleanup":
@@ -1049,17 +1014,10 @@ export function ExtensionDetailPane({
   const detail = shown?.value ?? null
   // The row is the fresher of the two: the list is read after every action
   // and on every change event.
-  const listed =
+  const item =
     list.value?.find((entry) => entry.instance === instance) ??
     detail?.item ??
     null
-  // Except for the files: the detail read checks them, the list does not.
-  const item =
-    listed &&
-    detail?.item.status.kind === "tampered" &&
-    !ABOVE_TAMPERED.has(listed.status.kind)
-      ? { ...listed, status: detail.item.status }
-      : listed
   const id = extensionIdOf(instance)
   const check = checks[id] ?? null
 
@@ -1268,7 +1226,7 @@ export function ExtensionDetailPane({
           </div>
         </header>
 
-        <StatusStrip item={item} detail={detail} tab={tab} onTab={showTab} />
+        <StatusStrip item={item} tab={tab} onTab={showTab} />
 
         <Tabs
           value={tab}

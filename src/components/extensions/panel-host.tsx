@@ -27,7 +27,7 @@ import type {
   PanelView,
 } from "@/lib/extensions/types.gen"
 import { cn } from "@/lib/utils"
-import { useExtensionsStore } from "@/stores/extensions-store"
+import { livePanelView, useExtensionsStore } from "@/stores/extensions-store"
 
 export interface ExtensionPanelHostProps {
   /** `ext:<instance>:<panel>`. */
@@ -68,10 +68,12 @@ export function ExtensionPanelHost({
 }: ExtensionPanelHostProps) {
   const enabled = useExtensionsEnabled()
   const extensions = useExtensionsStore((state) => state.extensions)
-  const found = useMemo(
-    () => findPanel(extensions, panelKey),
-    [extensions, panelKey]
-  )
+  // Only this panel's pushes re-render it, not every extension's.
+  const live = useExtensionsStore((state) => state.panelStates.get(panelKey))
+  const found = useMemo(() => {
+    const entry = findPanel(extensions, panelKey)
+    return entry && { ...entry, view: livePanelView(entry.view, live) }
+  }, [extensions, panelKey, live])
 
   if (!enabled) return null
   if (!found) {

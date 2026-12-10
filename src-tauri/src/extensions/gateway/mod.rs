@@ -54,7 +54,9 @@
 
 pub mod methods;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use codeg_extension::api::logging::{LogLevel, LogParams, MAX_LOG_MESSAGE_BYTES};
@@ -71,6 +73,7 @@ use codeg_extension::settings::{SecretInclusion, SettingsAccess};
 use codeg_extension::{ExtError, ExtResult};
 use codeg_harness::harness::extensions::ExtensionInstaller;
 use serde_json::{json, Map, Value};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::contributions::ContributionStore;
 use super::hooks::AutoAnswerLookup;
@@ -127,6 +130,104 @@ pub struct MethodContext<'a> {
     pub active: Arc<ActiveExtension>,
     /// The gateway's services.
     pub deps: &'a GatewayDeps,
+    /// The gateway's per-instance limits.
+    pub limits: &'a CallLimits,
+}
+
+/// How many database-bound calls of one instance run at once; the others
+/// wait. The database pool has a handful of connections for all of Codeg,
+/// and an extension may have dozens of calls in flight: without this one
+/// busy extension could hold every connection.
+pub const DB_CALLS_PER_INSTANCE: usize = 2;
+
+/// How many notifications (`notify/toast`, `notify/system`,
+/// `notify/channel` together) one instance may send at once; past it, and
+/// past [`NOTIFY_PER_SECOND`] after that, a call is `rate_limited`. A loop
+/// in an extension would otherwise flood the user with toasts, desktop
+/// notifications or IM messages.
+pub const NOTIFY_BURST: f64 = 5.0;
+
+/// How many notifications per second one instance may send after its
+/// [`NOTIFY_BURST`].
+pub const NOTIFY_PER_SECOND: f64 = 1.0;
+
+/// The gateway's per-instance limits: database-bound calls at once and the
+/// notification rate. Entries live as long as the gateway (one small entry
+/// per instance that ever called).
+#[derive(Default)]
+pub struct CallLimits {
+    db: Mutex<HashMap<InstanceId, Arc<Semaphore>>>,
+    notify: Mutex<HashMap<InstanceId, NotifyBucket>>,
+}
+
+/// A token bucket: `tokens` as of `at`.
+struct NotifyBucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl CallLimits {
+    /// Waits for one of `instance`'s [`DB_CALLS_PER_INSTANCE`] slots.
+    pub async fn db_permit(&self, instance: &InstanceId) -> Option<OwnedSemaphorePermit> {
+        let semaphore = Arc::clone(
+            self.db
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(instance.clone())
+                .or_insert_with(|| Arc::new(Semaphore::new(DB_CALLS_PER_INSTANCE))),
+        );
+        // Never closed, so always a permit.
+        semaphore.acquire_owned().await.ok()
+    }
+
+    /// Takes one notification of `instance` at `now`; `rate_limited` when
+    /// its bucket is empty.
+    pub fn take_notification(&self, instance: &InstanceId, now: Instant) -> ExtResult<()> {
+        let mut buckets = self.notify.lock().unwrap_or_else(PoisonError::into_inner);
+        let bucket = buckets
+            .entry(instance.clone())
+            .or_insert_with(|| NotifyBucket {
+                tokens: NOTIFY_BURST,
+                at: now,
+            });
+        let elapsed = now.saturating_duration_since(bucket.at).as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * NOTIFY_PER_SECOND).min(NOTIFY_BURST);
+        bucket.at = now;
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            Ok(())
+        } else {
+            Err(ExtError::rate_limited(format!(
+                "extension {instance} sends notifications too fast: at most {NOTIFY_BURST} at once and {NOTIFY_PER_SECOND} per second"
+            )))
+        }
+    }
+}
+
+/// Whether `call` is a short database query or write that takes one of the
+/// caller's [`DB_CALLS_PER_INSTANCE`] slots. Calls that start or wait on
+/// something else (prompts, agents, tasks starting, channels, git) do not:
+/// holding a slot through them would stall the instance's quick reads.
+fn db_bound(call: &HostCall) -> bool {
+    matches!(
+        call,
+        HostCall::ConversationsList(_)
+            | HostCall::ConversationsGet(_)
+            | HostCall::ConversationsMessages(_)
+            | HostCall::FoldersList(_)
+            | HostCall::FoldersGet(_)
+            | HostCall::TasksList(_)
+            | HostCall::TasksGet(_)
+            | HostCall::TasksAddNote(_)
+            | HostCall::AutomationsList(_)
+            | HostCall::StorageGet(_)
+            | HostCall::StorageSet(_)
+            | HostCall::StorageDelete(_)
+            | HostCall::StorageKeys(_)
+            | HostCall::UsageSummary(_)
+            | HostCall::ConversationsAppendTimelineItem(_)
+            | HostCall::ConversationsRemoveTimelineItem(_)
+    )
 }
 
 impl MethodContext<'_> {
@@ -152,12 +253,16 @@ impl MethodContext<'_> {
 /// as `Arc<dyn InboundDispatcher>`.
 pub struct Gateway {
     deps: GatewayDeps,
+    limits: CallLimits,
 }
 
 impl Gateway {
     /// A gateway over `deps`.
     pub fn new(deps: GatewayDeps) -> Arc<Self> {
-        Arc::new(Self { deps })
+        Arc::new(Self {
+            deps,
+            limits: CallLimits::default(),
+        })
     }
 
     /// The gateway's services.
@@ -531,10 +636,19 @@ impl InboundDispatcher for Gateway {
                     call: &ctx,
                     active,
                     deps: &self.deps,
+                    limits: &self.limits,
+                };
+                let run = async {
+                    let _slot = if db_bound(&call) {
+                        self.limits.db_permit(ctx.instance()).await
+                    } else {
+                        None
+                    };
+                    methods::dispatch_request(&cx, call).await
                 };
                 tokio::select! {
                     biased;
-                    result = methods::dispatch_request(&cx, call) => result,
+                    result = run => result,
                     () = ctx.cancel.cancelled() => Err(call_cancelled()),
                 }
             }
@@ -559,6 +673,7 @@ impl InboundDispatcher for Gateway {
                         call: &ctx,
                         active,
                         deps: &self.deps,
+                        limits: &self.limits,
                     };
                     methods::dispatch_notification(&cx, call)
                 }
@@ -754,6 +869,7 @@ pub(crate) mod testkit {
                 call,
                 active,
                 deps: self.gateway.deps(),
+                limits: &self.gateway.limits,
             }
         }
 
@@ -1690,5 +1806,68 @@ mod tests {
             .collect();
         assert_eq!(every, expected);
         assert_eq!(every.len(), 29);
+    }
+
+    #[test]
+    fn gateway_notifications_are_rate_limited_per_instance() {
+        let limits = CallLimits::default();
+        let board = codeg_extension::testing::instance("acme.board");
+        let other = codeg_extension::testing::instance("acme.other");
+        let start = Instant::now();
+
+        // The burst, then nothing until the bucket refills.
+        for _ in 0..NOTIFY_BURST as usize {
+            limits
+                .take_notification(&board, start)
+                .expect("within the burst");
+        }
+        let error = limits
+            .take_notification(&board, start)
+            .expect_err("past the burst");
+        assert!(error.is(ExtErrorCode::RateLimited), "{error:?}");
+        // Another instance has its own bucket.
+        limits.take_notification(&other, start).expect("own bucket");
+
+        // One more per second; the bucket never holds more than the burst.
+        let later = start + std::time::Duration::from_secs(1);
+        limits
+            .take_notification(&board, later)
+            .expect("refilled one");
+        assert!(limits.take_notification(&board, later).is_err());
+        let much_later = start + std::time::Duration::from_secs(3600);
+        for _ in 0..NOTIFY_BURST as usize {
+            limits
+                .take_notification(&board, much_later)
+                .expect("a full burst again");
+        }
+        assert!(limits.take_notification(&board, much_later).is_err());
+    }
+
+    #[tokio::test]
+    async fn gateway_db_calls_of_one_instance_take_limited_slots() {
+        let limits = CallLimits::default();
+        let board = codeg_extension::testing::instance("acme.board");
+        let other = codeg_extension::testing::instance("acme.other");
+
+        let mut held = Vec::new();
+        for _ in 0..DB_CALLS_PER_INSTANCE {
+            held.push(limits.db_permit(&board).await.expect("a slot"));
+        }
+        // The instance's next call waits; another instance's does not.
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            limits.db_permit(&board),
+        )
+        .await;
+        assert!(waiting.is_err(), "every slot is taken");
+        let _other = limits.db_permit(&other).await.expect("its own slots");
+
+        // A finished call frees its slot.
+        held.pop();
+        let _next =
+            tokio::time::timeout(std::time::Duration::from_secs(10), limits.db_permit(&board))
+                .await
+                .expect("a slot was freed")
+                .expect("a slot");
     }
 }

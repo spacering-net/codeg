@@ -26,6 +26,7 @@ import { subscribeSafely } from "@/lib/harness/updates"
 import { PACK_ORIGINS } from "@/lib/skills/types"
 import { useExtensionsStore } from "@/stores/extensions-store"
 import {
+  coalesceInstallsChanged,
   EXTENSIONS_LIST,
   reloadExtensions,
 } from "./extensions/extensions-state"
@@ -73,14 +74,17 @@ export function useHarnessSectionCounts(
     if (!followExtensions) return
     let cancelled = false
     let stop: (() => void) | null = null
-    void subscribeSafely(() =>
-      onInstallsChanged(() => void reloadExtensions(slots))
-    ).then((unsubscribe) => {
-      if (cancelled) unsubscribe?.()
-      else stop = unsubscribe
-    })
+    // One read per burst of events (`coalesceInstallsChanged`).
+    const changed = coalesceInstallsChanged(() => void reloadExtensions(slots))
+    void subscribeSafely(() => onInstallsChanged(() => changed.cue(null))).then(
+      (unsubscribe) => {
+        if (cancelled) unsubscribe?.()
+        else stop = unsubscribe
+      }
+    )
     return () => {
       cancelled = true
+      changed.cancel()
       stop?.()
     }
   }, [followExtensions, slots])

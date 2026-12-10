@@ -45,7 +45,6 @@ import { ExtensionPanelHost } from "@/components/extensions/panel-host"
 import {
   useEnabledExtensions,
   useExtensionName,
-  useExtensionUiEnabled,
 } from "@/components/extensions/use-extension-ui"
 import { listTimelineItems, onTimelineChanged } from "@/lib/extensions/api"
 import { EXT_ERROR_CODES } from "@/lib/extensions/errors"
@@ -63,6 +62,7 @@ import type {
   TimelineItemContribution,
 } from "@/lib/extensions/types.gen"
 import { onTransportReconnect } from "@/lib/platform"
+import { useExtensionsStore } from "@/stores/extensions-store"
 
 export interface ExtensionTimelineItemsProps {
   /** The conversation. */
@@ -70,6 +70,10 @@ export interface ExtensionTimelineItemsProps {
 }
 
 const NO_ITEMS: readonly TimelineItem[] = []
+
+/** How long after a timeline-changed event the items are read again: a
+ *  burst of events (an extension appending several) is one read. */
+const REREAD_DELAY_MS = 150
 
 const ExtensionSurfaceVisibleContext = createContext(true)
 
@@ -124,6 +128,22 @@ export function mountsOf(
       }
     ).mounts ?? null
   )
+}
+
+/**
+ * Whether conversations show (and read) extension timeline items: the
+ * switch is on and an enabled extension declares a timeline item kind. A
+ * boolean read from the declarations, so nothing re-renders as extensions
+ * push. Items an extension that is off now left are not read meanwhile.
+ */
+export function useExtensionTimelineItemsShown(): boolean {
+  return useExtensionsStore((state) => {
+    if (!state.enabled) return false
+    for (const extension of state.extensions.values()) {
+      if ((mountsOf(extension)?.timelineItems?.length ?? 0) > 0) return true
+    }
+    return false
+  })
 }
 
 /**
@@ -195,8 +215,9 @@ export function timelineItemFrameCalls(
 
 /**
  * The conversation's items, read while `enabled`: subscribed first, then
- * read; read again on a timeline-changed event for this conversation and on
- * a reconnect. A late answer of an earlier read is dropped.
+ * read; read again on a reconnect, and {@link REREAD_DELAY_MS} after a
+ * timeline-changed event for this conversation (the events meanwhile join
+ * that read). A late answer of an earlier read is dropped.
  */
 function useTimelineItems(
   conversationId: number,
@@ -213,6 +234,7 @@ function useTimelineItems(
     let disposed = false
     let request = 0
     let unlisten: (() => void) | undefined
+    let reread: ReturnType<typeof setTimeout> | null = null
 
     const read = () => {
       const sent = ++request
@@ -230,7 +252,11 @@ function useTimelineItems(
     void (async () => {
       try {
         const dispose = await onTimelineChanged((payload) => {
-          if (payload.conversationId === target) read()
+          if (payload.conversationId !== target || reread !== null) return
+          reread = setTimeout(() => {
+            reread = null
+            read()
+          }, REREAD_DELAY_MS)
         })
         if (disposed) {
           dispose()
@@ -245,6 +271,7 @@ function useTimelineItems(
     const offReconnect = onTransportReconnect(read)
     return () => {
       disposed = true
+      if (reread !== null) clearTimeout(reread)
       unlisten?.()
       offReconnect?.()
     }
@@ -323,7 +350,7 @@ function followBlockEnd(block: HTMLElement, content: HTMLElement): () => void {
 export function ExtensionTimelineItems({
   conversationId,
 }: ExtensionTimelineItemsProps) {
-  const enabled = useExtensionUiEnabled()
+  const enabled = useExtensionTimelineItemsShown()
   const items = useTimelineItems(conversationId, enabled)
   const t = useTranslations("extensions.B2")
   const [block, setBlock] = useState<HTMLDivElement | null>(null)

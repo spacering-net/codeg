@@ -296,19 +296,11 @@ export type UpdateCheck =
 
 export type InstallChannel = "official" | "selfInstalled"
 
-export type SuspensionReason =
-  | { kind: "itemUnavailable" }
-  | { kind: "revisionWithdrawn" }
-  | { kind: "approvalWithdrawn" }
-  | { kind: "advisory"; id: string }
-
 /** The one status an extension row shows. */
 export type ExtensionStatus =
   | { kind: "pendingCleanup" }
   | { kind: "switching" }
   | { kind: "stopping" }
-  | { kind: "suspended"; reason: SuspensionReason }
-  | { kind: "tampered" }
   | { kind: "needsNewerCodeg"; required: string }
   | { kind: "unsupportedPlatform" }
   | { kind: "pausedForDevLink" }
@@ -479,16 +471,10 @@ export interface ExtensionDetail {
   contentSha256?: ContentSha256 | null
   consentSha256?: ConsentSha256 | null
   sourceSpec?: SourceSpec | null
-  integrity: IntegrityView
   srn?: SrnItemView | null
   dataBytes?: number | null
   installedAtMs?: number | null
 }
-
-export type IntegrityView =
-  | { kind: "intact" }
-  | { kind: "tampered"; message: string }
-  | { kind: "notChecked" }
 
 export interface SrnItemView {
   itemRef: string

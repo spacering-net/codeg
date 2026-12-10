@@ -47,9 +47,15 @@ pub struct ExtensionListItem {
     pub channel: InstallChannel,
     /// Where it comes from, for the label ("来自 npm · 未经官方审核").
     pub source: SourceView,
-    /// Official channel: whether a maintainer approved this revision.
+    /// Official channel: whether a maintainer approved this revision (as
+    /// far as the last update check heard).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<bool>,
+    /// Official channel: what SRN said of the installed revision at the last
+    /// update check. Shown only: it never stops the extension. `None` for a
+    /// self-installed extension or a development link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srn_status: Option<SrnStatus>,
     /// The one status the row shows.
     pub status: ExtensionStatus,
     /// While `status` is `switching`: the version it switches to, when
@@ -126,9 +132,6 @@ pub struct ExtensionDetail {
     /// development link): hand it to `extensions_preview_install`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_spec: Option<SourceSpec>,
-    /// The eligibility check's result as of now: whether the files on disk
-    /// still match the record (plan §10.3 "资格复核").
-    pub integrity: IntegrityView,
     /// Official channel: the SRN item and revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub srn: Option<SrnItemView>,
@@ -146,23 +149,35 @@ pub struct ExtensionDetail {
     pub readme: Option<String>,
 }
 
-/// Whether the installed files still are what was consented to.
+/// What the last update check heard from SRN about an official
+/// extension's installed revision, the most pressing first. Only shown (the
+/// detail's source card; a mark on the row when it is not `ok`): Codeg never
+/// stops an extension over it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum IntegrityView {
-    /// The tree hash and the consent fingerprint match the record.
-    Intact,
-    /// They do not: the extension does not run; reinstall it.
-    Tampered {
-        /// What did not match, for people.
-        message: String,
-    },
-    /// Not checked (a development link: its code may change).
+pub enum SrnStatus {
+    /// No answer about this revision yet (installed since the last check,
+    /// or the catalog is switched off).
     NotChecked,
+    /// SRN lists the item and the revision, and withdrew nothing.
+    Ok,
+    /// The item was retired, removed or is unavailable.
+    ItemUnavailable,
+    /// The installed revision was yanked or blocked.
+    RevisionWithdrawn,
+    /// The maintainer's approval of this code revision was withdrawn.
+    ApprovalWithdrawn,
+    /// SRN's consent fingerprint of the revision is not the one agreed to.
+    ConsentMismatch,
+    /// An advisory asks to disable or remove the revision.
+    Advisory {
+        /// The advisory's id.
+        id: String,
+    },
 }
 
 /// The SRN item an official extension came from.
@@ -331,6 +346,7 @@ mod tests {
             channel: InstallChannel::SelfInstalled,
             source: source_view("npm", false),
             approved: None,
+            srn_status: None,
             status: ExtensionStatus::Disabled,
             switching_to: None,
             runtime: RuntimeState::NotRunning,
@@ -435,6 +451,7 @@ mod tests {
             "description",
             "icon",
             "approved",
+            "srnStatus",
             "switchingTo",
             "runtimeMode",
             "update",
@@ -454,6 +471,9 @@ mod tests {
             channel: InstallChannel::Official,
             source: source_view("srn", true),
             approved: Some(true),
+            srn_status: Some(SrnStatus::Advisory {
+                id: "adv-1".to_owned(),
+            }),
             status: ExtensionStatus::Switching,
             switching_to: Some("1.3.0".to_owned()),
             update: Some(update_available()),
@@ -463,6 +483,10 @@ mod tests {
         let wire = round_trip(&item);
         assert_eq!(wire["channel"], json!("official"));
         assert_eq!(wire["approved"], json!(true));
+        assert_eq!(
+            wire["srnStatus"],
+            json!({ "kind": "advisory", "id": "adv-1" })
+        );
         assert_eq!(wire["switchingTo"], json!("1.3.0"));
         assert_eq!(wire["update"]["kind"], json!("available"));
         assert_eq!(wire["update"]["version"], json!("1.3.0"));
@@ -482,9 +506,6 @@ mod tests {
             source_spec: Some(SourceSpec::Dir {
                 path: "/home/me/board".to_owned(),
             }),
-            integrity: IntegrityView::Tampered {
-                message: "dist/index.js changed".to_owned(),
-            },
             srn: Some(SrnItemView {
                 item_ref: "codeg/jira".to_owned(),
                 revision: 3,
@@ -505,10 +526,6 @@ mod tests {
             json!({ "kind": "dir", "path": "/home/me/board" })
         );
         assert_eq!(
-            wire["integrity"],
-            json!({ "kind": "tampered", "message": "dist/index.js changed" })
-        );
-        assert_eq!(
             wire["srn"],
             json!({ "itemRef": "codeg/jira", "revision": 3, "approved": true })
         );
@@ -521,7 +538,6 @@ mod tests {
             content_sha256: None,
             consent_sha256: None,
             source_spec: None,
-            integrity: IntegrityView::NotChecked,
             srn: None,
             data_bytes: None,
             installed_at_ms: None,
@@ -529,7 +545,6 @@ mod tests {
             ..detail
         };
         let wire = round_trip(&dev);
-        assert_eq!(wire["integrity"], json!({ "kind": "notChecked" }));
         for absent in [
             "contentSha256",
             "consentSha256",
@@ -542,20 +557,18 @@ mod tests {
     }
 
     #[test]
-    fn view_integrity_tags_are_camel_case() {
+    fn view_srn_status_tags_are_camel_case() {
         assert_eq!(
-            round_trip(&IntegrityView::Intact),
-            json!({ "kind": "intact" })
-        );
-        assert_eq!(
-            round_trip(&IntegrityView::NotChecked),
+            round_trip(&SrnStatus::NotChecked),
             json!({ "kind": "notChecked" })
         );
         assert_eq!(
-            round_trip(&IntegrityView::Tampered {
-                message: "missing".to_owned()
-            }),
-            json!({ "kind": "tampered", "message": "missing" })
+            round_trip(&SrnStatus::RevisionWithdrawn),
+            json!({ "kind": "revisionWithdrawn" })
+        );
+        assert_eq!(
+            round_trip(&SrnStatus::ConsentMismatch),
+            json!({ "kind": "consentMismatch" })
         );
     }
 
@@ -715,7 +728,7 @@ mod tests {
             "ExtensionListItem",
             "DevLinkView",
             "ExtensionDetail",
-            "IntegrityView",
+            "SrnStatus",
             "SrnItemView",
             "ExtensionUpdateStatus",
             "ExtensionSourcesView",
@@ -730,6 +743,7 @@ mod tests {
         let item = &definitions["ExtensionListItem"]["properties"];
         for key in [
             "runtimeMode",
+            "srnStatus",
             "runsCode",
             "highImpact",
             "autoAnswerPermissions",

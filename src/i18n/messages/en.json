@@ -13858,19 +13858,22 @@
         "dev": "Local development",
         "other": "From {kind}"
       },
+      "srnStatus": {
+        "label": "Official center",
+        "notChecked": "Not checked yet",
+        "ok": "Normal",
+        "itemUnavailable": "Removed from the official center",
+        "revisionWithdrawn": "The official center withdrew this revision",
+        "approvalWithdrawn": "The official center withdrew its approval",
+        "consentMismatch": "Its permissions differ from the official listing",
+        "advisory": "The official center advises switching it off (advisory {id})",
+        "shownOnly": "For your information: Codeg does not stop it"
+      },
       "status": {
         "pendingCleanup": "Removing…",
         "switching": "Switching…",
         "switchingTo": "Updating to {version}…",
         "stopping": "Stopping…",
-        "suspended": {
-          "itemUnavailable": "Removed from the official center",
-          "revisionWithdrawn": "The official center withdrew this revision",
-          "approvalWithdrawn": "The official center withdrew its approval",
-          "advisory": "Paused by the official center (advisory {id})",
-          "other": "Paused by the official center"
-        },
-        "tampered": "Files changed, reinstall it",
         "needsNewerCodeg": "Needs Codeg {required}",
         "unsupportedPlatform": "Not available for this platform",
         "pausedForDevLink": "Paused · a development link runs instead",
@@ -13998,12 +14001,7 @@
         "loadFailed": "Couldn't read this extension.",
         "source": "Source",
         "integrity": {
-          "label": "State",
-          "treeHash": "Tree hash {hash}",
-          "devShort": "The folder keeps changing",
-          "intactShort": "Intact",
-          "tamperedShort": "Modified",
-          "notCheckedShort": "Not checked"
+          "treeHash": "Tree hash {hash}"
         },
         "updates": {
           "checking": "Checking…",
@@ -14283,8 +14281,6 @@
         "unknown": "Unknown",
         "disabled": "Off",
         "needsSettings": "Set up",
-        "tampered": "Modified",
-        "suspended": "Suspended",
         "needsNewerCodeg": "Update Codeg",
         "unsupported": "Unsupported",
         "paused": "Paused",

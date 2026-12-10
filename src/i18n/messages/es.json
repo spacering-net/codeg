@@ -13858,19 +13858,22 @@
         "dev": "Desarrollo local",
         "other": "Desde {kind}"
       },
+      "srnStatus": {
+        "label": "Centro oficial",
+        "notChecked": "Aún sin comprobar",
+        "ok": "Normal",
+        "itemUnavailable": "Retirada del centro oficial",
+        "revisionWithdrawn": "El centro oficial retiró esta revisión",
+        "approvalWithdrawn": "El centro oficial retiró su aprobación",
+        "consentMismatch": "Sus permisos no coinciden con los del centro oficial",
+        "advisory": "El centro oficial recomienda desactivarla (aviso {id})",
+        "shownOnly": "Solo informativo: Codeg no la detiene por esto"
+      },
       "status": {
         "pendingCleanup": "Eliminando…",
         "switching": "Cambiando…",
         "switchingTo": "Actualizando a {version}…",
         "stopping": "Deteniendo…",
-        "suspended": {
-          "itemUnavailable": "Retirada del centro oficial",
-          "revisionWithdrawn": "El centro oficial retiró esta revisión",
-          "approvalWithdrawn": "El centro oficial retiró su aprobación",
-          "advisory": "Pausada por el centro oficial (aviso {id})",
-          "other": "Pausada por el centro oficial"
-        },
-        "tampered": "Los archivos cambiaron; reinstálala",
         "needsNewerCodeg": "Requiere Codeg {required}",
         "unsupportedPlatform": "No disponible para esta plataforma",
         "pausedForDevLink": "En pausa · se ejecuta un enlace de desarrollo",
@@ -13998,12 +14001,7 @@
         "loadFailed": "No se pudo leer esta extensión.",
         "source": "Origen",
         "integrity": {
-          "label": "Estado",
-          "treeHash": "Hash del árbol {hash}",
-          "devShort": "La carpeta cambia continuamente",
-          "intactShort": "Íntegra",
-          "tamperedShort": "Modificada",
-          "notCheckedShort": "Sin comprobar"
+          "treeHash": "Hash del árbol {hash}"
         },
         "updates": {
           "checking": "Comprobando…",
@@ -14283,8 +14281,6 @@
         "unknown": "Desconocido",
         "disabled": "Desactivada",
         "needsSettings": "Configurar",
-        "tampered": "Modificada",
-        "suspended": "Suspendida",
         "needsNewerCodeg": "Actualiza Codeg",
         "unsupported": "No compatible",
         "paused": "En pausa",

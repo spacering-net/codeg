@@ -12,8 +12,12 @@
 //!   delivered when at least one channel took it.
 //! - `log` writes one line to the caller's log ring and Codeg's log (the
 //!   [`LogSink`](crate::extensions::runtime::process::LogSink) does both).
+//!
+//! The three notifications share one rate limit per instance
+//! ([`NOTIFY_BURST`](crate::extensions::gateway::NOTIFY_BURST)); past it a
+//! call is `rate_limited`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use codeg_extension::api::conversations::truncate_utf8;
 use codeg_extension::api::logging::{LogParams, MAX_LOG_MESSAGE_BYTES};
@@ -53,6 +57,7 @@ pub async fn system(
     params: SystemNotificationParams,
 ) -> ExtResult<EmptyResult> {
     check_target(cx, params.open.as_ref())?;
+    cx.limits.take_notification(cx.instance(), Instant::now())?;
     let title = cut_chars(&params.title, MAX_TITLE_CHARS);
     let body = cut_chars(&params.body, MAX_BODY_CHARS);
 
@@ -93,6 +98,7 @@ pub async fn system(
 /// undeclared panel or a non-web URL.
 pub async fn toast(cx: &MethodContext<'_>, params: ToastParams) -> ExtResult<EmptyResult> {
     check_target(cx, params.open.as_ref())?;
+    cx.limits.take_notification(cx.instance(), Instant::now())?;
     emit_event(
         &cx.deps.services.emitter,
         NOTIFY_EVENT,
@@ -123,6 +129,7 @@ pub async fn channel(
     cx: &MethodContext<'_>,
     params: ChannelMessageParams,
 ) -> ExtResult<EmptyResult> {
+    cx.limits.take_notification(cx.instance(), Instant::now())?;
     let channels = &cx.deps.services.chat_channels;
     let message = RichMessage::info(cut_chars(&params.text, MAX_BODY_CHARS))
         .with_title(cx.instance().to_string());
@@ -358,6 +365,65 @@ mod tests {
             notifications(&mut rx).is_empty(),
             "refused toasts send nothing"
         );
+    }
+
+    #[tokio::test]
+    async fn methods_notify_is_rate_limited_per_instance() {
+        // Past the burst a notification is rate_limited and sends nothing;
+        // toasts and system notifications share the limit.
+        let fx = fixture().await;
+        let activation = fx.activate("acme.board", &[]);
+        let call = fx.call(&activation);
+        let cx = fx.method_cx(&call);
+        let mut rx = fx.state.event_broadcaster.subscribe();
+        let toast = || ToastParams {
+            message: "tick".to_owned(),
+            title: None,
+            tone: None,
+            open: None,
+        };
+
+        let burst = crate::extensions::gateway::NOTIFY_BURST as usize;
+        for _ in 0..burst - 1 {
+            super::toast(&cx, toast()).await.expect("within the burst");
+        }
+        super::system(
+            &cx,
+            SystemNotificationParams {
+                title: "t".to_owned(),
+                body: "b".to_owned(),
+                open: None,
+            },
+        )
+        .await
+        .expect("the last of the burst");
+        assert_eq!(notifications(&mut rx).len(), burst);
+
+        // Refills at one per second: a few quick calls past the burst find
+        // it empty (the test does not take seconds).
+        let refused = super::toast(&cx, toast())
+            .await
+            .expect_err("past the burst");
+        assert!(refused.is(ExtErrorCode::RateLimited), "{refused:?}");
+        let channel = super::channel(
+            &cx,
+            ChannelMessageParams {
+                text: "x".to_owned(),
+                channel_id: None,
+            },
+        )
+        .await
+        .expect_err("past the burst");
+        assert!(channel.is(ExtErrorCode::RateLimited), "{channel:?}");
+        assert!(notifications(&mut rx).is_empty());
+
+        // Another instance has its own limit.
+        let other = fx.activate("acme.other", &[]);
+        let other_call = fx.call(&other);
+        let other_cx = fx.method_cx(&other_call);
+        super::toast(&other_cx, toast())
+            .await
+            .expect("its own limit");
     }
 
     #[tokio::test]

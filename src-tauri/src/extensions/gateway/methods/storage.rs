@@ -9,8 +9,9 @@
 //! call's authenticated identity. The limits are checked on write, inside
 //! the write's transaction: a value at most [`MAX_STORAGE_VALUE_BYTES`]
 //! (`invalid_params`), an instance at most [`MAX_STORAGE_TOTAL_BYTES`] in all
-//! (`rate_limited`, the contract's code), both in bytes of JSON text. The
-//! uninstall deletes an instance's rows (I0).
+//! keys and values together (bytes of the key plus bytes of the value's
+//! JSON text) and at most [`MAX_STORAGE_KEYS`] keys (`rate_limited`, the
+//! contract's code). The uninstall deletes an instance's rows (I0).
 
 use codeg_extension::api::storage::{
     is_valid_storage_key, StorageDeleteParams, StorageGetParams, StorageGetResult,
@@ -18,6 +19,7 @@ use codeg_extension::api::storage::{
     MAX_STORAGE_VALUE_BYTES,
 };
 use codeg_extension::api::{DeleteResult, EmptyResult};
+use codeg_extension::protocol::MAX_MESSAGE_BYTES;
 use codeg_extension::{ExtError, ExtResult};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
@@ -27,6 +29,18 @@ use sea_orm::{
 
 use crate::db::entities::extension_storage;
 use crate::extensions::gateway::MethodContext;
+
+/// The most keys one instance may keep. Counting the keys' bytes in the
+/// total already bounds them; this keeps the per-write total query and
+/// `storage/keys` small as well (a 5 MB total of one-byte values would
+/// otherwise be hundreds of thousands of rows).
+pub const MAX_STORAGE_KEYS: i64 = 10_000;
+
+/// How much of the protocol's message limit a `storage/keys` answer may
+/// take, in bytes of JSON; the rest is headroom for the envelope. Keys past
+/// it (only reachable with long keys full of characters JSON escapes) are
+/// left out of the answer.
+const KEYS_BUDGET_BYTES: usize = MAX_MESSAGE_BYTES - 64 * 1024;
 
 /// `storage/get`. Reads a value from the caller's key-value storage (the database table K0b-root added; namespace = the calling instance).
 ///
@@ -64,10 +78,11 @@ pub async fn get(cx: &MethodContext<'_>, params: StorageGetParams) -> ExtResult<
 ///
 /// The write and the check of the instance's total run in one transaction:
 /// the row is upserted first (which takes SQLite's write lock, so concurrent
-/// writers of the same instance are serialized), then the total is summed
-/// and the transaction rolled back when it is over the limit. Errors:
-/// `invalid_params` (key, value over 256 KB), `rate_limited` (the instance
-/// would hold more than 5 MB), `internal` (database).
+/// writers of the same instance are serialized), then the total (keys and
+/// values) and the key count are read and the transaction rolled back when
+/// either is over its limit. Errors: `invalid_params` (key, value over
+/// 256 KB), `rate_limited` (the instance would hold more than 5 MB or more
+/// than [`MAX_STORAGE_KEYS`] keys), `internal` (database).
 pub async fn set(cx: &MethodContext<'_>, params: StorageSetParams) -> ExtResult<EmptyResult> {
     check_key(&params.key)?;
     let text = serde_json::to_string(&params.value)
@@ -103,11 +118,17 @@ pub async fn set(cx: &MethodContext<'_>, params: StorageSetParams) -> ExtResult<
     .await
     .map_err(db_error)?;
 
-    let total = total_bytes(&txn, &instance_id).await.map_err(db_error)?;
+    let (total, keys) = usage(&txn, &instance_id).await.map_err(db_error)?;
     if total > MAX_STORAGE_TOTAL_BYTES as i64 {
         txn.rollback().await.map_err(db_error)?;
         return Err(ExtError::rate_limited(format!(
-            "the extension's storage would hold {total} bytes; at most {MAX_STORAGE_TOTAL_BYTES} are allowed"
+            "the extension's storage would hold {total} bytes of keys and values; at most {MAX_STORAGE_TOTAL_BYTES} are allowed"
+        )));
+    }
+    if keys > MAX_STORAGE_KEYS {
+        txn.rollback().await.map_err(db_error)?;
+        return Err(ExtError::rate_limited(format!(
+            "the extension's storage would hold {keys} keys; at most {MAX_STORAGE_KEYS} are allowed"
         )));
     }
     txn.commit().await.map_err(db_error)?;
@@ -137,7 +158,8 @@ pub async fn delete(
 /// `storage/keys`. Lists the caller's storage keys.
 ///
 /// Sorted by byte order; `prefix` is matched literally (in Rust, not with
-/// SQL `LIKE`, whose `%`, `_` and case folding would not be literal).
+/// SQL `LIKE`, whose `%`, `_` and case folding would not be literal). At
+/// most [`KEYS_BUDGET_BYTES`] of JSON: the first keys in order that fit.
 pub async fn keys(
     cx: &MethodContext<'_>,
     params: StorageKeysParams,
@@ -154,22 +176,42 @@ pub async fn keys(
         keys.retain(|key| key.starts_with(prefix));
     }
     keys.sort();
+    keys.truncate(keys_within(&keys, KEYS_BUDGET_BYTES));
     Ok(StorageKeysResult { keys })
 }
 
-/// The bytes of JSON text `instance_id` keeps, all values together.
-async fn total_bytes(txn: &DatabaseTransaction, instance_id: &str) -> Result<i64, DbErr> {
+/// How many of `keys`, from the first, fit in `budget` bytes of JSON array.
+fn keys_within(keys: &[String], budget: usize) -> usize {
+    let mut used: usize = 2; // `[` and `]`
+    for (index, key) in keys.iter().enumerate() {
+        // The JSON string and its comma.
+        let size = serde_json::to_string(key).map_or(usize::MAX, |json| json.len());
+        used = used.saturating_add(size).saturating_add(1);
+        if used > budget {
+            return index;
+        }
+    }
+    keys.len()
+}
+
+/// What `instance_id` keeps: the bytes of its keys and of its values' JSON
+/// text, all together, and how many keys.
+async fn usage(txn: &DatabaseTransaction, instance_id: &str) -> Result<(i64, i64), DbErr> {
     let row = txn
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
-            "SELECT COALESCE(SUM(LENGTH(CAST(value AS BLOB))), 0) AS total \
+            "SELECT COALESCE(SUM(LENGTH(CAST(\"key\" AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0) \
+             AS total, COUNT(*) AS key_count \
              FROM extension_storage WHERE instance_id = ?",
             [instance_id.into()],
         ))
         .await?;
     match row {
-        Some(row) => row.try_get::<i64>("", "total"),
-        None => Ok(0),
+        Some(row) => Ok((
+            row.try_get::<i64>("", "total")?,
+            row.try_get::<i64>("", "key_count")?,
+        )),
+        None => Ok((0, 0)),
     }
 }
 
@@ -194,7 +236,7 @@ mod tests {
         MAX_STORAGE_TOTAL_BYTES, MAX_STORAGE_VALUE_BYTES,
     };
     use codeg_extension::ExtErrorCode;
-    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+    use sea_orm::{ActiveValue, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
     use serde_json::{json, Value};
 
     use crate::db::entities::extension_storage;
@@ -359,11 +401,13 @@ mod tests {
         assert!(refused.is(ExtErrorCode::InvalidParams), "{refused:?}");
         assert_eq!(count().await, 0);
 
-        // Exactly 256 KB each: twenty fit in 5 MB, the twenty-first does not.
-        let largest = "y".repeat(MAX_STORAGE_VALUE_BYTES - 2);
+        // Keys count too: a three-byte key and a value of 256 KB less three
+        // bytes of JSON text make exactly 256 KB each, so twenty fill 5 MB
+        // and a twenty-first does not fit.
+        let largest = "y".repeat(MAX_STORAGE_VALUE_BYTES - 3 - 2);
         let fits = MAX_STORAGE_TOTAL_BYTES / MAX_STORAGE_VALUE_BYTES;
         for index in 0..fits {
-            super::set(&cx, set(&format!("k{index}"), json!(largest)))
+            super::set(&cx, set(&format!("k{index:02}"), json!(largest)))
                 .await
                 .expect("within the total");
         }
@@ -380,20 +424,106 @@ mod tests {
         );
 
         // Replacing a value counts the new value instead of the old one.
-        super::set(&cx, set("k0", json!("small")))
+        super::set(&cx, set("k00", json!("small")))
             .await
             .expect("a smaller replacement fits");
         super::set(&cx, set("one-more", json!("z")))
             .await
             .expect("room again");
-        let grow = super::set(&cx, set("k0", json!(largest)))
+        let grow = super::set(&cx, set("k00", json!(largest)))
             .await
             .expect_err("growing back is over the total");
         assert!(grow.is(ExtErrorCode::RateLimited), "{grow:?}");
         assert_eq!(
-            super::get(&cx, get("k0")).await.expect("get").value,
+            super::get(&cx, get("k00")).await.expect("get").value,
             Some(json!("small")),
             "the refused replacement kept the old value"
         );
+    }
+
+    #[tokio::test]
+    async fn methods_storage_counts_key_bytes_and_caps_the_keys() {
+        // Many small values with long keys: the keys' bytes count toward the
+        // total, and past MAX_STORAGE_KEYS keys a new key is rate_limited
+        // while an existing one can still be written.
+        let fx = fixture().await;
+        let board = fx.activate("acme.board", &[]);
+        let call = fx.call(&board);
+        let cx = fx.method_cx(&call);
+
+        // A 256-byte key with 768 bytes of value is 1 KB: 5120 of them fill
+        // 5 MB, though their values alone take 3.75 MB.
+        let long_key = |index: usize| format!("{index:0>256}");
+        let value = format!("\"{}\"", "x".repeat(766));
+        let fits = MAX_STORAGE_TOTAL_BYTES / 1024;
+        let rows: Vec<extension_storage::ActiveModel> = (0..fits)
+            .map(|index| extension_storage::ActiveModel {
+                id: ActiveValue::NotSet,
+                instance_id: ActiveValue::Set("acme.board".to_owned()),
+                key: ActiveValue::Set(long_key(index)),
+                value: ActiveValue::Set(value.clone()),
+                updated_at: ActiveValue::Set(chrono::Utc::now()),
+            })
+            .collect();
+        for chunk in rows.chunks(500) {
+            extension_storage::Entity::insert_many(chunk.to_vec())
+                .exec(&fx.state.db.conn)
+                .await
+                .expect("seed");
+        }
+        // No room left: even a one-byte value no longer fits, though the
+        // values alone are far under 5 MB.
+        let over = super::set(&cx, set(&long_key(fits), json!(1)))
+            .await
+            .expect_err("the keys' bytes count");
+        assert!(over.is(ExtErrorCode::RateLimited), "{over:?}");
+
+        // The key cap: a fresh instance seeded with MAX_STORAGE_KEYS short
+        // keys.
+        let other = fx.activate("acme.other", &[]);
+        let other_call = fx.call(&other);
+        let other_cx = fx.method_cx(&other_call);
+        let rows: Vec<extension_storage::ActiveModel> = (0..super::MAX_STORAGE_KEYS)
+            .map(|index| extension_storage::ActiveModel {
+                id: ActiveValue::NotSet,
+                instance_id: ActiveValue::Set("acme.other".to_owned()),
+                key: ActiveValue::Set(format!("k{index}")),
+                value: ActiveValue::Set("1".to_owned()),
+                updated_at: ActiveValue::Set(chrono::Utc::now()),
+            })
+            .collect();
+        for chunk in rows.chunks(500) {
+            extension_storage::Entity::insert_many(chunk.to_vec())
+                .exec(&fx.state.db.conn)
+                .await
+                .expect("seed");
+        }
+        let refused = super::set(&other_cx, set("one-more", json!(1)))
+            .await
+            .expect_err("over the key cap");
+        assert!(refused.is(ExtErrorCode::RateLimited), "{refused:?}");
+        assert!(
+            !super::get(&other_cx, get("one-more"))
+                .await
+                .expect("get")
+                .found
+        );
+        super::set(&other_cx, set("k0", json!(2)))
+            .await
+            .expect("an existing key is still written");
+        let listed = super::keys(&other_cx, StorageKeysParams::default())
+            .await
+            .expect("keys");
+        assert_eq!(listed.keys.len() as i64, super::MAX_STORAGE_KEYS);
+    }
+
+    #[test]
+    fn methods_storage_keys_answer_fits_the_budget() {
+        let keys: Vec<String> = ["a", "b\"c", "d"].iter().map(|k| k.to_string()).collect();
+        // `["a","b\"c","d"]`: 2 + 4 + 7 + 4 bytes with the commas counted.
+        assert_eq!(super::keys_within(&keys, 17), 3);
+        assert_eq!(super::keys_within(&keys, 16), 2);
+        assert_eq!(super::keys_within(&keys, 6), 1);
+        assert_eq!(super::keys_within(&keys, 5), 0);
     }
 }

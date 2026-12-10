@@ -315,6 +315,49 @@ export function reloadExtensionsView(
   })
 }
 
+/** How long an `extensions://installs-changed` waits for the rest of its
+ *  burst (an extension restarting after crashes sends one each time). */
+export const INSTALLS_CHANGED_COALESCE_MS = 250
+
+/** What {@link coalesceInstallsChanged} hands back. */
+export interface InstallsChangedCoalescer {
+  /** One event, for `instance` (`null`: for all). */
+  cue: (instance: InstanceId | null) => void
+  /** Drop the reload still to come (unmounting). */
+  cancel: () => void
+}
+
+/**
+ * One reload per burst of `extensions://installs-changed`: the first event
+ * schedules `reload` {@link INSTALLS_CHANGED_COALESCE_MS} later (the events
+ * meanwhile join it), for the instance every event of the burst named, or
+ * `null` (all) when they named several or none.
+ */
+export function coalesceInstallsChanged(
+  reload: (instance: InstanceId | null) => void
+): InstallsChangedCoalescer {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  /** `undefined`: no event yet in this burst. */
+  let target: InstanceId | null | undefined
+  return {
+    cue: (instance) => {
+      target = target === undefined || target === instance ? instance : null
+      if (timer !== null) return
+      timer = setTimeout(() => {
+        timer = null
+        const named = target ?? null
+        target = undefined
+        reload(named)
+      }, INSTALLS_CHANGED_COALESCE_MS)
+    },
+    cancel: () => {
+      if (timer !== null) clearTimeout(timer)
+      timer = null
+      target = undefined
+    },
+  }
+}
+
 /** Read the extension sources again. */
 export async function reloadExtensionSources(
   slots: HarnessSlotStore

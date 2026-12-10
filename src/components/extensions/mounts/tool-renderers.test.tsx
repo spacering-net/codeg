@@ -611,3 +611,81 @@ describe("useExtensionToolRender", () => {
     expect(backend.calls).toHaveLength(0)
   })
 })
+
+describe("tool render answers: who waits for what", () => {
+  it("re-renders a row only for its own answers", async () => {
+    show([
+      extension("acme.alpha", "Alpha", [
+        { id: "jira", tools: ["mcp__jira__*"] },
+      ]),
+    ])
+    const releases = new Map<string, () => void>()
+    backend.answer(
+      "extensions_contrib_request",
+      (args: Record<string, unknown>) =>
+        new Promise((resolve) => {
+          const input = args.input as { toolCallId: string }
+          releases.set(input.toolCallId, () =>
+            resolve({ kind: "ok", value: { kind: "omit" } })
+          )
+        })
+    )
+    let firstRenders = 0
+    const first = renderHook(() => {
+      firstRenders += 1
+      return useExtensionToolRender(call({ toolCallId: "tc-1" }))
+    })
+    const second = renderHook(() =>
+      useExtensionToolRender(call({ toolCallId: "tc-2" }))
+    )
+    await waitFor(() => expect(releases.size).toBe(2))
+    const rendered = firstRenders
+
+    await act(async () => {
+      releases.get("tc-2")?.()
+    })
+    await waitFor(() => expect(second.result.current).toEqual({ kind: "omit" }))
+    expect(firstRenders).toBe(rendered)
+    expect(first.result.current).toBeNull()
+
+    await act(async () => {
+      releases.get("tc-1")?.()
+    })
+    await waitFor(() => expect(first.result.current).toEqual({ kind: "omit" }))
+  })
+
+  it("lets one extension's questions through while another's are slow", async () => {
+    show([
+      extension("acme.fast", "Fast", [{ id: "fast", tools: ["fast__*"] }]),
+      extension("acme.slow", "Slow", [{ id: "slow", tools: ["slow__*"] }]),
+    ])
+    backend.answer(
+      "extensions_contrib_request",
+      (args: Record<string, unknown>) =>
+        args.instance === "acme.slow"
+          ? new Promise(() => {})
+          : { kind: "ok", value: { kind: "omit" } }
+    )
+    for (let index = 0; index < 5; index += 1) {
+      renderHook(() =>
+        useExtensionToolRender(
+          call({ toolCallId: `slow-${index}`, name: "slow__run" })
+        )
+      )
+    }
+    await waitFor(() =>
+      expect(
+        askedInstances().filter((instance) => instance === "acme.slow")
+      ).toHaveLength(2)
+    )
+
+    const fast = renderHook(() =>
+      useExtensionToolRender(call({ toolCallId: "fast-1", name: "fast__run" }))
+    )
+    await waitFor(() => expect(fast.result.current).toEqual({ kind: "omit" }))
+    // The slow extension still has only its own two questions out.
+    expect(
+      askedInstances().filter((instance) => instance === "acme.slow")
+    ).toHaveLength(2)
+  })
+})

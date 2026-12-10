@@ -13858,19 +13858,22 @@
         "dev": "本地开发",
         "other": "来自 {kind}"
       },
+      "srnStatus": {
+        "label": "官方状态",
+        "notChecked": "尚未检查",
+        "ok": "正常",
+        "itemUnavailable": "官方已下架",
+        "revisionWithdrawn": "官方已撤回此修订",
+        "approvalWithdrawn": "官方已撤回批准",
+        "consentMismatch": "权限与官方登记的不一致",
+        "advisory": "官方建议停用此修订（公告 {id}）",
+        "shownOnly": "仅作提示：Codeg 不会因此停用它"
+      },
       "status": {
         "pendingCleanup": "正在清理…",
         "switching": "正在切换…",
         "switchingTo": "正在更新到 {version}…",
         "stopping": "正在停止…",
-        "suspended": {
-          "itemUnavailable": "官方已下架",
-          "revisionWithdrawn": "官方已撤回此修订",
-          "approvalWithdrawn": "官方已撤回批准",
-          "advisory": "官方已暂停此修订（公告 {id}）",
-          "other": "官方已暂停此修订"
-        },
-        "tampered": "文件被改动，请重装",
         "needsNewerCodeg": "需要 Codeg {required}",
         "unsupportedPlatform": "不支持这个平台",
         "pausedForDevLink": "已暂停 · 本地开发链接中",
@@ -13998,12 +14001,7 @@
         "loadFailed": "读取这个扩展失败。",
         "source": "来源",
         "integrity": {
-          "label": "状态",
-          "treeHash": "树哈希 {hash}",
-          "devShort": "文件夹随时在变",
-          "intactShort": "一致",
-          "tamperedShort": "被改动",
-          "notCheckedShort": "不检查"
+          "treeHash": "树哈希 {hash}"
         },
         "updates": {
           "checking": "正在检查…",
@@ -14283,8 +14281,6 @@
         "unknown": "未知",
         "disabled": "已停用",
         "needsSettings": "待设置",
-        "tampered": "被改动",
-        "suspended": "已暂停",
         "needsNewerCodeg": "需更新 Codeg",
         "unsupported": "不支持",
         "paused": "已暂停",

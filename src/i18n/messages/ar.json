@@ -13858,19 +13858,22 @@
         "dev": "تطوير محلي",
         "other": "من ⁦{kind}⁩"
       },
+      "srnStatus": {
+        "label": "المركز الرسمي",
+        "notChecked": "لم يُتحقَّق بعد",
+        "ok": "طبيعي",
+        "itemUnavailable": "أُزيل من المركز الرسمي",
+        "revisionWithdrawn": "سحب المركز الرسمي هذه المراجعة",
+        "approvalWithdrawn": "سحب المركز الرسمي اعتماده",
+        "consentMismatch": "أذوناته تختلف عن المسجّلة في المركز الرسمي",
+        "advisory": "ينصح المركز الرسمي بإيقافه (تنبيه ⁦{id}⁩)",
+        "shownOnly": "للعلم فقط: لا يوقفه Codeg بسبب ذلك"
+      },
       "status": {
         "pendingCleanup": "جارٍ الحذف…",
         "switching": "جارٍ التبديل…",
         "switchingTo": "جارٍ التحديث إلى ⁦{version}⁩…",
         "stopping": "جارٍ الإيقاف…",
-        "suspended": {
-          "itemUnavailable": "أُزيل من المركز الرسمي",
-          "revisionWithdrawn": "سحب المركز الرسمي هذه المراجعة",
-          "approvalWithdrawn": "سحب المركز الرسمي اعتماده",
-          "advisory": "أوقفه المركز الرسمي مؤقتًا (تنبيه ⁦{id}⁩)",
-          "other": "أوقفه المركز الرسمي مؤقتًا"
-        },
-        "tampered": "تغيّرت الملفات، أعد التثبيت",
         "needsNewerCodeg": "يتطلب ⁦Codeg {required}⁩",
         "unsupportedPlatform": "غير متاح لهذه المنصة",
         "pausedForDevLink": "متوقف مؤقتًا · يعمل رابط تطوير بدلًا منه",
@@ -13998,12 +14001,7 @@
         "loadFailed": "تعذّرت قراءة هذا الامتداد.",
         "source": "المصدر",
         "integrity": {
-          "label": "الحالة",
-          "treeHash": "تجزئة الشجرة ⁦{hash}⁩",
-          "devShort": "المجلد يتغير باستمرار",
-          "intactShort": "سليم",
-          "tamperedShort": "معدّل",
-          "notCheckedShort": "لم يُتحقق"
+          "treeHash": "تجزئة الشجرة ⁦{hash}⁩"
         },
         "updates": {
           "checking": "جارٍ الفحص…",
@@ -14283,8 +14281,6 @@
         "unknown": "غير معروف",
         "disabled": "معطّل",
         "needsSettings": "يحتاج إعدادًا",
-        "tampered": "معدّل",
-        "suspended": "معلّق",
         "needsNewerCodeg": "حدّث Codeg",
         "unsupported": "غير مدعوم",
         "paused": "متوقف مؤقتًا",

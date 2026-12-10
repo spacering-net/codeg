@@ -13858,19 +13858,22 @@
         "dev": "Développement local",
         "other": "Depuis {kind}"
       },
+      "srnStatus": {
+        "label": "Centre officiel",
+        "notChecked": "Pas encore vérifié",
+        "ok": "Normal",
+        "itemUnavailable": "Retirée du centre officiel",
+        "revisionWithdrawn": "Le centre officiel a retiré cette révision",
+        "approvalWithdrawn": "Le centre officiel a retiré son approbation",
+        "consentMismatch": "Ses autorisations diffèrent de celles du centre officiel",
+        "advisory": "Le centre officiel recommande de la désactiver (avis {id})",
+        "shownOnly": "À titre d’information : Codeg ne l’arrête pas pour autant"
+      },
       "status": {
         "pendingCleanup": "Suppression…",
         "switching": "Changement en cours…",
         "switchingTo": "Mise à jour vers {version}…",
         "stopping": "Arrêt…",
-        "suspended": {
-          "itemUnavailable": "Retirée du centre officiel",
-          "revisionWithdrawn": "Le centre officiel a retiré cette révision",
-          "approvalWithdrawn": "Le centre officiel a retiré son approbation",
-          "advisory": "Suspendue par le centre officiel (avis {id})",
-          "other": "Suspendue par le centre officiel"
-        },
-        "tampered": "Fichiers modifiés, réinstallez-la",
         "needsNewerCodeg": "Nécessite Codeg {required}",
         "unsupportedPlatform": "Indisponible sur cette plateforme",
         "pausedForDevLink": "En pause · un lien de développement tourne à la place",
@@ -13998,12 +14001,7 @@
         "loadFailed": "Impossible de lire cette extension.",
         "source": "Source",
         "integrity": {
-          "label": "État",
-          "treeHash": "Empreinte de l’arbre {hash}",
-          "devShort": "Le dossier change en permanence",
-          "intactShort": "Intacte",
-          "tamperedShort": "Modifiée",
-          "notCheckedShort": "Non vérifiée"
+          "treeHash": "Empreinte de l’arbre {hash}"
         },
         "updates": {
           "checking": "Vérification…",
@@ -14283,8 +14281,6 @@
         "unknown": "Inconnu",
         "disabled": "Désactivée",
         "needsSettings": "À configurer",
-        "tampered": "Modifiée",
-        "suspended": "Suspendue",
         "needsNewerCodeg": "Mettre à jour Codeg",
         "unsupported": "Non prise en charge",
         "paused": "En pause",

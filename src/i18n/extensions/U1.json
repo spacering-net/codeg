@@ -61,19 +61,22 @@
       "dev": "Local development",
       "other": "From {kind}"
     },
+    "srnStatus": {
+      "label": "Official center",
+      "notChecked": "Not checked yet",
+      "ok": "Normal",
+      "itemUnavailable": "Removed from the official center",
+      "revisionWithdrawn": "The official center withdrew this revision",
+      "approvalWithdrawn": "The official center withdrew its approval",
+      "consentMismatch": "Its permissions differ from the official listing",
+      "advisory": "The official center advises switching it off (advisory {id})",
+      "shownOnly": "For your information: Codeg does not stop it"
+    },
     "status": {
       "pendingCleanup": "Removing…",
       "switching": "Switching…",
       "switchingTo": "Updating to {version}…",
       "stopping": "Stopping…",
-      "suspended": {
-        "itemUnavailable": "Removed from the official center",
-        "revisionWithdrawn": "The official center withdrew this revision",
-        "approvalWithdrawn": "The official center withdrew its approval",
-        "advisory": "Paused by the official center (advisory {id})",
-        "other": "Paused by the official center"
-      },
-      "tampered": "Files changed, reinstall it",
       "needsNewerCodeg": "Needs Codeg {required}",
       "unsupportedPlatform": "Not available for this platform",
       "pausedForDevLink": "Paused · a development link runs instead",
@@ -201,12 +204,7 @@
       "loadFailed": "Couldn't read this extension.",
       "source": "Source",
       "integrity": {
-        "label": "State",
-        "treeHash": "Tree hash {hash}",
-        "devShort": "The folder keeps changing",
-        "intactShort": "Intact",
-        "tamperedShort": "Modified",
-        "notCheckedShort": "Not checked"
+        "treeHash": "Tree hash {hash}"
       },
       "updates": {
         "checking": "Checking…",
@@ -486,8 +484,6 @@
       "unknown": "Unknown",
       "disabled": "Off",
       "needsSettings": "Set up",
-      "tampered": "Modified",
-      "suspended": "Suspended",
       "needsNewerCodeg": "Update Codeg",
       "unsupported": "Unsupported",
       "paused": "Paused",
@@ -594,19 +590,22 @@
       "dev": "本地开发",
       "other": "来自 {kind}"
     },
+    "srnStatus": {
+      "label": "官方状态",
+      "notChecked": "尚未检查",
+      "ok": "正常",
+      "itemUnavailable": "官方已下架",
+      "revisionWithdrawn": "官方已撤回此修订",
+      "approvalWithdrawn": "官方已撤回批准",
+      "consentMismatch": "权限与官方登记的不一致",
+      "advisory": "官方建议停用此修订（公告 {id}）",
+      "shownOnly": "仅作提示：Codeg 不会因此停用它"
+    },
     "status": {
       "pendingCleanup": "正在清理…",
       "switching": "正在切换…",
       "switchingTo": "正在更新到 {version}…",
       "stopping": "正在停止…",
-      "suspended": {
-        "itemUnavailable": "官方已下架",
-        "revisionWithdrawn": "官方已撤回此修订",
-        "approvalWithdrawn": "官方已撤回批准",
-        "advisory": "官方已暂停此修订（公告 {id}）",
-        "other": "官方已暂停此修订"
-      },
-      "tampered": "文件被改动，请重装",
       "needsNewerCodeg": "需要 Codeg {required}",
       "unsupportedPlatform": "不支持这个平台",
       "pausedForDevLink": "已暂停 · 本地开发链接中",
@@ -734,12 +733,7 @@
       "loadFailed": "读取这个扩展失败。",
       "source": "来源",
       "integrity": {
-        "label": "状态",
-        "treeHash": "树哈希 {hash}",
-        "devShort": "文件夹随时在变",
-        "intactShort": "一致",
-        "tamperedShort": "被改动",
-        "notCheckedShort": "不检查"
+        "treeHash": "树哈希 {hash}"
       },
       "updates": {
         "checking": "正在检查…",
@@ -1019,8 +1013,6 @@
       "unknown": "未知",
       "disabled": "已停用",
       "needsSettings": "待设置",
-      "tampered": "被改动",
-      "suspended": "已暂停",
       "needsNewerCodeg": "需更新 Codeg",
       "unsupported": "不支持",
       "paused": "已暂停",
@@ -1127,19 +1119,22 @@
       "dev": "本機開發",
       "other": "來自 {kind}"
     },
+    "srnStatus": {
+      "label": "官方狀態",
+      "notChecked": "尚未檢查",
+      "ok": "正常",
+      "itemUnavailable": "官方已下架",
+      "revisionWithdrawn": "官方已撤回此修訂",
+      "approvalWithdrawn": "官方已撤回核准",
+      "consentMismatch": "權限與官方登記的不一致",
+      "advisory": "官方建議停用此修訂（公告 {id}）",
+      "shownOnly": "僅作提示：Codeg 不會因此停用它"
+    },
     "status": {
       "pendingCleanup": "正在清理…",
       "switching": "正在切換…",
       "switchingTo": "正在更新到 {version}…",
       "stopping": "正在停止…",
-      "suspended": {
-        "itemUnavailable": "官方已下架",
-        "revisionWithdrawn": "官方已撤回此修訂",
-        "approvalWithdrawn": "官方已撤回核准",
-        "advisory": "官方已暫停此修訂（公告 {id}）",
-        "other": "官方已暫停此修訂"
-      },
-      "tampered": "檔案被改動，請重新安裝",
       "needsNewerCodeg": "需要 Codeg {required}",
       "unsupportedPlatform": "不支援這個平台",
       "pausedForDevLink": "已暫停 · 本機開發連結中",
@@ -1267,12 +1262,7 @@
       "loadFailed": "讀取這個擴充失敗。",
       "source": "來源",
       "integrity": {
-        "label": "狀態",
-        "treeHash": "樹雜湊 {hash}",
-        "devShort": "資料夾隨時在變",
-        "intactShort": "一致",
-        "tamperedShort": "已被改動",
-        "notCheckedShort": "不檢查"
+        "treeHash": "樹雜湊 {hash}"
       },
       "updates": {
         "checking": "正在檢查…",
@@ -1552,8 +1542,6 @@
       "unknown": "未知",
       "disabled": "已停用",
       "needsSettings": "待設定",
-      "tampered": "已被改動",
-      "suspended": "已暫停",
       "needsNewerCodeg": "需更新 Codeg",
       "unsupported": "不支援",
       "paused": "已暫停",
@@ -1660,19 +1648,22 @@
       "dev": "ローカル開発",
       "other": "{kind} から"
     },
+    "srnStatus": {
+      "label": "公式センター",
+      "notChecked": "まだ確認していません",
+      "ok": "正常",
+      "itemUnavailable": "公式センターから削除されました",
+      "revisionWithdrawn": "公式センターがこのリビジョンを取り下げました",
+      "approvalWithdrawn": "公式センターが承認を取り消しました",
+      "consentMismatch": "権限が公式の登録内容と一致しません",
+      "advisory": "公式センターが無効化を推奨しています（アドバイザリー {id}）",
+      "shownOnly": "お知らせのみです。Codeg はこれを理由に停止しません"
+    },
     "status": {
       "pendingCleanup": "削除中…",
       "switching": "切り替え中…",
       "switchingTo": "{version} に更新中…",
       "stopping": "停止中…",
-      "suspended": {
-        "itemUnavailable": "公式センターから削除されました",
-        "revisionWithdrawn": "公式センターがこのリビジョンを取り下げました",
-        "approvalWithdrawn": "公式センターが承認を取り消しました",
-        "advisory": "公式センターが一時停止しました（アドバイザリー {id}）",
-        "other": "公式センターが一時停止しました"
-      },
-      "tampered": "ファイルが変更されています。再インストールしてください",
       "needsNewerCodeg": "Codeg {required} が必要です",
       "unsupportedPlatform": "このプラットフォームには対応していません",
       "pausedForDevLink": "一時停止中 · 開発用リンクが代わりに動作中",
@@ -1800,12 +1791,7 @@
       "loadFailed": "この拡張機能を読み込めませんでした。",
       "source": "ソース",
       "integrity": {
-        "label": "状態",
-        "treeHash": "ツリーハッシュ {hash}",
-        "devShort": "フォルダーは随時変わります",
-        "intactShort": "一致",
-        "tamperedShort": "改変あり",
-        "notCheckedShort": "確認なし"
+        "treeHash": "ツリーハッシュ {hash}"
       },
       "updates": {
         "checking": "確認中…",
@@ -2085,8 +2071,6 @@
       "unknown": "不明",
       "disabled": "オフ",
       "needsSettings": "設定待ち",
-      "tampered": "改変あり",
-      "suspended": "一時停止",
       "needsNewerCodeg": "Codeg の更新が必要",
       "unsupported": "非対応",
       "paused": "一時停止",
@@ -2193,19 +2177,22 @@
       "dev": "로컬 개발",
       "other": "{kind}에서"
     },
+    "srnStatus": {
+      "label": "공식 센터",
+      "notChecked": "아직 확인하지 않음",
+      "ok": "정상",
+      "itemUnavailable": "공식 센터에서 내려감",
+      "revisionWithdrawn": "공식 센터가 이 리비전을 철회함",
+      "approvalWithdrawn": "공식 센터가 승인을 철회함",
+      "consentMismatch": "권한이 공식 등록 내용과 다름",
+      "advisory": "공식 센터가 사용 중지를 권고함(권고 {id})",
+      "shownOnly": "안내일 뿐이며, Codeg는 이 때문에 중지하지 않습니다"
+    },
     "status": {
       "pendingCleanup": "삭제하는 중…",
       "switching": "전환하는 중…",
       "switchingTo": "{version}(으)로 업데이트하는 중…",
       "stopping": "중지하는 중…",
-      "suspended": {
-        "itemUnavailable": "공식 센터에서 내려감",
-        "revisionWithdrawn": "공식 센터가 이 리비전을 철회함",
-        "approvalWithdrawn": "공식 센터가 승인을 철회함",
-        "advisory": "공식 센터가 일시 중지함(권고 {id})",
-        "other": "공식 센터가 일시 중지함"
-      },
-      "tampered": "파일이 변경됨, 다시 설치하세요",
       "needsNewerCodeg": "Codeg {required} 필요",
       "unsupportedPlatform": "이 플랫폼에서는 사용할 수 없음",
       "pausedForDevLink": "일시 중지됨 · 개발 링크가 대신 실행 중",
@@ -2333,12 +2320,7 @@
       "loadFailed": "이 확장을 읽지 못했습니다.",
       "source": "소스",
       "integrity": {
-        "label": "상태",
-        "treeHash": "트리 해시 {hash}",
-        "devShort": "폴더가 계속 바뀜",
-        "intactShort": "일치",
-        "tamperedShort": "변경됨",
-        "notCheckedShort": "확인 안 함"
+        "treeHash": "트리 해시 {hash}"
       },
       "updates": {
         "checking": "확인하는 중…",
@@ -2618,8 +2600,6 @@
       "unknown": "알 수 없음",
       "disabled": "꺼짐",
       "needsSettings": "설정 필요",
-      "tampered": "변경됨",
-      "suspended": "일시 중단",
       "needsNewerCodeg": "Codeg 업데이트 필요",
       "unsupported": "지원 안 함",
       "paused": "일시 중지",
@@ -2726,19 +2706,22 @@
       "dev": "Desarrollo local",
       "other": "Desde {kind}"
     },
+    "srnStatus": {
+      "label": "Centro oficial",
+      "notChecked": "Aún sin comprobar",
+      "ok": "Normal",
+      "itemUnavailable": "Retirada del centro oficial",
+      "revisionWithdrawn": "El centro oficial retiró esta revisión",
+      "approvalWithdrawn": "El centro oficial retiró su aprobación",
+      "consentMismatch": "Sus permisos no coinciden con los del centro oficial",
+      "advisory": "El centro oficial recomienda desactivarla (aviso {id})",
+      "shownOnly": "Solo informativo: Codeg no la detiene por esto"
+    },
     "status": {
       "pendingCleanup": "Eliminando…",
       "switching": "Cambiando…",
       "switchingTo": "Actualizando a {version}…",
       "stopping": "Deteniendo…",
-      "suspended": {
-        "itemUnavailable": "Retirada del centro oficial",
-        "revisionWithdrawn": "El centro oficial retiró esta revisión",
-        "approvalWithdrawn": "El centro oficial retiró su aprobación",
-        "advisory": "Pausada por el centro oficial (aviso {id})",
-        "other": "Pausada por el centro oficial"
-      },
-      "tampered": "Los archivos cambiaron; reinstálala",
       "needsNewerCodeg": "Requiere Codeg {required}",
       "unsupportedPlatform": "No disponible para esta plataforma",
       "pausedForDevLink": "En pausa · se ejecuta un enlace de desarrollo",
@@ -2866,12 +2849,7 @@
       "loadFailed": "No se pudo leer esta extensión.",
       "source": "Origen",
       "integrity": {
-        "label": "Estado",
-        "treeHash": "Hash del árbol {hash}",
-        "devShort": "La carpeta cambia continuamente",
-        "intactShort": "Íntegra",
-        "tamperedShort": "Modificada",
-        "notCheckedShort": "Sin comprobar"
+        "treeHash": "Hash del árbol {hash}"
       },
       "updates": {
         "checking": "Comprobando…",
@@ -3151,8 +3129,6 @@
       "unknown": "Desconocido",
       "disabled": "Desactivada",
       "needsSettings": "Configurar",
-      "tampered": "Modificada",
-      "suspended": "Suspendida",
       "needsNewerCodeg": "Actualiza Codeg",
       "unsupported": "No compatible",
       "paused": "En pausa",
@@ -3259,19 +3235,22 @@
       "dev": "Lokale Entwicklung",
       "other": "Von {kind}"
     },
+    "srnStatus": {
+      "label": "Offizielles Zentrum",
+      "notChecked": "Noch nicht geprüft",
+      "ok": "Normal",
+      "itemUnavailable": "Aus dem offiziellen Zentrum entfernt",
+      "revisionWithdrawn": "Das offizielle Zentrum hat diese Revision zurückgezogen",
+      "approvalWithdrawn": "Das offizielle Zentrum hat die Freigabe zurückgezogen",
+      "consentMismatch": "Die Berechtigungen weichen vom offiziellen Eintrag ab",
+      "advisory": "Das offizielle Zentrum rät, sie auszuschalten (Hinweis {id})",
+      "shownOnly": "Nur zur Information: Codeg hält sie deshalb nicht an"
+    },
     "status": {
       "pendingCleanup": "Wird entfernt…",
       "switching": "Wird umgestellt…",
       "switchingTo": "Wird auf {version} aktualisiert…",
       "stopping": "Wird beendet…",
-      "suspended": {
-        "itemUnavailable": "Aus dem offiziellen Zentrum entfernt",
-        "revisionWithdrawn": "Das offizielle Zentrum hat diese Revision zurückgezogen",
-        "approvalWithdrawn": "Das offizielle Zentrum hat die Freigabe zurückgezogen",
-        "advisory": "Vom offiziellen Zentrum pausiert (Hinweis {id})",
-        "other": "Vom offiziellen Zentrum pausiert"
-      },
-      "tampered": "Dateien geändert, bitte neu installieren",
       "needsNewerCodeg": "Benötigt Codeg {required}",
       "unsupportedPlatform": "Für diese Plattform nicht verfügbar",
       "pausedForDevLink": "Pausiert · ein Entwicklungslink läuft stattdessen",
@@ -3399,12 +3378,7 @@
       "loadFailed": "Diese Erweiterung konnte nicht gelesen werden.",
       "source": "Quelle",
       "integrity": {
-        "label": "Zustand",
-        "treeHash": "Baum-Hash {hash}",
-        "devShort": "Der Ordner ändert sich laufend",
-        "intactShort": "Unverändert",
-        "tamperedShort": "Verändert",
-        "notCheckedShort": "Nicht geprüft"
+        "treeHash": "Baum-Hash {hash}"
       },
       "updates": {
         "checking": "Wird geprüft…",
@@ -3684,8 +3658,6 @@
       "unknown": "Unbekannt",
       "disabled": "Aus",
       "needsSettings": "Einrichten",
-      "tampered": "Verändert",
-      "suspended": "Ausgesetzt",
       "needsNewerCodeg": "Codeg aktualisieren",
       "unsupported": "Nicht unterstützt",
       "paused": "Pausiert",
@@ -3792,19 +3764,22 @@
       "dev": "Développement local",
       "other": "Depuis {kind}"
     },
+    "srnStatus": {
+      "label": "Centre officiel",
+      "notChecked": "Pas encore vérifié",
+      "ok": "Normal",
+      "itemUnavailable": "Retirée du centre officiel",
+      "revisionWithdrawn": "Le centre officiel a retiré cette révision",
+      "approvalWithdrawn": "Le centre officiel a retiré son approbation",
+      "consentMismatch": "Ses autorisations diffèrent de celles du centre officiel",
+      "advisory": "Le centre officiel recommande de la désactiver (avis {id})",
+      "shownOnly": "À titre d’information : Codeg ne l’arrête pas pour autant"
+    },
     "status": {
       "pendingCleanup": "Suppression…",
       "switching": "Changement en cours…",
       "switchingTo": "Mise à jour vers {version}…",
       "stopping": "Arrêt…",
-      "suspended": {
-        "itemUnavailable": "Retirée du centre officiel",
-        "revisionWithdrawn": "Le centre officiel a retiré cette révision",
-        "approvalWithdrawn": "Le centre officiel a retiré son approbation",
-        "advisory": "Suspendue par le centre officiel (avis {id})",
-        "other": "Suspendue par le centre officiel"
-      },
-      "tampered": "Fichiers modifiés, réinstallez-la",
       "needsNewerCodeg": "Nécessite Codeg {required}",
       "unsupportedPlatform": "Indisponible sur cette plateforme",
       "pausedForDevLink": "En pause · un lien de développement tourne à la place",
@@ -3932,12 +3907,7 @@
       "loadFailed": "Impossible de lire cette extension.",
       "source": "Source",
       "integrity": {
-        "label": "État",
-        "treeHash": "Empreinte de l’arbre {hash}",
-        "devShort": "Le dossier change en permanence",
-        "intactShort": "Intacte",
-        "tamperedShort": "Modifiée",
-        "notCheckedShort": "Non vérifiée"
+        "treeHash": "Empreinte de l’arbre {hash}"
       },
       "updates": {
         "checking": "Vérification…",
@@ -4217,8 +4187,6 @@
       "unknown": "Inconnu",
       "disabled": "Désactivée",
       "needsSettings": "À configurer",
-      "tampered": "Modifiée",
-      "suspended": "Suspendue",
       "needsNewerCodeg": "Mettre à jour Codeg",
       "unsupported": "Non prise en charge",
       "paused": "En pause",
@@ -4325,19 +4293,22 @@
       "dev": "Desenvolvimento local",
       "other": "De {kind}"
     },
+    "srnStatus": {
+      "label": "Central oficial",
+      "notChecked": "Ainda não verificado",
+      "ok": "Normal",
+      "itemUnavailable": "Removida da central oficial",
+      "revisionWithdrawn": "A central oficial retirou esta revisão",
+      "approvalWithdrawn": "A central oficial retirou a aprovação",
+      "consentMismatch": "As permissões diferem das registradas na central oficial",
+      "advisory": "A central oficial recomenda desativá-la (aviso {id})",
+      "shownOnly": "Apenas informativo: o Codeg não a interrompe por isso"
+    },
     "status": {
       "pendingCleanup": "Removendo…",
       "switching": "Trocando…",
       "switchingTo": "Atualizando para {version}…",
       "stopping": "Parando…",
-      "suspended": {
-        "itemUnavailable": "Removida da central oficial",
-        "revisionWithdrawn": "A central oficial retirou esta revisão",
-        "approvalWithdrawn": "A central oficial retirou a aprovação",
-        "advisory": "Pausada pela central oficial (aviso {id})",
-        "other": "Pausada pela central oficial"
-      },
-      "tampered": "Arquivos alterados, reinstale",
       "needsNewerCodeg": "Requer Codeg {required}",
       "unsupportedPlatform": "Indisponível para esta plataforma",
       "pausedForDevLink": "Pausada · um link de desenvolvimento está rodando no lugar",
@@ -4465,12 +4436,7 @@
       "loadFailed": "Não foi possível ler esta extensão.",
       "source": "Origem",
       "integrity": {
-        "label": "Estado",
-        "treeHash": "Hash da árvore {hash}",
-        "devShort": "A pasta muda o tempo todo",
-        "intactShort": "Íntegra",
-        "tamperedShort": "Modificada",
-        "notCheckedShort": "Não verificada"
+        "treeHash": "Hash da árvore {hash}"
       },
       "updates": {
         "checking": "Verificando…",
@@ -4750,8 +4716,6 @@
       "unknown": "Desconhecido",
       "disabled": "Desativada",
       "needsSettings": "Configurar",
-      "tampered": "Modificada",
-      "suspended": "Suspensa",
       "needsNewerCodeg": "Atualize o Codeg",
       "unsupported": "Não suportada",
       "paused": "Pausada",
@@ -4858,19 +4822,22 @@
       "dev": "تطوير محلي",
       "other": "من ⁦{kind}⁩"
     },
+    "srnStatus": {
+      "label": "المركز الرسمي",
+      "notChecked": "لم يُتحقَّق بعد",
+      "ok": "طبيعي",
+      "itemUnavailable": "أُزيل من المركز الرسمي",
+      "revisionWithdrawn": "سحب المركز الرسمي هذه المراجعة",
+      "approvalWithdrawn": "سحب المركز الرسمي اعتماده",
+      "consentMismatch": "أذوناته تختلف عن المسجّلة في المركز الرسمي",
+      "advisory": "ينصح المركز الرسمي بإيقافه (تنبيه ⁦{id}⁩)",
+      "shownOnly": "للعلم فقط: لا يوقفه Codeg بسبب ذلك"
+    },
     "status": {
       "pendingCleanup": "جارٍ الحذف…",
       "switching": "جارٍ التبديل…",
       "switchingTo": "جارٍ التحديث إلى ⁦{version}⁩…",
       "stopping": "جارٍ الإيقاف…",
-      "suspended": {
-        "itemUnavailable": "أُزيل من المركز الرسمي",
-        "revisionWithdrawn": "سحب المركز الرسمي هذه المراجعة",
-        "approvalWithdrawn": "سحب المركز الرسمي اعتماده",
-        "advisory": "أوقفه المركز الرسمي مؤقتًا (تنبيه ⁦{id}⁩)",
-        "other": "أوقفه المركز الرسمي مؤقتًا"
-      },
-      "tampered": "تغيّرت الملفات، أعد التثبيت",
       "needsNewerCodeg": "يتطلب ⁦Codeg {required}⁩",
       "unsupportedPlatform": "غير متاح لهذه المنصة",
       "pausedForDevLink": "متوقف مؤقتًا · يعمل رابط تطوير بدلًا منه",
@@ -4998,12 +4965,7 @@
       "loadFailed": "تعذّرت قراءة هذا الامتداد.",
       "source": "المصدر",
       "integrity": {
-        "label": "الحالة",
-        "treeHash": "تجزئة الشجرة ⁦{hash}⁩",
-        "devShort": "المجلد يتغير باستمرار",
-        "intactShort": "سليم",
-        "tamperedShort": "معدّل",
-        "notCheckedShort": "لم يُتحقق"
+        "treeHash": "تجزئة الشجرة ⁦{hash}⁩"
       },
       "updates": {
         "checking": "جارٍ الفحص…",
@@ -5283,8 +5245,6 @@
       "unknown": "غير معروف",
       "disabled": "معطّل",
       "needsSettings": "يحتاج إعدادًا",
-      "tampered": "معدّل",
-      "suspended": "معلّق",
       "needsNewerCodeg": "حدّث Codeg",
       "unsupported": "غير مدعوم",
       "paused": "متوقف مؤقتًا",

@@ -23,8 +23,11 @@
 //!   console script runs by absolute path.
 //! - `binary`: downloaded, checked against the declared sha256 before it is
 //!   unpacked, unpacked under `agents/<ext_id>/<agent_id>/<sha256>/files/`
-//!   with a record of the archive and tree hashes (`prepared.json`); a cache
-//!   hit is checked against the record and the tree hash again (D70).
+//!   with a record of the archive (`prepared.json`); a cache hit is checked
+//!   against the record only. The unpacked files are not hashed again before
+//!   each launch: Codeg does not re-verify installed trees before starting
+//!   them (re-hashing a large agent on every start cost seconds), only the
+//!   download is verified.
 //! - `bundled`: the artifact inside the revision.
 //!
 //! Each prepared directory is prepared under a per-key lock. The whole
@@ -668,8 +671,7 @@ impl AgentLauncher {
             ));
         };
         let _held = self.lock_key(&dir, stop).await?;
-        // A hit is checked too: the record must name this archive and the
-        // files must still hash to what was unpacked.
+        // A hit is reused when its record names this archive and command.
         let cached = {
             let (dir, sha256, cmd) = (dir.clone(), sha256.clone(), artifact.cmd.clone());
             blocking(move || binary_cache_holds(&dir, &sha256, &cmd))
@@ -741,7 +743,6 @@ impl AgentLauncher {
         let record = BinaryRecord {
             format: RECORD_FORMAT,
             archive_sha256: sha256.to_owned(),
-            tree_sha256: String::new(),
             cmd: artifact.cmd.clone(),
         };
         let cancel = stop.either.clone();
@@ -762,12 +763,6 @@ impl AgentLauncher {
             unpack::ensure_executable(&entry_path).map_err(|error| {
                 format!("making {} executable failed: {error}", entry_path.display())
             })?;
-            let tree = tree_hash::hash_tree(&files)
-                .map_err(|error| format!("hashing the unpacked files failed: {error}"))?;
-            let record = BinaryRecord {
-                tree_sha256: tree.as_str().to_owned(),
-                ..record
-            };
             atomic::write_json(&record_path, &record)
                 .map_err(|error| format!("writing the cache record failed: {error}"))
         })
@@ -1261,9 +1256,8 @@ impl Drop for Staging {
 struct BinaryRecord {
     format: u32,
     /// The archive's sha256: the declared one it was checked against.
+    /// (Records written before carry a `treeSha256` as well; it is ignored.)
     archive_sha256: String,
-    /// The tree hash of `files/` right after unpacking.
-    tree_sha256: String,
     /// The declared command, inside `files/`.
     cmd: String,
 }
@@ -1285,17 +1279,12 @@ fn read_record<T: serde::de::DeserializeOwned>(dir: &Path) -> Option<T> {
 }
 
 /// Whether the binary cache `dir` holds what the archive `sha256` unpacked
-/// to: its record names that archive and `cmd`, and `files/` still has the
-/// recorded tree hash. Blocking.
+/// to: its record names that archive and `cmd`. The files themselves are not
+/// hashed again (see the module docs). Blocking.
 fn binary_cache_holds(dir: &Path, sha256: &str, cmd: &str) -> bool {
-    let Some(record) = read_record::<BinaryRecord>(dir) else {
-        return false;
-    };
-    if record.format != RECORD_FORMAT || record.archive_sha256 != sha256 || record.cmd != cmd {
-        return false;
-    }
-    tree_hash::hash_tree(&dir.join(BINARY_FILES_DIR))
-        .is_ok_and(|tree| tree.as_str() == record.tree_sha256)
+    read_record::<BinaryRecord>(dir).is_some_and(|record| {
+        record.format == RECORD_FORMAT && record.archive_sha256 == sha256 && record.cmd == cmd
+    })
 }
 
 // ── npm ────────────────────────────────────────────────────────────────
@@ -2569,7 +2558,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_launch_binary_checks_sha256_also_on_cache_hit() {
+    async fn agent_launch_binary_checks_sha256_on_download_not_on_cache_hit() {
         let Some(platform) = PlatformKey::current() else {
             eprintln!("skipped: no platform key for this target");
             return;
@@ -2621,16 +2610,21 @@ mod tests {
         assert_eq!(record.archive_sha256, sha256);
         assert!(binary_cache_holds(&dir, &sha256, &cmd));
 
-        // A hit is checked, not trusted: an intact cache is reused…
+        // A cache whose record names this archive is reused as it is: the
+        // unpacked files are not hashed again before a launch…
+        let data = dir.join(BINARY_FILES_DIR).join("lib").join("data.txt");
+        std::fs::write(&data, b"changed").expect("change");
         launcher
             .prepare(&entry, CancellationToken::new())
             .await
             .expect("cache hit");
         assert_eq!(server.hits("/agent.tgz"), 1);
+        assert_eq!(std::fs::read(&data).expect("data"), b"changed");
 
-        // …a changed file is prepared again from the archive…
-        let data = dir.join(BINARY_FILES_DIR).join("lib").join("data.txt");
-        std::fs::write(&data, b"tampered").expect("tamper");
+        // …but one whose record names another archive is prepared again.
+        let mut forged = record.clone();
+        forged.archive_sha256 = "b".repeat(64);
+        atomic::write_json(&dir.join(PREPARED_RECORD), &forged).expect("forge");
         launcher
             .prepare(&entry, CancellationToken::new())
             .await
@@ -2638,10 +2632,8 @@ mod tests {
         assert_eq!(server.hits("/agent.tgz"), 2);
         assert_eq!(std::fs::read(&data).expect("data"), b"original");
 
-        // …and so is a cache whose record names another archive.
-        let mut forged = record.clone();
-        forged.archive_sha256 = "b".repeat(64);
-        atomic::write_json(&dir.join(PREPARED_RECORD), &forged).expect("forge");
+        // A missing command is prepared again too.
+        std::fs::remove_file(&program).expect("remove the command");
         launcher
             .prepare(&entry, CancellationToken::new())
             .await

@@ -736,12 +736,14 @@ impl ResolvedSource {
     /// so confirm must resolve it again and compare (plan §3.3 "可变选择器的漂移检查"):
     /// an npm dist-tag (the caller knows whether a tag was written; an npm
     /// resolution is movable unless the spec was exact), a GitHub branch,
-    /// default branch or latest release, an index entry, and SRN (its
-    /// `/resolve` state can change). Directories and archive URLs commit the
-    /// staged bytes and have nothing to re-resolve.
+    /// default branch or latest release, and an index entry. Directories,
+    /// archive URLs and SRN commit the staged bytes and have nothing to
+    /// re-resolve: an SRN preview names one revision, checked when it was
+    /// staged, and confirm asks SRN nothing (SRN being down after a preview
+    /// must not fail the install).
     pub fn is_movable(&self, spec: &SourceSpec) -> bool {
         match (self, spec) {
-            (ResolvedSource::Srn { .. }, _) => true,
+            (ResolvedSource::Srn { .. }, _) => false,
             (
                 ResolvedSource::Npm { .. },
                 SourceSpec::Npm {

@@ -25,10 +25,12 @@ import type {
   DeltaChange,
   ExtensionContributions,
   InstanceId,
+  NavBadge,
   PanelView,
   Revision,
   StatusBarItem,
 } from "@/lib/extensions/types.gen"
+import { useEnabledExtensions } from "@/components/extensions/use-extension-ui"
 import { resetBackendScopedStores } from "@/stores/backend-scoped-store-reset"
 
 import {
@@ -36,6 +38,7 @@ import {
   selectAutomationTemplates,
   selectCommands,
   selectExtensionList,
+  selectLiveExtension,
   selectMediaUrl,
   selectNavEntries,
   selectPanel,
@@ -213,10 +216,20 @@ async function ready(snap: ContributionSnapshot): Promise<void> {
   await store().fetchSnapshot()
 }
 
+/** The extension as it is now, its live parts folded in. */
+function live(instance: InstanceId): ExtensionContributions | undefined {
+  return selectLiveExtension(store(), instance)
+}
+
+/** Every extension as it is now. */
+function liveAll(): Map<InstanceId, ExtensionContributions | undefined> {
+  return new Map(
+    [...store().extensions.keys()].map((instance) => [instance, live(instance)])
+  )
+}
+
 function statusText(instance: InstanceId): string | undefined {
-  return store()
-    .extensions.get(instance)
-    ?.statusBar.find((item) => item.id === "count")?.text
+  return live(instance)?.statusBar.find((item) => item.id === "count")?.text
 }
 
 function extensionCommands(): string[] {
@@ -508,7 +521,7 @@ describe("extensions store: snapshot", () => {
     })
     expect(store().seq).toBe(5)
     expect(statusText("acme.a")).toBe("new")
-    expect(store().extensions.get("acme.a")?.navBadges).toEqual([
+    expect(live("acme.a")?.navBadges).toEqual([
       { panel: "board", count: 4, tone: "attention" },
     ])
   })
@@ -531,6 +544,59 @@ describe("extensions store: snapshot", () => {
 })
 
 describe("extensions store: deltas", () => {
+  it("moves only the live collections on a panel-post, status-bar or nav-badge delta", async () => {
+    await ready(snapshot(2, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+    const before = store()
+    const stream = createDeltaSequencer(GEN, 2)
+
+    store().applyDelta(stream.next("acme.a", statusChange("a1", "3 open")))
+    expect(store().extensions).toBe(before.extensions)
+    expect(store().activations).toBe(before.activations)
+    expect(store().panelStates).toBe(before.panelStates)
+    expect(store().navBadges).toBe(before.navBadges)
+    expect(store().statusBars).not.toBe(before.statusBars)
+    expect(store().statusBars.get("acme.b")).toBe(
+      before.statusBars.get("acme.b")
+    )
+
+    store().applyDelta(stream.next("acme.a", postChange("a1", { count: 1 })))
+    expect(store().extensions).toBe(before.extensions)
+    expect(store().panelStates.get("ext:acme.a:board")?.state).toEqual({
+      count: 1,
+    })
+    expect(store().panelStates.get("ext:acme.b:board")).toBe(
+      before.panelStates.get("ext:acme.b:board")
+    )
+
+    store().applyDelta(stream.next("acme.a", badgeChange("a1", 2)))
+    expect(store().extensions).toBe(before.extensions)
+    expect(store().seq).toBe(5)
+    expect(live("acme.a")?.navBadges[0]?.count).toBe(2)
+  })
+
+  it("does not re-render a useEnabledExtensions subscriber on a live delta", async () => {
+    await ready(snapshot(2, [ext("acme.a", "a1")]))
+    let renders = 0
+    const { result } = renderHook(() => {
+      renders += 1
+      return useEnabledExtensions()
+    })
+    const shown = result.current
+    const rendered = renders
+    const stream = createDeltaSequencer(GEN, 2)
+
+    act(() => {
+      store().applyDelta(stream.next("acme.a", statusChange("a1", "busy")))
+      store().applyDelta(stream.next("acme.a", postChange("a1", { n: 1 })))
+      store().applyDelta(stream.next("acme.a", badgeChange("a1", 3)))
+    })
+
+    expect(store().seq).toBe(5)
+    expect(statusText("acme.a")).toBe("busy")
+    expect(renders).toBe(rendered)
+    expect(result.current).toBe(shown)
+  })
+
   it("applies a panel-post, status-bar and nav-badge delta in seq order", async () => {
     await ready(snapshot(2, [ext("acme.a", "a1")]))
     const stream = createDeltaSequencer(GEN, 2)
@@ -539,7 +605,7 @@ describe("extensions store: deltas", () => {
     store().applyDelta(stream.next("acme.a", statusChange("a1", "3 open")))
     store().applyDelta(stream.next("acme.a", badgeChange("a1", 2)))
 
-    const extension = store().extensions.get("acme.a")
+    const extension = live("acme.a")
     expect(store().seq).toBe(5)
     expect(extension?.panels[0].state).toEqual({ count: 1 })
     expect(extension?.statusBar).toEqual([
@@ -653,7 +719,7 @@ describe("extensions store: deltas", () => {
 
     expect(store().seq).toBe(8)
     expect(statusText("acme.a")).toBe("fresh")
-    expect(store().extensions.get("acme.a")?.navBadges[0]?.count).toBe(5)
+    expect(live("acme.a")?.navBadges[0]?.count).toBe(5)
   })
 
   it("removes an invalidated extension's contributions", async () => {
@@ -714,6 +780,55 @@ describe("extensions store: deltas", () => {
 
     expect(backend.callsTo(SNAPSHOT_COMMAND)).toHaveLength(1)
     expect(store().phase).toBe("ready")
+  })
+})
+
+describe("extensions store: snapshot reuse", () => {
+  it("keeps the objects a snapshot read again did not change", async () => {
+    await ready(snapshot(5, [ext("acme.a", "a1"), ext("acme.b", "b1")]))
+    const before = store()
+
+    // The same contributions again (a reconnect), b's status bar moved.
+    backend.answer(
+      SNAPSHOT_COMMAND,
+      snapshot(6, [
+        ext("acme.a", "a1"),
+        ext("acme.b", "b1", {
+          statusBar: [
+            { ...declaredItem("count"), text: "busy", hidden: false },
+          ],
+        }),
+      ])
+    )
+    await store().fetchSnapshot()
+    expect(store().seq).toBe(6)
+    expect(store().extensions).toBe(before.extensions)
+    expect(store().activations).toBe(before.activations)
+    expect(store().panelStates).toBe(before.panelStates)
+    expect(store().navBadges).toBe(before.navBadges)
+    expect(store().statusBars).not.toBe(before.statusBars)
+    expect(store().statusBars.get("acme.a")).toBe(
+      before.statusBars.get("acme.a")
+    )
+    expect(statusText("acme.b")).toBe("busy")
+
+    // New declarations: a new object for that extension only.
+    backend.answer(
+      SNAPSHOT_COMMAND,
+      snapshot(7, [
+        ext("acme.a", "a1", {
+          commands: [{ id: "export", title: { en: "Export" } }],
+        }),
+        ext("acme.b", "b1"),
+      ])
+    )
+    await store().fetchSnapshot()
+    expect(store().seq).toBe(7)
+    expect(store().extensions).not.toBe(before.extensions)
+    expect(store().extensions.get("acme.b")).toBe(
+      before.extensions.get("acme.b")
+    )
+    expect(store().extensions.get("acme.a")?.commands).toHaveLength(1)
   })
 })
 
@@ -1140,6 +1255,26 @@ describe("extensions store: selectors", () => {
     ).toEqual(["acme.a/one", "acme.a/three"])
   })
 
+  it("reads status bar items and nav badges as they are now when given", () => {
+    const extensions = mapOf(ext("acme.a", "a1"))
+    expect(
+      selectStatusBarItems(
+        extensions,
+        new Map<InstanceId, StatusBarItem[]>([
+          ["acme.a", [{ ...declaredItem("count"), text: "9", hidden: false }]],
+        ])
+      ).map((entry) => entry.item.text)
+    ).toEqual(["9"])
+    expect(
+      selectNavEntries(
+        extensions,
+        new Map<InstanceId, NavBadge[]>([
+          ["acme.a", [{ panel: "board", count: 2, tone: "error" }]],
+        ])
+      )[0].badge
+    ).toEqual({ panel: "board", count: 2, tone: "error" })
+  })
+
   it("keys themes, terminal themes, quick messages and templates as ext:<instance>:<id>", () => {
     const a = ext("dev:acme.a", "a1", {
       themes: [{ id: "night", title: { en: "Night" } }],
@@ -1201,7 +1336,7 @@ describe("extensions store: several clients and reconnects (plan §11.10)", () =
     // A client that has been here since seq 2.
     await ready(snapshot(2, [ext("acme.a", "a1")]))
     for (const next of stream) store().applyDelta(next)
-    const early = store().extensions
+    const early = liveAll()
     expect(store().seq).toBe(6)
 
     // Another one that joined at seq 4: its snapshot already holds 3 and 4,
@@ -1222,7 +1357,7 @@ describe("extensions store: several clients and reconnects (plan §11.10)", () =
     for (const next of stream) store().applyDelta(next)
 
     expect(store().seq).toBe(6)
-    expect(store().extensions).toEqual(early)
+    expect(liveAll()).toEqual(early)
   })
 
   it("catches up on the deltas sent while it was disconnected", async () => {
@@ -1245,7 +1380,7 @@ describe("extensions store: several clients and reconnects (plan §11.10)", () =
     act(() => backend.reconnect())
     await waitFor(() => expect(store().seq).toBe(4))
     expect(statusText("acme.a")).toBe("while away")
-    expect(store().extensions.get("acme.a")?.navBadges[0]?.count).toBe(1)
+    expect(live("acme.a")?.navBadges[0]?.count).toBe(1)
 
     // Live again: the next delta follows on.
     act(() => backend.emitDelta(delta(5, "acme.a", statusChange("a1", "live"))))

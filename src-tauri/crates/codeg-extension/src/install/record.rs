@@ -20,15 +20,17 @@
 //! |---|---|
 //! | enabled / disabled | [`InstallRecord::enabled`] (the user's choice) |
 //! | stopping (intent written, not yet done) | [`InstallRecord::stop_intent`], replayed at startup before anything runs |
-//! | suspended by SRN (official channel) | [`InstallRecord::suspension`]; only an update the user agrees to lifts it |
 //! | settings need repair | [`InstallRecord::settings_repair`]: the revision is switched but cannot activate until the settings fit |
 //! | switching (an install, update or source switch holds the id) | in memory only, in the installer's switch ownership; a crash leaves the record either old or new |
 //! | pending cleanup (uninstalled, secrets being deleted) | the [`crate::settings::SecretKeyIndex`], outside the extensions root |
 //! | paused for a local development link | [`StopIntent::PauseForDevLink`]; links are not persisted, so startup replay resumes the installed copy |
-//! | tampered (tree hash or consent fingerprint on disk ≠ record) | found by the eligibility check, never stored |
 //!
 //! [`ExtensionStatus`] folds them, with the runtime's view, into the one
 //! status a list row shows.
+//!
+//! SRN never stops an installed extension: what the update check last heard
+//! of an official revision is only shown (`view::SrnStatus`). A `suspension`
+//! an older Codeg wrote into a record is kept in `extra` and read by nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -104,8 +106,7 @@ impl InstallRecords {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum InstallChannel {
-    /// From SRN: reviewed, code revisions approved by a maintainer, can be
-    /// suspended.
+    /// From SRN: reviewed, code revisions approved by a maintainer.
     Official,
     /// From npm, GitHub, a directory, an archive URL or an index: the user
     /// trusts the source; nothing is reviewed.
@@ -152,9 +153,6 @@ pub struct InstallRecord {
     /// A stop that was decided and written but not yet carried out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_intent: Option<StopIntent>,
-    /// Official channel: suspended by SRN.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suspension: Option<Suspension>,
     /// The settings snapshot in force, when the revision declares settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsBinding>,
@@ -207,13 +205,10 @@ impl InstallRecord {
     }
 
     /// Whether the record lets the extension run: enabled, no pending stop,
-    /// not suspended, settings fit. (The eligibility check adds the tree
-    /// hash, the consent fingerprint and, for the official channel, SRN.)
+    /// settings fit. (The eligibility check adds the host, the platform and
+    /// the settings as they are now.)
     pub fn may_activate(&self) -> bool {
-        self.enabled
-            && self.stop_intent.is_none()
-            && self.suspension.is_none()
-            && self.settings_repair.is_none()
+        self.enabled && self.stop_intent.is_none() && self.settings_repair.is_none()
     }
 }
 
@@ -237,11 +232,11 @@ pub enum StopIntent {
         /// When it was asked (ms).
         requested_at_ms: u64,
     },
-    /// SRN suspended it (official channel); replay ends with `suspension`
-    /// set.
+    /// An older Codeg's SRN guard was suspending it. Nothing writes it any
+    /// more (SRN never stops an extension); kept so such a record still
+    /// reads, and replay just clears it: the extension runs again. (Its old
+    /// `reason` is ignored when read.)
     Suspend {
-        /// Why.
-        reason: SuspensionReason,
         /// When it was decided (ms).
         requested_at_ms: u64,
     },
@@ -253,39 +248,6 @@ pub enum StopIntent {
         /// When (ms).
         requested_at_ms: u64,
     },
-}
-
-/// Why SRN suspended an extension (plan §10.3 "guard").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum SuspensionReason {
-    /// The item was retired, removed or became unavailable.
-    ItemUnavailable,
-    /// The installed revision was yanked or blocked.
-    RevisionWithdrawn,
-    /// The maintainer's approval of the revision was withdrawn.
-    ApprovalWithdrawn,
-    /// An advisory asks to disable or remove the revision.
-    Advisory {
-        /// The advisory's id.
-        id: String,
-    },
-}
-
-/// An official extension's suspension.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Suspension {
-    /// Why.
-    pub reason: SuspensionReason,
-    /// The SRN revision it applied to.
-    pub revision: u64,
-    /// When (ms).
-    pub at_ms: u64,
 }
 
 /// The settings snapshot an install record uses.
@@ -347,9 +309,8 @@ pub struct DevLinkRecord {
 
 /// The one status a row of the extensions list shows, the most important
 /// applicable one first in this order: pending cleanup, switching, stopping,
-/// suspended, tampered, needs a newer Codeg, unsupported platform, paused for
-/// a development link, disabled, settings need repair, needs Node.js,
-/// errored, active.
+/// needs a newer Codeg, unsupported platform, paused for a development link,
+/// disabled, settings need repair, needs Node.js, errored, active.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
@@ -363,13 +324,6 @@ pub enum ExtensionStatus {
     Switching,
     /// A stop is written and being carried out.
     Stopping,
-    /// Suspended by SRN.
-    Suspended {
-        /// Why.
-        reason: SuspensionReason,
-    },
-    /// The files on disk no longer match the record; reinstall.
-    Tampered,
     /// The installed revision needs a newer Codeg.
     NeedsNewerCodeg {
         /// Its `codeg` range.
@@ -439,7 +393,6 @@ mod tests {
             auto_answer_permissions: true,
             open_url_origins: BTreeSet::new(),
             stop_intent: None,
-            suspension: None,
             settings: None,
             settings_repair: None,
             previous: None,
@@ -525,18 +478,28 @@ mod tests {
         entry.stop_intent = Some(StopIntent::Disable { requested_at_ms: 5 });
         assert!(!entry.may_activate());
         entry.stop_intent = None;
-        entry.suspension = Some(Suspension {
-            reason: SuspensionReason::ApprovalWithdrawn,
-            revision: 4,
-            at_ms: 6,
-        });
-        assert!(!entry.may_activate());
-        entry.suspension = None;
         entry.settings_repair = Some(SettingsRepair {
             issues: Vec::new(),
             since_ms: 7,
         });
         assert!(!entry.may_activate());
+    }
+
+    #[test]
+    fn record_an_older_codegs_suspension_still_reads() {
+        let mut wire = serde_json::to_value(record()).expect("serialize");
+        wire["suspension"] =
+            json!({ "reason": { "kind": "itemUnavailable" }, "revision": 3, "atMs": 6 });
+        wire["stopIntent"] = json!({ "kind": "suspend", "reason": { "kind": "approvalWithdrawn" }, "requestedAtMs": 5 });
+        let back: InstallRecord = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(
+            back.stop_intent,
+            Some(StopIntent::Suspend { requested_at_ms: 5 })
+        );
+        assert!(
+            back.extra.contains_key("suspension"),
+            "kept, read by nothing"
+        );
     }
 
     #[test]

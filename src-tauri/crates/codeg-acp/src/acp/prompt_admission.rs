@@ -24,9 +24,11 @@
 //!
 //! Every seam first asks [`enabled`] — synchronous, no lock — and while
 //! extensions are off takes exactly the path it took before they existed: no
-//! input built, no extra lock, no extra `.await`. That is also why a rerouted
-//! prompt can only carry a handle while extensions are on: without an
-//! admission there is nothing to keep.
+//! input built, no extra lock, no extra `.await`. A send asks
+//! [`admits_prompts`] instead, and takes that path too while no extension
+//! takes part in `prompt.before`. That is also why a rerouted prompt can
+//! only carry a handle while one does: without an admission there is
+//! nothing to keep.
 //!
 //! # The flow X2 implements
 //!
@@ -474,6 +476,22 @@ pub fn enabled() -> bool {
     crate::acp::ext_bridge::current().hooks.enabled()
 }
 
+/// Whether a send is admitted at all: [`enabled`], and some extension may
+/// take part in `prompt.before` now (`ExtensionHooks::handles`, plan §7.1).
+/// Every send entry point asks it before building anything. With none, the
+/// send takes exactly the path it took before extensions existed — no input
+/// built, no extra lock, no copy of the prompt, and a send that finds a turn
+/// running is `TurnInProgress` again rather than a kept handle (nothing was
+/// admitted, so there is nothing to keep).
+pub fn admits_prompts() -> bool {
+    if !crate::acp::ext_bridge::is_installed() {
+        return false;
+    }
+    crate::acp::ext_bridge::current()
+        .hooks
+        .handles(codeg_extension::capability::HookEvent::PromptBefore)
+}
+
 // ---------------------------------------------------------------------------
 // The two stores: one-shot handles, and pulled notes' admissions
 // ---------------------------------------------------------------------------
@@ -511,13 +529,51 @@ static NOTES: LazyLock<Mutex<HashMap<(String, String), KeptNote>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static NOTE_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Connections already torn down ([`forget_connection`]), so that a note
-/// whose submission was still in its chain when its connection went away is
-/// not kept after the connection's notes were dropped. Taken only after
-/// `NOTES`, by both sides. Only filled while the extension bridge is
-/// installed; one short id per ended connection (like the spawn locks, for
-/// the life of the process).
+/// Connections torn down ([`forget_connection`]) while a note submission
+/// was in progress ([`NoteSubmission`]), so that a note whose submission was
+/// still in its chain when its connection went away is not kept after the
+/// connection's notes were dropped. Taken only after `NOTES`, by both sides.
+/// Only filled while a submission is in progress, and emptied when the last
+/// one ends: no note of a gone connection can be kept after that.
 static GONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Note submissions in progress ([`NoteSubmission`]).
+static NOTE_SUBMISSIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// A note submission in progress (`submit_feedback_for_turn`), from before
+/// it looks its connection up until after its note is kept or not
+/// ([`retain_pending_feedback`]): while one is, [`forget_connection`]
+/// remembers the connections it drops in `GONE`.
+#[derive(Debug)]
+pub struct NoteSubmission(());
+
+impl NoteSubmission {
+    fn begin() -> Self {
+        NOTE_SUBMISSIONS.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for NoteSubmission {
+    fn drop(&mut self) {
+        if NOTE_SUBMISSIONS.fetch_sub(1, Ordering::SeqCst) == 1 {
+            // The last one: no later note can be for a connection already
+            // gone (a submission begun from now on finds it gone). Under
+            // `NOTES`, so a connection dropped meanwhile by a submission
+            // begun since stays remembered.
+            let _notes = lock(&NOTES);
+            if NOTE_SUBMISSIONS.load(Ordering::SeqCst) == 0 {
+                lock(&GONE).clear();
+            }
+        }
+    }
+}
+
+/// A [`NoteSubmission`] for a note that may be admitted ([`admits_prompts`]);
+/// `None` otherwise: then nothing is admitted or kept for the note.
+pub fn note_submission() -> Option<NoteSubmission> {
+    admits_prompts().then(NoteSubmission::begin)
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Plain maps every critical section leaves consistent: a poisoned lock
@@ -709,15 +765,14 @@ pub fn forget_pending_feedback<'a>(conn_id: &str, ids: impl IntoIterator<Item = 
 /// reconnect sends them on its new connection (re-admitted there) — until
 /// they are used, released or expire. Takes no lock when nothing is kept.
 pub fn forget_connection(conn_id: &str) {
-    if crate::acp::ext_bridge::is_installed() {
+    if NOTE_SUBMISSIONS.load(Ordering::SeqCst) != 0 || NOTE_COUNT.load(Ordering::Relaxed) != 0 {
+        let mut notes = lock(&NOTES);
         // Under `NOTES`, so a note kept concurrently is either dropped below
-        // or refused by `retain_pending_feedback`.
-        let mut notes = lock(&NOTES);
-        lock(&GONE).insert(conn_id.to_string());
-        notes.retain(|(conn, _), _| conn != conn_id);
-        NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
-    } else if NOTE_COUNT.load(Ordering::Relaxed) != 0 {
-        let mut notes = lock(&NOTES);
+        // or refused by `retain_pending_feedback`. Only while a submission
+        // that could still keep one is in progress.
+        if NOTE_SUBMISSIONS.load(Ordering::SeqCst) != 0 {
+            lock(&GONE).insert(conn_id.to_string());
+        }
         notes.retain(|(conn, _), _| conn != conn_id);
         NOTE_COUNT.store(notes.len(), Ordering::Relaxed);
     }
@@ -3097,6 +3152,34 @@ mod tests {
         assert_eq!(handed.len(), 1);
         assert_eq!(hooks.call_count(HookEvent::PromptBefore), asked);
         forget_connection("conn-x2-listen");
+    }
+
+    #[test]
+    fn admission_gone_connections_are_only_remembered_while_a_note_is_submitted() {
+        // Without a bridge nothing is admitted, so no submission is counted.
+        assert!(!admits_prompts());
+        assert!(note_submission().is_none());
+
+        // No submission in progress: an ended connection is not remembered.
+        forget_connection("conn-gone-idle");
+        assert!(!lock(&GONE).contains("conn-gone-idle"));
+
+        // One in progress: remembered, and a note its admission then keeps
+        // for the gone connection is refused.
+        let submission = NoteSubmission::begin();
+        forget_connection("conn-gone-busy");
+        assert!(lock(&GONE).contains("conn-gone-busy"));
+        retain_pending_feedback(
+            "conn-gone-busy",
+            "late",
+            PromptAdmission::unchanged(&[text("late note")]),
+        );
+        let key = ("conn-gone-busy".to_string(), "late".to_string());
+        assert!(!lock(&NOTES).contains_key(&key));
+
+        // The last submission ended: forgotten.
+        drop(submission);
+        assert!(!lock(&GONE).contains("conn-gone-busy"));
     }
 
     #[test]

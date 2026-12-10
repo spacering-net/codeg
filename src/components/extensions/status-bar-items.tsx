@@ -25,7 +25,10 @@ import type {
   StatusBarTone,
 } from "@/lib/extensions/types.gen"
 import { cn } from "@/lib/utils"
-import { selectStatusBarItems } from "@/stores/extensions-store"
+import {
+  selectStatusBarItems,
+  useExtensionsStore,
+} from "@/stores/extensions-store"
 
 import { ExtensionIcon } from "./extension-icon"
 import { runExtensionCommand } from "./run-command"
@@ -47,11 +50,13 @@ const TONE_CLASS: Record<StatusBarTone, string> = {
 }
 
 export function StatusBarExtensions({ compact }: StatusBarExtensionsProps) {
-  // One store read, gated on the switch (see `useEnabledExtensions`).
+  // Gated on the switch (see `useEnabledExtensions`); the items as they are
+  // now come from `statusBars`, which only status bar pushes move.
   const extensions = useEnabledExtensions()
+  const statusBars = useExtensionsStore((state) => state.statusBars)
   const entries = useMemo(
-    () => (extensions ? selectStatusBarItems(extensions) : []),
-    [extensions]
+    () => (extensions ? selectStatusBarItems(extensions, statusBars) : []),
+    [extensions, statusBars]
   )
   if (entries.length === 0) return null
   return (

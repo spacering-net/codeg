@@ -68,6 +68,14 @@ const DOWNLOAD_FILE: &str = "download.tgz";
 /// The package root inside the staging directory.
 const PACKAGE_DIR: &str = "pkg";
 
+/// The `Accept` of a packument request, as npm's own: the abbreviated
+/// ("corgi") packument first, a fraction of the full one's size (no
+/// readmes, no per-version manifests beyond what installing needs). It has
+/// everything read here (`dist-tags`, `versions[*].dist.tarball` and
+/// `.integrity`); a registry without it answers the full packument.
+const PACKUMENT_ACCEPT: &str =
+    "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*";
+
 /// The npm source.
 pub struct NpmSource {
     /// The registry and token to use, asked per request.
@@ -250,9 +258,10 @@ async fn get_packument(
     // with credentials) could turn the name into the request's host.
     validate_registry_url(&config.url).map_err(|message| SourceError::InvalidSpec { message })?;
     let url = packument_url(&config.url, package);
-    fetch::get_json(
+    fetch::get_json_accepting(
         &url,
         config.token.as_ref(),
+        PACKUMENT_ACCEPT,
         fetch::METADATA_TIMEOUT,
         fetch::METADATA_CAP,
         cancel,
@@ -1420,6 +1429,11 @@ mod tests {
                 .map(|seen| seen.path().to_owned())
                 .collect();
             assert_eq!(paths, vec!["/@acme%2Fboard".to_owned()]);
+            assert_eq!(
+                registry.seen()[0].header("accept"),
+                Some(PACKUMENT_ACCEPT),
+                "the abbreviated packument is asked for"
+            );
 
             // A name npm would not accept is refused before any request.
             let outcome = source

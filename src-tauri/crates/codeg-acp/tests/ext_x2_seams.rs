@@ -65,6 +65,7 @@ async fn setup() -> (tokio::sync::MutexGuard<'static, ()>, &'static Harness) {
     let serial = SERIAL.lock().await;
     let harness: &'static Harness = &HARNESS;
     harness.hooks.set_enabled(true);
+    harness.hooks.set_handles(HookEvent::PromptBefore, true);
     harness.hooks.on_prompt(PromptHookResult::default());
     harness.hooks.delay(HookEvent::PromptBefore, Duration::ZERO);
     (serial, harness)
@@ -369,6 +370,59 @@ async fn admission_is_skipped_entirely_while_extensions_are_off() {
 
     assert_eq!(calls(h), before, "no hook was asked anything");
     h.hooks.set_enabled(true);
+}
+
+#[tokio::test]
+async fn admission_is_skipped_entirely_while_no_extension_takes_part() {
+    let (_serial, h) = setup().await;
+    // Extensions on, but none handles `prompt.before`.
+    h.hooks.set_handles(HookEvent::PromptBefore, false);
+    let before = calls(h);
+    let mut conn = connection("x2-none", true).await;
+
+    let sent = conn
+        .send(vec![text("hello")], PromptSource::user())
+        .await
+        .expect("sent");
+    assert!(matches!(
+        sent,
+        PromptSendOutcome::Admitted {
+            conversation_id: Some(_)
+        }
+    ));
+    let queued = conn.prompts();
+    assert_eq!(queued.len(), 1);
+    assert!(queued[0].extension_frames.is_empty());
+
+    // A send that finds a turn running is the rejection it always was, on
+    // the linked and the unlinked entry point: nothing kept under a handle.
+    let busy = conn.send(vec![text("again")], PromptSource::user()).await;
+    assert!(matches!(busy, Err(AcpError::TurnInProgress)));
+    let unlinked = conn
+        .mgr
+        .send_prompt(&conn.id, vec![text("again")], PromptSource::user())
+        .await;
+    assert!(matches!(unlinked, Err(AcpError::TurnInProgress)));
+    assert!(conn.prompts().is_empty(), "nothing double-sent");
+
+    // A steer that finds no turn reroutes without a handle.
+    conn.set_turn(false).await;
+    conn.set_channels(true, false).await;
+    let steer = conn
+        .mgr
+        .submit_feedback(&conn.id, "steer".into(), None)
+        .await
+        .expect("answered");
+    match steer {
+        FeedbackSubmitOutcome::Rerouted(reroute) => {
+            assert!(reroute.handle.is_none());
+            assert_eq!(reroute.display.text, "steer");
+        }
+        other => panic!("expected a reroute, got {other:?}"),
+    }
+
+    assert_eq!(calls(h), before, "no hook was asked anything");
+    h.hooks.set_handles(HookEvent::PromptBefore, true);
 }
 
 #[tokio::test]

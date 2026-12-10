@@ -599,7 +599,6 @@ async fn resume_installed(
     transition::announce(ctx, Some(&installed));
     if !record.enabled
         || record.stop_intent.is_some()
-        || record.suspension.is_some()
         || transition::current_activation(ctx, &installed).is_some()
     {
         return;

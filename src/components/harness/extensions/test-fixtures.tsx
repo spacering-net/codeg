@@ -143,7 +143,6 @@ export function detailOf(
     contentSha256: TREE,
     consentSha256: CONSENT,
     sourceSpec: { kind: "npm", package: "@acme/board" },
-    integrity: { kind: "intact" },
     dataBytes: 12 * 1024,
     installedAtMs: Date.UTC(2026, 11, 1),
     ...overrides,

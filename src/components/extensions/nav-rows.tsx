@@ -74,13 +74,15 @@ const NO_ROWS: readonly ExtensionNavRow[] = []
 
 /** The rows, in order. Empty while the switch is off. */
 export function useExtensionNavRows(): readonly ExtensionNavRow[] {
-  // One store read, gated on the switch (see `useEnabledExtensions`).
+  // Gated on the switch (see `useEnabledExtensions`); the badges as they
+  // are now come from `navBadges`, which only badge pushes move.
   const extensions = useEnabledExtensions()
+  const navBadges = useExtensionsStore((state) => state.navBadges)
   const text = useExtensionText()
   const nameOf = useExtensionName()
   return useMemo(() => {
     if (!extensions) return NO_ROWS
-    const entries = selectNavEntries(extensions)
+    const entries = selectNavEntries(extensions, navBadges)
     if (entries.length === 0) return NO_ROWS
     return entries.map(({ extension, view, badge }): ExtensionNavRow => {
       const title = text(view.panel.title).trim() || view.panel.id
@@ -98,7 +100,7 @@ export function useExtensionNavRows(): readonly ExtensionNavRow[] {
             : null,
       }
     })
-  }, [extensions, text, nameOf])
+  }, [extensions, navBadges, text, nameOf])
 }
 
 /**

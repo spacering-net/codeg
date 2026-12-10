@@ -4,7 +4,8 @@
 //! rule (`super::super` module docs); the routing is in `methods/mod.rs`.
 //!
 //! Reads go through the conversation service's read-only queries and the
-//! light history page (`get_folder_conversation_turns_core`), never through
+//! light history page (`get_folder_conversation_turns_core`'s parse and
+//! slice, with a short-lived cache of the parse for paging), never through
 //! the frontend command wrappers, which sync titles and edit IM messages
 //! (plan §6.2). Writes that must not stop half-way — creating a conversation
 //! with its origin row, starting a connection and sending a prompt, cancelling
@@ -12,9 +13,10 @@
 //! request timeout, a `$/cancelRequest` or a revocation only drop the wait
 //! (the pattern of `cli_run::automations`, code map root.md §4.2).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use codeg_extension::api::conversations::{
@@ -46,8 +48,9 @@ use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::commands::acp::{
     build_session_runtime_env, spawn_with_conversation_selection, verify_agent_installed,
 };
+use crate::commands::conversation_ops::get_folder_conversation_core;
 use crate::commands::conversation_ops::{create_conversation_core_from, emit_conversation_upsert};
-use crate::commands::conversations::get_folder_conversation_turns_core;
+use crate::commands::turn_window::resolve_page_bounds;
 use crate::db::entities::{conversation, extension_conversation_origin};
 use crate::db::error::DbError;
 use crate::db::service::{conversation_service, folder_service};
@@ -92,6 +95,65 @@ const MAX_MESSAGE_TEXT_BYTES: usize = 1024 * 1024;
 /// waits for it, and the map drops dead entries as it goes.
 static LAUNCH_LOCKS: LazyLock<Mutex<HashMap<i32, Weak<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How long a parsed history serves the older pages of
+/// `conversations/messages`. Every page needs the whole session file parsed
+/// (the parsers have no partial read), so paging back through a long history
+/// parsed it once per page; the newest page (no cursor) always parses afresh
+/// and the pages behind it reuse that parse for a while. A cursor is an
+/// absolute turn index and transcripts only grow at the end, so the older
+/// turns a reused parse shows are the ones a fresh parse would.
+const PARSED_HISTORY_TTL: Duration = Duration::from_secs(30);
+
+/// How many parsed histories [`PARSED_HISTORIES`] keeps (least recently used
+/// go first): a few extensions paging a few conversations at once.
+const PARSED_HISTORY_CACHE_LEN: usize = 4;
+
+/// Recently parsed histories for `conversations/messages`, shared by every
+/// extension (the turns do not depend on who reads them).
+static PARSED_HISTORIES: LazyLock<Mutex<ParsedHistories>> =
+    LazyLock::new(|| Mutex::new(ParsedHistories::default()));
+
+/// A small LRU of parsed (and rewrite-paired) histories, most recent last.
+#[derive(Default)]
+struct ParsedHistories {
+    entries: VecDeque<(i32, Instant, Arc<Vec<MessageTurn>>)>,
+}
+
+impl ParsedHistories {
+    /// `conversation`'s turns when parsed less than [`PARSED_HISTORY_TTL`]
+    /// before `now`; a hit becomes the most recent entry.
+    fn get(&mut self, conversation: i32, now: Instant) -> Option<Arc<Vec<MessageTurn>>> {
+        let index = self.entries.iter().position(|(id, parsed_at, _)| {
+            *id == conversation && now.saturating_duration_since(*parsed_at) < PARSED_HISTORY_TTL
+        })?;
+        let entry = self.entries.remove(index)?;
+        let turns = Arc::clone(&entry.2);
+        self.entries.push_back(entry);
+        Some(turns)
+    }
+
+    /// Keeps `turns`, from a parse that started at `started`, in place of
+    /// `conversation`'s entry from a parse that started earlier, dropping
+    /// the least recently used past [`PARSED_HISTORY_CACHE_LEN`]. A parse
+    /// that started before the kept one is not kept: two overlapping reads
+    /// may finish out of order, and the newest page's cursor must keep
+    /// pointing into the parse it came from (or a later one).
+    fn put(&mut self, conversation: i32, started: Instant, turns: Arc<Vec<MessageTurn>>) {
+        if self
+            .entries
+            .iter()
+            .any(|(id, kept, _)| *id == conversation && *kept > started)
+        {
+            return;
+        }
+        self.entries.retain(|(id, _, _)| *id != conversation);
+        self.entries.push_back((conversation, started, turns));
+        while self.entries.len() > PARSED_HISTORY_CACHE_LEN {
+            self.entries.pop_front();
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // conversations:read
@@ -159,15 +221,50 @@ pub async fn messages(
         None => usize::MAX,
     };
     ensure_conversation(conn, id).await?;
-    let page = get_folder_conversation_turns_core(conn, id, before_index, limit)
-        .await
-        .map_err(app_failure)?;
+    let older_page = params.cursor.is_some().then_some(before_index);
+    let turns = history_turns(conn, id, older_page).await?;
+    // The same slice `get_folder_conversation_turns_core` takes.
+    let (start, end) = resolve_page_bounds(&turns, before_index, limit);
     Ok(message_page(
-        &page.turns,
-        page.turns_offset,
+        &turns[start..end],
+        start,
         limit,
         MESSAGES_BUDGET_BYTES,
     ))
+}
+
+/// `id`'s whole history as the history page path reads it (full parse, then
+/// the prompt-rewrite pairing). An older page (`older_page`: the turns
+/// before that index) may reuse a recent parse (see [`PARSED_HISTORY_TTL`])
+/// that reaches its cursor — a shorter one is older than the parse the
+/// cursor came from, and would make the page skip turns; the newest page
+/// parses afresh and leaves its parse for the pages behind it.
+async fn history_turns(
+    conn: &sea_orm::DatabaseConnection,
+    id: i32,
+    older_page: Option<usize>,
+) -> ExtResult<Arc<Vec<MessageTurn>>> {
+    if let Some(before_index) = older_page {
+        let cached = PARSED_HISTORIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id, Instant::now());
+        if let Some(turns) = cached.filter(|turns| turns.len() >= before_index) {
+            return Ok(turns);
+        }
+    }
+    let started = Instant::now();
+    let (detail, _parsed_title) = get_folder_conversation_core(conn, id)
+        .await
+        .map_err(app_failure)?;
+    let mut turns = detail.turns;
+    crate::acp::prompt_admission::pair_prompt_rewrites(conn, id, &mut turns).await;
+    let turns = Arc::new(turns);
+    PARSED_HISTORIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .put(id, started, Arc::clone(&turns));
+    Ok(turns)
 }
 
 // ---------------------------------------------------------------------------
@@ -1589,6 +1686,51 @@ mod tests {
         assert_eq!(found.agent, "claude_code");
         assert_eq!(found.kind, ConversationKind::Regular);
         assert_eq!(found.parent_id, None);
+    }
+
+    #[test]
+    fn methods_conversations_parsed_histories_expire_and_keep_the_recent() {
+        let mut cache = ParsedHistories::default();
+        let start = Instant::now();
+        let turns = |n: usize| Arc::new((0..n).map(text_turn).collect::<Vec<_>>());
+
+        cache.put(1, start, turns(3));
+        let hit = cache.get(1, start + Duration::from_secs(1)).expect("fresh");
+        assert_eq!(hit.len(), 3);
+        // Past the TTL the parse is not reused.
+        assert!(cache.get(1, start + PARSED_HISTORY_TTL).is_none());
+        // A new parse replaces the conversation's old one.
+        cache.put(1, start + PARSED_HISTORY_TTL, turns(5));
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(
+            cache
+                .get(1, start + PARSED_HISTORY_TTL)
+                .expect("the new parse")
+                .len(),
+            5
+        );
+        // A parse that started before the kept one, finishing late, is not
+        // kept over it.
+        cache.put(1, start + Duration::from_secs(1), turns(4));
+        assert_eq!(
+            cache
+                .get(1, start + PARSED_HISTORY_TTL)
+                .expect("still the newer parse")
+                .len(),
+            5
+        );
+
+        // Least recently used go first: reading 1 keeps it over 2.
+        let now = start + PARSED_HISTORY_TTL;
+        for id in 2..=PARSED_HISTORY_CACHE_LEN as i32 {
+            cache.put(id, now, turns(1));
+        }
+        assert!(cache.get(1, now).is_some());
+        cache.put(100, now, turns(1));
+        assert_eq!(cache.entries.len(), PARSED_HISTORY_CACHE_LEN);
+        assert!(cache.get(1, now).is_some());
+        assert!(cache.get(2, now).is_none());
+        assert!(cache.get(100, now).is_some());
     }
 
     #[tokio::test]

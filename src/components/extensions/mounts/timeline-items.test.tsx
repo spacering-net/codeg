@@ -417,4 +417,40 @@ describe("ExtensionTimelineItems", () => {
     expect(backend.calls).toHaveLength(0)
     expect(backend.listenerCount(TIMELINE_CHANGED_EVENT)).toBe(0)
   })
+
+  it("reads nothing while no enabled extension declares timeline items", async () => {
+    show([extension("acme.plain", "Plain", {})])
+    backend.answer("extensions_timeline_items", [item()])
+    const { container } = renderItems()
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.innerHTML).toBe("")
+    expect(backend.callsTo("extensions_timeline_items")).toHaveLength(0)
+    expect(backend.listenerCount(TIMELINE_CHANGED_EVENT)).toBe(0)
+  })
+
+  it("reads once for a burst of timeline-changed events", async () => {
+    show([board])
+    backend.answer("extensions_timeline_items", [item({ id: "a" })])
+    const { container } = renderItems()
+    await waitFor(() => expect(shownIds(container)).toEqual(["a"]))
+    expect(backend.callsTo("extensions_timeline_items")).toHaveLength(1)
+
+    act(() => {
+      for (let i = 0; i < 5; i += 1) {
+        backend.emit(TIMELINE_CHANGED_EVENT, { conversationId: "12" })
+      }
+    })
+    // Not at once: the burst's read waits for the rest of it.
+    expect(backend.callsTo("extensions_timeline_items")).toHaveLength(1)
+    await waitFor(() =>
+      expect(backend.callsTo("extensions_timeline_items")).toHaveLength(2)
+    )
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    expect(backend.callsTo("extensions_timeline_items")).toHaveLength(2)
+  })
 })

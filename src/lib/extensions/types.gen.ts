@@ -1389,6 +1389,41 @@ export type InstanceId7 = string
  */
 export type InstallChannel = "official" | "selfInstalled"
 /**
+ * What the last update check heard from SRN about an official
+ * extension's installed revision, the most pressing first. Only shown (the
+ * detail's source card; a mark on the row when it is not `ok`): Codeg never
+ * stops an extension over it.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SrnStatus".
+ */
+export type SrnStatus =
+  | {
+      kind: "notChecked"
+    }
+  | {
+      kind: "ok"
+    }
+  | {
+      kind: "itemUnavailable"
+    }
+  | {
+      kind: "revisionWithdrawn"
+    }
+  | {
+      kind: "approvalWithdrawn"
+    }
+  | {
+      kind: "consentMismatch"
+    }
+  | {
+      kind: "advisory"
+      /**
+       * The advisory's id.
+       */
+      id: string
+    }
+/**
  * The one status the row shows.
  */
 export type ExtensionStatus =
@@ -1400,13 +1435,6 @@ export type ExtensionStatus =
     }
   | {
       kind: "stopping"
-    }
-  | {
-      kind: "suspended"
-      reason: SuspensionReason
-    }
-  | {
-      kind: "tampered"
     }
   | {
       kind: "needsNewerCodeg"
@@ -1447,26 +1475,6 @@ export type ExtensionStatus =
     }
   | {
       kind: "active"
-    }
-/**
- * Why.
- */
-export type SuspensionReason =
-  | {
-      kind: "itemUnavailable"
-    }
-  | {
-      kind: "revisionWithdrawn"
-    }
-  | {
-      kind: "approvalWithdrawn"
-    }
-  | {
-      kind: "advisory"
-      /**
-       * The advisory's id.
-       */
-      id: string
     }
 /**
  * What the runtime is doing.
@@ -2010,24 +2018,6 @@ export type ExtensionId3 = string
  */
 export type PackageVersion5 = string
 /**
- * The eligibility check's result as of now: whether the files on disk
- * still match the record (plan §10.3 "资格复核").
- */
-export type IntegrityView =
-  | {
-      kind: "intact"
-    }
-  | {
-      kind: "tampered"
-      /**
-       * What did not match, for people.
-       */
-      message: string
-    }
-  | {
-      kind: "notChecked"
-    }
-/**
  * Extension id `<publisher>.<name>`: two segments of lowercase letters, digits and hyphens.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -2458,9 +2448,8 @@ export type NotifyTarget =
 /**
  * The one status a row of the extensions list shows, the most important
  * applicable one first in this order: pending cleanup, switching, stopping,
- * suspended, tampered, needs a newer Codeg, unsupported platform, paused for
- * a development link, disabled, settings need repair, needs Node.js,
- * errored, active.
+ * needs a newer Codeg, unsupported platform, paused for a development link,
+ * disabled, settings need repair, needs Node.js, errored, active.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
  * via the `definition` "ExtensionStatus".
@@ -2474,13 +2463,6 @@ export type ExtensionStatus1 =
     }
   | {
       kind: "stopping"
-    }
-  | {
-      kind: "suspended"
-      reason: SuspensionReason
-    }
-  | {
-      kind: "tampered"
     }
   | {
       kind: "needsNewerCodeg"
@@ -2871,26 +2853,6 @@ export type NavBadgeTone1 = "attention" | "error"
  * via the `definition` "InstallChannel".
  */
 export type InstallChannel1 = "official" | "selfInstalled"
-/**
- * Whether the installed files still are what was consented to.
- *
- * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
- * via the `definition` "IntegrityView".
- */
-export type IntegrityView1 =
-  | {
-      kind: "intact"
-    }
-  | {
-      kind: "tampered"
-      /**
-       * What did not match, for people.
-       */
-      message: string
-    }
-  | {
-      kind: "notChecked"
-    }
 /**
  * The generation of a local development link. Bumped each time the link
  * is created or re-created, so a reload request that belongs to an older
@@ -3463,29 +3425,6 @@ export type SlashCommandScope1 = "any" | "workspace" | "conversation"
  * via the `definition` "StatusBarAlignment".
  */
 export type StatusBarAlignment2 = "left" | "right"
-/**
- * Why SRN suspended an extension (plan §10.3 "guard").
- *
- * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
- * via the `definition` "SuspensionReason".
- */
-export type SuspensionReason1 =
-  | {
-      kind: "itemUnavailable"
-    }
-  | {
-      kind: "revisionWithdrawn"
-    }
-  | {
-      kind: "approvalWithdrawn"
-    }
-  | {
-      kind: "advisory"
-      /**
-       * The advisory's id.
-       */
-      id: string
-    }
 /**
  * Where a board task stands.
  */
@@ -6732,9 +6671,16 @@ export interface ExtensionListItem {
   channel: InstallChannel
   source: SourceView2
   /**
-   * Official channel: whether a maintainer approved this revision.
+   * Official channel: whether a maintainer approved this revision (as
+   * far as the last update check heard).
    */
   approved?: boolean | null
+  /**
+   * Official channel: what SRN said of the installed revision at the last
+   * update check. Shown only: it never stops the extension. `None` for a
+   * self-installed extension or a development link.
+   */
+  srnStatus?: SrnStatus | null
   status: ExtensionStatus
   /**
    * While `status` is `switching`: the version it switches to, when
@@ -6857,7 +6803,6 @@ export interface ExtensionDetail {
    * development link): hand it to `extensions_preview_install`.
    */
   sourceSpec?: SourceSpec | null
-  integrity: IntegrityView
   /**
    * Official channel: the SRN item and revision.
    */
@@ -6900,9 +6845,16 @@ export interface ExtensionListItem1 {
   channel: InstallChannel
   source: SourceView2
   /**
-   * Official channel: whether a maintainer approved this revision.
+   * Official channel: whether a maintainer approved this revision (as
+   * far as the last update check heard).
    */
   approved?: boolean | null
+  /**
+   * Official channel: what SRN said of the installed revision at the last
+   * update check. Shown only: it never stops the extension. `None` for a
+   * self-installed extension or a development link.
+   */
+  srnStatus?: SrnStatus | null
   status: ExtensionStatus
   /**
    * While `status` is `switching`: the version it switches to, when
