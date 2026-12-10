@@ -418,12 +418,18 @@ function usePanelActions({
       throw invalid()
     }
     const sentSpec = store.getStatus().spec
+    const sentLoads = store.stateLoads()
     // The answer — and whatever the binding does after it, `onSuccess` or
-    // `onError` — belongs to the folder, conversation and spec it was asked
-    // for: after any of them changed, all of it is dropped, a failure too.
-    const stale = () =>
-      !sameContext(contextRef.current, context) ||
-      store.getStatus().spec !== sentSpec
+    // `onError` — belongs to the folder and conversation it was asked for:
+    // after either changed, all of it is dropped, a failure too. After only
+    // the spec changed (a process posting it again, e.g. in another
+    // language, which keeps the panel's state), a successful answer still
+    // goes into the state at `resultPath`; what the old spec's binding would
+    // do after it, or after a failure, is dropped. A post that also brought
+    // a state counts as a change of more than the spec: the answer is
+    // dropped, so it never overwrites that newer state.
+    const contextMoved = () => !sameContext(contextRef.current, context)
+    const specMoved = () => store.getStatus().spec !== sentSpec
     let outcome: Awaited<ReturnType<typeof panelRequest>>
     try {
       outcome = await panelRequest({
@@ -433,23 +439,34 @@ function usePanelActions({
         context,
       })
     } catch (error) {
-      if (stale()) throw new PanelActionDiscarded()
+      if (contextMoved() || specMoved()) throw new PanelActionDiscarded()
       throw error
     }
-    if (stale()) throw new PanelActionDiscarded()
-    const value = unwrapCallOutcome(outcome)
-    if (resultPath === undefined) return
-    // Through the store: the same path guard and budget as any write. The
-    // pointer `""` is the whole state. A refused write has shown its
-    // notice; the binding goes on as a failure.
-    const taken =
-      resultPath === ""
-        ? isRecord(value) && store.replace(value)
-        : store.trySet(resultPath, value === undefined ? null : value)
-    if (!taken) {
-      if (resultPath === "" && !isRecord(value)) throw invalid()
-      throw new PanelActionRefused()
+    if (contextMoved() || (specMoved() && store.stateLoads() !== sentLoads)) {
+      throw new PanelActionDiscarded()
     }
+    const moved = specMoved()
+    let value: unknown
+    try {
+      value = unwrapCallOutcome(outcome)
+    } catch (error) {
+      if (moved) throw new PanelActionDiscarded()
+      throw error
+    }
+    if (resultPath !== undefined) {
+      // Through the store: the same path guard and budget as any write. The
+      // pointer `""` is the whole state. A refused write has shown its
+      // notice; the binding goes on as a failure.
+      const taken =
+        resultPath === ""
+          ? isRecord(value) && store.replace(value)
+          : store.trySet(resultPath, value === undefined ? null : value)
+      if (!taken && !moved) {
+        if (resultPath === "" && !isRecord(value)) throw invalid()
+        throw new PanelActionRefused()
+      }
+    }
+    if (moved) throw new PanelActionDiscarded()
   }
 
   const openConversation = async (params: Params) => {

@@ -110,6 +110,11 @@ export interface PanelStore extends StateStore {
   /** Put the window's context at `/codeg/context`, as a new object. */
   setContext(context: PanelContext | null): void
   getStatus(): PanelStatus
+  /** How many times a load brought a state that was taken (the process's
+   *  state, or a spec's initial one) — even one equal to what the panel
+   *  held. A spec alone that keeps the state does not count, nor does a
+   *  process state equal by value to the one last taken. */
+  stateLoads(): number
   subscribeStatus(listener: () => void): () => void
   dismissNotice(): void
 }
@@ -338,6 +343,24 @@ export function mergeProcessState(
   return mergeRecord(current, before, after)
 }
 
+/** Whether two JSON values are equal by value (object keys in any order). */
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (Array.isArray(a)) {
+    return (
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, index) => sameJsonValue(item, b[index]))
+    )
+  }
+  if (!isRecord(a) || !isRecord(b)) return false
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => hasOwn(b, key) && sameJsonValue(a[key], b[key]))
+  )
+}
+
 /** The panel's store, loaded with the spec and state it opens with. */
 export function createPanelStore(
   spec: PanelSpec | null | undefined,
@@ -355,6 +378,8 @@ export function createPanelStore(
   /** The process's state the snapshot was last taken from: a push that
    *  brings the same one again (a spec alone) keeps the panel's state. */
   let adoptedState: PanelState
+  /** See `PanelStore.stateLoads`. */
+  let stateLoads = 0
   /** Codeg's part of the state (`/codeg`): absent until the first
    *  `setContext`. */
   let reserved: { context: PanelContext } | undefined
@@ -463,7 +488,10 @@ export function createPanelStore(
     // seen: a state that came with a refused spec is still to be taken.
     let candidate: StateModel
     let notice: PanelNotice | null = null
-    if (seeded && rawState === adoptedState) {
+    // Whether this load brings a state to take (the process's, or the
+    // spec's initial one) rather than keeping the panel's.
+    const bringsState = !(seeded && rawState === adoptedState)
+    if (!bringsState) {
       candidate = snapshot
     } else if (isRecord(rawState)) {
       // Checked before it is merged: the merge copies its keys.
@@ -502,6 +530,16 @@ export function createPanelStore(
         setStatus({ spec: null, problem: { kind: "overBudget" }, notice: null })
       }
       return
+    }
+    // Counted when the process's state differs by value from the one last
+    // taken (a process repeating its state with each spec, under a new
+    // object, brings nothing new), even if it equals what the panel holds.
+    if (
+      bringsState &&
+      notice === null &&
+      !(seeded && sameJsonValue(rawState, adoptedState))
+    ) {
+      stateLoads += 1
     }
     commit(candidate)
     seeded = true
@@ -556,6 +594,7 @@ export function createPanelStore(
       commit(snapshot)
     },
     getStatus: () => status,
+    stateLoads: () => stateLoads,
     subscribeStatus: (listener) => {
       statusListeners.add(listener)
       return () => {

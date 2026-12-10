@@ -459,6 +459,204 @@ describe("json-render panel", () => {
     await waitFor(() => expect(screen.getByText("bug")).toBeInTheDocument())
   })
 
+  it("writes an answer that comes back after only the spec changed, without the old binding's follow-up", async () => {
+    const spec = (label: string): PanelSpec => ({
+      root: "main",
+      elements: {
+        main: { type: "Stack", props: {}, children: ["load", "view", "done"] },
+        load: {
+          type: "Button",
+          props: { label },
+          on: {
+            press: {
+              action: "codeg.request",
+              params: { name: "load", resultPath: "/view" },
+              onSuccess: { set: { "/done": "followed" } },
+            },
+          },
+        },
+        view: { type: "Text", props: { text: { $state: "/view" } } },
+        done: { type: "Text", props: { text: { $state: "/done" } } },
+      },
+    })
+    const state = { view: "idle", done: "" }
+    const { push } = renderPanel(panelView(spec("Load"), state))
+    const slow = backend.defer("extensions_panel_request")
+    fireEvent.click(await screen.findByRole("button", { name: "Load" }))
+    await waitFor(() => expect(slow.called).toBe(true))
+
+    // The process posts the spec again (in another language): the state stays.
+    push(panelView(spec("Laden"), state))
+    expect(
+      await screen.findByRole("button", { name: "Laden" })
+    ).toBeInTheDocument()
+
+    slow.resolve({ kind: "ok", value: "WEB-1" })
+    expect(await screen.findByText("WEB-1")).toBeInTheDocument()
+    expect(screen.queryByText("followed")).toBeNull()
+  })
+
+  it("writes an answer that comes back after the process posted the spec again with an equal state under a new object", async () => {
+    const spec = (label: string): PanelSpec => ({
+      root: "main",
+      elements: {
+        main: { type: "Stack", props: {}, children: ["load", "view"] },
+        load: {
+          type: "Button",
+          props: { label },
+          on: {
+            press: {
+              action: "codeg.request",
+              params: { name: "load", resultPath: "/view" },
+            },
+          },
+        },
+        view: { type: "Text", props: { text: { $state: "/view" } } },
+      },
+    })
+    const { push } = renderPanel(
+      panelView(spec("Load"), { view: "idle", list: [{ key: "a" }] })
+    )
+    const slow = backend.defer("extensions_panel_request")
+    fireEvent.click(await screen.findByRole("button", { name: "Load" }))
+    await waitFor(() => expect(slow.called).toBe(true))
+
+    // The process posts each localized spec with its idle state, rebuilt.
+    push(panelView(spec("Laden"), { list: [{ key: "a" }], view: "idle" }))
+    expect(
+      await screen.findByRole("button", { name: "Laden" })
+    ).toBeInTheDocument()
+
+    slow.resolve({ kind: "ok", value: "WEB-1" })
+    expect(await screen.findByText("WEB-1")).toBeInTheDocument()
+  })
+
+  for (const resultPath of ["/view", ""]) {
+    it(`drops an answer that comes back after the process posted a new state with the spec (resultPath "${resultPath}")`, async () => {
+      const spec = (label: string): PanelSpec => ({
+        root: "main",
+        elements: {
+          main: { type: "Stack", props: {}, children: ["load", "view"] },
+          load: {
+            type: "Button",
+            props: { label },
+            on: {
+              press: {
+                action: "codeg.request",
+                params: { name: "load", resultPath },
+              },
+            },
+          },
+          view: { type: "Text", props: { text: { $state: "/view" } } },
+        },
+      })
+      const { push } = renderPanel(panelView(spec("Load"), { view: "idle" }))
+      const slow = backend.defer("extensions_panel_request")
+      fireEvent.click(await screen.findByRole("button", { name: "Load" }))
+      await waitFor(() => expect(slow.called).toBe(true))
+
+      // A new spec and a new state from the process.
+      push(panelView(spec("Laden"), { view: "newer" }))
+      expect(await screen.findByText("newer")).toBeInTheDocument()
+
+      slow.resolve({
+        kind: "ok",
+        value: resultPath === "" ? { view: "older" } : "older",
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+      expect(screen.getByText("newer")).toBeInTheDocument()
+      expect(screen.queryByText("older")).toBeNull()
+    })
+  }
+
+  for (const resultPath of ["/view", ""]) {
+    it(`drops an older answer when the process posts, with the spec, the state a newer answer already wrote (resultPath "${resultPath}")`, async () => {
+      const button = (name: string, label: string) => ({
+        type: "Button",
+        props: { label },
+        on: {
+          press: { action: "codeg.request", params: { name, resultPath } },
+        },
+      })
+      const spec = (suffix: string): PanelSpec => ({
+        root: "main",
+        elements: {
+          main: {
+            type: "Stack",
+            props: {},
+            children: ["older", "newer", "view"],
+          },
+          older: button("older", `Older${suffix}`),
+          newer: button("newer", `Newer${suffix}`),
+          view: { type: "Text", props: { text: { $state: "/view" } } },
+        },
+      })
+      const answer = (view: string) => (resultPath === "" ? { view } : view)
+      const { push } = renderPanel(panelView(spec(""), { view: "A" }))
+      const older = backend.defer("extensions_panel_request")
+      fireEvent.click(await screen.findByRole("button", { name: "Older" }))
+      await waitFor(() => expect(older.called).toBe(true))
+      const newer = backend.defer("extensions_panel_request")
+      fireEvent.click(screen.getByRole("button", { name: "Newer" }))
+      await waitFor(() => expect(newer.called).toBe(true))
+      newer.resolve({ kind: "ok", value: answer("B") })
+      expect(await screen.findByText("B")).toBeInTheDocument()
+
+      // The process posts a new spec with state B: equal to what the panel
+      // holds, but a state all the same.
+      push(panelView(spec(" 2"), { view: "B" }))
+      expect(
+        await screen.findByRole("button", { name: "Older 2" })
+      ).toBeInTheDocument()
+
+      older.resolve({ kind: "ok", value: answer("A-old") })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+      expect(screen.getByText("B")).toBeInTheDocument()
+      expect(screen.queryByText("A-old")).toBeNull()
+    })
+  }
+
+  it("drops a failure that comes back after only the spec changed", async () => {
+    const spec = (label: string): PanelSpec => ({
+      root: "main",
+      elements: {
+        main: { type: "Stack", props: {}, children: ["load", "view"] },
+        load: {
+          type: "Button",
+          props: { label },
+          on: {
+            press: {
+              action: "codeg.request",
+              params: { name: "load", resultPath: "/view" },
+              onError: { set: { "/view": "failed" } },
+            },
+          },
+        },
+        view: { type: "Text", props: { text: { $state: "/view" } } },
+      },
+    })
+    const state = { view: "idle" }
+    const { push } = renderPanel(panelView(spec("Load"), state))
+    const slow = backend.defer("extensions_panel_request")
+    fireEvent.click(await screen.findByRole("button", { name: "Load" }))
+    await waitFor(() => expect(slow.called).toBe(true))
+    push(panelView(spec("Laden"), state))
+    expect(
+      await screen.findByRole("button", { name: "Laden" })
+    ).toBeInTheDocument()
+
+    slow.resolve({ kind: "error", error: { code: -32000, message: "boom" } })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.getByText("idle")).toBeInTheDocument()
+    expect(screen.queryByText("failed")).toBeNull()
+  })
+
   it("applies the state the extension pushes", async () => {
     const { push } = renderPanel(panelView(issueSpec, { status: "Open" }))
     expect(await screen.findByText("Open")).toBeInTheDocument()
