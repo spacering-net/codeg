@@ -52,13 +52,24 @@ export type ExtensionNameSource = Pick<
 /**
  * The extension's name to show beside one of its titles (a sidebar row, a
  * page, a menu item), or `null` when the title already says it: equal to the
- * name or containing it ("Jira Workbench" by "Jira"), ignoring case.
+ * name or containing it as a word ("Jira Workbench" by "Jira"), ignoring case.
  */
 export function nameHint(name: string, title: string): string | null {
   const needle = name.trim().toLocaleLowerCase()
-  return needle === "" || title.toLocaleLowerCase().includes(needle)
-    ? null
-    : name
+  if (needle === "") return null
+  const haystack = title.toLocaleLowerCase()
+  // As a word: not inside a Latin word or number ("Git" is not in "Digital").
+  const word = /[a-z0-9]/
+  for (
+    let at = haystack.indexOf(needle);
+    at !== -1;
+    at = haystack.indexOf(needle, at + 1)
+  ) {
+    const before = haystack[at - 1] ?? ""
+    const after = haystack[at + needle.length] ?? ""
+    if (!word.test(before) && !word.test(after)) return null
+  }
+  return name
 }
 
 /**

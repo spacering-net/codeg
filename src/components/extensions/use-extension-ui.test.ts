@@ -12,5 +12,8 @@ describe("nameHint", () => {
     // A development link's name keeps its mark.
     expect(nameHint("Jira (dev)", "Jira Workbench")).toBe("Jira (dev)")
     expect(nameHint("  ", "Board")).toBeNull()
+    // Inside another word it is not the name.
+    expect(nameHint("Git", "Digital Archive")).toBe("Git")
+    expect(nameHint("Jira", "Jira工作台")).toBeNull()
   })
 })
