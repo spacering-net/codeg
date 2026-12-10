@@ -12104,7 +12104,9 @@
       "waiting_checks_n": "等检查 {passed}/{total}",
       "checks_failed": "检查没过",
       "stuck": "卡住",
-      "pr_closed": "PR 已关闭"
+      "pr_closed": "PR 已关闭",
+      "unknown": "状态未知",
+      "unknown_hint": "任务记录已损坏，无法确认状态，不会对它执行任何操作。"
     },
     "taskCard": {
       "diff": "<add>+{added}</add> <del>−{removed}</del>，{files} 个文件",

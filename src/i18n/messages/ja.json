@@ -12104,7 +12104,9 @@
       "waiting_checks_n": "チェック {passed}/{total}",
       "checks_failed": "チェック失敗",
       "stuck": "停滞",
-      "pr_closed": "PR クローズ"
+      "pr_closed": "PR クローズ",
+      "unknown": "状態不明",
+      "unknown_hint": "タスクの記録が破損しており、状態を確認できません。操作は行いません。"
     },
     "taskCard": {
       "diff": "<add>+{added}</add> <del>−{removed}</del>、{files} ファイル",

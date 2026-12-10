@@ -12104,7 +12104,9 @@
       "waiting_checks_n": "검사 {passed}/{total}",
       "checks_failed": "검사 실패",
       "stuck": "막힘",
-      "pr_closed": "PR 닫힘"
+      "pr_closed": "PR 닫힘",
+      "unknown": "상태 알 수 없음",
+      "unknown_hint": "작업 기록이 손상되어 상태를 확인할 수 없습니다. 아무 작업도 실행하지 않습니다."
     },
     "taskCard": {
       "diff": "<add>+{added}</add> <del>−{removed}</del>, 파일 {files}개",
