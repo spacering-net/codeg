@@ -14,6 +14,7 @@ import {
   ExtensionPage,
   ExtensionPageTitle,
 } from "@/components/extensions/extension-page"
+import { ExtensionChromeActions } from "@/components/extensions/page-actions"
 import { ForgeChromeActions } from "@/components/forge/forge-chrome-actions"
 import { ForgePage, ForgePageTitle } from "@/components/forge/forge-page"
 import {
@@ -94,6 +95,7 @@ const WORKBENCH_ROUTE_CHROME_ACTIONS: Partial<
   harness: HarnessChromeActions,
   tokenUsage: TokenUsageChromeActions,
   usageLimits: UsageLimitsChromeActions,
+  extension: ExtensionChromeActions,
 }
 
 /**

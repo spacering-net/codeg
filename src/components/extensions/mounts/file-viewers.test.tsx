@@ -561,6 +561,7 @@ describe("ExtensionFileViewer", () => {
       "ui/openUrl",
       "ui/open",
       "ui/launchPanel",
+      "ui/setPageAction",
     ])
 
     // The buffer's text, unsaved edit included.

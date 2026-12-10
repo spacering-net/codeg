@@ -1208,6 +1208,13 @@ fn load_contributions(active: &ActiveExtension, logs: &dyn LogSink) -> Extension
         .chain(
             manifest
                 .contributes
+                .panels
+                .iter()
+                .flat_map(|panel| panel.actions.iter().map(|action| &action.icon)),
+        )
+        .chain(
+            manifest
+                .contributes
                 .automation_templates
                 .iter()
                 .filter_map(|template| template.icon.as_ref()),
@@ -1694,8 +1701,10 @@ mod tests {
         std::fs::create_dir_all(package.path().join("media")).expect("media dir");
         let icon = [0x89, b'P', b'N', b'G', 1, 2, 3];
         let board = [0x89, b'P', b'N', b'G', 4, 5, 6];
+        let sync = [0x89, b'P', b'N', b'G', 7, 8, 9];
         std::fs::write(package.path().join("media/icon.png"), icon).expect("icon");
         std::fs::write(package.path().join("media/board.png"), board).expect("board");
+        std::fs::write(package.path().join("media/sync.png"), sync).expect("sync");
         let manifest: Arc<Manifest> = Arc::new(
             serde_json::from_value(json!({
                 "format": 1,
@@ -1712,7 +1721,12 @@ mod tests {
                             "title": { "en": "Board" },
                             "icon": "media/board.png",
                             "placements": ["page"],
-                            "ui": "declarative"
+                            "ui": "frame",
+                            "entry": "ui/board.html",
+                            "actions": [
+                                { "id": "sync", "title": { "en": "Sync" }, "icon": "media/sync.png" },
+                                { "id": "add", "title": { "en": "Add" }, "icon": "plus" }
+                            ]
                         },
                         {
                             "id": "list",
@@ -1740,7 +1754,7 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.encode(bytes)
             )
         };
-        assert_eq!(extension.media.len(), 2, "{:?}", extension.media);
+        assert_eq!(extension.media.len(), 3, "{:?}", extension.media);
         assert_eq!(
             extension.media.get("media/icon.png"),
             Some(&encode(&icon[..]))
@@ -1749,7 +1763,13 @@ mod tests {
             extension.media.get("media/board.png"),
             Some(&encode(&board[..]))
         );
+        // A page action's icon too (API 1.3).
+        assert_eq!(
+            extension.media.get("media/sync.png"),
+            Some(&encode(&sync[..]))
+        );
         assert!(!extension.media.contains_key("kanban"));
+        assert!(!extension.media.contains_key("plus"));
         assert!(f.logs.lines().is_empty(), "{:?}", f.logs.lines());
     }
 

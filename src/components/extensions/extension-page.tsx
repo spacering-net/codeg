@@ -6,7 +6,8 @@
  * `pageTarget`; the title strip shows the panel title and, in small grey
  * text after it, the extension name (left out when the two are equal).
  * Registered in `WORKBENCH_ROUTES` / `WORKBENCH_ROUTE_STRIPS`. Export names
- * are final; both take no props.
+ * are final; both take no props. The panel's header actions are
+ * `./page-actions` (`WORKBENCH_ROUTE_CHROME_ACTIONS`).
  *
  * The target is kept in memory only (not in the address). Leaving the route
  * does not clear it: the next page opened replaces it, so the sidebar row of
@@ -32,8 +33,8 @@ import { useExtensionPanelContext } from "./panel-context"
 import { useExtensionName, useExtensionUiEnabled } from "./use-extension-ui"
 
 /** The page's panel: the target, while it is contributed and may open as a
- *  page. */
-function usePagePanel(): ExtensionPanelEntry | null {
+ *  page. The page's header actions (`./page-actions`) read it too. */
+export function usePagePanel(): ExtensionPanelEntry | null {
   const target = useExtensionsStore((state) => state.pageTarget)
   const extensions = useExtensionsStore((state) => state.extensions)
   return useMemo(() => {

@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "ui/setPageAction",
+  "params": {
+    "id": "refresh",
+    "badge": 3,
+    "busy": true
+  }
+}

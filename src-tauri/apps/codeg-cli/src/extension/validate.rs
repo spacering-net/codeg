@@ -11,7 +11,10 @@
 //! the package's `.js`/`.cjs`/`.mjs` files for calls, `.call("ns/method"`,
 //! `.notify("ns/method"` and `.ns.method(` where `ns` is a namespace of
 //! Codeg's method table. Bare strings are not calls: the SDK's bundle carries
-//! the whole method table as strings.
+//! the whole method table as strings. A frame's window methods
+//! (`codeg_extension::frame::WINDOW_METHODS`, `ui/setPageAction` and the
+//! like) are known names too: the window answers them, they need no
+//! capability.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -19,6 +22,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use codeg_extension::api::{method_spec, METHODS};
+use codeg_extension::frame::window_method;
 use codeg_extension::grants::{consent_sha256, grants_sha256, GrantSet};
 use codeg_extension::ids::{ConsentSha256, ContentSha256};
 use codeg_extension::manifest::{
@@ -361,6 +365,7 @@ fn method_problems(dir: &Path, manifest: Option<&Manifest>) -> Vec<String> {
     called
         .into_iter()
         .filter_map(|name| match method_spec(&name) {
+            None if window_method(&name).is_some() => None,
             None => Some(format!("{name}: unknown to this Codeg")),
             Some(spec) => {
                 let capability = spec.capability?;
@@ -669,6 +674,8 @@ mod tests {
               await codeg.tasks.create({ title: \"x\" });\n\
               await codeg.conversations.list({});\n\
               codeg.settings.onDidChange(() => {});\n\
+              await frame.call(\"ui/setPageAction\", { id: \"refresh\", badge: 2 });\n\
+              await frame.ui.openUrl({ url: \"https://example.com\" });\n\
             }\n";
         let table = b"const HOST_METHODS = [\"tasks/create\", \"conversations/bogus\", 'automations/zap'];\n\
             const names = HOST_METHODS.map((name) => name.split(\"/\"));\n";

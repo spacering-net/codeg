@@ -21,12 +21,14 @@
 //!      the gateway;
 //!    - frame → host requests answered by the Codeg window itself, never by
 //!      the gateway ([`WINDOW_METHODS`]: `ui/openUrl`, `ui/open`,
-//!      `ui/launchPanel`): they act on that window only;
+//!      `ui/launchPanel`, `ui/setPageAction`): they act on that window only;
 //!    - frame → host notification: `frame/resize` ([`FrameResizeParams`]);
 //!    - host → frame notifications: `frame/context` ([`FrameContext`]) when
 //!      the theme, language, workspace or conversation changes (the iframe is
-//!      never rebuilt for that), and `frame/revoked` ([`FrameRevokedParams`])
-//!      right before the port is closed.
+//!      never rebuilt for that), `frame/action` ([`FrameActionParams`], API
+//!      1.3) when the user clicks one of the page's header actions that has
+//!      no `command`, and `frame/revoked` ([`FrameRevokedParams`]) right
+//!      before the port is closed.
 //!
 //! A port is bound to (backend, extension instance, activation, frame
 //! instance); rebuilding the iframe, or updating or disabling the extension,
@@ -59,6 +61,10 @@ pub const FRAME_CONTEXT: &str = "frame/context";
 
 /// `frame/revoked` (host → frame, notification): the port is about to close.
 pub const FRAME_REVOKED: &str = "frame/revoked";
+
+/// `frame/action` (host → frame, notification, API 1.3): the user clicked
+/// one of the page's header actions that has no `command`.
+pub const FRAME_ACTION: &str = "frame/action";
 
 /// `frame/request` (frame → host, request): forwarded to the process as
 /// `panel/request`.
@@ -94,6 +100,10 @@ pub const UI_OPEN: &str = "ui/open";
 /// own panels in the window, optionally handing it a `launch` value.
 pub const UI_LAUNCH_PANEL: &str = "ui/launchPanel";
 
+/// `ui/setPageAction` (frame → window, request, API 1.3): sets the badge,
+/// disabled and busy state of one of the page's header actions.
+pub const UI_SET_PAGE_ACTION: &str = "ui/setPageAction";
+
 /// The largest `launch` value of `ui/launchPanel` (and `codeg.launchPanel`),
 /// as compact JSON, in bytes.
 pub const MAX_FRAME_LAUNCH_BYTES: usize = 4096;
@@ -120,7 +130,8 @@ pub struct WindowMethodSpec {
 /// The methods a frame calls on the window that shows it. They are not host
 /// API methods ([`METHODS`]): the window answers them itself (a backend
 /// event would reach every window), the gateway refuses them, and they need
-/// no capability. Every frame may call them; `frame/ready` lists them.
+/// no capability. `frame/ready` lists them for every frame; the window
+/// refuses `ui/setPageAction` from a frame that is not the extension page's.
 pub static WINDOW_METHODS: &[WindowMethodSpec] = &[
     WindowMethodSpec {
         name: UI_OPEN_URL,
@@ -141,6 +152,13 @@ pub static WINDOW_METHODS: &[WindowMethodSpec] = &[
         summary: "Opens one of the extension's own panels in the Codeg window, handing an iframe panel `launch` (FrameContext.launch).",
         since: 2,
         params_schema: schema_of::<LaunchPanelParams>,
+        result_schema: schema_of::<EmptyResult>,
+    },
+    WindowMethodSpec {
+        name: UI_SET_PAGE_ACTION,
+        summary: "Sets the badge, disabled and busy state of one of the page's header actions (contributes.panels[].actions); only the frame shown as that panel's page may call it.",
+        since: 3,
+        params_schema: schema_of::<SetPageActionParams>,
         result_schema: schema_of::<EmptyResult>,
     },
 ];
@@ -363,6 +381,16 @@ pub struct FrameRevokedParams {
     pub reason: FrameRevokeReason,
 }
 
+/// Params of `frame/action` (API 1.3): the user clicked the page header
+/// action `id` (one without `command`) of the panel this frame shows as a
+/// page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameActionParams {
+    /// The action's `id` in the manifest.
+    pub id: String,
+}
+
 /// Why a frame's port was revoked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -435,6 +463,43 @@ pub struct LaunchPanelParams {
     pub launch: Option<Value>,
 }
 
+/// Params of `ui/setPageAction` (API 1.3): the state of one of the page's
+/// header actions. A field left out keeps its value; every action starts
+/// with no badge, enabled and not busy, and starts so again when the frame
+/// is rebuilt or closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetPageActionParams {
+    /// The action's `id` in the panel's `actions`.
+    pub id: String,
+    /// The count shown on the button (more than 99 shows `99+`); `0` or
+    /// `null` removes it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<u32>")]
+    pub badge: Option<Option<u32>>,
+    /// Whether the button is disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    /// Whether the button shows a spinner in place of its icon (and cannot
+    /// be clicked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<bool>,
+}
+
+/// A field that is there, `null` included (`Some(None)`); with
+/// `#[serde(default)]`, one that is left out is `None`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,6 +569,7 @@ mod tests {
             FRAME_REVOKED,
             FRAME_REQUEST,
             FRAME_RESIZE,
+            FRAME_ACTION,
         ] {
             assert!(crate::api::Method::from_name(name).is_none(), "{name}");
             assert!(crate::protocol::protocol_method(name).is_none(), "{name}");
@@ -572,8 +638,23 @@ mod tests {
     #[test]
     fn frame_window_methods_are_not_host_methods() {
         let names: Vec<&str> = WINDOW_METHODS.iter().map(|spec| spec.name).collect();
-        assert_eq!(names, [UI_OPEN_URL, UI_OPEN, UI_LAUNCH_PANEL]);
-        assert_eq!(names, ["ui/openUrl", "ui/open", "ui/launchPanel"]);
+        assert_eq!(
+            names,
+            [UI_OPEN_URL, UI_OPEN, UI_LAUNCH_PANEL, UI_SET_PAGE_ACTION]
+        );
+        assert_eq!(
+            names,
+            [
+                "ui/openUrl",
+                "ui/open",
+                "ui/launchPanel",
+                "ui/setPageAction"
+            ]
+        );
+        assert_eq!(
+            window_method(UI_SET_PAGE_ACTION).map(|spec| spec.since),
+            Some(3)
+        );
         let frame_callable = frame_methods();
         for spec in WINDOW_METHODS {
             // Never dispatched by the gateway, never offered as a host call.
@@ -629,5 +710,63 @@ mod tests {
             serde_json::to_value(OpenUrlResult { opened: true }).expect("serialize"),
             json!({ "opened": true })
         );
+    }
+
+    #[test]
+    fn frame_page_action_wire_form() {
+        let action: FrameActionParams =
+            serde_json::from_value(json!({ "id": "refresh" })).expect("deserialize");
+        assert_eq!(action.id, "refresh");
+
+        // Left out, `null` and a count are three different things.
+        let read = |value: serde_json::Value| -> SetPageActionParams {
+            serde_json::from_value(value).expect("deserialize")
+        };
+        let bare = read(json!({ "id": "a" }));
+        assert_eq!((bare.badge, bare.disabled, bare.busy), (None, None, None));
+        assert_eq!(read(json!({ "id": "a", "badge": null })).badge, Some(None));
+        assert_eq!(
+            read(json!({ "id": "a", "badge": 120 })).badge,
+            Some(Some(120))
+        );
+        for value in [
+            json!({ "id": "a" }),
+            json!({ "id": "a", "badge": null }),
+            json!({ "id": "a", "badge": 3, "disabled": true, "busy": false }),
+        ] {
+            assert_eq!(
+                serde_json::to_value(read(value.clone())).expect("serialize"),
+                value
+            );
+        }
+        for wrong in [
+            json!({}),
+            json!({ "id": "a", "badge": -1 }),
+            json!({ "id": "a", "badge": 1.5 }),
+            json!({ "id": "a", "busy": "yes" }),
+        ] {
+            assert!(
+                serde_json::from_value::<SetPageActionParams>(wrong.clone()).is_err(),
+                "{wrong}"
+            );
+        }
+
+        // The schema: only `id` is required; the badge is a non-negative
+        // integer or null.
+        let mut generator = schemars::SchemaGenerator::default();
+        let schema = (window_method(UI_SET_PAGE_ACTION)
+            .expect("listed")
+            .params_schema)(&mut generator);
+        let definitions = generator.definitions().clone();
+        let reference = schema.to_value();
+        let name = reference["$ref"]
+            .as_str()
+            .and_then(|path| path.rsplit('/').next())
+            .expect("a named type");
+        let params = &definitions[name];
+        assert_eq!(params["required"], json!(["id"]));
+        let badge = &params["properties"]["badge"];
+        assert_eq!(badge["type"], json!(["integer", "null"]));
+        assert_eq!(badge["minimum"], json!(0));
     }
 }

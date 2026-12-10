@@ -500,6 +500,14 @@ export type PanelUi = "declarative" | "frame"
  */
 export type ContributionId8 = string
 /**
+ * An image file in the package (`media/icon.png`; png, jpg, jpeg, webp, gif or svg) or a Lucide icon name (`layout-dashboard`).
+ */
+export type IconRef1 = string
+/**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId9 = string
+/**
  * Which side it sits on.
  */
 export type StatusBarAlignment = "left" | "right"
@@ -551,7 +559,7 @@ export type EventName =
 /**
  * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId9 = string
+export type ContributionId10 = string
 /**
  * `node`, or an executable in the package.
  */
@@ -560,10 +568,6 @@ export type McpCommand = string
  * Which agents get the server.
  */
 export type McpAgents = "all" | string[]
-/**
- * Id of a contribution, unique within its kind in this manifest.
- */
-export type ContributionId10 = string
 /**
  * Id of a contribution, unique within its kind in this manifest.
  */
@@ -581,6 +585,10 @@ export type ContributionId13 = string
  */
 export type ContributionId14 = string
 /**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId15 = string
+/**
  * When a tool renderer is asked.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
@@ -590,7 +598,7 @@ export type ToolRenderPhase = "running" | "completed"
 /**
  * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId15 = string
+export type ContributionId16 = string
 /**
  * Where it is offered; omitted = everywhere.
  */
@@ -598,7 +606,7 @@ export type SlashCommandScope = "any" | "workspace" | "conversation"
 /**
  * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId16 = string
+export type ContributionId17 = string
 /**
  * Where a session action appears.
  *
@@ -606,10 +614,6 @@ export type ContributionId16 = string
  * via the `definition` "SessionActionPlacement".
  */
 export type SessionActionPlacement = "header" | "menu"
-/**
- * Id of a contribution, unique within its kind in this manifest.
- */
-export type ContributionId17 = string
 /**
  * Id of a contribution, unique within its kind in this manifest.
  */
@@ -635,6 +639,10 @@ export type ContributionId22 = string
  */
 export type ContributionId23 = string
 /**
+ * Id of a contribution, unique within its kind in this manifest.
+ */
+export type ContributionId24 = string
+/**
  * The control.
  */
 export type NewWorkspaceControl = "select" | "toggle" | "search"
@@ -648,7 +656,7 @@ export type NewWorkspaceTarget = "workspace" | "worktree"
 /**
  * Id of a contribution, unique within its kind in this manifest.
  */
-export type ContributionId24 = string
+export type ContributionId25 = string
 /**
  * Which copy of an extension: `<publisher>.<name>` for the installed one, `dev:<publisher>.<name>` for a linked development folder.
  */
@@ -4706,6 +4714,12 @@ export interface PanelContribution {
    * its spec from the process.
    */
   entry?: PackagePath | null
+  /**
+   * API 1.3: icon buttons in Codeg's top-right corner while the panel is
+   * shown as a page (never in the workspace side panel), in this order.
+   * At most 3; needs the `page` placement.
+   */
+  actions?: PanelAction[]
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
@@ -4727,6 +4741,31 @@ export interface PanelNav {
   badge?: boolean
 }
 /**
+ * An icon button in Codeg's top-right corner while the panel is shown as a
+ * page (API 1.3). With `command`, a click runs that command; without, the
+ * page's iframe gets `frame/action` (only for `ui: "frame"`). The frame sets
+ * its badge, disabled and busy state with `ui/setPageAction`.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "PanelAction".
+ */
+export interface PanelAction {
+  id: ContributionId8
+  title: LocalizedText9
+  icon: IconRef1
+  /**
+   * The id of one of `contributes.commands` the button runs (without
+   * arguments). Absent: the page's iframe gets `frame/action`.
+   */
+  command?: ContributionId4 | null
+}
+/**
+ * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
+ */
+export interface LocalizedText9 {
+  [k: string]: string
+}
+/**
  * A status bar item; the process sets its text, icon, tone, tooltip and
  * command with `ui/statusBar`.
  *
@@ -4734,7 +4773,7 @@ export interface PanelNav {
  * via the `definition` "StatusBarContribution".
  */
 export interface StatusBarContribution {
-  id: ContributionId8
+  id: ContributionId9
   alignment?: StatusBarAlignment
 }
 /**
@@ -4760,7 +4799,7 @@ export interface HookContribution {
  * via the `definition` "McpServerContribution".
  */
 export interface McpServerContribution {
-  id: ContributionId9
+  id: ContributionId10
   command: McpCommand
   /**
    * Arguments, passed as written. The working directory is the installed
@@ -4784,15 +4823,15 @@ export interface McpServerContribution {
  * via the `definition` "ThemeContribution".
  */
 export interface ThemeContribution {
-  id: ContributionId10
-  title: LocalizedText9
+  id: ContributionId11
+  title: LocalizedText10
   light?: ThemeTokens
   dark?: ThemeTokens1
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText9 {
+export interface LocalizedText10 {
   [k: string]: string
 }
 /**
@@ -4814,15 +4853,15 @@ export interface ThemeTokens1 {
  * via the `definition` "TerminalThemeContribution".
  */
 export interface TerminalThemeContribution {
-  id: ContributionId11
-  title: LocalizedText10
+  id: ContributionId12
+  title: LocalizedText11
   light?: TerminalColors
   dark?: TerminalColors1
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText10 {
+export interface LocalizedText11 {
   [k: string]: string
 }
 /**
@@ -4844,8 +4883,8 @@ export interface TerminalColors1 {
  * via the `definition` "QuickMessageContribution".
  */
 export interface QuickMessageContribution {
-  id: ContributionId12
-  title: LocalizedText11
+  id: ContributionId13
+  title: LocalizedText12
   /**
    * The text put into the input.
    */
@@ -4854,7 +4893,7 @@ export interface QuickMessageContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText11 {
+export interface LocalizedText12 {
   [k: string]: string
 }
 /**
@@ -4868,8 +4907,8 @@ export interface LocalizedText11 {
  * via the `definition` "TimelineItemContribution".
  */
 export interface TimelineItemContribution {
-  id: ContributionId13
-  title: LocalizedText12
+  id: ContributionId14
+  title: LocalizedText13
   /**
    * A json-render spec file in the package (`.json`).
    */
@@ -4882,7 +4921,7 @@ export interface TimelineItemContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText12 {
+export interface LocalizedText13 {
   [k: string]: string
 }
 /**
@@ -4895,7 +4934,7 @@ export interface LocalizedText12 {
  * via the `definition` "ToolRendererContribution".
  */
 export interface ToolRendererContribution {
-  id: ContributionId14
+  id: ContributionId15
   /**
    * Tool names; a trailing `*` matches any rest (`mcp__jira__*`).
    */
@@ -4919,13 +4958,13 @@ export interface ToolRendererContribution {
  * via the `definition` "SlashCommandContribution".
  */
 export interface SlashCommandContribution {
-  id: ContributionId15
+  id: ContributionId16
   /**
    * What is typed after `/`: lowercase letters, digits and `-`, at most
    * 32 characters, unique in this extension.
    */
   name: string
-  title: LocalizedText13
+  title: LocalizedText14
   /**
    * A line under the title in the completion list.
    */
@@ -4935,7 +4974,7 @@ export interface SlashCommandContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText13 {
+export interface LocalizedText14 {
   [k: string]: string
 }
 /**
@@ -4946,8 +4985,8 @@ export interface LocalizedText13 {
  * via the `definition` "SessionActionContribution".
  */
 export interface SessionActionContribution {
-  id: ContributionId16
-  title: LocalizedText14
+  id: ContributionId17
+  title: LocalizedText15
   /**
    * A Lucide icon name or a package image.
    */
@@ -4961,7 +5000,7 @@ export interface SessionActionContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText14 {
+export interface LocalizedText15 {
   [k: string]: string
 }
 /**
@@ -4997,8 +5036,8 @@ export interface MountAction2 {
  * via the `definition` "WorkspaceActionContribution".
  */
 export interface WorkspaceActionContribution {
-  id: ContributionId17
-  title: LocalizedText15
+  id: ContributionId18
+  title: LocalizedText16
   /**
    * A Lucide icon name or a package image.
    */
@@ -5008,7 +5047,7 @@ export interface WorkspaceActionContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText15 {
+export interface LocalizedText16 {
   [k: string]: string
 }
 /**
@@ -5044,13 +5083,13 @@ export interface MountAction3 {
  * via the `definition` "WorkspaceBadgeContribution".
  */
 export interface WorkspaceBadgeContribution {
-  id: ContributionId18
-  title: LocalizedText16
+  id: ContributionId19
+  title: LocalizedText17
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText16 {
+export interface LocalizedText17 {
   [k: string]: string
 }
 /**
@@ -5062,14 +5101,14 @@ export interface LocalizedText16 {
  * via the `definition` "FileViewerContribution".
  */
 export interface FileViewerContribution {
-  id: ContributionId19
-  title: LocalizedText17
+  id: ContributionId20
+  title: LocalizedText18
   /**
    * Glob patterns over the path relative to the workspace folder
    * (`** /*.csv`), at most 16.
    */
   patterns: string[]
-  panel: ContributionId20
+  panel: ContributionId21
   /**
    * Whether the panel may edit the file.
    */
@@ -5078,7 +5117,7 @@ export interface FileViewerContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText17 {
+export interface LocalizedText18 {
   [k: string]: string
 }
 /**
@@ -5089,18 +5128,18 @@ export interface LocalizedText17 {
  * via the `definition` "SidebarViewContribution".
  */
 export interface SidebarViewContribution {
-  id: ContributionId21
-  title: LocalizedText18
+  id: ContributionId22
+  title: LocalizedText19
   /**
    * A Lucide icon name or a package image.
    */
   icon?: IconRef | null
-  panel: ContributionId22
+  panel: ContributionId23
 }
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText18 {
+export interface LocalizedText19 {
   [k: string]: string
 }
 /**
@@ -5112,8 +5151,8 @@ export interface LocalizedText18 {
  * via the `definition` "NewWorkspaceItemContribution".
  */
 export interface NewWorkspaceItemContribution {
-  id: ContributionId23
-  title: LocalizedText19
+  id: ContributionId24
+  title: LocalizedText20
   /**
    * A line under the field.
    */
@@ -5127,7 +5166,7 @@ export interface NewWorkspaceItemContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText19 {
+export interface LocalizedText20 {
   [k: string]: string
 }
 /**
@@ -5139,8 +5178,8 @@ export interface LocalizedText19 {
  * via the `definition` "UsageSourceContribution".
  */
 export interface UsageSourceContribution {
-  id: ContributionId24
-  title: LocalizedText20
+  id: ContributionId25
+  title: LocalizedText21
   /**
    * A Lucide icon name or a package image.
    */
@@ -5149,7 +5188,7 @@ export interface UsageSourceContribution {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText20 {
+export interface LocalizedText21 {
   [k: string]: string
 }
 /**
@@ -5330,7 +5369,7 @@ export interface ExtensionContributions {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText21
+  title: LocalizedText22
   /**
    * The manifest `icon`.
    */
@@ -5384,7 +5423,7 @@ export interface ExtensionContributions {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText21 {
+export interface LocalizedText22 {
   [k: string]: string
 }
 /**
@@ -5438,6 +5477,12 @@ export interface PanelContribution1 {
    * its spec from the process.
    */
   entry?: PackagePath | null
+  /**
+   * API 1.3: icon buttons in Codeg's top-right corner while the panel is
+   * shown as a page (never in the workspace side panel), in this order.
+   * At most 3; needs the `page` placement.
+   */
+  actions?: PanelAction[]
 }
 /**
  * A status bar item as the frontend draws it.
@@ -6032,7 +6077,7 @@ export interface ExtensionPreview {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText22
+  title: LocalizedText23
   /**
    * The manifest `description`.
    */
@@ -6072,7 +6117,7 @@ export interface ExtensionPreview {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText22 {
+export interface LocalizedText23 {
   [k: string]: string
 }
 /**
@@ -6174,7 +6219,7 @@ export interface ToolGrant {
    * The tool's id.
    */
   id: string
-  description: LocalizedText23
+  description: LocalizedText24
   /**
    * The input schema.
    */
@@ -6187,7 +6232,7 @@ export interface ToolGrant {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText23 {
+export interface LocalizedText24 {
   [k: string]: string
 }
 /**
@@ -6667,7 +6712,7 @@ export interface ExtensionListItem {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText24
+  title: LocalizedText25
   /**
    * The manifest `description`.
    */
@@ -6727,7 +6772,7 @@ export interface ExtensionListItem {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText24 {
+export interface LocalizedText25 {
   [k: string]: string
 }
 /**
@@ -6835,7 +6880,7 @@ export interface ExtensionListItem1 {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText24
+  title: LocalizedText25
   /**
    * The manifest `description`.
    */
@@ -6909,7 +6954,7 @@ export interface Manifest {
    * Codeg serves `1`.
    */
   api: number
-  title: LocalizedText25
+  title: LocalizedText26
   /**
    * One-line description.
    */
@@ -6936,7 +6981,7 @@ export interface Manifest {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText25 {
+export interface LocalizedText26 {
   [k: string]: string
 }
 /**
@@ -7182,7 +7227,7 @@ export interface ExtensionPreview1 {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText22
+  title: LocalizedText23
   /**
    * The manifest `description`.
    */
@@ -7534,7 +7579,7 @@ export interface IndexListingEntry {
  */
 export interface IndexEntry {
   id: ExtensionId7
-  title: LocalizedText26
+  title: LocalizedText27
   /**
    * Description.
    */
@@ -7551,7 +7596,7 @@ export interface IndexEntry {
 /**
  * Text by locale, e.g. {"en": "Board", "zh-CN": "看板"}. Shown in the current language, else `en`, else the first entry.
  */
-export interface LocalizedText26 {
+export interface LocalizedText27 {
   [k: string]: string
 }
 /**
@@ -8168,7 +8213,7 @@ export interface ExtensionPreview2 {
    * The manifest `version`.
    */
   version: string
-  title: LocalizedText22
+  title: LocalizedText23
   /**
    * The manifest `description`.
    */
@@ -8413,6 +8458,20 @@ export interface FolderList {
    * repository they were created from.
    */
   folders: Folder[]
+}
+/**
+ * Params of `frame/action` (API 1.3): the user clicked the page header
+ * action `id` (one without `command`) of the panel this frame shows as a
+ * page.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "FrameActionParams".
+ */
+export interface FrameActionParams {
+  /**
+   * The action's `id` in the manifest.
+   */
+  id: string
 }
 /**
  * What the host injects into the panel's document, as JSON in
@@ -9261,7 +9320,7 @@ export interface WorkspaceOpenInput {
  */
 export interface IndexEntry1 {
   id: ExtensionId7
-  title: LocalizedText26
+  title: LocalizedText27
   /**
    * Description.
    */
@@ -9708,7 +9767,7 @@ export interface Manifest1 {
    * Codeg serves `1`.
    */
   api: number
-  title: LocalizedText25
+  title: LocalizedText26
   /**
    * One-line description.
    */
@@ -10392,6 +10451,35 @@ export interface SendPromptParams {
    * Attachments, in order.
    */
   attachments?: SendPromptAttachment[]
+}
+/**
+ * Params of `ui/setPageAction` (API 1.3): the state of one of the page's
+ * header actions. A field left out keeps its value; every action starts
+ * with no badge, enabled and not busy, and starts so again when the frame
+ * is rebuilt or closed.
+ *
+ * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
+ * via the `definition` "SetPageActionParams".
+ */
+export interface SetPageActionParams {
+  /**
+   * The action's `id` in the panel's `actions`.
+   */
+  id: string
+  /**
+   * The count shown on the button (more than 99 shows `99+`); `0` or
+   * `null` removes it.
+   */
+  badge?: number | null
+  /**
+   * Whether the button is disabled.
+   */
+  disabled?: boolean | null
+  /**
+   * Whether the button shows a spinner in place of its icon (and cannot
+   * be clicked).
+   */
+  busy?: boolean | null
 }
 /**
  * Params of `settings/get`.
@@ -11243,13 +11331,14 @@ export interface WorkspaceBadgesResult {
 }
 
 /** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR` and `API_MINOR`. */
-export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 2 }
+export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 3 }
 
 /** The methods the Codeg window answers for a frame itself (`x-codeg-window-calls`). */
 export const FRAME_WINDOW_METHODS = [
   "ui/openUrl",
   "ui/open",
   "ui/launchPanel",
+  "ui/setPageAction",
 ] as const
 
 // Not exported by the schemas yet.

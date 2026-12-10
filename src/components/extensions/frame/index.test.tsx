@@ -129,7 +129,12 @@ const DOC: FrameDocument = {
 const PANEL_CONTEXT: PanelContext = { folderId: "3", conversationId: "12" }
 
 /** The window methods, as `frame/ready` lists them after the others. */
-const WINDOW_METHODS = ["ui/openUrl", "ui/open", "ui/launchPanel"]
+const WINDOW_METHODS = [
+  "ui/openUrl",
+  "ui/open",
+  "ui/launchPanel",
+  "ui/setPageAction",
+]
 
 type Locale = keyof typeof fragment
 
@@ -407,7 +412,7 @@ describe("iframe panel", () => {
       jsonrpc: "2.0",
       method: "frame/ready",
       params: {
-        api: { major: 1, minor: 2 },
+        api: { major: 1, minor: 3 },
         instance: "acme.jira",
         panel: "board",
         frameId: "f-1",

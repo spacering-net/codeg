@@ -34,6 +34,7 @@
 //! | a panel has placements, without repeats | `noPlacements`, `duplicatePlacement` |
 //! | `nav` needs the `page` placement | `navWithoutPage` |
 //! | at most one panel has `nav` | `multipleNavPanels` |
+//! | a panel's `actions`: at most 3, ids unique in the panel, the `page` placement, an action without `command` only on a frame panel, `command` names one of `contributes.commands` | `tooManyPanelActions`, `duplicatePanelAction`, `panelActionsWithoutPage`, `panelActionWithoutCommand`, `unknownReference` |
 //! | a frame panel's entry is an `.html` file under `ui/`; a declarative entry is `.json` | `frameEntryInvalid`, `declarativeEntryNotJson` |
 //! | a hook's `timeoutMs` is 1–10000 | `hookTimeoutOutOfRange` |
 //! | at most 3 status bar items | `tooManyStatusBarItems` |
@@ -73,9 +74,9 @@ use crate::tree_hash::{
 
 use super::{
     AgentContribution, AgentDistribution, AutomationTrigger, ContributionKind, HookOnError,
-    Manifest, McpAgents, PanelPlacement, PanelUi, RuntimeSpec, SettingField, SettingType,
-    CONTRIBUTION_KEYS, HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT, MAX_HOOK_TIMEOUT_MS,
-    MAX_STATUS_BAR_ITEMS,
+    Manifest, McpAgents, PanelContribution, PanelPlacement, PanelUi, RuntimeSpec, SettingField,
+    SettingType, CONTRIBUTION_KEYS, HOST_API_MAJOR, MANIFEST_FILE_NAME, MANIFEST_FORMAT,
+    MAX_HOOK_TIMEOUT_MS, MAX_PANEL_ACTIONS, MAX_STATUS_BAR_ITEMS,
 };
 
 /// Longest `ext~<ext_id>~<agent_id>`, the custom agent id rule of
@@ -475,6 +476,27 @@ pub enum ManifestProblem {
         /// The panels that declare it.
         panels: Vec<String>,
     },
+    /// A panel declares more page header actions than allowed.
+    #[error("{count} page actions; at most {max}")]
+    TooManyPanelActions {
+        /// How many are declared.
+        count: u32,
+        /// The maximum, 3.
+        max: u32,
+    },
+    /// Two actions of a panel share an id.
+    #[error("action id {id:?} is used twice in the panel")]
+    DuplicatePanelAction {
+        /// The repeated id.
+        id: String,
+    },
+    /// `actions` without the `page` placement.
+    #[error("`actions` needs the `page` placement")]
+    PanelActionsWithoutPage,
+    /// An action without `command` on a panel that is not a frame panel
+    /// (only an iframe gets `frame/action`).
+    #[error("an action without `command` needs a frame panel (`ui: \"frame\"`)")]
+    PanelActionWithoutCommand,
     /// A frame panel without an `.html` entry under `ui/`.
     #[error("a frame panel needs an `.html` entry under `ui/`")]
     FrameEntryInvalid,
@@ -1723,6 +1745,7 @@ fn check_panels(manifest: &Manifest, report: &mut ValidationReport) {
         if panel.nav.is_some() && !panel.has_placement(PanelPlacement::Page) {
             report.error(format!("{base}/nav"), ManifestProblem::NavWithoutPage);
         }
+        check_panel_actions(manifest, panel, &base, report);
         match panel.ui {
             PanelUi::Frame => {
                 let ok = panel.entry.as_ref().is_some_and(|entry| {
@@ -1764,6 +1787,65 @@ fn check_panels(manifest: &Manifest, report: &mut ValidationReport) {
                 max: MAX_STATUS_BAR_ITEMS as u32,
             },
         );
+    }
+}
+
+/// A panel's page header actions (API 1.3).
+fn check_panel_actions(
+    manifest: &Manifest,
+    panel: &PanelContribution,
+    base: &str,
+    report: &mut ValidationReport,
+) {
+    if panel.actions.is_empty() {
+        return;
+    }
+    if panel.actions.len() > MAX_PANEL_ACTIONS {
+        report.error(
+            format!("{base}/actions"),
+            ManifestProblem::TooManyPanelActions {
+                count: u32::try_from(panel.actions.len()).unwrap_or(u32::MAX),
+                max: MAX_PANEL_ACTIONS as u32,
+            },
+        );
+    }
+    if !panel.has_placement(PanelPlacement::Page) {
+        report.error(
+            format!("{base}/actions"),
+            ManifestProblem::PanelActionsWithoutPage,
+        );
+    }
+    let commands: BTreeSet<&str> = manifest
+        .contributes
+        .commands
+        .iter()
+        .map(|command| command.id.as_str())
+        .collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for (index, action) in panel.actions.iter().enumerate() {
+        let at = format!("{base}/actions/{index}");
+        if !seen.insert(action.id.as_str()) {
+            report.error(
+                format!("{at}/id"),
+                ManifestProblem::DuplicatePanelAction {
+                    id: action.id.as_str().to_owned(),
+                },
+            );
+        }
+        match &action.command {
+            Some(command) if !commands.contains(command.as_str()) => report.error(
+                format!("{at}/command"),
+                ManifestProblem::UnknownReference {
+                    contribution: ContributionKind::Command,
+                    id: command.as_str().to_owned(),
+                },
+            ),
+            Some(_) => {}
+            None if panel.ui != PanelUi::Frame => {
+                report.error(at, ManifestProblem::PanelActionWithoutCommand)
+            }
+            None => {}
+        }
     }
 }
 
@@ -2210,6 +2292,13 @@ fn check_texts(manifest: &Manifest, report: &mut ValidationReport) {
             &format!("/contributes/panels/{index}/title"),
             &panel.title,
         );
+        for (action_index, action) in panel.actions.iter().enumerate() {
+            check_locales(
+                report,
+                &format!("/contributes/panels/{index}/actions/{action_index}/title"),
+                &action.title,
+            );
+        }
     }
     for (index, theme) in c.themes.iter().enumerate() {
         check_locales(
@@ -2887,6 +2976,16 @@ pub fn validate_package(
         if let Some(file) = panel.icon.as_ref().and_then(|icon| icon.file()) {
             require_file(&index, &mut report, &format!("{base}/icon"), file);
         }
+        for (action_index, action) in panel.actions.iter().enumerate() {
+            if let Some(file) = action.icon.file() {
+                require_file(
+                    &index,
+                    &mut report,
+                    &format!("{base}/actions/{action_index}/icon"),
+                    file,
+                );
+            }
+        }
     }
     for (position, server) in manifest.contributes.mcp.iter().enumerate() {
         if let Some(path) = server.command.file() {
@@ -3433,6 +3532,103 @@ mod tests {
                 found.iter().any(|(p, pr)| p == path && *pr == problem),
                 "missing {path} {problem:?} in {found:?}"
             );
+        }
+    }
+
+    #[test]
+    fn validate_panel_action_rules() {
+        let action = |id: &str| json!({ "id": id, "title": { "en": "Go" }, "icon": "play" });
+        let manifest = with(
+            with(
+                base(),
+                "runtime",
+                json!({ "node": ">=20", "main": "dist/index.js" }),
+            ),
+            "contributes",
+            json!({
+                "commands": [{ "id": "sync", "title": { "en": "Sync" } }],
+                "panels": [
+                    {
+                        "id": "ok", "title": { "en": "Ok" }, "placements": ["page"],
+                        "ui": "frame", "entry": "ui/ok.html",
+                        "actions": [
+                            { "id": "refresh", "title": { "en": "Refresh", "xx": "?" }, "icon": "refresh-cw" },
+                            { "id": "sync", "title": { "en": "Sync" }, "icon": "media/sync.svg", "command": "sync" }
+                        ]
+                    },
+                    {
+                        "id": "many", "title": { "en": "Many" }, "placements": ["workspace"],
+                        "ui": "frame", "entry": "ui/many.html",
+                        "actions": [action("a"), action("b"), action("a"), action("d")]
+                    },
+                    {
+                        "id": "decl", "title": { "en": "Decl" }, "placements": ["page"],
+                        "ui": "declarative", "entry": "panels/decl.json",
+                        "actions": [
+                            action("frameOnly"),
+                            { "id": "run", "title": { "en": "Run" }, "icon": "play", "command": "nope" },
+                            { "id": "sync", "title": { "en": "Sync" }, "icon": "play", "command": "sync" }
+                        ]
+                    }
+                ]
+            }),
+        );
+        let found = errors_at(&manifest);
+        assert_eq!(
+            found,
+            [
+                (
+                    "/contributes/panels/1/actions".to_owned(),
+                    ManifestProblem::TooManyPanelActions { count: 4, max: 3 },
+                ),
+                (
+                    "/contributes/panels/1/actions".to_owned(),
+                    ManifestProblem::PanelActionsWithoutPage,
+                ),
+                (
+                    "/contributes/panels/1/actions/2/id".to_owned(),
+                    ManifestProblem::DuplicatePanelAction { id: "a".to_owned() },
+                ),
+                (
+                    "/contributes/panels/2/actions/0".to_owned(),
+                    ManifestProblem::PanelActionWithoutCommand,
+                ),
+                (
+                    "/contributes/panels/2/actions/1/command".to_owned(),
+                    ManifestProblem::UnknownReference {
+                        contribution: ContributionKind::Command,
+                        id: "nope".to_owned(),
+                    },
+                ),
+            ]
+        );
+        // The titles' locales are checked like every other text.
+        let report = validate_manifest(&parse_manifest_value(&manifest).expect("parse"), &host());
+        assert!(report.warnings().any(|issue| issue.path
+            == "/contributes/panels/0/actions/0/title/xx"
+            && issue.problem
+                == ManifestProblem::UnknownLocale {
+                    locale: "xx".to_owned()
+                }));
+
+        // The shape: an icon is required, nothing else is allowed, and a
+        // panel without actions writes back without the key.
+        let parsed = parse_manifest_value(&manifest).expect("parse");
+        let panels = &parsed.contributes.panels;
+        assert_eq!(
+            panels[0].actions[1].command.as_ref().map(|c| c.as_str()),
+            Some("sync")
+        );
+        let mut bare = serde_json::to_value(&panels[0]).expect("serialize");
+        bare.as_object_mut().expect("object").remove("actions");
+        let back: PanelContribution = serde_json::from_value(bare.clone()).expect("parse");
+        assert!(back.actions.is_empty());
+        assert_eq!(serde_json::to_value(&back).expect("serialize"), bare);
+        for wrong in [
+            json!({ "id": "a", "title": { "en": "A" } }),
+            json!({ "id": "a", "title": { "en": "A" }, "icon": "play", "badge": 1 }),
+        ] {
+            assert!(serde_json::from_value::<super::super::PanelAction>(wrong).is_err());
         }
     }
 

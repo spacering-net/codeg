@@ -18,6 +18,11 @@
  *   actions show them (`../open-target`).
  * - `ui/launchPanel {panel, placement?, launch?}`: one of the extension's
  *   own panels, with `launch` for an iframe panel (`./launch`).
+ * - `ui/setPageAction {id, badge?, disabled?, busy?}` (API 1.3): the state
+ *   of one of the page's header actions (`./page-actions`). Only the frame
+ *   shown as the extension page, for an action its panel declares; a field
+ *   left out keeps its value; a badge is a non-negative integer (0 or
+ *   `null` removes it).
  *
  * The bridge lets none of them through once the frame is revoked.
  */
@@ -32,6 +37,7 @@ import {
   type UrlTarget,
 } from "@/components/extensions/declarative-panel/host-actions"
 import type { FrameWindowCallHandler } from "@/components/extensions/frame/bridge"
+import { setPageActionState } from "@/components/extensions/frame/page-actions"
 import {
   launchExtensionPanel,
   openConversationById,
@@ -58,6 +64,7 @@ import type {
   ExtError,
   InstanceId,
   OpenUrlResult,
+  PanelKey,
   PanelPlacement,
 } from "@/lib/extensions/types.gen"
 import { openInSystemBrowser, openWithOsHandler } from "@/lib/link-open"
@@ -89,6 +96,36 @@ interface OpenUrlPrompt {
   reject: (error: unknown) => void
 }
 
+/** What `ui/setPageAction` may change: the page's panel and the ids of the
+ *  actions it declares. Only for the frame shown as the extension page. */
+export interface FramePageActions {
+  panelKey: PanelKey
+  actionIds: readonly string[]
+}
+
+/** `ui/setPageAction`'s params as a patch, or `null` when they are wrong. */
+function pageActionPatch(params: Record<string, unknown>): {
+  id: string
+  patch: { badge?: number | null; disabled?: boolean; busy?: boolean }
+} | null {
+  const { id, badge, disabled, busy } = params
+  if (typeof id !== "string" || id === "") return null
+  const badgeOk =
+    badge === undefined ||
+    badge === null ||
+    (typeof badge === "number" && Number.isSafeInteger(badge) && badge >= 0)
+  // `null` is a field left out (as the Rust type reads it).
+  const flagOk = (value: unknown) =>
+    value === undefined || value === null || typeof value === "boolean"
+  if (!badgeOk || !flagOk(disabled) || !flagOk(busy)) return null
+  const patch: { badge?: number | null; disabled?: boolean; busy?: boolean } =
+    {}
+  if (badge !== undefined) patch.badge = badge as number | null
+  if (typeof disabled === "boolean") patch.disabled = disabled
+  if (typeof busy === "boolean") patch.busy = busy
+  return { id, patch }
+}
+
 export interface FrameWindowCalls {
   /** Answers the frame's window calls. */
   handle: FrameWindowCallHandler
@@ -101,10 +138,13 @@ export interface FrameWindowCalls {
 
 /**
  * The window calls of one frame of `instance` (named `name` to the user).
+ * `page`: the page's actions when the frame is the one shown as the
+ * extension page, else `null` (`ui/setPageAction` is refused).
  */
 export function useFrameWindowCalls(
   instance: InstanceId,
-  name: string
+  name: string,
+  page: FramePageActions | null = null
 ): FrameWindowCalls {
   const t = useTranslations("extensions.FR")
   const route = useOptionalWorkbenchRoute()
@@ -114,6 +154,10 @@ export function useFrameWindowCalls(
   useEffect(() => {
     openersRef.current = { route, aux }
   }, [route, aux])
+  const pageRef = useRef(page)
+  useEffect(() => {
+    pageRef.current = page
+  }, [page])
 
   const [prompt, setPrompt] = useState<OpenUrlPrompt | null>(null)
   const promptRef = useRef<OpenUrlPrompt | null>(null)
@@ -161,10 +205,41 @@ export function useFrameWindowCalls(
   )
 
   const handle = useCallback<FrameWindowCallHandler>(
-    async (method, params, live) => {
+    async (method, params, live, frameId) => {
       if (method === "ui/openUrl") return openUrl(params, live)
       if (!isRecord(params)) {
         throw extError("invalidParams", `${method}: params must be an object`)
+      }
+      if (method === "ui/setPageAction") {
+        const page = pageRef.current
+        if (!page) {
+          throw extError(
+            "unavailable",
+            "ui/setPageAction: only the frame shown as the extension's page has page actions"
+          )
+        }
+        const update = pageActionPatch(params)
+        if (!update) {
+          throw extError(
+            "invalidParams",
+            "ui/setPageAction: `id` is an action id; `badge` a non-negative integer or null; `disabled` and `busy` booleans"
+          )
+        }
+        if (!page.actionIds.includes(update.id)) {
+          throw extError(
+            "notFound",
+            `ui/setPageAction: the panel has no action ${update.id}`
+          )
+        }
+        if (
+          !setPageActionState(page.panelKey, frameId, update.id, update.patch)
+        ) {
+          throw extError(
+            "unavailable",
+            "ui/setPageAction: this frame is not the page's connected frame"
+          )
+        }
+        return {}
       }
       if (method === "ui/open") {
         const id = idParam(params.id)

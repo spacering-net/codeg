@@ -67,6 +67,9 @@ pub const MAX_HOOK_TIMEOUT_MS: u32 = 10_000;
 /// The most status bar items one extension may declare.
 pub const MAX_STATUS_BAR_ITEMS: usize = 3;
 
+/// The most page header actions one panel may declare.
+pub const MAX_PANEL_ACTIONS: usize = 3;
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -555,6 +558,30 @@ pub struct PanelContribution {
     /// its spec from the process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<PackagePath>,
+    /// API 1.3: icon buttons in Codeg's top-right corner while the panel is
+    /// shown as a page (never in the workspace side panel), in this order.
+    /// At most 3; needs the `page` placement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PanelAction>,
+}
+
+/// An icon button in Codeg's top-right corner while the panel is shown as a
+/// page (API 1.3). With `command`, a click runs that command; without, the
+/// page's iframe gets `frame/action` (only for `ui: "frame"`). The frame sets
+/// its badge, disabled and busy state with `ui/setPageAction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PanelAction {
+    /// Action id, unique in the panel.
+    pub id: ContributionId,
+    /// The button's tooltip and accessible name.
+    pub title: LocalizedText,
+    /// The button's icon.
+    pub icon: IconRef,
+    /// The id of one of `contributes.commands` the button runs (without
+    /// arguments). Absent: the page's iframe gets `frame/action`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<ContributionId>,
 }
 
 impl PanelContribution {

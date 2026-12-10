@@ -150,7 +150,25 @@
           "page"
         ],
         "ui": "frame",
-        "entry": "ui/chart.html"
+        "entry": "ui/chart.html",
+        "actions": [
+          {
+            "id": "refresh",
+            "title": {
+              "en": "Refresh",
+              "zh-CN": "刷新"
+            },
+            "icon": "refresh-cw"
+          },
+          {
+            "id": "sync",
+            "title": {
+              "en": "Sync issues"
+            },
+            "icon": "cloud-download",
+            "command": "sync"
+          }
+        ]
       }
     ],
     "statusBar": [

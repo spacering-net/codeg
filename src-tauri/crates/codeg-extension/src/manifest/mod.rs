@@ -50,10 +50,11 @@ pub use contributes::{
     AgentContribution, AgentDistribution, AutomationIsolation, AutomationTemplateContribution,
     AutomationTrigger, BinaryArtifact, BundledDistribution, CommandContribution, Contributes,
     ContributionCounts, ContributionKind, HookContribution, HookOnError, McpAgents, McpCommand,
-    McpServerContribution, NpxDistribution, PanelContribution, PanelNav, PanelPlacement, PanelUi,
-    QuickMessageContribution, SettingField, SettingType, SettingsSchema, StatusBarAlignment,
-    StatusBarContribution, ToolContribution, UvxDistribution, CONTRIBUTION_KEYS,
-    DEFAULT_HOOK_TIMEOUT_MS, MAX_HOOK_TIMEOUT_MS, MAX_STATUS_BAR_ITEMS,
+    McpServerContribution, NpxDistribution, PanelAction, PanelContribution, PanelNav,
+    PanelPlacement, PanelUi, QuickMessageContribution, SettingField, SettingType, SettingsSchema,
+    StatusBarAlignment, StatusBarContribution, ToolContribution, UvxDistribution,
+    CONTRIBUTION_KEYS, DEFAULT_HOOK_TIMEOUT_MS, MAX_HOOK_TIMEOUT_MS, MAX_PANEL_ACTIONS,
+    MAX_STATUS_BAR_ITEMS,
 };
 pub use keybinding::{Keybinding, KeybindingError};
 pub use mounts::{

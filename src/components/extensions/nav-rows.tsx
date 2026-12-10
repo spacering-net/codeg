@@ -188,13 +188,14 @@ export interface ExtensionNavBadgeProps {
   className?: string
 }
 
-/** The sidebar's count chip, without its tint. */
-const BADGE_CLASS =
+/** The sidebar's count chip, without its tint (the page header actions'
+ *  badge uses it too). */
+export const NAV_BADGE_CLASS =
   "inline-flex h-[0.9375rem] min-w-[0.9375rem] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[0.625rem] font-medium leading-none"
 
 /** `attention`: the To-dos count's primary tint; `error`: the Automations
  *  failures' red. */
-const BADGE_TONE_CLASS: Record<NavBadgeTone, string> = {
+export const NAV_BADGE_TONE_CLASS: Record<NavBadgeTone, string> = {
   attention: "bg-primary/10 text-primary",
   error: "bg-destructive/15 text-destructive",
 }
@@ -222,7 +223,7 @@ function NavBadgeChip({ count, tone, className }: ExtensionNavBadgeProps) {
     <span
       title={label}
       data-tone={tone}
-      className={cn(BADGE_CLASS, BADGE_TONE_CLASS[tone], className)}
+      className={cn(NAV_BADGE_CLASS, NAV_BADGE_TONE_CLASS[tone], className)}
     >
       <span aria-hidden="true">{count}</span>
       <span className="sr-only">{label}</span>

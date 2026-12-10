@@ -19,8 +19,9 @@ use codeg_extension::contrib::{
 use codeg_extension::error::ExtErrorCode;
 use codeg_extension::events::ExtensionEvent;
 use codeg_extension::frame::{
-    window_method, FrameBootstrap, FrameContext, FrameReadyParams, FrameRequestParams,
-    FrameResizeParams, FrameRevokedParams, FrameWindowMessage, OpenUrlParams, OpenUrlResult,
+    window_method, FrameActionParams, FrameBootstrap, FrameContext, FrameReadyParams,
+    FrameRequestParams, FrameResizeParams, FrameRevokedParams, FrameWindowMessage, OpenUrlParams,
+    OpenUrlResult, SetPageActionParams,
 };
 use codeg_extension::hooks::{HookPayload, PromptBeforeOutput};
 use codeg_extension::protocol::{
@@ -100,6 +101,7 @@ const ALL_SAMPLES: &[&str] = &[
     "contrib-open-panel.json",
     "contrib-snapshot.json",
     "contrib-notify.json",
+    "frame-action.json",
     "frame-bootstrap.json",
     "frame-context.json",
     "frame-hello.json",
@@ -111,6 +113,7 @@ const ALL_SAMPLES: &[&str] = &[
     "frame-resize.json",
     "frame-revoked.json",
     "frame-window-call-result.json",
+    "frame-window-call-set-page-action.json",
     "frame-window-call.json",
     "protocol-cancel.json",
     "protocol-command-invoke.json",
@@ -323,6 +326,10 @@ fn samples_frame_bridge() {
         assert!(spec.allows_surface(CallSurface::Frame), "{method}");
     }
     assert!(ready.methods.iter().any(|method| method == "ui/openUrl"));
+    assert!(ready
+        .methods
+        .iter()
+        .any(|method| method == "ui/setPageAction"));
     assert_eq!(ready.context.theme.zoom, Some(110));
     let font = ready.context.theme.font.as_ref().expect("a font");
     assert_eq!(font.family, "Inter Variable");
@@ -343,6 +350,23 @@ fn samples_frame_bridge() {
         &result("frame-window-call-result.json"),
     );
     assert!(opened.opened);
+    // API 1.3: page header actions.
+    let set: SetPageActionParams = round_trip(
+        "frame-window-call-set-page-action.json",
+        &params("frame-window-call-set-page-action.json", "ui/setPageAction"),
+    );
+    assert_eq!(set.badge, Some(Some(3)));
+    assert_eq!(set.disabled, None);
+    assert_eq!(set.busy, Some(true));
+    assert_eq!(
+        window_method("ui/setPageAction").map(|spec| spec.since),
+        Some(3)
+    );
+    let action: FrameActionParams = round_trip(
+        "frame-action.json",
+        &params("frame-action.json", "frame/action"),
+    );
+    assert_eq!(action.id, "refresh");
     let _: FrameRequestParams = round_trip(
         "frame-request.json",
         &params("frame-request.json", "frame/request"),

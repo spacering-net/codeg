@@ -45,6 +45,13 @@ vi.mock("@/components/personal-agent/personal-agent-page", () => ({
 vi.mock("@/components/harness/harness-chrome-actions", () => ({
   HarnessChromeActions: () => <div>ACTIONS harness</div>,
 }))
+vi.mock("@/components/extensions/extension-page", () => ({
+  ExtensionPage: () => <div>PAGE extension</div>,
+  ExtensionPageTitle: () => <div>TITLE extension</div>,
+}))
+vi.mock("@/components/extensions/page-actions", () => ({
+  ExtensionChromeActions: () => <div>ACTIONS extension</div>,
+}))
 vi.mock("@/components/harness/harness-page", () => ({
   HarnessPage: () => <div>PAGE harness</div>,
   HarnessPageTitle: () => <div>TITLE harness</div>,
@@ -145,7 +152,14 @@ describe("workbench route registry", () => {
   })
 
   it("puts Harness's refresh in the window chrome, as Tasks puts its own", () => {
-    renderWorkbench(["harness", "tasks", "tokenUsage", "usageLimits", "canvas"])
+    renderWorkbench([
+      "harness",
+      "tasks",
+      "tokenUsage",
+      "usageLimits",
+      "canvas",
+      "extension",
+    ])
 
     fireEvent.click(screen.getByText("go harness"))
     expect(screen.getByTestId("actions").textContent).toBe("ACTIONS harness")
@@ -161,6 +175,10 @@ describe("workbench route registry", () => {
 
     fireEvent.click(screen.getByText("go tasks"))
     expect(screen.getByTestId("actions").textContent).toBe("ACTIONS tasks")
+
+    // An extension page: the page's own header actions (API 1.3).
+    fireEvent.click(screen.getByText("go extension"))
+    expect(screen.getByTestId("actions").textContent).toBe("ACTIONS extension")
 
     // Control: a route with nothing of its own leaves the slot empty.
     fireEvent.click(screen.getByText("go canvas"))

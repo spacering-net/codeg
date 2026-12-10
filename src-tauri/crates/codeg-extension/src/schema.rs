@@ -6,7 +6,7 @@
 //! | `manifest.schema.json` | the manifest (`codeg-extension.json`) | — |
 //! | `api.schema.json` | none (`$defs` only) | `x-codeg-api` (version), `x-codeg-methods` (the method table), `x-codeg-errors` (error codes), `x-codeg-panel-host-actions` (the actions a declarative panel can bind) |
 //! | `protocol.schema.json` | one protocol line ([`crate::protocol::Message`]) | `x-codeg-protocol`, `x-codeg-methods` (the protocol's own methods), `x-codeg-hooks`, `x-codeg-events`, `x-codeg-contrib-kinds` (phase two: every `contrib/request` kind) |
-//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-window-calls` (API 1.2: the methods the Codeg window answers for any frame), `x-codeg-mount-calls` (phase two: the calls of a file viewer's or a timeline item's frame panel) |
+//! | `frame.schema.json` | none | `x-codeg-frame`, `x-codeg-methods` (the frame bridge), `x-codeg-host-methods` (host methods a frame may call), `x-codeg-window-calls` (API 1.2: the methods the Codeg window answers for a frame; 1.3 adds `ui/setPageAction`), `x-codeg-mount-calls` (phase two: the calls of a file viewer's or a timeline item's frame panel) |
 //! | `frontend.schema.json` | none | `x-codeg-events` (the frontend events and their payloads), `x-codeg-queries` (snapshot, deltas, the iframe panel's document), `x-codeg-commands` (every `extensions_*` command's params and result), `x-codeg-contrib-kinds`, `x-codeg-mount-calls` |
 //!
 //! Every file is a JSON Schema draft 2020-12 document; named types are under
@@ -40,11 +40,11 @@ use crate::contrib::{
 };
 use crate::error::ExtErrorCode;
 use crate::frame::{
-    frame_methods, FrameBootstrap, FrameContext, FrameDocument, FrameReadyParams,
-    FrameRequestParams, FrameResizeParams, FrameRevokedParams, FrameWindowMessage,
-    FRAME_BOOTSTRAP_ELEMENT_ID, FRAME_CONTEXT, FRAME_HELLO_TYPE, FRAME_PROTOCOL_VERSION,
-    FRAME_READY, FRAME_REQUEST, FRAME_RESIZE, FRAME_REVOKED, MAX_FRAME_HEIGHT,
-    MAX_FRAME_LAUNCH_BYTES, WINDOW_METHODS,
+    frame_methods, FrameActionParams, FrameBootstrap, FrameContext, FrameDocument,
+    FrameReadyParams, FrameRequestParams, FrameResizeParams, FrameRevokedParams,
+    FrameWindowMessage, FRAME_ACTION, FRAME_BOOTSTRAP_ELEMENT_ID, FRAME_CONTEXT, FRAME_HELLO_TYPE,
+    FRAME_PROTOCOL_VERSION, FRAME_READY, FRAME_REQUEST, FRAME_RESIZE, FRAME_REVOKED,
+    MAX_FRAME_HEIGHT, MAX_FRAME_LAUNCH_BYTES, WINDOW_METHODS,
 };
 use crate::hooks::{
     ConversationCreateInput, ConversationCreateOutput, HostToolBeforeInput, HostToolBeforeOutput,
@@ -479,6 +479,12 @@ pub fn frame_schema() -> Value {
             "direction": "hostToFrame",
             "kind": "notification",
             "params": named::<FrameRevokedParams>(&mut generator),
+        }),
+        json!({
+            "name": FRAME_ACTION,
+            "direction": "hostToFrame",
+            "kind": "notification",
+            "params": named::<FrameActionParams>(&mut generator),
         }),
         json!({
             "name": FRAME_REQUEST,
@@ -1078,7 +1084,7 @@ mod tests {
             send["result"],
             json!({ "$ref": "#/$defs/SendPromptResult" })
         );
-        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 2 }));
+        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 3 }));
         assert_eq!(
             document["x-codeg-errors"].as_array().map(Vec::len),
             Some(ExtErrorCode::KNOWN.len())
@@ -1095,9 +1101,22 @@ mod tests {
             .iter()
             .map(|entry| entry["name"].as_str().expect("name"))
             .collect();
-        assert_eq!(names, ["ui/openUrl", "ui/open", "ui/launchPanel"]);
+        assert_eq!(
+            names,
+            [
+                "ui/openUrl",
+                "ui/open",
+                "ui/launchPanel",
+                "ui/setPageAction"
+            ]
+        );
         for entry in calls {
-            assert_eq!(entry["since"], json!(2));
+            let since = if entry["name"] == json!("ui/setPageAction") {
+                3
+            } else {
+                2
+            };
+            assert_eq!(entry["since"], json!(since));
             assert!(entry["params"]["$ref"].is_string(), "{entry}");
             assert!(entry["result"]["$ref"].is_string(), "{entry}");
         }
@@ -1122,9 +1141,24 @@ mod tests {
             "FrameLaunch",
             "LaunchPanelParams",
             "OpenTargetParams",
+            "SetPageActionParams",
+            "FrameActionParams",
         ] {
             assert!(definitions.contains_key(name), "{name}");
         }
+        // `frame/action` is one of the bridge's host → frame notifications.
+        let action = document["x-codeg-methods"]
+            .as_array()
+            .expect("methods")
+            .iter()
+            .find(|entry| entry["name"] == json!("frame/action"))
+            .expect("frame/action");
+        assert_eq!(action["direction"], json!("hostToFrame"));
+        assert_eq!(action["kind"], json!("notification"));
+        assert_eq!(
+            action["params"],
+            json!({ "$ref": "#/$defs/FrameActionParams" })
+        );
     }
 
     #[test]

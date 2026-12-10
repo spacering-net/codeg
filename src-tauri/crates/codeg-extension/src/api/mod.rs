@@ -75,8 +75,10 @@ pub const API_MAJOR: u32 = 1;
 ///
 /// 0: the phase-one methods. 1: `conversations/appendTimelineItem` and
 /// `conversations/removeTimelineItem` (phase two). 2: the window methods a
-/// frame calls (`ui/openUrl`, `ui/open`, `ui/launchPanel`).
-pub const API_MINOR: u32 = 2;
+/// frame calls (`ui/openUrl`, `ui/open`, `ui/launchPanel`). 3: page header
+/// actions (`contributes.panels[].actions`, `ui/setPageAction`,
+/// `frame/action`).
+pub const API_MINOR: u32 = 3;
 
 /// Default page size of paged lists.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -1469,7 +1471,7 @@ mod tests {
 
     #[test]
     fn api_version_and_page_size() {
-        assert_eq!(ApiVersion::CURRENT.to_string(), "1.2");
+        assert_eq!(ApiVersion::CURRENT.to_string(), "1.3");
         assert_eq!(
             serde_json::to_value(ApiVersion::new(1, 2)).expect("serialize"),
             json!({ "major": 1, "minor": 2 })

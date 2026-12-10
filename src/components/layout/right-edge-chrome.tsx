@@ -20,6 +20,7 @@ import {
   ExtensionWorkspaceActions,
   useExtensionWorkspaceActionsWidth,
 } from "@/components/extensions/mounts/workspace-actions"
+import { useExtensionPageActionsWidth } from "@/components/extensions/page-actions"
 
 /**
  * Contents of the window's fixed top-RIGHT chrome overlay: terminal + aux-panel
@@ -48,7 +49,10 @@ export function RightEdgeChrome() {
   const isMac = useIsMac()
   const { shortcuts } = useShortcutSettings()
   const { zoomLevel } = useZoomLevel()
-  const extensionActionsWidth = useExtensionWorkspaceActionsWidth()
+  // Extension buttons past the built-in slots: workspace actions on the
+  // conversations, an extension page's header actions on its page.
+  const extensionActionsWidth =
+    useExtensionWorkspaceActionsWidth() + useExtensionPageActionsWidth()
 
   const handleOpenSettings = useCallback(() => {
     openSettingsWindow().catch((err) => {

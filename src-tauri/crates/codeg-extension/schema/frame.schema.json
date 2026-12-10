@@ -44,6 +44,14 @@
       }
     },
     {
+      "name": "frame/action",
+      "direction": "hostToFrame",
+      "kind": "notification",
+      "params": {
+        "$ref": "#/$defs/FrameActionParams"
+      }
+    },
+    {
       "name": "frame/request",
       "direction": "frameToHost",
       "kind": "request",
@@ -127,6 +135,19 @@
       "since": 2,
       "params": {
         "$ref": "#/$defs/LaunchPanelParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EmptyResult"
+      }
+    },
+    {
+      "name": "ui/setPageAction",
+      "direction": "frameToHost",
+      "kind": "request",
+      "summary": "Sets the badge, disabled and busy state of one of the page's header actions (contributes.panels[].actions); only the frame shown as that panel's page may call it.",
+      "since": 3,
+      "params": {
+        "$ref": "#/$defs/SetPageActionParams"
       },
       "result": {
         "$ref": "#/$defs/EmptyResult"
@@ -289,6 +310,19 @@
         "revision"
       ],
       "description": "Result of `fileViewer/write`."
+    },
+    "FrameActionParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The action's `id` in the manifest."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `frame/action` (API 1.3): the user clicked the page header\naction `id` (one without `command`) of the panel this frame shows as a\npage."
     },
     "FrameBootstrap": {
       "type": "object",
@@ -854,6 +888,42 @@
           ]
         }
       ]
+    },
+    "SetPageActionParams": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The action's `id` in the panel's `actions`."
+        },
+        "badge": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The count shown on the button (more than 99 shows `99+`); `0` or\n`null` removes it."
+        },
+        "disabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the button is disabled."
+        },
+        "busy": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the button shows a spinner in place of its icon (and cannot\nbe clicked)."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Params of `ui/setPageAction` (API 1.3): the state of one of the page's\nheader actions. A field left out keeps its value; every action starts\nwith no badge, enabled and not busy, and starts so again when the frame\nis rebuilt or closed."
     },
     "ThemeMode": {
       "oneOf": [

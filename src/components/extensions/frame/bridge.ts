@@ -46,6 +46,10 @@ export const FRAME_CONTEXT = "frame/context"
 /** `codeg_extension::frame::FRAME_REVOKED` (host → frame). */
 export const FRAME_REVOKED = "frame/revoked"
 
+/** `codeg_extension::frame::FRAME_ACTION` (host → frame, API 1.3): a page
+ *  header action without `command` was clicked. */
+export const FRAME_ACTION = "frame/action"
+
 /** `codeg_extension::frame::FRAME_REQUEST` (frame → host, request). */
 export const FRAME_REQUEST = "frame/request"
 
@@ -77,7 +81,8 @@ export const FRAME_API_VERSION: ApiVersion = CODEG_API_VERSION
 export type FrameWindowMethod = (typeof FRAME_WINDOW_METHODS)[number]
 
 /** Whether `method` is one of the window methods
- *  (`FRAME_WINDOW_METHODS`): `ui/openUrl`, `ui/open`, `ui/launchPanel`. */
+ *  (`FRAME_WINDOW_METHODS`): `ui/openUrl`, `ui/open`, `ui/launchPanel`,
+ *  `ui/setPageAction`. */
 export function isFrameWindowMethod(
   method: string
 ): method is FrameWindowMethod {
@@ -86,11 +91,13 @@ export function isFrameWindowMethod(
 
 /** Answers one window call (`./window-calls`); rejects with an
  *  `ExtError`. `live` says whether the frame may still act (not revoked,
- *  its activation current), for a call that awaits before acting. */
+ *  its activation current), for a call that awaits before acting;
+ *  `frameId` is the calling iframe's. */
 export type FrameWindowCallHandler = (
   method: FrameWindowMethod,
   params: unknown,
-  live: () => boolean
+  live: () => boolean,
+  frameId: string
 ) => Promise<unknown>
 
 /** `methods` with the window methods added (once each), for
@@ -177,8 +184,9 @@ export interface FrameBridgeOptions {
   mountCalls?: MountFrameCallHandler
   /**
    * The window's answers to the window methods (`ui/openUrl`, `ui/open`,
-   * `ui/launchPanel`): looked up first, served in this window, never sent
-   * to the backend. Absent: they go to `call` (which refuses them).
+   * `ui/launchPanel`, `ui/setPageAction`): looked up first, served in this
+   * window, never sent to the backend. Absent: they go to `call` (which
+   * refuses them).
    */
   windowCalls?: FrameWindowCallHandler
 }
@@ -233,6 +241,19 @@ export class FrameBridge {
     if (text === this.lastContext) return
     this.lastContext = text
     this.notify(FRAME_CONTEXT, context)
+  }
+
+  /**
+   * Sends `frame/action {id}` (a page header action was clicked). A frame of
+   * an activation that moved on is revoked instead.
+   */
+  sendAction(id: string): void {
+    if (this.revokedFlag) return
+    if (!this.options.isCurrent()) {
+      this.revoke("deactivated")
+      return
+    }
+    this.notify(FRAME_ACTION, { id })
   }
 
   /**
@@ -303,7 +324,8 @@ export class FrameBridge {
         const value = await windowCalls(
           method,
           params,
-          () => !this.revokedFlag && this.options.isCurrent()
+          () => !this.revokedFlag && this.options.isCurrent(),
+          this.options.ready.frameId
         )
         answer = { jsonrpc: JSONRPC, id, result: value ?? null }
       } else if (mountCalls && isMountFrameMethod(method)) {
