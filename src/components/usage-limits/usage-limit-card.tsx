@@ -2,7 +2,7 @@
 
 import { Puzzle, RefreshCw, Wallet } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
-import { useCallback } from "react"
+import { useCallback, useSyncExternalStore } from "react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
@@ -11,21 +11,26 @@ import {
   useExtensionName,
 } from "@/components/extensions/use-extension-ui"
 import { Button } from "@/components/ui/button"
-import { getAgentLabel } from "@/lib/custom-agents"
+import {
+  getAgentLabel,
+  getCustomAgentDisplayVersion,
+  subscribeCustomAgentDisplay,
+} from "@/lib/custom-agents"
 import { useExtensionText } from "@/lib/extensions/text"
 import type {
   ExtensionContributions,
   MountDeclarations,
   UsageSourceContribution,
 } from "@/lib/extensions/types.gen"
-import type {
-  AgentType,
-  UsageBalance,
-  UsageFigures,
-  UsageProblem,
-  UsageReport,
-  UsageSource,
-  UsageWindow,
+import {
+  isCustomAgentType,
+  type AgentType,
+  type UsageBalance,
+  type UsageFigures,
+  type UsageProblem,
+  type UsageReport,
+  type UsageSource,
+  type UsageWindow,
 } from "@/lib/types"
 import {
   figuresOf,
@@ -77,11 +82,25 @@ export function reportIconAgent(report: UsageReport): AgentType | null {
   return SOURCE_AGENT[report.source] ?? null
 }
 
-/** A report's name: the provider as the user named it, else the vendor. */
-export function reportTitle(report: UsageReport): string {
-  return reportIconAgent(report)
-    ? SOURCE_NAME[report.source]
-    : (report.provider_name ?? SOURCE_NAME[report.source])
+/** A report's display title: provider name for a bound provider; the agent's
+ *  own label when the report belongs solely to custom agent(s) or when several
+ *  accounts share the same vendor; otherwise the vendor name. */
+export function reportTitle(
+  report: UsageReport,
+  allReports?: readonly UsageReport[]
+): string {
+  if (!reportIconAgent(report)) {
+    return report.provider_name ?? SOURCE_NAME[report.source]
+  }
+  const hasMultipleForSource =
+    allReports != null &&
+    allReports.filter((r) => r.source === report.source).length > 1
+  const customOnly =
+    report.agents.length > 0 && report.agents.every(isCustomAgentType)
+  if ((customOnly || hasMultipleForSource) && report.agents.length === 1) {
+    return getAgentLabel(report.agents[0])
+  }
+  return SOURCE_NAME[report.source]
 }
 
 /** An extension's report as the extensions store lists it: the extension,
@@ -127,13 +146,16 @@ export function useExtensionReportSource(): (
  * source by its title in the current language (the store's), else the
  * English title the backend sent. Extension text: render as text only.
  */
-export function useReportTitle(): (report: UsageReport) => string {
+export function useReportTitle(): (
+  report: UsageReport,
+  allReports?: readonly UsageReport[]
+) => string {
   const sourceOf = useExtensionReportSource()
   const text = useExtensionText()
   const t = useTranslations("extensions.B7")
   return useCallback(
-    (report: UsageReport) => {
-      if (report.source !== "extension") return reportTitle(report)
+    (report: UsageReport, allReports?: readonly UsageReport[]) => {
+      if (report.source !== "extension") return reportTitle(report, allReports)
       const declared = sourceOf(report)?.declaration
       return (
         (declared ? text(declared.title).trim() : "") ||
@@ -245,11 +267,11 @@ export function WindowBar({
   const trailing = meta ?? resetText(window.resets_at, now)
   return (
     <div data-testid="usage-window">
-      <div className="flex items-baseline justify-between gap-2 text-xs">
-        <span className="min-w-0 truncate text-muted-foreground">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs">
+        <span className="min-w-0 break-words text-muted-foreground">
           {label(window)}
         </span>
-        <span className="shrink-0 tabular-nums text-muted-foreground">
+        <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">
           <span className={cn("font-medium", TONE_TEXT[tone])}>
             {t(readout === "used" ? "percentUsed" : "percentLeft", { pct })}
           </span>
@@ -464,11 +486,13 @@ export function useProblemText() {
 
 export function UsageLimitCard({
   report,
+  allReports,
   readout,
   now,
   onRefresh,
 }: {
   report: UsageReport
+  allReports?: readonly UsageReport[]
   readout: LimitsReadout
   now: number
   onRefresh: (id: string) => void
@@ -477,6 +501,11 @@ export function UsageLimitCard({
   const tExt = useTranslations("extensions.B7")
   const locale = useLocale()
   const problemText = useProblemText()
+  useSyncExternalStore(
+    subscribeCustomAgentDisplay,
+    getCustomAgentDisplayVersion,
+    getCustomAgentDisplayVersion
+  )
   const titleOf = useReportTitle()
   const sourceOf = useExtensionReportSource()
   const extensionName = useExtensionName()
@@ -485,11 +514,18 @@ export function UsageLimitCard({
   const iconAgent = reportIconAgent(report)
   const fromExtension = report.source === "extension"
   const isProvider = !iconAgent && !fromExtension
-  const title = titleOf(report)
+  const title = titleOf(report, allReports)
   const origin = fromExtension ? sourceOf(report) : null
   const live =
     report.live_at !== null && now - Date.parse(report.live_at) < LIVE_FOR_MS
-  const agentNames = report.agents.map(getAgentLabel).join(t("agentSeparator"))
+  const soleAgentMatchesTitle =
+    !isProvider &&
+    report.agents.length === 1 &&
+    (getAgentLabel(report.agents[0]) === title ||
+      report.agents[0] === iconAgent)
+  const agentNames = soleAgentMatchesTitle
+    ? ""
+    : report.agents.map(getAgentLabel).join(t("agentSeparator"))
   const checkedAt = report.live_at ?? report.succeeded_at ?? report.checked_at
   const windows = figures ? orderWindows(figures.windows) : []
   const extra = figures?.balances.find((b) => b.id === "extra_usage")
@@ -581,7 +617,11 @@ export function UsageLimitCard({
             disabled={report.fetching}
             onClick={() => onRefresh(report.id)}
             title={
-              report.refresh === "manual" ? t("refreshManual") : t("refresh")
+              report.refresh === "manual"
+                ? t("refreshManual")
+                : report.refresh === "on_activity"
+                  ? t("refreshOnActivity")
+                  : t("refresh")
             }
             aria-label={
               report.refresh === "manual" ? t("refreshManual") : t("refresh")

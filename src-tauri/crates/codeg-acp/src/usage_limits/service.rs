@@ -40,6 +40,9 @@ pub const UPDATED_EVENT: &str = "usage-limits://updated";
 /// Claude's OAuth usage endpoint has the tightest budget of all.
 const CLAUDE_MIN_INTERVAL_MINS: i64 = 5;
 const CLAUDE_MIN_AUTO_INTERVAL_MINS: u32 = 15;
+/// Activity-triggered sources (Antigravity) read at most once every 5 minutes
+/// across turns so rapid follow-ups do not hammer the CLI.
+const ACTIVITY_MIN_INTERVAL_MINS: i64 = 5;
 const MIN_INTERVAL_SECS: i64 = 60;
 /// Session figures kept for a location the page has not listed yet.
 const STASH_LIMIT: usize = 32;
@@ -280,7 +283,7 @@ async fn discover(
                 | AgentType::OpenCode
                 | AgentType::Pi
         ) || accepts_provider(agent)
-            || is_official_claude_adapter(agent);
+            || custom_usage_family(agent).is_some();
         let status = if relevant {
             match discover_agent(db, data_dir, agent, setting.as_ref()).await {
                 Ok(item) => {
@@ -330,14 +333,77 @@ pub(in crate::usage_limits) fn extension_discovered(
         .collect()
 }
 
-/// A custom agent that is the official claude-agent-acp
-/// (`reported_usage::PromptUsageMode`): its sessions report Claude limits.
-fn is_official_claude_adapter(agent: AgentType) -> bool {
-    matches!(agent, AgentType::Custom(_))
-        && crate::acp::reported_usage::PromptUsageMode::for_distribution(
-            agent,
-            &crate::acp::registry::get_agent_meta(agent).distribution,
-        ) != crate::acp::reported_usage::PromptUsageMode::Unsupported
+/// Official npm version/tag token validator (mirrors
+/// `reported_usage::PromptUsageMode::for_distribution`): rejects npm aliases,
+/// URLs, and arbitrary package suffixes.
+fn is_version_or_tag(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-+^~*".contains(&c))
+}
+
+fn matches_official_npm_package(package: &str, canonical: &str) -> bool {
+    package == canonical
+        || package
+            .strip_prefix(canonical)
+            .and_then(|suffix| suffix.strip_prefix('@'))
+            .is_some_and(is_version_or_tag)
+}
+
+/// Built-in family whose official distribution a custom ACP agent runs, so
+/// isolated multi-account slots (e.g. `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+/// `GROK_HOME`, `GEMINI_CLI_HOME`, `OPENCODE_CONFIG_DIR`) get their own usage
+/// reports with the same ownership rules as the built-in agent.
+fn custom_usage_family_for_distribution(
+    agent: AgentType,
+    distribution: &crate::acp::registry::AgentDistribution,
+) -> Option<AgentType> {
+    if !matches!(agent, AgentType::Custom(_)) {
+        return None;
+    }
+    if crate::acp::reported_usage::PromptUsageMode::for_distribution(agent, distribution)
+        != crate::acp::reported_usage::PromptUsageMode::Unsupported
+    {
+        return Some(AgentType::ClaudeCode);
+    }
+    let crate::acp::registry::AgentDistribution::Npx {
+        package,
+        cmd,
+        version,
+        ..
+    } = distribution
+    else {
+        return None;
+    };
+    if !is_version_or_tag(version) {
+        return None;
+    }
+    if *cmd == "codex-acp"
+        && (matches_official_npm_package(package, "@agentclientprotocol/codex-acp")
+            || matches_official_npm_package(package, "@zed-industries/codex-acp"))
+    {
+        return Some(AgentType::Codex);
+    }
+    if *cmd == "grok" && matches_official_npm_package(package, "@xai-official/grok") {
+        return Some(AgentType::Grok);
+    }
+    if *cmd == "gemini" && matches_official_npm_package(package, "@google/gemini-cli") {
+        return Some(AgentType::Gemini);
+    }
+    if *cmd == "opencode" && matches_official_npm_package(package, "opencode-ai") {
+        return Some(AgentType::OpenCode);
+    }
+    None
+}
+
+fn custom_usage_family(agent: AgentType) -> Option<AgentType> {
+    if !matches!(agent, AgentType::Custom(_)) {
+        return None;
+    }
+    custom_usage_family_for_distribution(
+        agent,
+        &crate::acp::registry::get_agent_meta(agent).distribution,
+    )
 }
 
 async fn binding_view(
@@ -372,16 +438,15 @@ async fn discover_agent(
         crate::commands::acp::build_runtime_env_for_agent(db, agent, None, data_dir, true)
             .await
             .map_err(|_| NotApplicable::NoSource)?;
-    let env = EffectiveEnv::new(runtime_env);
+    // Merge the agent's registry / custom-spec distribution env beneath
+    // `runtime_env`, matching the spawn path (`connection::merge_agent_env`),
+    // so custom isolated slots expose `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, etc.
+    let effective_overrides =
+        crate::acp::connection::effective_agent_env_overrides(agent, &runtime_env);
+    let env = EffectiveEnv::new(effective_overrides);
+    let as_agent = custom_usage_family(agent).unwrap_or(agent);
     let binding = binding_view(db, agent, setting).await;
-    let disk = disk_facts(agent, &env).await;
-    // The official claude-agent-acp as a custom agent is Claude Code by
-    // another name: the same login rules and location.
-    let as_agent = if is_official_claude_adapter(agent) {
-        AgentType::ClaudeCode
-    } else {
-        agent
-    };
+    let disk = disk_facts(as_agent, &env).await;
     match ownership::decide(as_agent, &env, binding.as_ref(), &disk) {
         Ownership::NotApplicable(reason) => Err(reason),
         Ownership::Provider(target) => Ok(Discovered {
@@ -416,7 +481,7 @@ async fn discover_agent(
                     (
                         location.report_id(),
                         Target::Antigravity(location),
-                        RefreshMode::Manual,
+                        RefreshMode::OnActivity,
                     )
                 }
                 UsageSource::Kimi => {
@@ -604,6 +669,12 @@ fn due(entry: &Entry, settings: &UsageLimitsSettings, now: DateTime<Utc>, manual
     if entry.report.refresh == RefreshMode::Manual {
         return false;
     }
+    if entry.report.refresh == RefreshMode::OnActivity {
+        // Seed once on first look in this process run; later automatic reads
+        // happen only on real agent activity (`note_activity`), never on idle
+        // ticks.
+        return entry.report.checked_at.is_none();
+    }
     match entry.report.succeeded_at {
         Some(at) => now - at >= interval(settings, &entry.target),
         None => true,
@@ -764,6 +835,16 @@ fn apply_passive(
         keep(slot, hit);
         return true;
     };
+    // Defense-in-depth location guard: refuse to attach either rejections or
+    // live figures if the binding's resolved config dir disagrees with the
+    // target report's own location.
+    if let (Target::Claude(location), Some(bound_dir)) =
+        (&entry.target, binding.location_key.as_deref())
+    {
+        if location.config_dir.as_path() != std::path::Path::new(bound_dir) {
+            return false;
+        }
+    }
     let rejected = hit.is_some();
     keep(&mut entry.report.rejections, hit);
     // Only the login the report's figures belong to, as its last read saw
@@ -1023,6 +1104,54 @@ pub async fn save_settings(
     Ok(snapshot)
 }
 
+/// A turn just finished on `agent`: refresh any listed [`RefreshMode::OnActivity`]
+/// report for that agent (such as Antigravity) once the activity cooldown has
+/// elapsed, without polling while the agent is idle.
+pub fn note_activity(agent: AgentType, emitter: &EventEmitter) {
+    let now = Utc::now();
+    let (settings, started): (UsageLimitsSettings, Vec<(String, Target, u64)>) = {
+        let mut state = lock();
+        let Some(settings) = state.settings.clone() else {
+            return;
+        };
+        if !settings.enabled || settings.disabled_agents.contains(&agent) {
+            return;
+        }
+        let mut started = Vec::new();
+        for (id, entry) in state.entries.iter_mut() {
+            if !entry.listed
+                || entry.report.fetching
+                || entry.report.refresh != RefreshMode::OnActivity
+                || !entry.report.agents.contains(&agent)
+                || all_off(&entry.report.agents, &settings)
+                || !entry
+                    .gate
+                    .may_attempt(now, Duration::minutes(ACTIVITY_MIN_INTERVAL_MINS))
+            {
+                continue;
+            }
+            entry.gate.started(now);
+            entry.fetch_started = Some(now);
+            entry.report.fetching = true;
+            started.push((id.clone(), entry.target.clone(), entry.listing));
+        }
+        (settings, started)
+    };
+    if started.is_empty() {
+        return;
+    }
+    emit(emitter);
+    for (id, target, listing) in started {
+        let emitter = emitter.clone();
+        let settings = settings.clone();
+        tokio::spawn(async move {
+            let outcome = read(&target).await;
+            fold_read(&id, &target, listing, outcome, &settings);
+            emit(&emitter);
+        });
+    }
+}
+
 /// The report a Claude session's own figures go to, or `None` when they do
 /// not belong to a subscription codeg reads (a key, a gateway, switched off).
 pub async fn claude_binding(
@@ -1045,6 +1174,7 @@ pub async fn claude_binding(
     Some(PassiveBinding {
         agent,
         report_id: location.report_id(),
+        location_key: Some(location.config_dir.to_string_lossy().into_owned()),
         fingerprint: sources::claude::current_fingerprint(&location).await,
     })
 }
@@ -1313,6 +1443,7 @@ mod tests {
         let ours = PassiveBinding {
             agent: AgentType::ClaudeCode,
             report_id: "claude:1".into(),
+            location_key: Some("/h/.claude".into()),
             fingerprint: Some("acc".into()),
         };
         let theirs = PassiveBinding {
@@ -1347,6 +1478,7 @@ mod tests {
         let binding = PassiveBinding {
             agent: AgentType::ClaudeCode,
             report_id: "claude:1".into(),
+            location_key: Some("/h/.claude".into()),
             fingerprint: Some("acc".into()),
         };
         // Figures from a login no read has named: not kept.
@@ -1443,6 +1575,7 @@ mod tests {
         let binding = PassiveBinding {
             agent: AgentType::ClaudeCode,
             report_id: "claude:1".into(),
+            location_key: Some("/h/.claude".into()),
             fingerprint: Some("acc".into()),
         };
         let mut weekly = window("weekly", 30.0);
@@ -1481,6 +1614,7 @@ mod tests {
         let binding = PassiveBinding {
             agent: AgentType::ClaudeCode,
             report_id: "claude:1".into(),
+            location_key: Some("/h/.claude".into()),
             fingerprint: Some("acc".into()),
         };
         assert!(apply_passive(
@@ -1528,6 +1662,7 @@ mod tests {
         let binding = PassiveBinding {
             agent: AgentType::ClaudeCode,
             report_id: "claude:1".into(),
+            location_key: Some("/h/.claude".into()),
             fingerprint: Some("acc".into()),
         };
         for i in 0..(REJECTIONS_KEPT as i64 + 3) {
@@ -1618,6 +1753,7 @@ mod tests {
         let binding = PassiveBinding {
             agent: AgentType::ClaudeCode,
             report_id: "claude:1".into(),
+            location_key: Some("/h/.claude".into()),
             fingerprint: Some("x".into()),
         };
         assert!(!apply_passive(
@@ -1743,5 +1879,159 @@ mod tests {
         finish_read(entry, answer(), true, &settings, at(20));
         assert!(matches!(entry.report.state, UsageState::Available(_)));
         assert_eq!(entry.report.succeeded_at, Some(at(20)));
+    }
+
+    #[test]
+    fn on_activity_source_seeds_once_then_waits_for_activity_or_manual_refresh() {
+        let settings = UsageLimitsSettings::default();
+        let mut entry = codex_entry();
+        entry.report.refresh = RefreshMode::OnActivity;
+        // First look: due once even when `manual == false`.
+        assert!(due(&entry, &settings, at(0), false));
+        entry.gate.started(at(0));
+        apply_attempt(&mut entry, ok(Some("acc"), 20.0), &settings, at(0));
+        // After the seed read, idle ticks never poll again.
+        assert!(!due(&entry, &settings, at(3600), false));
+        // Manual refresh still obeys the 60s minimum interval.
+        assert!(!due(&entry, &settings, at(30), true));
+        assert!(due(&entry, &settings, at(60), true));
+    }
+
+    #[test]
+    fn passive_updates_and_rejections_refuse_a_mismatched_location_key() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        state.entries.insert("claude:1".into(), entry);
+        let wrong_home = PassiveBinding {
+            agent: AgentType::Custom("claude-code-2"),
+            report_id: "claude:1".into(),
+            location_key: Some("/h/.claude-2".into()),
+            fingerprint: Some("acc".into()),
+        };
+        assert!(!apply_passive(
+            &mut state,
+            &wrong_home,
+            window("five_hour", 100.0),
+            Some(Some(7)),
+            at(10)
+        ));
+        let report = &state.entries["claude:1"].report;
+        assert_eq!(
+            report.state.figures().unwrap().windows[0].used_percent,
+            40.0
+        );
+        assert!(report.rejections.is_empty());
+    }
+
+    #[test]
+    fn custom_usage_family_matches_only_official_distributions() {
+        use crate::acp::registry::AgentDistribution;
+        let npx = |package: &'static str, cmd: &'static str, version: &'static str| {
+            AgentDistribution::Npx {
+                package,
+                cmd,
+                version,
+                args: &[],
+                env: &[],
+                node_required: None,
+            }
+        };
+        let slot = AgentType::Custom("slot-2");
+        assert_eq!(
+            custom_usage_family_for_distribution(
+                slot,
+                &npx(
+                    "@agentclientprotocol/claude-agent-acp@0.115.1",
+                    "claude-agent-acp",
+                    "custom"
+                )
+            ),
+            Some(AgentType::ClaudeCode)
+        );
+        assert_eq!(
+            custom_usage_family_for_distribution(
+                slot,
+                &npx(
+                    "@agentclientprotocol/codex-acp@1.1.9",
+                    "codex-acp",
+                    "custom"
+                )
+            ),
+            Some(AgentType::Codex)
+        );
+        assert_eq!(
+            custom_usage_family_for_distribution(
+                slot,
+                &npx("@zed-industries/codex-acp@0.9.0", "codex-acp", "0.9.0")
+            ),
+            Some(AgentType::Codex)
+        );
+        assert_eq!(
+            custom_usage_family_for_distribution(
+                slot,
+                &npx("@xai-official/grok@1.0.4", "grok", "custom")
+            ),
+            Some(AgentType::Grok)
+        );
+        assert_eq!(
+            custom_usage_family_for_distribution(
+                slot,
+                &npx("@google/gemini-cli@0.55.1", "gemini", "custom")
+            ),
+            Some(AgentType::Gemini)
+        );
+        assert_eq!(
+            custom_usage_family_for_distribution(
+                slot,
+                &npx("opencode-ai@2.4.6", "opencode", "custom")
+            ),
+            Some(AgentType::OpenCode)
+        );
+        // Reject forks, aliases, and mismatched commands.
+        for bad in [
+            npx("@example/codex-acp", "codex-acp", "1.0.0"),
+            npx(
+                "@agentclientprotocol/codex-acp@npm:evil",
+                "codex-acp",
+                "latest",
+            ),
+            npx("@agentclientprotocol/codex-acp", "other-cmd", "1.0.0"),
+            npx("opencode-ai-fork", "opencode", "1.0.0"),
+        ] {
+            assert_eq!(custom_usage_family_for_distribution(slot, &bad), None);
+        }
+    }
+
+    #[test]
+    fn custom_claude_and_codex_homes_produce_distinct_report_ids() {
+        let claude_dir = std::env::temp_dir().join("codeg-test-claude-2");
+        let codex_dir = std::env::temp_dir().join("codeg-test-codex-2");
+        let base_claude = EffectiveEnv::with_parent(BTreeMap::new(), HashMap::new());
+        let slot_claude = EffectiveEnv::with_parent(
+            BTreeMap::from([(
+                "CLAUDE_CONFIG_DIR".into(),
+                claude_dir.to_string_lossy().into_owned(),
+            )]),
+            HashMap::new(),
+        );
+        assert_ne!(
+            ClaudeLocation::from_env(&base_claude).unwrap().report_id(),
+            ClaudeLocation::from_env(&slot_claude).unwrap().report_id()
+        );
+
+        let base_codex = EffectiveEnv::with_parent(BTreeMap::new(), HashMap::new());
+        let slot_codex = EffectiveEnv::with_parent(
+            BTreeMap::from([(
+                "CODEX_HOME".into(),
+                codex_dir.to_string_lossy().into_owned(),
+            )]),
+            HashMap::new(),
+        );
+        assert_ne!(
+            CodexLocation::from_env(&base_codex).unwrap().report_id(),
+            CodexLocation::from_env(&slot_codex).unwrap().report_id()
+        );
     }
 }

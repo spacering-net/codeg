@@ -29,10 +29,27 @@ import type {
   UsageLimitsSettings,
   UsageLimitsSnapshot,
 } from "@/lib/types"
+import {
+  useUsageViewPrefs,
+  type StatusBarHeadlineMode,
+} from "@/lib/usage-limits/view-prefs"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 import { useNotApplicableText } from "./not-applicable"
 
 const INTERVALS = [5, 10, 15, 30] as const
+const HEADLINE_MODES: readonly {
+  value: StatusBarHeadlineMode
+  labelKey:
+    | "statusBarHeadlineOptions.primary"
+    | "statusBarHeadlineOptions.highest"
+    | "statusBarHeadlineOptions.session"
+    | "statusBarHeadlineOptions.weekly"
+}[] = [
+  { value: "primary", labelKey: "statusBarHeadlineOptions.primary" },
+  { value: "highest", labelKey: "statusBarHeadlineOptions.highest" },
+  { value: "session", labelKey: "statusBarHeadlineOptions.session" },
+  { value: "weekly", labelKey: "statusBarHeadlineOptions.weekly" },
+]
 
 /**
  * The limits page's settings, in a dialog on the page (prototype ⑤): the
@@ -53,8 +70,15 @@ export function UsageLimitsSettingsDialog({
 }) {
   const t = useTranslations("UsageLimits")
   const offer = useUsageLimitsStore((s) => s.offer)
+  const statusBarHeadline = useUsageViewPrefs((s) => s.statusBarHeadline)
+  const setStatusBarHeadline = useUsageViewPrefs((s) => s.setStatusBarHeadline)
+  const showScopedDot = useUsageViewPrefs((s) => s.showScopedDot)
+  const setShowScopedDot = useUsageViewPrefs((s) => s.setShowScopedDot)
+  const hoverPreview = useUsageViewPrefs((s) => s.hoverPreview)
+  const setHoverPreview = useUsageViewPrefs((s) => s.setHoverPreview)
   const notApplicableText = useNotApplicableText()
   const settings = snapshot.settings
+  const statusBarControlsDisabled = !settings.enabled || !settings.status_bar
 
   const save = (next: UsageLimitsSettings) => {
     usageLimitsSaveSettings(next)
@@ -94,7 +118,7 @@ export function UsageLimitsSettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("settingsTitle")}</DialogTitle>
           <DialogDescription className="sr-only">
@@ -140,6 +164,56 @@ export function UsageLimitsSettingsDialog({
                 save({ ...settings, status_bar })
               }
               aria-label={t("statusBarTitle")}
+            />
+          </SettingRow>
+          <SettingRow
+            title={t("statusBarHeadlineTitle")}
+            hint={t("statusBarHeadlineHint")}
+          >
+            <Select
+              value={statusBarHeadline}
+              disabled={statusBarControlsDisabled}
+              onValueChange={(value) =>
+                setStatusBarHeadline(value as StatusBarHeadlineMode)
+              }
+            >
+              <SelectTrigger
+                className="h-8 min-w-36"
+                aria-label={t("statusBarHeadlineTitle")}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {HEADLINE_MODES.map(({ value, labelKey }) => (
+                  <SelectItem key={value} value={value}>
+                    {t(labelKey)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </SettingRow>
+          <SettingRow
+            title={t("statusBarScopedDotTitle")}
+            hint={t("statusBarScopedDotHint")}
+          >
+            <Switch
+              checked={showScopedDot}
+              disabled={
+                statusBarControlsDisabled || statusBarHeadline === "highest"
+              }
+              onCheckedChange={setShowScopedDot}
+              aria-label={t("statusBarScopedDotTitle")}
+            />
+          </SettingRow>
+          <SettingRow
+            title={t("statusBarHoverPreviewTitle")}
+            hint={t("statusBarHoverPreviewHint")}
+          >
+            <Switch
+              checked={hoverPreview}
+              disabled={statusBarControlsDisabled}
+              onCheckedChange={setHoverPreview}
+              aria-label={t("statusBarHoverPreviewTitle")}
             />
           </SettingRow>
           {rows.length > 0 ? (

@@ -7,6 +7,9 @@ import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useRemoteConnection } from "@/contexts/remote-connection-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { STATUS_BAR_CAPSULE } from "@/components/usage-limits/status-bar-summary"
+import { useIsMac } from "@/hooks/use-is-mac"
+import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
+import { formatShortcutLabel } from "@/lib/keyboard-shortcuts"
 import { cn } from "@/lib/utils"
 
 /**
@@ -31,6 +34,14 @@ export function StatusBarStats() {
   // codeg-server); local windows have no RemoteConnection in context.
   const remoteConnection = useRemoteConnection()?.connection ?? null
   const { routeId, setRoute } = useWorkbenchRoute()
+  const { shortcuts } = useShortcutSettings()
+  const isMac = useIsMac()
+  const tokenUsageShortcut = shortcuts.open_token_usage
+    ? formatShortcutLabel(shortcuts.open_token_usage, isMac)
+    : ""
+  const tokenUsageTitle = tokenUsageShortcut
+    ? `${t("openUsage")} (${tokenUsageShortcut})`
+    : t("openUsage")
 
   return (
     // Clipped across, not down: short of room the limits entry gives way
@@ -52,7 +63,7 @@ export function StatusBarStats() {
         <button
           type="button"
           onClick={() => setRoute("tokenUsage")}
-          title={t("openUsage")}
+          title={tokenUsageTitle}
           className={cn(
             STATUS_BAR_CAPSULE,
             "shrink-0",

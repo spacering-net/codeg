@@ -193,6 +193,42 @@ pub fn is_launch_only_key(key: &str) -> bool {
     key.starts_with(LAUNCH_ONLY_PREFIX)
 }
 
+/// The agent's own env overrides — its registry/custom `distribution.env`
+/// layered beneath `runtime_env` (skipping launch-only keys), matching
+/// [`merge_agent_env_with_color`]'s precedence without proxy, color, PATH or
+/// scratch injections. Used by usage-limits discovery and passive session
+/// bindings so custom agents see the same `CLAUDE_CONFIG_DIR` / `CODEX_HOME` /
+/// isolator env their spawned process receives.
+pub(crate) fn effective_agent_env_overrides(
+    agent_type: AgentType,
+    runtime_env: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let dist_env: &[(&'static str, &'static str)] = match registry::get_agent_meta(agent_type).distribution {
+        AgentDistribution::Npx { env, .. }
+        | AgentDistribution::Binary { env, .. }
+        | AgentDistribution::Uvx { env, .. }
+        | AgentDistribution::System { env, .. } => env,
+    };
+    merge_agent_env_overrides(dist_env, runtime_env)
+}
+
+fn merge_agent_env_overrides(
+    env: &[(&'static str, &'static str)],
+    runtime_env: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut merged = BTreeMap::<String, String>::new();
+    for (key, value) in env {
+        merged.insert((*key).to_string(), (*value).to_string());
+    }
+    for (key, value) in runtime_env {
+        if is_launch_only_key(key) {
+            continue;
+        }
+        merged.insert(key.clone(), value.clone());
+    }
+    merged
+}
+
 /// `scratch` is the per-launch temp directory from
 /// [`crate::acp::scratch_dir`], or `None` when isolation is off, is not applied
 /// to this agent on this platform, or the directory could not be created (then
@@ -3102,9 +3138,11 @@ pub async fn spawn_agent_connection(
             || prompt_usage_mode != crate::acp::reported_usage::PromptUsageMode::Unsupported)
     {
         let state = Arc::clone(&session_state);
-        // The env the process actually got (extension env on top), so the
-        // binding reads the login the agent itself uses.
-        let env = crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch).into_owned();
+        // The env the process actually got (distribution env beneath runtime
+        // env, extension env on top), so the binding reads the login the agent
+        // itself uses.
+        let base_env = effective_agent_env_overrides(agent_type, &runtime_env);
+        let env = crate::acp::ext_launch::agent_env(&base_env, &seed.launch).into_owned();
         let emitter = emitter.clone();
         tokio::spawn(async move {
             let binding = crate::usage_limits::claude_binding(agent_type, &env).await;
@@ -18358,6 +18396,7 @@ async fn run_conversation_loop(
                                         zcode_turn.metrics(),
                                     )
                                     .await;
+                                    crate::usage_limits::note_activity(agent_type, emitter);
                                     // Same wedge guard as the normal turn exit
                                     // below — see there for why the drain and the
                                     // event must share one critical section.
@@ -18594,6 +18633,7 @@ async fn run_conversation_loop(
                                 zcode_turn.metrics(),
                             )
                             .await;
+                            crate::usage_limits::note_activity(agent_type, emitter);
                             // Publish task ownership BEFORE TurnComplete lets
                             // tab cleanup and the unattended engines release us.
                             if let Some(watch) = &agy_watch {
@@ -51544,6 +51584,41 @@ mod tests {
             Some("auto")
         );
         assert_eq!(merged_value(&merged, "CLINE_NO_AUTO_UPDATE"), Some("1"));
+    }
+
+    #[test]
+    fn effective_agent_env_overrides_matches_spawn_precedence() {
+        let dist = &[
+            ("CLAUDE_CONFIG_DIR", "/profiles/claude-2"),
+            ("FROM_DIST", "dist-val"),
+            ("REMOVED_BY_RUNTIME", "present"),
+        ];
+        let runtime = BTreeMap::from([
+            ("FROM_DIST".to_string(), "runtime-val".to_string()),
+            ("REMOVED_BY_RUNTIME".to_string(), String::new()),
+            ("CODEG_LAUNCH_ONLY".to_string(), "secret".to_string()),
+            ("ONLY_RUNTIME".to_string(), "1".to_string()),
+        ]);
+        let overrides = merge_agent_env_overrides(dist, &runtime);
+        let spawned = merge_agent_env_with_color(false, dist, &runtime, None);
+        for key in [
+            "CLAUDE_CONFIG_DIR",
+            "FROM_DIST",
+            "REMOVED_BY_RUNTIME",
+            "ONLY_RUNTIME",
+            "CODEG_LAUNCH_ONLY",
+        ] {
+            assert_eq!(
+                overrides.get(key).map(String::as_str),
+                merged_value(&spawned, key),
+                "mismatch for {key}"
+            );
+        }
+        assert_eq!(
+            overrides.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/profiles/claude-2")
+        );
+        assert_eq!(overrides.get("CODEG_LAUNCH_ONLY"), None);
     }
 
     /// A launch that carries a proxy leaves with the loopback exception, in

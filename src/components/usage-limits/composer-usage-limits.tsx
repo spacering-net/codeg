@@ -8,6 +8,9 @@ import { usageLimitsRefresh } from "@/lib/api"
 import type { AgentType } from "@/lib/types"
 import {
   figuresOf,
+  isPrimaryAccountWindow,
+  modelMatchesWindowScope,
+  orderWindows,
   resetClock,
   turnsDrawOnReport,
 } from "@/lib/usage-limits/format"
@@ -40,9 +43,11 @@ import {
 export function ComposerUsageLimits({
   agentType,
   reportId: sessionReportId,
+  modelId = null,
 }: {
   agentType: AgentType
   reportId?: string | null
+  modelId?: string | null
 }) {
   const t = useTranslations("UsageLimits")
   const locale = useLocale()
@@ -83,7 +88,19 @@ export function ComposerUsageLimits({
 
   const figures = figuresOf(report.state)
   const windows = figures
-    ? [...figures.windows].sort((a, b) => b.used_percent - a.used_percent)
+    ? (() => {
+        const ordered = orderWindows(figures.windows)
+        const primary = ordered.filter(isPrimaryAccountWindow)
+        const matchingScoped = ordered.filter(
+          (w) =>
+            !isPrimaryAccountWindow(w) && modelMatchesWindowScope(modelId, w)
+        )
+        const otherScoped = ordered.filter(
+          (w) =>
+            !isPrimaryAccountWindow(w) && !modelMatchesWindowScope(modelId, w)
+        )
+        return [...primary, ...matchingScoped, ...otherScoped]
+      })()
     : []
   const balance =
     figures && windows.length === 0 ? headlineBalance(figures) : null

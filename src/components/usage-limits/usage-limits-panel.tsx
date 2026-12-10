@@ -161,6 +161,7 @@ export function UsageLimitsPanel() {
                 <UsageLimitCard
                   key={report.id}
                   report={report}
+                  allReports={reports}
                   readout={readout}
                   now={now}
                   onRefresh={(id) => refresh([id])}

@@ -1,7 +1,8 @@
 //! Cursor's plan usage: the dashboard service cursor-agent itself talks to
 //! (`GetCurrentPeriodUsage`; paseo `cursor-usage-source/server/usage.ts`,
 //! t3code `provider-cursor/src/server/usageLimits.ts`), with the login
-//! cursor-agent stored — the macOS keychain item, else its `auth.json` — and
+//! cursor-agent stored — the macOS keychain item, else its `auth.json` (and
+//! sibling Windows `auth.dpapi` when `storedIn` is `"os-secret-store"`) — and
 //! the Cursor IDE's `state.vscdb` when cursor-agent has none.
 //!
 //! The token is never refreshed here: cursor-agent refreshes it on its next
@@ -488,11 +489,145 @@ async fn read_cli_email(location: &CursorLocation) -> Option<String> {
 
 /// Why no login was found, when the reason is worth more than "not signed
 /// in".
+#[derive(Debug)]
 enum NoLogin {
     Missing,
     InSecretStore,
     /// cursor-agent's store could not be read.
     Unreadable,
+}
+
+/// Cap on `auth.dpapi` size before parsing/decrypting.
+#[cfg(windows)]
+const DPAPI_MAX_BYTES: usize = 1024 * 1024;
+
+/// Parse cursor-agent's Windows `auth.dpapi` JSON envelope
+/// (`{"version": 1, "dpapi": "<base64>"}`) into raw DPAPI ciphertext bytes.
+#[cfg(any(windows, test))]
+fn parse_dpapi_envelope(raw: &str) -> Result<Vec<u8>, NoLogin> {
+    use base64::Engine;
+    let value: Value = serde_json::from_str(raw).map_err(|_| NoLogin::Unreadable)?;
+    if value.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err(NoLogin::Unreadable);
+    }
+    let blob_b64 = value
+        .get("dpapi")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or(NoLogin::Unreadable)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(blob_b64)
+        .map_err(|_| NoLogin::Unreadable)?;
+    if bytes.is_empty() {
+        return Err(NoLogin::Unreadable);
+    }
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+fn zero_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` is a valid aligned mutable reference to a `u8`.
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Decrypt a Windows CurrentUser DPAPI blob (matching cursor-agent's
+/// `ProtectedData::Protect($d, $null, CurrentUser)`), zeroing the OS buffer
+/// before `LocalFree` and never showing a UI prompt.
+#[cfg(windows)]
+fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, NoLogin> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let cb_data = u32::try_from(ciphertext.len()).map_err(|_| NoLogin::Unreadable)?;
+    if cb_data == 0 {
+        return Err(NoLogin::Unreadable);
+    }
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: cb_data,
+        pbData: ciphertext.as_ptr().cast_mut(),
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    // SAFETY: `in_blob` points to `ciphertext` for the duration of the call;
+    // `out_blob` is initialized by Win32 on success and freed via `LocalFree`.
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return Err(NoLogin::Unreadable);
+    }
+    let len = out_blob.cbData as usize;
+    // SAFETY: `out_blob.pbData` is a valid buffer of `len` bytes allocated by
+    // `CryptUnprotectData`; we copy, wipe it, and immediately release it.
+    let result = unsafe {
+        let slice = std::slice::from_raw_parts_mut(out_blob.pbData, len);
+        let copied = slice.to_vec();
+        zero_bytes(slice);
+        LocalFree(out_blob.pbData.cast());
+        copied
+    };
+    Ok(result)
+}
+
+#[cfg(windows)]
+async fn read_windows_dpapi_file(auth_json_path: &Path) -> CliRead {
+    let dpapi_path = auth_json_path.with_file_name("auth.dpapi");
+    let raw = match tokio::fs::read(&dpapi_path).await {
+        Ok(bytes) if bytes.len() <= DPAPI_MAX_BYTES => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => return CliRead::Unreadable(NoLogin::Unreadable),
+        },
+        Ok(_) => return CliRead::Unreadable(NoLogin::Unreadable),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return CliRead::Unreadable(NoLogin::InSecretStore);
+        }
+        Err(_) => return CliRead::Unreadable(NoLogin::Unreadable),
+    };
+    let ciphertext = match parse_dpapi_envelope(&raw) {
+        Ok(bytes) => bytes,
+        Err(why) => return CliRead::Unreadable(why),
+    };
+    let decrypted = match tokio::task::spawn_blocking(move || dpapi_unprotect(&ciphertext)).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(why)) => return CliRead::Unreadable(why),
+        Err(_) => return CliRead::Unreadable(NoLogin::Unreadable),
+    };
+    let mut decrypted = decrypted;
+    let parsed = match std::str::from_utf8(&decrypted) {
+        Ok(text) => match parse_auth_file(text) {
+            AuthFile::Token(token) => CliRead::Token(token),
+            AuthFile::Missing => CliRead::Empty,
+            AuthFile::InSecretStore | AuthFile::Unreadable => {
+                CliRead::Unreadable(NoLogin::Unreadable)
+            }
+        },
+        Err(_) => CliRead::Unreadable(NoLogin::Unreadable),
+    };
+    zero_bytes(&mut decrypted);
+    parsed
+}
+
+#[cfg(not(windows))]
+async fn read_windows_dpapi_file(_auth_json_path: &Path) -> CliRead {
+    CliRead::Unreadable(NoLogin::InSecretStore)
 }
 
 /// cursor-agent's own store first (keychain or file, as it would pick),
@@ -505,7 +640,7 @@ async fn read_login(location: &CursorLocation) -> Result<CursorLogin, NoLogin> {
         CliStore::File(path) => match tokio::fs::read_to_string(path).await {
             Ok(raw) => match parse_auth_file(&raw) {
                 AuthFile::Token(token) => CliRead::Token(token),
-                AuthFile::InSecretStore => CliRead::Unreadable(NoLogin::InSecretStore),
+                AuthFile::InSecretStore => read_windows_dpapi_file(path).await,
                 AuthFile::Unreadable => CliRead::Unreadable(NoLogin::Unreadable),
                 AuthFile::Missing => CliRead::Empty,
             },
@@ -1037,5 +1172,95 @@ mod tests {
         // No plan at all: nothing to show.
         assert!(parse_usage(&json!({"billingCycleEnd": null})).is_empty());
         assert!(parse_usage(&json!({"planUsage": {}})).is_empty());
+    }
+
+    #[test]
+    fn dpapi_envelope_validates_version_and_base64() {
+        assert_eq!(
+            parse_dpapi_envelope(r#"{"version":1,"dpapi":"AQID"}"#).ok(),
+            Some(vec![1, 2, 3])
+        );
+        for bad in [
+            "not-json",
+            "[]",
+            r#"{"version":2,"dpapi":"AQID"}"#,
+            r#"{"version":1,"dpapi":""}"#,
+            r#"{"version":1,"dpapi":"!!!not-base64!!!"}"#,
+            r#"{"version":1}"#,
+        ] {
+            assert!(
+                matches!(parse_dpapi_envelope(bad), Err(NoLogin::Unreadable)),
+                "expected Unreadable for {bad}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_dpapi_auth_file_decrypts_and_reads_token() {
+        use base64::Engine;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Cryptography::{
+            CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth_json = dir.path().join("auth.json");
+        let auth_dpapi = dir.path().join("auth.dpapi");
+        std::fs::write(&auth_json, r#"{"storedIn":"os-secret-store"}"#).unwrap();
+
+        // Missing auth.dpapi keeps the honest InSecretStore error.
+        let loc = CursorLocation {
+            cli_store: CliStore::File(auth_json.clone()),
+            cli_config: None,
+            ide_state_db: None,
+        };
+        assert!(matches!(
+            read_login(&loc).await,
+            Err(NoLogin::InSecretStore)
+        ));
+
+        // Encrypt a realistic cursor-agent credential payload with CurrentUser DPAPI.
+        let payload = br#"{"accessToken":"tok_dpapi_roundtrip","refreshToken":"ref_1"}"#;
+        let in_blob = CRYPT_INTEGER_BLOB {
+            cbData: payload.len() as u32,
+            pbData: payload.as_ptr().cast_mut(),
+        };
+        let mut out_blob = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        // SAFETY: `in_blob` points to `payload`; `out_blob` is freed via `LocalFree`.
+        let ok = unsafe {
+            CryptProtectData(
+                &in_blob,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        assert_ne!(ok, 0, "CryptProtectData failed");
+        let ciphertext = unsafe {
+            let bytes =
+                std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec();
+            LocalFree(out_blob.pbData.cast());
+            bytes
+        };
+        let envelope = json!({
+            "version": 1,
+            "dpapi": base64::engine::general_purpose::STANDARD.encode(&ciphertext),
+        });
+        std::fs::write(&auth_dpapi, envelope.to_string()).unwrap();
+
+        let login = read_login(&loc).await.expect("should decrypt auth.dpapi");
+        assert_eq!(login.token, "tok_dpapi_roundtrip");
+        assert_eq!(login.source, LoginSource::Cli);
+
+        // Corrupt ciphertext fails cleanly as Unreadable (does not silently fall back).
+        std::fs::write(&auth_dpapi, r#"{"version":1,"dpapi":"AQIDBA=="}"#).unwrap();
+        assert!(matches!(read_login(&loc).await, Err(NoLogin::Unreadable)));
     }
 }

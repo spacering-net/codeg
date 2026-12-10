@@ -189,6 +189,8 @@ const AUTOMATIONS_ROW = /^Automations/
 const FORGE_ROW = "Repository panel"
 // The Harness row's label is followed by what the page holds.
 const HARNESS_ROW = "Harness EngineeringSkills · MCP"
+const LIMITS_ROW = "Subscription limitsCtrl+Shift+L"
+const TOKEN_USAGE_ROW = "Token Usage"
 const PA_ROW = "Personal agent"
 
 beforeEach(() => {
@@ -229,6 +231,8 @@ describe("Quick actions, in the status bar's account menu", () => {
       FORGE_ROW,
       "Infinite Canvas",
       HARNESS_ROW,
+      LIMITS_ROW,
+      TOKEN_USAGE_ROW,
       "—",
       "Open project",
       "Open remote workspace",
@@ -424,6 +428,8 @@ describe("Quick actions, in the status bar's account menu", () => {
       FORGE_ROW,
       "Infinite Canvas",
       HARNESS_ROW,
+      LIMITS_ROW,
+      TOKEN_USAGE_ROW,
       "—",
       "Open project",
       "—",
@@ -454,6 +460,8 @@ describe("Quick actions, in the status bar's account menu", () => {
       FORGE_ROW,
       "Infinite Canvas",
       HARNESS_ROW,
+      LIMITS_ROW,
+      TOKEN_USAGE_ROW,
       "Open project",
       "Open remote workspace",
       "Open local workspace",
@@ -525,6 +533,14 @@ describe("Quick actions, in the status bar's account menu", () => {
     await reopen()
     await clickItem(/^Harness Engineering/)
     expect(mocks.setRoute).toHaveBeenCalledWith("harness")
+
+    await reopen()
+    await clickItem("Subscription limits")
+    expect(mocks.setRoute).toHaveBeenCalledWith("usageLimits")
+
+    await reopen()
+    await clickItem("Token Usage")
+    expect(mocks.setRoute).toHaveBeenCalledWith("tokenUsage")
 
     await reopen()
     await clickItem(/^Personal agent/)

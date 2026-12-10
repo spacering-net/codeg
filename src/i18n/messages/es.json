@@ -482,6 +482,14 @@
         "title": "Abrir configuración",
         "description": "Abre la ventana de configuración"
       },
+      "open_usage_limits": {
+        "title": "Abrir límites de la suscripción",
+        "description": "Muestra u oculta la página de límites de la suscripción"
+      },
+      "open_token_usage": {
+        "title": "Abrir uso de tokens",
+        "description": "Muestra u oculta la página de uso de tokens"
+      },
       "close_current_tab": {
         "title": "Cerrar pestaña actual",
         "description": "Cierra la conversación o pestaña de archivo actual"
@@ -13667,6 +13675,7 @@
     "refreshAll": "Actualizar todo",
     "refresh": "Actualizar",
     "refreshManual": "Comprobar ahora (actualiza la cuota una vez en Google)",
+    "refreshOnActivity": "Actualizar (también se actualiza automáticamente tras cada turno)",
     "refreshWaitSeconds": "Se comprobó hace un momento. Vuelve a actualizar en {seconds} s.",
     "refreshWaitMinutes": "Se comprobó hace un momento. Vuelve a actualizar en {minutes} min.",
     "settingsTitle": "Ajustes de límites",
@@ -13748,10 +13757,23 @@
     "summaryTitle": "Límites de la suscripción",
     "summaryLabel": "Límites de la suscripción: abrir la página de límites",
     "openLimitsPage": "Abrir la página de límites",
+    "scopedLimitReached": "Límite alcanzado: {limits}",
     "viewAllLimits": "Ver todos los límites",
     "composerReset": "{window}: se restablece a las {time}",
     "statusBarTitle": "Mostrar un resumen en la barra de estado",
-    "statusBarHint": "Muestra las dos ventanas de límite más ajustadas."
+    "statusBarHint": "Muestra las dos ventanas de límite más ajustadas.",
+    "statusBarHeadlineTitle": "Cifra de la barra de estado",
+    "statusBarHeadlineHint": "Elige qué ventana de límite representa a cada cuenta en la barra de estado.",
+    "statusBarHeadlineOptions": {
+      "primary": "General de la cuenta",
+      "highest": "Límite más alto",
+      "session": "5 horas",
+      "weekly": "Semanal"
+    },
+    "statusBarScopedDotTitle": "Indicador de sublímite de modelo",
+    "statusBarScopedDotHint": "Muestra un punto ámbar en la barra de estado cuando un límite específico de modelo llega al 100%.",
+    "statusBarHoverPreviewTitle": "Vista previa al pasar el cursor",
+    "statusBarHoverPreviewHint": "Abre el resumen de la barra de estado al pasar el ratón. Si está desactivado, haz clic para abrirlo."
   },
   "extensions": {
     "F0": {

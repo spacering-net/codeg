@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { resetAcpAgentsStore } from "@/hooks/use-acp-agents"
 import en from "@/i18n/messages/en.json"
+import { setCustomAgentDisplay } from "@/lib/custom-agents"
 import type { UsageLimitsSnapshot, UsageReport, UsageWindow } from "@/lib/types"
 import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
@@ -100,8 +101,18 @@ describe("UsageLimitsStatusSummary", () => {
     resetAcpAgentsStore()
     h.agents.mockResolvedValue([])
     localStorage.clear()
+    setCustomAgentDisplay([])
     useUsageLimitsStore.setState({ snapshot: null })
-    useUsageViewPrefs.setState({ readout: "used" })
+    useUsageViewPrefs.setState({
+      readout: "used",
+      statusBarHeadline: "primary",
+      showScopedDot: true,
+      hoverPreview: true,
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it("lists the accounts in the agents' order; a click opens the bubble", async () => {
@@ -202,5 +213,251 @@ describe("UsageLimitsStatusSummary", () => {
       screen.queryByTestId("usage-limits-status-summary")
     ).not.toBeInTheDocument()
     expect(h.refresh).not.toHaveBeenCalled()
+  })
+
+  it("previews on mouse hover after a short delay without stealing focus, pins on click, and ignores touch hover", async () => {
+    const snap = snapshotWith(true)
+    h.snapshot.mockResolvedValue(snap)
+    h.refresh.mockResolvedValue(snap)
+    const composer = document.createElement("input")
+    document.body.appendChild(composer)
+    composer.focus()
+    try {
+      renderSummary()
+      const summary = await screen.findByTestId("usage-limits-status-summary")
+      await screen.findAllByTestId("usage-limits-summary-item")
+      composer.focus()
+      expect(document.activeElement).toBe(composer)
+
+      vi.useFakeTimers()
+
+      // Touch pointer over/enter must not open a hover preview.
+      const pointerEvent = (
+        type: "pointerover" | "pointerout",
+        pointerType: string
+      ) => {
+        const ev = new MouseEvent(type, { bubbles: true })
+        Object.defineProperty(ev, "pointerType", { value: pointerType })
+        return ev
+      }
+      fireEvent(summary, pointerEvent("pointerover", "touch"))
+      act(() => {
+        vi.advanceTimersByTime(500)
+      })
+      expect(
+        screen.queryAllByTestId("usage-limits-summary-account")
+      ).toHaveLength(0)
+
+      // Mouse hover opens after 300ms hover intent delay and keeps focus in composer.
+      fireEvent(summary, pointerEvent("pointerover", "mouse"))
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+      expect(
+        screen.queryAllByTestId("usage-limits-summary-account")
+      ).toHaveLength(0)
+      act(() => {
+        vi.advanceTimersByTime(60)
+      })
+      expect(
+        screen.getAllByTestId("usage-limits-summary-account")
+      ).toHaveLength(3)
+      expect(document.activeElement).toBe(composer)
+
+      // Leaving trigger closes after grace period without pulling focus back to trigger.
+      fireEvent(summary, pointerEvent("pointerout", "mouse"))
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      expect(
+        screen.queryAllByTestId("usage-limits-summary-account")
+      ).toHaveLength(0)
+      expect(document.activeElement).toBe(composer)
+
+      // Hover open again, then click to pin: leaving must keep the popover open.
+      fireEvent(summary, pointerEvent("pointerover", "mouse"))
+      act(() => {
+        vi.advanceTimersByTime(320)
+      })
+      expect(
+        screen.getAllByTestId("usage-limits-summary-account")
+      ).toHaveLength(3)
+      fireEvent.click(summary)
+      fireEvent(summary, pointerEvent("pointerout", "mouse"))
+      act(() => {
+        vi.advanceTimersByTime(500)
+      })
+      expect(
+        screen.getAllByTestId("usage-limits-summary-account")
+      ).toHaveLength(3)
+
+      // Clicking again closes the pinned popover.
+      fireEvent.click(summary)
+      expect(
+        screen.queryAllByTestId("usage-limits-summary-account")
+      ).toHaveLength(0)
+    } finally {
+      composer.remove()
+    }
+  })
+
+  it("shows primary account headline with an amber dot for exhausted model sub-limits and distinguishes custom accounts", async () => {
+    h.agents.mockResolvedValue([
+      { agent_type: "claude_code", name: "Claude Code", sort_order: 0 },
+      {
+        agent_type: "custom:claude-code-3",
+        name: "Claude Code #3",
+        sort_order: 1,
+      },
+    ])
+    setCustomAgentDisplay([
+      { agentType: "custom:claude-code-3", name: "Claude Code #3" },
+    ])
+    const snap: UsageLimitsSnapshot = {
+      ...snapshotWith(true),
+      reports: [
+        {
+          ...report("claude:main", "claude", [
+            { ...win("weekly", 61), kind: "weekly", label: "Weekly" },
+            {
+              ...win("weekly_model:fable", 100),
+              kind: "weekly",
+              label: "Weekly",
+              scope_label: "Fable",
+              model_scope: ["fable"],
+            },
+          ]),
+          agents: ["claude_code"],
+        },
+        {
+          ...report("claude:slot3", "claude", [
+            { ...win("weekly", 17), kind: "weekly", label: "Weekly" },
+          ]),
+          agents: ["custom:claude-code-3"],
+          account_label: "team@example.com",
+        },
+      ],
+    }
+    h.snapshot.mockResolvedValue(snap)
+    h.refresh.mockResolvedValue(snap)
+    renderSummary()
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("usage-limits-summary-item")
+          .map((item) => item.querySelector(".tabular-nums")?.textContent)
+      ).toEqual(["61%", "17%"])
+    )
+    expect(screen.getByTestId("usage-limits-scoped-dot")).toBeInTheDocument()
+    expect(screen.getByTestId("usage-limits-summary-badge")).toHaveTextContent(
+      "#3"
+    )
+
+    await userEvent.click(summary)
+    expect(screen.getByText("Claude Code #3")).toBeInTheDocument()
+    expect(screen.getByText("t•••@example.com")).toBeInTheDocument()
+
+    // Popover header refresh triggers manual refresh for all reports.
+    await userEvent.click(screen.getByRole("button", { name: "Refresh all" }))
+    await waitFor(() =>
+      expect(h.refresh).toHaveBeenCalledWith({ manual: true })
+    )
+  })
+
+  it("respects statusBarHeadline mode and showScopedDot view preferences", async () => {
+    const snap: UsageLimitsSnapshot = {
+      ...snapshotWith(true),
+      reports: [
+        {
+          ...report("claude:main", "claude", [
+            { ...win("five_hour", 18), kind: "session", label: "5 hours" },
+            { ...win("weekly", 61), kind: "weekly", label: "Weekly" },
+            {
+              ...win("weekly_model:fable", 100),
+              kind: "weekly",
+              label: "Weekly",
+              scope_label: "Fable",
+              model_scope: ["fable"],
+            },
+          ]),
+          agents: ["claude_code"],
+        },
+      ],
+    }
+    h.snapshot.mockResolvedValue(snap)
+    h.refresh.mockResolvedValue(snap)
+    renderSummary()
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("usage-limits-summary-item").textContent
+      ).toContain("61%")
+    )
+    expect(screen.getByTestId("usage-limits-scoped-dot")).toBeInTheDocument()
+    expect(summary).toHaveAttribute(
+      "aria-label",
+      expect.stringContaining("Fable")
+    )
+
+    // Turning off the model sub-limit dot removes both the dot and tooltip note.
+    act(() => {
+      useUsageViewPrefs.getState().setShowScopedDot(false)
+    })
+    expect(
+      screen.queryByTestId("usage-limits-scoped-dot")
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId("usage-limits-summary-item")).not.toHaveAttribute(
+      "title"
+    )
+    expect(summary).toHaveAttribute("aria-label", "Subscription limits")
+
+    // Switching headline mode to "session" shows the 5-hour figure (18%).
+    act(() => {
+      useUsageViewPrefs.getState().setStatusBarHeadline("session")
+    })
+    expect(
+      screen.getByTestId("usage-limits-summary-item").textContent
+    ).toContain("18%")
+
+    // Switching headline mode to "highest" shows the 100% model sub-limit without a redundant dot.
+    act(() => {
+      useUsageViewPrefs.getState().setShowScopedDot(true)
+      useUsageViewPrefs.getState().setStatusBarHeadline("highest")
+    })
+    expect(
+      screen.getByTestId("usage-limits-summary-item").textContent
+    ).toContain("100%")
+    expect(
+      screen.queryByTestId("usage-limits-scoped-dot")
+    ).not.toBeInTheDocument()
+  })
+
+  it("disables hover preview when hoverPreview pref is off while keeping click open", async () => {
+    h.snapshot.mockResolvedValue(snapshotWith(true))
+    h.refresh.mockResolvedValue(snapshotWith(true))
+    useUsageViewPrefs.getState().setHoverPreview(false)
+    renderSummary()
+    const summary = await screen.findByTestId("usage-limits-status-summary")
+    await waitFor(() =>
+      expect(screen.getAllByTestId("usage-limits-summary-item")).toHaveLength(3)
+    )
+
+    vi.useFakeTimers()
+    const hoverEvent = new MouseEvent("pointerover", { bubbles: true })
+    Object.defineProperty(hoverEvent, "pointerType", { value: "mouse" })
+    fireEvent(summary, hoverEvent)
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(
+      screen.queryAllByTestId("usage-limits-summary-account")
+    ).toHaveLength(0)
+
+    // Clicking still opens the popover.
+    fireEvent.click(summary)
+    expect(screen.getAllByTestId("usage-limits-summary-account")).toHaveLength(
+      3
+    )
   })
 })

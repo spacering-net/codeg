@@ -607,10 +607,24 @@ pub fn parse_usage(body: &Value) -> UsageFigures {
             Dimension::Model => "weekly_model",
             Dimension::Surface => "weekly_surface",
         };
-        let fragment = limit
-            .id
-            .clone()
-            .unwrap_or_else(|| normalize_name(&limit.name));
+        // Canonicalize model scopes by normalized display name (e.g. `Opus` ->
+        // `opus`, `Fable` -> `fable`) so polled `limits[]` entries with opaque
+        // API model ids match the session stream's `weekly_model:<name>` ids
+        // instead of duplicating the window.
+        let fragment = match limit.dimension {
+            Dimension::Model => {
+                let normalized = normalize_name(&limit.name);
+                if normalized.is_empty() {
+                    limit.id.clone().unwrap_or(normalized)
+                } else {
+                    normalized
+                }
+            }
+            Dimension::Surface => limit
+                .id
+                .clone()
+                .unwrap_or_else(|| normalize_name(&limit.name)),
+        };
         let mut id = format!("{prefix}:{fragment}");
         let mut suffix = 2;
         while taken.contains(&id) {
@@ -677,24 +691,61 @@ pub fn parse_usage(body: &Value) -> UsageFigures {
 /// fraction there. Overage buckets are left out, as t3code leaves them.
 pub fn stream_window(info: &Value) -> Option<UsageWindow> {
     let kind = info.get("rateLimitType").and_then(Value::as_str)?;
-    let (id, window_kind, label, mins, scope): (&str, _, &str, u32, Option<&str>) = match kind {
-        "five_hour" => ("five_hour", WindowKind::Session, "Session", 300, None),
-        "seven_day" => ("weekly", WindowKind::Weekly, "Weekly", 10_080, None),
-        "seven_day_opus" => (
-            "weekly_model:opus",
-            WindowKind::Weekly,
-            "Weekly · Opus",
-            10_080,
-            Some("Opus"),
+    let (id, window_kind, label, mins, scope, model_scope): (
+        String,
+        WindowKind,
+        String,
+        u32,
+        Option<String>,
+        Vec<String>,
+    ) = match kind {
+        "five_hour" => (
+            "five_hour".into(),
+            WindowKind::Session,
+            "Session".into(),
+            300,
+            None,
+            Vec::new(),
         ),
-        "seven_day_sonnet" => (
-            "weekly_model:sonnet",
+        "seven_day" => (
+            "weekly".into(),
             WindowKind::Weekly,
-            "Weekly · Sonnet",
+            "Weekly".into(),
             10_080,
-            Some("Sonnet"),
+            None,
+            Vec::new(),
         ),
-        _ => return None,
+        "seven_day_oauth_apps" | "seven_day_cowork" => {
+            let suffix = kind.strip_prefix("seven_day_").unwrap_or(kind);
+            let display = match suffix {
+                "oauth_apps" => "OAuth Apps".to_string(),
+                _ => title_case(&suffix.replace('_', " ")).unwrap_or_else(|| suffix.to_string()),
+            };
+            (
+                format!("weekly_surface:{suffix}"),
+                WindowKind::Weekly,
+                format!("Weekly · {display}"),
+                10_080,
+                Some(display),
+                Vec::new(),
+            )
+        }
+        other => {
+            let suffix = other.strip_prefix("seven_day_")?;
+            let normalized = normalize_name(suffix);
+            if normalized.is_empty() {
+                return None;
+            }
+            let display = title_case(&normalized.replace('_', " "))?;
+            (
+                format!("weekly_model:{normalized}"),
+                WindowKind::Weekly,
+                format!("Weekly · {display}"),
+                10_080,
+                Some(display),
+                vec![normalized],
+            )
+        }
     };
     let rejected = info.get("status").and_then(Value::as_str) == Some("rejected");
     let used = match number(info.get("utilization")) {
@@ -705,14 +756,14 @@ pub fn stream_window(info: &Value) -> Option<UsageWindow> {
     // Turned away: the window is spent, whatever the rounded figure says.
     let used = if rejected { used.max(100.0) } else { used };
     Some(UsageWindow {
-        id: id.to_string(),
+        id,
         kind: window_kind,
-        label: label.to_string(),
-        scope_label: scope.map(str::to_string),
+        label,
+        scope_label: scope,
         used_percent: clamp_percent(used),
         resets_at: number(info.get("resetsAt")).and_then(super::epoch),
         duration_mins: Some(mins),
-        model_scope: scope.map(|s| vec![normalize_name(s)]).unwrap_or_default(),
+        model_scope,
     })
 }
 
@@ -893,5 +944,47 @@ mod tests {
         assert!(
             stream_window(&json!({"status": "allowed", "rateLimitType": "five_hour"})).is_none()
         );
+        // Newer model buckets map to the same canonical id as `parse_usage` so
+        // rejections and stream updates never drop or duplicate windows.
+        let fable = stream_window(&json!({
+            "status": "rejected", "rateLimitType": "seven_day_fable", "resetsAt": 1800000000
+        }))
+        .unwrap();
+        assert_eq!(fable.id, "weekly_model:fable");
+        assert_eq!(fable.scope_label.as_deref(), Some("Fable"));
+        assert_eq!(fable.model_scope, vec!["fable".to_string()]);
+        assert_eq!(fable.used_percent, 100.0);
+    }
+
+    #[test]
+    fn polled_model_scope_with_api_id_merges_with_stream_window() {
+        let body = json!({
+            "limits": [{
+                "kind": "weekly_scoped",
+                "percent": 71,
+                "resets_at": "2026-12-13T08:00:00Z",
+                "scope": {"model": {"id": "claude-opus-4-6", "display_name": "Opus"}}
+            }]
+        });
+        let mut figures = parse_usage(&body);
+        assert_eq!(figures.windows.len(), 1);
+        assert_eq!(figures.windows[0].id, "weekly_model:opus");
+        let incoming = stream_window(&json!({
+            "status": "allowed_warning",
+            "rateLimitType": "seven_day_opus",
+            "utilization": 0.85,
+            "resetsAt": DateTime::parse_from_rfc3339("2026-12-13T08:00:00Z").unwrap().timestamp()
+        }))
+        .unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-12-08T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert!(crate::usage_limits::passive::merge_window(
+            &mut figures,
+            incoming,
+            now
+        ));
+        assert_eq!(figures.windows.len(), 1);
+        assert_eq!(figures.windows[0].used_percent, 85.0);
     }
 }

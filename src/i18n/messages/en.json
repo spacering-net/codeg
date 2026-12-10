@@ -482,6 +482,14 @@
         "title": "Open Settings",
         "description": "Open settings window"
       },
+      "open_usage_limits": {
+        "title": "Open Subscription Limits",
+        "description": "Show or hide the subscription limits page"
+      },
+      "open_token_usage": {
+        "title": "Open Token Usage",
+        "description": "Show or hide the token usage page"
+      },
       "close_current_tab": {
         "title": "Close Current Tab",
         "description": "Close current conversation or file tab"
@@ -13667,6 +13675,7 @@
     "refreshAll": "Refresh all",
     "refresh": "Refresh",
     "refreshManual": "Check now (refreshes the quota on Google's side once)",
+    "refreshOnActivity": "Refresh (updates automatically after turns)",
     "refreshWaitSeconds": "Checked a moment ago. Refresh again in {seconds} s.",
     "refreshWaitMinutes": "Checked a moment ago. Refresh again in {minutes} min.",
     "settingsTitle": "Limit settings",
@@ -13748,10 +13757,23 @@
     "summaryTitle": "Subscription limits",
     "summaryLabel": "Subscription limits — open the limits page",
     "openLimitsPage": "Open the limits page",
+    "scopedLimitReached": "{limits} reached",
     "viewAllLimits": "View all limits",
     "composerReset": "{window} resets at {time}",
     "statusBarTitle": "Show a summary in the status bar",
-    "statusBarHint": "Shows the two tightest limit windows."
+    "statusBarHint": "Shows the two tightest limit windows.",
+    "statusBarHeadlineTitle": "Status bar figure",
+    "statusBarHeadlineHint": "Choose which limit window represents each account in the status bar.",
+    "statusBarHeadlineOptions": {
+      "primary": "Account-wide",
+      "highest": "Highest limit",
+      "session": "5-hour",
+      "weekly": "Weekly"
+    },
+    "statusBarScopedDotTitle": "Model sub-limit indicator",
+    "statusBarScopedDotHint": "Show an amber dot in the status bar when a model-specific limit reaches 100%.",
+    "statusBarHoverPreviewTitle": "Preview on hover",
+    "statusBarHoverPreviewHint": "Open the status bar summary when hovering with a mouse. When off, click to open."
   },
   "extensions": {
     "F0": {

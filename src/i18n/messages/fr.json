@@ -482,6 +482,14 @@
         "title": "Ouvrir les paramètres",
         "description": "Ouvrir la fenêtre des paramètres"
       },
+      "open_usage_limits": {
+        "title": "Ouvrir les limites de l’abonnement",
+        "description": "Afficher ou masquer la page des limites de l’abonnement"
+      },
+      "open_token_usage": {
+        "title": "Ouvrir la consommation de tokens",
+        "description": "Afficher ou masquer la page de consommation de tokens"
+      },
       "close_current_tab": {
         "title": "Fermer l’onglet actuel",
         "description": "Fermer la conversation actuelle ou l’onglet de fichier"
@@ -13667,6 +13675,7 @@
     "refreshAll": "Tout actualiser",
     "refresh": "Actualiser",
     "refreshManual": "Vérifier maintenant (actualise le quota une fois chez Google)",
+    "refreshOnActivity": "Actualiser (se met aussi à jour automatiquement après chaque tour)",
     "refreshWaitSeconds": "Vérifié il y a un instant. Actualisez à nouveau dans {seconds} s.",
     "refreshWaitMinutes": "Vérifié il y a un instant. Actualisez à nouveau dans {minutes} min.",
     "settingsTitle": "Réglages des limites",
@@ -13748,10 +13757,23 @@
     "summaryTitle": "Limites de l’abonnement",
     "summaryLabel": "Limites de l’abonnement — ouvrir la page des limites",
     "openLimitsPage": "Ouvrir la page des limites",
+    "scopedLimitReached": "Limite atteinte : {limits}",
     "viewAllLimits": "Voir toutes les limites",
     "composerReset": "{window} · réinitialisation à {time}",
     "statusBarTitle": "Afficher un résumé dans la barre d’état",
-    "statusBarHint": "Affiche les deux fenêtres de limite les plus tendues."
+    "statusBarHint": "Affiche les deux fenêtres de limite les plus tendues.",
+    "statusBarHeadlineTitle": "Valeur dans la barre d'état",
+    "statusBarHeadlineHint": "Choisissez quelle fenêtre de limite représente chaque compte dans la barre d'état.",
+    "statusBarHeadlineOptions": {
+      "primary": "Global du compte",
+      "highest": "Limite la plus élevée",
+      "session": "5 heures",
+      "weekly": "Hebdomadaire"
+    },
+    "statusBarScopedDotTitle": "Point de sous-limite de modèle",
+    "statusBarScopedDotHint": "Affiche un point ambre dans la barre d'état lorsqu'une limite propre à un modèle atteint 100 %.",
+    "statusBarHoverPreviewTitle": "Aperçu au survol",
+    "statusBarHoverPreviewHint": "Ouvre le résumé de la barre d'état au survol de la souris. Si désactivé, cliquez pour l'ouvrir."
   },
   "extensions": {
     "F0": {

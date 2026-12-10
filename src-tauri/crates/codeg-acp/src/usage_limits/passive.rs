@@ -21,6 +21,10 @@ pub struct PassiveBinding {
     /// are taken.
     pub agent: crate::models::agent::AgentType,
     pub report_id: String,
+    /// The credential home (`CLAUDE_CONFIG_DIR` / `~/.claude`) this binding
+    /// resolved at session start, checked against the target report so two
+    /// isolated homes can never cross-contaminate figures or rejections.
+    pub location_key: Option<String>,
     pub fingerprint: Option<String>,
 }
 
