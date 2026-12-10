@@ -27,6 +27,7 @@ import {
 } from "@/contexts/aux-panel-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useActiveProjectFolderId } from "@/hooks/use-active-project-folder"
+import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 import { useIsActiveChatMode } from "@/hooks/use-is-active-chat-mode"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { usePlatform } from "@/hooks/use-platform"
@@ -52,7 +53,10 @@ import {
 } from "@/components/extensions/aux-tabs"
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import { ExtensionPanelHost } from "@/components/extensions/panel-host"
-import { useExtensionPanelContext } from "@/components/extensions/panel-context"
+import {
+  ExtensionPanelShownProvider,
+  useExtensionWindowPlace,
+} from "@/components/extensions/panel-context"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
@@ -366,6 +370,7 @@ export function AuxPanel() {
           key={tab.key}
           tab={tab}
           mounted={mountedTabs.has(tab.key)}
+          selected={tab.key === effectiveTab}
         />
       ))}
     </>
@@ -512,15 +517,22 @@ function MobileAuxTabTrigger({
 /** An extension's tab body: its panel, mounted on first view like the
  *  built-in work tabs, and kept while the extension contributes it. The
  *  window context is read here, so the panel itself follows the active
- *  conversation only while an extension tab exists. */
+ *  conversation only while an extension tab exists. On screen while it is
+ *  the tab shown of a panel in view, never in chat mode. */
 function ExtensionAuxTabContent({
   tab,
   mounted,
+  selected,
 }: {
   tab: ExtensionAuxTab
   mounted: boolean
+  selected: boolean
 }) {
-  const context = useExtensionPanelContext()
+  // Chat mode hides the extension tabs; `selected` (from the active
+  // folder) learns of it a render after the context does. Taken with the
+  // context, a tab being hidden never takes the chat's.
+  const { context, chatMode } = useExtensionWindowPlace()
+  const shown = useAuxTabActive(tab.key) && selected && !chatMode
   return (
     <TabsContent
       value={tab.key}
@@ -528,13 +540,15 @@ function ExtensionAuxTabContent({
       className="mt-0 flex-1 min-h-0 overflow-hidden"
     >
       {mounted ? (
-        <ExtensionPanelHost
-          panelKey={tab.key}
-          placement="workspace"
-          context={context}
-          launchTarget
-          className="h-full min-h-0"
-        />
+        <ExtensionPanelShownProvider shown={shown}>
+          <ExtensionPanelHost
+            panelKey={tab.key}
+            placement="workspace"
+            context={context}
+            launchTarget
+            className="h-full min-h-0"
+          />
+        </ExtensionPanelShownProvider>
       ) : null}
     </TabsContent>
   )

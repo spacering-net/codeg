@@ -16,7 +16,8 @@ export interface ExtensionPanelRenderProps {
   extension: ExtensionContributions
   /** Where it is shown: a workspace side panel tab or a full page. */
   placement: PanelPlacement
-  /** The window's workspace folder and conversation, sent with requests. */
+  /** The window's workspace folder and conversation, sent with requests;
+   *  `null` while not known yet (`useExtensionPanelContext`). */
   context: PanelContext | null
   /** Whether this is where a launch (`ui/launchPanel`, `codeg.launchPanel`)
    *  opens the panel — the side panel's tab, the extension page — so its

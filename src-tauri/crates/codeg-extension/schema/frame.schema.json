@@ -364,7 +364,7 @@
               "type": "null"
             }
           ],
-          "description": "The workspace folder the window shows, if any."
+          "description": "The workspace folder the window shows, if any (none in chat mode: a\nconversation without a workspace folder)."
         },
         "conversation": {
           "anyOf": [

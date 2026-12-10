@@ -2499,7 +2499,7 @@
         {
           "type": "string",
           "const": "codeg.request",
-          "description": "`{name, input?, resultPath?}`: sends the process a `panel/request`\nnamed `name` with `input`; the result is written into the panel's\nstate at `resultPath` (a JSON Pointer) when given."
+          "description": "`{name, input?, resultPath?}`: sends the process a `panel/request`\nnamed `name` with `input`; the result is written into the panel's\nstate at `resultPath` (a JSON Pointer, not into `/codeg`) when given."
         },
         {
           "type": "string",
@@ -2607,7 +2607,7 @@
             "null"
           ],
           "additionalProperties": true,
-          "description": "The initial state the elements read and write."
+          "description": "The initial state the elements read and write. Its `codeg` key is\nCodeg's: `/codeg/context` is the window's folder and conversation\n(`PanelContext`), read-only to the panel."
         }
       },
       "required": [
@@ -2619,7 +2619,7 @@
     "PanelStatePatch": {
       "type": "object",
       "additionalProperties": true,
-      "description": "Writes into a panel's state: each key is a JSON Pointer into the state\n(`/issues`, `/filter/status`, `/rows/0`), each value what to put there.\nThe pointer `\"\"` replaces the whole state (its value must be an object).\n\nWrites are applied in the byte order of their pointers, so a parent is\nwritten before its children. Missing objects on the way are created; an\narray is addressed by index, and the index equal to its length (or `-`)\nappends. `null` is stored as `null` (to remove a key, write its parent).\nNo pointer may pass through `__proto__`, `constructor` or `prototype`,\nand no written value may contain a `__proto__` key."
+      "description": "Writes into a panel's state: each key is a JSON Pointer into the state\n(`/issues`, `/filter/status`, `/rows/0`), each value what to put there.\nThe pointer `\"\"` replaces the whole state (its value must be an object).\n\nWrites are applied in the byte order of their pointers, so a parent is\nwritten before its children. Missing objects on the way are created; an\narray is addressed by index, and the index equal to its length (or `-`)\nappends. `null` is stored as `null` (to remove a key, write its parent).\nNo pointer may pass through `__proto__`, `constructor` or `prototype`,\nand no written value may contain a `__proto__` key. `/codeg` is Codeg's\n(`/codeg/context`, see the spec's `state`): the panel shows Codeg's\nvalue there whatever is written."
     },
     "PermissionDecision": {
       "oneOf": [

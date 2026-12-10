@@ -6,6 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/components/extensions/panel-context", () => ({
   useExtensionPanelContext: () => ({ folderId: "7", conversationId: "42" }),
+  ExtensionPanelShownProvider: ({
+    shown,
+    children,
+  }: {
+    shown: boolean
+    children: ReactNode
+  }) => <div data-panel-shown={String(shown)}>{children}</div>,
 }))
 // The panel itself is the host's business: which panel the view asks for,
 // where, and with what context is what matters here.
@@ -373,6 +380,8 @@ describe("ExtensionSidebarView", () => {
       folderId: "7",
       conversationId: "42",
     })
+    // On screen while it shows, whatever the aux panel's tab.
+    expect(shown.parentElement).toHaveAttribute("data-panel-shown", "true")
     expect(screen.queryByTestId("conversation-list")).toBeNull()
   })
 

@@ -26,7 +26,10 @@ import { MessagesSquare, Puzzle } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
-import { useExtensionPanelContext } from "@/components/extensions/panel-context"
+import {
+  ExtensionPanelShownProvider,
+  useExtensionPanelContext,
+} from "@/components/extensions/panel-context"
 import { ExtensionPanelHost } from "@/components/extensions/panel-host"
 import {
   useEnabledExtensions,
@@ -324,7 +327,9 @@ export function ExtensionSidebarView({ panelKey }: ExtensionSidebarViewProps) {
   return <SidebarViewBody panelKey={panelKey} />
 }
 
-// The window context hooks only run while a view shows.
+// The window context hooks only run while a view shows. A view that shows
+// is on screen: the aux tabs' rule (`workspace` panels act while the aux
+// tab of their key is the active one) is not the sidebar's.
 function SidebarViewBody({ panelKey }: ExtensionSidebarViewProps) {
   const context = useExtensionPanelContext()
   return (
@@ -332,12 +337,14 @@ function SidebarViewBody({ panelKey }: ExtensionSidebarViewProps) {
       data-extension-sidebar-view-body={panelKey}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <ExtensionPanelHost
-        panelKey={panelKey}
-        placement="workspace"
-        context={context}
-        className="min-h-0 min-w-0 flex-1"
-      />
+      <ExtensionPanelShownProvider shown>
+        <ExtensionPanelHost
+          panelKey={panelKey}
+          placement="workspace"
+          context={context}
+          className="min-h-0 min-w-0 flex-1"
+        />
+      </ExtensionPanelShownProvider>
     </div>
   )
 }

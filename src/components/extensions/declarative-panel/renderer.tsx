@@ -18,10 +18,21 @@
  * before any effect (a `watch`) can run. A failed action says so (a toast)
  * and rejects, so json-render runs the binding's `onError` and not its
  * `onSuccess`. An action that is not to happen at all — while the panel is
- * hidden (a hidden tab stays mounted; nothing there is a click), a repeat
+ * hidden (a hidden tab stays mounted; nothing there is a click) or while
+ * the window's place is not known yet (`context` is `null`), a repeat
  * of one still running (the library does not disable a button meanwhile),
  * a request that comes back after the window or the spec moved on — never
  * settles, so neither follow-up of its binding runs either.
+ *
+ * The window's context (the folder and conversation sent with requests)
+ * is also in the state, read-only, at `/codeg/context`: given when the
+ * spec is first drawn on screen, then replaced by a new object whenever
+ * the folder or the conversation changes while the panel is on screen (on
+ * coming back on screen, when it changed meanwhile), and the same object
+ * otherwise. A `watch` on it therefore runs once when the panel appears
+ * and once per switch: `watch: {"/codeg/context": {action:
+ * "codeg.request", …}}` loads what the panel shows for where the window
+ * is.
  */
 
 import {
@@ -78,6 +89,7 @@ import {
   openFolderById,
   openTaskById,
 } from "@/components/extensions/open-target"
+import { useExtensionPanelShown } from "@/components/extensions/panel-context"
 import type { ExtensionPanelRenderProps } from "@/components/extensions/panel-props"
 import { jsonRenderComponents } from "@/components/message/json-render-block"
 import {
@@ -213,14 +225,17 @@ export default function DeclarativePanelRenderer({
   )
 
   const tabActive = useAuxTabActive(view.key)
-  const onScreen = placement === "page" || tabActive
+  const shownByMount = useExtensionPanelShown()
+  const onScreen = placement === "page" || (shownByMount ?? tabActive)
   const actions = usePanelActions({
     store,
     panelKey: view.key,
     instance: extension.instance,
     context,
     spec: status.spec,
-    onScreen,
+    // While the window's place is not known (`null`), nothing acts: what
+    // the panel shows is the place before.
+    onScreen: onScreen && context !== null,
   })
   const panelKey = view.key
   const actionsRef = useRef(actions)
@@ -264,13 +279,48 @@ export default function DeclarativePanelRenderer({
           <ValidationProvider>
             <ActionProvider handlers={handlers}>
               <Renderer spec={status.spec} registry={registry} />
-              <PanelConfirmation isRunning={isRunning} />
+              <PanelContextSync
+                store={store}
+                context={context}
+                onScreen={onScreen}
+              />
+              <PanelConfirmation
+                isRunning={isRunning}
+                place={placeKey(context, onScreen)}
+              />
             </ActionProvider>
           </ValidationProvider>
         </VisibilityProvider>
       </StateProvider>
     </div>
   )
+}
+
+/**
+ * Keeps `/codeg/context` (see the module comment). Drawn after the
+ * elements and with them: its layout effect runs once their first render
+ * is committed and before their `watch` effects first run, so the first
+ * context it gives — a new object each time the elements are drawn anew —
+ * is a change those effects see.
+ */
+function PanelContextSync({
+  store,
+  context,
+  onScreen,
+}: {
+  store: PanelStore
+  context: PanelContext | null
+  onScreen: boolean
+}) {
+  const given = useRef<PanelContext | null>(null)
+  useLayoutEffect(() => {
+    // `null`: the window's place is not known yet.
+    if (!onScreen || context === null) return
+    if (given.current !== null && sameContext(given.current, context)) return
+    given.current = context
+    store.setContext(context)
+  }, [store, context, onScreen])
+  return null
 }
 
 interface PanelActionsInput {
@@ -300,7 +350,22 @@ function refuseUnpressed(panelKey: string): Promise<void> {
   return Promise.reject(new PanelActionRefused())
 }
 
+/** The window's place as `PanelConfirmation` compares it: the context
+ *  (`null`, not known, is a place of its own) and whether the panel is on
+ *  screen. */
+function placeKey(context: PanelContext | null, onScreen: boolean): string {
+  return JSON.stringify([
+    onScreen,
+    context === null,
+    context?.folderId ?? null,
+    context?.conversationId ?? null,
+  ])
+}
+
+/** Whether two contexts are the same place. Not knowing the place
+ *  (`null`) is no place, not even the empty one. */
 function sameContext(a: PanelContext | null, b: PanelContext | null): boolean {
+  if (a === null || b === null) return a === b
   return (
     (a?.folderId ?? null) === (b?.folderId ?? null) &&
     (a?.conversationId ?? null) === (b?.conversationId ?? null)
@@ -598,11 +663,21 @@ function NoticeBar({
  *  ask again: that confirmation is never shown and never answered — like
  *  any duplicate, it is left to wait for nothing, so neither its binding's
  *  follow-ups nor (when it came from a parent's `onSuccess`) the parent's
- *  `onError` run. A later confirmation replaces it. */
+ *  `onError` run. A later confirmation replaces it.
+ *
+ *  The action's params were read when it was pressed: once the window's
+ *  place changes (or the panel leaves the screen) the confirmation shown is
+ *  put away the same way — closed, never answered, so it runs for no place
+ *  and neither its follow-ups nor a parent's `onError` run. Only the user's
+ *  own Cancel cancels. */
 function PanelConfirmation({
   isRunning,
+  place,
 }: {
   isRunning: (name: string, params: Params) => boolean
+  /** The window's place and whether the panel is on screen
+   *  (`placeKey`). */
+  place: string
 }) {
   const t = useTranslations("extensions.U5")
   const { pendingConfirmation, confirm, cancel } = useActions()
@@ -622,6 +697,13 @@ function PanelConfirmation({
   const shown =
     pendingConfirmation != null && !duplicate && pendingConfirmation !== shelved
   const asked = shown ? pendingConfirmation?.action.confirm : undefined
+  // The place moved on with a confirmation shown: shelved, as a duplicate
+  // is (during render, so it is never drawn for the new place).
+  const [askedAt, setAskedAt] = useState(place)
+  if (askedAt !== place) {
+    setAskedAt(place)
+    if (shown) setShelved(pendingConfirmation)
+  }
   return (
     <AlertDialog
       open={asked != null}

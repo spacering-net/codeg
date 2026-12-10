@@ -5229,7 +5229,9 @@ export interface PanelSpec {
     [k: string]: unknown
   }
   /**
-   * The initial state the elements read and write.
+   * The initial state the elements read and write. Its `codeg` key is
+   * Codeg's: `/codeg/context` is the window's folder and conversation
+   * (`PanelContext`), read-only to the panel.
    */
   state?: {
     [k: string]: unknown
@@ -6649,14 +6651,20 @@ export interface ExtensionCommandMap {
   }
 }
 /**
- * Where a panel is shown when it makes a request.
+ * Where a panel is shown when it makes a request: the window's folder and
+ * conversation. A declarative panel also reads it from its state at
+ * `/codeg/context` (both keys always there, `null` when absent), which
+ * Codeg replaces with a new object each time the folder or conversation
+ * changes while the panel is on screen, so a `watch` on it runs when the
+ * panel appears and on each switch.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
  * via the `definition` "PanelContext".
  */
 export interface PanelContext {
   /**
-   * The workspace folder the window shows, if any.
+   * The workspace folder the window shows, if any. In chat mode (a
+   * conversation without a workspace folder) there is none.
    */
   folderId?: string | null
   /**
@@ -8505,7 +8513,8 @@ export interface FrameContext {
    */
   locale: string
   /**
-   * The workspace folder the window shows, if any.
+   * The workspace folder the window shows, if any (none in chat mode: a
+   * conversation without a workspace folder).
    */
   workspace?: FrameWorkspace | null
   /**
@@ -8668,7 +8677,8 @@ export interface FrameContext1 {
    */
   locale: string
   /**
-   * The workspace folder the window shows, if any.
+   * The workspace folder the window shows, if any (none in chat mode: a
+   * conversation without a workspace folder).
    */
   workspace?: FrameWorkspace | null
   /**
@@ -10229,7 +10239,9 @@ export interface PanelPost {
  * array is addressed by index, and the index equal to its length (or `-`)
  * appends. `null` is stored as `null` (to remove a key, write its parent).
  * No pointer may pass through `__proto__`, `constructor` or `prototype`,
- * and no written value may contain a `__proto__` key.
+ * and no written value may contain a `__proto__` key. `/codeg` is Codeg's
+ * (`/codeg/context`, see the spec's `state`): the panel shows Codeg's
+ * value there whatever is written.
  *
  * This interface was referenced by `CodegExtensionContractRoot`'s JSON-Schema
  * via the `definition` "PanelStatePatch".
@@ -11052,7 +11064,9 @@ export interface PanelSpec1 {
     [k: string]: unknown
   }
   /**
-   * The initial state the elements read and write.
+   * The initial state the elements read and write. Its `codeg` key is
+   * Codeg's: `/codeg/context` is the window's folder and conversation
+   * (`PanelContext`), read-only to the panel.
    */
   state?: {
     [k: string]: unknown

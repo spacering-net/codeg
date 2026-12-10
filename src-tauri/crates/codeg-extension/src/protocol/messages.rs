@@ -175,11 +175,17 @@ pub struct PanelRequestParams {
     pub context: Option<PanelContext>,
 }
 
-/// Where a panel is shown when it makes a request.
+/// Where a panel is shown when it makes a request: the window's folder and
+/// conversation. A declarative panel also reads it from its state at
+/// `/codeg/context` (both keys always there, `null` when absent), which
+/// Codeg replaces with a new object each time the folder or conversation
+/// changes while the panel is on screen, so a `watch` on it runs when the
+/// panel appears and on each switch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelContext {
-    /// The workspace folder the window shows, if any.
+    /// The workspace folder the window shows, if any. In chat mode (a
+    /// conversation without a workspace folder) there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
     /// The conversation the window shows, if any.

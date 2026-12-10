@@ -406,12 +406,12 @@ function ItemCard({
   const text = useExtensionText()
   const windowContext = useExtensionPanelContext()
   const visible = useExtensionSurfaceVisible()
-  const context = useMemo<PanelContext>(
-    () => ({
-      folderId: windowContext.folderId ?? null,
-      conversationId: String(conversationId),
-    }),
-    [windowContext.folderId, conversationId]
+  // No context until the window's place is known (`useExtensionPanelContext`).
+  const known = windowContext !== null
+  const folderId = windowContext?.folderId ?? null
+  const context = useMemo<PanelContext | null>(
+    () => (known ? { folderId, conversationId: String(conversationId) } : null),
+    [known, folderId, conversationId]
   )
   const spec = declaration.spec
     ? (mountsOf(extension)?.timelineSpecs?.[declaration.id] ?? null)

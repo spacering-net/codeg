@@ -398,6 +398,12 @@ codeg.panels.post("main", { state: { "/message": "pushed" } }) // JSON Pointer â
   (`folderId`), `codeg.openTask` (`taskId`), `codeg.draftMessage` (`text`,
   `conversationId?`; fills the composer, does not send), `codeg.openUrl`
   (`url`), `codeg.copy` (`text`).
+- `/codeg/context` is the window's `{ folderId, conversationId }` (strings
+  or `null`; no folder in chat mode), read-only. It changes when the panel
+  appears and on each folder or conversation switch, so
+  `"watch": { "/codeg/context": { "action": "codeg.request", "params": { "name": "load", "resultPath": "/view" } } }`
+  reloads the panel for where the window is (the handler gets the same
+  values as `where`). Never write under `/codeg`.
 - Build specs in code with `@spacering-net/codeg-extension/spec`: `spec(root, elements, state?)`,
   `createSpec().add(key, el).state(s).build(root)`, `element(type, props, children?)`,
   `state(path)`, `bindState(path)`, `item(field)`, `request(name, input?)`,

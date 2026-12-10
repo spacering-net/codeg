@@ -23,7 +23,13 @@
  *   when its path passes through `__proto__`, `constructor` or `prototype`
  *   or its value holds a `__proto__` key, and when the state it makes would
  *   be over budget — counted after every single write of a batch, so no
- *   write ever works on a state the budget has not passed.
+ *   write ever works on a state the budget has not passed; and when it
+ *   goes into `/codeg`, Codeg's own part (`RESERVED_STATE_KEY`).
+ *
+ * `/codeg/context` is the window's folder and conversation as the panel
+ * was last given them (`setContext`), absent until then. Every state the
+ * store commits carries Codeg's `codeg` object, whatever a whole state
+ * from the process, the spec or a request said under that key.
  *
  * A refused update leaves what is on screen as it was and raises a notice;
  * a refused spec shows the reason instead of the panel. The state is only
@@ -54,9 +60,11 @@ import {
   findForbiddenValue,
   forbiddenSegmentOf,
   forbiddenWrite,
+  isReservedPath,
+  RESERVED_STATE_KEY,
 } from "@/components/extensions/declarative-panel/guard"
 import { withHostItemValues } from "@/components/extensions/declarative-panel/host-actions"
-import type { PanelSpec } from "@/lib/extensions/types.gen"
+import type { PanelContext, PanelSpec } from "@/lib/extensions/types.gen"
 import { hasChildCycle } from "@/lib/json-render/spec"
 
 /** Why a panel is not drawn. */
@@ -99,6 +107,8 @@ export interface PanelStore extends StateStore {
   /** Replace the whole state (a request's `resultPath` of `""`), checked
    *  like any write. Answers whether it was taken. */
   replace(next: Record<string, unknown>): boolean
+  /** Put the window's context at `/codeg/context`, as a new object. */
+  setContext(context: PanelContext | null): void
   getStatus(): PanelStatus
   subscribeStatus(listener: () => void): () => void
   dismissNotice(): void
@@ -345,6 +355,9 @@ export function createPanelStore(
   /** The process's state the snapshot was last taken from: a push that
    *  brings the same one again (a spec alone) keeps the panel's state. */
   let adoptedState: PanelState
+  /** Codeg's part of the state (`/codeg`): absent until the first
+   *  `setContext`. */
+  let reserved: { context: PanelContext } | undefined
   const stateListeners = new Set<() => void>()
   const statusListeners = new Set<() => void>()
 
@@ -364,7 +377,20 @@ export function createPanelStore(
     emit(statusListeners)
   }
 
-  const commit = (next: StateModel) => {
+  /** `next` with Codeg's part (`/codeg`) as the store holds it. */
+  const withReserved = (next: StateModel): StateModel => {
+    if (reserved === undefined) {
+      if (!hasOwn(next, RESERVED_STATE_KEY)) return next
+      const copy = { ...next }
+      delete copy[RESERVED_STATE_KEY]
+      return copy
+    }
+    if (next[RESERVED_STATE_KEY] === reserved) return next
+    return { ...next, [RESERVED_STATE_KEY]: reserved }
+  }
+
+  const commit = (state: StateModel) => {
+    const next = withReserved(state)
     if (next === snapshot) return
     snapshot = next
     emit(stateListeners)
@@ -385,7 +411,7 @@ export function createPanelStore(
    *  immutable writes. Answers whether the writes were taken. */
   const write = (entries: [string, unknown][]): boolean => {
     for (const [path, value] of entries) {
-      const refused = forbiddenWrite(path, value)
+      const refused = isReservedPath(path) ? path : forbiddenWrite(path, value)
       if (refused !== null) {
         refuse({ kind: "forbidden", at: refused })
         return false
@@ -519,6 +545,15 @@ export function createPanelStore(
       }
       commit(next)
       return true
+    },
+    setContext: (context) => {
+      reserved = {
+        context: {
+          folderId: context?.folderId ?? null,
+          conversationId: context?.conversationId ?? null,
+        },
+      }
+      commit(snapshot)
     },
     getStatus: () => status,
     subscribeStatus: (listener) => {

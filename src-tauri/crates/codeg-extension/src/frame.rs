@@ -253,7 +253,8 @@ pub struct FrameContext {
     pub theme: FrameTheme,
     /// Codeg's interface language, e.g. `zh-CN`.
     pub locale: String,
-    /// The workspace folder the window shows, if any.
+    /// The workspace folder the window shows, if any (none in chat mode: a
+    /// conversation without a workspace folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<FrameWorkspace>,
     /// The conversation the window shows, if any.

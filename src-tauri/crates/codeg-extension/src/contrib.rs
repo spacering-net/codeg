@@ -132,7 +132,9 @@ pub struct PanelSpec {
     /// The elements by key: `{type, props, children?, slots?, visible?, on?,
     /// repeat?, watch?}` as json-render defines them.
     pub elements: Map<String, Value>,
-    /// The initial state the elements read and write.
+    /// The initial state the elements read and write. Its `codeg` key is
+    /// Codeg's: `/codeg/context` is the window's folder and conversation
+    /// (`PanelContext`), read-only to the panel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<Map<String, Value>>,
 }
@@ -147,7 +149,7 @@ pub struct PanelSpec {
 pub enum PanelHostAction {
     /// `{name, input?, resultPath?}`: sends the process a `panel/request`
     /// named `name` with `input`; the result is written into the panel's
-    /// state at `resultPath` (a JSON Pointer) when given.
+    /// state at `resultPath` (a JSON Pointer, not into `/codeg`) when given.
     #[serde(rename = "codeg.request")]
     Request,
     /// `{conversationId}`: opens a conversation.
@@ -219,7 +221,9 @@ impl PanelHostAction {
 /// array is addressed by index, and the index equal to its length (or `-`)
 /// appends. `null` is stored as `null` (to remove a key, write its parent).
 /// No pointer may pass through `__proto__`, `constructor` or `prototype`,
-/// and no written value may contain a `__proto__` key.
+/// and no written value may contain a `__proto__` key. `/codeg` is Codeg's
+/// (`/codeg/context`, see the spec's `state`): the panel shows Codeg's
+/// value there whatever is written.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct PanelStatePatch(pub Map<String, Value>);

@@ -2712,7 +2712,7 @@
             "string",
             "null"
           ],
-          "description": "The workspace folder the window shows, if any."
+          "description": "The workspace folder the window shows, if any. In chat mode (a\nconversation without a workspace folder) there is none."
         },
         "conversationId": {
           "type": [
@@ -2722,7 +2722,7 @@
           "description": "The conversation the window shows, if any."
         }
       },
-      "description": "Where a panel is shown when it makes a request."
+      "description": "Where a panel is shown when it makes a request: the window's folder and\nconversation. A declarative panel also reads it from its state at\n`/codeg/context` (both keys always there, `null` when absent), which\nCodeg replaces with a new object each time the folder or conversation\nchanges while the panel is on screen, so a `watch` on it runs when the\npanel appears and on each switch."
     },
     "PanelRequestParams": {
       "type": "object",
@@ -2774,7 +2774,7 @@
             "null"
           ],
           "additionalProperties": true,
-          "description": "The initial state the elements read and write."
+          "description": "The initial state the elements read and write. Its `codeg` key is\nCodeg's: `/codeg/context` is the window's folder and conversation\n(`PanelContext`), read-only to the panel."
         }
       },
       "required": [

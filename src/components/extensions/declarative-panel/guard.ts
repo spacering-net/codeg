@@ -104,6 +104,21 @@ export function findForbiddenValue(value: unknown): string | null {
 }
 
 /**
+ * The top-level state key Codeg keeps for itself: `/codeg/context` is the
+ * window's folder and conversation (`PanelContext`), read-only to the
+ * panel. A path write into it is refused; a whole state from elsewhere (a
+ * spec's initial one, the process's, a request's result at `""`) has its
+ * `codeg` key replaced by Codeg's.
+ */
+export const RESERVED_STATE_KEY = "codeg"
+
+/** Whether a state path is in Codeg's own part of the state (`/codeg`,
+ *  `/codeg/…`). */
+export function isReservedPath(path: string): boolean {
+  return pointerSegments(path)[0] === RESERVED_STATE_KEY
+}
+
+/**
  * Why a write of `value` at `path` is refused — the path, or what is wrong
  * with the value ({@link findForbiddenValue}) — or `null` when it may go
  * ahead.

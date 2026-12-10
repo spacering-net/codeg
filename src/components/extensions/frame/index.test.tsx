@@ -80,6 +80,12 @@ import {
   takeFrameLaunch,
 } from "@/components/extensions/frame/launch"
 import { MountFrameCallsProvider } from "@/components/extensions/mounts/frame-calls"
+import { useExtensionPanelContext } from "@/components/extensions/panel-context"
+import {
+  resetTabStore,
+  useTabStore,
+  type TabItemInternal,
+} from "@/stores/tab-store"
 import { clearTasksFocus, peekTasksFocus } from "@/lib/workbench-focus"
 
 // ---------------------------------------------------------------------------
@@ -1566,6 +1572,113 @@ describe("iframe panel window calls", () => {
       expect((launch?.data as { buf: unknown }).buf).not.toBeInstanceOf(
         ArrayBuffer
       )
+    })
+  })
+})
+
+describe("the window's place", () => {
+  function tab(
+    id: string,
+    folderId: number,
+    conversationId: number
+  ): TabItemInternal {
+    return {
+      id,
+      kind: "conversation",
+      folderId,
+      conversationId,
+      agentType: "claude_code",
+      title: id,
+      isPinned: false,
+    }
+  }
+
+  const tabs = [tab("chat1", 7, 50), tab("chat2", 7, 51), tab("project", 3, 12)]
+
+  /** The panel with the window's context, as the mount points give it. */
+  function WindowPanel() {
+    const context = useExtensionPanelContext()
+    return (
+      <NextIntlClientProvider
+        locale="en"
+        messages={{ extensions: { FR: fragment.en } }}
+      >
+        <ExtensionFramePanel
+          view={boardView}
+          extension={jira}
+          placement="workspace"
+          context={context}
+        />
+      </NextIntlClientProvider>
+    )
+  }
+
+  /** A tab switch: the tab store, then (a commit later in the app) the
+   *  active folder. */
+  function activate(tabId: string) {
+    act(() => {
+      useTabStore.setState({ activeTabId: tabId })
+    })
+    act(() => {
+      useTabStore.getState().syncActiveFolderId()
+    })
+  }
+
+  beforeEach(() => {
+    useAppWorkspaceStore.setState({
+      allFolders: [
+        { id: 3, name: "codeg", path: "/work/codeg", kind: "regular" },
+        { id: 7, name: "Chat", path: "/chats/7", kind: "chat" },
+      ],
+      conversations: [
+        { id: 12, folder_id: 3, title: "Fix login" },
+        { id: 50, folder_id: 7, title: "Ask" },
+        { id: 51, folder_id: 7, title: "Ask again" },
+      ],
+    } as never)
+    useTabStore.setState({ rawTabs: tabs, tabs, activeTabId: "chat1" })
+    useTabStore.getState().syncActiveFolderId()
+  })
+
+  afterEach(() => {
+    resetTabStore()
+  })
+
+  it("gives no workspace in chat mode and one push per switch", async () => {
+    render(<WindowPanel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+
+    const ready = port.notifications("frame/ready")[0].params as {
+      context: Record<string, unknown>
+    }
+    expect(ready.context).not.toHaveProperty("workspace")
+    expect(ready.context.conversation).toEqual({
+      conversationId: "50",
+      title: "Ask",
+    })
+
+    // Another chat conversation: followed, still without a workspace.
+    activate("chat2")
+    await flush()
+    expect(port.notifications("frame/context")).toHaveLength(1)
+    const chat = port.notifications("frame/context")[0].params as Record<
+      string,
+      unknown
+    >
+    expect(chat).not.toHaveProperty("workspace")
+    expect(chat.conversation).toEqual({
+      conversationId: "51",
+      title: "Ask again",
+    })
+
+    // A project's tab: folder and conversation in one push.
+    activate("project")
+    await flush()
+    expect(port.notifications("frame/context")).toHaveLength(2)
+    expect(port.notifications("frame/context")[1].params).toMatchObject({
+      workspace: { folderId: "3", name: "codeg", path: "/work/codeg" },
+      conversation: { conversationId: "12", title: "Fix login" },
     })
   })
 })
