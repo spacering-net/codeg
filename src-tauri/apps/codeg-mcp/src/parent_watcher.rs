@@ -106,10 +106,20 @@ fn windows_handle_alive(handle: &std::os::windows::io::OwnedHandle) -> bool {
 
 #[cfg(windows)]
 fn windows_parent_alive(pid: u32) -> bool {
+    windows_parent_alive_with(pid, windows_open_parent)
+}
+
+/// [`windows_parent_alive`] with the `OpenProcess` step injectable, so tests
+/// can drive the open-failure branch.
+#[cfg(windows)]
+fn windows_parent_alive_with(
+    pid: u32,
+    open: impl FnOnce(u32) -> Result<std::os::windows::io::OwnedHandle, u32>,
+) -> bool {
     if pid == 0 {
         return false;
     }
-    match windows_open_parent(pid) {
+    match open(pid) {
         Ok(handle) => windows_handle_alive(&handle),
         Err(code) => open_failure_means_alive(code),
     }
@@ -182,6 +192,8 @@ mod tests {
         use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
         assert!(open_failure_means_alive(ERROR_ACCESS_DENIED));
         assert!(!open_failure_means_alive(ERROR_INVALID_PARAMETER));
+        assert!(windows_parent_alive_with(1234, |_| Err(ERROR_ACCESS_DENIED)));
+        assert!(!windows_parent_alive_with(1234, |_| Err(ERROR_INVALID_PARAMETER)));
     }
 
     #[cfg(windows)]
