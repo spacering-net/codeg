@@ -961,6 +961,26 @@ describe("harness extensions section", () => {
     expect(header).not.toHaveTextContent("1.1.0")
   })
 
+  it("shows the update at work while the newer revision is staged", async () => {
+    const item = listItem({ update: available })
+    backend.answer("extensions_list", [item])
+    backend.answer("extensions_get", detailOf(item))
+    const staging = backend.defer("extensions_preview_update")
+    renderSection()
+    const user = await openDetail("Board")
+
+    const update = await screen.findByRole("button", {
+      name: fill(m.version.updateTo, { version: "1.1.0" }),
+    })
+    await user.click(update)
+    // Busy until the dialog can show: no second click meanwhile.
+    await waitFor(() => expect(update).toBeDisabled())
+    expect(update.querySelector(".animate-spin")).not.toBeNull()
+    staging.reject(new Error("offline"))
+    await waitFor(() => expect(update).toBeEnabled())
+    expect(update.querySelector(".animate-spin")).toBeNull()
+  })
+
   it("follows the list row, not an earlier check, once the install changed", async () => {
     // E2E-A F1: "Check now" found 1.1.0; the update installed it, and the
     // backend dropped that check. The detail must not offer 1.1.0 again.

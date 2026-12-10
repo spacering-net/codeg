@@ -23,6 +23,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use codeg_extension::cli_wire::{ListedExtension, SourceView};
 use codeg_extension::grants::{grants_sha256, GrantSet, HighImpact};
 use codeg_extension::ids::InstanceId;
+use sea_orm::{ConnectionTrait, Statement};
 // CCR(K0b-rt-1): `ExtensionListItem`, `ExtensionDetail` are in
 // `codeg_extension::install::view`.
 use codeg_extension::install::{
@@ -159,6 +160,34 @@ fn dir_size(dir: &Path) -> io::Result<u64> {
         }
     }
     Ok(total)
+}
+
+/// What the instance keeps: the files of its data directory and the values
+/// it stored in Codeg's database (`storage/*`). `None` when the directory
+/// cannot be read.
+fn data_bytes(ctx: &ExtensionsCtx, instance: &InstanceId, stored: u64) -> Option<u64> {
+    dir_size(&ctx.layout.data_dir(instance))
+        .ok()
+        .map(|files| files.saturating_add(stored))
+}
+
+/// The bytes of JSON text the instance keeps in storage, all values
+/// together; 0 when the database cannot say.
+async fn storage_bytes(ctx: &ExtensionsCtx, instance: &InstanceId) -> u64 {
+    let statement = Statement::from_sql_and_values(
+        ctx.db.get_database_backend(),
+        "SELECT COALESCE(SUM(LENGTH(CAST(value AS BLOB))), 0) AS total \
+         FROM extension_storage WHERE instance_id = ?",
+        [instance.to_string().into()],
+    );
+    match ctx.db.query_one_raw(statement).await {
+        Ok(Some(row)) => row
+            .try_get::<i64>("", "total")
+            .ok()
+            .and_then(|total| u64::try_from(total).ok())
+            .unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// Whether `grants` may answer permissions (then the row has the switch).
@@ -441,6 +470,7 @@ pub async fn detail(
     let not_found = || InstallError::NotFound {
         instance: instance.to_string(),
     };
+    let stored = storage_bytes(ctx, instance).await;
     match instance {
         InstanceId::Installed(id) => {
             let record = store::load_records(ctx)
@@ -487,7 +517,7 @@ pub async fn detail(
                     source_spec: Some(record.source.spec.clone()),
                     integrity,
                     srn,
-                    data_bytes: dir_size(&ctx.layout.data_dir(&instance)).ok(),
+                    data_bytes: data_bytes(ctx, &instance, stored),
                     installed_at_ms: Some(record.installed_at_ms),
                     readme: package_readme(&dir),
                 })
@@ -517,7 +547,7 @@ pub async fn detail(
                     source_spec: None,
                     integrity: IntegrityView::NotChecked,
                     srn: None,
-                    data_bytes: dir_size(&ctx.layout.data_dir(&instance)).ok(),
+                    data_bytes: data_bytes(ctx, &instance, stored),
                     installed_at_ms: None,
                     readme: package_readme(&state.record.path),
                 })
@@ -851,6 +881,40 @@ mod tests {
             detail(&kit.ctx, &instance("acme.none")).await,
             Err(InstallError::NotFound { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn view_detail_data_counts_the_storage_values_and_the_data_files() {
+        use crate::db::entities::extension_storage;
+        use sea_orm::{ActiveModelTrait, Set};
+        let kit = Kit::new().await;
+        kit.install_manifest("board", &minimal_manifest_json("acme.board"), &[])
+            .await;
+        let board = instance("acme.board");
+        assert_eq!(
+            detail(&kit.ctx, &board).await.expect("detail").data_bytes,
+            Some(0)
+        );
+        for (instance, value) in [("acme.board", "\"hello\""), ("acme.other", "123456")] {
+            extension_storage::ActiveModel {
+                instance_id: Set(instance.to_owned()),
+                key: Set("k".to_owned()),
+                value: Set(value.to_owned()),
+                updated_at: Set(chrono::Utc::now()),
+                ..Default::default()
+            }
+            .insert(&kit.ctx.db)
+            .await
+            .expect("row");
+        }
+        let data = kit.ctx.layout.data_dir(&board);
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(data.join("cache.bin"), b"12345").expect("file");
+        // 7 bytes of `"hello"` and the 5-byte file; not the other's value.
+        assert_eq!(
+            detail(&kit.ctx, &board).await.expect("detail").data_bytes,
+            Some(12)
+        );
     }
 
     #[test]

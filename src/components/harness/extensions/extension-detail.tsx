@@ -365,6 +365,9 @@ function VersionCard({
   const format = useFormatter()
   const labels = useExtensionLabels()
   const actions = useExtensionActions()
+  // Staging the newer revision (fetching and checking it) comes before its
+  // dialog and can take a while: the button says it is at work meanwhile.
+  const [staging, setStaging] = useState(false)
   const day = (ms: number) =>
     format.dateTime(new Date(ms), { month: "short", day: "numeric" })
 
@@ -504,10 +507,13 @@ function VersionCard({
           type="button"
           size="sm"
           className="mt-3 w-full max-md:h-10"
-          disabled={switching}
-          onClick={() => void actions.update(item)}
+          disabled={switching || staging}
+          onClick={() => {
+            setStaging(true)
+            void actions.update(item).finally(() => setStaging(false))
+          }}
         >
-          {switching ? (
+          {switching || staging ? (
             <Loader2 aria-hidden="true" className="animate-spin" />
           ) : (
             <ArrowUpCircle aria-hidden="true" />

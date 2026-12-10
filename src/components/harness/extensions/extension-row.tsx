@@ -7,6 +7,7 @@
  * marks): the list stays a list.
  */
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { ArrowRight, Loader2 } from "lucide-react"
@@ -82,7 +83,13 @@ export function RowActionButton({
 }) {
   const t = useTranslations("extensions.U1")
   const actions = useExtensionActions()
+  // Restarting, or staging a revision before its dialog, takes a moment.
+  const [busy, setBusy] = useState(false)
   const run = () => {
+    const wait = (work: Promise<void>) => {
+      setBusy(true)
+      void work.finally(() => setBusy(false))
+    }
     switch (action) {
       case "confirmDev":
         actions.confirmDev(item)
@@ -91,13 +98,13 @@ export function RowActionButton({
         actions.settings(item)
         return
       case "restart":
-        void actions.restart(item.instance)
+        wait(actions.restart(item.instance))
         return
       case "reinstall":
-        void actions.reinstall(item)
+        wait(actions.reinstall(item))
         return
       case "update":
-        void actions.update(item)
+        wait(actions.update(item))
         return
     }
   }
@@ -107,8 +114,10 @@ export function RowActionButton({
       variant="outline"
       size="xs"
       className={cn("shrink-0 max-md:h-9", className)}
+      disabled={busy}
       onClick={run}
     >
+      {busy && <Loader2 aria-hidden="true" className="animate-spin" />}
       {t(`rowActions.${action}`)}
     </Button>
   )

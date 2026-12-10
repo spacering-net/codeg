@@ -82,6 +82,7 @@ macro_rules! inherited_env {
             "https_proxy",
             "all_proxy",
             "no_proxy",
+            NODE_ENV_PROXY_VAR,
             // Certificate authorities a proxy needs (no credentials).
             "NODE_EXTRA_CA_CERTS",
             "SSL_CERT_FILE",
@@ -90,6 +91,19 @@ macro_rules! inherited_env {
         ]
     };
 }
+
+/// Makes Node's own `fetch` go through `HTTP(S)_PROXY` / `NO_PROXY` (Node
+/// 24 and 22.21 on; earlier ones ignore it). Without it a Node extension
+/// reaches the network directly, past the proxy set in Codeg's settings,
+/// though its environment names it. Set to `1` unless Codeg's own
+/// environment sets it, either way (the agent installs do the same), and
+/// only for an `http://` or `https://` proxy: Node speaks HTTP to whatever
+/// the variable names, so a SOCKS-only proxy would fail every request that
+/// reached the network directly before.
+const NODE_ENV_PROXY_VAR: &str = "NODE_USE_ENV_PROXY";
+
+/// The variables Node reads its proxy from when [`NODE_ENV_PROXY_VAR`] is on.
+const NODE_PROXY_VARS: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
 
 /// Environment variables an extension process inherits from Codeg, when set
 /// (plan §5 "环境变量"). Everything else is cleared. None of them carries a
@@ -458,7 +472,8 @@ pub fn launch_command(
 }
 
 /// The environment of `spec`'s process: the [`INHERITED_ENV`] variables that
-/// are set in Codeg's own environment, plus [`EXTENSION_ID_ENV`] and
+/// are set in Codeg's own environment, plus [`NODE_ENV_PROXY_VAR`] (when
+/// Codeg's does not set it), [`EXTENSION_ID_ENV`] and
 /// [`EXTENSION_DATA_DIR_ENV`]. Nothing else: no Codeg token, no
 /// `CODEG_CLI_ENDPOINT_FILE`, no `CODEG_*` switch.
 pub fn extension_env(spec: &ActivationSpec) -> BTreeMap<String, String> {
@@ -474,6 +489,16 @@ fn extension_env_from(
         .iter()
         .filter_map(|name| lookup(name).map(|value| ((*name).to_owned(), value)))
         .collect();
+    let http_proxy_only = NODE_PROXY_VARS.iter().all(|name| {
+        env.get(*name).is_none_or(|value| {
+            let value = value.trim().to_ascii_lowercase();
+            value.is_empty() || value.starts_with("http://") || value.starts_with("https://")
+        })
+    });
+    if http_proxy_only {
+        env.entry(NODE_ENV_PROXY_VAR.to_owned())
+            .or_insert_with(|| "1".to_owned());
+    }
     env.insert(EXTENSION_ID_ENV.to_owned(), spec.instance.to_string());
     env.insert(
         EXTENSION_DATA_DIR_ENV.to_owned(),
@@ -2219,6 +2244,7 @@ mod tests {
             ("PATH", "/usr/bin"),
             ("HOME", "/home/me"),
             ("HTTPS_PROXY", "http://proxy:3128"),
+            (NODE_ENV_PROXY_VAR, "1"),
             (EXTENSION_ID_ENV, "dev:acme.board"),
             (
                 EXTENSION_DATA_DIR_ENV,
@@ -2231,6 +2257,38 @@ mod tests {
         assert_eq!(env, expected);
         assert!(!env.contains_key("CODEG_TOKEN"));
         assert!(!env.contains_key("FOO"));
+    }
+
+    #[test]
+    fn runtime_process_env_keeps_codegs_own_node_proxy_switch() {
+        let spec = activation_spec(
+            "acme.board",
+            codeg_extension::testing::minimal_manifest("acme.board"),
+        );
+        let env = extension_env_from(&spec, |name| {
+            (name == NODE_ENV_PROXY_VAR).then(|| "0".to_owned())
+        });
+        assert_eq!(env.get(NODE_ENV_PROXY_VAR).map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn runtime_process_env_leaves_node_off_a_socks_proxy() {
+        let spec = activation_spec(
+            "acme.board",
+            codeg_extension::testing::minimal_manifest("acme.board"),
+        );
+        let with = |proxy: &'static str| {
+            extension_env_from(&spec, move |name| {
+                (name == "HTTPS_PROXY" || name == "HTTP_PROXY").then(|| proxy.to_owned())
+            })
+        };
+        assert!(!with("socks5h://127.0.0.1:1080").contains_key(NODE_ENV_PROXY_VAR));
+        assert_eq!(
+            with("HTTP://127.0.0.1:7890")
+                .get(NODE_ENV_PROXY_VAR)
+                .map(String::as_str),
+            Some("1")
+        );
     }
 
     #[test]
