@@ -20,7 +20,7 @@ import { useHarnessView } from "@/contexts/harness-view-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import type { HarnessSlot } from "@/lib/harness-slots"
 import type { SkillsHarnessState } from "@/lib/harness/skills-marks"
-import { piUsesCustomAgentDir } from "@/lib/pi-config"
+import { agentUsesCustomSkillDir } from "@/lib/agent-skill-dir"
 import type { SkillsFailure } from "@/lib/skills/errors"
 import type { SkillsModel } from "@/lib/skills/model"
 import type { SkillsAgent, SkillsIssue, StoreSkill } from "@/lib/skills/types"
@@ -360,7 +360,7 @@ export function useSkillAgents(
     const known = new Map(agents.map((agent) => [agent.agent_type, agent]))
     const managed = model.agents.filter((agent) => {
       const info = known.get(agent.agent)
-      return !(info && piUsesCustomAgentDir(info))
+      return !(info && agentUsesCustomSkillDir(info))
     })
     const holds = (agent: SkillsAgent) =>
       model.inventory.skills.some((skill) =>

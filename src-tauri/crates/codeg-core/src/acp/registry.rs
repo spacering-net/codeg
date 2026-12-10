@@ -297,6 +297,57 @@ const ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 /// own `/docs/cli/installation/` redirects here.
 const KIRO_INSTALL_URL: &str = "https://kiro.dev/docs/getting-started/installation/";
 
+// Official raw binaries; using a constant also gives the conditional musl
+// entries a static lifetime for the registry metadata.
+const OH_MY_PI_PLATFORMS: &[PlatformBinary] = &[
+    PlatformBinary {
+        platform: "darwin-aarch64",
+        url: "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-darwin-arm64",
+        sha256: Some("d958bb3fa8719de2a32f58a62eb5403ac5a05fd77f90eb9dc14cb6d17bfd3539"),
+    },
+    PlatformBinary {
+        platform: "darwin-x86_64",
+        url: "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-darwin-x64",
+        sha256: Some("1f290e3e1e8193a0ff2abd4f66722a8a6ed5ff11c9e8526a9b3b59680caae17e"),
+    },
+    PlatformBinary {
+        platform: "linux-aarch64",
+        url: if cfg!(target_env = "musl") {
+            "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-linux-musl-arm64"
+        } else {
+            "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-linux-arm64"
+        },
+        sha256: Some(if cfg!(target_env = "musl") {
+            "73e81c341b9433417c0bee7f0bd6f51ef69e7b96014b002ec0961d92d0f734d6"
+        } else {
+            "87facb00affa126b7e357272223ad080c835178f7ecdcd5bdd992b379d115bf2"
+        }),
+    },
+    PlatformBinary {
+        platform: "linux-x86_64",
+        url: if cfg!(target_env = "musl") {
+            "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-linux-musl-x64"
+        } else {
+            "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-linux-x64"
+        },
+        sha256: Some(if cfg!(target_env = "musl") {
+            "35fa833cfa5fd599e303b83923a8561b311b4fa63364830061c2b6101b84d906"
+        } else {
+            "1c96e9e542a88e4aa71af4b4c2c74066956b96b348a951199bbb437f94c41c18"
+        }),
+    },
+    PlatformBinary {
+        platform: "windows-aarch64",
+        url: "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-windows-arm64.exe",
+        sha256: Some("d34ae8f90d4e13ea2492c167d22b6a2068bc8529e46fee2ae92671b5820c089b"),
+    },
+    PlatformBinary {
+        platform: "windows-x86_64",
+        url: "https://github.com/can1357/oh-my-pi/releases/download/v19.4.10/omp-windows-x64.exe",
+        sha256: Some("27b0b67841472c92d8708149e4e0e64f800035ad2ecb2d7f15bd581d3f3d5b42"),
+    },
+];
+
 pub fn current_platform() -> &'static str {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
@@ -348,6 +399,7 @@ pub fn builtin_acp_agents() -> Vec<AgentType> {
         AgentType::Trae,
         AgentType::CommandCode,
         AgentType::MiniMaxCode,
+        AgentType::OhMyPi,
     ]
 }
 
@@ -381,6 +433,7 @@ pub fn from_registry_id(id: &str) -> Option<AgentType> {
         "codeg-trae-cli" => Some(AgentType::Trae),
         "codeg-command-code" => Some(AgentType::CommandCode),
         "codeg-minimax-code" => Some(AgentType::MiniMaxCode),
+        "codeg-oh-my-pi" => Some(AgentType::OhMyPi),
         // Only ids the user has actually registered resolve. An unregistered
         // id must stay `None` so the ACP-registry picker still offers it as
         // "addable" rather than treating it as already supported.
@@ -470,6 +523,10 @@ pub fn acp_adapter_relation(agent_type: AgentType) -> Option<AcpAdapterRelation>
 pub fn binary_system_dirs(agent_type: AgentType) -> &'static [&'static str] {
     match agent_type {
         AgentType::OpenCode => &[".opencode/bin"],
+        #[cfg(not(windows))]
+        AgentType::OhMyPi => &[".bun/bin"],
+        #[cfg(windows)]
+        AgentType::OhMyPi => &[".bun/bin", "AppData/Local/omp"],
         #[cfg(not(windows))]
         AgentType::MiniMaxCode => &[".minimax-code/bin"],
         #[cfg(windows)]
@@ -11798,6 +11855,23 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
                 node_required: Some("22.0.0"),
             },
         },
+        AgentType::OhMyPi => AcpAgentMeta {
+            agent_type,
+            supports_mcp: true,
+            name: "Oh My Pi",
+            description: "Oh My Pi coding agent with native ACP support",
+            // Official self-contained executables bundle Bun. Do not launch the
+            // Bun-only npm package through npx or wrap omp with pi-acp.
+            // Digests come from the v19.4.10 release's published SHA-256 values.
+            distribution: AgentDistribution::Binary {
+                version: "19.4.10",
+                cmd: "omp",
+                args: &["acp"],
+                env: &[],
+                platforms: OH_MY_PI_PLATFORMS,
+                dir_entry: None,
+            },
+        },
         AgentType::MiniMaxCode => AcpAgentMeta {
             agent_type,
             supports_mcp: true,
@@ -12137,6 +12211,41 @@ mod tests {
     // up, so there is no pin, the launch is the user's `traecli acp serve`,
     // and Upgrade runs the CLI's own `traecli update`. Its registry id must
     // stay clear of every id a hand-registered custom TRAE entry could carry.
+    #[test]
+    fn oh_my_pi_pins_native_acp_binaries_without_bypassing_permissions() {
+        let meta = get_agent_meta(AgentType::OhMyPi);
+        assert!(meta.supports_mcp);
+        assert_eq!(registry_id_for(AgentType::OhMyPi), "codeg-oh-my-pi");
+        assert_eq!(from_registry_id("codeg-oh-my-pi"), Some(AgentType::OhMyPi));
+        assert!(acp_adapter_relation(AgentType::OhMyPi).is_none());
+        assert!(meta.supports_custom_version());
+        let AgentDistribution::Binary {
+            version,
+            cmd,
+            args,
+            env,
+            platforms,
+            dir_entry,
+        } = meta.distribution
+        else {
+            panic!("OMP must use its self-contained binary");
+        };
+        assert_eq!(version, "19.4.10");
+        assert_eq!(cmd, "omp");
+        assert_eq!(args, &["acp"]);
+        assert!(env.is_empty());
+        assert!(dir_entry.is_none());
+        assert_eq!(platforms.len(), 6);
+        for platform in platforms {
+            assert!(platform
+                .url
+                .contains("/can1357/oh-my-pi/releases/download/v19.4.10/omp-"));
+            let digest = platform.sha256.expect("pinned official release digest");
+            assert_eq!(digest.len(), 64);
+            assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+    }
+
     #[test]
     fn minimax_code_launches_native_acp_without_overriding_configuration() {
         let meta = get_agent_meta(AgentType::MiniMaxCode);
