@@ -9,7 +9,7 @@
 
 import { useTranslations } from "next-intl"
 
-import { ArrowRight, Loader2, ShieldAlert, ShieldCheck } from "lucide-react"
+import { ArrowRight, Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { DiscoverMark } from "@/components/harness/discover/discover-card"
@@ -206,40 +206,12 @@ export function StatusBadge({
 }
 
 /** The row's second line starts with the extension's ID: the group above
- *  already says where it came from. An official one's shield says whether
- *  Codeg's catalog still vouches for it. */
+ *  already says where it came from. An ID reads left to right in every
+ *  language. */
 function RowId({ item }: { item: ExtensionListItem }) {
-  const labels = useExtensionLabels()
-  const review =
-    item.source.official && item.approved != null
-      ? labels.review(item.source, item.approved)
-      : null
   return (
-    <span className="flex min-w-0 items-center gap-1">
-      {review &&
-        (item.approved ? (
-          <span
-            role="img"
-            aria-label={review}
-            title={review}
-            className="inline-flex shrink-0 text-tone-success"
-          >
-            <ShieldCheck aria-hidden="true" className="size-3.5" />
-          </span>
-        ) : (
-          <span
-            role="img"
-            aria-label={review}
-            title={review}
-            className="inline-flex shrink-0 text-tone-warning"
-          >
-            <ShieldAlert aria-hidden="true" className="size-3.5" />
-          </span>
-        ))}
-      {/* An ID reads left to right in every language. */}
-      <span dir="ltr" className="truncate">
-        {extensionIdOf(item.instance)}
-      </span>
+    <span dir="ltr" className="min-w-0 truncate">
+      {extensionIdOf(item.instance)}
     </span>
   )
 }

@@ -132,10 +132,8 @@ describe("harness extensions section", () => {
     })
     const dev = screen.getByRole("list", { name: m.section.groups.dev })
     expect(within(official).getByText("Jira")).toBeInTheDocument()
-    // Reviewed: a shield before the channel, not a mark beside the title.
-    expect(
-      within(official).getByRole("img", { name: m.source.approved })
-    ).toBeInTheDocument()
+    // No review mark in the row: the group says it is official.
+    expect(within(official).queryByRole("img")).toBeNull()
     // The group says where it came from; the row says which one it is.
     expect(within(official).getByText("codeg.jira")).toBeInTheDocument()
     expect(within(official).queryByText(m.source.official)).toBeNull()
