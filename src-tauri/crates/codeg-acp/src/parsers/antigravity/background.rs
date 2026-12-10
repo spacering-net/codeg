@@ -440,15 +440,18 @@ impl Reader {
         for (start, end, id, idle) in &replies {
             if !foreground || *idle {
                 let mut stmt = self.conn.as_ref().unwrap().prepare_cached(
-                    "SELECT step_payload FROM steps WHERE idx > ?1 AND idx <= ?2 ORDER BY idx",
+                    "SELECT idx, step_payload FROM steps WHERE idx > ?1 AND idx <= ?2 ORDER BY idx",
                 )?;
                 let mut steps = Vec::new();
-                for item in stmt.query_map([start, end], |r| r.get::<_, Vec<u8>>(0))? {
-                    if let Ok(step) = Step::decode(item?.as_slice()) {
-                        steps.push(step);
+                for item in stmt.query_map([start, end], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+                })? {
+                    let (idx, payload) = item?;
+                    if let Ok(step) = Step::decode(payload.as_slice()) {
+                        steps.push((idx, step));
                     }
                 }
-                if let Some(mut turn) = project_steps(&steps).turns.pop() {
+                if let Some(mut turn) = project_indexed_steps(&steps, None).turns.pop() {
                     turn.id = format!("agy-bg-{id}");
                     turns.push(turn);
                     watermark = (*end + 1) as u64;

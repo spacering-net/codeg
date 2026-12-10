@@ -3953,14 +3953,15 @@ impl ConnectionManager {
                         point
                     }
                     Err(e) => {
-                        // A historical Codex point refuses rather than tail-forks;
-                        // say why it could not be located, not just that it wasn't.
+                        // A historical Codex or Antigravity point refuses
+                        // rather than tail-forks; say why it could not be
+                        // located, not just that it wasn't.
                         let point =
                             crate::acp::fork::requested_fork_point(&[], &turn_id, agent_type)
                                 .map_err(|_| {
                                     AcpError::protocol(format!(
                                         "Cannot read the conversation to locate the selected \
-                                         Codex fork point {turn_id}: {e}"
+                                         {agent_type} fork point {turn_id}: {e}"
                                     ))
                                 })?;
                         tracing::warn!(target: "codeg_lib::acp::manager", 

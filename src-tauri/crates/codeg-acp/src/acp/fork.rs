@@ -56,8 +56,17 @@ use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
 ///   matches, and the id is what keeps the ambiguous case from ever being
 ///   reached.
 ///
-/// All three strip a trailing `:segment:<n>` before matching, so ids must not
-/// carry one.
+/// * **agy acp (Google Antigravity 1.5.27+)** resolves `messageId` strictly
+///   against `"step-<idx>"` (the trajectory SQLite table's `steps.idx`,
+///   recorded in [`crate::models::MessageTurn::agent_message_id`] by
+///   `crate::parsers::antigravity`), cutting the forked trajectory at the end
+///   of the turn containing that step (`ForkConversationAtStepIn`). It does
+///   not fall back to fingerprints and rejects any `messageId` that is not
+///   `"step-<n>"` with `-32602`, so only a parsed step id is sent. Older
+///   `agy acp` releases ignore the unknown `_meta` key and tail-fork.
+///
+/// The three fingerprint-capable adapters strip a trailing `:segment:<n>` before
+/// matching, so ids must not carry one.
 #[derive(Debug, Clone)]
 pub struct ForkPoint {
     pub message_id: String,
@@ -136,30 +145,66 @@ pub fn resolve_fork_point(
                 message_occurrence: occurrence.and_then(|n| u32::try_from(n).ok()),
             })
         }
+        AgentType::Antigravity => {
+            // agy acp 1.5.27+ resolves `_meta.jetbrains.air.fork.messageId`
+            // strictly against `"step-<idx>"` and rejects non-step ids with
+            // `-32602`, so never fall back to codeg's `turn_id` (`agy-<n>`).
+            let message_id = turn.agent_message_id.clone()?;
+            Some(ForkPoint {
+                message_id,
+                message_fingerprint: None,
+                message_occurrence: None,
+            })
+        }
         // Every other agent either has no `session/fork` or no fork point in
         // it; forking at the tail is the honest fallback.
         _ => None,
     }
 }
 
+/// Whether `turn_id` names a historical parser turn (rather than a `live-…`
+/// turn) for an agent whose non-tail forks must never silently degrade into a
+/// tail fork.
+fn is_historical_fork_turn_id(agent_type: AgentType, turn_id: &str) -> bool {
+    match agent_type {
+        AgentType::Codex => turn_id
+            .strip_prefix("turn-")
+            .is_some_and(|n| n.parse::<usize>().is_ok()),
+        AgentType::Antigravity => {
+            turn_id
+                .strip_prefix("agy-")
+                .is_some_and(|n| n.parse::<usize>().is_ok())
+                || turn_id
+                    .strip_prefix("agy-bg-")
+                    .is_some_and(|rest| !rest.is_empty())
+        }
+        _ => false,
+    }
+}
+
 /// A missing anchor can describe the tail of a live transcript. For a named
-/// historical Codex turn, only fall back to the tail if it really is the tail
-/// (see [`is_thread_tail`]).
+/// historical Codex or Antigravity turn, only fall back to the tail if it
+/// really is the tail (see [`is_thread_tail`]).
+///
+/// For Antigravity, an actual tail click also omits `ForkPoint` so `agy acp`
+/// uses its full-session fork (`ForkConversationIn`), which succeeds even when
+/// earlier turns invoked subagents — whereas `ForkConversationAtStepIn`
+/// rejects sessions that have invoked subagents.
 pub(super) fn requested_fork_point(
     turns: &[MessageTurn],
     turn_id: &str,
     agent_type: AgentType,
 ) -> Result<Option<ForkPoint>, AcpError> {
+    if agent_type == AgentType::Antigravity && is_thread_tail(turns, turn_id) {
+        return Ok(None);
+    }
     let point = resolve_fork_point(turns, turn_id, agent_type);
     if point.is_none()
-        && agent_type == AgentType::Codex
-        && turn_id
-            .strip_prefix("turn-")
-            .is_some_and(|n| n.parse::<usize>().is_ok())
+        && is_historical_fork_turn_id(agent_type, turn_id)
         && !is_thread_tail(turns, turn_id)
     {
         return Err(AcpError::protocol(format!(
-            "Cannot locate the selected Codex fork point {turn_id}"
+            "Cannot locate the selected {agent_type} fork point {turn_id}"
         )));
     }
     Ok(point)
@@ -949,6 +994,169 @@ mod tests {
         assert!(resolve_fork_point(&turns, "turn-0", AgentType::ClaudeCode).is_none());
         assert!(resolve_fork_point(&turns, "turn-0", AgentType::Codex).is_none());
         assert!(resolve_fork_point(&turns, "turn-0", AgentType::DeepSeek).is_none());
+        assert!(resolve_fork_point(&turns, "turn-0", AgentType::Antigravity).is_none());
+    }
+
+    #[test]
+    fn antigravity_resolves_step_id_without_fingerprint() {
+        let turns = vec![
+            turn("agy-0-user", TurnRole::User, "first", None),
+            turn("agy-0", TurnRole::Assistant, "first reply", Some("step-10")),
+            turn("agy-11-user", TurnRole::User, "second", None),
+            turn(
+                "agy-1",
+                TurnRole::Assistant,
+                "second reply",
+                Some("step-22"),
+            ),
+        ];
+        let point = requested_fork_point(&turns, "agy-0", AgentType::Antigravity)
+            .unwrap()
+            .expect("non-tail Antigravity turn must produce a ForkPoint");
+        assert_eq!(point.message_id, "step-10");
+        assert!(point.message_fingerprint.is_none());
+        assert!(point.message_occurrence.is_none());
+
+        let wire = serde_json::to_value(build_fork_request(
+            &SessionId::new("agy-sess"),
+            AgentType::Antigravity,
+            "/work",
+            &[],
+            &ClaudeSessionOptions::new(true),
+            Some(&point),
+        ))
+        .unwrap();
+        assert_eq!(
+            wire["_meta"],
+            serde_json::json!({"jetbrains": {"air": {"fork": {
+                "version": 1,
+                "messageId": "step-10",
+            }}}})
+        );
+    }
+
+    /// Tail forks on Antigravity omit `_meta.jetbrains.air.fork` so `agy acp`
+    /// uses its full-session fork path (which still works when earlier turns
+    /// invoked subagents, whereas `ForkConversationAtStepIn` rejects them).
+    #[test]
+    fn antigravity_tail_fork_omits_fork_point() {
+        let turns = vec![
+            turn("agy-0-user", TurnRole::User, "first", None),
+            turn("agy-0", TurnRole::Assistant, "first reply", Some("step-10")),
+            turn("agy-11-user", TurnRole::User, "second", None),
+            turn(
+                "agy-1",
+                TurnRole::Assistant,
+                "second reply",
+                Some("step-22"),
+            ),
+        ];
+        assert!(
+            requested_fork_point(&turns, "agy-1", AgentType::Antigravity)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// `agy acp` rejects any `messageId` that is not `step-<idx>` with -32602,
+    /// so an Antigravity turn without `agent_message_id` must not fall back to
+    /// `turn_id` and a non-tail historical turn must fail rather than silently
+    /// tail-forking.
+    #[test]
+    fn antigravity_does_not_tail_fork_an_unnamed_historical_turn() {
+        let turns = vec![
+            turn("agy-0", TurnRole::Assistant, "reply", None),
+            turn("agy-11-user", TurnRole::User, "later", None),
+        ];
+        assert!(resolve_fork_point(&turns, "agy-0", AgentType::Antigravity).is_none());
+        assert!(requested_fork_point(&turns, "agy-0", AgentType::Antigravity).is_err());
+        assert!(requested_fork_point(&[], "agy-0", AgentType::Antigravity).is_err());
+        assert!(requested_fork_point(&[], "agy-bg-abc", AgentType::Antigravity).is_err());
+        // Tail turn without id degrades cleanly to a tail fork.
+        assert!(
+            requested_fork_point(&turns[..1], "agy-0", AgentType::Antigravity)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// End-to-end from the Antigravity SQLite parser through `requested_fork_point`
+    /// and `build_fork_request`: clicking the first reply of a multi-turn
+    /// trajectory produces `_meta.jetbrains.air.fork.messageId = "step-<idx>"`
+    /// while clicking the tail omits `_meta`.
+    #[test]
+    fn antigravity_parser_to_fork_request_pins_mid_thread_step_and_omits_tail() {
+        use crate::parsers::{
+            antigravity::{AntigravityParser, PlannerResponse, Step, UserInput},
+            AgentParser,
+        };
+        use prost::Message as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("agy-e2e.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+            [],
+        )
+        .unwrap();
+        let insert = |idx: i64, step: Step| {
+            conn.execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (?1, ?2)",
+                rusqlite::params![idx, step.encode_to_vec()],
+            )
+            .unwrap();
+        };
+        let user = |q: &str| Step {
+            user_input: Some(UserInput {
+                query: q.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let reply = |text: &str| Step {
+            planner_response: Some(PlannerResponse {
+                response: text.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        insert(0, user("first prompt"));
+        insert(10, reply("first reply"));
+        insert(11, user("second prompt"));
+        insert(22, reply("second reply"));
+        drop(conn);
+
+        let parser = AntigravityParser::with_base_dir(dir.path().to_path_buf());
+        let detail = parser.get_conversation("agy-e2e").unwrap();
+        let first_reply_id = &detail.turns[1].id;
+        let tail_reply_id = &detail.turns[3].id;
+
+        let mid = requested_fork_point(&detail.turns, first_reply_id, AgentType::Antigravity)
+            .unwrap()
+            .expect("first reply must produce a step fork point");
+        let wire = serde_json::to_value(build_fork_request(
+            &SessionId::new("agy-e2e"),
+            AgentType::Antigravity,
+            "/repo",
+            &[],
+            &ClaudeSessionOptions::new(true),
+            Some(&mid),
+        ))
+        .unwrap();
+        assert_eq!(
+            wire["_meta"],
+            serde_json::json!({"jetbrains": {"air": {"fork": {
+                "version": 1,
+                "messageId": "step-10",
+            }}}})
+        );
+
+        assert!(
+            requested_fork_point(&detail.turns, tail_reply_id, AgentType::Antigravity)
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Every other agent forks at the tail — advertising a fork point they do
@@ -956,7 +1164,11 @@ mod tests {
     #[test]
     fn other_agents_have_no_fork_point() {
         let turns = vec![turn("turn-1", TurnRole::Assistant, "hello", Some("msg_01"))];
-        for agent in [AgentType::Gemini, AgentType::Grok, AgentType::Custom("acme")] {
+        for agent in [
+            AgentType::Gemini,
+            AgentType::Grok,
+            AgentType::Custom("acme"),
+        ] {
             assert!(resolve_fork_point(&turns, "turn-1", agent).is_none());
         }
     }

@@ -11148,9 +11148,11 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // process `session/load`s parent and child each with its own
             // history, and the child's `trajectory_metadata_blob` has no field
             // 5, so the parser does not take it for a sub-agent (the link is a
-            // `parent_references` row it does not read). The request takes no
-            // fork point: every fork is of the whole conversation, so "fork
-            // from here" on an earlier reply forks at the tail. In
+            // `parent_references` row it does not read). In 1.5.25–1.5.26 the
+            // request took no fork point and always forked at the tail; from
+            // 1.5.27+ (verified live on 1.5.28) `agy acp` honours
+            // `_meta.jetbrains.air.fork.messageId = "step-<idx>"` via
+            // `ForkConversationAtStepIn` (older releases ignore unknown `_meta`). In
             // `accept-edits` the `tool_call_update` that settles each
             // permission, and the `request_permission` tool call, carry
             // `_meta.antigravity.autoReview` (`decision` approved / escalated,
