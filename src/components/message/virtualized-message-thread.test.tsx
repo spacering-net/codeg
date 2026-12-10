@@ -355,6 +355,36 @@ describe("VirtualizedMessageThread near the end", () => {
     await waitFor(() => expect(testState.keepMounted).toBeUndefined())
   })
 
+  it("keeps the last item mounted wherever the view is, when asked to", async () => {
+    const view = render(
+      <VirtualizedMessageThread items={items} {...props} keepLastMounted />
+    )
+    // Far from the end: only the last item.
+    expect(testState.keepMounted).toEqual([49])
+
+    // Near the end: the rows kept there, which run to the last item.
+    testState.scrollOffset = 4_500
+    testState.onScroll?.(4_500)
+    await waitFor(() =>
+      expect(testState.keepMounted).toEqual(
+        Array.from({ length: 13 }, (_, i) => 37 + i)
+      )
+    )
+
+    // Back up the list: the last item still, behind the loader row now.
+    testState.scrollOffset = 1_000
+    testState.onScroll?.(1_000)
+    view.rerender(
+      <VirtualizedMessageThread
+        items={items}
+        {...props}
+        keepLastMounted
+        hasOlder
+      />
+    )
+    await waitFor(() => expect(testState.keepMounted).toEqual([50]))
+  })
+
   it("holds rows only while the end is within a viewport of the view", () => {
     const view = {
       viewportSize: 500,

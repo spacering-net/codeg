@@ -15,12 +15,14 @@ use std::path::Path;
 
 use codeg_extension::api::folders::{
     Folder, FolderList, GetFolderParams, GitHead, GitHeadParams, GitStatusEntry, GitStatusParams,
-    GitStatusResult, ListFoldersParams,
+    GitStatusResult, ListFoldersParams, GIT_STATUS_MAX_ENTRIES,
 };
 use codeg_extension::{ExtError, ExtResult};
 
 use crate::app_error::{AppCommandError, AppErrorCode};
-use crate::commands::folders::{git_status as folder_git_status, resolve_git_head};
+use crate::commands::folders::{
+    git_status as folder_git_status, resolve_git_head, GitStatusEntry as FolderGitStatusEntry,
+};
 use crate::db::error::DbError;
 use crate::db::service::folder_service;
 use crate::extensions::gateway::MethodContext;
@@ -54,12 +56,15 @@ pub async fn get(cx: &MethodContext<'_>, params: GetFolderParams) -> ExtResult<F
     Ok(to_folder(load_folder(cx, id).await?))
 }
 
-/// `git/status`. The folder's working tree status (`git_status`).
+/// `git/status`. The folder's working tree status (`git_status`), at most
+/// [`GIT_STATUS_MAX_ENTRIES`] entries with `truncated` set when there were
+/// more: a full list of a huge untracked tree would be built only to be
+/// refused for the 4 MB message limit.
 ///
 /// A folder that is not a git work tree (no `.git` in its directory) is
-/// `{isRepo: false, entries: []}`, not an error. Errors: `invalid_params`,
-/// `not_found` (no such folder, or its directory is gone), `internal` (git
-/// could not run or failed).
+/// `{isRepo: false, entries: [], truncated: false}`, not an error. Errors:
+/// `invalid_params`, `not_found` (no such folder, or its directory is gone),
+/// `internal` (git could not run or failed).
 pub async fn git_status(
     cx: &MethodContext<'_>,
     params: GitStatusParams,
@@ -67,24 +72,34 @@ pub async fn git_status(
     let id = parse_id(&params.folder_id, "folderId")?;
     let folder = load_folder(cx, id).await?;
     match folder_git_status(folder.path.clone(), Some(false)).await {
-        Ok(entries) => Ok(GitStatusResult {
-            is_repo: true,
-            entries: entries
-                .into_iter()
-                .map(|entry| GitStatusEntry {
-                    path: entry.file,
-                    status: entry.status,
-                })
-                .collect(),
-        }),
+        Ok(entries) => Ok(capped_status(entries, GIT_STATUS_MAX_ENTRIES)),
         Err(err) if matches!(err.code, AppErrorCode::NotAGitRepository) => Ok(GitStatusResult {
             is_repo: false,
             entries: Vec::new(),
+            truncated: false,
         }),
         Err(err) if matches!(err.code, AppErrorCode::NotFound) => Err(ExtError::not_found(
             format!("folder {id}'s directory does not exist: {}", folder.path),
         )),
         Err(err) => Err(git_error("git/status", id, &folder.path, err)),
+    }
+}
+
+/// A repository's status on the wire: the first `max` entries, `truncated`
+/// when there were more.
+fn capped_status(entries: Vec<FolderGitStatusEntry>, max: usize) -> GitStatusResult {
+    let truncated = entries.len() > max;
+    GitStatusResult {
+        is_repo: true,
+        entries: entries
+            .into_iter()
+            .take(max)
+            .map(|entry| GitStatusEntry {
+                path: entry.file,
+                status: entry.status,
+            })
+            .collect(),
+        truncated,
     }
 }
 
@@ -339,6 +354,7 @@ mod tests {
         .await
         .expect("git/status");
         assert!(status.is_repo);
+        assert!(!status.truncated);
         assert!(
             status
                 .entries
@@ -371,6 +387,7 @@ mod tests {
         .expect("git/status of a plain directory");
         assert!(!status.is_repo);
         assert!(status.entries.is_empty());
+        assert!(!status.truncated);
 
         let missing = git_status(
             &cx,
@@ -381,6 +398,36 @@ mod tests {
         .await
         .expect_err("unknown folder");
         assert!(missing.is(ExtErrorCode::NotFound), "{missing:?}");
+    }
+
+    #[test]
+    fn methods_git_status_stops_at_the_cap() {
+        let entries = |count: usize| -> Vec<FolderGitStatusEntry> {
+            (0..count)
+                .map(|n| FolderGitStatusEntry {
+                    status: "??".to_owned(),
+                    file: format!("f{n}.txt"),
+                })
+                .collect()
+        };
+
+        let full = capped_status(entries(3), 3);
+        assert!(full.is_repo);
+        assert!(!full.truncated);
+        assert_eq!(full.entries.len(), 3);
+
+        let over = capped_status(entries(5), 3);
+        assert!(over.truncated);
+        let paths: Vec<&str> = over.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["f0.txt", "f1.txt", "f2.txt"]);
+        assert_eq!(over.entries[0].status, "??");
+
+        // The real cap keeps a typical list far under the 4 MB message limit.
+        let at_cap = capped_status(entries(GIT_STATUS_MAX_ENTRIES + 1), GIT_STATUS_MAX_ENTRIES);
+        assert!(at_cap.truncated);
+        assert_eq!(at_cap.entries.len(), GIT_STATUS_MAX_ENTRIES);
+        let bytes = serde_json::to_vec(&at_cap).expect("serialize").len();
+        assert!(bytes < 1024 * 1024, "{bytes} bytes");
     }
 
     #[tokio::test]

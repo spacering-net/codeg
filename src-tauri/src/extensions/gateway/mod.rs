@@ -211,7 +211,8 @@ impl CallLimits {
 fn db_bound(call: &HostCall) -> bool {
     matches!(
         call,
-        HostCall::ConversationsList(_)
+        HostCall::AgentsList(_)
+            | HostCall::ConversationsList(_)
             | HostCall::ConversationsGet(_)
             | HostCall::ConversationsMessages(_)
             | HostCall::FoldersList(_)
@@ -984,6 +985,12 @@ mod tests {
             frame: Some("frame-1".to_owned()),
             ..fx.call(activation)
         }
+    }
+
+    #[test]
+    fn gateway_agents_list_takes_a_db_slot() {
+        // Its known models are a DISTINCT over the whole conversation table.
+        assert!(db_bound(&HostCall::AgentsList(Default::default())));
     }
 
     #[test]

@@ -2277,6 +2277,10 @@
             "$ref": "#/$defs/NavBadgeUpdate"
           },
           "description": "Initial value of the navigation badge."
+        },
+        "hookScopedCalls": {
+          "type": "boolean",
+          "description": "API 1.4: the process tags every host API call made while one of its\nhook handlers runs with that `hook/run`'s id (the request's `hookRun`\nmember). Codeg then applies the hook rule to a call only while the\n`hook/run` it names is unanswered. Absent or `false` (an older SDK):\nevery call is held to the rule while any `hook/run` sent to the\nprocess is unanswered."
         }
       },
       "required": [
@@ -3276,6 +3280,17 @@
         },
         "params": {
           "description": "The params: an object; may be left out when the method takes none."
+        },
+        "hookRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "API 1.4, extension → host calls only: the `id` of the `hook/run`\nrequest this call is made on behalf of, when it is made while that\nhook's handler runs. Meaningful only from a process whose `initialize`\nanswer set `hookScopedCalls`: Codeg then holds a call to the hook rule\n(`crate::api`, \"When a method may be called\") only while the\n`hook/run` it names is unanswered, so a call made elsewhere in the\nprocess meanwhile (an event handler, a command) is not. A member of\nthe envelope rather than of `params`, so no method's params change."
         }
       },
       "required": [

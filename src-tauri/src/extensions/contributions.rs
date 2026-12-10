@@ -2471,6 +2471,7 @@ mod tests {
                 count: Some(2),
                 tone: None,
             }],
+            ..InitializeResult::default()
         };
 
         // A resident process handshakes before its activation is published:

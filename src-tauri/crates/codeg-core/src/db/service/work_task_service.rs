@@ -266,7 +266,61 @@ pub async fn list(
         .all(conn)
         .await?;
     let mut infos: Vec<WorkTaskInfo> = rows.into_iter().map(to_info).collect();
+    annotate_live(conn, &mut infos).await?;
+    Ok(infos)
+}
 
+/// One page of [`list`], in its order (`sort_order`, then id): the tasks
+/// after `after` (a `(sort_order, id)` key, exclusive), at most `limit`,
+/// archived ones only with `include_archived`. The extension gateway's
+/// `tasks/list` pages with this, so the cursor, the archive filter and the
+/// `LIMIT` are in the query and only the page's live tasks are looked up in
+/// the event log.
+pub async fn list_page(
+    conn: &DatabaseConnection,
+    folder_id: Option<i32>,
+    include_archived: bool,
+    after: Option<(i32, i32)>,
+    limit: u64,
+) -> Result<Vec<WorkTaskInfo>, DbError> {
+    let mut q = work_task::Entity::find()
+        .filter(work_task::Column::DeletedAt.is_null())
+        .inner_join(folder::Entity)
+        .filter(folder::Column::DeletedAt.is_null());
+    if let Some(fid) = folder_id {
+        q = q.filter(work_task::Column::FolderId.eq(fid));
+    }
+    if !include_archived {
+        q = q.filter(work_task::Column::ArchivedAt.is_null());
+    }
+    if let Some((sort_order, id)) = after {
+        q = q.filter(
+            Condition::any()
+                .add(work_task::Column::SortOrder.gt(sort_order))
+                .add(
+                    Condition::all()
+                        .add(work_task::Column::SortOrder.eq(sort_order))
+                        .add(work_task::Column::Id.gt(id)),
+                ),
+        );
+    }
+    let rows = q
+        .order_by_asc(work_task::Column::SortOrder)
+        .order_by_asc(work_task::Column::Id)
+        .limit(limit)
+        .all(conn)
+        .await?;
+    let mut infos: Vec<WorkTaskInfo> = rows.into_iter().map(to_info).collect();
+    annotate_live(conn, &mut infos).await?;
+    Ok(infos)
+}
+
+/// Stamps the live tasks among `infos` with what their cards say they are
+/// doing (`latest_progress`, `compacting`, `background_wait`).
+async fn annotate_live(
+    conn: &DatabaseConnection,
+    infos: &mut [WorkTaskInfo],
+) -> Result<(), DbError> {
     // What a live card says it is doing: the generation's latest
     // `agent_progress` milestone, and whether it is currently parked on a
     // pre-prompt context compaction. Both come from the same sweep.
@@ -383,7 +437,7 @@ pub async fn list(
                 _ => {}
             }
         }
-        for t in &mut infos {
+        for t in infos.iter_mut() {
             if let Some(m) = latest.get(&t.id) {
                 t.latest_progress = Some(m.clone());
             }
@@ -391,7 +445,7 @@ pub async fn list(
             t.background_wait = waiting.get(&t.id).cloned().flatten();
         }
     }
-    Ok(infos)
+    Ok(())
 }
 
 pub async fn get(conn: &DatabaseConnection, id: i32) -> Result<WorkTaskInfo, DbError> {

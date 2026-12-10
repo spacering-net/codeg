@@ -41,6 +41,9 @@ const MAX_SHOWN_LINES = 1000
 /** A waiting read that came back empty at once is not asked again sooner
  *  than this, so a backend that cannot wait does not get a busy loop. */
 const EMPTY_READ_PAUSE_MS = 1000
+/** While following, a failed read (the backend restarting, a dropped
+ *  connection) is tried again after this long. */
+const FAILED_READ_RETRY_MS = 3000
 
 function shows(filter: LogFilter, line: ExtensionLogLine): boolean {
   if (filter === "errors") return line.level === "error"
@@ -85,11 +88,14 @@ export function ExtensionLogsPanel({ instance }: ExtensionLogsPanelProps) {
   const nextRef = useRef(0)
 
   // Read what is there, then — while following — wait for more, one read
-  // after another, until the tab closes or following stops. A closed
-  // tab drops whatever its last read brings back.
+  // after another, until the tab closes or following stops. A closed tab
+  // (or following turned off) cancels the read in flight: in a browser a
+  // waiting read holds one of the few connections to the host for up to
+  // half a minute, and a few left behind stall every other call.
   useEffect(() => {
     let stopped = false
     let pause: number | null = null
+    const cancel = new AbortController()
     const sleep = (ms: number) =>
       new Promise<void>((resolve) => {
         pause = window.setTimeout(() => {
@@ -105,11 +111,16 @@ export function ExtensionLogsPanel({ instance }: ExtensionLogsPanelProps) {
           answer = await getExtensionLogs(
             instance,
             nextRef.current,
-            waiting ? MAX_LOG_WAIT_MS : null
+            waiting ? MAX_LOG_WAIT_MS : null,
+            cancel.signal
           )
         } catch (failure) {
-          if (!stopped) setError(extMessageOf(failure))
-          return
+          if (stopped) return
+          setError(extMessageOf(failure))
+          // Shown either way; while following, tried again after a pause.
+          if (!follow) return
+          await sleep(FAILED_READ_RETRY_MS)
+          continue
         }
         if (stopped) return
         nextRef.current = answer.next
@@ -128,6 +139,7 @@ export function ExtensionLogsPanel({ instance }: ExtensionLogsPanelProps) {
     void run()
     return () => {
       stopped = true
+      cancel.abort()
       if (pause !== null) window.clearTimeout(pause)
     }
   }, [instance, follow])

@@ -349,19 +349,21 @@ export async function checkExtensionUpdates(
 /**
  * 19. Log lines after `after` (`0` = the oldest kept). With `waitMs` (at
  * most {@link MAX_LOG_WAIT_MS}) the backend holds the answer until a line
- * arrives: "follow" is this in a loop.
+ * arrives: "follow" is this in a loop. `signal` cancels the read (in a
+ * browser, the request is aborted and its connection freed).
  */
 export async function getExtensionLogs(
   instance: InstanceId,
   after: number,
-  waitMs?: number | null
+  waitMs?: number | null,
+  signal?: AbortSignal
 ): Promise<LogsResponse> {
   const wait =
     waitMs == null ? null : Math.max(0, Math.min(waitMs, MAX_LOG_WAIT_MS))
   return getTransport().call<LogsResponse>(
     "extensions_logs",
     { instance, after, waitMs: wait },
-    wait == null ? undefined : { timeoutMs: wait + 15_000 }
+    { timeoutMs: wait == null ? undefined : wait + 15_000, signal }
   )
 }
 

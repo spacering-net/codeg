@@ -2131,6 +2131,79 @@ pub async fn list_all(
     Ok(summaries)
 }
 
+/// `updated_at` in whole milliseconds since the epoch, as SQL: the key
+/// `chrono::DateTime::timestamp_millis` gives the decoded row. SQLite's own
+/// millisecond functions round the fraction (`.1236` → 124) where chrono
+/// truncates it, so only the whole seconds come from `strftime` (exact: its
+/// rounding never crosses a second) and the milliseconds are read off the
+/// text — `YYYY-MM-DD?HH:MM:SS` then an optional `.fraction` at offset 20,
+/// as sqlx writes it — rounded to three digits after cutting the fraction to
+/// three, so a shorter fraction (`.5`) counts too.
+const UPDATED_MS_SQL: &str = "(CAST(strftime('%s', \"conversation\".\"updated_at\") AS INTEGER) * 1000 \
+     + CASE WHEN substr(\"conversation\".\"updated_at\", 20, 1) = '.' \
+     THEN CAST(ROUND(CAST(substr(\"conversation\".\"updated_at\", 20, 4) AS REAL) * 1000) AS INTEGER) \
+     ELSE 0 END)";
+
+/// One page of conversations, newest activity first: ordered by (`updated_at`
+/// in whole milliseconds, id), both descending, only the rows after `after`
+/// in that order (exclusive), at most `limit` of them. With `folder_id` the
+/// rows [`list_by_folder`] gives for that folder (every kind, children
+/// too); without, the rows [`list_all`] gives with no filters and no
+/// children (live folders only, no loop or personal rows).
+///
+/// The extension gateway's `conversations/list` pages with this: the cursor,
+/// the order and the `LIMIT` are in the query, and only the page's rows get
+/// their child counts and tags, where filling and sorting the whole table
+/// per page held one of the caller's few database permits for as long.
+#[codeg_macros::boxed_async]
+pub async fn list_page_by_activity(
+    conn: &DatabaseConnection,
+    folder_id: Option<i32>,
+    after: Option<(i64, i32)>,
+    limit: u64,
+) -> Result<Vec<DbConversationSummary>, DbError> {
+    use sea_orm::sea_query::{Expr, Query};
+
+    let mut query = conversation::Entity::find().filter(conversation::Column::DeletedAt.is_null());
+    query = match folder_id {
+        Some(folder_id) => query.filter(conversation::Column::FolderId.eq(folder_id)),
+        None => query
+            .filter(conversation::Column::Kind.ne(ConversationKind::Loop))
+            .filter(conversation::Column::Kind.ne(ConversationKind::Personal))
+            .filter(conversation::Column::ParentId.is_null())
+            .filter(
+                conversation::Column::FolderId.in_subquery(
+                    Query::select()
+                        .column(folder::Column::Id)
+                        .from(folder::Entity)
+                        .and_where(folder::Column::DeletedAt.is_null())
+                        .to_owned(),
+                ),
+            ),
+    };
+    if let Some((updated_ms, id)) = after {
+        query = query.filter(Expr::cust_with_values(
+            format!(
+                "({UPDATED_MS_SQL} < ? OR ({UPDATED_MS_SQL} = ? AND \"conversation\".\"id\" < ?))"
+            ),
+            [
+                sea_orm::Value::from(updated_ms),
+                sea_orm::Value::from(updated_ms),
+                sea_orm::Value::from(id),
+            ],
+        ));
+    }
+    let rows = query
+        .order_by_desc(Expr::cust(UPDATED_MS_SQL))
+        .order_by_desc(conversation::Column::Id)
+        .limit(limit)
+        .all(conn)
+        .await?;
+    let mut summaries: Vec<DbConversationSummary> = rows.into_iter().map(conv_to_summary).collect();
+    fill_summary_extras(conn, &mut summaries).await?;
+    Ok(summaries)
+}
+
 /// List the children of a single parent conversation — delegation sub-sessions
 /// and ask conversations alike — newest first (`created_at` DESC), matching
 /// the sidebar's newest-on-top ordering so a freshly-spawned sub-agent (or a
@@ -4569,6 +4642,110 @@ mod tests {
             !rows.iter().any(|r| r.title.as_deref() == Some("hide")),
             "loop row must be excluded"
         );
+    }
+
+    #[tokio::test]
+    async fn list_page_by_activity_pages_the_lists_in_millisecond_order() {
+        use chrono::TimeZone;
+        use sea_orm::sea_query::Expr;
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-page-a").await;
+        let other = seed_folder(&db, "/tmp/codeg-page-b").await;
+        let gone = seed_folder(&db, "/tmp/codeg-page-gone").await;
+        let set_updated = |id: i32, at: chrono::DateTime<Utc>| {
+            conversation::Entity::update_many()
+                .col_expr(conversation::Column::UpdatedAt, Expr::value(at))
+                .filter(conversation::Column::Id.eq(id))
+                .exec(&db.conn)
+        };
+        let second = Utc
+            .with_ymd_and_hms(2026, 12, 11, 10, 0, 0)
+            .single()
+            .expect("a time");
+        // Rows sharing a millisecond (one of them SQLite would round up into
+        // the next), whole seconds, and every offset twice so ids break ties.
+        let offsets_ns: [i64; 8] = [
+            0,
+            123_000_000,
+            123_456_789,
+            123_999_999,
+            124_000_000,
+            500_000_000,
+            999_999_999,
+            1_000_000_000,
+        ];
+        for (i, offset) in offsets_ns.iter().chain(offsets_ns.iter()).enumerate() {
+            let in_folder = if i % 3 == 0 { other } else { folder };
+            let row = create(&db.conn, in_folder, AgentType::ClaudeCode, None, None)
+                .await
+                .expect("row");
+            set_updated(row.id, second + chrono::Duration::nanoseconds(*offset))
+                .await
+                .expect("updated_at");
+        }
+        // Rows only one of the two lists shows, or neither.
+        let (parent, _child) = seed_parent_with_child(&db.conn, folder).await;
+        create_personal(&db.conn, folder, AgentType::ClaudeCode, None)
+            .await
+            .expect("personal");
+        let looped = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("loop");
+        let mut looped: conversation::ActiveModel = looped.into();
+        looped.kind = Set(ConversationKind::Loop);
+        looped.update(&db.conn).await.expect("loop kind");
+        let deleted = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("deleted");
+        soft_delete(&db.conn, deleted.id).await.expect("delete");
+        create(&db.conn, gone, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("in a deleted folder");
+        folder::Entity::update_many()
+            .col_expr(folder::Column::DeletedAt, Expr::value(Utc::now()))
+            .filter(folder::Column::Id.eq(gone))
+            .exec(&db.conn)
+            .await
+            .expect("delete the folder");
+
+        let key = |s: &DbConversationSummary| (s.updated_at.timestamp_millis(), s.id);
+        let sorted = |mut rows: Vec<DbConversationSummary>| {
+            rows.sort_by_key(|s| std::cmp::Reverse(key(s)));
+            rows.into_iter().map(|s| s.id).collect::<Vec<_>>()
+        };
+        for scope in [None, Some(folder)] {
+            let expected = match scope {
+                Some(folder) => sorted(
+                    list_by_folder(&db.conn, folder, None, None, None, None)
+                        .await
+                        .expect("list_by_folder"),
+                ),
+                None => sorted(
+                    list_all(&db.conn, None, None, None, None, None, false)
+                        .await
+                        .expect("list_all"),
+                ),
+            };
+            let mut paged = Vec::new();
+            let mut after = None;
+            loop {
+                let mut page = list_page_by_activity(&db.conn, scope, after, 4)
+                    .await
+                    .expect("page");
+                let more = page.len() > 3;
+                page.truncate(3);
+                if let Some(row) = page.iter().find(|s| s.id == parent) {
+                    assert_eq!(row.child_count, 1, "the page's extras are filled");
+                }
+                after = page.last().map(key);
+                paged.extend(page.into_iter().map(|s| s.id));
+                if !more {
+                    break;
+                }
+            }
+            assert_eq!(paged, expected, "scope {scope:?}");
+        }
     }
 
     // -- relocation (move to project / worktree re-parent) -------------------

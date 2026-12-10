@@ -56,7 +56,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useOptionalAuxPanelTabs } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { getOpenUrlOrigins, setOpenUrlOrigin } from "@/lib/extensions/api"
 import { EXT_ERROR_CODES } from "@/lib/extensions/errors"
@@ -148,7 +148,8 @@ export function useFrameWindowCalls(
 ): FrameWindowCalls {
   const t = useTranslations("extensions.FR")
   const route = useOptionalWorkbenchRoute()
-  const aux = useOptionalAuxPanelContext()
+  // The width-free part: a frame does not re-render on each drag step.
+  const aux = useOptionalAuxPanelTabs()
   // Read when a call comes in: the latest route and side panel.
   const openersRef = useRef<PanelOpeners>({ route, aux })
   useEffect(() => {

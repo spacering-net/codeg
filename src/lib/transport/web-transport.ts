@@ -165,6 +165,11 @@ export class WebTransport implements Transport {
     args?: Record<string, unknown>,
     options?: CallOptions
   ): Promise<T> {
+    // Cancelled before it was sent: nothing is sent.
+    const cancel = options?.signal
+    if (cancel?.aborted) {
+      throw cancel.reason ?? new DOMException("Aborted", "AbortError")
+    }
     const token = getToken()
     const controller = new AbortController()
     // Per-call override beats the transport-wide default. Used for
@@ -177,6 +182,9 @@ export class WebTransport implements Transport {
       () => controller.abort(),
       effectiveTimeoutMs
     )
+    // The caller's cancel aborts the same request.
+    const onCancel = () => controller.abort()
+    cancel?.addEventListener("abort", onCancel, { once: true })
     let res: Response
     try {
       res = await fetch(`${this.baseUrl}/api/${command}`, {
@@ -190,11 +198,15 @@ export class WebTransport implements Transport {
       })
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
+        if (cancel?.aborted) {
+          throw cancel.reason ?? new DOMException("Aborted", "AbortError")
+        }
         throw new Error("Request timed out")
       }
       throw err
     } finally {
       window.clearTimeout(timeout)
+      cancel?.removeEventListener("abort", onCancel)
     }
     if (res.status === 401) {
       // Definitive auth failure. Surface the unified unauthorized dialog

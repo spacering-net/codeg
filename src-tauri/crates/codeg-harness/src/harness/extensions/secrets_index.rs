@@ -316,7 +316,7 @@ pub use memory::MemorySecrets;
 #[cfg(any(test, feature = "test-utils"))]
 mod memory {
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use codeg_extension::ids::InstanceId;
@@ -332,6 +332,9 @@ mod memory {
         pub values: Mutex<BTreeMap<String, SecretValue>>,
         /// Fail every call with `Unavailable`.
         pub unreadable: AtomicBool,
+        /// How many times a value was read (`get`), as a keychain would be
+        /// asked.
+        pub reads: AtomicUsize,
     }
 
     impl MemorySecrets {
@@ -374,6 +377,7 @@ mod memory {
             store: SecretStore,
             key: &SettingKey,
         ) -> Result<Option<SecretValue>, SecretBackendError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             self.check()?;
             let values = self
                 .values

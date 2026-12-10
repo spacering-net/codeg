@@ -314,12 +314,19 @@ impl Observed {
 /// Whether a chain of `event` waits for Codeg's own start of the
 /// extensions (`boot`, plan §7.1): while what it starts is not known yet,
 /// always; then only while one of the extensions it starts that may take
-/// part in `event` (granted the hook's capability) has not shown up yet —
-/// neither noted as on its way to an activation (from there its switch is
-/// waited for, E2Efix5), nor starting, nor on the board. Read in the order
-/// an activation moves through them, so one that moves on in between is
-/// still seen. One that ends up not starting (refused by its check) is
-/// waited for until the start is through.
+/// part in `event` (granted the hook's capability, or for
+/// `session.open.before` declaring MCP servers or model tools) has not
+/// shown up yet — neither noted as on its way to an activation (from there
+/// its switch is waited for, E2Efix5), nor starting, nor on the board. One
+/// that brings MCP servers or model tools to a session launch is waited for
+/// until it is on the board, whether its switch is noted (the startup notes
+/// one for each) or its start in progress: a session launch takes in only
+/// published ones (`session::run` leaves an unpublished start's out), and
+/// neither the switch wait nor anything else in the chain waits for a start
+/// that has no handler to run. Read in the order an activation moves
+/// through them, so one that moves on in between is still seen. One that
+/// ends up not starting (refused by its check) is waited for until the
+/// start is through.
 pub(super) fn boot_waits(deps: &HookChainDeps, boot: &Boot, event: HookEvent) -> bool {
     let plan = match boot {
         Boot::Done => return false,
@@ -327,10 +334,14 @@ pub(super) fn boot_waits(deps: &HookChainDeps, boot: &Boot, event: HookEvent) ->
         Boot::Running(Some(plan)) => plan,
     };
     let capability = event.required_capability();
-    let expected: Vec<&InstanceId> = plan
+    let sessions = event == HookEvent::SessionOpenBefore;
+    // Each with whether it is waited for until published.
+    let expected: Vec<(&InstanceId, bool)> = plan
         .iter()
-        .filter(|(_, granted)| granted.contains(&capability))
-        .map(|(instance, _)| instance)
+        .filter(|(_, planned)| {
+            planned.granted.contains(&capability) || (sessions && planned.joins_sessions)
+        })
+        .map(|(instance, planned)| (instance, sessions && planned.joins_sessions))
         .collect();
     if expected.is_empty() {
         return false;
@@ -338,10 +349,11 @@ pub(super) fn boot_waits(deps: &HookChainDeps, boot: &Boot, event: HookEvent) ->
     let noted = (deps.switching.as_ref())();
     let starting = (deps.starting.as_ref())();
     let set = deps.activations.current();
-    expected.into_iter().any(|instance| {
-        !noted.iter().any(|switch| switch.instance == *instance)
-            && !starting.iter().any(|active| active.instance() == instance)
-            && set.get(instance).is_none()
+    expected.into_iter().any(|(instance, until_published)| {
+        set.get(instance).is_none()
+            && (until_published
+                || (!noted.iter().any(|switch| switch.instance == *instance)
+                    && !starting.iter().any(|active| active.instance() == instance)))
     })
 }
 

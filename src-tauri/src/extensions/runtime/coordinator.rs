@@ -100,6 +100,13 @@ use crate::web::event_bridge::{emit_event, EventEmitter};
 /// How often the idle reaper looks at the on-demand processes.
 const REAP_TICK: Duration = Duration::from_secs(30);
 
+/// In-flight items that do not keep an on-demand process from its idle
+/// reap: an MCP server or an agent of the extension runs in a process tree
+/// of its own (and needs nothing of the extension's process), held for a
+/// whole conversation. A reap leaves the activation published, so they go
+/// on running.
+const REAP_IGNORES: [InFlightKind; 2] = [InFlightKind::McpServer, InFlightKind::AgentProcess];
+
 /// How long a process must have run for its end to count as the first crash
 /// again rather than one more in a row: a resident extension that crashes
 /// now and then must not become `errored` on its fourth crash ever.
@@ -941,7 +948,9 @@ impl Coordinator {
     /// process group or Job) is killed now, without waiting for anything.
     pub fn kill_now(&self) -> usize {
         self.begin_shutdown();
-        self.deps.processes.kill_all()
+        // Closed first: a start past its checks cannot slip a process in
+        // after the kill pass.
+        self.deps.processes.close_and_kill_all()
     }
 
     /// What every stop since [`Coordinator::begin_shutdown`] did together
@@ -1897,7 +1906,8 @@ impl Coordinator {
     }
 
     /// Stops every on-demand process with nothing in flight (but its own
-    /// item: `in_flight <= 1`) that was not used for 5 minutes.
+    /// item: `in_flight <= 1`, MCP servers and agents not counted,
+    /// [`REAP_IGNORES`]) that was not used for 5 minutes.
     async fn reap_idle(&self) {
         let now = Instant::now();
         let candidates: Vec<(ActivationRef, u64, Instant)> = {
@@ -1920,7 +1930,7 @@ impl Coordinator {
                 .collect()
         };
         for (activation, serial, last_used) in candidates {
-            if self.deps.gate.in_flight(&activation) > 1 {
+            if self.deps.gate.in_flight_except(&activation, &REAP_IGNORES) > 1 {
                 self.touch(&activation);
                 continue;
             }
@@ -1933,7 +1943,7 @@ impl Coordinator {
     async fn reap(&self, activation: &ActivationRef, serial: u64) {
         let turn = self.turn(&activation.instance);
         let _turn = turn.lock().await;
-        if self.deps.gate.in_flight(activation) > 1 {
+        if self.deps.gate.in_flight_except(activation, &REAP_IGNORES) > 1 {
             return;
         }
         let taken = {
@@ -4145,6 +4155,20 @@ mod tests {
                 Ok::<(), ExtError>(())
             })
             .expect("commit");
+        // An MCP server and an agent of `idle` running the whole time: their
+        // own process trees, which do not keep it from its reap.
+        let held_apart: Vec<_> = [InFlightKind::McpServer, InFlightKind::AgentProcess]
+            .into_iter()
+            .map(|kind| {
+                h.gate
+                    .commit(
+                        std::slice::from_ref(&idle),
+                        kind,
+                        |_| Ok::<(), ExtError>(()),
+                    )
+                    .expect("commit")
+            })
+            .collect();
 
         tokio::time::advance(IDLE_RECYCLE_AFTER + REAP_TICK * 2).await;
         settle().await;
@@ -4159,6 +4183,7 @@ mod tests {
         assert!(!busy_process.has_exited(), "a call in flight: kept");
         assert!(h.gate.is_valid(&resident_one));
         drop(call);
+        drop(held_apart);
 
         background.cancel();
         for task in tasks {

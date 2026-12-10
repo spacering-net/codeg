@@ -69,7 +69,8 @@ use crate::platform_key::PlatformKey;
 use crate::settings::{check_setting_value, setting_references, SettingsProblem};
 use crate::text::{locale_eq, LocalizedText, APP_LOCALES};
 use crate::tree_hash::{
-    digest_tree, resolve_link_target, ExecutableBits, TreeDigest, TreeEntry, TreeHashError,
+    check_package_path, digest_tree, resolve_link_target, ExecutableBits, TreeDigest, TreeEntry,
+    TreeHashError,
 };
 
 use super::{
@@ -966,6 +967,16 @@ pub struct LoadedPackage {
     pub manifest: Manifest,
     /// Its tree: hash, entries, totals.
     pub digest: TreeDigest,
+    /// Warnings (no errors).
+    pub warnings: Vec<ManifestIssue>,
+}
+
+/// A linked development folder that passed the checks of
+/// [`load_linked_folder`] (no tree, no digest).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedFolder {
+    /// Its manifest.
+    pub manifest: Manifest,
     /// Warnings (no errors).
     pub warnings: Vec<ManifestIssue>,
 }
@@ -2904,7 +2915,7 @@ impl<'a> FileIndex<'a> {
     }
 }
 
-fn require_file(index: &FileIndex<'_>, report: &mut ValidationReport, pointer: &str, file: &str) {
+fn require_file(index: &Files<'_>, report: &mut ValidationReport, pointer: &str, file: &str) {
     match index.lookup(file) {
         FileLookup::File(_) => {}
         FileLookup::Directory => report.error(
@@ -2929,20 +2940,72 @@ pub fn validate_package(
     digest: &TreeDigest,
     rules: &PackageRules,
 ) -> ValidationReport {
+    let index = Files::Tree(FileIndex::new(digest));
+    let mut report = check_named_files(manifest, &index, rules);
+    if let Some(limits) = &rules.limits {
+        check_limits(manifest, digest, &index, limits, &mut report);
+    }
+    report
+}
+
+/// The package's files as [`require_file`] looks them up: from the package's
+/// tree, or straight from the disk (a linked development folder, see
+/// [`load_linked_folder`]).
+enum Files<'a> {
+    Tree(FileIndex<'a>),
+    Disk(&'a Path),
+}
+
+impl Files<'_> {
+    fn lookup(&self, path: &str) -> FileLookup {
+        match self {
+            Files::Tree(index) => index.lookup(path),
+            Files::Disk(root) => lookup_on_disk(root, path),
+        }
+    }
+}
+
+/// What is at the package path `path` under `root` on disk, links followed
+/// wherever they point (a linked folder runs as it is). A path that would
+/// leave `root` lexically (a valid manifest names none) is missing.
+fn lookup_on_disk(root: &Path, path: &str) -> FileLookup {
+    if path.is_empty() {
+        return FileLookup::Directory;
+    }
+    if check_package_path(path).is_err() {
+        return FileLookup::Missing;
+    }
+    let mut full = root.to_path_buf();
+    for segment in path.split('/') {
+        full.push(segment);
+    }
+    match fs::metadata(&full) {
+        Ok(meta) if meta.is_file() => FileLookup::File(meta.len()),
+        Ok(meta) if meta.is_dir() => FileLookup::Directory,
+        _ => FileLookup::Missing,
+    }
+}
+
+/// The files `manifest` names (icons, entry points, specs) exist in `index`
+/// as files, and a binary runtime has one for `rules.platform`.
+fn check_named_files(
+    manifest: &Manifest,
+    index: &Files<'_>,
+    rules: &PackageRules,
+) -> ValidationReport {
     let mut report = ValidationReport::default();
-    let index = FileIndex::new(digest);
 
     if let Some(file) = manifest.icon.as_ref().and_then(|icon| icon.file()) {
-        require_file(&index, &mut report, "/icon", file);
+        require_file(index, &mut report, "/icon", file);
     }
     match &manifest.runtime {
         Some(RuntimeSpec::Node { main, .. }) => {
-            require_file(&index, &mut report, "/runtime/main", main.as_str());
+            require_file(index, &mut report, "/runtime/main", main.as_str());
         }
         Some(RuntimeSpec::Binary { binary }) => {
             for (platform, path) in binary {
                 require_file(
-                    &index,
+                    index,
                     &mut report,
                     &format!("/runtime/binary/{platform}"),
                     path.as_str(),
@@ -2966,20 +3029,15 @@ pub fn validate_package(
     for (position, panel) in manifest.contributes.panels.iter().enumerate() {
         let base = format!("/contributes/panels/{position}");
         if let Some(entry) = &panel.entry {
-            require_file(
-                &index,
-                &mut report,
-                &format!("{base}/entry"),
-                entry.as_str(),
-            );
+            require_file(index, &mut report, &format!("{base}/entry"), entry.as_str());
         }
         if let Some(file) = panel.icon.as_ref().and_then(|icon| icon.file()) {
-            require_file(&index, &mut report, &format!("{base}/icon"), file);
+            require_file(index, &mut report, &format!("{base}/icon"), file);
         }
         for (action_index, action) in panel.actions.iter().enumerate() {
             if let Some(file) = action.icon.file() {
                 require_file(
-                    &index,
+                    index,
                     &mut report,
                     &format!("{base}/actions/{action_index}/icon"),
                     file,
@@ -2990,7 +3048,7 @@ pub fn validate_package(
     for (position, server) in manifest.contributes.mcp.iter().enumerate() {
         if let Some(path) = server.command.file() {
             require_file(
-                &index,
+                index,
                 &mut report,
                 &format!("/contributes/mcp/{position}/command"),
                 path.as_str(),
@@ -3000,12 +3058,12 @@ pub fn validate_package(
     for (position, agent) in manifest.contributes.agents.iter().enumerate() {
         let base = format!("/contributes/agents/{position}");
         if let Some(file) = agent.icon.as_ref().and_then(|icon| icon.file()) {
-            require_file(&index, &mut report, &format!("{base}/icon"), file);
+            require_file(index, &mut report, &format!("{base}/icon"), file);
         }
         if let AgentDistribution::Bundled(bundled) = &agent.distribution {
             if let Some(node) = &bundled.node {
                 require_file(
-                    &index,
+                    index,
                     &mut report,
                     &format!("{base}/distribution/bundled/node"),
                     node.as_str(),
@@ -3013,7 +3071,7 @@ pub fn validate_package(
             }
             for (platform, path) in &bundled.binary {
                 require_file(
-                    &index,
+                    index,
                     &mut report,
                     &format!("{base}/distribution/bundled/binary/{platform}"),
                     path.as_str(),
@@ -3036,7 +3094,7 @@ pub fn validate_package(
     for (position, template) in manifest.contributes.automation_templates.iter().enumerate() {
         if let Some(file) = template.icon.as_ref().and_then(|icon| icon.file()) {
             require_file(
-                &index,
+                index,
                 &mut report,
                 &format!("/contributes/automationTemplates/{position}/icon"),
                 file,
@@ -3048,7 +3106,7 @@ pub fn validate_package(
     for (position, item) in c.timeline_items.iter().enumerate() {
         if let Some(spec) = &item.spec {
             require_file(
-                &index,
+                index,
                 &mut report,
                 &format!("/contributes/timelineItems/{position}/spec"),
                 spec.as_str(),
@@ -3093,71 +3151,78 @@ pub fn validate_package(
     for (base, icon) in icons {
         if let Some(file) = icon.and_then(|icon| icon.file()) {
             require_file(
-                &index,
+                index,
                 &mut report,
                 &format!("/contributes/{base}/icon"),
                 file,
             );
         }
     }
+    report
+}
 
-    if let Some(limits) = &rules.limits {
-        if digest.bytes > limits.package_bytes {
-            report.error(
-                "",
-                ManifestProblem::PackageTooLarge {
-                    bytes: digest.bytes,
-                    limit: limits.package_bytes,
-                },
-            );
-        }
-        if digest.files > limits.files {
-            report.error(
-                "",
-                ManifestProblem::TooManyFiles {
-                    files: digest.files,
-                    limit: limits.files,
-                },
-            );
-        }
-        if let Some(RuntimeSpec::Binary { binary }) = &manifest.runtime {
-            for (platform, path) in binary {
-                if let FileLookup::File(bytes) = index.lookup(path.as_str()) {
-                    if bytes > limits.runtime_bytes {
-                        report.error(
-                            format!("/runtime/binary/{platform}"),
-                            ManifestProblem::RuntimeTooLarge {
-                                platform: *platform,
-                                bytes,
-                                limit: limits.runtime_bytes,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        for (position, panel) in manifest.contributes.panels.iter().enumerate() {
-            if panel.ui != PanelUi::Declarative {
-                continue;
-            }
-            let Some(entry) = &panel.entry else {
-                continue;
-            };
-            if let FileLookup::File(bytes) = index.lookup(entry.as_str()) {
-                if bytes > limits.panel_spec_bytes {
+/// The official channel's size limits, from the tree's totals.
+fn check_limits(
+    manifest: &Manifest,
+    digest: &TreeDigest,
+    index: &Files<'_>,
+    limits: &ExtensionLimits,
+    report: &mut ValidationReport,
+) {
+    if digest.bytes > limits.package_bytes {
+        report.error(
+            "",
+            ManifestProblem::PackageTooLarge {
+                bytes: digest.bytes,
+                limit: limits.package_bytes,
+            },
+        );
+    }
+    if digest.files > limits.files {
+        report.error(
+            "",
+            ManifestProblem::TooManyFiles {
+                files: digest.files,
+                limit: limits.files,
+            },
+        );
+    }
+    if let Some(RuntimeSpec::Binary { binary }) = &manifest.runtime {
+        for (platform, path) in binary {
+            if let FileLookup::File(bytes) = index.lookup(path.as_str()) {
+                if bytes > limits.runtime_bytes {
                     report.error(
-                        format!("/contributes/panels/{position}/entry"),
-                        ManifestProblem::PanelSpecTooLarge {
-                            panel: panel.id.as_str().to_owned(),
+                        format!("/runtime/binary/{platform}"),
+                        ManifestProblem::RuntimeTooLarge {
+                            platform: *platform,
                             bytes,
-                            limit: limits.panel_spec_bytes,
+                            limit: limits.runtime_bytes,
                         },
                     );
                 }
             }
         }
     }
-    report
+    for (position, panel) in manifest.contributes.panels.iter().enumerate() {
+        if panel.ui != PanelUi::Declarative {
+            continue;
+        }
+        let Some(entry) = &panel.entry else {
+            continue;
+        };
+        if let FileLookup::File(bytes) = index.lookup(entry.as_str()) {
+            if bytes > limits.panel_spec_bytes {
+                report.error(
+                    format!("/contributes/panels/{position}/entry"),
+                    ManifestProblem::PanelSpecTooLarge {
+                        panel: panel.id.as_str().to_owned(),
+                        bytes,
+                        limit: limits.panel_spec_bytes,
+                    },
+                );
+            }
+        }
+    }
 }
 
 /// Reads, parses and checks the package in `root`: manifest rules, tree and
@@ -3172,20 +3237,7 @@ pub fn load_package(
     host: &HostCompat,
     rules: &PackageRules,
 ) -> Result<LoadedPackage, ManifestError> {
-    let manifest_path = root.join(MANIFEST_FILE_NAME);
-    let bytes = match fs::read(&manifest_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(ManifestError::invalid("", ManifestProblem::ManifestMissing));
-        }
-        Err(source) => {
-            return Err(ManifestError::Io {
-                path: manifest_path,
-                source,
-            })
-        }
-    };
-    let manifest = parse_manifest(&bytes)?;
+    let manifest = read_package_manifest(root)?;
     let mut report = validate_manifest(&manifest, host);
     let digest = match digest_tree(root, executables) {
         Ok(digest) => digest,
@@ -3214,6 +3266,47 @@ pub fn load_package(
         digest,
         warnings,
     })
+}
+
+/// The manifest in the package root `root`, parsed (not yet validated).
+fn read_package_manifest(root: &Path) -> Result<Manifest, ManifestError> {
+    let manifest_path = root.join(MANIFEST_FILE_NAME);
+    let bytes = match fs::read(&manifest_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(ManifestError::invalid("", ManifestProblem::ManifestMissing));
+        }
+        Err(source) => {
+            return Err(ManifestError::Io {
+                path: manifest_path,
+                source,
+            })
+        }
+    };
+    parse_manifest(&bytes)
+}
+
+/// [`load_package`] for a linked development folder: the manifest read,
+/// parsed and checked, and every file it names looked up on disk (links
+/// followed wherever they point), without walking or hashing the tree. A
+/// link runs the folder as it is and records no content hash, so nothing
+/// needs the digest; the walk would read all of the folder (`node_modules`,
+/// `.git`) on every reload, and refuse the links out of the folder that a
+/// workspace package manager puts in `node_modules`. `rules.limits` is not
+/// applied (it needs the tree's totals). Blocking file I/O.
+///
+/// `Err(Invalid)` carries every issue found (warnings too); `Ok` carries the
+/// warnings.
+pub fn load_linked_folder(
+    root: &Path,
+    host: &HostCompat,
+    rules: &PackageRules,
+) -> Result<LoadedFolder, ManifestError> {
+    let manifest = read_package_manifest(root)?;
+    let mut report = validate_manifest(&manifest, host);
+    report.extend(check_named_files(&manifest, &Files::Disk(root), rules));
+    let warnings = report.into_result()?;
+    Ok(LoadedFolder { manifest, warnings })
 }
 
 #[cfg(test)]
@@ -4075,6 +4168,63 @@ mod tests {
         assert_eq!(loaded.manifest.id.as_str(), "acme.board");
         assert_eq!(loaded.digest.files, 1);
         assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    fn validate_load_linked_folder_checks_named_files_without_the_tree() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let manifest = with(
+            base(),
+            "runtime",
+            json!({ "node": ">=20", "main": "dist/index.js" }),
+        );
+        fs::write(
+            root.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest).expect("json"),
+        )
+        .expect("write");
+        let rules = PackageRules::self_installed();
+        // The entry file is missing: refused like a package.
+        let missing = load_linked_folder(root, &host(), &rules).expect_err("no entry");
+        assert!(missing.report().is_some_and(|report| report
+            .issues
+            .iter()
+            .any(|issue| matches!(issue.problem, ManifestProblem::FileMissing { .. }))));
+        fs::create_dir_all(root.join("dist")).expect("dist");
+        fs::write(root.join("dist/index.js"), b"x").expect("entry");
+        let loaded = load_linked_folder(root, &host(), &rules).expect("valid folder");
+        assert_eq!(loaded.manifest.id.as_str(), "acme.board");
+        assert!(loaded.warnings.is_empty());
+    }
+
+    /// A workspace package manager links `node_modules` entries out of the
+    /// folder: the package walk refuses that, a linked folder does not.
+    #[cfg(unix)]
+    #[test]
+    fn validate_load_linked_folder_accepts_links_out_of_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("outside");
+        fs::write(outside.path().join("lib.js"), b"y").expect("outside file");
+        let root = dir.path();
+        let manifest = with(
+            base(),
+            "runtime",
+            json!({ "node": ">=20", "main": "dist/index.js" }),
+        );
+        fs::write(
+            root.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest).expect("json"),
+        )
+        .expect("write");
+        fs::create_dir_all(root.join("dist")).expect("dist");
+        fs::write(root.join("dist/index.js"), b"x").expect("entry");
+        fs::create_dir_all(root.join("node_modules")).expect("node_modules");
+        std::os::unix::fs::symlink(outside.path(), root.join("node_modules/dep")).expect("link");
+        let rules = PackageRules::self_installed();
+        assert!(load_package(root, ExecutableBits::FromDisk, &host(), &rules).is_err());
+        let loaded = load_linked_folder(root, &host(), &rules).expect("the folder loads");
+        assert_eq!(loaded.manifest.id.as_str(), "acme.board");
     }
 
     /// `schema/samples/manifest-*.json` (shared with the SDK and SRN) are

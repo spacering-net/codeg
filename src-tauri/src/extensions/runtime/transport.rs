@@ -348,6 +348,8 @@ async fn run_handshake(
             "the extension's answer to initialize is malformed: {error}"
         ))
     })?;
+    // Before `initialized`: no call from the process has been let through.
+    connection.set_hook_scoped_calls(result.hook_scoped_calls);
     // A restart: whatever the crashed process's connection was delivering
     // has finished (its worker stops at close; this waits out a delivery in
     // progress). The lane is released again before the hook.
@@ -679,7 +681,10 @@ mod tests {
         assert!(f.transport.connection(&a1).is_none());
         ext.answer(
             &initialize["id"],
-            json!({ "handlers": { "commands": ["acme.board.refresh"] } }),
+            json!({
+                "handlers": { "commands": ["acme.board.refresh"] },
+                "hookScopedCalls": true
+            }),
         )
         .await;
         let initialized = ext.next().await;
@@ -693,6 +698,7 @@ mod tests {
             attached.initialize_result.handlers.commands,
             vec!["acme.board.refresh".to_owned()]
         );
+        assert!(attached.initialize_result.hook_scoped_calls);
         let connection = f.transport.connection(&a1).expect("registered");
         assert!(connection.is_open());
         // The handshake went out although the activation is not published.

@@ -65,6 +65,10 @@ pub struct GitStatusParams {
     pub folder_id: String,
 }
 
+/// Most entries `git/status` returns: about 1 MB at a typical path length,
+/// well under the 4 MB a protocol message may take.
+pub const GIT_STATUS_MAX_ENTRIES: usize = 10_000;
+
 /// Result of `git/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -72,8 +76,11 @@ pub struct GitStatusResult {
     /// Whether the folder is a git work tree. When `false`, `entries` is
     /// empty.
     pub is_repo: bool,
-    /// The changed and untracked files.
+    /// The changed and untracked files; at most 10,000 (see `truncated`).
     pub entries: Vec<GitStatusEntry>,
+    /// API 1.4: whether the work tree has more changed and untracked files
+    /// than the 10,000 in `entries` (the rest are left out).
+    pub truncated: bool,
 }
 
 /// One changed or untracked file.

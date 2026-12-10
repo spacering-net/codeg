@@ -327,6 +327,9 @@ export function UserTurnExtensionNotes({
   const extensionText = useExtensionText()
   const loadedExtensions = useExtensionsStore((s) => s.extensions)
   const { loadPromptOriginal } = useConversationRuntimeActions()
+  // Only references are selected: this runs on every update of the store
+  // (every streamed chunk) for every user message on screen. The turn's
+  // copies are looked up below, when the turn lists change.
   const view = useConversationRuntimeStore(
     useShallow((s) => {
       const session = s.byConversationId.get(conversationId)
@@ -334,9 +337,22 @@ export function UserTurnExtensionNotes({
         promptSenders: session?.promptSenders,
         promptSendIds: session?.promptSendIds,
         promptRewrites: session?.promptRewrites,
-        ...userTurnExtensionFieldsOf(session, turnId),
+        detail: session?.detail,
+        localTurns: session?.localTurns,
+        optimisticTurns: session?.optimisticTurns,
       }
     })
+  )
+  const { detail, localTurns, optimisticTurns } = view
+  const fields = useMemo(
+    () =>
+      userTurnExtensionFieldsOf(
+        localTurns && optimisticTurns
+          ? { detail: detail ?? null, localTurns, optimisticTurns }
+          : null,
+        turnId
+      ),
+    [detail, localTurns, optimisticTurns, turnId]
   )
   const name = (instance: InstanceId): string => {
     const extension = loadedExtensions.get(instance)
@@ -344,10 +360,10 @@ export function UserTurnExtensionNotes({
   }
   const mark = promptExtensionMarkOf(view, {
     id: turnId,
-    send_id: view.sendId,
+    send_id: fields.sendId,
   })
   const sendId = mark?.sendId ?? null
-  const appended = view.appended ?? []
+  const appended = fields.appended ?? []
   if (!(mark?.rewrittenBy && sendId) && appended.length === 0) return null
   return (
     <div className="mt-1 flex min-w-0 flex-col items-end gap-1 text-xs text-muted-foreground">

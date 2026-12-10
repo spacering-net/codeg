@@ -418,7 +418,7 @@ describe("iframe panel", () => {
       jsonrpc: "2.0",
       method: "frame/ready",
       params: {
-        api: { major: 1, minor: 3 },
+        api: { major: 1, minor: 4 },
         instance: "acme.jira",
         panel: "board",
         frameId: "f-1",

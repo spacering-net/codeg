@@ -35,7 +35,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use codeg_extension::api::logging::LogLevel;
@@ -741,6 +741,15 @@ struct Tracked {
 struct Shared {
     processes: Mutex<BTreeMap<u64, Tracked>>,
     exits: Mutex<Option<mpsc::UnboundedSender<ExitNotice>>>,
+    /// Set by [`ProcessSupervisor::close_and_kill_all`]: Codeg is exiting
+    /// now. A spawn holds it from its check through starting and
+    /// registering the process (taken before `processes`), so the kill pass
+    /// sees every process that started.
+    closed: Mutex<bool>,
+    /// Set first by [`ProcessSupervisor::close_and_kill_all`], without the
+    /// lock: a spawn that gets `closed` only after the kill pass gave up
+    /// waiting for it still finds Codeg exiting.
+    closing: AtomicBool,
 }
 
 /// Starts and ends extension processes and keeps the registry of every live
@@ -764,6 +773,8 @@ impl ProcessSupervisor {
             shared: Arc::new(Shared {
                 processes: Mutex::new(BTreeMap::new()),
                 exits: Mutex::new(None),
+                closed: Mutex::new(false),
+                closing: AtomicBool::new(false),
             }),
             next_serial: AtomicU64::new(1),
             backstop: codeg_extension::protocol::STOP_BUDGET,
@@ -785,6 +796,8 @@ impl ProcessSupervisor {
             shared: Arc::new(Shared {
                 processes: Mutex::new(BTreeMap::new()),
                 exits: Mutex::new(None),
+                closed: Mutex::new(false),
+                closing: AtomicBool::new(false),
             }),
             next_serial: AtomicU64::new(1),
             backstop,
@@ -849,6 +862,10 @@ impl ProcessSupervisor {
             .deps
             .gate
             .commit(deps, InFlightKind::ProcessSpawn, |ticket| {
+                let closed = lock(&self.shared.closed);
+                if *closed || self.shared.closing.load(Ordering::SeqCst) {
+                    return Err(ProcessError::Spawn("Codeg is exiting".to_owned()));
+                }
                 let started = self.start_root(command)?;
                 lock(&self.shared.processes).insert(
                     serial,
@@ -861,6 +878,7 @@ impl ProcessSupervisor {
                         stopping: Arc::clone(&stopping),
                     },
                 );
+                drop(closed);
                 Ok::<_, ProcessError>((started, ticket.cancellation().clone()))
             });
         let ((started, cancelled), guard) = match committed {
@@ -980,6 +998,24 @@ impl ProcessSupervisor {
         self.kill_where(|_, _| true)
     }
 
+    /// [`ProcessSupervisor::kill_all`], and nothing starts any more: a spawn
+    /// under way has either registered its process (killed here) or finds
+    /// the supervisor closed. The last resort of an exit path, so it never
+    /// waits long: a spawn stuck while starting its process (a slow mount)
+    /// is waited for at most [`EXIT_LOCK_WAIT`]; then what is registered is
+    /// killed all the same, and that one process may survive.
+    pub fn close_and_kill_all(&self) -> usize {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        match lock_within(&self.shared.closed, EXIT_LOCK_WAIT) {
+            Some(mut closed) => *closed = true,
+            None => tracing::warn!(
+                target: "codeg_lib::extensions::runtime",
+                "[extensions] an extension process start is stuck; killing the others without waiting for it"
+            ),
+        }
+        self.kill_all()
+    }
+
     /// Whether process `serial` is still registered (it has not exited).
     pub fn is_running(&self, serial: u64) -> bool {
         lock(&self.shared.processes).contains_key(&serial)
@@ -1093,6 +1129,27 @@ impl ProcessSupervisor {
             stdout: Box::new(stdout),
             stderr: stderr.map(|stderr| Box::new(stderr) as BoxedRead),
         })
+    }
+}
+
+/// How long an exit path's kill pass waits for a lock a start holds while
+/// it spawns ([`lock_within`]).
+pub(crate) const EXIT_LOCK_WAIT: Duration = Duration::from_millis(500);
+
+/// `mutex`, waited for at most `wait` (polled); `None` when its holder does
+/// not let go in time. For an exit path that must not hang on a spawn that
+/// stalls while holding it.
+pub(crate) fn lock_within<T>(mutex: &Mutex<T>, wait: Duration) -> Option<MutexGuard<'_, T>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => return None,
+        }
     }
 }
 
@@ -1688,8 +1745,12 @@ fn installed<T>(what: &str, listener: std::io::Result<T>) -> Option<T> {
 
 /// Fires `trigger` on `SIGTERM` and `SIGINT` (Unix), and on Ctrl+C, Ctrl+Break,
 /// console close, logoff and system shutdown (Windows,
-/// `tokio::signal::windows`). Runs until the trigger fires. The root crate's
-/// tokio has the `signal` feature (plan deltas D54).
+/// `tokio::signal::windows`). The root crate's tokio has the `signal` feature
+/// (plan deltas D54). Once the trigger fired (by a signal or otherwise) it
+/// keeps listening: the shutdown may take several seconds, and another
+/// signal meanwhile ends the process at once ([`exit_on_second_signal`]),
+/// after `kill_now` (synchronous: the extension host's `kill_now`, so no
+/// extension process or MCP server outlives the server).
 ///
 /// The listeners are installed before this returns (it must run inside a
 /// Tokio runtime), so a signal that arrives right after is not missed. One
@@ -1697,7 +1758,10 @@ fn installed<T>(what: &str, listener: std::io::Result<T>) -> Option<T> {
 ///
 /// The integrator starts it in `bin/codeg_server.rs` and turns the standalone
 /// stdin watchdog into `trigger.trigger(ExitCause::StdinClosed)`.
-pub fn listen_for_exit_signals(trigger: ExitTrigger) -> JoinHandle<()> {
+pub fn listen_for_exit_signals(
+    trigger: ExitTrigger,
+    kill_now: impl FnOnce() + Send + 'static,
+) -> JoinHandle<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -1705,15 +1769,23 @@ pub fn listen_for_exit_signals(trigger: ExitTrigger) -> JoinHandle<()> {
         let mut interrupt = installed("SIGINT", signal(SignalKind::interrupt()));
         tokio::spawn(async move {
             let cause = tokio::select! {
-                () = next_signal!(terminate) => ExitCause::Terminate,
-                () = next_signal!(interrupt) => ExitCause::Interrupt,
-                _ = trigger.fired() => return,
+                () = next_signal!(terminate) => Some(ExitCause::Terminate),
+                () = next_signal!(interrupt) => Some(ExitCause::Interrupt),
+                _ = trigger.fired() => None,
             };
-            tracing::info!(
-                target: "codeg_lib::extensions::runtime",
-                "[server] {cause:?} received; shutting down"
-            );
-            trigger.trigger(cause);
+            if let Some(cause) = cause {
+                tracing::info!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[server] {cause:?} received; shutting down"
+                );
+                trigger.trigger(cause);
+            }
+            // 128 + the signal's number, as a shell reports it.
+            let code = tokio::select! {
+                () = next_signal!(terminate) => 128 + 15,
+                () = next_signal!(interrupt) => 128 + 2,
+            };
+            exit_on_second_signal(code, kill_now);
         })
     }
     #[cfg(windows)]
@@ -1726,20 +1798,43 @@ pub fn listen_for_exit_signals(trigger: ExitTrigger) -> JoinHandle<()> {
         let mut shutdown = installed("system shutdown", windows::ctrl_shutdown());
         tokio::spawn(async move {
             let cause = tokio::select! {
-                () = next_signal!(ctrl_c) => ExitCause::Interrupt,
-                () = next_signal!(ctrl_break) => ExitCause::Interrupt,
-                () = next_signal!(close) => ExitCause::ConsoleClosed,
-                () = next_signal!(logoff) => ExitCause::ConsoleClosed,
-                () = next_signal!(shutdown) => ExitCause::ConsoleClosed,
-                _ = trigger.fired() => return,
+                () = next_signal!(ctrl_c) => Some(ExitCause::Interrupt),
+                () = next_signal!(ctrl_break) => Some(ExitCause::Interrupt),
+                () = next_signal!(close) => Some(ExitCause::ConsoleClosed),
+                () = next_signal!(logoff) => Some(ExitCause::ConsoleClosed),
+                () = next_signal!(shutdown) => Some(ExitCause::ConsoleClosed),
+                _ = trigger.fired() => None,
             };
-            tracing::info!(
-                target: "codeg_lib::extensions::runtime",
-                "[server] {cause:?} received; shutting down"
-            );
-            trigger.trigger(cause);
+            if let Some(cause) = cause {
+                tracing::info!(
+                    target: "codeg_lib::extensions::runtime",
+                    "[server] {cause:?} received; shutting down"
+                );
+                trigger.trigger(cause);
+            }
+            tokio::select! {
+                () = next_signal!(ctrl_c) => {}
+                () = next_signal!(ctrl_break) => {}
+                () = next_signal!(close) => {}
+                () = next_signal!(logoff) => {}
+                () = next_signal!(shutdown) => {}
+            }
+            // STATUS_CONTROL_C_EXIT, what a process ended by Ctrl+C reports.
+            exit_on_second_signal(0xC000_013A_u32 as i32, kill_now);
         })
     }
+}
+
+/// Ends the process now with `code`, after `kill_now`: a signal came while
+/// the shutdown [`listen_for_exit_signals`] started was still running (the
+/// user pressed Ctrl+C again).
+fn exit_on_second_signal(code: i32, kill_now: impl FnOnce()) -> ! {
+    tracing::warn!(
+        target: "codeg_lib::extensions::runtime",
+        "[server] another signal received during the shutdown; killing what is left and exiting now"
+    );
+    kill_now();
+    std::process::exit(code)
 }
 
 /// What the server's shutdown did.
@@ -2539,6 +2634,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_process_close_and_kill_all_ends_what_runs_and_starts_nothing() {
+        let gate = Arc::new(RevocationGate::new());
+        let logs = ExtensionLogs::new();
+        let processes = supervisor(&gate, &logs);
+        let a1 = activation("acme.board", "a1");
+        published(&gate, &a1);
+        let attachment = processes.spawn(&a1, &sleeper()).expect("spawn");
+
+        assert_eq!(processes.close_and_kill_all(), 1);
+        tokio::time::timeout(PATIENCE, attachment.exited)
+            .await
+            .expect("the exit is reported")
+            .expect("an exit");
+        let error = processes
+            .spawn(&a1, &sleeper())
+            .expect_err("closed: nothing starts");
+        assert!(matches!(error, ProcessError::Spawn(_)), "{error:?}");
+        assert!(processes.running().is_empty());
+        assert_eq!(gate.in_flight(&a1), 0);
+    }
+
+    #[test]
+    fn runtime_process_lock_within_gives_up_on_a_stuck_holder() {
+        let mutex = Mutex::new(false);
+        let held = mutex.lock().expect("lock");
+        let began = Instant::now();
+        assert!(lock_within(&mutex, Duration::from_millis(50)).is_none());
+        assert!(began.elapsed() >= Duration::from_millis(50));
+        drop(held);
+        assert!(lock_within(&mutex, Duration::from_millis(50)).is_some());
+    }
+
+    #[tokio::test]
     async fn runtime_process_revocation_ends_the_whole_group() {
         let gate = Arc::new(RevocationGate::new());
         let logs = ExtensionLogs::new();
@@ -2896,7 +3024,7 @@ mod tests {
     async fn runtime_exit_signal_sigterm_fires_the_trigger() {
         let trigger = ExitTrigger::new();
         // Installed before it returns: the signal below cannot come early.
-        let listener = listen_for_exit_signals(trigger.clone());
+        let listener = listen_for_exit_signals(trigger.clone(), || {});
         let status = std::process::Command::new("kill")
             .arg("-TERM")
             .arg(std::process::id().to_string())
@@ -2907,10 +3035,11 @@ mod tests {
             .await
             .expect("the trigger fires");
         assert_eq!(cause, ExitCause::Terminate);
-        tokio::time::timeout(PATIENCE, listener)
-            .await
-            .expect("the listener ends")
-            .expect("the listener task");
+        // It keeps listening through the shutdown: a second signal would end
+        // the process (not sent here: it would end the test run).
+        tokio::task::yield_now().await;
+        assert!(!listener.is_finished());
+        listener.abort();
     }
 
     #[tokio::test]

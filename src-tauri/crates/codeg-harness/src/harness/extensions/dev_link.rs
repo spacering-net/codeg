@@ -33,9 +33,8 @@ use codeg_extension::cli_wire::{DevLinkResponse, DevUnlinkResponse, ExtensionPre
 use codeg_extension::grants::{diff_grants, grants_sha256, GrantDiff, GrantSet};
 use codeg_extension::ids::{ActivationRef, ConsentSha256, ExtensionId, InstanceId, LinkGeneration};
 use codeg_extension::install::{now_ms, DevLinkRecord, SettingsBinding, SourceError, StopIntent};
-use codeg_extension::manifest::{load_package, HostCompat, LoadedPackage, Manifest, PackageRules};
+use codeg_extension::manifest::{load_linked_folder, HostCompat, Manifest, PackageRules};
 use codeg_extension::runtime::{DevLinkReloadRequest, RevokeReason, SwitchEnd};
-use codeg_extension::tree_hash::ExecutableBits;
 use tokio::sync::mpsc;
 
 use super::eligibility;
@@ -245,16 +244,15 @@ fn mark_reloaded(ctx: &Arc<ExtensionsCtx>, id: &ExtensionId) {
     }
 }
 
-/// Reads and checks the folder as a package (execute bits from disk, no
-/// size limits). Blocking.
-pub fn inspect_folder(host: &HostCompat, path: &Path) -> Result<LoadedPackage, InstallError> {
-    load_package(
-        path,
-        ExecutableBits::FromDisk,
-        host,
-        &PackageRules::self_installed(),
-    )
-    .map_err(|error| InstallError::from(SourceError::Manifest(error)))
+/// Reads and checks the folder as a package: its manifest, and every file
+/// the manifest names (no size limits). The folder is neither walked nor
+/// hashed (`load_linked_folder`): a link records no content hash, and its
+/// folder holds `node_modules`, `.git` and links out of it (a workspace's
+/// packages) that are read on every reload otherwise. Blocking.
+pub fn inspect_folder(host: &HostCompat, path: &Path) -> Result<Manifest, InstallError> {
+    load_linked_folder(path, host, &PackageRules::self_installed())
+        .map(|loaded| loaded.manifest)
+        .map_err(|error| InstallError::from(SourceError::Manifest(error)))
 }
 
 /// What the user is asked to trust when linking `folder`.
@@ -309,8 +307,7 @@ pub async fn link(
     let folder = checked_folder(path)?;
     let host = ctx.host.clone();
     let inspected = folder.clone();
-    let package = store::off_thread(move || inspect_folder(&host, &inspected)).await?;
-    let manifest = package.manifest;
+    let manifest = store::off_thread(move || inspect_folder(&host, &inspected)).await?;
     let id = manifest.id.clone();
     let grants = manifest.grants();
     let fingerprint = grants_sha256(&grants);
@@ -699,17 +696,14 @@ pub async fn handle_reload(
     // Why the link stays stopped goes into its log too (E2E-A L1): `dev`
     // follows that log, and the runtime only saw a reload's stop.
     let tell = |message: &str| ctx.lifecycle.host_log(&instance, LogLevel::Warn, message);
-    let package = match inspected {
-        Ok(package) if package.manifest.id == id => package,
-        Ok(package) => {
+    let manifest = match inspected {
+        Ok(manifest) if manifest.id == id => manifest,
+        Ok(manifest) => {
             // The reload failed: the drain settled the switch as failed, so
             // a hook chain that waited for the new start applies the
             // extension's `onError` (E2Efix5).
             transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
-            let message = format!(
-                "the linked folder now holds {}, not {id}",
-                package.manifest.id
-            );
+            let message = format!("the linked folder now holds {}, not {id}", manifest.id);
             tell(&format!("stopped: {message}"));
             transition::announce(ctx, Some(&instance));
             return Ok(stopped(message));
@@ -724,7 +718,7 @@ pub async fn handle_reload(
             return Ok(stopped(message));
         }
     };
-    let grants = package.manifest.grants();
+    let grants = manifest.grants();
     if let Some(changes) = eligibility::dev_grant_change(link.confirmed_grants.as_ref(), &grants) {
         transition::drain_logged(ctx, &lease, RevokeReason::Reloaded).await;
         // Waiting for the user's confirmation, like a refused eligibility

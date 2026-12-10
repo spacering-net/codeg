@@ -1,10 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   SidebarProvider,
   resolveSidebarMinWidth,
+  useOptionalSidebarToggle,
   useSidebarContext,
+  type SidebarToggleValue,
 } from "./sidebar-context"
 
 const env = vi.hoisted(() => ({
@@ -94,5 +96,52 @@ describe("sidebar minimum width", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "wide" }))
     expect(probe.width()).toBe(900)
+  })
+})
+
+/** Reports each render's width-free context value. */
+function ToggleProbe({
+  onRender,
+}: {
+  onRender: (value: SidebarToggleValue | null) => void
+}) {
+  onRender(useOptionalSidebarToggle())
+  return null
+}
+
+describe("the sidebar's width-free context", () => {
+  beforeEach(() => {
+    localStorage.clear()
+    env.desktop = true
+    env.platform = "macos"
+  })
+
+  it("does not change while the sidebar is resized, only when it opens or closes", () => {
+    let renders = 0
+    const seen: { value: SidebarToggleValue | null } = { value: null }
+    const onRender = (value: SidebarToggleValue | null) => {
+      renders += 1
+      seen.value = value
+    }
+    render(
+      <SidebarProvider>
+        <Probe />
+        <ToggleProbe onRender={onRender} />
+      </SidebarProvider>
+    )
+    const before = renders
+    const probe = screen.getByTestId("probe")
+
+    // Every drag step sets the width: the width-free consumer stays put.
+    fireEvent.click(screen.getByRole("button", { name: "wide" }))
+    expect(Number(probe.dataset.width)).toBe(900)
+    fireEvent.click(screen.getByRole("button", { name: "narrow" }))
+    expect(renders).toBe(before)
+
+    // Opening or closing is what it is for.
+    expect(seen.value?.isOpen).toBe(true)
+    act(() => seen.value?.toggle())
+    expect(seen.value?.isOpen).toBe(false)
+    expect(renders).toBe(before + 1)
   })
 })

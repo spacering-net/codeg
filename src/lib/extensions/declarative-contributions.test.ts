@@ -393,6 +393,13 @@ describe("declarative contributions", () => {
     expect(result.current.map((message) => message.id)).toEqual([
       "ext:acme.dusk:explain",
     ])
+    // A live push (a status bar count) leaves the declarations as they are:
+    // the same list, not made again.
+    const before = result.current
+    act(() => {
+      useExtensionsStore.setState({ statusBars: new Map(), seq: 99 })
+    })
+    expect(result.current).toBe(before)
     act(() => {
       useExtensionsStore.setState({ extensions: new Map() })
     })

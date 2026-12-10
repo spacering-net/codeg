@@ -34,6 +34,7 @@ vi.mock("@/contexts/workspace-context", () => ({
 vi.mock("@/contexts/aux-panel-context", () => ({
   useAuxPanelContext: () => ({ revealInFileTree: vi.fn() }),
   useOptionalAuxPanelContext: () => null,
+  useOptionalAuxPanelTabs: () => null,
 }))
 
 vi.mock("@/contexts/active-folder-context", () => ({

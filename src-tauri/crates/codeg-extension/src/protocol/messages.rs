@@ -115,6 +115,14 @@ pub struct InitializeResult {
     /// Initial value of the navigation badge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nav_badges: Vec<NavBadgeUpdate>,
+    /// API 1.4: the process tags every host API call made while one of its
+    /// hook handlers runs with that `hook/run`'s id (the request's `hookRun`
+    /// member). Codeg then applies the hook rule to a call only while the
+    /// `hook/run` it names is unanswered. Absent or `false` (an older SDK):
+    /// every call is held to the rule while any `hook/run` sent to the
+    /// process is unanswered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hook_scoped_calls: bool,
 }
 
 /// What a process has handlers for. Each list holds ids its manifest
@@ -474,6 +482,16 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&minimal).expect("serialize"),
             json!({ "handlers": {} })
+        );
+        assert!(!minimal.hook_scoped_calls);
+
+        let scoped: InitializeResult =
+            serde_json::from_value(json!({ "handlers": {}, "hookScopedCalls": true }))
+                .expect("deserialize");
+        assert!(scoped.hook_scoped_calls);
+        assert_eq!(
+            serde_json::to_value(&scoped).expect("serialize")["hookScopedCalls"],
+            json!(true)
         );
     }
 

@@ -35,7 +35,7 @@ use crate::harness::types::Installed;
 use crate::harness::updates::ExtensionUpdates;
 
 use super::install;
-use super::sources::index::version_spec as index_version_spec;
+use super::sources::index::{in_one_check_round, version_spec as index_version_spec};
 use super::srn_status::{self, SrnAnswer};
 use super::transition::hold;
 use super::{store, ExtensionInstaller, ExtensionsCtx, InstallError};
@@ -87,11 +87,25 @@ impl CheckedUpdate {
     }
 }
 
-fn remember(ctx: &Arc<ExtensionsCtx>, checked: Vec<CheckedUpdate>) {
+/// Keeps `checked`; returns the ids whose row now says something else than
+/// the remembered check of the same install did (or that had none): what
+/// it found, or why it failed (the time of the check does not count).
+fn remember(ctx: &Arc<ExtensionsCtx>, checked: Vec<CheckedUpdate>) -> Vec<ExtensionId> {
     let mut results = hold(&ctx.updates.results);
+    let mut changed = Vec::new();
     for entry in checked {
+        let same = results.get(&entry.row.id).is_some_and(|last| {
+            last.content_sha256 == entry.content_sha256
+                && last.source == entry.source
+                && last.row.check == entry.row.check
+                && last.row.error == entry.row.error
+        });
+        if !same {
+            changed.push(entry.row.id.clone());
+        }
         results.insert(entry.row.id.clone(), entry);
     }
+    changed
 }
 
 /// The remembered check of `record`, when it was about the install `record`
@@ -144,16 +158,18 @@ async fn check_one(ctx: &Arc<ExtensionsCtx>, record: &InstallRecord) -> Extensio
 }
 
 /// [`check_one`] of each of `records`, at most [`CHECKS_AT_ONCE`] at a
-/// time; the results in the order of `records`.
+/// time; the results in the order of `records`. One round: the installs
+/// from the same index share one fetch of it
+/// (`sources::index::in_one_check_round`).
 async fn check_all(ctx: &Arc<ExtensionsCtx>, records: Vec<InstallRecord>) -> Vec<CheckedUpdate> {
-    stream::iter(records)
+    let checks = stream::iter(records)
         .map(|record| async move {
             let row = check_one(ctx, &record).await;
             CheckedUpdate::of(&record, row)
         })
         .buffered(CHECKS_AT_ONCE)
-        .collect()
-        .await
+        .collect::<Vec<_>>();
+    in_one_check_round(checks).await
 }
 
 /// Checks one installed extension, or every one, now; remembers and
@@ -219,7 +235,11 @@ pub(super) async fn check_self_installed(ctx: &Arc<ExtensionsCtx>) {
             .collect()
     };
     let checked = check_all(ctx, due).await;
-    remember(ctx, checked);
+    // Nobody asked and waits for these rows: the interface hears which
+    // changed, as it does of the official answers (`srn_status::announce`).
+    for id in remember(ctx, checked) {
+        srn_status::announce_row(ctx, &id);
+    }
 }
 
 /// The remembered results, without checking.
@@ -762,6 +782,55 @@ mod tests {
             listed_update(&kit, "acme.board").await,
             Some(UpdateCheck::UpToDate)
         );
+    }
+
+    #[tokio::test]
+    async fn update_scheduled_check_announces_only_changed_rows() {
+        let kit = Kit::new().await;
+        let tag = npm_spec("@acme/board", NpmSelector::default());
+        let dir = package(&kit, "board", "acme.board", "1.2.0");
+        npm_install(&kit, &dir, &tag, "1.2.0").await;
+        let announced = |events: &mut _| {
+            crate::harness::test_support::drain(events)
+                .iter()
+                .filter(|(channel, payload)| {
+                    channel == codeg_extension::contrib::INSTALLS_CHANGED_EVENT
+                        && payload == &serde_json::json!({ "instance": "acme.board" })
+                })
+                .count()
+        };
+
+        // The first result is news.
+        let mut events = kit.events.subscribe();
+        check_self_installed(&kit.ctx).await;
+        assert_eq!(announced(&mut events), 1);
+
+        // Due again with the same answer: nothing to tell.
+        hold(&kit.ctx.updates.results)
+            .get_mut(&id("acme.board"))
+            .expect("remembered")
+            .row
+            .checked_at_ms = 0;
+        let mut events = kit.events.subscribe();
+        check_self_installed(&kit.ctx).await;
+        assert_eq!(announced(&mut events), 0);
+
+        // A newer version now: announced.
+        kit.sources.set_update(
+            &tag,
+            UpdateCheck::Available {
+                version: Some(PackageVersion::new(1, 3, 0)),
+                resolved: Box::new(npm_resolved("@acme/board", "1.3.0")),
+            },
+        );
+        hold(&kit.ctx.updates.results)
+            .get_mut(&id("acme.board"))
+            .expect("remembered")
+            .row
+            .checked_at_ms = 0;
+        let mut events = kit.events.subscribe();
+        check_self_installed(&kit.ctx).await;
+        assert_eq!(announced(&mut events), 1);
     }
 
     #[tokio::test]

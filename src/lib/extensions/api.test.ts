@@ -315,6 +315,15 @@ describe("extension commands", () => {
     expect(call?.options?.timeoutMs).toBeGreaterThan(api.MAX_LOG_WAIT_MS)
   })
 
+  it("hands a log read's cancel signal to the transport", async () => {
+    backend.answer("extensions_logs", null)
+    const controller = new AbortController()
+    await api.getExtensionLogs("acme.jira", 7, 1_000, controller.signal)
+    expect(backend.lastCall("extensions_logs")?.options?.signal).toBe(
+      controller.signal
+    )
+  })
+
   it("passes a rejection through unchanged", async () => {
     const error = { code: "not_found", message: "no such extension" }
     backend.fail("extensions_get", error)

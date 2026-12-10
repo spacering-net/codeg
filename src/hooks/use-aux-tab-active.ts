@@ -1,6 +1,6 @@
 "use client"
 
-import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useOptionalAuxPanelTabs } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 
 /**
@@ -21,7 +21,8 @@ import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
  * (`ext:<instance>:<panel>`), which is a plain string where it comes from.
  */
 export function useAuxTabActive(tab: string): boolean {
-  const panel = useOptionalAuxPanelContext()
+  // Not the full panel context: its width changes on every drag step.
+  const panel = useOptionalAuxPanelTabs()
   const route = useOptionalWorkbenchRoute()
   if (!panel) return true
   return (

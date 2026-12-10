@@ -90,6 +90,12 @@ const BUS_QUEUE_CAPACITY: usize = 1024;
 /// writer had no room for (its frame queue is full).
 const BUSY_RETRY: Duration = Duration::from_millis(50);
 
+/// How long one git call of the backend event projector may take (a lock
+/// held by another git, a slow disk): the projector completes one event at a
+/// time, so a git that hangs would hold up every task and conversation event
+/// behind it until the queue drops them. Past it the call counts as failed.
+const GIT_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// How many recent `automation.run.started` run ids are remembered to drop
 /// the engine's second report of the same run.
 const RECENT_RUN_STARTS: usize = 512;
@@ -144,6 +150,11 @@ pub struct EventProjection {
     /// never logs itself: a blocked log writer must not stall an emitter
     /// holding its own locks).
     backend_overflow_unlogged: AtomicBool,
+    /// Bus items lost so far (the bus lagged, or the bus task's queue was
+    /// full). A lost item may have been a `Linked`, so a session cached as
+    /// having no conversation is trusted only while this has not moved
+    /// ([`SessionMeta::unlinked_as_of`]).
+    bus_gaps: AtomicU64,
     /// The delivery queues, by instance.
     queues: Mutex<HashMap<InstanceId, Arc<InstanceQueue>>>,
     /// Run ids whose `automation.run.started` was already projected.
@@ -161,6 +172,7 @@ impl EventProjection {
             backend_drops: AtomicU64::new(0),
             backend_overflows: AtomicU64::new(0),
             backend_overflow_unlogged: AtomicBool::new(false),
+            bus_gaps: AtomicU64::new(0),
             queues: Mutex::new(HashMap::new()),
             recent_run_starts: Mutex::new(VecDeque::new()),
         })
@@ -959,6 +971,7 @@ impl EventProjection {
             let envelope = match received {
                 Ok(envelope) => envelope,
                 Err(RecvError::Lagged(missed)) => {
+                    self.bus_gaps.fetch_add(1, Ordering::Relaxed);
                     if let Some(summary) = lag.record(missed) {
                         tracing::warn!(
                             target: "codeg_lib::extensions::events",
@@ -980,6 +993,7 @@ impl EventProjection {
                 match tx.try_send(item) {
                     Ok(()) => overflowing = false,
                     Err(TrySendError::Full(_)) => {
+                        self.bus_gaps.fetch_add(1, Ordering::Relaxed);
                         if !overflowing {
                             overflowing = true;
                             tracing::warn!(
@@ -1111,6 +1125,7 @@ impl EventProjection {
                     let meta = sessions.entry(connection_id).or_default();
                     meta.conversation_id = Some(conversation_id);
                     meta.folder_id = Some(folder_id);
+                    meta.unlinked_as_of = None;
                 }
                 BusItem::Closed { connection_id } => {
                     sessions.remove(&connection_id);
@@ -1171,21 +1186,33 @@ impl EventProjection {
     /// The session fields of `connection_id`: the cached ones when complete,
     /// else read from the live state (and cached), else whatever the cache
     /// has.
+    ///
+    /// A connection read with no conversation (an IM or `codeg-cli run`
+    /// session, which never gets one, or one not linked yet) counts as
+    /// complete until a `Linked` for it arrives: only linking gives the state
+    /// a conversation, and reading it locks the manager's connection map, on
+    /// every tool update of such a session otherwise. Unless the bus lost an
+    /// item since (it may have been that `Linked`): then it is read again.
     async fn session_meta(
         &self,
         sessions: &mut HashMap<String, SessionMeta>,
         connection_id: &str,
     ) -> Option<SessionMeta> {
+        let gaps = self.bus_gaps.load(Ordering::Relaxed);
         let cached = sessions.get(connection_id).cloned();
-        let complete = cached
-            .as_ref()
-            .is_some_and(|meta| meta.agent.is_some() && meta.conversation_id.is_some());
+        let complete = cached.as_ref().is_some_and(|meta| {
+            meta.agent.is_some()
+                && (meta.conversation_id.is_some() || meta.unlinked_as_of == Some(gaps))
+        });
         if complete {
             return cached;
         }
         match self.read_session(connection_id).await {
             Some(read) => {
-                let merged = read.merged_with(cached.as_ref());
+                let mut merged = read.merged_with(cached.as_ref());
+                if merged.conversation_id.is_none() {
+                    merged.unlinked_as_of = Some(gaps);
+                }
                 if sessions.len() >= MAX_SESSION_CACHE {
                     sessions.clear();
                 }
@@ -1232,6 +1259,7 @@ impl EventProjection {
             } else {
                 crate::acp::ext_launch::launch_origin(&state.owner_window_label)
             }),
+            unlinked_as_of: None,
         })
     }
 
@@ -1642,6 +1670,10 @@ struct SessionMeta {
     /// The agent's id (`claude_code`, `custom:…`).
     agent: Option<String>,
     origin: Option<Origin>,
+    /// Read from the live state with no conversation when the bus had lost
+    /// this many items ([`EventProjection::bus_gaps`]): until a `Linked`
+    /// arrives the state has none to give. `None`: not read that way.
+    unlinked_as_of: Option<u64>,
 }
 
 impl SessionMeta {
@@ -1950,21 +1982,31 @@ fn redact_remote(remote: &str) -> String {
 }
 
 /// The current branch of the work tree at `path`; `None` when detached, not
-/// a repository, or git could not run.
+/// a repository, or git could not run. `resolve_git_head`'s branch, through
+/// [`git_stdout`] so each call is bounded: on a branch `rev-parse` names it
+/// (`HEAD` when detached); an unborn branch only `symbolic-ref` names.
 async fn current_branch(path: &str) -> Option<String> {
-    crate::commands::folders::resolve_git_head(path)
-        .await
-        .ok()
-        .and_then(|head| head.branch)
+    match git_stdout(path, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
+        Some(name) if name == "HEAD" => None,
+        Some(name) => Some(name),
+        None => git_stdout(path, &["symbolic-ref", "--short", "HEAD"]).await,
+    }
 }
 
-/// git's trimmed stdout, when it ran and succeeded with output.
+/// git's trimmed stdout, when it ran and succeeded with output within
+/// [`GIT_TIMEOUT`].
 async fn git_stdout(path: &str, args: &[&str]) -> Option<String> {
-    let output = crate::process::tokio_command("git")
-        .args(args)
-        .current_dir(path)
-        .output()
+    git_stdout_within(GIT_TIMEOUT, path, args).await
+}
+
+/// [`git_stdout`] with its time limit; a git still running at `limit` counts
+/// as failed and is killed.
+async fn git_stdout_within(limit: Duration, path: &str, args: &[&str]) -> Option<String> {
+    let mut command = crate::process::tokio_command("git");
+    command.args(args).current_dir(path).kill_on_drop(true);
+    let output = tokio::time::timeout(limit, command.output())
         .await
+        .ok()?
         .ok()?;
     if !output.status.success() {
         return None;
@@ -3293,6 +3335,119 @@ mod tests {
             origin: Origin::User,
         });
         assert!(rx.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn events_git_past_its_time_limit_counts_as_failed() {
+        let dir = std::env::temp_dir();
+        let dir = dir.to_str().expect("a UTF-8 temp dir");
+        let version = git_stdout(dir, &["--version"]).await;
+        assert!(
+            version.is_some_and(|text| text.starts_with("git version")),
+            "git runs within its limit"
+        );
+        assert_eq!(
+            git_stdout_within(Duration::ZERO, dir, &["--version"]).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn events_a_session_without_a_conversation_is_read_once_until_linked() {
+        let h = harness(true).await;
+        let a = h.activate(
+            "acme.a",
+            &[EventName::ToolCalled],
+            &[Capability::EventsTool],
+            true,
+        );
+        let runtime = h.lifecycle.runtime_for(&a);
+        for id in ["conn-1", "conn-2"] {
+            h.services
+                .connections
+                .insert_test_connection(id, AgentType::Codex, None, EventEmitter::Noop)
+                .await;
+        }
+        // Read once; then the cache answers, even though the state changed
+        // without a `Linked` (so it was not read again).
+        let mut sessions = HashMap::new();
+        let meta = h
+            .projection
+            .session_meta(&mut sessions, "conn-1")
+            .await
+            .expect("read");
+        assert_eq!(meta.conversation_id, None);
+        assert_eq!(meta.agent.as_deref(), Some("codex"));
+        h.services
+            .connections
+            .get_state("conn-1")
+            .await
+            .expect("test connection")
+            .write()
+            .await
+            .conversation_id = Some(9);
+        let meta = h
+            .projection
+            .session_meta(&mut sessions, "conn-1")
+            .await
+            .expect("cached");
+        assert_eq!(meta.conversation_id, None);
+        // The bus lost an item, which may have been its `Linked`: read again.
+        h.projection.bus_gaps.fetch_add(1, Ordering::Relaxed);
+        let meta = h
+            .projection
+            .session_meta(&mut sessions, "conn-1")
+            .await
+            .expect("read again");
+        assert_eq!(meta.conversation_id, Some(9));
+
+        // Through the bus: a `Linked` gives the cached session its
+        // conversation.
+        let (token, handles) = h.start().await;
+        let tool_call = || {
+            envelope(
+                "conn-2",
+                AcpEvent::ToolCall {
+                    tool_call_id: "t1".to_owned(),
+                    title: "Run".to_owned(),
+                    kind: "execute".to_owned(),
+                    status: "pending".to_owned(),
+                    content: None,
+                    raw_input: None,
+                    raw_output: None,
+                    locations: None,
+                    meta: None,
+                    images: None,
+                },
+            )
+        };
+        h.services.event_bus.send(tool_call());
+        until("the first tool.called", || delivered(&runtime).len() == 1).await;
+        assert_eq!(
+            delivered(&runtime)[0]["payload"].get("conversationId"),
+            None
+        );
+        h.services
+            .connections
+            .get_state("conn-2")
+            .await
+            .expect("test connection")
+            .write()
+            .await
+            .conversation_id = Some(11);
+        h.services.event_bus.send(envelope(
+            "conn-2",
+            AcpEvent::ConversationLinked {
+                conversation_id: 11,
+                folder_id: 4,
+                parent_conversation_id: None,
+                parent_tool_use_id: None,
+            },
+        ));
+        h.services.event_bus.send(tool_call());
+        until("the second tool.called", || delivered(&runtime).len() == 2).await;
+        assert_eq!(delivered(&runtime)[1]["payload"]["conversationId"], "11");
+        stop(token, handles).await;
     }
 
     #[tokio::test]

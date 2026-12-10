@@ -41,6 +41,8 @@ struct IssuerState {
     issued: Vec<(String, McpLaunchDescriptor, McpServerRef)>,
     revoked: BTreeSet<ActivationId>,
     unavailable: Option<String>,
+    /// Released credentials, in order: they no longer verify.
+    released: Vec<String>,
 }
 
 /// A programmable [`McpLaunchIssuer`] that records what it issued.
@@ -87,6 +89,11 @@ impl FakeMcpLaunchIssuer {
             .collect()
     }
 
+    /// Every credential released so far, in order.
+    pub fn released(&self) -> Vec<String> {
+        self.lock().released.clone()
+    }
+
     /// Every server reference issued so far, in order, as the caller passed
     /// it (`env` included).
     pub fn issued_servers(&self) -> Vec<McpServerRef> {
@@ -124,6 +131,7 @@ impl McpLaunchIssuer for FakeMcpLaunchIssuer {
             .issued
             .iter()
             .find(|(issued, _, _)| issued == credential)
+            .filter(|_| !state.released.iter().any(|gone| gone == credential))
         else {
             return Err(McpLaunchError::UnknownCredential);
         };
@@ -139,6 +147,10 @@ impl McpLaunchIssuer for FakeMcpLaunchIssuer {
             });
         }
         Ok(server.clone())
+    }
+
+    fn release(&self, credentials: &[String]) {
+        self.lock().released.extend(credentials.iter().cloned());
     }
 }
 

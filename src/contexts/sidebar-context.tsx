@@ -53,6 +53,19 @@ interface SidebarContextValue {
 
 const SidebarContext = createContext<SidebarContextValue | null>(null)
 
+/**
+ * The sidebar's open state and toggle, without its width: the width changes
+ * on every step of a drag, so a consumer that only closes the drawer (a
+ * composer opening an extension panel) reads this one and does not
+ * re-render while the sidebar is resized.
+ */
+export interface SidebarToggleValue {
+  isOpen: boolean
+  toggle: () => void
+}
+
+const SidebarToggleContext = createContext<SidebarToggleValue | null>(null)
+
 export function useSidebarContext() {
   const ctx = useContext(SidebarContext)
   if (!ctx) {
@@ -65,6 +78,11 @@ export function useSidebarContext() {
  *  that also renders outside the workbench shell). */
 export function useOptionalSidebarContext(): SidebarContextValue | null {
   return useContext(SidebarContext)
+}
+
+/** {@link SidebarToggleValue}, or `null` outside a `SidebarProvider`. */
+export function useOptionalSidebarToggle(): SidebarToggleValue | null {
+  return useContext(SidebarToggleContext)
 }
 
 function clampWidth(width: number, minWidth: number) {
@@ -123,7 +141,16 @@ export function SidebarProvider({ children }: SidebarProviderProps) {
     [isOpen, restored, width, minWidth, toggle, setWidth]
   )
 
+  const toggleValue = useMemo<SidebarToggleValue>(
+    () => ({ isOpen, toggle }),
+    [isOpen, toggle]
+  )
+
   return (
-    <SidebarContext.Provider value={value}>{children}</SidebarContext.Provider>
+    <SidebarContext.Provider value={value}>
+      <SidebarToggleContext.Provider value={toggleValue}>
+        {children}
+      </SidebarToggleContext.Provider>
+    </SidebarContext.Provider>
   )
 }

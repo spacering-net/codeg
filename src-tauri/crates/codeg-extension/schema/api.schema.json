@@ -4,7 +4,7 @@
   "description": "Every method an extension can call on Codeg (`x-codeg-methods`), with the schemas of its params and result. Params are always an object; results are always an object. Ids are strings, times are Unix epoch milliseconds, lists are paged with an opaque `cursor`.",
   "x-codeg-api": {
     "major": 1,
-    "minor": 3
+    "minor": 4
   },
   "x-codeg-methods": [
     {
@@ -1955,12 +1955,17 @@
           "items": {
             "$ref": "#/$defs/GitStatusEntry"
           },
-          "description": "The changed and untracked files."
+          "description": "The changed and untracked files; at most 10,000 (see `truncated`)."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "API 1.4: whether the work tree has more changed and untracked files\nthan the 10,000 in `entries` (the rest are left out)."
         }
       },
       "required": [
         "isRepo",
-        "entries"
+        "entries",
+        "truncated"
       ],
       "description": "Result of `git/status`."
     },

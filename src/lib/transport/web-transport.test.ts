@@ -380,6 +380,39 @@ describe("WebTransport.call", () => {
     await expect(proxied.call("x")).rejects.toThrow("Unauthorized")
     expect(proxied.getConnectionSnapshot()).toBe("proxyUnauthorized")
   })
+
+  it("aborts the request when the caller cancels it, rejecting with the cancel, not a timeout", async () => {
+    const t = new WebTransport("http://localhost")
+    let requestSignal: AbortSignal | undefined
+    fetchMock.mockImplementation(
+      (_url: string, opts: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          requestSignal = opts.signal
+          opts.signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError"))
+          )
+        })
+    )
+    const controller = new AbortController()
+    const pending = t.call("extensions_logs", {}, { signal: controller.signal })
+    const outcome = pending.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(requestSignal?.aborted).toBe(false)
+
+    controller.abort()
+    const error = await outcome
+    expect(requestSignal?.aborted).toBe(true)
+    // The cancel's own reason, not "Request timed out".
+    expect(error).toMatchObject({ name: "AbortError" })
+
+    // Cancelled before it was sent: nothing is sent.
+    const early = new AbortController()
+    early.abort()
+    await expect(
+      t.call("extensions_logs", {}, { signal: early.signal })
+    ).rejects.toMatchObject({ name: "AbortError" })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe("WebTransport signed in through a proxy (no token)", () => {

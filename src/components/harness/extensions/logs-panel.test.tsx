@@ -156,6 +156,56 @@ describe("harness logs panel", () => {
     expect(calls()).toHaveLength(3)
   })
 
+  it("cancels the read in flight when the tab closes", async () => {
+    backend.answerOnce("extensions_logs", answer([line(1, "info", "first")]))
+    const waiting = backend.defer("extensions_logs")
+    const { unmount } = renderLogs()
+
+    await waitFor(() => expect(waiting.called).toBe(true))
+    const signal = waiting.call?.options?.signal
+    expect(signal?.aborted).toBe(false)
+    // In a browser this aborts the request and frees its connection.
+    unmount()
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it("keeps following after a failed read, trying again after a pause", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      backend.answerOnce("extensions_logs", answer([line(1, "info", "first")]))
+      const failed = backend.defer("extensions_logs")
+      const retried = backend.defer("extensions_logs")
+      // The read after it stays open for the rest of the test.
+      backend.defer("extensions_logs")
+      const { unmount } = renderLogs()
+      await waitFor(() => expect(failed.called).toBe(true))
+
+      await act(async () => {
+        failed.reject("backend restarting")
+      })
+      expect(await screen.findByText("backend restarting")).toBeInTheDocument()
+      expect(retried.called).toBe(false)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000)
+      })
+      await waitFor(() => expect(retried.called).toBe(true))
+      expect(retried.call?.args).toMatchObject({
+        after: 2,
+        waitMs: MAX_LOG_WAIT_MS,
+      })
+      await act(async () => {
+        retried.resolve(answer([line(2, "info", "second")]))
+      })
+      expect(await screen.findByText(/second/)).toBeInTheDocument()
+      // Answered again: the failure is no longer shown.
+      expect(screen.queryByText("backend restarting")).toBeNull()
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("says when lines were dropped", async () => {
     backend.answerOnce(
       "extensions_logs",

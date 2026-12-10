@@ -74,8 +74,8 @@ pub enum Ineligible {
 /// The check's verdict.
 #[derive(Debug, Clone)]
 pub enum Eligibility {
-    /// It may run; this is what to start (settings not yet filled in:
-    /// `transition::activate` adds them).
+    /// It may run; this is what to start, with the settings it starts
+    /// with (read with the settings check of step 3).
     Eligible(Box<ActivationSpec>),
     /// It may not.
     Ineligible(Ineligible),
@@ -134,7 +134,7 @@ pub async fn check_installed(
         Ok(manifest) => manifest,
         Err(reason) => return Ok(Eligibility::Ineligible(reason)),
     };
-    if let Some(reason) = settings_check(
+    let settings = match settings_check(
         ctx,
         &instance,
         manifest.settings_schema().cloned(),
@@ -142,8 +142,9 @@ pub async fn check_installed(
     )
     .await?
     {
-        return Ok(Eligibility::Ineligible(reason));
-    }
+        Ok(settings) => settings,
+        Err(reason) => return Ok(Eligibility::Ineligible(reason)),
+    };
     Ok(Eligibility::Eligible(Box::new(ActivationSpec {
         instance: instance.clone(),
         revision: Revision::Installed {
@@ -153,7 +154,7 @@ pub async fn check_installed(
         data_dir: ctx.layout.data_dir(&instance),
         manifest: Arc::new(manifest),
         granted: record.grants.capabilities.clone(),
-        settings: LaunchSettings::default(),
+        settings,
         mode: RunMode::Normal,
     })))
 }
@@ -214,23 +215,20 @@ pub async fn check_dev(
         if let Some(reason) = check_compat(&manifest, &host) {
             return Ok(Err(reason));
         }
-        let package = match dev_link::inspect_folder(&host, &folder) {
-            Ok(package) => package,
+        let inspected = match dev_link::inspect_folder(&host, &folder) {
+            Ok(inspected) => inspected,
             Err(error) => {
                 return Ok(Err(Ineligible::BrokenPackage {
                     message: error.to_string(),
                 }))
             }
         };
-        if package.manifest.id != id {
+        if inspected.id != id {
             return Ok(Err(Ineligible::BrokenPackage {
-                message: format!(
-                    "the linked folder now holds {}, not {id}",
-                    package.manifest.id
-                ),
+                message: format!("the linked folder now holds {}, not {id}", inspected.id),
             }));
         }
-        Ok(Ok(package.manifest))
+        Ok(Ok(inspected))
     })
     .await?;
     let manifest = match checked {
@@ -243,7 +241,7 @@ pub async fn check_dev(
             changes,
         }));
     }
-    if let Some(reason) = settings_check(
+    let settings = match settings_check(
         ctx,
         &instance,
         manifest.settings_schema().cloned(),
@@ -251,8 +249,9 @@ pub async fn check_dev(
     )
     .await?
     {
-        return Ok(Eligibility::Ineligible(reason));
-    }
+        Ok(settings) => settings,
+        Err(reason) => return Ok(Eligibility::Ineligible(reason)),
+    };
     Ok(Eligibility::Eligible(Box::new(ActivationSpec {
         instance: instance.clone(),
         revision: Revision::Dev {
@@ -262,30 +261,44 @@ pub async fn check_dev(
         data_dir: ctx.layout.data_dir(&instance),
         manifest: Arc::new(manifest),
         granted: grants.capabilities,
-        settings: LaunchSettings::default(),
+        settings,
         mode: RunMode::Normal,
     })))
 }
 
 /// Step 3: the stored settings against `schema`, and the required secrets.
+/// When they fit: the settings the activation starts with, from the same
+/// read of the secrets (`settings::checked_launch_settings`), so a start
+/// asks the secret store (the system keychain) for each secret once.
 async fn settings_check(
     ctx: &Arc<ExtensionsCtx>,
     instance: &InstanceId,
     schema: Option<SettingsSchema>,
     binding: Option<codeg_extension::install::SettingsBinding>,
-) -> Result<Option<Ineligible>, InstallError> {
+) -> Result<Result<LaunchSettings, Ineligible>, InstallError> {
     let Some(schema) = schema else {
-        return Ok(None);
+        return Ok(Ok(LaunchSettings::default()));
     };
     let layout = ctx.layout.clone();
     let secrets = Arc::clone(&ctx.secrets);
     let instance = instance.clone();
-    let issues: Vec<SettingsIssue> = store::off_thread(move || {
-        settings::fit_issues(&layout, secrets.as_ref(), &instance, &schema, binding)
-            .map_err(InstallError::from)
+    let (settings, issues): (LaunchSettings, Vec<SettingsIssue>) = store::off_thread(move || {
+        settings::checked_launch_settings(
+            &layout,
+            secrets.as_ref(),
+            &instance,
+            &schema,
+            binding,
+            RunMode::Normal,
+        )
+        .map_err(InstallError::from)
     })
     .await?;
-    Ok((!issues.is_empty()).then_some(Ineligible::SettingsNeedRepair { issues }))
+    if issues.is_empty() {
+        Ok(Ok(settings))
+    } else {
+        Ok(Err(Ineligible::SettingsNeedRepair { issues }))
+    }
 }
 
 /// Step 2: the host version and the platform.

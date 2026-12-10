@@ -3233,7 +3233,12 @@ pub async fn spawn_agent_connection(
     // process exit; no JoinHandle is awaited), so a thread is behaviorally
     // equivalent to the previous task.
     let connection_rt = tokio::runtime::Handle::current();
-    let launch = seed.launch;
+    let mut launch = seed.launch;
+    // Extension seam (§7.2): the relay credentials of the launch's MCP
+    // servers live as long as the connection (released when dropped, also
+    // when the thread fails to spawn): the agent may start those servers
+    // again at any time.
+    let launch_credentials = std::mem::take(&mut launch.mcp_credentials);
     // RAII guard built OUTSIDE the thread body and moved in: on a normal exit
     // or panic unwind its Drop removes the manager map entry, AND if the thread
     // fails to spawn the dropped closure runs the same Drop — so the entry is
@@ -3307,6 +3312,11 @@ pub async fn spawn_agent_connection(
                 .cancel_plan_approvals_by_parent(&conn_id)
                 .await;
         }
+        // Extension seam (§7.2): the relay credentials of the launch's and
+        // its forks' MCP servers go with it (servers still running end with
+        // their agent).
+        drop(launch_credentials);
+        crate::acp::ext_launch::release_fork_credentials(&conn_id);
 
         if let Err(e) = result {
             let code = e.code().map(String::from);
@@ -19512,6 +19522,10 @@ async fn run_conversation_loop(
                             )
                             .await;
                         }
+                        // The forked session carries the fork's servers from
+                        // now on: their credentials stay until the
+                        // connection is torn down (a failed fork's go now).
+                        crate::acp::ext_launch::keep_fork_credentials(conn_id, extensions);
                         return Ok(Some(ForkExitInfo {
                             fork_response,
                             fork_models_raw,

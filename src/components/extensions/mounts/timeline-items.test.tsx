@@ -418,17 +418,21 @@ describe("ExtensionTimelineItems", () => {
     expect(backend.listenerCount(TIMELINE_CHANGED_EVENT)).toBe(0)
   })
 
-  it("reads nothing while no enabled extension declares timeline items", async () => {
+  it("shows a placeholder for a disabled extension's item while no enabled extension declares timeline items", async () => {
+    // The extension that left the item is off, and the one that is on
+    // declares no timeline item kinds: the item is still read and shown as
+    // a placeholder until its extension is back.
     show([extension("acme.plain", "Plain", {})])
     backend.answer("extensions_timeline_items", [item()])
     const { container } = renderItems()
 
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(container.innerHTML).toBe("")
-    expect(backend.callsTo("extensions_timeline_items")).toHaveLength(0)
-    expect(backend.listenerCount(TIMELINE_CHANGED_EVENT)).toBe(0)
+    expect(
+      await screen.findByText(
+        "This item comes from the extension acme.board, which is not enabled now."
+      )
+    ).toBeTruthy()
+    expect(shownIds(container)).toEqual(["a"])
+    expect(backend.callsTo("extensions_timeline_items")).toHaveLength(1)
   })
 
   it("reads once for a burst of timeline-changed events", async () => {

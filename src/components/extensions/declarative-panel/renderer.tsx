@@ -102,7 +102,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
-import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
+import { useOptionalAuxPanelTabs } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useAuxTabActive } from "@/hooks/use-aux-tab-active"
 import { toErrorMessage } from "@/lib/app-error"
@@ -387,7 +387,8 @@ function usePanelActions({
 }: PanelActionsInput): PanelActions {
   const t = useTranslations("extensions.U5")
   const route = useOptionalWorkbenchRoute()
-  const aux = useOptionalAuxPanelContext()
+  // The width-free part: a panel does not re-render on each drag step.
+  const aux = useOptionalAuxPanelTabs()
   // The actions running now, by what they were asked: the same one again
   // (a second click, the same selection) waits for nothing. One set per
   // spec: a new spec's actions are its own, whatever an old one still waits

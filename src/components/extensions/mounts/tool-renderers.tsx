@@ -34,9 +34,13 @@
  * read again (`extensions_settings_get`), and only an extension whose
  * settings (their target generation, values, set secret keys and revision,
  * which secret writes move too) differ from the last read moves its tick,
- * which asks its rows again. While no
- * row uses a renderer nothing is watched, and the answers are dropped: a
- * row shown again later asks afresh.
+ * which asks its rows again (only those: a row keys its answers on its own
+ * extensions' ticks). While no row uses an extension's renderers its
+ * settings are not watched, but its answers are kept (up to the cache's
+ * cap): the next row using it reads its settings again and asks again only
+ * if they differ from the last read, so a folded reply, a turn scrolled
+ * back into view or a conversation switched back to shows its calls as
+ * they were.
  */
 
 import {
@@ -297,7 +301,6 @@ export function useHasExtensionToolRenderer(
 
 let ticks: ReadonlyMap<InstanceId, number> = new Map()
 const tickListeners = new Set<() => void>()
-const NO_TICKS: ReadonlyMap<InstanceId, number> = new Map()
 
 function subscribeTicks(listener: () => void): () => void {
   tickListeners.add(listener)
@@ -306,16 +309,52 @@ function subscribeTicks(listener: () => void): () => void {
   }
 }
 
-function getTicks(): ReadonlyMap<InstanceId, number> {
-  return ticks
-}
-
-function getNoTicks(): ReadonlyMap<InstanceId, number> {
-  return NO_TICKS
+function getNoTicks(): string {
+  return ""
 }
 
 function subscribeNothing(): () => void {
   return () => {}
+}
+
+/** The ticks of `instancesKey`'s instances (one per line), in that order,
+ *  as text: what a row or list keys its answers on, so a bump of another
+ *  extension's tick changes nothing for it. */
+function ticksOf(instancesKey: string): string {
+  if (!instancesKey) return ""
+  return instancesKey
+    .split("\n")
+    .map((instance) => ticks.get(instance) ?? 0)
+    .join("\n")
+}
+
+/** Each instance's tick, from {@link ticksOf}'s text for `instancesKey`. */
+function tickByInstance(
+  instancesKey: string,
+  ownTicks: string
+): ReadonlyMap<InstanceId, string> {
+  if (!instancesKey) return new Map()
+  const values = ownTicks.split("\n")
+  return new Map(
+    instancesKey
+      .split("\n")
+      .map((instance, index): [InstanceId, string] => [
+        instance,
+        values[index] || "0",
+      ])
+  )
+}
+
+/** A row's or list's own ticks ({@link ticksOf}), re-rendering only when
+ *  one of them moves; no instances, no subscription. */
+function useOwnTicks(instancesKey: string): string {
+  const getOwnTicks = useCallback(() => ticksOf(instancesKey), [instancesKey])
+  const watching = instancesKey !== ""
+  return useSyncExternalStore(
+    watching ? subscribeTicks : subscribeNothing,
+    getOwnTicks,
+    getNoTicks
+  )
 }
 
 function bumpTick(instance: InstanceId): void {
@@ -381,9 +420,11 @@ function onSettingsCue(instance: InstanceId | null | undefined): void {
 }
 
 /** Watches the settings of `instances` for one row; the returned function
- *  ends it. The first row subscribes, the last one unsubscribes and drops
- *  every answer; an instance no row uses any more has its answers retired
- *  (nothing watches its settings meanwhile). */
+ *  ends it. The first row subscribes, the last one unsubscribes. Answers and
+ *  the settings last read outlive the rows (a folded reply, a turn scrolled
+ *  out of the list, another conversation): the next row of an instance no
+ *  row used meanwhile reads its settings again, and only a difference moves
+ *  its tick (asks again). */
 function holdSettingsWatch(instances: readonly InstanceId[]): () => void {
   watchHolders += 1
   if (watchHolders === 1) {
@@ -414,7 +455,8 @@ function holdSettingsWatch(instances: readonly InstanceId[]): () => void {
   for (const instance of instances) {
     const rows = watched.get(instance) ?? 0
     watched.set(instance, rows + 1)
-    if (rows === 0 && !prints.has(instance)) refreshPrint(instance, false)
+    // Unwatched until now: compared with the last read, if there was one.
+    if (rows === 0) refreshPrint(instance, prints.has(instance))
   }
   let released = false
   return () => {
@@ -427,12 +469,9 @@ function holdSettingsWatch(instances: readonly InstanceId[]): () => void {
         continue
       }
       // Unwatched from here on: its settings may change unseen, so its
-      // answers so far are not to be used again (a new tick) and its next
-      // row reads them afresh.
+      // next row reads them again (see above). Its read count stays, so a
+      // read still out is not taken for the next one.
       watched.delete(instance)
-      prints.delete(instance)
-      printReads.delete(instance)
-      bumpTick(instance)
     }
     watchHolders -= 1
     if (watchHolders === 0) {
@@ -440,11 +479,6 @@ function holdSettingsWatch(instances: readonly InstanceId[]): () => void {
       stopWatching?.()
       stopWatching = null
       watched.clear()
-      prints.clear()
-      printReads.clear()
-      asked.clear()
-      settled.clear()
-      runningByCall.clear()
     }
   }
 }
@@ -829,28 +863,27 @@ export function useExtensionToolRenderAnswer(
         : NO_RENDERERS,
     [extensions, phase, conversationId, toolCallId, name, kind]
   )
-  // Only a row that asks anything follows the settings ticks.
-  const watching = renderers.length > 0
-  const currentTicks = useSyncExternalStore(
-    watching ? subscribeTicks : subscribeNothing,
-    watching ? getTicks : getNoTicks,
-    getNoTicks
-  )
-  const keys = useMemo(
+  const instancesKey = useMemo(
     () =>
-      phase
-        ? renderers.map((renderer) =>
-            answerKey(
-              conversationId,
-              toolCallId,
-              phase,
-              renderer,
-              String(currentTicks.get(renderer.instance) ?? 0)
-            )
-          )
-        : [],
-    [renderers, phase, conversationId, toolCallId, currentTicks]
+      [...new Set(renderers.map((renderer) => renderer.instance))].join("\n"),
+    [renderers]
   )
+  // Only a row that asks anything follows the settings ticks, and only its
+  // own extensions' ones.
+  const ownTicks = useOwnTicks(instancesKey)
+  const keys = useMemo(() => {
+    if (!phase) return []
+    const tickOf = tickByInstance(instancesKey, ownTicks)
+    return renderers.map((renderer) =>
+      answerKey(
+        conversationId,
+        toolCallId,
+        phase,
+        renderer,
+        tickOf.get(renderer.instance) ?? "0"
+      )
+    )
+  }, [renderers, phase, conversationId, toolCallId, instancesKey, ownTicks])
   // Re-rendered when one of its own answers comes in.
   useAnswersOf(keys)
   const requestKey = keys.length > 0 ? keys.join("\u0001") : null
@@ -862,11 +895,6 @@ export function useExtensionToolRenderAnswer(
     callRef.current = call
   })
 
-  const instancesKey = useMemo(
-    () =>
-      [...new Set(renderers.map((renderer) => renderer.instance))].join("\n"),
-    [renderers]
-  )
   useEffect(() => {
     if (!instancesKey) return
     return holdSettingsWatch(instancesKey.split("\n"))
@@ -933,15 +961,16 @@ export function useExtensionOmittedToolCalls(
         : [],
     [extensions]
   )
-  // Only while some extension has renderers are the settings ticks followed.
-  const declared = list.length > 0
-  const currentTicks = useSyncExternalStore(
-    declared ? subscribeTicks : subscribeNothing,
-    declared ? getTicks : getNoTicks,
-    getNoTicks
+  // Only while some extension has renderers are the settings ticks
+  // followed, and only those extensions' ones.
+  const listInstances = useMemo(
+    () => list.map((extension) => extension.instance).join("\n"),
+    [list]
   )
+  const ownTicks = useOwnTicks(listInstances)
   const entries = useMemo((): readonly ListEntry[] => {
     if (list.length === 0 || calls.length === 0) return []
+    const tickOf = tickByInstance(listInstances, ownTicks)
     const out: ListEntry[] = []
     for (const call of calls) {
       const phase = toolRenderPhase(call.status)
@@ -958,13 +987,13 @@ export function useExtensionOmittedToolCalls(
             call.toolCallId,
             phase,
             renderer,
-            String(currentTicks.get(renderer.instance) ?? 0)
+            tickOf.get(renderer.instance) ?? "0"
           )
         ),
       })
     }
     return out
-  }, [list, calls, currentTicks])
+  }, [list, calls, listInstances, ownTicks])
 
   // What the effects below depend on, as text: a new `calls` array with the
   // same questions (the list re-rendering as a reply streams) is no change.

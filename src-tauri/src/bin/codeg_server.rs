@@ -882,9 +882,13 @@ async fn async_main(
     // close, logoff, shutdown) and a closed standalone stdin fire the trigger
     // instead of ending the process on the spot, and the serve loop below
     // takes it (one that comes before the loop is kept by the trigger). The
-    // listeners are in place when this returns; the task ends once the
-    // trigger fires.
-    let _signals = listen_for_exit_signals(exit.clone());
+    // listeners are in place when this returns; once the trigger fired,
+    // another signal kills the extension processes and MCP servers and ends
+    // the process at once.
+    let extensions = Arc::clone(&state.extensions);
+    let _signals = listen_for_exit_signals(exit.clone(), move || {
+        extensions.kill_now();
+    });
     if PHASE
         .compare_exchange(STARTING, SERVING, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()

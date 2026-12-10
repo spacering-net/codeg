@@ -607,8 +607,9 @@ pub(super) fn announce(ctx: &Arc<ExtensionsCtx>, instance: Option<&InstanceId>) 
 // ── Activating and stopping ────────────────────────────────────────────
 
 /// The activation entry point: eligibility check
-/// ([`super::eligibility::check_installed`] / `check_dev`), launch settings,
-/// then `ExtensionLifecycle::start(spec, lease.token.clone())`. Stores the
+/// ([`super::eligibility::check_installed`] / `check_dev`, which also reads
+/// the launch settings), then
+/// `ExtensionLifecycle::start(spec, lease.token.clone())`. Stores the
 /// blocking reason for the list when refused.
 ///
 /// A start the coordinator refuses (no Node.js, the process failed) is an
@@ -656,7 +657,7 @@ async fn activate_noted(
     // This attempt decides (E2E-D): a failure before the start is noted
     // again below.
     set_start_failure(ctx, &instance, None);
-    let (verdict, binding, stale_repair) = match &instance {
+    let (verdict, stale_repair) = match &instance {
         InstanceId::Installed(id) => {
             let records = store::load_records(ctx).await?;
             let record = records
@@ -668,7 +669,7 @@ async fn activate_noted(
             let verdict = eligibility::check_installed(ctx, &record)
                 .await
                 .map_err(|error| start_failed(ctx, lease, cause, error))?;
-            (verdict, record.settings, record.settings_repair.is_some())
+            (verdict, record.settings_repair.is_some())
         }
         InstanceId::Dev(id) => {
             let link = dev_link::link_record(ctx, id).ok_or_else(|| InstallError::NotFound {
@@ -678,12 +679,13 @@ async fn activate_noted(
                 eligibility::check_dev(ctx, &link)
                     .await
                     .map_err(|error| start_failed(ctx, lease, cause, error))?,
-                link.settings,
                 false,
             )
         }
     };
-    let mut spec = match verdict {
+    // The settings it starts with came with the verdict, from the check's
+    // own read of the secrets (each read may ask the system keychain).
+    let spec = match verdict {
         Eligibility::Ineligible(reason) => {
             tracing::info!(
                 target: "codeg_lib::harness::extensions::transition",
@@ -708,19 +710,6 @@ async fn activate_noted(
             .await?;
         }
     }
-    let manifest = Arc::clone(&spec.manifest);
-    spec.settings = match settings::launch_settings(
-        ctx,
-        &instance,
-        manifest.settings_schema(),
-        binding,
-        RunMode::Normal,
-    )
-    .await
-    {
-        Ok(settings) => settings,
-        Err(error) => return Err(start_failed(ctx, lease, cause, error.into())),
-    };
     if !lease.token.is_valid() {
         return Ok(ActivationResult::Superseded);
     }
@@ -1111,15 +1100,16 @@ pub(super) fn announce_timeline_items(ctx: &Arc<ExtensionsCtx>, conversations: &
 }
 
 /// The part of an uninstall after the drain (also the replay of an
-/// `Uninstall` stop intent), all under one `extensions.lock` acquisition and
+/// `Uninstall` stop intent), under one `extensions.lock` acquisition and
 /// only while the record still carries `intent` (an overlapping uninstall
 /// that finished first, or a reinstall after it, leaves nothing for this one
-/// to do): the cleanup log entry, the secrets, the files and the record are
-/// committed first; then the instance's storage rows are deleted with the
-/// lock still held (it keeps a reinstall of the id by any Codeg on this data
-/// directory out until they are gone). Runs as its own task, which owns the
-/// lock: a dropped request neither stops it half-way nor releases the lock
-/// while the delete is still queued in the database.
+/// to do): the cleanup log entry, the secrets, the files (moved into the
+/// trash) and the record are committed first; then the instance's storage
+/// rows are deleted with the lock still held (it keeps a reinstall of the id
+/// by any Codeg on this data directory out until they are gone). Only the
+/// trashed files are deleted after the lock is released. Runs as its own
+/// task, which owns the lock: a dropped request neither stops it half-way
+/// nor releases the lock while the delete is still queued in the database.
 async fn finish_uninstall(
     ctx: &Arc<ExtensionsCtx>,
     id: &ExtensionId,
@@ -1159,7 +1149,7 @@ async fn finish_uninstall_owned(
     let secrets = Arc::clone(&ctx.secrets);
     let probe = instance.clone();
     let target = id.clone();
-    let finished = store::update_records_locked(ctx, &guard, move |layout, guard, records| {
+    let removed = store::update_records_locked(ctx, &guard, move |layout, guard, records| {
         let ours = records
             .get(&target)
             .is_some_and(|record| record.stop_intent.as_ref() == Some(&intent));
@@ -1171,13 +1161,14 @@ async fn finish_uninstall_owned(
         // A directory another program holds open (Windows) does not fail
         // it (E2E-E W-1): it stays, listed for the next startup's recovery,
         // as an old revision an update could not remove. Only a list that
-        // cannot be written fails it: the intent then stays.
-        store::remove_extension_files(layout, guard, &target)?;
+        // cannot be written fails it: the intent then stays. What moved
+        // into the trash is deleted once the lock is released.
+        let trashed = store::remove_extension_files(layout, guard, &target)?;
         records.extensions.remove(&target);
-        Ok(Some(finished))
+        Ok(Some((finished, trashed)))
     })
     .await?;
-    let Some(finished) = finished else {
+    let Some((finished, trashed)) = removed else {
         drop(guard);
         tracing::info!(
             target: "codeg_lib::harness::extensions::transition",
@@ -1196,6 +1187,14 @@ async fn finish_uninstall_owned(
     // lock: a reinstall of the id cannot have written any yet.
     let timeline = remove_timeline_items(ctx, &instance).await;
     drop(guard);
+    // With the lock released: the directories moved into the trash (a large
+    // tree takes a while). A crash before this leaves them to the next
+    // startup's recovery.
+    let _ = store::off_thread(move || {
+        store::delete_trashed(&trashed);
+        Ok(())
+    })
+    .await;
     announce_timeline_items(ctx, &timeline);
     if let Err(error) = deleted {
         tracing::warn!(
@@ -1445,17 +1444,28 @@ async fn drop_unreferenced_revision(
                     .as_ref()
                     .is_some_and(|previous| previous.content_sha256 == content)
         });
-        if !named {
-            store::trash(layout, &layout.revision_dir(&id, &content))?;
+        if named {
+            return Ok(None);
         }
-        Ok(())
+        // Only moved into the trash under the lock; deleted below, once the
+        // lock is released.
+        let dir = layout.revision_dir(&id, &content);
+        store::put_away(layout, &dir).map_err(|error| InstallError::Io { path: dir, error })
     })
     .await;
-    if let Err(error) = result {
-        tracing::warn!(
+    match result {
+        Ok(Some(trashed)) => {
+            let _ = store::off_thread(move || {
+                store::delete_trashed(&[trashed]);
+                Ok(())
+            })
+            .await;
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
             target: "codeg_lib::harness::extensions::transition",
             "[extensions] an old revision stays until the next startup: {error}"
-        );
+        ),
     }
 }
 
@@ -3208,5 +3218,55 @@ mod tests {
             .calls()
             .iter()
             .any(|call| matches!(call, LifecycleCall::RevokeAndDrain { .. })));
+    }
+
+    #[tokio::test]
+    async fn transition_activation_reads_each_secret_once() {
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            code_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [
+                { "key": "token", "type": "string", "secret": true, "required": true, "title": { "en": "Token" } },
+                { "key": "other", "type": "string", "secret": true, "title": { "en": "Other" } }
+            ] }),
+        );
+        kit.install_manifest("board", &manifest, &[("dist/index.js", b"x".as_slice())])
+            .await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let view = access.view(&board).await.expect("view");
+        access
+            .write_secret(
+                &board,
+                &view.target,
+                &codeg_extension::settings::SettingKey::new("token").expect("key"),
+                Some(codeg_extension::settings::SecretValue::new("s3cret")),
+            )
+            .await
+            .expect("secret");
+        let lease = take_over(&kit.ctx, &board, SwitchOp::Restart);
+        drain_logged(&kit.ctx, &lease, RevokeReason::Reloaded).await;
+        kit.secrets
+            .reads
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        let ActivationResult::Activated(outcome) =
+            activate(&kit.ctx, &lease, ActivationCause::Restart)
+                .await
+                .expect("activate")
+        else {
+            panic!("activated");
+        };
+        // The check and the start values from one read of each secret field.
+        assert_eq!(
+            kit.secrets.reads.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+        let launch = kit
+            .fake()
+            .launch_settings(&outcome.activation)
+            .expect("launch settings");
+        assert_eq!(launch.values.get("token"), Some(&json!("s3cret")));
+        assert!(launch.set_secret_keys.contains("token"));
+        assert!(!launch.set_secret_keys.contains("other"));
     }
 }

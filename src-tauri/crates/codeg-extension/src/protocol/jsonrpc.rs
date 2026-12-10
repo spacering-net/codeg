@@ -138,6 +138,16 @@ pub struct Request {
     /// The params: an object; may be left out when the method takes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
+    /// API 1.4, extension → host calls only: the `id` of the `hook/run`
+    /// request this call is made on behalf of, when it is made while that
+    /// hook's handler runs. Meaningful only from a process whose `initialize`
+    /// answer set `hookScopedCalls`: Codeg then holds a call to the hook rule
+    /// (`crate::api`, "When a method may be called") only while the
+    /// `hook/run` it names is unanswered, so a call made elsewhere in the
+    /// process meanwhile (an event handler, a command) is not. A member of
+    /// the envelope rather than of `params`, so no method's params change.
+    #[serde(default, rename = "hookRun", skip_serializing_if = "Option::is_none")]
+    pub hook_run: Option<RequestId>,
 }
 
 impl Request {
@@ -156,6 +166,7 @@ impl Request {
             id: id.into(),
             method: method.into(),
             params: Some(serde_json::to_value(params)?),
+            hook_run: None,
         })
     }
 
@@ -820,6 +831,33 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn protocol_request_hook_run_member() {
+        let tagged = decode(
+            r#"{"jsonrpc":"2.0","id":"c1","method":"conversations/list","params":{},"hookRun":7}"#,
+        );
+        let Message::Request(request) = &tagged else {
+            panic!("unexpected {tagged:?}");
+        };
+        assert_eq!(request.hook_run, Some(RequestId::Number(7)));
+        // Kept on the way out, and the params are untouched.
+        assert_eq!(request.params, Some(json!({})));
+        assert_eq!(tagged.to_value()["hookRun"], json!(7));
+
+        let plain = decode(r#"{"jsonrpc":"2.0","id":1,"method":"conversations/list"}"#);
+        let Message::Request(request) = &plain else {
+            panic!("unexpected {plain:?}");
+        };
+        assert_eq!(request.hook_run, None);
+        // Left out when absent, so requests the host sends are unchanged.
+        assert!(plain.to_value().get("hookRun").is_none());
+
+        let malformed =
+            decode_line(br#"{"jsonrpc":"2.0","id":1,"method":"conversations/list","hookRun":{}}"#)
+                .expect_err("a hookRun that is no request id");
+        assert!(matches!(malformed, FrameError::Invalid(_)), "{malformed:?}");
     }
 
     #[test]

@@ -70,10 +70,10 @@ pub use theme::{
     THEME_TOKENS,
 };
 pub use validate::{
-    load_package, parse_manifest, parse_manifest_value, validate_manifest, validate_package,
-    AgentIssue, ExtensionLimits, HostCompat, IssueSeverity, LoadedPackage, ManifestError,
-    ManifestIssue, ManifestProblem, McpIssue, MountIssue, PackageRules, RuntimeOnly,
-    SettingFieldIssue, ToolSchemaKind, UnknownItem, ValidationReport,
+    load_linked_folder, load_package, parse_manifest, parse_manifest_value, validate_manifest,
+    validate_package, AgentIssue, ExtensionLimits, HostCompat, IssueSeverity, LoadedFolder,
+    LoadedPackage, ManifestError, ManifestIssue, ManifestProblem, McpIssue, MountIssue,
+    PackageRules, RuntimeOnly, SettingFieldIssue, ToolSchemaKind, UnknownItem, ValidationReport,
 };
 
 /// The manifest's file name, directly in the package root.

@@ -13,7 +13,7 @@ const scene: {
 }
 
 vi.mock("@/contexts/aux-panel-context", () => ({
-  useOptionalAuxPanelContext: () => scene.panel,
+  useOptionalAuxPanelTabs: () => scene.panel,
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useOptionalWorkbenchRoute: () => scene.route,

@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use codeg_extension::contrib::{InstallsChanged, INSTALLS_CHANGED_EVENT};
-use codeg_extension::ids::InstanceId;
+use codeg_extension::ids::{ExtensionId, InstanceId};
 use codeg_extension::install::{InstallChannel, InstallRecord, ResolvedSource, SrnStatus};
 
 use crate::harness::types::{Installed, ItemStatus, Resolved, VersionStatus};
@@ -75,16 +75,24 @@ pub async fn announce(ctx: &Arc<ExtensionsCtx>, answers: &[SrnAnswer]) -> Result
     let records = store::load_records(ctx).await?;
     for record in records.extensions.values() {
         if answers.iter().any(|answer| answer_applies(record, answer)) {
-            emit_event(
-                &ctx.emitter,
-                INSTALLS_CHANGED_EVENT,
-                InstallsChanged {
-                    instance: Some(InstanceId::installed(record.id.clone())),
-                },
-            );
+            announce_row(ctx, &record.id);
         }
     }
     Ok(())
+}
+
+/// Tells the interface that what a check says of the installed `id`
+/// changed, so it reads the row again. Only the event: nothing is
+/// committed, so the update check is not kicked again (unlike
+/// `transition::announce`).
+pub(super) fn announce_row(ctx: &ExtensionsCtx, id: &ExtensionId) {
+    emit_event(
+        &ctx.emitter,
+        INSTALLS_CHANGED_EVENT,
+        InstallsChanged {
+            instance: Some(InstanceId::installed(id.clone())),
+        },
+    );
 }
 
 /// The answers the update check kept (`harness/updates/store.rs`); none

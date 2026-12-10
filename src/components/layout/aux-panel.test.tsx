@@ -160,6 +160,7 @@ vi.mock("@/contexts/aux-panel-context", async () => {
     // on screen" for a tab body. Nothing is treated as hidden here, which is
     // what the panel did before the tabs learned to ask.
     useOptionalAuxPanelContext: () => null,
+    useOptionalAuxPanelTabs: () => null,
   }
 })
 vi.mock("@/contexts/active-folder-context", () => ({

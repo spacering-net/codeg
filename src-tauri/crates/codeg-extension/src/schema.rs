@@ -1084,7 +1084,7 @@ mod tests {
             send["result"],
             json!({ "$ref": "#/$defs/SendPromptResult" })
         );
-        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 3 }));
+        assert_eq!(document["x-codeg-api"], json!({ "major": 1, "minor": 4 }));
         assert_eq!(
             document["x-codeg-errors"].as_array().map(Vec::len),
             Some(ExtErrorCode::KNOWN.len())

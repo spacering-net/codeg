@@ -67,12 +67,70 @@ describe("ExtensionIcon", () => {
     ).toBeNull()
   })
 
+  it("holds the icon's place with an empty box of the same size until it loads", async () => {
+    const { container } = render(
+      <ExtensionIcon
+        icon="layout-dashboard"
+        extension={extension()}
+        fallback={Puzzle}
+        className="size-4"
+      />
+    )
+    const pending = container.querySelector(
+      'svg[data-extension-icon="pending"]'
+    )
+    expect(pending).not.toBeNull()
+    expect(pending).toHaveClass("size-4")
+    expect(pending).toHaveAttribute("width", "24")
+    expect(pending?.childElementCount).toBe(0)
+    await waitFor(() =>
+      expect(
+        container.querySelector('svg[data-extension-icon="layout-dashboard"]')
+      ).not.toBeNull()
+    )
+    expect(
+      container.querySelector('svg[data-extension-icon="pending"]')
+    ).toBeNull()
+
+    // Loaded once: the next one is drawn at once.
+    const again = render(
+      <ExtensionIcon
+        icon="layout-dashboard"
+        extension={extension()}
+        fallback={Puzzle}
+        className="size-4"
+      />
+    )
+    expect(
+      again.container.querySelector(
+        'svg[data-extension-icon="layout-dashboard"]'
+      )
+    ).not.toBeNull()
+  })
+
+  it("falls back for a name lucide does not have, once the names have loaded", async () => {
+    const { container } = render(
+      <ExtensionIcon
+        icon="no-such-icon-anywhere"
+        extension={extension()}
+        fallback={Puzzle}
+        className="size-4"
+      />
+    )
+    await waitFor(() =>
+      expect(
+        container.querySelector('svg[data-extension-icon="fallback"]')
+      ).not.toBeNull()
+    )
+    expect(
+      container.querySelector('svg[data-extension-icon="fallback"]')
+    ).toHaveClass("lucide-puzzle", "size-4")
+  })
+
   it("falls back when the icon cannot be resolved", () => {
     const cases: [string | null | undefined, Record<string, string>][] = [
       [null, {}],
       [undefined, {}],
-      // Not a lucide name.
-      ["no-such-icon-anywhere", {}],
       // A package file the snapshot has no image for.
       ["media/missing.png", { "media/icon.png": PNG }],
       // Only inlined images are shown, never an address to fetch.

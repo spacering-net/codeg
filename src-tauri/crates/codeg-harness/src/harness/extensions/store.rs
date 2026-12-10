@@ -521,17 +521,20 @@ pub fn trash(layout: &ExtensionsLayout, path: &Path) -> Result<(), InstallError>
     atomic::discard_dir(path, &layout.trash_dir()).map_err(io_at(path))
 }
 
-/// Moves `dir` into `.trash/` (out of sight in one step), then deletes it
-/// there; a delete that fails leaves it in `.trash/`, which the next startup
-/// empties. `Ok` once it is out of sight, or when it does not exist; `Err`
-/// when it cannot be looked at or moved: on Windows, while another program
-/// has a file in it open without sharing its deletion (an editor, a
-/// terminal working in it, a virus scanner; `atomic::rename` already retries
-/// a few times).
-fn put_away(layout: &ExtensionsLayout, dir: &Path) -> io::Result<()> {
+/// Moves `dir` into `.trash/` (out of sight in one step) and returns where
+/// it went (`None` when it does not exist). Deleting it there is the
+/// caller's ([`delete_trashed`]), once `extensions.lock` is released: a
+/// large tree takes a while, and every other user of the lock would wait
+/// (and give up) behind it. What is not deleted (a crash in between, a
+/// failed delete) the next startup empties with `.trash/`. `Err` when it
+/// cannot be looked at or moved: on Windows, while another program has a
+/// file in it open without sharing its deletion (an editor, a terminal
+/// working in it, a virus scanner; `atomic::rename` already retries a few
+/// times).
+pub fn put_away(layout: &ExtensionsLayout, dir: &Path) -> io::Result<Option<PathBuf>> {
     match fs::symlink_metadata(dir) {
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     }
     let trash_dir = layout.trash_dir();
@@ -545,20 +548,32 @@ fn put_away(layout: &ExtensionsLayout, dir: &Path) -> io::Result<()> {
     if let Some(parent) = dir.parent() {
         let _ = atomic::sync_dir(parent);
     }
-    if let Err(error) = atomic::remove_dir_all_if_exists(&aside) {
-        tracing::warn!(
-            target: "codeg_lib::harness::extensions::store",
-            "[extensions] {} stays in the trash until the next startup: {error}",
-            aside.display()
-        );
-    }
-    Ok(())
+    Ok(Some(aside))
 }
 
-/// [`put_away`], a failure logged. Returns whether it is out of sight.
-fn put_away_or_keep(layout: &ExtensionsLayout, dir: &Path) -> bool {
+/// Deletes what [`put_away`] moved into `.trash/`. Blocking; call it with
+/// `extensions.lock` released. A delete that fails is logged, and the next
+/// startup empties `.trash/`.
+pub fn delete_trashed(trashed: &[PathBuf]) {
+    for aside in trashed {
+        if let Err(error) = atomic::remove_dir_all_if_exists(aside) {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::store",
+                "[extensions] {} stays in the trash until the next startup: {error}",
+                aside.display()
+            );
+        }
+    }
+}
+
+/// [`put_away`], a failure logged; where it went is added to `trashed`.
+/// Returns whether it is out of sight.
+fn put_away_or_keep(layout: &ExtensionsLayout, dir: &Path, trashed: &mut Vec<PathBuf>) -> bool {
     match put_away(layout, dir) {
-        Ok(()) => true,
+        Ok(aside) => {
+            trashed.extend(aside);
+            true
+        }
         Err(error) => {
             tracing::warn!(
                 target: "codeg_lib::harness::extensions::store",
@@ -692,8 +707,12 @@ fn write_leftovers(layout: &ExtensionsLayout, list: &Leftovers) -> Result<(), In
 /// id a record names again (a backup restored meanwhile) only leaves the
 /// list: it is that install's now. An entry that is not `<kind>/<id>` is
 /// dropped untouched. Never fails: what cannot be done is logged and tried
-/// at the next startup.
-fn remove_leftovers(layout: &ExtensionsLayout, records: &InstallRecords) {
+/// at the next startup. What it moves into the trash is added to `trashed`.
+fn remove_leftovers(
+    layout: &ExtensionsLayout,
+    records: &InstallRecords,
+    trashed: &mut Vec<PathBuf>,
+) {
     let mut list = match read_leftovers(layout) {
         Ok(list) => list,
         Err(error) => {
@@ -710,7 +729,7 @@ fn remove_leftovers(layout: &ExtensionsLayout, records: &InstallRecords) {
     list.dirs.retain(|name| match LeftoverKind::parse(name) {
         None => false,
         Some((_, id)) if records.get(&id).is_some() => false,
-        Some((kind, id)) => !put_away_or_keep(layout, &kind.dir(layout, &id)),
+        Some((kind, id)) => !put_away_or_keep(layout, &kind.dir(layout, &id), trashed),
     });
     if let Err(error) = write_leftovers(layout, &list) {
         tracing::warn!(
@@ -721,7 +740,9 @@ fn remove_leftovers(layout: &ExtensionsLayout, records: &InstallRecords) {
 }
 
 /// Removes everything of an uninstalled extension under the lock: its
-/// revision directories, data directory and settings snapshots.
+/// revision directories, data directory and settings snapshots, moved into
+/// the trash ([`put_away`]). Returns what was moved, for the caller to
+/// delete ([`delete_trashed`]) once the lock is released.
 ///
 /// A directory another program holds open (Windows) does not fail it (E2E-E
 /// W-1): it stays where it is, logged and listed in [`LEFTOVERS_FILE_NAME`].
@@ -737,19 +758,21 @@ pub fn remove_extension_files(
     layout: &ExtensionsLayout,
     guard: &StoreGuard,
     id: &ExtensionId,
-) -> Result<(), InstallError> {
+) -> Result<Vec<PathBuf>, InstallError> {
     let _ = guard;
+    let mut trashed = Vec::new();
     let left: Vec<String> = LeftoverKind::ALL
         .into_iter()
-        .filter(|kind| !put_away_or_keep(layout, &kind.dir(layout, id)))
+        .filter(|kind| !put_away_or_keep(layout, &kind.dir(layout, id), &mut trashed))
         .map(|kind| kind.name(id))
         .collect();
     if left.is_empty() {
-        return Ok(());
+        return Ok(trashed);
     }
     let mut list = read_leftovers(layout)?;
     list.dirs.extend(left);
-    write_leftovers(layout, &list)
+    write_leftovers(layout, &list)?;
+    Ok(trashed)
 }
 
 /// A fresh install of `id` (no record names it), under the lock: removes the
@@ -778,10 +801,13 @@ pub fn discard_leftovers(
         // The revision directory is the placement's to replace or reuse.
         if kind != LeftoverKind::Install {
             let dir = kind.dir(layout, id);
-            put_away(layout, &dir).map_err(|error| InstallError::Io {
+            let trashed = put_away(layout, &dir).map_err(|error| InstallError::Io {
                 path: dir.clone(),
                 error: leftover_move_error(error, cfg!(windows)),
             })?;
+            // Deleted here, under the lock: only after an uninstall left it
+            // behind, which is rare.
+            delete_trashed(trashed.as_slice());
         }
         list.dirs.remove(&name);
         changed = true;
@@ -856,6 +882,8 @@ pub fn recover(
 ) -> Result<RecoveryReport, InstallError> {
     let _ = guard;
     let mut report = RecoveryReport::default();
+    // What is moved into the trash below goes with it at the end.
+    let mut trashed = Vec::new();
     let records = match load_records_blocking(layout) {
         Ok(records) if records.is_newer_format() => {
             report.skipped = Some("the records were written by a newer Codeg".to_owned());
@@ -889,7 +917,7 @@ pub fn recover(
         let revisions = child_names(&dir)?;
         match kept.get(&id) {
             None => {
-                if put_away_or_keep(layout, &dir) {
+                if put_away_or_keep(layout, &dir, &mut trashed) {
                     for revision in &revisions {
                         report.revisions_removed.push(format!("{id}/{revision}"));
                     }
@@ -897,7 +925,7 @@ pub fn recover(
             }
             Some(names) => {
                 for revision in revisions.iter().filter(|name| !names.contains(*name)) {
-                    if put_away_or_keep(layout, &dir.join(revision)) {
+                    if put_away_or_keep(layout, &dir.join(revision), &mut trashed) {
                         report.revisions_removed.push(format!("{id}/{revision}"));
                     }
                 }
@@ -906,7 +934,7 @@ pub fn recover(
     }
 
     // What uninstalls could not remove (E2E-E W-1), as they listed it.
-    remove_leftovers(layout, &records);
+    remove_leftovers(layout, &records, &mut trashed);
 
     // Settings snapshots: keep the one each record names.
     let settings = layout
@@ -922,29 +950,13 @@ pub fn recover(
             .ok()
             .and_then(|id| records.get(&id).cloned());
         let Some(record) = record else {
-            if put_away_or_keep(layout, &dir) {
+            if put_away_or_keep(layout, &dir, &mut trashed) {
                 report.snapshots_removed += files.len();
             }
             continue;
         };
         let current = record.settings.map(|binding| binding.generation);
-        for file in files {
-            if snapshot_generation(&file).is_some() && snapshot_generation(&file) == current {
-                continue;
-            }
-            let path = dir.join(&file);
-            match fs::remove_file(&path) {
-                Ok(()) => report.snapshots_removed += 1,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                // Like a directory it cannot move: kept for the next
-                // startup, never a reason to start no extension at all.
-                Err(error) => tracing::warn!(
-                    target: "codeg_lib::harness::extensions::store",
-                    "[extensions] the old settings snapshot {} stays until the next startup: {error}",
-                    path.display()
-                ),
-            }
-        }
+        report.snapshots_removed += prune_snapshot_files(&dir, files, current.as_slice());
     }
 
     // Last: putting revisions and snapshots away above goes through the
@@ -960,6 +972,66 @@ pub fn recover(
         );
     }
     Ok(report)
+}
+
+/// Deletes the files `files` (names in the settings snapshot directory
+/// `dir`) but the snapshots of the generations in `keep`; a name that is
+/// not a snapshot's goes too. Returns how many went. One that cannot be
+/// deleted is logged and stays for the next startup (never a reason to
+/// start no extension at all). Under the lock.
+fn prune_snapshot_files(dir: &Path, files: Vec<String>, keep: &[SettingsGeneration]) -> usize {
+    let mut removed = 0;
+    for file in files {
+        if snapshot_generation(&file).is_some_and(|generation| keep.contains(&generation)) {
+            continue;
+        }
+        let path = dir.join(&file);
+        match fs::remove_file(&path) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(
+                target: "codeg_lib::harness::extensions::store",
+                "[extensions] the old settings snapshot {} stays until the next startup: {error}",
+                path.display()
+            ),
+        }
+    }
+    removed
+}
+
+/// After a settings write committed `written` for `instance` (its record or
+/// link names it now), under the same lock: deletes the instance's other
+/// snapshot files by [`recover`]'s rule (only what a record names stays), so
+/// they do not pile up until the next startup (a link's, never pruned at
+/// startup, not at all) and the next write's listing
+/// ([`latest_settings_generation`]) stays short. `replaced`, the one named
+/// until this write, stays too: a reader that read the binding just before
+/// the commit (a settings view, an extension's `settings/get`, which take
+/// no lock) still finds its file; the next write removes it. Never fails:
+/// what cannot be deleted is logged and left for later.
+pub(super) fn prune_settings_snapshots(
+    layout: &ExtensionsLayout,
+    guard: &StoreGuard,
+    instance: &InstanceId,
+    written: SettingsGeneration,
+    replaced: Option<SettingsGeneration>,
+) {
+    let _ = guard;
+    let dir = layout.settings_dir(instance);
+    let files = match child_names(&dir) {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::harness::extensions::store",
+                %instance,
+                "[extensions] the old settings snapshots stay until the next startup: {error}"
+            );
+            return;
+        }
+    };
+    let mut keep = vec![written];
+    keep.extend(replaced);
+    prune_snapshot_files(&dir, files, &keep);
 }
 
 /// Writes one settings snapshot file under the lock (never referenced until
@@ -1283,5 +1355,66 @@ mod tests {
         // Any other failure is left as it is.
         let other = leftover_move_error(io::Error::from(io::ErrorKind::NotFound), true);
         assert!(!other.to_string().contains("install again"), "{other}");
+    }
+
+    #[test]
+    fn store_uninstall_files_are_put_aside_and_deleted_later() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let id = ExtensionId::new("acme.board").expect("id");
+        let instance = InstanceId::installed(id.clone());
+        for kept in [
+            layout.install_dir(&id).join("c".repeat(64)),
+            layout.data_dir(&instance),
+            layout.settings_dir(&instance),
+        ] {
+            fs::create_dir_all(&kept).expect("dir");
+            fs::write(kept.join("file"), b"x").expect("file");
+        }
+        let guard = lock_blocking(&layout, Duration::from_secs(5)).expect("lock");
+        let trashed = remove_extension_files(&layout, &guard, &id).expect("removed");
+        drop(guard);
+        assert_eq!(trashed.len(), 3);
+        assert!(!layout.install_dir(&id).exists());
+        assert!(!layout.data_dir(&instance).exists());
+        assert!(!layout.settings_dir(&instance).exists());
+        // Out of sight, in the trash, until deleted with the lock released.
+        assert!(trashed
+            .iter()
+            .all(|path| path.starts_with(layout.trash_dir()) && path.exists()));
+        delete_trashed(&trashed);
+        assert!(trashed.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn store_settings_prune_keeps_the_written_and_the_replaced_snapshot() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = layout_in(&dir);
+        let guard = lock_blocking(&layout, Duration::from_secs(5)).expect("lock");
+        let board = InstanceId::installed(ExtensionId::new("acme.board").expect("id"));
+        for generation in 1..=4 {
+            save_settings_snapshot(
+                &layout,
+                &guard,
+                &board,
+                SettingsGeneration(generation),
+                &SettingsSnapshot::new(1, serde_json::Map::new()),
+            )
+            .expect("snapshot");
+        }
+        prune_settings_snapshots(
+            &layout,
+            &guard,
+            &board,
+            SettingsGeneration(4),
+            Some(SettingsGeneration(3)),
+        );
+        assert_eq!(
+            names(&layout.settings_dir(&board)),
+            ["3.json".to_owned(), "4.json".to_owned()]
+        );
+        // The first write of an instance replaces nothing.
+        prune_settings_snapshots(&layout, &guard, &board, SettingsGeneration(4), None);
+        assert_eq!(names(&layout.settings_dir(&board)), ["4.json".to_owned()]);
     }
 }

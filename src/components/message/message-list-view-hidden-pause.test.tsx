@@ -119,6 +119,7 @@ vi.mock("@/contexts/workspace-context", async (importOriginal) => ({
 vi.mock("@/contexts/aux-panel-context", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/contexts/aux-panel-context")>()),
   useOptionalAuxPanelContext: () => shell.auxPanel,
+  useOptionalAuxPanelTabs: () => shell.auxPanel,
 }))
 vi.mock("@/contexts/workbench-route-context", async (importOriginal) => ({
   ...(await importOriginal<

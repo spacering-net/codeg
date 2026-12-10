@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/contexts/aux-panel-context", () => ({
   useOptionalAuxPanelContext: () => ({ openTab: h.openTab }),
+  useOptionalAuxPanelTabs: () => ({ openTab: h.openTab }),
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useOptionalWorkbenchRoute: () => ({

@@ -384,6 +384,18 @@ impl Registry {
     fn count(&self, activation: &ActivationRef) -> usize {
         self.by_activation.get(activation).map_or(0, HashSet::len)
     }
+
+    fn count_except(&self, activation: &ActivationRef, kinds: &[InFlightKind]) -> usize {
+        self.by_activation.get(activation).map_or(0, |ids| {
+            ids.iter()
+                .filter(|id| {
+                    self.entries
+                        .get(id)
+                        .is_some_and(|entry| !kinds.contains(&entry.kind))
+                })
+                .count()
+        })
+    }
 }
 
 struct GateInner {
@@ -612,6 +624,11 @@ impl RevocationGate {
     /// diagnostics and tests).
     pub fn in_flight(&self, activation: &ActivationRef) -> usize {
         self.inner.registry().count(activation)
+    }
+
+    /// [`RevocationGate::in_flight`], not counting items of `kinds`.
+    pub fn in_flight_except(&self, activation: &ActivationRef, kinds: &[InFlightKind]) -> usize {
+        self.inner.registry().count_except(activation, kinds)
     }
 }
 
@@ -887,6 +904,27 @@ mod tests {
         drop(committed);
         assert_eq!(gate.in_flight(&a), 0);
         assert_eq!(gate.in_flight(&b), 0);
+    }
+
+    #[test]
+    fn gate_in_flight_except_leaves_out_the_given_kinds() {
+        let gate = RevocationGate::new();
+        let a = activation("acme.a", "1");
+        published(&gate, &a);
+        let commit = |kind| {
+            gate.commit(std::slice::from_ref(&a), kind, |_| Ok::<_, ExtError>(()))
+                .expect("commit")
+        };
+        let _spawn = commit(InFlightKind::ProcessSpawn);
+        let _server = commit(InFlightKind::McpServer);
+        let _agent = commit(InFlightKind::AgentProcess);
+        assert_eq!(gate.in_flight(&a), 3);
+        let held_apart = [InFlightKind::McpServer, InFlightKind::AgentProcess];
+        assert_eq!(gate.in_flight_except(&a, &held_apart), 1);
+        let call = commit(InFlightKind::ToolCall);
+        assert_eq!(gate.in_flight_except(&a, &held_apart), 2);
+        drop(call);
+        assert_eq!(gate.in_flight_except(&a, &held_apart), 1);
     }
 
     #[test]

@@ -612,6 +612,116 @@ describe("useExtensionToolRender", () => {
   })
 })
 
+describe("tool render answers: kept across rows", () => {
+  function settingsBy(values: Record<string, Record<string, unknown>>) {
+    backend.answer(
+      "extensions_settings_get",
+      (args: Record<string, unknown>) => ({
+        instance: args.instance,
+        target: { kind: "installed", record: 1 },
+        values: values[String(args.instance)] ?? {},
+        revision: "r1",
+      })
+    )
+  }
+  const settingsReads = () => backend.callsTo("extensions_settings_get")
+  const questions = () => backend.callsTo("extensions_contrib_request")
+
+  it("shows the answer again at once when a call's row comes back, asking again only if the settings changed", async () => {
+    show([extension("acme.alpha", "Alpha", [{ id: "jira", kinds: ["mcp"] }])])
+    answerBy({ "acme.alpha": { kind: "omit" } })
+    const values: Record<string, Record<string, unknown>> = {
+      "acme.alpha": { project: "CODEG" },
+    }
+    settingsBy(values)
+
+    const first = renderHook(() => useExtensionToolRender(call()))
+    await waitFor(() => expect(first.result.current).toEqual({ kind: "omit" }))
+    await waitFor(() => expect(settingsReads()).toHaveLength(1))
+    // The last row goes (a reply folded, a turn scrolled away).
+    first.unmount()
+
+    // Back: drawn from the kept answer in its first render, nothing asked;
+    // the settings are read again and found the same.
+    const again = renderHook(() => useExtensionToolRender(call()))
+    expect(again.result.current).toEqual({ kind: "omit" })
+    await waitFor(() => expect(settingsReads()).toHaveLength(2))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(again.result.current).toEqual({ kind: "omit" })
+    expect(questions()).toHaveLength(1)
+    again.unmount()
+
+    // Changed while no row watched: the next row asks again.
+    values["acme.alpha"] = { project: "OTHER" }
+    answerBy({ "acme.alpha": { kind: "keep" } })
+    const changed = renderHook(() => useExtensionToolRender(call()))
+    await waitFor(() => expect(questions()).toHaveLength(2))
+    await waitFor(() => expect(changed.result.current).toBeNull())
+  })
+
+  it("keeps a list's hidden calls hidden when it is mounted again", async () => {
+    show([extension("acme.alpha", "Alpha", [{ id: "jira", kinds: ["mcp"] }])])
+    answerBy({ "acme.alpha": { kind: "omit" } })
+    settingsBy({})
+    const calls = [call({ toolCallId: "hidden" })]
+
+    const first = renderHook(() => useExtensionOmittedToolCalls(calls))
+    await waitFor(() => expect([...first.result.current]).toEqual(["hidden"]))
+    first.unmount()
+
+    // Another conversation and back: left out from the first render on.
+    const again = renderHook(() => useExtensionOmittedToolCalls(calls))
+    expect([...again.result.current]).toEqual(["hidden"])
+    await waitFor(() => expect(settingsReads()).toHaveLength(2))
+    expect(questions()).toHaveLength(1)
+  })
+
+  it("asks again only the rows of the extension whose settings changed", async () => {
+    show([
+      extension("acme.alpha", "Alpha", [{ id: "jira", kinds: ["mcp"] }]),
+      extension("acme.zulu", "Zulu", [{ id: "files", tools: ["Read"] }]),
+    ])
+    answerBy({
+      "acme.alpha": { kind: "omit" },
+      "acme.zulu": { kind: "omit" },
+    })
+    const values: Record<string, Record<string, unknown>> = {
+      "acme.alpha": { a: 1 },
+      "acme.zulu": { z: 1 },
+    }
+    settingsBy(values)
+    let alphaRenders = 0
+    const alpha = renderHook(() => {
+      alphaRenders += 1
+      return useExtensionToolRender(call())
+    })
+    const zulu = renderHook(() =>
+      useExtensionToolRender(
+        call({ toolCallId: "tc-read", name: "Read", kind: "read" })
+      )
+    )
+    await waitFor(() => expect(alpha.result.current).toEqual({ kind: "omit" }))
+    await waitFor(() => expect(zulu.result.current).toEqual({ kind: "omit" }))
+    await waitFor(() => expect(settingsReads()).toHaveLength(2))
+    await waitFor(() =>
+      expect(backend.listenerCount(INSTALLS_CHANGED_EVENT)).toBe(1)
+    )
+    const rendered = alphaRenders
+
+    values["acme.zulu"] = { z: 2 }
+    act(() => {
+      backend.emit(INSTALLS_CHANGED_EVENT, { instance: "acme.zulu" })
+    })
+    await waitFor(() => expect(questions()).toHaveLength(3))
+    expect(String(questions()[2]!.args.instance)).toBe("acme.zulu")
+    // The other extension's row neither re-rendered nor asked again.
+    expect(alphaRenders).toBe(rendered)
+    expect(alpha.result.current).toEqual({ kind: "omit" })
+  })
+})
+
 describe("tool render answers: who waits for what", () => {
   it("re-renders a row only for its own answers", async () => {
     show([

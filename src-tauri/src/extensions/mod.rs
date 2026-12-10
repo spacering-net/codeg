@@ -103,8 +103,8 @@ use self::frame::{FrameDeps, FrameRegistry};
 use self::gateway::{Gateway, GatewayDeps};
 use self::git_credentials::ForgeGitCredentials;
 use self::hooks::{
-    AutoAnswerLookup, Boot, BootPlan, HandlerLookup, HookChain, HookChainDeps, StartFailedLookup,
-    StartingLookup, SwitchCameBackLookup, SwitchFailedLookup, SwitchingLookup,
+    AutoAnswerLookup, Boot, BootPlan, HandlerLookup, HookChain, HookChainDeps, PlannedStart,
+    StartFailedLookup, StartingLookup, SwitchCameBackLookup, SwitchFailedLookup, SwitchingLookup,
 };
 use self::late::{LateDevLinkReload, LateDispatcher};
 use self::mcp_relay::{McpRelay, McpRelayDeps};
@@ -1019,7 +1019,12 @@ impl ExtensionHost {
             .map(|(id, record)| {
                 (
                     codeg_extension::InstanceId::installed(id.clone()),
-                    record.grants.capabilities.clone(),
+                    PlannedStart {
+                        granted: record.grants.capabilities.clone(),
+                        // The grant set lists the revision's declarations.
+                        joins_sessions: !record.grants.mcp.is_empty()
+                            || !record.grants.tools.is_empty(),
+                    },
                 )
             })
             .collect();

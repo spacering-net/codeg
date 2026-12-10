@@ -16,10 +16,14 @@
 //! the folder does not cause a storm of reloads.
 //!
 //! The folder itself is watched without recursion, and each of its
-//! subdirectories recursively, except the ignored ones: on Linux a recursive
+//! subdirectories recursively, except the ignored ones. On Linux a recursive
 //! watch adds one inotify watch per directory, and a `node_modules` tree alone
-//! can exhaust the user's limit. A subdirectory created later at the top is
-//! added when its creation is seen.
+//! can exhaust the user's limit, so there every directory is watched on its
+//! own and ignored names are left out at any depth ([`PER_DIRECTORY`]);
+//! elsewhere a recursive watch is cheap (one FSEvents stream on macOS) and a
+//! nested ignored directory only has its events dropped. A subdirectory
+//! created later is added when its creation is seen (at the top, or on
+//! Linux at any depth).
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -52,6 +56,16 @@ const EVENT_CHANNEL_CAPACITY: usize = 1024;
 
 /// Most changed paths one request carries (they are only for logs).
 const MAX_CHANGED_PATHS: usize = 64;
+
+/// Whether the platform watcher costs one watch per directory (inotify):
+/// there a recursive watch would also watch every nested ignored directory
+/// (`ui/node_modules`), so each directory is watched on its own instead.
+const PER_DIRECTORY: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+/// Most directories one registration reports as not watched: once the
+/// system's watches are used up every further one fails, and the rest are
+/// only counted.
+const MAX_UNWATCHED_NOTED: usize = 8;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -121,7 +135,8 @@ impl DevWatcher {
     }
 
     /// Starts watching `folder` for the link of `extension` at `generation`,
-    /// replacing an earlier watch of the same extension. Called by the
+    /// replacing an earlier watch of the same extension (a registered one
+    /// for the same generation and folder is kept). Called by the
     /// coordinator when it starts a `Revision::Dev` activation. Must run inside
     /// a Tokio runtime (the debounce task).
     ///
@@ -165,6 +180,18 @@ impl DevWatcher {
     ) -> Result<bool, DevWatchError> {
         if !folder.is_dir() {
             return Err(DevWatchError::NotADirectory(folder.to_path_buf()));
+        }
+        // A restart of the same link (a reload) keeps the registered watch:
+        // walking and registering the folder again would gain nothing.
+        {
+            let watched = lock(&self.watched);
+            if watched.get(extension).is_some_and(|watch| {
+                watch.info.generation == generation
+                    && watch.info.folder == folder
+                    && *watch.ready.borrow()
+            }) {
+                return Ok(still_wanted());
+            }
         }
         // Some platforms (macOS) report the resolved path of a change.
         let canonical = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
@@ -350,37 +377,113 @@ impl DevWatcher {
 }
 
 /// Registers `root` without recursion and each of its subdirectories (not
-/// ignored, not a symbolic link) recursively. Blocking. Returns, for each
-/// subdirectory that could not be watched, what went wrong (logged too).
+/// ignored, not a symbolic link) with [`watch_subtree`]. Blocking. Returns,
+/// for the directories that could not be watched, what went wrong (logged
+/// too).
 fn register(watcher: &mut RecommendedWatcher, root: &Path) -> notify::Result<Vec<String>> {
     watcher.watch(root, RecursiveMode::NonRecursive)?;
-    let mut unwatched = Vec::new();
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Ok(unwatched);
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if !kind.is_dir() || is_ignored_name(&entry.file_name()) {
-            continue;
-        }
-        if let Err(error) = watcher.watch(&entry.path(), RecursiveMode::Recursive) {
-            tracing::warn!(
-                target: "codeg_lib::extensions::runtime",
-                "[extensions] cannot watch {}: {error}",
-                entry.path().display()
-            );
-            unwatched.push(format!("cannot watch {}: {error}", entry.path().display()));
-        }
+    let mut unwatched = Unwatched::default();
+    for dir in child_dirs(root) {
+        watch_subtree(watcher, &dir, &mut unwatched);
     }
-    Ok(unwatched)
+    Ok(unwatched.into_problems())
+}
+
+/// Watches `top` with everything under it: one recursive watch, or with
+/// [`PER_DIRECTORY`] each directory on its own, ignored names left out at
+/// any depth ([`watch_tree`]).
+fn watch_subtree(watcher: &mut RecommendedWatcher, top: &Path, unwatched: &mut Unwatched) {
+    if PER_DIRECTORY {
+        watch_tree(
+            &mut |dir| watcher.watch(dir, RecursiveMode::NonRecursive),
+            top,
+            unwatched,
+        );
+    } else if let Err(error) = watcher.watch(top, RecursiveMode::Recursive) {
+        unwatched.note(top, &error);
+    }
+}
+
+/// Calls `watch` for `top` and each directory under it (not ignored, not a
+/// symbolic link). One that fails is noted and its contents are skipped.
+/// Blocking.
+fn watch_tree(
+    watch: &mut dyn FnMut(&Path) -> notify::Result<()>,
+    top: &Path,
+    unwatched: &mut Unwatched,
+) {
+    let mut pending = vec![top.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if let Err(error) = watch(&dir) {
+            unwatched.note(&dir, &error);
+            continue;
+        }
+        pending.extend(child_dirs(&dir));
+    }
+}
+
+/// The subdirectories of `dir` that are watched: not ignored, not a
+/// symbolic link. Blocking.
+fn child_dirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !is_ignored_name(&entry.file_name())
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// The directories a registration could not watch (the first
+/// [`MAX_UNWATCHED_NOTED`], logged), and how many more.
+#[derive(Default)]
+struct Unwatched {
+    noted: Vec<String>,
+    more: usize,
+}
+
+impl Unwatched {
+    fn note(&mut self, dir: &Path, error: &notify::Error) {
+        if self.noted.len() >= MAX_UNWATCHED_NOTED {
+            self.more += 1;
+            return;
+        }
+        tracing::warn!(
+            target: "codeg_lib::extensions::runtime",
+            "[extensions] cannot watch {}: {error}",
+            dir.display()
+        );
+        self.noted
+            .push(format!("cannot watch {}: {error}", dir.display()));
+    }
+
+    fn into_problems(mut self) -> Vec<String> {
+        if self.more > 0 {
+            self.noted
+                .push(format!("{} more directories cannot be watched", self.more));
+        }
+        self.noted
+    }
 }
 
 fn is_ignored_name(name: &OsStr) -> bool {
     IGNORED_DIRS
         .iter()
         .any(|ignored| name == OsStr::new(ignored))
+}
+
+/// Whether an event of this kind may bring a directory that is not watched
+/// yet: a creation, or a rename (one moved in arrives as its new name; a
+/// path that is not a directory, such as the old name, is skipped).
+fn may_add_dir(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_))
+    )
 }
 
 /// Whether an event of this kind is a change at all (opening or reading a
@@ -432,7 +535,7 @@ impl Debounce {
                         break;
                     };
                     if let Some(watcher) = watcher {
-                        watch_new_top_dirs(watcher, root, &event);
+                        watch_new_dirs(watcher, root, &event);
                     }
                     let lost_some = self.overflowed.swap(false, Ordering::AcqRel);
                     let relevant: Vec<PathBuf> = if is_change(&event.kind) {
@@ -489,33 +592,33 @@ impl Debounce {
     }
 }
 
-/// Adds a directory just created at the top of `root` to the watch (the
-/// registration only covered the ones that existed). Its registration is
-/// blocking I/O, so it runs on a blocking thread.
-fn watch_new_top_dirs(
-    watcher: &Arc<Mutex<RecommendedWatcher>>,
-    root: &Path,
-    event: &notify::Event,
-) {
-    if !matches!(event.kind, EventKind::Create(_)) {
+/// Adds a directory just created or moved in under `root` to the watch
+/// (the registration only covered the ones that existed): one at the top,
+/// or with [`PER_DIRECTORY`] one at any depth (only watched directories
+/// report it), with what it already holds. Nothing under an ignored name.
+/// Its registration is blocking I/O, so it runs on a blocking thread.
+fn watch_new_dirs(watcher: &Arc<Mutex<RecommendedWatcher>>, root: &Path, event: &notify::Event) {
+    if !may_add_dir(&event.kind) {
         return;
     }
     for path in &event.paths {
-        let at_top = path.parent() == Some(root);
-        let ignored = path.file_name().is_some_and(is_ignored_name);
-        if !at_top || ignored || !path.is_dir() {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let depth = relative.components().count();
+        let wanted = if PER_DIRECTORY {
+            depth >= 1
+        } else {
+            depth == 1
+        };
+        if !wanted || !DevWatcher::is_relevant_change(root, path) || !path.is_dir() {
             continue;
         }
         let watcher = Arc::clone(watcher);
         let path = path.clone();
         tokio::task::spawn_blocking(move || {
-            if let Err(error) = lock(&*watcher).watch(&path, RecursiveMode::Recursive) {
-                tracing::warn!(
-                    target: "codeg_lib::extensions::runtime",
-                    "[extensions] cannot watch {}: {error}",
-                    path.display()
-                );
-            }
+            // Only logged: the registration's report went out already.
+            watch_subtree(&mut lock(&*watcher), &path, &mut Unwatched::default());
         });
     }
 }
@@ -699,6 +802,17 @@ mod tests {
             notify::event::AccessKind::Any
         )));
         assert!(is_change(&EventKind::Create(CreateKind::File)));
+        // A directory moved in is added like a created one.
+        assert!(may_add_dir(&EventKind::Create(CreateKind::Folder)));
+        assert!(may_add_dir(&EventKind::Modify(ModifyKind::Name(
+            notify::event::RenameMode::To
+        ))));
+        assert!(may_add_dir(&EventKind::Modify(ModifyKind::Name(
+            notify::event::RenameMode::Both
+        ))));
+        assert!(!may_add_dir(&EventKind::Modify(ModifyKind::Data(
+            DataChange::Content
+        ))));
     }
 
     #[tokio::test]
@@ -759,6 +873,158 @@ mod tests {
         let sent = next_request(&mut requests).await;
         assert!(sent.changed.is_empty());
         assert!(lifecycle.calls().is_empty());
+        watcher.stop_all();
+    }
+
+    #[test]
+    fn runtime_dev_watch_tree_leaves_out_ignored_directories_at_any_depth() {
+        let folder = tempfile::tempdir().expect("tempdir");
+        let root = folder.path();
+        for dir in [
+            "src/lib",
+            "ui/node_modules/react",
+            "ui/src",
+            ".git/objects",
+            "broken/deep",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).expect("mkdir");
+        }
+        let mut seen: Vec<PathBuf> = Vec::new();
+        let mut unwatched = Unwatched::default();
+        for top in child_dirs(root) {
+            watch_tree(
+                &mut |dir| {
+                    seen.push(dir.to_path_buf());
+                    if dir.ends_with("broken") {
+                        Err(notify::Error::generic("no watches left"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                &top,
+                &mut unwatched,
+            );
+        }
+        seen.sort();
+        let expected: Vec<PathBuf> = ["broken", "src", "src/lib", "ui", "ui/src"]
+            .iter()
+            .map(|dir| root.join(dir))
+            .collect();
+        // Not `ui/node_modules` nor `.git`, and nothing under the directory
+        // that could not be watched.
+        assert_eq!(seen, expected);
+        let problems = unwatched.into_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("broken"), "{problems:?}");
+    }
+
+    #[test]
+    fn runtime_dev_watch_reports_only_the_first_unwatched_directories() {
+        let mut unwatched = Unwatched::default();
+        let error = notify::Error::generic("no watches left");
+        for n in 0..MAX_UNWATCHED_NOTED + 3 {
+            unwatched.note(Path::new(&format!("/links/acme/d{n}")), &error);
+        }
+        let problems = unwatched.into_problems();
+        assert_eq!(problems.len(), MAX_UNWATCHED_NOTED + 1);
+        assert_eq!(
+            problems.last().map(String::as_str),
+            Some("3 more directories cannot be watched")
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_dev_watch_restart_of_the_same_link_keeps_the_watch() {
+        let (watcher, _recorded, mut requests) = watcher_with_requests();
+        let folder = tempfile::tempdir().expect("tempdir");
+        let board = ext_id("acme.board");
+        let stop_of = |watcher: &DevWatcher| {
+            lock(&watcher.watched)
+                .get(&board)
+                .map(|watch| watch.stop.clone())
+                .expect("watched")
+        };
+        watcher
+            .watch(&board, LinkGeneration::new(3), folder.path())
+            .expect("watch");
+        assert!(watcher.wait_ready(&board).await);
+        let first = stop_of(&watcher);
+
+        // The same generation and folder: kept as it is.
+        assert!(watcher
+            .watch_while(
+                &board,
+                LinkGeneration::new(3),
+                folder.path(),
+                || true,
+                Arc::new(|_: &str| {}),
+            )
+            .expect("watch again"));
+        assert!(!first.is_cancelled());
+        assert!(watcher.is_registered(&board));
+        std::fs::write(folder.path().join("index.js"), "1").expect("write");
+        assert_eq!(
+            next_request(&mut requests).await.generation,
+            LinkGeneration::new(3)
+        );
+
+        // A new generation replaces it.
+        watcher
+            .watch(&board, LinkGeneration::new(4), folder.path())
+            .expect("watch the new link");
+        assert!(first.is_cancelled());
+        watcher.stop_all();
+    }
+
+    /// With per-directory watches, a directory moved in from elsewhere is
+    /// registered like a created one: changes inside it reload.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[tokio::test]
+    async fn runtime_dev_watch_sees_changes_in_a_directory_moved_in() {
+        let (watcher, _recorded, mut requests) = watcher_with_requests();
+        let folder = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(folder.path().join("src")).expect("mkdir");
+        std::fs::create_dir_all(outside.path().join("lib").join("deep")).expect("mkdir");
+        let board = ext_id("acme.board");
+        watcher
+            .watch(&board, LinkGeneration::new(1), folder.path())
+            .expect("watch");
+        assert!(watcher.wait_ready(&board).await);
+
+        std::fs::rename(
+            outside.path().join("lib"),
+            folder.path().join("src").join("lib"),
+        )
+        .expect("move in");
+        // Its registration runs on a blocking thread: write until a change
+        // inside it is reported.
+        let target = folder
+            .path()
+            .join("src")
+            .join("lib")
+            .join("deep")
+            .join("x.js");
+        let seen = tokio::time::timeout(PATIENCE, async {
+            loop {
+                std::fs::write(&target, "x").expect("write");
+                let Ok(request) =
+                    tokio::time::timeout(Duration::from_secs(1), requests.recv()).await
+                else {
+                    continue;
+                };
+                let request = request.expect("the watcher is alive");
+                if request
+                    .changed
+                    .iter()
+                    .any(|path| path.file_name() == Some(OsStr::new("x.js")))
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(seen.is_ok(), "a change inside the moved-in directory");
         watcher.stop_all();
     }
 

@@ -51,10 +51,10 @@
 //!   [`MAX_RENAMES`] tries it is left out with a log line.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use agent_client_protocol::schema::v1::{
     ContentBlock, EnvVariable, McpServer, McpServerStdio, SystemPrompt,
@@ -68,7 +68,7 @@ use codeg_extension::hooks::{
 };
 use codeg_extension::ids::{ActivationRef, InstanceId};
 use codeg_extension::mcp_launch::{
-    McpLaunchDescriptor, McpServerRef, MCP_LAUNCH_ARGS, MCP_LAUNCH_ENV,
+    McpLaunchDescriptor, McpLaunchIssuer, McpServerRef, MCP_LAUNCH_ARGS, MCP_LAUNCH_ENV,
 };
 
 use crate::acp::emit::emit_with_state;
@@ -148,6 +148,76 @@ pub struct LaunchExtensions {
     /// servers left out, failures. Prepared before the connection
     /// exists and shown once its state does ([`deliver_instructions`]).
     pub notices: Vec<SessionNotice>,
+    /// The relay credentials of `mcp_servers`: released when this is
+    /// dropped, so the connection keeps them for its life
+    /// (`spawn_agent_connection`, [`keep_fork_credentials`]).
+    pub mcp_credentials: McpCredentials,
+}
+
+/// The relay credentials issued for a launch's MCP servers. Dropping it
+/// releases them (`McpLaunchIssuer::release`): the agent can no longer
+/// start those servers, and the hook's env overrides they carry are gone
+/// from the relay; a server already running runs on until it ends.
+#[derive(Default)]
+pub struct McpCredentials {
+    issuer: Option<Arc<dyn McpLaunchIssuer>>,
+    issued: Vec<String>,
+}
+
+impl McpCredentials {
+    fn push(&mut self, issuer: &Arc<dyn McpLaunchIssuer>, credential: String) {
+        self.issuer.get_or_insert_with(|| Arc::clone(issuer));
+        self.issued.push(credential);
+    }
+
+    /// Whether none was issued.
+    pub fn is_empty(&self) -> bool {
+        self.issued.is_empty()
+    }
+}
+
+impl Drop for McpCredentials {
+    fn drop(&mut self) {
+        if self.issued.is_empty() {
+            return;
+        }
+        if let Some(issuer) = &self.issuer {
+            issuer.release(&self.issued);
+        }
+    }
+}
+
+/// The credentials of the forks each connection made, by connection id
+/// ([`keep_fork_credentials`]).
+static FORK_CREDENTIALS: LazyLock<Mutex<HashMap<String, Vec<McpCredentials>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Seam, the `Fork` arm of the connection loop, once the fork succeeded:
+/// keeps `fork`'s credentials until [`release_fork_credentials`] (the
+/// forked session carries its servers from now on). Takes no lock while the
+/// fork has none.
+pub fn keep_fork_credentials(connection_id: &str, mut fork: LaunchExtensions) {
+    let credentials = std::mem::take(&mut fork.mcp_credentials);
+    if credentials.is_empty() {
+        return;
+    }
+    FORK_CREDENTIALS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(connection_id.to_owned())
+        .or_default()
+        .push(credentials);
+}
+
+/// Seam, connection teardown: releases the credentials kept for
+/// `connection_id`'s forks.
+pub fn release_fork_credentials(connection_id: &str) {
+    let kept = FORK_CREDENTIALS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(connection_id);
+    // Released (dropped) outside the lock.
+    drop(kept);
 }
 
 impl LaunchExtensions {
@@ -905,7 +975,10 @@ fn prepare_launch(
     }
     for injection in &opened.mcp {
         match issue_launcher(bridge, injection, launcher) {
-            Ok(server) => launch.mcp_servers.push(server),
+            Ok((server, credential)) => {
+                launch.mcp_servers.push(server);
+                launch.mcp_credentials.push(&bridge.mcp_launch, credential);
+            }
             Err(why) => {
                 tracing::warn!(target: "codeg_lib::extensions::mcp",
                     "[ext] MCP server {} of {} left out of this session: {why}",
@@ -941,12 +1014,12 @@ fn prepare_launch(
 }
 
 /// The managed-launcher entry for `injection`, with a description issued for
-/// it, or why there is none.
+/// it, and the description's credential; or why there is none.
 fn issue_launcher(
     bridge: &ExtensionBridge,
     injection: &McpInjection,
     launcher: Option<&Path>,
-) -> Result<McpServer, String> {
+) -> Result<(McpServer, String), String> {
     let Some(program) = launcher else {
         return Err(format!(
             "codeg-cli was not found ({} is not set for this Codeg)",
@@ -963,11 +1036,12 @@ fn issue_launcher(
         .mcp_launch
         .issue(&server)
         .map_err(|error| error.to_string())?;
-    Ok(launcher_entry(
+    let entry = launcher_entry(
         launcher_name(&injection.activation.instance, &injection.server_id),
         program,
         &descriptor,
-    ))
+    );
+    Ok((entry, descriptor.credential))
 }
 
 /// The ACP stdio entry that starts `descriptor`'s server through `program`
@@ -1483,6 +1557,38 @@ mod tests {
             Some(issued[0].to_env_value())
         );
         assert_eq!(launcher_instance(&launch.mcp_servers[0]), Some(by.instance));
+    }
+
+    #[tokio::test]
+    async fn ext_launch_mcp_credentials_go_with_the_launch_and_forks_with_their_connection() {
+        let hooks = FakeHooks::new();
+        let issuer = FakeMcpLaunchIssuer::new(4100);
+        let bridge = bridge(&hooks, &issuer);
+        let by = activation("acme.board", "a1");
+        publish(&bridge, &by);
+        hooks.on_session_open(with_mcp(&by, "db"));
+        let launch = open_session_with(&bridge, request(None), Some(Path::new(CLI)))
+            .await
+            .expect("launch");
+        let first = issuer.issued()[0].credential.clone();
+        assert!(!launch.mcp_credentials.is_empty());
+        assert!(issuer.released().is_empty(), "kept while the launch is");
+        // The connection holding it is torn down.
+        drop(launch);
+        assert_eq!(issuer.released(), std::slice::from_ref(&first));
+
+        // A fork's are kept for its connection until that is torn down.
+        let fork = open_session_with(&bridge, request(None), Some(Path::new(CLI)))
+            .await
+            .expect("fork launch");
+        let second = issuer.issued()[1].credential.clone();
+        let connection = "ext-launch-test-fork-connection";
+        keep_fork_credentials(connection, fork);
+        assert_eq!(issuer.released(), std::slice::from_ref(&first));
+        release_fork_credentials(connection);
+        assert_eq!(issuer.released(), [first, second]);
+        release_fork_credentials(connection);
+        assert_eq!(issuer.released().len(), 2, "released once");
     }
 
     #[tokio::test]

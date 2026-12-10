@@ -54,8 +54,14 @@
 //!   yet written happen under one lock; from then on callers' requests and
 //!   notifications are refused, and only the transport's own `shutdown`,
 //!   `exit`, `$/cancelRequest` and answers are written.
-//! - **In a hook**: while a `hook/run` request this connection wrote is
-//!   unanswered, inbound calls carry `CallContext::in_hook = true` (plan §6.3).
+//! - **In a hook** (plan §6.3): an inbound call carries
+//!   `CallContext::in_hook = true` when it is made while handling a hook. A
+//!   process that announced `hookScopedCalls` in its `initialize` answer
+//!   (SDK ≥ 1.4) tags such calls with the `hook/run`'s id (`hookRun`), and
+//!   only a call naming a `hook/run` this connection wrote and is still
+//!   unanswered counts: a call from an event handler running meanwhile does
+//!   not. For any other process every inbound call counts while any
+//!   `hook/run` written to it is unanswered.
 //! - **Timeouts and cancellation** of host → extension requests: on either,
 //!   `$/cancelRequest` is queued and the caller gets `timeout` or
 //!   `unavailable`. The caller's token is the request's own token from the
@@ -90,7 +96,7 @@
 //! `CallContext::cancel`. An idle connection therefore registers nothing.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -339,6 +345,10 @@ struct Shared {
     inbound_slots: Arc<Semaphore>,
     /// Inbound calls served or waiting for a slot.
     inbound_count: AtomicUsize,
+    /// The process tags calls made while handling a hook (`hookScopedCalls`
+    /// in its `initialize` answer); set before `initialized`, so before any
+    /// inbound call is let through.
+    hook_scoped_calls: AtomicBool,
     next_id: AtomicI64,
     state: Mutex<State>,
     /// Fired once the connection is closed.
@@ -548,6 +558,7 @@ impl Shared {
             id: id.clone(),
             method: method.to_owned(),
             params: params_member(params),
+            hook_run: None,
         });
         let bytes = self.encode(&message)?;
         let gated = self.is_gated(method);
@@ -669,11 +680,28 @@ impl Shared {
     }
 
     /// Whether a `hook/run` this connection wrote is unanswered.
-    fn in_hook(&self) -> bool {
+    fn hook_outstanding(&self) -> bool {
         self.lock()
             .pending
             .values()
             .any(|entry| entry.written && entry.method == HOOK_RUN)
+    }
+
+    /// Whether an inbound call tagged `hook_run` (its `hookRun` member) is
+    /// made while handling a hook: for a process that tags its calls, when
+    /// the tag names a `hook/run` this connection wrote and is unanswered;
+    /// for any other, when any such `hook/run` is.
+    fn in_hook(&self, hook_run: Option<&RequestId>) -> bool {
+        if !self.hook_scoped_calls.load(Ordering::Acquire) {
+            return self.hook_outstanding();
+        }
+        let Some(id) = hook_run else {
+            return false;
+        };
+        self.lock()
+            .pending
+            .get(id)
+            .is_some_and(|entry| entry.written && entry.method == HOOK_RUN)
     }
 
     fn close(&self, reason: &str) {
@@ -1035,7 +1063,11 @@ impl Shared {
 
     fn on_request(self: &Arc<Self>, request: Request) {
         let Request {
-            id, method, params, ..
+            id,
+            method,
+            params,
+            hook_run,
+            ..
         } = request;
         let limit = self
             .limits
@@ -1053,9 +1085,10 @@ impl Shared {
             );
             return;
         }
-        // The context is fixed when the call arrives: whether a hook is
+        // The context is fixed when the call arrives: whether the hook/run
+        // it names (or, for a process that does not tag, any) is
         // outstanding now, never what the params claim.
-        let in_hook = self.in_hook();
+        let in_hook = self.in_hook(hook_run.as_ref());
         let cancel = CancellationToken::new();
         let registered = {
             let mut state = self.lock();
@@ -1229,7 +1262,8 @@ impl Shared {
                 activation: self.activation.clone(),
                 surface: CallSurface::Process,
                 frame: None,
-                in_hook: self.in_hook(),
+                // Notifications carry no tag; every one is allowed in a hook.
+                in_hook: self.in_hook(None),
                 mode: self.mode,
                 cancel: CancellationToken::new(),
             },
@@ -1518,6 +1552,7 @@ impl RpcConnection {
             response_slots: Arc::new(Semaphore::new(response_backlog(&limits))),
             inbound_slots: Arc::new(Semaphore::new(limits.max_in_flight_inbound.max(1))),
             inbound_count: AtomicUsize::new(0),
+            hook_scoped_calls: AtomicBool::new(false),
             next_id: AtomicI64::new(1),
             state: Mutex::new(State::default()),
             closed: CancellationToken::new(),
@@ -1616,9 +1651,17 @@ impl RpcConnection {
     }
 
     /// Whether a `hook/run` request is outstanding (inbound calls are "in a
-    /// hook" then).
+    /// hook" then, or, when the process tags its calls, those naming it).
     pub fn in_hook(&self) -> bool {
-        self.shared.in_hook()
+        self.shared.hook_outstanding()
+    }
+
+    /// Records the process's `initialize` answer's `hookScopedCalls`: from
+    /// now on only calls tagged with an unanswered `hook/run` are "in a
+    /// hook". The handshake sets it before `initialized`, while the
+    /// process's calls are still held.
+    pub(super) fn set_hook_scoped_calls(&self, on: bool) {
+        self.shared.hook_scoped_calls.store(on, Ordering::Release);
     }
 
     /// How many host → extension requests are unanswered.
@@ -2497,6 +2540,8 @@ mod tests {
         assert!(!s.connection.tell_locale(|| "es".to_owned()));
     }
 
+    /// A process that does not tag its calls (no `hookScopedCalls`): every
+    /// call is in a hook while one is outstanding.
     #[tokio::test]
     async fn runtime_rpc_in_hook_while_hook_run_is_outstanding() {
         let mut s = normal().await;
@@ -2530,6 +2575,75 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert!(calls[0].context.in_hook);
         assert!(!calls[1].context.in_hook);
+    }
+
+    /// A process that tags its calls (`hookScopedCalls`): only a call naming
+    /// a `hook/run` still waiting for its answer is in a hook.
+    #[tokio::test]
+    async fn runtime_rpc_hook_scoped_calls_are_in_a_hook_only_when_tagged() {
+        let mut s = normal().await;
+        s.connection.set_hook_scoped_calls(true);
+        s.dispatcher
+            .reply("conversations/list", json!({ "items": [] }));
+        let hook_pending = s
+            .connection
+            .reserve_call(HOOK_RUN, json!({}))
+            .expect("queued");
+        let hook = s.ext.next().await;
+        let panel_pending = s
+            .connection
+            .reserve_call("panel/request", json!({}))
+            .expect("queued");
+        let panel = s.ext.next().await;
+        assert!(s.connection.in_hook());
+
+        let tags = [
+            // The hook's handler.
+            hook["id"].clone(),
+            // An event handler running meanwhile.
+            Value::Null,
+            // Another request to the process, not a hook.
+            panel["id"].clone(),
+            // No request of this connection.
+            json!(987_654),
+        ];
+        for (index, tag) in tags.iter().enumerate() {
+            let mut call = json!({
+                "jsonrpc": "2.0",
+                "id": index,
+                "method": "conversations/list"
+            });
+            if !tag.is_null() {
+                call["hookRun"] = tag.clone();
+            }
+            s.ext.send(call).await;
+            let answer = s.ext.next().await;
+            assert_eq!(answer["id"], index);
+            assert_eq!(answer["result"], json!({ "items": [] }));
+        }
+
+        s.ext.answer(&hook["id"], json!({})).await;
+        assert_eq!(hook_pending.await, Ok(json!({})));
+        // Its hook answered: work the handler left running is no longer in it.
+        s.ext
+            .send(json!({
+                "jsonrpc": "2.0",
+                "id": "late",
+                "method": "conversations/list",
+                "hookRun": hook["id"]
+            }))
+            .await;
+        assert_eq!(s.ext.next().await["id"], "late");
+        s.ext.answer(&panel["id"], json!({})).await;
+        assert_eq!(panel_pending.await, Ok(json!({})));
+
+        let in_hook: Vec<bool> = s
+            .dispatcher
+            .calls()
+            .iter()
+            .map(|call| call.context.in_hook)
+            .collect();
+        assert_eq!(in_hook, [true, false, false, false, false]);
     }
 
     #[tokio::test]

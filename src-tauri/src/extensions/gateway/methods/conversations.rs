@@ -165,7 +165,9 @@ impl ParsedHistories {
 /// (`conversation_service::list_by_folder`: sub-sessions, ask, loop and
 /// personal ones too). Without: the sidebar's set across folders
 /// (`conversation_service::list_all` without children; loop and personal
-/// sessions are left out). Ordered by `updatedAt` then id, both descending. Errors: `invalid_params` (a bad id
+/// sessions are left out). Ordered by `updatedAt` then id, both descending;
+/// the cursor, the order and the page size are in the query
+/// (`conversation_service::list_page_by_activity`). Errors: `invalid_params` (a bad id
 /// or cursor), `not_found` (an unknown `folderId`).
 pub async fn list(
     cx: &MethodContext<'_>,
@@ -177,15 +179,19 @@ pub async fn list(
         Some(cursor) => Some(decode_list_cursor(cursor)?),
         None => None,
     };
-    let rows = match params.folder_id.as_deref() {
+    let folder_id = match params.folder_id.as_deref() {
         Some(raw) => {
             let folder_id = parse_id("folderId", raw)?;
             ensure_folder(conn, folder_id).await?;
-            conversation_service::list_by_folder(conn, folder_id, None, None, None, None).await
+            Some(folder_id)
         }
-        None => conversation_service::list_all(conn, None, None, None, None, None, false).await,
-    }
-    .map_err(db_failure)?;
+        None => None,
+    };
+    // One row past the page says whether there is a next one.
+    let rows =
+        conversation_service::list_page_by_activity(conn, folder_id, after, limit as u64 + 1)
+            .await
+            .map_err(db_failure)?;
     let (page, next_cursor) = page_conversations(rows, after, limit);
     Ok(ConversationList {
         conversations: page.iter().map(to_conversation).collect(),
@@ -477,7 +483,10 @@ fn list_key(summary: &DbConversationSummary) -> (i64, i32) {
 }
 
 /// The page of `rows` after `after` (exclusive), at most `limit` long, and
-/// the cursor of the page after it.
+/// the cursor of the page after it. `rows` comes from the query already in
+/// this order and past the cursor (one row more than the page when there is
+/// a next one); sorting and filtering it again keeps a page from ever
+/// repeating a row should the database's key and chrono's ever disagree.
 fn page_conversations(
     mut rows: Vec<DbConversationSummary>,
     after: Option<(i64, i32)>,

@@ -25,8 +25,8 @@ import { useTranslations } from "next-intl"
 import { Puzzle } from "lucide-react"
 import { toast } from "sonner"
 
-import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
-import { useOptionalSidebarContext } from "@/contexts/sidebar-context"
+import { useOptionalAuxPanelTabs } from "@/contexts/aux-panel-context"
+import { useOptionalSidebarToggle } from "@/contexts/sidebar-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
 import {
@@ -162,7 +162,8 @@ function showsWorkspaceTabs(folderId: number | null): boolean {
  *
  * The shell contexts are optional (an input may render outside the
  * workbench) and read at call time, so the callback is stable and a late
- * answer sees the current ones.
+ * answer sees the current ones. Their width-free parts: the caller (every
+ * composer) does not re-render on each step of a sidebar or panel drag.
  */
 export function useOpenExtensionPanel(): (
   instance: InstanceId,
@@ -170,8 +171,8 @@ export function useOpenExtensionPanel(): (
   target: OpenExtensionPanelTarget
 ) => boolean {
   const route = useOptionalWorkbenchRoute()
-  const aux = useOptionalAuxPanelContext()
-  const sidebar = useOptionalSidebarContext()
+  const aux = useOptionalAuxPanelTabs()
+  const sidebar = useOptionalSidebarToggle()
   const isMobile = useIsMobile()
   const latestRef = useRef({ route, aux, sidebar, isMobile })
   useLayoutEffect(() => {

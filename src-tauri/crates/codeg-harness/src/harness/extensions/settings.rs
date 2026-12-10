@@ -140,19 +140,42 @@ pub async fn launch_settings(
     let secrets = Arc::clone(&ctx.secrets);
     let instance = instance.clone();
     blocking(move || {
-        let stored = stored_values(&layout, &instance, binding)?;
-        let mut values = with_defaults(&schema, &stored);
-        let set_secret_keys = secret_keys_set(&layout, secrets.as_ref(), &instance, &schema)?;
-        if mode == RunMode::Normal {
-            let secret = secret_values(&layout, secrets.as_ref(), &instance, &schema)?;
-            values.extend(secret);
-        }
-        Ok(LaunchSettings {
-            values,
-            set_secret_keys,
-        })
+        checked_launch_settings(&layout, secrets.as_ref(), &instance, &schema, binding, mode)
+            .map(|(settings, _)| settings)
     })
     .await
+}
+
+/// [`launch_settings`] and what in the stored settings does not fit
+/// `schema` ([`fit_issues`]), from one read of each secret field: the set
+/// secret keys are the fields that came back with a value (each read may
+/// ask the system keychain). The activation's eligibility check uses both
+/// at once, so a start reads every secret once. Blocking.
+pub(super) fn checked_launch_settings(
+    layout: &ExtensionsLayout,
+    secrets: &dyn SecretBackend,
+    instance: &InstanceId,
+    schema: &SettingsSchema,
+    binding: Option<SettingsBinding>,
+    mode: RunMode,
+) -> Result<(LaunchSettings, Vec<SettingsIssue>), SettingsError> {
+    let stored = stored_values(layout, instance, binding)?;
+    let secret = secret_values(layout, secrets, instance, schema)?;
+    let set_secret_keys: BTreeSet<String> = secret.keys().cloned().collect();
+    let issues = validate_values(schema, &stored, &set_secret_keys)
+        .err()
+        .unwrap_or_default();
+    let mut values = with_defaults(schema, &stored);
+    if mode == RunMode::Normal {
+        values.extend(secret);
+    }
+    Ok((
+        LaunchSettings {
+            values,
+            set_secret_keys,
+        },
+        issues,
+    ))
 }
 
 /// What a revision switch does with the settings. Nothing of it is on disk
@@ -630,47 +653,62 @@ async fn write_snapshot(
     let schema_version = schema.version;
     match instance {
         InstanceId::Installed(id) => {
+            let guard = Arc::new(
+                store::lock(&ctx.layout, ctx.lock_wait)
+                    .await
+                    .map_err(|error| to_settings_error(instance, error))?,
+            );
             let id = id.clone();
             let owner = instance.clone();
             let token = lease.token.clone();
-            store::update_records(ctx, move |layout, guard, records| {
-                let record =
-                    records
-                        .extensions
-                        .get_mut(&id)
-                        .ok_or_else(|| InstallError::NotFound {
-                            instance: owner.to_string(),
-                        })?;
-                let now = SettingsTarget::Installed {
-                    record: record.generation,
-                };
-                if now != expected || !token.is_valid() {
-                    return Err(InstallError::from(SettingsError::Stale {
-                        expected,
-                        current: now,
-                    }));
-                }
-                let generation = store::next_settings_generation(
-                    layout,
-                    &owner,
-                    record.settings.map(|binding| binding.generation),
-                )?;
-                store::save_settings_snapshot(
-                    layout,
-                    guard,
-                    &owner,
-                    generation,
-                    &SettingsSnapshot::new(schema_version, values),
-                )?;
-                record.settings = Some(SettingsBinding {
-                    generation,
-                    schema_version,
-                });
-                store::commit_change(record);
+            let written =
+                store::update_records_locked(ctx, &guard, move |layout, guard, records| {
+                    let record =
+                        records
+                            .extensions
+                            .get_mut(&id)
+                            .ok_or_else(|| InstallError::NotFound {
+                                instance: owner.to_string(),
+                            })?;
+                    let now = SettingsTarget::Installed {
+                        record: record.generation,
+                    };
+                    if now != expected || !token.is_valid() {
+                        return Err(InstallError::from(SettingsError::Stale {
+                            expected,
+                            current: now,
+                        }));
+                    }
+                    let replaced = record.settings.map(|binding| binding.generation);
+                    let generation = store::next_settings_generation(layout, &owner, replaced)?;
+                    store::save_settings_snapshot(
+                        layout,
+                        guard,
+                        &owner,
+                        generation,
+                        &SettingsSnapshot::new(schema_version, values),
+                    )?;
+                    record.settings = Some(SettingsBinding {
+                        generation,
+                        schema_version,
+                    });
+                    store::commit_change(record);
+                    Ok((generation, replaced))
+                })
+                .await
+                .map_err(|error| to_settings_error(instance, error))?;
+            // Committed (the records are written): the older snapshots go,
+            // under the same lock.
+            let held = Arc::clone(&guard);
+            let layout = ctx.layout.clone();
+            let owner = instance.clone();
+            let (generation, replaced) = written;
+            let _ = store::locked(&guard, move || {
+                store::prune_settings_snapshots(&layout, &held, &owner, generation, replaced);
                 Ok(())
             })
-            .await
-            .map_err(|error| to_settings_error(instance, error))?;
+            .await;
+            drop(guard);
         }
         InstanceId::Dev(_) => {
             let guard = Arc::new(
@@ -724,7 +762,7 @@ async fn write_snapshot(
                     generation,
                     &SettingsSnapshot::new(schema_version, values),
                 )?;
-                let bound = bind_dev_settings(
+                let bound_now = bind_dev_settings(
                     &links,
                     &owner,
                     expected,
@@ -734,10 +772,13 @@ async fn write_snapshot(
                         schema_version,
                     },
                 );
-                if let Err(error) = bound {
+                if let Err(error) = bound_now {
                     store::remove_settings_snapshot(&layout, guard, &owner, generation)?;
                     return Err(InstallError::from(error));
                 }
+                // Bound: the older snapshots go (a link made again picks up
+                // the newest, this one).
+                store::prune_settings_snapshots(&layout, guard, &owner, generation, bound);
                 Ok(())
             })
             .await
@@ -1494,6 +1535,73 @@ mod tests {
             .write_values(&dev, &fresh.target, values(json!({ "team": "b" })))
             .await
             .expect("the current link generation writes");
+    }
+
+    /// The snapshot files of `instance`, by name.
+    fn snapshot_files(kit: &Kit, instance: &InstanceId) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(kit.layout().settings_dir(instance))
+            .expect("snapshots")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[tokio::test]
+    async fn settings_writes_keep_only_the_current_and_the_replaced_snapshot() {
+        let kit = Kit::new().await;
+        let manifest = with_settings(
+            code_manifest_json("acme.board"),
+            json!({ "version": 1, "fields": [field("team", "string")] }),
+        );
+        kit.install_manifest("board", &manifest, &[("dist/index.js", b"x".as_slice())])
+            .await;
+        let board = instance("acme.board");
+        let access = kit.installer.settings_access();
+        let mut replaced = None;
+        for team in ["a", "b", "c", "d"] {
+            let view = access.view(&board).await.expect("view");
+            access
+                .write_values(&board, &view.target, values(json!({ "team": team })))
+                .await
+                .expect("values");
+            let current = kit.record("acme.board").settings.expect("bound").generation;
+            let mut expected: Vec<String> = replaced
+                .into_iter()
+                .chain([current])
+                .map(|generation: SettingsGeneration| format!("{}.json", generation.0))
+                .collect();
+            expected.sort();
+            assert_eq!(snapshot_files(&kit, &board), expected);
+            replaced = Some(current);
+        }
+        let view = access.view(&board).await.expect("view");
+        assert_eq!(view.values.get("team"), Some(&json!("d")));
+
+        // A link's snapshots too (startup recovery never prunes them).
+        let dir = kit.package(
+            "board-dev",
+            &manifest,
+            &[("dist/index.js", b"x".as_slice())],
+        );
+        link(&kit, &dir).await;
+        let dev = instance("dev:acme.board");
+        for team in ["a", "b", "c"] {
+            let view = access.view(&dev).await.expect("view");
+            access
+                .write_values(&dev, &view.target, values(json!({ "team": team })))
+                .await
+                .expect("values");
+        }
+        assert_eq!(snapshot_files(&kit, &dev).len(), 2);
+        let view = access.view(&dev).await.expect("view");
+        assert_eq!(view.values.get("team"), Some(&json!("c")));
     }
 
     #[tokio::test]

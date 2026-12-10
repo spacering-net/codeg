@@ -101,11 +101,22 @@ pub type SwitchFailedLookup = Arc<dyn Fn(&InstanceId, u64) -> bool + Send + Sync
 pub type SwitchCameBackLookup = Arc<dyn Fn(&InstanceId, u64, u64) -> bool + Send + Sync>;
 
 /// What Codeg's own start of the extensions is about to start: every
-/// installed extension the records enable, with the capabilities granted to
-/// it, read before the activations begin. An extension only takes part in a
+/// installed extension the records enable, with what it brings to a chain,
+/// read before the activations begin. An extension only takes part in a
 /// hook whose capability it holds, so a chain that begins meanwhile only
 /// waits for the ones that may take part in its hook.
-pub type BootPlan = BTreeMap<InstanceId, BTreeSet<Capability>>;
+pub type BootPlan = BTreeMap<InstanceId, PlannedStart>;
+
+/// One extension of a [`BootPlan`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlannedStart {
+    /// The capabilities granted to it.
+    pub granted: BTreeSet<Capability>,
+    /// Whether it declares MCP servers or model tools: every session launch
+    /// takes those in, with no capability and whether or not it handles
+    /// `session.open.before`, so a launch during the start waits for it.
+    pub joins_sessions: bool,
+}
 
 /// Codeg's own start of the enabled extensions, as the hook chain sees it
 /// ([`HookChainDeps::booting`]).
@@ -578,11 +589,20 @@ mod tests {
         }
 
         /// Codeg's own start of the extensions runs, about to start `plan`:
-        /// each instance with the capabilities granted to it.
-        pub(super) fn set_boot_plan(&self, plan: &[(&str, &[Capability])]) {
+        /// each instance with the capabilities granted to it and whether it
+        /// declares MCP servers or model tools.
+        pub(super) fn set_boot_plan(&self, plan: &[(&str, &[Capability], bool)]) {
             let plan: BootPlan = plan
                 .iter()
-                .map(|(id, granted)| (testing::instance(id), granted.iter().copied().collect()))
+                .map(|(id, granted, joins_sessions)| {
+                    (
+                        testing::instance(id),
+                        PlannedStart {
+                            granted: granted.iter().copied().collect(),
+                            joins_sessions: *joins_sessions,
+                        },
+                    )
+                })
                 .collect();
             self.booting
                 .send_replace(Boot::Running(Some(Arc::new(plan))));
@@ -1456,7 +1476,7 @@ mod tests {
         let fx = Fixture::new();
         // Codeg's start is about to start acme.a, granted the prompt hook
         // only.
-        fx.set_boot_plan(&[("acme.a", &[Capability::HooksPrompt])]);
+        fx.set_boot_plan(&[("acme.a", &[Capability::HooksPrompt], false)]);
 
         // Nothing it starts may take part in permissions: no wait at all.
         assert!(!fx.chain.handles(HookEvent::PermissionRequest));
@@ -1498,6 +1518,66 @@ mod tests {
         let result = fx.chain.prompt_before(prompt_input("hi")).await;
         assert_eq!(started.elapsed(), Duration::ZERO);
         assert!(result.trace.is_empty(), "{:?}", result.trace);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hooks_codeg_start_of_an_mcp_only_extension_is_waited_for_by_session_launches() {
+        let fx = Fixture::new();
+        // Codeg's start is about to start acme.m, which declares an MCP
+        // server and holds no hook capability.
+        fx.set_boot_plan(&[("acme.m", &[], true)]);
+        assert!(fx.chain.handles(HookEvent::SessionOpenBefore));
+        assert!(!fx.chain.handles(HookEvent::PromptBefore));
+
+        let started_m = extension(
+            "acme.m",
+            Vec::new(),
+            vec![mcp_server("srv", McpAgents::All)],
+        );
+        let instance = started_m.activation.instance.clone();
+        let chain = Arc::clone(&fx.chain);
+        let started = Instant::now();
+        let running =
+            tokio::spawn(async move { chain.session_open_before(session_input("codex")).await });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!running.is_finished());
+        // The startup notes its switch, with what is coming (as
+        // `transition::activate` does): the switch wait does not wait for
+        // one without a session hook, Codeg's start still does.
+        let serial = fx.begin_switch(&instance, Some(started_m.clone()));
+        assert!(fx.chain.handles(HookEvent::SessionOpenBefore));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!running.is_finished());
+        // Its start begins (its process still initializing): not published
+        // yet, so its server could not be injected; still waited for.
+        let m = fx.add_starting(started_m.clone());
+        assert!(fx.chain.handles(HookEvent::SessionOpenBefore));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!running.is_finished());
+        // Current in the gate, not yet on the board the launch reads: still
+        // waited for.
+        assert!(fx.gate.publish(m.clone(), || Ok::<(), ()>(())).is_ok());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!running.is_finished());
+        fx.add(started_m);
+        let result = running.await.expect("the chain task");
+        let elapsed = started.elapsed();
+        fx.end_switch(&instance, serial, false);
+        assert!(elapsed >= Duration::from_millis(2500), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(2600), "{elapsed:?}");
+        // Its server is in the launch.
+        assert_eq!(result.mcp.len(), 1, "{:?}", result.mcp);
+        assert_eq!(result.mcp[0].activation, m);
+        assert_eq!(result.mcp[0].server_id, "srv");
+
+        // Without MCP servers or tools it is not waited for.
+        let fx = Fixture::new();
+        fx.set_boot_plan(&[("acme.m", &[], false)]);
+        assert!(!fx.chain.handles(HookEvent::SessionOpenBefore));
+        let started = Instant::now();
+        let result = fx.chain.session_open_before(session_input("codex")).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(result.mcp.is_empty());
     }
 
     #[tokio::test(start_paused = true)]

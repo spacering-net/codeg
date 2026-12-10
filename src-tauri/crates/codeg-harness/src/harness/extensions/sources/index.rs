@@ -245,7 +245,7 @@ impl Source for IndexEntrySource {
                 ),
             });
         };
-        let index = fetch_index(index_url, &ctx.cancel).await?;
+        let index = fetch_index_for_check(index_url, &ctx.cancel).await?;
         let entry = index.entry(id).ok_or_else(|| SourceError::NotFound {
             message: format!("the index {} no longer lists {id}", shown_url(index_url)),
         })?;
@@ -507,12 +507,94 @@ pub async fn newest_listed(
 /// a usable index is `SourceError::InvalidSpec`.
 pub async fn fetch_index(url: &str, cancel: &CancellationToken) -> Result<IndexFile, SourceError> {
     let value = fetch::get_json(url, None, METADATA_TIMEOUT, METADATA_CAP, cancel).await?;
-    let bytes = serde_json::to_vec(&value).map_err(|error| SourceError::InvalidSpec {
-        message: format!("not an extension index: {error}"),
-    })?;
-    parse_index(&bytes).map_err(|error| SourceError::InvalidSpec {
-        message: error.to_string(),
+    // Encoded again and parsed off the async threads, like the JSON itself
+    // (`fetch::get_json`): an index may list many extensions.
+    let parsed = tokio::task::spawn_blocking(move || {
+        let bytes = serde_json::to_vec(&value).map_err(|error| SourceError::InvalidSpec {
+            message: format!("not an extension index: {error}"),
+        })?;
+        parse_index(&bytes).map_err(|error| SourceError::InvalidSpec {
+            message: error.to_string(),
+        })
     })
+    .await;
+    match parsed {
+        Ok(result) => result,
+        Err(error) => Err(SourceError::Network {
+            message: format!("reading the index {} failed: {error}", shown_url(url)),
+        }),
+    }
+}
+
+/// One fetch of an index, shared by the update checks of a round
+/// ([`in_one_check_round`]); a failure is shared too.
+type RoundFetch = Arc<tokio::sync::OnceCell<Result<Arc<IndexFile>, SourceError>>>;
+
+tokio::task_local! {
+    /// The indexes fetched in the current round of update checks, by URL.
+    static CHECK_ROUND: Arc<Mutex<BTreeMap<String, RoundFetch>>>;
+}
+
+/// Runs `round` (the update checks of several installs,
+/// `update::check_all`, all polled in this task) with one fetch of each
+/// index for all of them: an index lists many extensions, and each one's
+/// `check_update` would download the whole file again otherwise. Nothing is
+/// kept after the round (the next round fetches again).
+pub async fn in_one_check_round<F: std::future::Future>(round: F) -> F::Output {
+    CHECK_ROUND.scope(Arc::default(), round).await
+}
+
+/// [`fetch_index`] for an update check: within [`in_one_check_round`], the
+/// round's one fetch of `url` (a concurrent check of the same index waits
+/// for it); outside one, a fetch of its own.
+async fn fetch_index_for_check(
+    url: &str,
+    cancel: &CancellationToken,
+) -> Result<Arc<IndexFile>, SourceError> {
+    let shared = CHECK_ROUND
+        .try_with(|fetched| Arc::clone(lock(fetched.as_ref()).entry(url.to_owned()).or_default()));
+    let Ok(shared) = shared else {
+        return fetch_index(url, cancel).await.map(Arc::new);
+    };
+    let fetched = shared
+        .get_or_init(|| async { fetch_index(url, cancel).await.map(Arc::new) })
+        .await;
+    match fetched {
+        Ok(index) => Ok(Arc::clone(index)),
+        Err(error) => Err(copy_fetch_error(error)),
+    }
+}
+
+/// A failed fetch of the round, for another check of the same index
+/// (`SourceError` is not `Clone`): the same error for what a fetch gives,
+/// any other as a network error with its message.
+fn copy_fetch_error(error: &SourceError) -> SourceError {
+    match error {
+        SourceError::InvalidSpec { message } => SourceError::InvalidSpec {
+            message: message.clone(),
+        },
+        SourceError::NotFound { message } => SourceError::NotFound {
+            message: message.clone(),
+        },
+        SourceError::Network { message } => SourceError::Network {
+            message: message.clone(),
+        },
+        SourceError::RateLimited {
+            retry_after_secs,
+            message,
+        } => SourceError::RateLimited {
+            retry_after_secs: *retry_after_secs,
+            message: message.clone(),
+        },
+        SourceError::AuthRequired { host, hint } => SourceError::AuthRequired {
+            host: host.clone(),
+            hint: hint.clone(),
+        },
+        SourceError::Cancelled => SourceError::Cancelled,
+        other => SourceError::Network {
+            message: other.to_string(),
+        },
+    }
 }
 
 /// Fetches `url` and keeps the outcome in the cache.
@@ -1167,6 +1249,51 @@ mod tests {
                 .await
                 .expect_err("not an index");
             assert!(matches!(error, SourceError::InvalidSpec { .. }), "{error}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn index_check_round_fetches_each_index_once() {
+        // Several installs from one index, checked in one round: one
+        // download of the index for all of them.
+        online(async {
+            let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = hits.clone();
+            let server = TestServer::start(move |_| -> Response {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                bytes_reply(
+                    index_json("ACME", &three_versions())
+                        .to_string()
+                        .into_bytes(),
+                )
+            })
+            .await;
+            let index_url = server.url("/index.json");
+            let registry = Arc::new(FakeSourceRegistry::new());
+            registry.serve_dir(npm_spec("1.2.0"), npm_resolved("1.2.0"), "/unused");
+            let source = IndexEntrySource::new(registry);
+            let ctx = SourceContext::new(CancellationToken::new());
+            let installed = SourceProvenance {
+                spec: index_spec(&index_url, github_spec("v1.1.0"), "1.1.0"),
+                input: format!("index:{index_url}#{ID}@1.1.0"),
+                resolved: index_resolved(&index_url, github_resolved("v1.1.0"), "1.1.0"),
+            };
+            let fetched = || hits.load(std::sync::atomic::Ordering::SeqCst);
+
+            let (first, second) = in_one_check_round(async {
+                let first = source.check_update(&installed, &ctx).await.expect("first");
+                let second = source.check_update(&installed, &ctx).await.expect("second");
+                (first, second)
+            })
+            .await;
+            assert_eq!(first, second);
+            assert!(matches!(first, UpdateCheck::Available { .. }));
+            assert_eq!(fetched(), 1, "one fetch for the round");
+
+            // Outside a round, each check fetches.
+            source.check_update(&installed, &ctx).await.expect("again");
+            assert_eq!(fetched(), 2);
         })
         .await;
     }

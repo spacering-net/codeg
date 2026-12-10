@@ -1033,9 +1033,11 @@ pub struct CallContext {
     pub surface: CallSurface,
     /// The iframe instance, for [`CallSurface::Frame`].
     pub frame: Option<String>,
-    /// Whether the extension is handling a hook: a `hook/run` request to its
-    /// process is outstanding when the call arrives. Mutating methods then
-    /// fail with `invalid_state` (plan §6.3).
+    /// Whether the call is made while handling a hook: when it arrives, it
+    /// names a `hook/run` to its process that is still unanswered (a process
+    /// that announced `hookScopedCalls`, API 1.4), or any `hook/run` to its
+    /// process is unanswered (one that did not). Mutating methods then fail
+    /// with `invalid_state` (plan §6.3).
     pub in_hook: bool,
     /// The process's mode; in [`RunMode::Migrate`] only `log` and
     /// `settings/get` are allowed.

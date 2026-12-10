@@ -29,13 +29,21 @@
 //!
 //! [`MethodSpec::authorize`] applies, in this order: the caller surface
 //! (process or iframe panel, `method_not_found` otherwise), the capability
-//! (`capability_denied`), and the hook rule (`invalid_state`): while the
-//! extension is handling a hook, only methods with
-//! [`MethodSpec::allowed_in_hook`] may be called. Those are the read-only
-//! methods, `log`, `notify/*`, `storage/*`, `settings/get`, `secrets/*` (plan
-//! §6.3) and `ui/*`, which only touch the panel and status-bar store and can
-//! neither start an agent nor send a prompt. Whether the extension is enabled
-//! and its consent current is the gateway's own check.
+//! (`capability_denied`), and the hook rule (`invalid_state`): a call made
+//! while handling a hook may only be to a method with
+//! [`MethodSpec::allowed_in_hook`]. Those are the read-only methods, `log`,
+//! `notify/*`, `storage/*`, `settings/get`, `secrets/*` (plan §6.3) and
+//! `ui/*`, which only touch the panel and status-bar store and can neither
+//! start an agent nor send a prompt. The rule keeps a hook handler from
+//! starting what runs hooks again or waits on a lock the hook's caller
+//! holds; it is not a security boundary.
+//! Which calls are "while handling a hook" is the transport's call
+//! ([`CallContext::in_hook`]): from API 1.4, when the process announces
+//! `hookScopedCalls`, only a call tagged with a `hook/run` still waiting for
+//! its answer (the request's `hookRun` member); otherwise, as before, every
+//! call from the process while any `hook/run` to it is unanswered. Whether
+//! the extension is enabled and its consent current is the gateway's own
+//! check.
 
 pub mod agents;
 pub mod automations;
@@ -70,15 +78,17 @@ use crate::runtime::{CallContext, RunMode};
 /// `api`; the SDK's major version follows it.
 pub const API_MAJOR: u32 = 1;
 
-/// Minor version of the host API: the highest `since` in [`METHODS`] and
-/// [`crate::frame::WINDOW_METHODS`].
+/// Minor version of the host API: at least the highest `since` in
+/// [`METHODS`] and [`crate::frame::WINDOW_METHODS`] (a minor that only adds
+/// fields has no method of its own).
 ///
 /// 0: the phase-one methods. 1: `conversations/appendTimelineItem` and
 /// `conversations/removeTimelineItem` (phase two). 2: the window methods a
 /// frame calls (`ui/openUrl`, `ui/open`, `ui/launchPanel`). 3: page header
 /// actions (`contributes.panels[].actions`, `ui/setPageAction`,
-/// `frame/action`).
-pub const API_MINOR: u32 = 3;
+/// `frame/action`). 4: the hook rule per call (`initialize`'s
+/// `hookScopedCalls`, a request's `hookRun`) and `git/status`'s `truncated`.
+pub const API_MINOR: u32 = 4;
 
 /// Default page size of paged lists.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
@@ -223,7 +233,8 @@ impl MethodSpec {
     /// any lock.
     ///
     /// - `surface`: where the call came from;
-    /// - `in_hook`: whether the extension is handling a hook right now;
+    /// - `in_hook`: whether the call is made while handling a hook
+    ///   ([`CallContext::in_hook`]);
     /// - `has_capability`: whether the extension was granted a capability.
     ///
     /// # Errors
@@ -1084,13 +1095,14 @@ mod tests {
             ]
         );
         // The newest method of either table (host methods, window methods)
-        // is the current minor.
+        // is from 1.3; 1.4 only added fields.
         let newest = METHODS
             .iter()
             .map(|spec| spec.since)
             .chain(crate::frame::WINDOW_METHODS.iter().map(|spec| spec.since))
             .max();
-        assert_eq!(newest, Some(API_MINOR));
+        assert_eq!(newest, Some(3));
+        assert!(newest <= Some(API_MINOR));
 
         let notifications: Vec<&str> = METHODS
             .iter()
@@ -1471,7 +1483,7 @@ mod tests {
 
     #[test]
     fn api_version_and_page_size() {
-        assert_eq!(ApiVersion::CURRENT.to_string(), "1.3");
+        assert_eq!(ApiVersion::CURRENT.to_string(), "1.4");
         assert_eq!(
             serde_json::to_value(ApiVersion::new(1, 2)).expect("serialize"),
             json!({ "major": 1, "minor": 2 })

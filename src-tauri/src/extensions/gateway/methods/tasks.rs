@@ -31,7 +31,7 @@ use codeg_extension::{ExtError, ExtResult};
 use crate::acp::types::PromptInputBlock;
 use crate::commands::work_task::{
     work_task_add_note_core, work_task_cancel_core, work_task_create_for_extension_core,
-    work_task_get_core, work_task_list_core, work_task_start_core,
+    work_task_get_core, work_task_list_page_core, work_task_start_core,
 };
 use crate::db::error::DbError;
 use crate::db::service::{folder_service, work_task_service};
@@ -45,9 +45,12 @@ use crate::models::{
 const DEFAULT_LIMIT: u32 = 50;
 /// The largest `tasks/list` page; a larger `limit` is cut to it.
 const MAX_LIMIT: u32 = 200;
-/// The prefix of a `tasks/list` cursor (the rest is the offset of the next
-/// page). The cursor is opaque to extensions.
-const CURSOR_PREFIX: &str = "o:";
+/// The prefix of a `tasks/list` cursor; the rest is `{sort_order}:{id}` of
+/// the page's last task, and the next page starts after it in the board's
+/// order — so a task added, moved or archived between two calls neither
+/// shifts the next page (the offset cursors before this, `o:{offset}`, skipped
+/// or repeated tasks then, and are refused now). Opaque to extensions.
+const CURSOR_PREFIX: &str = "k:";
 
 /// The `config_values` key the board (and every agent's option list) keeps
 /// the model under.
@@ -86,28 +89,28 @@ pub async fn list(cx: &MethodContext<'_>, params: ListTasksParams) -> ExtResult<
         .map(|raw| parse_id(raw, "folderId"))
         .transpose()?;
     let limit = page_limit(params.limit);
-    let offset = match params.cursor.as_deref() {
-        Some(cursor) => parse_cursor(cursor)?,
-        None => 0,
-    };
+    let after = params.cursor.as_deref().map(parse_cursor).transpose()?;
 
-    let infos = work_task_list_core(&cx.deps.services.db, folder_id)
-        .await
-        .map_err(db_error)?;
-    let shown: Vec<WorkTaskInfo> = infos
-        .into_iter()
-        .filter(|info| params.include_archived || info.archived_at.is_none())
-        .collect();
-    let total = shown.len();
-    let tasks: Vec<Task> = shown
-        .into_iter()
-        .skip(offset)
-        .take(limit)
-        .map(to_task)
-        .collect();
-    let end = offset.saturating_add(tasks.len());
-    let next_cursor = (end < total).then(|| format!("{CURSOR_PREFIX}{end}"));
-    Ok(TaskList { tasks, next_cursor })
+    // One task past the page says whether there is a next one.
+    let mut infos = work_task_list_page_core(
+        &cx.deps.services.db,
+        folder_id,
+        params.include_archived,
+        after,
+        limit as u64 + 1,
+    )
+    .await
+    .map_err(db_error)?;
+    let more = infos.len() > limit;
+    infos.truncate(limit);
+    let next_cursor = infos
+        .last()
+        .filter(|_| more)
+        .map(|last| format!("{CURSOR_PREFIX}{}:{}", last.sort_order, last.id));
+    Ok(TaskList {
+        tasks: infos.into_iter().map(to_task).collect(),
+        next_cursor,
+    })
 }
 
 /// `tasks/get`. Reads one task; an unknown id is `not_found`.
@@ -461,12 +464,12 @@ fn page_limit(limit: Option<u32>) -> usize {
     limit as usize
 }
 
-/// The offset a cursor of [`list`] stands for.
-fn parse_cursor(cursor: &str) -> ExtResult<usize> {
+/// The `(sort_order, id)` of the task a cursor of [`list`] follows.
+fn parse_cursor(cursor: &str) -> ExtResult<(i32, i32)> {
     cursor
         .strip_prefix(CURSOR_PREFIX)
-        .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|rest| rest.parse::<usize>().ok())
+        .and_then(|rest| rest.split_once(':'))
+        .and_then(|(sort_order, id)| Some((sort_order.parse().ok()?, id.parse().ok()?)))
         .ok_or_else(|| ExtError::invalid_params(format!("not a tasks/list cursor: {cursor:?}")))
 }
 
@@ -794,6 +797,107 @@ mod tests {
         seen.sort();
         seen.dedup();
         assert_eq!(seen.len(), 3, "every task once across the pages");
+    }
+
+    #[tokio::test]
+    async fn methods_tasks_list_pages_by_key_and_filters_archived() {
+        use crate::db::entities::work_task;
+        use sea_orm::sea_query::Expr;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+        let fx = fixture().await;
+        let activation = fx.activate("acme.board", CAPS);
+        let call = fx.call(&activation);
+        let cx = fx.method_cx(&call);
+        let conn = &fx.gateway.deps().services.db.conn;
+        let folder_id = add_folder(&fx, "/work/keyset").await;
+        for title in ["One", "Two", "Three", "Four", "Five"] {
+            create(&cx, create_params(&folder_id, title))
+                .await
+                .expect("create");
+        }
+        let page = |cursor: Option<String>, include_archived: bool| ListTasksParams {
+            folder_id: Some(folder_id.clone()),
+            limit: Some(2),
+            cursor,
+            include_archived,
+        };
+        let all = list(
+            &cx,
+            ListTasksParams {
+                folder_id: Some(folder_id.clone()),
+                ..ListTasksParams::default()
+            },
+        )
+        .await
+        .expect("every task");
+        let order: Vec<String> = all.tasks.iter().map(|task| task.id.clone()).collect();
+        assert_eq!(order.len(), 5);
+
+        // A task of the first page goes away before the second is read: the
+        // second page still starts right after the first (an offset would
+        // have skipped a task).
+        let first = list(&cx, page(None, false)).await.expect("first page");
+        assert_eq!(
+            first.tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+            order[..2]
+        );
+        let gone: i32 = order[0].parse().expect("an id");
+        assert!(
+            work_task_service::soft_delete(conn, gone, WorkTaskStatus::Todo)
+                .await
+                .expect("delete")
+        );
+        let second = list(&cx, page(first.next_cursor.clone(), false))
+            .await
+            .expect("second page");
+        assert_eq!(
+            second
+                .tasks
+                .iter()
+                .map(|t| t.id.clone())
+                .collect::<Vec<_>>(),
+            order[2..4]
+        );
+        let third = list(&cx, page(second.next_cursor.clone(), false))
+            .await
+            .expect("third page");
+        assert_eq!(
+            third.tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+            order[4..]
+        );
+        assert_eq!(third.next_cursor, None);
+
+        // Archived tasks are left out in the query, unless asked for.
+        let archived: i32 = order[4].parse().expect("an id");
+        work_task::Entity::update_many()
+            .col_expr(
+                work_task::Column::ArchivedAt,
+                Expr::value(Some(chrono::Utc::now())),
+            )
+            .filter(work_task::Column::Id.eq(archived))
+            .exec(conn)
+            .await
+            .expect("archive");
+        let third = list(&cx, page(second.next_cursor.clone(), false))
+            .await
+            .expect("third page without archived");
+        assert!(third.tasks.is_empty());
+        assert_eq!(third.next_cursor, None);
+        let third = list(&cx, page(second.next_cursor.clone(), true))
+            .await
+            .expect("third page with archived");
+        assert_eq!(
+            third.tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+            order[4..]
+        );
+        assert!(third.tasks[0].archived);
+
+        // An offset cursor from before keyed pages is refused.
+        let err = list(&cx, page(Some("o:2".to_owned()), false))
+            .await
+            .expect_err("an offset cursor");
+        assert_code(&err, ExtErrorCode::InvalidParams);
     }
 
     #[tokio::test]

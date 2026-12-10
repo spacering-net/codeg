@@ -38,7 +38,7 @@
 //!        ─► transition::switch_revision ─► settings::plan_switch ─► ExtensionLifecycle::run_migration
 //!                                       ─► store (save records + snapshot in one write)
 //!        ─► transition::{set_enabled, uninstall, restart} ─► store, secrets_index, ExtensionLifecycle
-//!        ─► transition::activate ─► eligibility ─► settings::launch_settings ─► ExtensionLifecycle::start
+//!        ─► transition::activate ─► eligibility (+ settings::checked_launch_settings) ─► ExtensionLifecycle::start
 //!        ─► transition::startup ─► store::recover, transition::replay_stop_intents,
 //!                                   secrets_index::replay_all, transition::activate (each enabled)
 //!        ─► dev_link ─► eligibility::check_dev, transition (acquire / take_over, activate, deactivate)

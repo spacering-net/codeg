@@ -68,6 +68,20 @@ interface AuxPanelContextValue {
 
 const AuxPanelContext = createContext<AuxPanelContextValue | null>(null)
 
+/**
+ * The panel's open state, selected tab and tab opener, without its width:
+ * the width changes on every step of a drag, so a consumer that only opens
+ * a tab or asks which one is shown (a composer, every extension panel)
+ * reads this one and does not re-render while the panel is resized.
+ */
+export interface AuxPanelTabsValue {
+  isOpen: boolean
+  activeTab: AuxTabKey
+  openTab: (tab: AuxTabKey) => void
+}
+
+const AuxPanelTabsContext = createContext<AuxPanelTabsValue | null>(null)
+
 export function useAuxPanelContext() {
   const ctx = useContext(AuxPanelContext)
   if (!ctx) {
@@ -84,6 +98,12 @@ export function useAuxPanelContext() {
  */
 export function useOptionalAuxPanelContext(): AuxPanelContextValue | null {
   return useContext(AuxPanelContext)
+}
+
+/** {@link AuxPanelTabsValue}, or `null` outside an `AuxPanelProvider` (as
+ *  {@link useOptionalAuxPanelContext}). */
+export function useOptionalAuxPanelTabs(): AuxPanelTabsValue | null {
+  return useContext(AuxPanelTabsContext)
 }
 
 function clampWidth(width: number, minWidth: number) {
@@ -190,9 +210,16 @@ export function AuxPanelProvider({ children }: AuxPanelProviderProps) {
     ]
   )
 
+  const tabs = useMemo<AuxPanelTabsValue>(
+    () => ({ isOpen, activeTab, openTab }),
+    [isOpen, activeTab, openTab]
+  )
+
   return (
     <AuxPanelContext.Provider value={value}>
-      {children}
+      <AuxPanelTabsContext.Provider value={tabs}>
+        {children}
+      </AuxPanelTabsContext.Provider>
     </AuxPanelContext.Provider>
   )
 }

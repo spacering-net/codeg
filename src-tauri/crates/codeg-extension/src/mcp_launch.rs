@@ -475,7 +475,7 @@ impl McpLaunchError {
 }
 
 /// Issues and checks launch descriptors (P1 implements it in the root crate;
-/// injected through `codeg_acp::acp::ext_bridge`). Both methods are cheap and
+/// injected through `codeg_acp::acp::ext_bridge`). Every method is cheap and
 /// synchronous: they never wait on I/O, so the seam may call them while
 /// building a session's MCP list.
 pub trait McpLaunchIssuer: Send + Sync {
@@ -499,6 +499,14 @@ pub trait McpLaunchIssuer: Send + Sync {
     /// activation is gone. The caller still checks the activation under the
     /// revocation gate before spawning.
     fn verify(&self, server_id: &str, credential: &str) -> Result<McpServerRef, McpLaunchError>;
+
+    /// Forgets `credentials`, issued for a launch whose agent connection is
+    /// gone: a later handshake with one of them is refused. A server one of
+    /// them already started runs on until it ends. Unknown credentials are
+    /// skipped. The default forgets nothing.
+    fn release(&self, credentials: &[String]) {
+        let _ = credentials;
+    }
 }
 
 /// The issuer when extensions are not there: nothing can be issued, nothing

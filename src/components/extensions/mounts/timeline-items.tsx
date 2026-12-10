@@ -45,6 +45,7 @@ import { ExtensionPanelHost } from "@/components/extensions/panel-host"
 import {
   useEnabledExtensions,
   useExtensionName,
+  useExtensionUiEnabled,
 } from "@/components/extensions/use-extension-ui"
 import { listTimelineItems, onTimelineChanged } from "@/lib/extensions/api"
 import { EXT_ERROR_CODES } from "@/lib/extensions/errors"
@@ -62,7 +63,6 @@ import type {
   TimelineItemContribution,
 } from "@/lib/extensions/types.gen"
 import { onTransportReconnect } from "@/lib/platform"
-import { useExtensionsStore } from "@/stores/extensions-store"
 
 export interface ExtensionTimelineItemsProps {
   /** The conversation. */
@@ -128,22 +128,6 @@ export function mountsOf(
       }
     ).mounts ?? null
   )
-}
-
-/**
- * Whether conversations show (and read) extension timeline items: the
- * switch is on and an enabled extension declares a timeline item kind. A
- * boolean read from the declarations, so nothing re-renders as extensions
- * push. Items an extension that is off now left are not read meanwhile.
- */
-export function useExtensionTimelineItemsShown(): boolean {
-  return useExtensionsStore((state) => {
-    if (!state.enabled) return false
-    for (const extension of state.extensions.values()) {
-      if ((mountsOf(extension)?.timelineItems?.length ?? 0) > 0) return true
-    }
-    return false
-  })
 }
 
 /**
@@ -350,7 +334,7 @@ function followBlockEnd(block: HTMLElement, content: HTMLElement): () => void {
 export function ExtensionTimelineItems({
   conversationId,
 }: ExtensionTimelineItemsProps) {
-  const enabled = useExtensionTimelineItemsShown()
+  const enabled = useExtensionUiEnabled()
   const items = useTimelineItems(conversationId, enabled)
   const t = useTranslations("extensions.B2")
   const [block, setBlock] = useState<HTMLDivElement | null>(null)

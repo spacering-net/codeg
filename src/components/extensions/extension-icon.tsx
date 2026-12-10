@@ -7,13 +7,17 @@
  *
  * The form decides which it is, as `codeg_extension::manifest::IconRef`
  * does: a value with `/` or `.` is a package file, anything else an icon
- * name (`layout-dashboard`). A lucide icon is loaded on demand
- * (`lucide-react/dynamic`), so naming one does not pull every icon into the
- * bundle; until it has loaded nothing is drawn in its place.
+ * name (`layout-dashboard`). A lucide icon is loaded on demand: the
+ * name-to-module map (`lucide-react/dynamic`, ~110 KB) only when an
+ * extension's lucide icon is first drawn, then that icon's own module, so
+ * the always-loaded shell that imports this pulls in neither. Until the icon
+ * has loaded an empty box of the same size holds its place; a name lucide
+ * does not have falls back.
  */
 
+import { createElement, useEffect, useState } from "react"
 import type { LucideIcon } from "lucide-react"
-import { DynamicIcon, iconNames, type IconName } from "lucide-react/dynamic"
+import type { DynamicIconModule } from "lucide-react/dynamic"
 
 import type {
   ExtensionContributions,
@@ -32,10 +36,33 @@ export interface ExtensionIconProps {
   className?: string
 }
 
-const LUCIDE_NAMES: ReadonlySet<string> = new Set<string>(iconNames)
+type LucideImports = Readonly<Record<string, () => Promise<DynamicIconModule>>>
 
-function isLucideName(name: string): name is IconName {
-  return LUCIDE_NAMES.has(name)
+/** The name-to-module map, imported on the first lucide icon drawn. */
+let lucideImports: Promise<LucideImports> | null = null
+
+/** Icons loaded so far by name; `null`: lucide has no icon of that name. */
+const loadedIcons = new Map<string, LucideIcon | null>()
+
+/** The lucide icon `name`, or `null` when lucide has none of that name. */
+async function loadLucideIcon(name: string): Promise<LucideIcon | null> {
+  lucideImports ??= import("lucide-react/dynamic").then(
+    (dynamic) => dynamic.dynamicIconImports as LucideImports
+  )
+  let imports: LucideImports
+  try {
+    imports = await lucideImports
+  } catch (error) {
+    // A failed chunk load is tried again by the next icon.
+    lucideImports = null
+    throw error
+  }
+  const load = Object.prototype.hasOwnProperty.call(imports, name)
+    ? imports[name]
+    : undefined
+  const icon = load ? (await load()).default : null
+  loadedIcons.set(name, icon)
+  return icon
 }
 
 /** `IconRef`'s rule: a package file has a `/` or a `.`. */
@@ -71,12 +98,11 @@ export function ExtensionIcon({
         />
       )
     }
-  } else if (icon && isLucideName(icon)) {
+  } else if (icon) {
     return (
-      <DynamicIcon
+      <LucideExtensionIcon
         name={icon}
-        aria-hidden="true"
-        data-extension-icon={icon}
+        fallback={Fallback}
         className={className}
       />
     )
@@ -88,4 +114,77 @@ export function ExtensionIcon({
       className={className}
     />
   )
+}
+
+interface LoadedIcon {
+  name: string
+  icon: LucideIcon | null
+}
+
+/** A lucide icon by name, loaded on demand (see the module comment). */
+function LucideExtensionIcon({
+  name,
+  fallback: Fallback,
+  className,
+}: {
+  name: string
+  fallback: LucideIcon
+  className?: string
+}) {
+  // What this mount loaded; an icon loaded before is read from the cache.
+  const [loaded, setLoaded] = useState<LoadedIcon | null>(null)
+  // Whether this render drew it from the cache: one that did not loads it
+  // (again from the cache, if another mount finished meanwhile).
+  const cached = loadedIcons.has(name)
+  useEffect(() => {
+    if (cached) return
+    let live = true
+    loadLucideIcon(name).then(
+      (icon) => {
+        if (live) setLoaded({ name, icon })
+      },
+      (error: unknown) => {
+        console.error("[Extensions] icon not loaded:", name, error)
+        if (live) setLoaded({ name, icon: null })
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [name, cached])
+
+  const icon = cached
+    ? loadedIcons.get(name)
+    : loaded?.name === name
+      ? loaded.icon
+      : undefined
+  if (icon === undefined) {
+    // Same box as a lucide icon (24×24 unless the class sizes it), so the
+    // row does not shift when the icon arrives.
+    return (
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width={24}
+        height={24}
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        data-extension-icon="pending"
+        className={cn("lucide", className)}
+      />
+    )
+  }
+  if (icon === null) {
+    return (
+      <Fallback
+        aria-hidden="true"
+        data-extension-icon="fallback"
+        className={className}
+      />
+    )
+  }
+  return createElement(icon, {
+    "aria-hidden": "true",
+    "data-extension-icon": name,
+    className,
+  } as Parameters<LucideIcon>[0])
 }

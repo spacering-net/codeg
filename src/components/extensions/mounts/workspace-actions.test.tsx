@@ -48,14 +48,22 @@ vi.mock("@/contexts/aux-panel-context", () => {
     toggle: () => {},
     openTab: (tab: string) => h.calls.push(`aux:${tab}`),
   })
-  return { useAuxPanelContext: value, useOptionalAuxPanelContext: value }
+  return {
+    useAuxPanelContext: value,
+    useOptionalAuxPanelContext: value,
+    useOptionalAuxPanelTabs: value,
+  }
 })
 vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ isOpen: false, toggle: () => {} }),
 }))
 vi.mock("@/contexts/sidebar-context", () => {
   const value = () => ({ isOpen: false, toggle: () => {} })
-  return { useSidebarContext: value, useOptionalSidebarContext: value }
+  return {
+    useSidebarContext: value,
+    useOptionalSidebarContext: value,
+    useOptionalSidebarToggle: value,
+  }
 })
 vi.mock("@/components/workbench/workbench-content", () => ({
   WorkbenchRouteChromeActions: () => null,

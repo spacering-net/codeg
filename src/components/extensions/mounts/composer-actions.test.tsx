@@ -18,6 +18,7 @@ vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => h.mobile }))
 vi.mock("@/contexts/aux-panel-context", () => ({
   useOptionalAuxPanelContext: () => ({ openTab: h.openTab }),
+  useOptionalAuxPanelTabs: () => ({ openTab: h.openTab }),
 }))
 vi.mock("@/contexts/workbench-route-context", () => ({
   useOptionalWorkbenchRoute: () => ({

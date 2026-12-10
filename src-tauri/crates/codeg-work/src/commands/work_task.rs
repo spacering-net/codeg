@@ -68,6 +68,25 @@ pub async fn work_task_list_core(
     Ok(infos)
 }
 
+/// One page of [`work_task_list_core`] for the extension gateway's
+/// `tasks/list` (`work_task_service::list_page`: keyed on `(sort_order, id)`,
+/// archived tasks only with `include_archived`), annotated like the list but
+/// only for the page's rows.
+#[codeg_macros::boxed_async]
+pub async fn work_task_list_page_core(
+    db: &AppDatabase,
+    folder_id: Option<i32>,
+    include_archived: bool,
+    after: Option<(i32, i32)>,
+    limit: u64,
+) -> Result<Vec<WorkTaskInfo>, DbError> {
+    let mut infos =
+        work_task_service::list_page(&db.conn, folder_id, include_archived, after, limit).await?;
+    annotate_worktree_missing(db, &mut infos).await?;
+    annotate_agent_type(db, &mut infos).await?;
+    Ok(infos)
+}
+
 #[codeg_macros::boxed_async]
 pub async fn work_task_get_core(db: &AppDatabase, id: i32) -> Result<WorkTaskInfo, DbError> {
     let mut infos = vec![work_task_service::get(&db.conn, id).await?];
@@ -127,7 +146,8 @@ async fn conversation_selection_of(
 /// disk. One batched folder query plus a stat per distinct worktree — cheap
 /// enough for every list, and the board needs it live: a reviewed task whose
 /// worktree vanished must offer "complete" instead of a merge that can only
-/// fail.
+/// fail. The stats run on the blocking pool: a slow or hung disk (a network
+/// mount) must not stall a runtime thread.
 async fn annotate_worktree_missing(
     db: &AppDatabase,
     infos: &mut [WorkTaskInfo],
@@ -148,15 +168,18 @@ async fn annotate_worktree_missing(
             .into_iter()
             .map(|f| (f.id, f.path))
             .collect();
-    let on_disk: std::collections::HashMap<i32, bool> = ids
-        .iter()
-        .map(|id| {
-            let present = live_paths
-                .get(id)
-                .is_some_and(|path| std::path::Path::new(path).exists());
-            (*id, present)
-        })
-        .collect();
+    let on_disk: std::collections::HashMap<i32, bool> = tokio::task::spawn_blocking(move || {
+        ids.iter()
+            .map(|id| {
+                let present = live_paths
+                    .get(id)
+                    .is_some_and(|path| std::path::Path::new(path).exists());
+                (*id, present)
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| DbError::Io(std::io::Error::other(e)))?;
     for info in infos.iter_mut() {
         if let Some(wt_id) = info.worktree_folder_id {
             info.worktree_missing = !on_disk.get(&wt_id).copied().unwrap_or(false);
