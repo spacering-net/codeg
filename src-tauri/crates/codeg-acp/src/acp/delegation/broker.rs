@@ -1180,10 +1180,13 @@ const RESUME_REASON_CAP: usize = 2 * 1024;
 /// completed" (status) from "and that is why it was not resumed" (code).
 pub const NOT_RESUMABLE_CODE: &str = "not_resumable";
 
-/// Refusal reason when a canceled child session is open in the app: resuming
-/// would take over the user's connection.
-const CHILD_SESSION_OPEN: &str = "the child session is open and connected in the app; \
-                                  continue it there or close it, then resume.";
+/// Refusal reason when a canceled child session still has a live connection:
+/// either the user has it open in the app (resuming would take over their
+/// connection) or the cancel that ended it is still tearing it down.
+const CHILD_SESSION_OPEN: &str = "the child session still has a live connection: \
+                                  it is open in the app, or still shutting down \
+                                  after being canceled. Try again shortly, or close \
+                                  it in the app, then resume.";
 
 /// Build the fixed continuation prompt a resumed child receives. Deliberately
 /// NOT caller-controlled beyond the bounded `reason`: `resume_delegation`
@@ -4656,8 +4659,9 @@ impl DelegationBroker {
     ///   * `Canceled` — explicit `cancel_delegation`, parent teardown, a child
     ///     process dying without `TurnComplete`, or app shutdown; the child row
     ///     records `cancelled`. Refused with `not_resumable` all the same when
-    ///     the child session is open and connected in the app
-    ///     ([`CHILD_SESSION_OPEN`]): a person is driving it.
+    ///     the child session still has a live connection
+    ///     ([`CHILD_SESSION_OPEN`]): a person is driving it, or the cancel is
+    ///     still tearing the old connection down.
     ///   * A stale `in_progress` child row with NO live connection — the
     ///     leftover of a hard crash that never ran any cancel path.
     ///
@@ -12020,7 +12024,9 @@ mod tests {
         let report = broker.resume_delegation(resume_request("task-1")).await;
         assert_eq!(report.status, TaskStatus::Canceled);
         assert_eq!(report.error_code.as_deref(), Some(NOT_RESUMABLE_CODE));
-        assert!(report.message.unwrap().contains("open and connected"));
+        let message = report.message.unwrap();
+        assert!(message.contains("open in the app"));
+        assert!(message.contains("still shutting down"));
         assert!(mock.resume_spawn_args.lock().await.is_empty());
         assert!(mock.cancels.lock().await.is_empty());
         assert!(mock.disconnects.lock().await.is_empty());
@@ -12042,7 +12048,7 @@ mod tests {
         let report = broker.resume_delegation(resume_request("task-1")).await;
         assert_eq!(report.status, TaskStatus::Canceled);
         assert_eq!(report.error_code.as_deref(), Some(NOT_RESUMABLE_CODE));
-        assert!(report.message.unwrap().contains("open and connected"));
+        assert!(report.message.unwrap().contains("still has a live connection"));
         assert!(mock.resume_send_args.lock().await.is_empty());
         assert_eq!(broker.pending_count().await, 0);
         assert_eq!(broker.inflight_count().await, 0);
