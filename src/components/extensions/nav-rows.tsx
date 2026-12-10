@@ -47,7 +47,11 @@ import { cn } from "@/lib/utils"
 import { selectNavEntries, useExtensionsStore } from "@/stores/extensions-store"
 
 import { ExtensionIcon } from "./extension-icon"
-import { useEnabledExtensions, useExtensionName } from "./use-extension-ui"
+import {
+  nameHint,
+  useEnabledExtensions,
+  useExtensionName,
+} from "./use-extension-ui"
 
 /** One row, ready to render. */
 export interface ExtensionNavRow {
@@ -56,8 +60,8 @@ export interface ExtensionNavRow {
   instance: InstanceId
   /** The panel title in the current language. */
   title: string
-  /** The extension name in the current language; `null` when it equals the
-   *  title (then it is not shown). */
+  /** The extension name in the current language; `null` when the title
+   *  already says it (`nameHint`; then it is not shown). */
   hint: string | null
   /** For `<ExtensionIcon>`. */
   extension: ExtensionContributions
@@ -85,7 +89,7 @@ export function useExtensionNavRows(): readonly ExtensionNavRow[] {
         key: view.key,
         instance: extension.instance,
         title,
-        hint: name === title ? null : name,
+        hint: nameHint(name, title),
         extension,
         icon: view.panel.icon ?? null,
         badge:

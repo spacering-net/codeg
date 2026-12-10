@@ -50,6 +50,18 @@ export type ExtensionNameSource = Pick<
 >
 
 /**
+ * The extension's name to show beside one of its titles (a sidebar row, a
+ * page, a menu item), or `null` when the title already says it: equal to the
+ * name or containing it ("Jira Workbench" by "Jira"), ignoring case.
+ */
+export function nameHint(name: string, title: string): string | null {
+  const needle = name.trim().toLocaleLowerCase()
+  return needle === "" || title.toLocaleLowerCase().includes(needle)
+    ? null
+    : name
+}
+
+/**
  * The resolver of an extension's display name: its title in the current
  * language (its id when it has none), marked as a development link for a
  * `dev:` instance. Extension text: render it as text only.

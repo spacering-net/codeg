@@ -43,6 +43,7 @@ import {
 } from "@/components/extensions/mounts/session-actions"
 import {
   useEnabledExtensions,
+  nameHint,
   useExtensionName,
 } from "@/components/extensions/use-extension-ui"
 import { Button } from "@/components/ui/button"
@@ -187,7 +188,7 @@ function useWorkspaceActionEntries(
           icon: declaration.icon ?? null,
           action: declaration.action,
           title,
-          hint: name === title ? null : name,
+          hint: nameHint(name, title),
         })
       }
     }

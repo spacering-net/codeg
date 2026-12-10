@@ -44,6 +44,7 @@ import {
 import { runExtensionCommand } from "@/components/extensions/run-command"
 import {
   useEnabledExtensions,
+  nameHint,
   useExtensionName,
 } from "@/components/extensions/use-extension-ui"
 import {
@@ -160,7 +161,7 @@ function useSessionActionEntries(
           icon: declaration.icon ?? null,
           action: declaration.action,
           title,
-          hint: name === title ? null : name,
+          hint: nameHint(name, title),
         })
       }
     }

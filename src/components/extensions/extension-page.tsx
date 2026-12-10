@@ -4,7 +4,8 @@
  * The `extension` workbench route (plan §8.2 "全页", deltas D44): the page
  * shows `<ExtensionPanelHost placement="page">` for the store's
  * `pageTarget`; the title strip shows the panel title and, in small grey
- * text after it, the extension name (left out when the two are equal).
+ * text after it, the extension name (left out when the title already says
+ * it, `nameHint`).
  * Registered in `WORKBENCH_ROUTES` / `WORKBENCH_ROUTE_STRIPS`. Export names
  * are final; both take no props. The panel's header actions are
  * `./page-actions` (`WORKBENCH_ROUTE_CHROME_ACTIONS`).
@@ -30,7 +31,11 @@ import {
 
 import { ExtensionPanelHost } from "./panel-host"
 import { useExtensionPanelContext } from "./panel-context"
-import { useExtensionName, useExtensionUiEnabled } from "./use-extension-ui"
+import {
+  nameHint,
+  useExtensionName,
+  useExtensionUiEnabled,
+} from "./use-extension-ui"
 
 /** The page's panel: the target, while it is contributed and may open as a
  *  page. The page's header actions (`./page-actions`) read it too. */
@@ -81,12 +86,12 @@ export function ExtensionPageTitle() {
   if (!enabled) return null
   if (!entry) return <WorkbenchPageTitle title={t("page.untitled")} />
   const title = text(entry.view.panel.title).trim() || entry.view.panel.id
-  const name = nameOf(entry.extension)
+  const name = nameHint(nameOf(entry.extension), title)
   return (
     <WorkbenchPageTitle
       title={title}
       trail={
-        name !== title ? (
+        name !== null ? (
           <span
             data-extension-page-name=""
             className="min-w-0 shrink truncate ps-1 text-[0.6875rem] leading-none text-muted-foreground"

@@ -33,6 +33,7 @@ import {
 import { ExtensionPanelHost } from "@/components/extensions/panel-host"
 import {
   useEnabledExtensions,
+  nameHint,
   useExtensionName,
   useExtensionUiEnabled,
 } from "@/components/extensions/use-extension-ui"
@@ -271,7 +272,7 @@ function SidebarViewItems({
         </DropdownMenuRadioItem>
         {entries.map((entry) => {
           const title = text(entry.view.title).trim() || entry.view.id
-          const name = nameOf(entry.extension)
+          const name = nameHint(nameOf(entry.extension), title)
           return (
             <DropdownMenuRadioItem
               key={entry.key}
@@ -290,7 +291,7 @@ function SidebarViewItems({
                   what is left, cut short before the title is. */}
               <span
                 className={
-                  name !== title
+                  name !== null
                     ? "max-w-[70%] min-w-0 shrink-0 truncate"
                     : "min-w-0 truncate"
                 }
@@ -298,7 +299,7 @@ function SidebarViewItems({
               >
                 {title}
               </span>
-              {name !== title ? (
+              {name !== null ? (
                 <span
                   className="min-w-0 flex-1 truncate ps-3 text-end text-xs text-muted-foreground"
                   title={name}

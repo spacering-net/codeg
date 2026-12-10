@@ -151,15 +151,27 @@ describe("ExtensionPage / ExtensionPageTitle", () => {
     expect(name).toHaveClass("text-muted-foreground", "text-[0.6875rem]")
   })
 
-  it("leaves the extension name out when it equals the panel title", () => {
+  it("leaves the extension name out when the panel title already says it", () => {
     open(linear("Board"))
-    const { container } = render(
+    const { container, unmount } = render(
       <Intl>
         <ExtensionPageTitle />
       </Intl>
     )
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Board")
     expect(container.querySelector("[data-extension-page-name]")).toBeNull()
+    unmount()
+
+    // Any case (containing it counts too: see `nameHint`).
+    open(linear("BOARD"))
+    const again = render(
+      <Intl>
+        <ExtensionPageTitle />
+      </Intl>
+    )
+    expect(
+      again.container.querySelector("[data-extension-page-name]")
+    ).toBeNull()
   })
 
   it("shows the unavailable note when the target panel is gone", () => {
