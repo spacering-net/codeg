@@ -25,9 +25,11 @@ vi.mock("@/components/extensions/settings-form", () => ({
     <div data-testid="settings-form">
       {instance}
       {emptyText && <p data-testid="empty-text">{emptyText}</p>}
-      <button type="button" onClick={onCancel}>
-        form-close
-      </button>
+      {onCancel && (
+        <button type="button" onClick={onCancel}>
+          form-close
+        </button>
+      )}
     </div>
   ),
 }))
@@ -40,8 +42,8 @@ import {
   type MockTransport,
 } from "@/lib/extensions/mock-transport"
 import type { ExtensionListItem } from "@/lib/extensions/types.gen"
-import { ExtensionSettingsDialog } from "./settings-dialog"
-import { fill, listItem, m, Providers } from "./test-fixtures"
+import { ExtensionSettingsPanel } from "./settings-panel"
+import { listItem, m, Providers } from "./test-fixtures"
 
 let backend: MockTransport
 
@@ -61,56 +63,51 @@ afterEach(() => {
   useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
 
-function renderDialog(item: ExtensionListItem) {
-  const onClose = vi.fn()
-  const view = render(
+function renderPanel(item: ExtensionListItem) {
+  return render(
     <Providers>
-      <ExtensionSettingsDialog item={item} onClose={onClose} />
+      <ExtensionSettingsPanel item={item} />
     </Providers>
   )
-  return { onClose, ...view }
 }
 
-describe("harness settings dialog", () => {
-  it("shows the settings form for the extension", async () => {
-    const { onClose } = renderDialog(listItem())
+describe("harness settings panel", () => {
+  it("shows the settings form for the extension, with nothing to close", async () => {
+    renderPanel(listItem())
 
-    expect(
-      await screen.findByText(fill(m.settings.title, { title: "Board" }))
-    ).toBeInTheDocument()
-    expect(screen.getByTestId("settings-form")).toHaveTextContent("acme.board")
-    // One row of buttons: the form's own. The frame adds no footer, so the
-    // only other Close is the frame's header button.
-    expect(
-      screen.getAllByRole("button", { name: m.common.close })
-    ).toHaveLength(1)
+    expect(await screen.findByTestId("settings-form")).toHaveTextContent(
+      "acme.board"
+    )
+    // A tab, not a dialog: the form keeps Save and Reset, and there is no
+    // Cancel or Close to leave it by.
+    expect(screen.queryByRole("button", { name: "form-close" })).toBeNull()
     expect(screen.queryByTestId("empty-text")).toBeNull()
-    const user = userEvent.setup()
-    await user.click(screen.getByRole("button", { name: "form-close" }))
-    expect(onClose).toHaveBeenCalled()
+    expect(screen.queryByText(m.settings.fromCodeg)).toBeNull()
   })
 
   it("says there is nothing else to set beside the permission switch", async () => {
-    renderDialog(listItem({ autoAnswerPermissions: false }))
+    renderPanel(listItem({ autoAnswerPermissions: false }))
     expect(await screen.findByTestId("empty-text")).toHaveTextContent(
       m.settings.noOtherSettings
     )
   })
 
   it("shows the answer-permissions switch only when the grant allows it", async () => {
-    const first = renderDialog(listItem())
+    const first = renderPanel(listItem())
     await screen.findByTestId("settings-form")
     expect(
       screen.queryByRole("switch", { name: m.settings.autoAnswer })
     ).toBeNull()
     first.unmount()
 
-    renderDialog(listItem({ autoAnswerPermissions: true }))
+    renderPanel(listItem({ autoAnswerPermissions: true }))
     const toggle = await screen.findByRole("switch", {
       name: m.settings.autoAnswer,
     })
     expect(toggle).toBeChecked()
     expect(screen.getByText(m.settings.autoAnswerHint)).toBeInTheDocument()
+    // Set apart as Codeg's own, not the extension's.
+    expect(screen.getByText(m.settings.fromCodeg)).toBeInTheDocument()
   })
 
   it("turns automatic permission answers off", async () => {
@@ -119,7 +116,7 @@ describe("harness settings dialog", () => {
       "extensions_set_auto_answer_permissions",
       appCommandError("not_found", "no such extension")
     )
-    renderDialog(listItem({ autoAnswerPermissions: true }))
+    renderPanel(listItem({ autoAnswerPermissions: true }))
     const user = userEvent.setup()
 
     const toggle = await screen.findByRole("switch", {

@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "إلغاء",
-        "close": "إغلاق",
         "done": "تم",
         "loading": "جارٍ التحميل…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "⁦v{version}⁩",
-        "dev": "dev",
-        "approved": "معتمد",
         "updateTo": "تحديث إلى ⁦{version}⁩",
-        "updateAvailable": "يتوفر تحديث"
+        "updateAvailable": "يتوفر تحديث",
+        "devLink": "تطوير محلي",
+        "notReviewed": "{channel} · غير مراجَع"
       },
       "rowActions": {
         "confirmDev": "مراجعة",
@@ -13975,9 +13974,6 @@
         "none": "الأذونات كما هي؛ تغيّرت الشيفرة."
       },
       "actions": {
-        "enabled": "مفعّل",
-        "disabled": "معطّل",
-        "settings": "الإعدادات",
         "logs": "السجلات",
         "more": "المزيد",
         "restart": "إعادة التشغيل",
@@ -13992,34 +13988,31 @@
         "enableFailed": "تعذّر تفعيل الامتداد",
         "disableFailed": "تعذّر تعطيل الامتداد",
         "restartFailed": "تعذّرت إعادة تشغيل الامتداد",
-        "replaceMismatch": "يحتوي هذا المصدر على ⁦{found}⁩ وليس ⁦{expected}⁩. لم يُغيَّر شيء."
+        "replaceMismatch": "يحتوي هذا المصدر على ⁦{found}⁩ وليس ⁦{expected}⁩. لم يُغيَّر شيء.",
+        "disable": "تعطيل",
+        "enable": "تفعيل",
+        "manage": "إدارة",
+        "reinstall": "إعادة التثبيت…"
       },
       "detail": {
         "back": "الامتدادات",
         "loadFailed": "تعذّرت قراءة هذا الامتداد.",
         "source": "المصدر",
-        "from": "مصدر التثبيت",
-        "srnItem": "⁦{ref}⁩ · المراجعة المنشورة ⁦{revision}⁩",
         "integrity": {
           "label": "الحالة",
-          "intact": "مطابق لما ثُبّت",
-          "tampered": "تغيّرت الملفات، أعد التثبيت",
-          "notChecked": "لم يُفحص: مجلد التطوير يتغيّر أثناء عملك",
-          "treeHash": "تجزئة الشجرة ⁦{hash}⁩"
+          "treeHash": "تجزئة الشجرة ⁦{hash}⁩",
+          "devShort": "المجلد يتغير باستمرار",
+          "intactShort": "سليم",
+          "tamperedShort": "معدّل",
+          "notCheckedShort": "لم يُتحقق"
         },
         "updates": {
-          "label": "التحديثات",
           "checking": "جارٍ الفحص…",
           "failed": "فشل الفحص: {message}",
           "never": "لم تُفحص بعد",
-          "upToDate": "محدّث",
-          "available": "يتوفر تحديث",
-          "availableVersion": "يتوفر الإصدار ⁦{version}⁩",
           "pinned": "مثبّت على إصدار محدد: لا تُعرض تحديثات",
           "notChecked": "لا يُفحص هذا المصدر بحثًا عن تحديثات",
-          "unknown": "نتيجة غير معروفة",
-          "checkedAt": "فُحصت {time}",
-          "checkNow": "افحص الآن"
+          "checkedAt": "فُحصت {time}"
         },
         "grants": "ما يمكنه فعله",
         "grantsHint": "ما وافقت عليه عند التثبيت",
@@ -14045,25 +14038,22 @@
           "automation": "قالب أتمتة «{title}»",
           "settings": "الإعدادات: {count}",
           "darkOnly": "الوضع الداكن فقط",
-          "lightOnly": "الوضع الفاتح فقط"
+          "lightOnly": "الوضع الفاتح فقط",
+          "hint": "ما يضيفه إلى Codeg"
         },
-        "more": "المزيد",
-        "settingsLabel": "الإعدادات",
-        "settingsSummary": "{count} إعدادات{secrets, plural, =0 {} other {، منها # سرية}}",
-        "noSettings": "لا توجد إعدادات",
         "data": "البيانات",
         "installedAt": "تاريخ التثبيت",
         "review": "المراجعة",
-        "location": "الموقع",
-        "about": "حول",
-        "readmeMore": "عرض الكل",
-        "readmeLess": "عرض أقل",
         "allowedSites": {
           "label": "المواقع المسموح بها",
           "hint": "تفتح لوحاته روابط هذه المواقع دون سؤال.",
           "remove": "إيقاف السماح بـ {origin}",
           "removeFailed": "تعذّرت إزالة الموقع"
-        }
+        },
+        "channel": "القناة",
+        "reviewed": "مراجَع رسميًا",
+        "noReadme": "لا يوجد وصف لهذا الامتداد.",
+        "info": "الإصدار والمصدر"
       },
       "install": {
         "title": "تثبيت امتداد",
@@ -14158,14 +14148,13 @@
         "done": "أُلغي تثبيت {title}"
       },
       "settings": {
-        "title": "{title} · الإعدادات",
         "autoAnswer": "الرد على الأذونات تلقائيًا",
         "autoAnswerHint": "يسمح لهذا الامتداد بالرد على طلبات أذونات الوكلاء نيابةً عنك (يُحتسب خطافه و⁦permissions/respond⁩ كلاهما). عند الإيقاف لا تسري ردوده أبدًا وتصلك الطلبات كالمعتاد. يوفّره ⁦Codeg⁩.",
         "autoAnswerFailed": "تعذّر تغيير الرد التلقائي على الأذونات",
-        "noOtherSettings": "لا توجد إعدادات أخرى."
+        "noOtherSettings": "لا توجد إعدادات أخرى.",
+        "fromCodeg": "مقدَّم من Codeg"
       },
       "logs": {
-        "title": "السجلات · {title}",
         "runtimeWithPid": "{runtime} · ⁦pid {pid}⁩",
         "filter": "عرض",
         "all": "الكل",
@@ -14250,7 +14239,6 @@
         "pausedNote": "النسخة المثبّتة متوقفة مؤقتًا حتى تفك ربط المجلد.",
         "failed": "لم يُحمَّل المجلد.",
         "consentRequired": "تغيّرت أذوناته: أكّد لتشغيله مجددًا",
-        "watching": "يراقب التغييرات",
         "unlinked": "فُكّ ربط المجلد",
         "unlinkedResumes": "فُكّ ربط المجلد. تعمل النسخة المثبّتة من هذا الامتداد مجددًا إن وُجدت.",
         "unlinkFailed": "تعذّر فك ربط المجلد"
@@ -14282,6 +14270,64 @@
         "archive": "رابط تنزيل",
         "index": "فهرس الامتدادات ⁦{name}⁩",
         "dev": "مجلد تطوير (مرتبط)"
+      },
+      "badge": {
+        "needsConsent": "تأكيد",
+        "on": "مفعّل",
+        "running": "قيد التشغيل",
+        "idle": "في الانتظار",
+        "starting": "قيد البدء",
+        "restarting": "قيد إعادة التشغيل",
+        "stopping": "قيد الإيقاف",
+        "errored": "خطأ",
+        "needsNode": "يتطلب Node.js",
+        "unknown": "غير معروف",
+        "disabled": "معطّل",
+        "needsSettings": "يحتاج إعدادًا",
+        "tampered": "معدّل",
+        "suspended": "معلّق",
+        "needsNewerCodeg": "حدّث Codeg",
+        "unsupported": "غير مدعوم",
+        "paused": "متوقف مؤقتًا",
+        "cleaning": "قيد التنظيف",
+        "updating": "قيد التحديث"
+      },
+      "version": {
+        "title": "الإصدار",
+        "devHint": "إصدار المجلد؛ يُعاد تحميله عند حفظ التغييرات",
+        "devNoCheck": "لا يُتحقق من التحديثات",
+        "updating": "قيد التحديث",
+        "available": "يتوفر تحديث",
+        "latest": "أحدث إصدار",
+        "pinned": "إصدار مثبّت",
+        "current": "الحالي",
+        "next": "الإصدار الجديد",
+        "newer": "أحدث",
+        "installedOn": "ثُبّت في {date}",
+        "updateHint": "قبل التحديث سترى إن كانت الأذونات تتغير.",
+        "updateTo": "التحديث إلى v{version}…",
+        "update": "تحديث…",
+        "revision": "الإصدار رقم {revision}"
+      },
+      "strip": {
+        "resident": "عملية دائمة",
+        "onDemand": "يبدأ عند الحاجة",
+        "pid": "pid {pid}",
+        "watching": "يُعاد تحميله عند تغيّر المجلد",
+        "idleHint": "يبدأ عند الحاجة ويتوقف بعد فترة خمول",
+        "noCode": "لا يشغّل أي شيفرة",
+        "disabledHint": "أُزيلت لوحاته وعناصر الشريط الجانبي وأدواته وخطافاته؛ الإعدادات والبيانات محفوظة",
+        "disabledNoCodeHint": "أُزيل ما يضيفه؛ فعّله لاستعادته",
+        "needsSettings": "يحتاج إلى إعدادات قبل أن يعمل",
+        "needsSettingsHint": "املأ الإعدادات المطلوبة واحفظ؛ سيبدأ تلقائيًا",
+        "fill": "املأ",
+        "viewLogs": "عرض السجلات"
+      },
+      "tabs": {
+        "about": "حول",
+        "settings": "الإعدادات",
+        "grants": "الأذونات والمساهمات",
+        "logs": "السجلات"
       }
     },
     "U3": {

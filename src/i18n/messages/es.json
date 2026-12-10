@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "Cancelar",
-        "close": "Cerrar",
         "done": "Listo",
         "loading": "Cargando…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "Aprobada",
         "updateTo": "Actualizable a {version}",
-        "updateAvailable": "Hay una actualización"
+        "updateAvailable": "Hay una actualización",
+        "devLink": "Desarrollo local",
+        "notReviewed": "{channel} · sin revisar"
       },
       "rowActions": {
         "confirmDev": "Revisar",
@@ -13975,9 +13974,6 @@
         "none": "Los permisos son los mismos; cambió el código."
       },
       "actions": {
-        "enabled": "Activada",
-        "disabled": "Desactivada",
-        "settings": "Ajustes",
         "logs": "Registros",
         "more": "Más",
         "restart": "Reiniciar",
@@ -13992,34 +13988,31 @@
         "enableFailed": "No se pudo activar la extensión",
         "disableFailed": "No se pudo desactivar la extensión",
         "restartFailed": "No se pudo reiniciar la extensión",
-        "replaceMismatch": "Este origen contiene {found}, no {expected}. No se cambió nada."
+        "replaceMismatch": "Este origen contiene {found}, no {expected}. No se cambió nada.",
+        "disable": "Desactivar",
+        "enable": "Activar",
+        "manage": "Gestionar",
+        "reinstall": "Reinstalar…"
       },
       "detail": {
         "back": "Extensiones",
         "loadFailed": "No se pudo leer esta extensión.",
         "source": "Origen",
-        "from": "Instalada desde",
-        "srnItem": "{ref} · revisión publicada {revision}",
         "integrity": {
           "label": "Estado",
-          "intact": "Igual que al instalarla",
-          "tampered": "Los archivos cambiaron; reinstálala",
-          "notChecked": "Sin comprobar: una carpeta de desarrollo cambia mientras trabajas",
-          "treeHash": "Hash del árbol {hash}"
+          "treeHash": "Hash del árbol {hash}",
+          "devShort": "La carpeta cambia continuamente",
+          "intactShort": "Íntegra",
+          "tamperedShort": "Modificada",
+          "notCheckedShort": "Sin comprobar"
         },
         "updates": {
-          "label": "Actualizaciones",
           "checking": "Comprobando…",
           "failed": "La comprobación falló: {message}",
           "never": "Aún no se ha comprobado",
-          "upToDate": "Al día",
-          "available": "Hay una actualización",
-          "availableVersion": "Está disponible la versión {version}",
           "pinned": "Fijada a una versión exacta: no se ofrecen actualizaciones",
           "notChecked": "Este origen no se comprueba en busca de actualizaciones",
-          "unknown": "Resultado desconocido",
-          "checkedAt": "Comprobado {time}",
-          "checkNow": "Comprobar ahora"
+          "checkedAt": "Comprobado {time}"
         },
         "grants": "Qué puede hacer",
         "grantsHint": "Lo que aceptaste al instalarla",
@@ -14045,25 +14038,22 @@
           "automation": "Plantilla de automatización «{title}»",
           "settings": "{count, plural, one {# ajuste} other {# ajustes}}",
           "darkOnly": "Solo modo oscuro",
-          "lightOnly": "Solo modo claro"
+          "lightOnly": "Solo modo claro",
+          "hint": "Lo que añade a Codeg"
         },
-        "more": "Más",
-        "settingsLabel": "Ajustes",
-        "settingsSummary": "{count, plural, one {# ajuste} other {# ajustes}}{secrets, plural, =0 {} one {, # de ellos secreto} other {, # de ellos secretos}}",
-        "noSettings": "Sin ajustes",
         "data": "Datos",
         "installedAt": "Instalada",
         "review": "Revisión",
-        "location": "Ubicación",
-        "about": "Acerca de",
-        "readmeMore": "Ver todo",
-        "readmeLess": "Ver menos",
         "allowedSites": {
           "label": "Sitios permitidos",
           "hint": "Sus paneles abren enlaces a estos sitios sin preguntar.",
           "remove": "Dejar de permitir {origin}",
           "removeFailed": "No se pudo quitar el sitio"
-        }
+        },
+        "channel": "Canal",
+        "reviewed": "Revisada oficialmente",
+        "noReadme": "Esta extensión no incluye descripción.",
+        "info": "Versión y origen"
       },
       "install": {
         "title": "Instalar extensión",
@@ -14158,14 +14148,13 @@
         "done": "{title} se desinstaló"
       },
       "settings": {
-        "title": "{title} · Ajustes",
         "autoAnswer": "Responder permisos automáticamente",
         "autoAnswerHint": "Permite que esta extensión responda por ti a las solicitudes de permiso de los agentes (cuentan su hook y permissions/respond). Desactivado: sus respuestas nunca tienen efecto y las solicitudes te llegan como siempre. Lo proporciona Codeg.",
         "autoAnswerFailed": "No se pudo cambiar la respuesta automática de permisos",
-        "noOtherSettings": "No tiene más ajustes."
+        "noOtherSettings": "No tiene más ajustes.",
+        "fromCodeg": "Proporcionado por Codeg"
       },
       "logs": {
-        "title": "Registros · {title}",
         "runtimeWithPid": "{runtime} · pid {pid}",
         "filter": "Mostrar",
         "all": "Todo",
@@ -14250,7 +14239,6 @@
         "pausedNote": "La copia instalada queda en pausa hasta que desvincules la carpeta.",
         "failed": "No se cargó la carpeta.",
         "consentRequired": "Cambiaron sus permisos: confírmalos para volver a ejecutarla",
-        "watching": "Vigilando cambios",
         "unlinked": "La carpeta se desvinculó",
         "unlinkedResumes": "La carpeta se desvinculó. Si había una copia instalada de esta extensión, vuelve a ejecutarse.",
         "unlinkFailed": "No se pudo desvincular la carpeta"
@@ -14282,6 +14270,64 @@
         "archive": "Un enlace de descarga",
         "index": "Índice de extensiones {name}",
         "dev": "Una carpeta de desarrollo (enlazada)"
+      },
+      "badge": {
+        "needsConsent": "Confirmar",
+        "on": "Activada",
+        "running": "En ejecución",
+        "idle": "En espera",
+        "starting": "Iniciando",
+        "restarting": "Reiniciando",
+        "stopping": "Deteniendo",
+        "errored": "Error",
+        "needsNode": "Requiere Node.js",
+        "unknown": "Desconocido",
+        "disabled": "Desactivada",
+        "needsSettings": "Configurar",
+        "tampered": "Modificada",
+        "suspended": "Suspendida",
+        "needsNewerCodeg": "Actualiza Codeg",
+        "unsupported": "No compatible",
+        "paused": "En pausa",
+        "cleaning": "Limpiando",
+        "updating": "Actualizando"
+      },
+      "version": {
+        "title": "Versión",
+        "devHint": "La versión de la carpeta; se recarga al guardar cambios",
+        "devNoCheck": "No se buscan actualizaciones",
+        "updating": "Actualizando",
+        "available": "Actualización disponible",
+        "latest": "Actualizada",
+        "pinned": "Versión fija",
+        "current": "Actual",
+        "next": "Nueva versión",
+        "newer": "Más reciente",
+        "installedOn": "Instalada el {date}",
+        "updateHint": "Antes de actualizar verás si cambian los permisos.",
+        "updateTo": "Actualizar a v{version}…",
+        "update": "Actualizar…",
+        "revision": "Publicación {revision}"
+      },
+      "strip": {
+        "resident": "Proceso residente",
+        "onDemand": "Se inicia bajo demanda",
+        "pid": "pid {pid}",
+        "watching": "Se recarga al cambiar la carpeta",
+        "idleHint": "Se inicia cuando hace falta y se detiene tras un rato inactiva",
+        "noCode": "No ejecuta código",
+        "disabledHint": "Se quitaron sus paneles, entradas de la barra lateral, herramientas y hooks; los ajustes y datos se conservan",
+        "disabledNoCodeHint": "Lo que añade se quitó; actívala para recuperarlo",
+        "needsSettings": "Faltan ajustes para que funcione",
+        "needsSettingsHint": "Rellena los ajustes obligatorios y guarda; se iniciará sola",
+        "fill": "Rellenar",
+        "viewLogs": "Ver registros"
+      },
+      "tabs": {
+        "about": "Acerca de",
+        "settings": "Ajustes",
+        "grants": "Permisos y contribuciones",
+        "logs": "Registros"
       }
     },
     "U3": {

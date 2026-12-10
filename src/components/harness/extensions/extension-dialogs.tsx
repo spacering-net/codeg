@@ -28,8 +28,6 @@ import {
 } from "./extensions-state"
 import { InstallPreviewDialog } from "./install-preview-dialog"
 import { InstallFromSourceDialog } from "./install-source-dialog"
-import { ExtensionLogsDialog } from "./logs-dialog"
-import { ExtensionSettingsDialog } from "./settings-dialog"
 import { ExtensionSourcesDialog } from "./sources-dialog"
 import { UninstallExtensionDialog } from "./uninstall-dialog"
 
@@ -117,22 +115,6 @@ export function ExtensionDialogs() {
           item={dialog.item}
           dataBytes={dialog.dataBytes}
           onClose={() => close(dialog.id)}
-        />
-      )
-    case "settings":
-      return (
-        <ExtensionSettingsDialog
-          key={dialog.id}
-          item={dialog.item}
-          onClose={() => close(dialog.id)}
-        />
-      )
-    case "logs":
-      return (
-        <ExtensionLogsDialog
-          key={dialog.id}
-          instance={dialog.instance}
-          onClose={() => closeExtensionsDialog(slots, dialog.id)}
         />
       )
     case "sources":

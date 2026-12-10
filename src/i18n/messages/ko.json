@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "취소",
-        "close": "닫기",
         "done": "완료",
         "loading": "불러오는 중…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "승인됨",
         "updateTo": "{version}(으)로 업데이트 가능",
-        "updateAvailable": "업데이트 있음"
+        "updateAvailable": "업데이트 있음",
+        "devLink": "로컬 개발",
+        "notReviewed": "{channel} · 검토 안 됨"
       },
       "rowActions": {
         "confirmDev": "확인하기",
@@ -13975,9 +13974,6 @@
         "none": "권한은 같고 코드가 바뀌었습니다."
       },
       "actions": {
-        "enabled": "켜짐",
-        "disabled": "꺼짐",
-        "settings": "설정",
         "logs": "로그",
         "more": "더 보기",
         "restart": "다시 시작",
@@ -13992,34 +13988,31 @@
         "enableFailed": "확장을 켜지 못했습니다",
         "disableFailed": "확장을 끄지 못했습니다",
         "restartFailed": "확장을 다시 시작하지 못했습니다",
-        "replaceMismatch": "이 소스에는 {expected}이(가) 아니라 {found}이(가) 들어 있습니다. 아무것도 바꾸지 않았습니다."
+        "replaceMismatch": "이 소스에는 {expected}이(가) 아니라 {found}이(가) 들어 있습니다. 아무것도 바꾸지 않았습니다.",
+        "disable": "끄기",
+        "enable": "켜기",
+        "manage": "관리",
+        "reinstall": "다시 설치…"
       },
       "detail": {
         "back": "확장",
         "loadFailed": "이 확장을 읽지 못했습니다.",
         "source": "소스",
-        "from": "설치 경로",
-        "srnItem": "{ref} · 게시 리비전 {revision}",
         "integrity": {
           "label": "상태",
-          "intact": "설치했을 때와 같음",
-          "tampered": "파일이 변경됨, 다시 설치하세요",
-          "notChecked": "확인 안 함: 개발 폴더는 작업 중에 바뀝니다",
-          "treeHash": "트리 해시 {hash}"
+          "treeHash": "트리 해시 {hash}",
+          "devShort": "폴더가 계속 바뀜",
+          "intactShort": "일치",
+          "tamperedShort": "변경됨",
+          "notCheckedShort": "확인 안 함"
         },
         "updates": {
-          "label": "업데이트",
           "checking": "확인하는 중…",
           "failed": "확인 실패: {message}",
           "never": "아직 확인하지 않음",
-          "upToDate": "최신",
-          "available": "업데이트가 있습니다",
-          "availableVersion": "{version}(으)로 업데이트할 수 있습니다",
           "pinned": "정확한 버전으로 고정되어 업데이트를 안내하지 않습니다",
           "notChecked": "이 소스는 업데이트를 확인하지 않습니다",
-          "unknown": "알 수 없는 결과",
-          "checkedAt": "{time} 확인함",
-          "checkNow": "지금 확인"
+          "checkedAt": "{time} 확인함"
         },
         "grants": "할 수 있는 일",
         "grantsHint": "설치할 때 동의한 범위",
@@ -14045,25 +14038,22 @@
           "automation": "자동화 템플릿 “{title}”",
           "settings": "설정 {count}개",
           "darkOnly": "다크 모드 전용",
-          "lightOnly": "라이트 모드 전용"
+          "lightOnly": "라이트 모드 전용",
+          "hint": "Codeg에 추가하는 것"
         },
-        "more": "기타",
-        "settingsLabel": "설정",
-        "settingsSummary": "{count}개{secrets, plural, =0 {} other {(그중 비밀 값 #개)}}",
-        "noSettings": "설정 없음",
         "data": "데이터",
         "installedAt": "설치 시각",
         "review": "검토",
-        "location": "위치",
-        "about": "설명",
-        "readmeMore": "모두 보기",
-        "readmeLess": "접기",
         "allowedSites": {
           "label": "허용한 사이트",
           "hint": "패널이 이 사이트의 링크를 묻지 않고 엽니다.",
           "remove": "{origin} 허용 해제",
           "removeFailed": "사이트를 제거하지 못했습니다"
-        }
+        },
+        "channel": "채널",
+        "reviewed": "공식 검토됨",
+        "noReadme": "이 확장에는 설명이 없습니다.",
+        "info": "버전과 출처"
       },
       "install": {
         "title": "확장 설치",
@@ -14158,14 +14148,13 @@
         "done": "{title}을(를) 제거했습니다"
       },
       "settings": {
-        "title": "{title} · 설정",
         "autoAnswer": "권한에 자동 응답",
         "autoAnswerHint": "이 확장이 에이전트의 권한 요청에 대신 응답하도록 허용합니다(훅과 permissions/respond 모두 포함). 끄면 응답이 전혀 반영되지 않고 요청은 평소처럼 사용자에게 옵니다. Codeg가 제공합니다.",
         "autoAnswerFailed": "권한 자동 응답을 바꾸지 못했습니다",
-        "noOtherSettings": "다른 설정은 없습니다."
+        "noOtherSettings": "다른 설정은 없습니다.",
+        "fromCodeg": "Codeg 제공"
       },
       "logs": {
-        "title": "로그 · {title}",
         "runtimeWithPid": "{runtime} · pid {pid}",
         "filter": "표시",
         "all": "전체",
@@ -14250,7 +14239,6 @@
         "pausedNote": "설치된 것은 링크를 해제할 때까지 일시 중지됩니다.",
         "failed": "폴더를 불러오지 못했습니다.",
         "consentRequired": "권한이 바뀌었습니다. 확인하면 다시 실행됩니다",
-        "watching": "변경 감시 중",
         "unlinked": "폴더 링크를 해제했습니다",
         "unlinkedResumes": "폴더 링크를 해제했습니다. 이 확장의 설치된 것이 있으면 다시 실행됩니다.",
         "unlinkFailed": "폴더 링크를 해제하지 못했습니다"
@@ -14282,6 +14270,64 @@
         "archive": "다운로드 링크",
         "index": "확장 인덱스 {name}",
         "dev": "개발 폴더(링크)"
+      },
+      "badge": {
+        "needsConsent": "확인 필요",
+        "on": "켜짐",
+        "running": "실행 중",
+        "idle": "대기",
+        "starting": "시작 중",
+        "restarting": "재시작 중",
+        "stopping": "중지 중",
+        "errored": "오류",
+        "needsNode": "Node.js 필요",
+        "unknown": "알 수 없음",
+        "disabled": "꺼짐",
+        "needsSettings": "설정 필요",
+        "tampered": "변경됨",
+        "suspended": "일시 중단",
+        "needsNewerCodeg": "Codeg 업데이트 필요",
+        "unsupported": "지원 안 함",
+        "paused": "일시 중지",
+        "cleaning": "정리 중",
+        "updating": "업데이트 중"
+      },
+      "version": {
+        "title": "버전",
+        "devHint": "폴더의 버전. 저장하면 자동으로 다시 불러옵니다",
+        "devNoCheck": "업데이트를 확인하지 않음",
+        "updating": "업데이트 중",
+        "available": "업데이트 있음",
+        "latest": "최신",
+        "pinned": "고정 버전",
+        "current": "현재",
+        "next": "새 버전",
+        "newer": "더 새 버전",
+        "installedOn": "{date} 설치",
+        "updateHint": "업데이트 전에 권한이 바뀌는지 먼저 보여 줍니다.",
+        "updateTo": "v{version}(으)로 업데이트…",
+        "update": "업데이트…",
+        "revision": "{revision}번째 릴리스"
+      },
+      "strip": {
+        "resident": "상주 프로세스",
+        "onDemand": "필요할 때 시작",
+        "pid": "pid {pid}",
+        "watching": "폴더가 바뀌면 자동으로 다시 불러옴",
+        "idleHint": "필요할 때 시작하고 한동안 쓰지 않으면 종료합니다",
+        "noCode": "코드를 실행하지 않음",
+        "disabledHint": "패널, 사이드바 항목, 도구, 훅이 제거됨. 설정과 데이터는 유지됨",
+        "disabledNoCodeHint": "추가한 내용이 제거됨. 다시 켜면 복원됨",
+        "needsSettings": "실행하려면 설정이 필요합니다",
+        "needsSettingsHint": "필수 설정을 입력하고 저장하면 자동으로 시작합니다",
+        "fill": "입력하기",
+        "viewLogs": "로그 보기"
+      },
+      "tabs": {
+        "about": "설명",
+        "settings": "설정",
+        "grants": "권한 및 기여",
+        "logs": "로그"
       }
     },
     "U3": {

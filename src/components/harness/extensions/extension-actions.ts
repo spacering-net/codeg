@@ -30,11 +30,10 @@ import {
   extMessageOf,
   openDevLinkDialog,
   openInstallSourceDialog,
-  openLogsDialog,
   openPreviewDialog,
-  openSettingsDialog,
   openUninstallDialog,
   reloadExtensionsView,
+  showExtensionTab,
   stagePreview,
   type PreviewOrigin,
 } from "./extensions-state"
@@ -141,8 +140,11 @@ export function useExtensionActions() {
       },
       replaceSource: (item: ExtensionListItem) =>
         openInstallSourceDialog(slots, extensionIdOf(item.instance)),
-      settings: (item: ExtensionListItem) => openSettingsDialog(slots, item),
-      logs: (instance: InstanceId) => openLogsDialog(slots, instance),
+      /** The detail's Settings tab. */
+      settings: (item: ExtensionListItem) =>
+        showExtensionTab(slots, item.instance, "settings"),
+      /** The detail's Logs tab. */
+      logs: (instance: InstanceId) => showExtensionTab(slots, instance, "logs"),
       uninstall: (item: ExtensionListItem) => {
         const shown = slots.get(EXTENSION_DETAIL)
         const dataBytes =

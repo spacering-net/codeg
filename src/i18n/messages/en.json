@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "Cancel",
-        "close": "Close",
         "done": "Done",
         "loading": "Loading…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "Approved",
         "updateTo": "Update to {version}",
-        "updateAvailable": "Update available"
+        "updateAvailable": "Update available",
+        "devLink": "Local development",
+        "notReviewed": "{channel} · not reviewed"
       },
       "rowActions": {
         "confirmDev": "Review",
@@ -13975,9 +13974,6 @@
         "none": "The permissions are the same; the code changed."
       },
       "actions": {
-        "enabled": "On",
-        "disabled": "Off",
-        "settings": "Settings",
         "logs": "Logs",
         "more": "More",
         "restart": "Restart",
@@ -13992,34 +13988,31 @@
         "enableFailed": "Couldn't turn the extension on",
         "disableFailed": "Couldn't turn the extension off",
         "restartFailed": "Couldn't restart the extension",
-        "replaceMismatch": "This source holds {found}, not {expected}. Nothing was changed."
+        "replaceMismatch": "This source holds {found}, not {expected}. Nothing was changed.",
+        "disable": "Disable",
+        "enable": "Enable",
+        "manage": "Manage",
+        "reinstall": "Reinstall…"
       },
       "detail": {
         "back": "Extensions",
         "loadFailed": "Couldn't read this extension.",
         "source": "Source",
-        "from": "Installed from",
-        "srnItem": "{ref} · published revision {revision}",
         "integrity": {
           "label": "State",
-          "intact": "Same as when it was installed",
-          "tampered": "Files changed, reinstall it",
-          "notChecked": "Not checked: a development folder changes as you work",
-          "treeHash": "Tree hash {hash}"
+          "treeHash": "Tree hash {hash}",
+          "devShort": "The folder keeps changing",
+          "intactShort": "Intact",
+          "tamperedShort": "Modified",
+          "notCheckedShort": "Not checked"
         },
         "updates": {
-          "label": "Updates",
           "checking": "Checking…",
           "failed": "The check failed: {message}",
           "never": "Not checked yet",
-          "upToDate": "Up to date",
-          "available": "An update is available",
-          "availableVersion": "Version {version} is available",
           "pinned": "Pinned to an exact version: no updates are offered",
           "notChecked": "This source is not checked for updates",
-          "unknown": "Unknown result",
-          "checkedAt": "Checked {time}",
-          "checkNow": "Check now"
+          "checkedAt": "Checked {time}"
         },
         "grants": "What it can do",
         "grantsHint": "What you agreed to when installing",
@@ -14045,25 +14038,22 @@
           "automation": "Automation template “{title}”",
           "settings": "{count, plural, one {# setting} other {# settings}}",
           "darkOnly": "Dark mode only",
-          "lightOnly": "Light mode only"
+          "lightOnly": "Light mode only",
+          "hint": "What it adds to Codeg"
         },
-        "more": "More",
-        "settingsLabel": "Settings",
-        "settingsSummary": "{count, plural, one {# setting} other {# settings}}{secrets, plural, =0 {} one {, # of them a secret} other {, # of them secrets}}",
-        "noSettings": "No settings",
         "data": "Data",
         "installedAt": "Installed",
         "review": "Review",
-        "location": "Location",
-        "about": "About",
-        "readmeMore": "Show all",
-        "readmeLess": "Show less",
         "allowedSites": {
           "label": "Allowed sites",
           "hint": "Its panels open links to these sites without asking.",
           "remove": "Stop allowing {origin}",
           "removeFailed": "Could not remove the site"
-        }
+        },
+        "channel": "Channel",
+        "reviewed": "Officially reviewed",
+        "noReadme": "This extension has no README.",
+        "info": "Version and source"
       },
       "install": {
         "title": "Install extension",
@@ -14158,14 +14148,13 @@
         "done": "{title} is uninstalled"
       },
       "settings": {
-        "title": "{title} · Settings",
         "autoAnswer": "Answer permissions automatically",
         "autoAnswerHint": "Lets this extension answer agents' permission requests for you (its hook and permissions/respond both count). Off: its answers never take effect and requests come to you as usual. Provided by Codeg.",
         "autoAnswerFailed": "Couldn't change automatic permission answers",
-        "noOtherSettings": "It has no other settings."
+        "noOtherSettings": "It has no other settings.",
+        "fromCodeg": "Provided by Codeg"
       },
       "logs": {
-        "title": "Logs · {title}",
         "runtimeWithPid": "{runtime} · pid {pid}",
         "filter": "Show",
         "all": "All",
@@ -14250,7 +14239,6 @@
         "pausedNote": "The installed copy is paused until you unlink the folder.",
         "failed": "The folder wasn't loaded.",
         "consentRequired": "Its permissions changed: confirm to run it again",
-        "watching": "Watching for changes",
         "unlinked": "The folder is unlinked",
         "unlinkedResumes": "The folder is unlinked. The installed copy of this extension, if any, runs again.",
         "unlinkFailed": "Couldn't unlink the folder"
@@ -14282,6 +14270,64 @@
         "archive": "A download link",
         "index": "Extension index {name}",
         "dev": "A development folder (linked)"
+      },
+      "badge": {
+        "needsConsent": "Confirm",
+        "on": "On",
+        "running": "Running",
+        "idle": "Idle",
+        "starting": "Starting",
+        "restarting": "Restarting",
+        "stopping": "Stopping",
+        "errored": "Error",
+        "needsNode": "Needs Node.js",
+        "unknown": "Unknown",
+        "disabled": "Off",
+        "needsSettings": "Set up",
+        "tampered": "Modified",
+        "suspended": "Suspended",
+        "needsNewerCodeg": "Update Codeg",
+        "unsupported": "Unsupported",
+        "paused": "Paused",
+        "cleaning": "Cleaning up",
+        "updating": "Updating"
+      },
+      "version": {
+        "title": "Version",
+        "devHint": "The folder's version; saved changes reload it",
+        "devNoCheck": "Not checked for updates",
+        "updating": "Updating",
+        "available": "Update available",
+        "latest": "Up to date",
+        "pinned": "Pinned",
+        "current": "Installed",
+        "next": "New version",
+        "newer": "Newer",
+        "installedOn": "Installed {date}",
+        "updateHint": "You'll see whether permissions change before it updates.",
+        "updateTo": "Update to v{version}…",
+        "update": "Update…",
+        "revision": "Release {revision}"
+      },
+      "strip": {
+        "resident": "Resident process",
+        "onDemand": "Starts on demand",
+        "pid": "pid {pid}",
+        "watching": "Reloads when the folder changes",
+        "idleHint": "Starts when needed and stops after a while idle",
+        "noCode": "Runs no code",
+        "disabledHint": "Its panels, sidebar entries, tools and hooks are removed; settings and data are kept",
+        "disabledNoCodeHint": "What it adds is removed; enable it to bring it back",
+        "needsSettings": "Needs settings before it can run",
+        "needsSettingsHint": "Fill in the required settings and save; it starts on its own",
+        "fill": "Fill in",
+        "viewLogs": "View logs"
+      },
+      "tabs": {
+        "about": "About",
+        "settings": "Settings",
+        "grants": "Permissions & contributions",
+        "logs": "Logs"
       }
     },
     "U3": {

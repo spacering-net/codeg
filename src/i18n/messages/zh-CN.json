@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "取消",
-        "close": "关闭",
         "done": "完成",
         "loading": "正在读取…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "已批准",
         "updateTo": "可更新到 {version}",
-        "updateAvailable": "有更新"
+        "updateAvailable": "有更新",
+        "devLink": "本地开发",
+        "notReviewed": "{channel} · 未经审核"
       },
       "rowActions": {
         "confirmDev": "去确认",
@@ -13975,9 +13974,6 @@
         "none": "权限没变，代码更新了。"
       },
       "actions": {
-        "enabled": "已启用",
-        "disabled": "已停用",
-        "settings": "设置",
         "logs": "日志",
         "more": "更多",
         "restart": "重启",
@@ -13992,34 +13988,31 @@
         "enableFailed": "启用扩展失败",
         "disableFailed": "停用扩展失败",
         "restartFailed": "重启扩展失败",
-        "replaceMismatch": "这个来源里是 {found}，不是 {expected}，没有做任何改动。"
+        "replaceMismatch": "这个来源里是 {found}，不是 {expected}，没有做任何改动。",
+        "disable": "停用",
+        "enable": "启用",
+        "manage": "管理",
+        "reinstall": "重新安装…"
       },
       "detail": {
         "back": "扩展",
         "loadFailed": "读取这个扩展失败。",
         "source": "来源",
-        "from": "安装渠道",
-        "srnItem": "{ref} · 第 {revision} 次发布",
         "integrity": {
           "label": "状态",
-          "intact": "与安装时一致",
-          "tampered": "文件被改动，请重装",
-          "notChecked": "未检查：本地开发的文件夹随时在变",
-          "treeHash": "树哈希 {hash}"
+          "treeHash": "树哈希 {hash}",
+          "devShort": "文件夹随时在变",
+          "intactShort": "一致",
+          "tamperedShort": "被改动",
+          "notCheckedShort": "不检查"
         },
         "updates": {
-          "label": "更新",
           "checking": "正在检查…",
           "failed": "检查失败：{message}",
           "never": "还没检查过",
-          "upToDate": "已是最新版本",
-          "available": "有更新",
-          "availableVersion": "可更新到 {version}",
           "pinned": "写的是确切版本，不提示更新",
           "notChecked": "这种来源不检查更新",
-          "unknown": "未知结果",
-          "checkedAt": "{time}检查过",
-          "checkNow": "立即检查"
+          "checkedAt": "{time}检查过"
         },
         "grants": "它能做什么",
         "grantsHint": "安装时你同意过的范围",
@@ -14045,25 +14038,22 @@
           "automation": "自动化模板「{title}」",
           "settings": "设置 {count} 项",
           "darkOnly": "仅深色模式",
-          "lightOnly": "仅浅色模式"
+          "lightOnly": "仅浅色模式",
+          "hint": "它在界面上加了什么"
         },
-        "more": "其他",
-        "settingsLabel": "设置",
-        "settingsSummary": "{count} 项{secrets, plural, =0 {} other {，其中 # 个密钥}}",
-        "noSettings": "没有设置项",
         "data": "数据",
         "installedAt": "安装于",
         "review": "审核",
-        "location": "位置",
-        "about": "说明",
-        "readmeMore": "展开全部",
-        "readmeLess": "收起",
         "allowedSites": {
           "label": "已允许的网站",
           "hint": "它的面板打开这些网站的链接时不再询问。",
           "remove": "不再允许 {origin}",
           "removeFailed": "没能移除这个网站"
-        }
+        },
+        "channel": "渠道",
+        "reviewed": "官方已审核",
+        "noReadme": "这个扩展没有附说明。",
+        "info": "版本与来源"
       },
       "install": {
         "title": "安装扩展",
@@ -14158,14 +14148,13 @@
         "done": "已卸载 {title}"
       },
       "settings": {
-        "title": "{title} · 设置",
         "autoAnswer": "自动应答权限",
         "autoAnswerHint": "允许这个扩展替你应答 agent 的权限请求（钩子和 permissions/respond 都算）。关掉后它的决定一律不生效，请求照常交给你。由 Codeg 提供。",
         "autoAnswerFailed": "更改自动应答权限失败",
-        "noOtherSettings": "没有其他设置项。"
+        "noOtherSettings": "没有其他设置项。",
+        "fromCodeg": "由 Codeg 提供"
       },
       "logs": {
-        "title": "日志 · {title}",
         "runtimeWithPid": "{runtime} · pid {pid}",
         "filter": "筛选",
         "all": "全部",
@@ -14250,7 +14239,6 @@
         "pausedNote": "已安装的那份暂停到解除链接为止。",
         "failed": "没有加载文件夹。",
         "consentRequired": "权限变了，确认后才会再运行",
-        "watching": "监视中",
         "unlinked": "已解除链接",
         "unlinkedResumes": "已解除链接。如果装过这个扩展，已安装的那份恢复运行。",
         "unlinkFailed": "解除链接失败"
@@ -14282,6 +14270,64 @@
         "archive": "下载链接",
         "index": "扩展索引「{name}」",
         "dev": "开发文件夹（链接）"
+      },
+      "badge": {
+        "needsConsent": "待确认",
+        "on": "已启用",
+        "running": "运行中",
+        "idle": "待命",
+        "starting": "启动中",
+        "restarting": "重启中",
+        "stopping": "停止中",
+        "errored": "出错",
+        "needsNode": "需要 Node.js",
+        "unknown": "未知",
+        "disabled": "已停用",
+        "needsSettings": "待设置",
+        "tampered": "被改动",
+        "suspended": "已暂停",
+        "needsNewerCodeg": "需更新 Codeg",
+        "unsupported": "不支持",
+        "paused": "已暂停",
+        "cleaning": "清理中",
+        "updating": "更新中"
+      },
+      "version": {
+        "title": "版本",
+        "devHint": "文件夹里的版本，改动保存后自动重载",
+        "devNoCheck": "不检查更新",
+        "updating": "正在更新",
+        "available": "有更新",
+        "latest": "已是最新",
+        "pinned": "固定版本",
+        "current": "当前",
+        "next": "新版本",
+        "newer": "更新的版本",
+        "installedOn": "{date}安装",
+        "updateHint": "更新前会先列出权限有没有变化。",
+        "updateTo": "更新到 v{version}…",
+        "update": "更新…",
+        "revision": "第 {revision} 次发布"
+      },
+      "strip": {
+        "resident": "常驻进程",
+        "onDemand": "按需启动",
+        "pid": "pid {pid}",
+        "watching": "文件夹改动后自动重载",
+        "idleHint": "用到它时启动，空闲后自动退出",
+        "noCode": "不运行代码",
+        "disabledHint": "面板、侧栏入口、工具和钩子都已撤下；设置和数据保留",
+        "disabledNoCodeHint": "它加的内容已撤下，重新启用即可恢复",
+        "needsSettings": "还差设置才能用",
+        "needsSettingsHint": "填好必填设置并保存后自动启动",
+        "fill": "去填写",
+        "viewLogs": "查看日志"
+      },
+      "tabs": {
+        "about": "说明",
+        "settings": "设置",
+        "grants": "权限与贡献",
+        "logs": "日志"
       }
     },
     "U3": {

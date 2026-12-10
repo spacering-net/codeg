@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "取消",
-        "close": "關閉",
         "done": "完成",
         "loading": "正在讀取…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "已核准",
         "updateTo": "可更新到 {version}",
-        "updateAvailable": "有更新"
+        "updateAvailable": "有更新",
+        "devLink": "本機開發",
+        "notReviewed": "{channel} · 未經審核"
       },
       "rowActions": {
         "confirmDev": "去確認",
@@ -13975,9 +13974,6 @@
         "none": "權限沒變，程式碼更新了。"
       },
       "actions": {
-        "enabled": "已啟用",
-        "disabled": "已停用",
-        "settings": "設定",
         "logs": "日誌",
         "more": "更多",
         "restart": "重新啟動",
@@ -13992,34 +13988,31 @@
         "enableFailed": "啟用擴充失敗",
         "disableFailed": "停用擴充失敗",
         "restartFailed": "重新啟動擴充失敗",
-        "replaceMismatch": "這個來源裡是 {found}，不是 {expected}，沒有做任何變更。"
+        "replaceMismatch": "這個來源裡是 {found}，不是 {expected}，沒有做任何變更。",
+        "disable": "停用",
+        "enable": "啟用",
+        "manage": "管理",
+        "reinstall": "重新安裝…"
       },
       "detail": {
         "back": "擴充",
         "loadFailed": "讀取這個擴充失敗。",
         "source": "來源",
-        "from": "安裝管道",
-        "srnItem": "{ref} · 第 {revision} 次發布",
         "integrity": {
           "label": "狀態",
-          "intact": "與安裝時一致",
-          "tampered": "檔案被改動，請重新安裝",
-          "notChecked": "未檢查：本機開發的資料夾隨時在變",
-          "treeHash": "樹雜湊 {hash}"
+          "treeHash": "樹雜湊 {hash}",
+          "devShort": "資料夾隨時在變",
+          "intactShort": "一致",
+          "tamperedShort": "已被改動",
+          "notCheckedShort": "不檢查"
         },
         "updates": {
-          "label": "更新",
           "checking": "正在檢查…",
           "failed": "檢查失敗：{message}",
           "never": "還沒檢查過",
-          "upToDate": "已是最新版本",
-          "available": "有更新",
-          "availableVersion": "可更新到 {version}",
           "pinned": "寫的是確切版本，不提示更新",
           "notChecked": "這種來源不檢查更新",
-          "unknown": "未知結果",
-          "checkedAt": "{time}檢查過",
-          "checkNow": "立即檢查"
+          "checkedAt": "{time}檢查過"
         },
         "grants": "它能做什麼",
         "grantsHint": "安裝時你同意過的範圍",
@@ -14045,25 +14038,22 @@
           "automation": "自動化範本「{title}」",
           "settings": "設定 {count} 項",
           "darkOnly": "僅深色模式",
-          "lightOnly": "僅淺色模式"
+          "lightOnly": "僅淺色模式",
+          "hint": "它在介面上加了什麼"
         },
-        "more": "其他",
-        "settingsLabel": "設定",
-        "settingsSummary": "{count} 項{secrets, plural, =0 {} other {，其中 # 個金鑰}}",
-        "noSettings": "沒有設定項",
         "data": "資料",
         "installedAt": "安裝於",
         "review": "審核",
-        "location": "位置",
-        "about": "說明",
-        "readmeMore": "展開全部",
-        "readmeLess": "收合",
         "allowedSites": {
           "label": "已允許的網站",
           "hint": "它的面板開啟這些網站的連結時不再詢問。",
           "remove": "不再允許 {origin}",
           "removeFailed": "沒能移除這個網站"
-        }
+        },
+        "channel": "管道",
+        "reviewed": "官方已審核",
+        "noReadme": "這個擴充沒有附說明。",
+        "info": "版本與來源"
       },
       "install": {
         "title": "安裝擴充",
@@ -14158,14 +14148,13 @@
         "done": "已解除安裝 {title}"
       },
       "settings": {
-        "title": "{title} · 設定",
         "autoAnswer": "自動回應權限",
         "autoAnswerHint": "允許這個擴充替你回應智慧體的權限請求（鉤子和 permissions/respond 都算）。關掉後它的決定一律不生效，請求照常交給你。由 Codeg 提供。",
         "autoAnswerFailed": "變更自動回應權限失敗",
-        "noOtherSettings": "沒有其他設定項。"
+        "noOtherSettings": "沒有其他設定項。",
+        "fromCodeg": "由 Codeg 提供"
       },
       "logs": {
-        "title": "日誌 · {title}",
         "runtimeWithPid": "{runtime} · pid {pid}",
         "filter": "篩選",
         "all": "全部",
@@ -14250,7 +14239,6 @@
         "pausedNote": "已安裝的那份暫停到解除連結為止。",
         "failed": "沒有載入資料夾。",
         "consentRequired": "權限變了，確認後才會再執行",
-        "watching": "監看中",
         "unlinked": "已解除連結",
         "unlinkedResumes": "已解除連結。如果裝過這個擴充，已安裝的那份恢復執行。",
         "unlinkFailed": "解除連結失敗"
@@ -14282,6 +14270,64 @@
         "archive": "下載連結",
         "index": "擴充索引「{name}」",
         "dev": "開發資料夾（連結）"
+      },
+      "badge": {
+        "needsConsent": "待確認",
+        "on": "已啟用",
+        "running": "執行中",
+        "idle": "待命",
+        "starting": "啟動中",
+        "restarting": "重新啟動中",
+        "stopping": "停止中",
+        "errored": "出錯",
+        "needsNode": "需要 Node.js",
+        "unknown": "未知",
+        "disabled": "已停用",
+        "needsSettings": "待設定",
+        "tampered": "已被改動",
+        "suspended": "已暫停",
+        "needsNewerCodeg": "需更新 Codeg",
+        "unsupported": "不支援",
+        "paused": "已暫停",
+        "cleaning": "清理中",
+        "updating": "更新中"
+      },
+      "version": {
+        "title": "版本",
+        "devHint": "資料夾裡的版本，改動儲存後自動重新載入",
+        "devNoCheck": "不檢查更新",
+        "updating": "正在更新",
+        "available": "有更新",
+        "latest": "已是最新",
+        "pinned": "固定版本",
+        "current": "目前",
+        "next": "新版本",
+        "newer": "較新的版本",
+        "installedOn": "{date}安裝",
+        "updateHint": "更新前會先列出權限有沒有變化。",
+        "updateTo": "更新到 v{version}…",
+        "update": "更新…",
+        "revision": "第 {revision} 次發布"
+      },
+      "strip": {
+        "resident": "常駐程序",
+        "onDemand": "按需啟動",
+        "pid": "pid {pid}",
+        "watching": "資料夾改動後自動重新載入",
+        "idleHint": "用到時啟動，閒置後自動結束",
+        "noCode": "不執行程式碼",
+        "disabledHint": "面板、側欄入口、工具和鉤子都已撤下；設定和資料保留",
+        "disabledNoCodeHint": "它加入的內容已撤下，重新啟用即可恢復",
+        "needsSettings": "還差設定才能用",
+        "needsSettingsHint": "填好必填設定並儲存後自動啟動",
+        "fill": "去填寫",
+        "viewLogs": "查看日誌"
+      },
+      "tabs": {
+        "about": "說明",
+        "settings": "設定",
+        "grants": "權限與貢獻",
+        "logs": "日誌"
       }
     },
     "U3": {

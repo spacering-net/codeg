@@ -123,6 +123,25 @@ export const EXTENSIONS_SELECTED = defineHarnessSlot<InstanceId | null>(
   () => null
 )
 
+/** The detail's tabs. */
+export type ExtensionDetailTab = "about" | "settings" | "grants" | "logs"
+
+/** The tab the open detail shows, kept for that extension: another
+ *  extension's detail opens on its own first tab. */
+export const EXTENSION_DETAIL_TAB = defineHarnessSlot<{
+  instance: InstanceId
+  tab: ExtensionDetailTab
+} | null>("extensions", () => null)
+
+/** Show `tab` of `instance`'s detail. */
+export function showExtensionTab(
+  slots: HarnessSlotStore,
+  instance: InstanceId,
+  tab: ExtensionDetailTab
+): void {
+  slots.set(EXTENSION_DETAIL_TAB, { instance, tab })
+}
+
 /** The section's search box. */
 export const EXTENSIONS_QUERY = defineHarnessSlot<string>(
   "extensions",
@@ -640,8 +659,6 @@ export type ExtensionsDialog =
       item: ExtensionListItem
       dataBytes: number | null
     }
-  | { kind: "settings"; id: number; item: ExtensionListItem }
-  | { kind: "logs"; id: number; instance: InstanceId }
   | { kind: "sources"; id: number }
   | {
       kind: "devLink"
@@ -686,20 +703,6 @@ export function openUninstallDialog(
     item,
     dataBytes,
   })
-}
-
-export function openSettingsDialog(
-  slots: HarnessSlotStore,
-  item: ExtensionListItem
-): void {
-  slots.set(EXTENSIONS_DIALOG, { kind: "settings", id: newDialog(), item })
-}
-
-export function openLogsDialog(
-  slots: HarnessSlotStore,
-  instance: InstanceId
-): void {
-  slots.set(EXTENSIONS_DIALOG, { kind: "logs", id: newDialog(), instance })
 }
 
 export function openSourcesDialog(slots: HarnessSlotStore): void {

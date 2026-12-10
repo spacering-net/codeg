@@ -25,8 +25,8 @@ import type {
   LogLevel,
   LogsResponse,
 } from "@/lib/extensions/types.gen"
-import { ExtensionLogsDialog } from "./logs-dialog"
-import { m, Providers } from "./test-fixtures"
+import { ExtensionLogsPanel } from "./logs-panel"
+import { fill, m, Providers } from "./test-fixtures"
 
 let backend: MockTransport
 
@@ -69,16 +69,14 @@ afterEach(() => {
 })
 
 function renderLogs() {
-  const onClose = vi.fn()
-  const view = render(
+  return render(
     <Providers>
-      <ExtensionLogsDialog instance="acme.guard" onClose={onClose} />
+      <ExtensionLogsPanel instance="acme.guard" />
     </Providers>
   )
-  return { onClose, ...view }
 }
 
-describe("harness logs dialog", () => {
+describe("harness logs panel", () => {
   it("shows the log lines and filters warnings and errors", async () => {
     backend.answerOnce(
       "extensions_logs",
@@ -96,6 +94,15 @@ describe("harness logs dialog", () => {
     expect(await screen.findByText(/activated/)).toBeInTheDocument()
     expect(screen.getByText(/storage\/set took 812 ms/)).toBeInTheDocument()
     expect(screen.getByText(/hook failed/)).toBeInTheDocument()
+    // What the process is doing heads the panel.
+    expect(
+      screen.getByText(
+        fill(m.logs.runtimeWithPid, {
+          runtime: m.runtime.running,
+          pid: "48211",
+        })
+      )
+    ).toBeInTheDocument()
 
     await user.click(screen.getByRole("radio", { name: m.logs.warnings }))
     expect(screen.queryByText(/activated/)).toBeNull()
@@ -110,7 +117,7 @@ describe("harness logs dialog", () => {
     expect(screen.getByText(/activated/)).toBeInTheDocument()
   })
 
-  it("follows new lines with a waiting read and stops when closed", async () => {
+  it("follows new lines with a waiting read and stops when the tab closes", async () => {
     backend.answerOnce("extensions_logs", answer([line(1, "info", "first")]))
     const second = backend.defer("extensions_logs")
     const third = backend.defer("extensions_logs")

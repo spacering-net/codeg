@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "Abbrechen",
-        "close": "Schließen",
         "done": "Fertig",
         "loading": "Wird geladen…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "Freigegeben",
         "updateTo": "Update auf {version}",
-        "updateAvailable": "Update verfügbar"
+        "updateAvailable": "Update verfügbar",
+        "devLink": "Lokale Entwicklung",
+        "notReviewed": "{channel} · nicht geprüft"
       },
       "rowActions": {
         "confirmDev": "Prüfen",
@@ -13975,9 +13974,6 @@
         "none": "Die Berechtigungen sind gleich; der Code hat sich geändert."
       },
       "actions": {
-        "enabled": "An",
-        "disabled": "Aus",
-        "settings": "Einstellungen",
         "logs": "Logs",
         "more": "Mehr",
         "restart": "Neu starten",
@@ -13992,34 +13988,31 @@
         "enableFailed": "Die Erweiterung konnte nicht eingeschaltet werden",
         "disableFailed": "Die Erweiterung konnte nicht ausgeschaltet werden",
         "restartFailed": "Die Erweiterung konnte nicht neu gestartet werden",
-        "replaceMismatch": "Diese Quelle enthält {found}, nicht {expected}. Es wurde nichts geändert."
+        "replaceMismatch": "Diese Quelle enthält {found}, nicht {expected}. Es wurde nichts geändert.",
+        "disable": "Deaktivieren",
+        "enable": "Aktivieren",
+        "manage": "Verwalten",
+        "reinstall": "Neu installieren…"
       },
       "detail": {
         "back": "Erweiterungen",
         "loadFailed": "Diese Erweiterung konnte nicht gelesen werden.",
         "source": "Quelle",
-        "from": "Installiert aus",
-        "srnItem": "{ref} · veröffentlichte Revision {revision}",
         "integrity": {
           "label": "Zustand",
-          "intact": "Wie bei der Installation",
-          "tampered": "Dateien geändert, bitte neu installieren",
-          "notChecked": "Nicht geprüft: ein Entwicklungsordner ändert sich, während du arbeitest",
-          "treeHash": "Baum-Hash {hash}"
+          "treeHash": "Baum-Hash {hash}",
+          "devShort": "Der Ordner ändert sich laufend",
+          "intactShort": "Unverändert",
+          "tamperedShort": "Verändert",
+          "notCheckedShort": "Nicht geprüft"
         },
         "updates": {
-          "label": "Updates",
           "checking": "Wird geprüft…",
           "failed": "Die Prüfung ist fehlgeschlagen: {message}",
           "never": "Noch nicht geprüft",
-          "upToDate": "Aktuell",
-          "available": "Ein Update ist verfügbar",
-          "availableVersion": "Version {version} ist verfügbar",
           "pinned": "Auf eine genaue Version festgelegt: es werden keine Updates angeboten",
           "notChecked": "Diese Quelle wird nicht auf Updates geprüft",
-          "unknown": "Unbekanntes Ergebnis",
-          "checkedAt": "Geprüft {time}",
-          "checkNow": "Jetzt prüfen"
+          "checkedAt": "Geprüft {time}"
         },
         "grants": "Was sie darf",
         "grantsHint": "Dem hast du bei der Installation zugestimmt",
@@ -14045,25 +14038,22 @@
           "automation": "Automatisierungsvorlage „{title}“",
           "settings": "{count, plural, one {# Einstellung} other {# Einstellungen}}",
           "darkOnly": "Nur dunkler Modus",
-          "lightOnly": "Nur heller Modus"
+          "lightOnly": "Nur heller Modus",
+          "hint": "Was sie zu Codeg hinzufügt"
         },
-        "more": "Weiteres",
-        "settingsLabel": "Einstellungen",
-        "settingsSummary": "{count, plural, one {# Einstellung} other {# Einstellungen}}{secrets, plural, =0 {} one {, davon # geheim} other {, davon # geheim}}",
-        "noSettings": "Keine Einstellungen",
         "data": "Daten",
         "installedAt": "Installiert",
         "review": "Prüfung",
-        "location": "Ort",
-        "about": "Info",
-        "readmeMore": "Alles anzeigen",
-        "readmeLess": "Weniger anzeigen",
         "allowedSites": {
           "label": "Erlaubte Websites",
           "hint": "Seine Panels öffnen Links zu diesen Websites ohne Nachfrage.",
           "remove": "{origin} nicht mehr erlauben",
           "removeFailed": "Die Website konnte nicht entfernt werden"
-        }
+        },
+        "channel": "Kanal",
+        "reviewed": "Offiziell geprüft",
+        "noReadme": "Diese Erweiterung hat keine Beschreibung.",
+        "info": "Version und Herkunft"
       },
       "install": {
         "title": "Erweiterung installieren",
@@ -14158,14 +14148,13 @@
         "done": "{title} wurde deinstalliert"
       },
       "settings": {
-        "title": "{title} · Einstellungen",
         "autoAnswer": "Berechtigungen automatisch beantworten",
         "autoAnswerHint": "Lässt diese Erweiterung Berechtigungsanfragen von Agenten für dich beantworten (ihr Hook und permissions/respond zählen beide). Aus: ihre Antworten wirken nie, und Anfragen kommen wie gewohnt zu dir. Von Codeg bereitgestellt.",
         "autoAnswerFailed": "Automatische Berechtigungsantworten konnten nicht geändert werden",
-        "noOtherSettings": "Weitere Einstellungen gibt es nicht."
+        "noOtherSettings": "Weitere Einstellungen gibt es nicht.",
+        "fromCodeg": "Von Codeg bereitgestellt"
       },
       "logs": {
-        "title": "Logs · {title}",
         "runtimeWithPid": "{runtime} · PID {pid}",
         "filter": "Anzeigen",
         "all": "Alle",
@@ -14250,7 +14239,6 @@
         "pausedNote": "Die installierte Kopie pausiert, bis du die Verknüpfung löst.",
         "failed": "Der Ordner wurde nicht geladen.",
         "consentRequired": "Ihre Berechtigungen haben sich geändert: bestätige, damit sie wieder läuft",
-        "watching": "Beobachtet Änderungen",
         "unlinked": "Die Verknüpfung des Ordners ist gelöst",
         "unlinkedResumes": "Die Verknüpfung des Ordners ist gelöst. Eine installierte Kopie dieser Erweiterung läuft, falls vorhanden, wieder.",
         "unlinkFailed": "Die Verknüpfung des Ordners konnte nicht gelöst werden"
@@ -14282,6 +14270,64 @@
         "archive": "Ein Download-Link",
         "index": "Erweiterungsindex {name}",
         "dev": "Ein Entwicklungsordner (verknüpft)"
+      },
+      "badge": {
+        "needsConsent": "Bestätigen",
+        "on": "An",
+        "running": "Läuft",
+        "idle": "Bereit",
+        "starting": "Startet",
+        "restarting": "Neustart",
+        "stopping": "Wird beendet",
+        "errored": "Fehler",
+        "needsNode": "Node.js nötig",
+        "unknown": "Unbekannt",
+        "disabled": "Aus",
+        "needsSettings": "Einrichten",
+        "tampered": "Verändert",
+        "suspended": "Ausgesetzt",
+        "needsNewerCodeg": "Codeg aktualisieren",
+        "unsupported": "Nicht unterstützt",
+        "paused": "Pausiert",
+        "cleaning": "Wird bereinigt",
+        "updating": "Wird aktualisiert"
+      },
+      "version": {
+        "title": "Version",
+        "devHint": "Die Version im Ordner; gespeicherte Änderungen laden sie neu",
+        "devNoCheck": "Keine Update-Prüfung",
+        "updating": "Wird aktualisiert",
+        "available": "Update verfügbar",
+        "latest": "Auf dem neuesten Stand",
+        "pinned": "Feste Version",
+        "current": "Installiert",
+        "next": "Neue Version",
+        "newer": "Neuer",
+        "installedOn": "Installiert am {date}",
+        "updateHint": "Vor dem Update siehst du, ob sich Berechtigungen ändern.",
+        "updateTo": "Auf v{version} aktualisieren…",
+        "update": "Aktualisieren…",
+        "revision": "Veröffentlichung {revision}"
+      },
+      "strip": {
+        "resident": "Dauerhafter Prozess",
+        "onDemand": "Startet bei Bedarf",
+        "pid": "PID {pid}",
+        "watching": "Lädt neu, wenn sich der Ordner ändert",
+        "idleHint": "Startet bei Bedarf und beendet sich nach einer Weile ohne Nutzung",
+        "noCode": "Führt keinen Code aus",
+        "disabledHint": "Panels, Seitenleisteneinträge, Werkzeuge und Hooks sind entfernt; Einstellungen und Daten bleiben erhalten",
+        "disabledNoCodeHint": "Was sie hinzufügt, ist entfernt; aktiviere sie, um es zurückzuholen",
+        "needsSettings": "Braucht noch Einstellungen",
+        "needsSettingsHint": "Pflichtfelder ausfüllen und speichern; sie startet dann von selbst",
+        "fill": "Ausfüllen",
+        "viewLogs": "Logs ansehen"
+      },
+      "tabs": {
+        "about": "Info",
+        "settings": "Einstellungen",
+        "grants": "Berechtigungen & Beiträge",
+        "logs": "Logs"
       }
     },
     "U3": {

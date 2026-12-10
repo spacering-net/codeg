@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "キャンセル",
-        "close": "閉じる",
         "done": "完了",
         "loading": "読み込み中…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "承認済み",
         "updateTo": "{version} に更新可能",
-        "updateAvailable": "更新あり"
+        "updateAvailable": "更新あり",
+        "devLink": "ローカル開発",
+        "notReviewed": "{channel} · 未審査"
       },
       "rowActions": {
         "confirmDev": "確認する",
@@ -13975,9 +13974,6 @@
         "none": "権限は同じで、コードが更新されました。"
       },
       "actions": {
-        "enabled": "オン",
-        "disabled": "オフ",
-        "settings": "設定",
         "logs": "ログ",
         "more": "その他",
         "restart": "再起動",
@@ -13992,34 +13988,31 @@
         "enableFailed": "拡張機能をオンにできませんでした",
         "disableFailed": "拡張機能をオフにできませんでした",
         "restartFailed": "拡張機能を再起動できませんでした",
-        "replaceMismatch": "このソースの中身は {expected} ではなく {found} です。何も変更していません。"
+        "replaceMismatch": "このソースの中身は {expected} ではなく {found} です。何も変更していません。",
+        "disable": "オフにする",
+        "enable": "オンにする",
+        "manage": "管理",
+        "reinstall": "再インストール…"
       },
       "detail": {
         "back": "拡張機能",
         "loadFailed": "この拡張機能を読み込めませんでした。",
         "source": "ソース",
-        "from": "入手元",
-        "srnItem": "{ref} · 公開リビジョン {revision}",
         "integrity": {
           "label": "状態",
-          "intact": "インストール時と同じ",
-          "tampered": "ファイルが変更されています。再インストールしてください",
-          "notChecked": "未確認：開発用フォルダーは作業中に変わります",
-          "treeHash": "ツリーハッシュ {hash}"
+          "treeHash": "ツリーハッシュ {hash}",
+          "devShort": "フォルダーは随時変わります",
+          "intactShort": "一致",
+          "tamperedShort": "改変あり",
+          "notCheckedShort": "確認なし"
         },
         "updates": {
-          "label": "更新",
           "checking": "確認中…",
           "failed": "確認に失敗しました：{message}",
           "never": "まだ確認していません",
-          "upToDate": "最新です",
-          "available": "更新があります",
-          "availableVersion": "{version} に更新できます",
           "pinned": "バージョンを固定しているため、更新は案内しません",
           "notChecked": "このソースは更新を確認しません",
-          "unknown": "不明な結果",
-          "checkedAt": "{time}に確認",
-          "checkNow": "今すぐ確認"
+          "checkedAt": "{time}に確認"
         },
         "grants": "できること",
         "grantsHint": "インストール時に同意した範囲",
@@ -14045,25 +14038,22 @@
           "automation": "自動化テンプレート「{title}」",
           "settings": "設定 {count} 項目",
           "darkOnly": "ダークモードのみ",
-          "lightOnly": "ライトモードのみ"
+          "lightOnly": "ライトモードのみ",
+          "hint": "Codeg に追加するもの"
         },
-        "more": "その他",
-        "settingsLabel": "設定",
-        "settingsSummary": "{count} 項目{secrets, plural, =0 {} other {（うちシークレット # 個）}}",
-        "noSettings": "設定はありません",
         "data": "データ",
         "installedAt": "インストール日時",
         "review": "審査",
-        "location": "場所",
-        "about": "説明",
-        "readmeMore": "すべて表示",
-        "readmeLess": "折りたたむ",
         "allowedSites": {
           "label": "許可したサイト",
           "hint": "このパネルはこれらのサイトへのリンクを確認せずに開きます。",
           "remove": "{origin} の許可を取り消す",
           "removeFailed": "サイトを削除できませんでした"
-        }
+        },
+        "channel": "入手先",
+        "reviewed": "公式審査済み",
+        "noReadme": "この拡張機能には説明がありません。",
+        "info": "バージョンと入手元"
       },
       "install": {
         "title": "拡張機能をインストール",
@@ -14158,14 +14148,13 @@
         "done": "{title} をアンインストールしました"
       },
       "settings": {
-        "title": "{title} · 設定",
         "autoAnswer": "権限に自動応答",
         "autoAnswerHint": "この拡張機能が、エージェントの権限リクエストにあなたの代わりに応答できるようにします（フックと permissions/respond の両方）。オフにすると応答は一切反映されず、リクエストはいつも通りあなたに届きます。Codeg が提供します。",
         "autoAnswerFailed": "権限の自動応答を変更できませんでした",
-        "noOtherSettings": "ほかの設定はありません。"
+        "noOtherSettings": "ほかの設定はありません。",
+        "fromCodeg": "Codeg が提供"
       },
       "logs": {
-        "title": "ログ · {title}",
         "runtimeWithPid": "{runtime} · pid {pid}",
         "filter": "表示",
         "all": "すべて",
@@ -14250,7 +14239,6 @@
         "pausedNote": "インストール済みのものはリンクを解除するまで一時停止します。",
         "failed": "フォルダーは読み込まれませんでした。",
         "consentRequired": "権限が変わりました。確認すると再び動きます",
-        "watching": "変更を監視中",
         "unlinked": "フォルダーのリンクを解除しました",
         "unlinkedResumes": "フォルダーのリンクを解除しました。この拡張機能のインストール済みのものがあれば、再び動きます。",
         "unlinkFailed": "フォルダーのリンクを解除できませんでした"
@@ -14282,6 +14270,64 @@
         "archive": "ダウンロードリンク",
         "index": "拡張機能インデックス「{name}」",
         "dev": "開発フォルダー（リンク）"
+      },
+      "badge": {
+        "needsConsent": "確認待ち",
+        "on": "オン",
+        "running": "実行中",
+        "idle": "待機中",
+        "starting": "起動中",
+        "restarting": "再起動中",
+        "stopping": "停止中",
+        "errored": "エラー",
+        "needsNode": "Node.js が必要",
+        "unknown": "不明",
+        "disabled": "オフ",
+        "needsSettings": "設定待ち",
+        "tampered": "改変あり",
+        "suspended": "一時停止",
+        "needsNewerCodeg": "Codeg の更新が必要",
+        "unsupported": "非対応",
+        "paused": "一時停止",
+        "cleaning": "整理中",
+        "updating": "更新中"
+      },
+      "version": {
+        "title": "バージョン",
+        "devHint": "フォルダー内のバージョン。保存すると自動で再読み込みします",
+        "devNoCheck": "更新を確認しません",
+        "updating": "更新中",
+        "available": "更新あり",
+        "latest": "最新",
+        "pinned": "固定バージョン",
+        "current": "現在",
+        "next": "新しいバージョン",
+        "newer": "より新しい版",
+        "installedOn": "{date}にインストール",
+        "updateHint": "更新の前に、権限が変わるかどうかが表示されます。",
+        "updateTo": "v{version} に更新…",
+        "update": "更新…",
+        "revision": "第 {revision} 版"
+      },
+      "strip": {
+        "resident": "常駐プロセス",
+        "onDemand": "必要時に起動",
+        "pid": "pid {pid}",
+        "watching": "フォルダーが変わると自動で再読み込み",
+        "idleHint": "必要なときに起動し、しばらく使わないと終了します",
+        "noCode": "コードを実行しません",
+        "disabledHint": "パネル、サイドバー項目、ツール、フックは取り外されています。設定とデータは残ります",
+        "disabledNoCodeHint": "追加した内容は取り外されています。オンにすると戻ります",
+        "needsSettings": "実行するには設定が必要です",
+        "needsSettingsHint": "必須の設定を入力して保存すると自動で起動します",
+        "fill": "入力する",
+        "viewLogs": "ログを見る"
+      },
+      "tabs": {
+        "about": "説明",
+        "settings": "設定",
+        "grants": "権限と提供内容",
+        "logs": "ログ"
       }
     },
     "U3": {

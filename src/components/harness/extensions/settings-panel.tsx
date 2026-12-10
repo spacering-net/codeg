@@ -1,11 +1,11 @@
 "use client"
 
 /**
- * An extension's settings dialog (prototype ⑥): `<ExtensionSettingsForm>`
- * plus, for an extension granted `hooks:permission` or
- * `permissions:respond`, the "answer permissions automatically" switch
- * (`extensions_set_auto_answer_permissions`, on by default). Export name and
- * props are final.
+ * An extension's settings, as the detail's Settings tab shows them:
+ * `<ExtensionSettingsForm>` plus, for an extension granted `hooks:permission`
+ * or `permissions:respond`, the "answer permissions automatically" switch
+ * (`extensions_set_auto_answer_permissions`, on by default), set apart as
+ * Codeg's own.
  */
 
 import { useId, useState } from "react"
@@ -14,27 +14,19 @@ import { toast } from "sonner"
 
 import { Switch } from "@/components/ui/switch"
 import { ExtensionSettingsForm } from "@/components/extensions/settings-form"
-import { McpDialogFrame } from "@/components/harness/mcp/mcp-dialog-frame"
 import { useOptionalHarnessView } from "@/contexts/harness-view-context"
 import { setAutoAnswerPermissions } from "@/lib/extensions/api"
-import { useExtensionText } from "@/lib/extensions/text"
 import type { ExtensionListItem } from "@/lib/extensions/types.gen"
-import { extMessageOf, reloadExtensions } from "./extensions-state"
+import { extMessageOf, reloadExtensionsView } from "./extensions-state"
 
-export interface ExtensionSettingsDialogProps {
+export interface ExtensionSettingsPanelProps {
   item: ExtensionListItem
-  onClose: () => void
 }
 
-export function ExtensionSettingsDialog({
-  item,
-  onClose,
-}: ExtensionSettingsDialogProps) {
+export function ExtensionSettingsPanel({ item }: ExtensionSettingsPanelProps) {
   const t = useTranslations("extensions.U1")
-  const text = useExtensionText()
   const view = useOptionalHarnessView()
   const switchId = useId()
-  const title = text(item.title) || item.instance
   // `null`: the extension cannot answer permissions, so there is no switch.
   const [autoAnswer, setAutoAnswer] = useState<boolean | null>(
     item.autoAnswerPermissions ?? null
@@ -47,7 +39,7 @@ export function ExtensionSettingsDialog({
     setSaving(true)
     try {
       await setAutoAnswerPermissions(item.instance, next)
-      if (view) void reloadExtensions(view.slots)
+      if (view) reloadExtensionsView(view.slots, item.instance)
     } catch (error) {
       setAutoAnswer(prev)
       toast.error(t("settings.autoAnswerFailed"), {
@@ -59,15 +51,12 @@ export function ExtensionSettingsDialog({
   }
 
   return (
-    <McpDialogFrame
-      title={t("settings.title", { title })}
-      onRequestClose={onClose}
-      size="wide"
-      // The form ends in its own buttons (Cancel and Save, or Close when
-      // there is nothing to set): one row, not a second one under it.
-    >
-      <div className="space-y-4">
-        {autoAnswer !== null && (
+    <div className="min-w-0 space-y-4">
+      {autoAnswer !== null && (
+        <section className="min-w-0 space-y-3 border-b pb-4">
+          <h4 className="text-xs font-medium text-muted-foreground">
+            {t("settings.fromCodeg")}
+          </h4>
           <div className="flex min-w-0 items-start gap-3 rounded-lg border px-3 py-2.5">
             <div className="min-w-0 flex-1 space-y-1">
               <label htmlFor={switchId} className="text-sm font-medium">
@@ -84,18 +73,19 @@ export function ExtensionSettingsDialog({
               onCheckedChange={(next) => void toggle(next)}
             />
           </div>
-        )}
-        <ExtensionSettingsForm
-          instance={item.instance}
-          onSaved={() => {
-            if (view) void reloadExtensions(view.slots)
-          }}
-          onCancel={onClose}
-          emptyText={
-            autoAnswer !== null ? t("settings.noOtherSettings") : undefined
-          }
-        />
-      </div>
-    </McpDialogFrame>
+        </section>
+      )}
+      <ExtensionSettingsForm
+        instance={item.instance}
+        onSaved={() => {
+          // Saved settings may start an extension that waited for them: the
+          // row and the detail say so.
+          if (view) reloadExtensionsView(view.slots, item.instance)
+        }}
+        emptyText={
+          autoAnswer !== null ? t("settings.noOtherSettings") : undefined
+        }
+      />
+    </div>
   )
 }

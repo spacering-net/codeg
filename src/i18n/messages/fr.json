@@ -13799,7 +13799,6 @@
     "U1": {
       "common": {
         "cancel": "Annuler",
-        "close": "Fermer",
         "done": "Terminé",
         "loading": "Chargement…"
       },
@@ -13835,10 +13834,10 @@
       },
       "row": {
         "version": "v{version}",
-        "dev": "dev",
-        "approved": "Approuvée",
         "updateTo": "Mise à jour vers {version}",
-        "updateAvailable": "Mise à jour disponible"
+        "updateAvailable": "Mise à jour disponible",
+        "devLink": "Développement local",
+        "notReviewed": "{channel} · non vérifiée"
       },
       "rowActions": {
         "confirmDev": "Examiner",
@@ -13975,9 +13974,6 @@
         "none": "Les autorisations sont les mêmes ; le code a changé."
       },
       "actions": {
-        "enabled": "Activée",
-        "disabled": "Désactivée",
-        "settings": "Réglages",
         "logs": "Journaux",
         "more": "Plus",
         "restart": "Redémarrer",
@@ -13992,34 +13988,31 @@
         "enableFailed": "Impossible d’activer l’extension",
         "disableFailed": "Impossible de désactiver l’extension",
         "restartFailed": "Impossible de redémarrer l’extension",
-        "replaceMismatch": "Cette source contient {found}, pas {expected}. Rien n’a été modifié."
+        "replaceMismatch": "Cette source contient {found}, pas {expected}. Rien n’a été modifié.",
+        "disable": "Désactiver",
+        "enable": "Activer",
+        "manage": "Gérer",
+        "reinstall": "Réinstaller…"
       },
       "detail": {
         "back": "Extensions",
         "loadFailed": "Impossible de lire cette extension.",
         "source": "Source",
-        "from": "Installée depuis",
-        "srnItem": "{ref} · révision publiée {revision}",
         "integrity": {
           "label": "État",
-          "intact": "Identique à l’installation",
-          "tampered": "Fichiers modifiés, réinstallez-la",
-          "notChecked": "Non vérifié : un dossier de développement change pendant que vous travaillez",
-          "treeHash": "Empreinte de l’arbre {hash}"
+          "treeHash": "Empreinte de l’arbre {hash}",
+          "devShort": "Le dossier change en permanence",
+          "intactShort": "Intacte",
+          "tamperedShort": "Modifiée",
+          "notCheckedShort": "Non vérifiée"
         },
         "updates": {
-          "label": "Mises à jour",
           "checking": "Vérification…",
           "failed": "La vérification a échoué : {message}",
           "never": "Pas encore vérifié",
-          "upToDate": "À jour",
-          "available": "Une mise à jour est disponible",
-          "availableVersion": "La version {version} est disponible",
           "pinned": "Fixée sur une version exacte : aucune mise à jour n’est proposée",
           "notChecked": "Cette source n’est pas vérifiée pour les mises à jour",
-          "unknown": "Résultat inconnu",
-          "checkedAt": "Vérifié {time}",
-          "checkNow": "Vérifier maintenant"
+          "checkedAt": "Vérifié {time}"
         },
         "grants": "Ce qu’elle peut faire",
         "grantsHint": "Ce que vous avez accepté à l’installation",
@@ -14045,25 +14038,22 @@
           "automation": "Modèle d’automatisation « {title} »",
           "settings": "{count, plural, one {# réglage} other {# réglages}}",
           "darkOnly": "Mode sombre uniquement",
-          "lightOnly": "Mode clair uniquement"
+          "lightOnly": "Mode clair uniquement",
+          "hint": "Ce qu’elle ajoute à Codeg"
         },
-        "more": "Plus",
-        "settingsLabel": "Réglages",
-        "settingsSummary": "{count, plural, one {# réglage} other {# réglages}}{secrets, plural, =0 {} one {, dont # secret} other {, dont # secrets}}",
-        "noSettings": "Aucun réglage",
         "data": "Données",
         "installedAt": "Installée",
         "review": "Vérification",
-        "location": "Emplacement",
-        "about": "À propos",
-        "readmeMore": "Tout afficher",
-        "readmeLess": "Afficher moins",
         "allowedSites": {
           "label": "Sites autorisés",
           "hint": "Ses panneaux ouvrent les liens vers ces sites sans demander.",
           "remove": "Ne plus autoriser {origin}",
           "removeFailed": "Impossible de retirer le site"
-        }
+        },
+        "channel": "Canal",
+        "reviewed": "Vérifiée officiellement",
+        "noReadme": "Cette extension n’a pas de description.",
+        "info": "Version et origine"
       },
       "install": {
         "title": "Installer une extension",
@@ -14158,14 +14148,13 @@
         "done": "{title} est désinstallée"
       },
       "settings": {
-        "title": "{title} · Réglages",
         "autoAnswer": "Répondre automatiquement aux autorisations",
         "autoAnswerHint": "Permet à cette extension de répondre à votre place aux demandes d’autorisation des agents (son hook et permissions/respond comptent tous deux). Désactivé : ses réponses ne s’appliquent jamais et les demandes vous parviennent comme d’habitude. Fourni par Codeg.",
         "autoAnswerFailed": "Impossible de modifier les réponses automatiques aux autorisations",
-        "noOtherSettings": "Elle n’a pas d’autres réglages."
+        "noOtherSettings": "Elle n’a pas d’autres réglages.",
+        "fromCodeg": "Fourni par Codeg"
       },
       "logs": {
-        "title": "Journaux · {title}",
         "runtimeWithPid": "{runtime} · pid {pid}",
         "filter": "Afficher",
         "all": "Tout",
@@ -14250,7 +14239,6 @@
         "pausedNote": "La copie installée est en pause jusqu’à ce que vous déliiez le dossier.",
         "failed": "Le dossier n’a pas été chargé.",
         "consentRequired": "Ses autorisations ont changé : confirmez pour la relancer",
-        "watching": "Surveille les modifications",
         "unlinked": "Le dossier est délié",
         "unlinkedResumes": "Le dossier est délié. La copie installée de cette extension, s’il y en a une, fonctionne à nouveau.",
         "unlinkFailed": "Impossible de délier le dossier"
@@ -14282,6 +14270,64 @@
         "archive": "Un lien de téléchargement",
         "index": "Index d’extensions {name}",
         "dev": "Un dossier de développement (lié)"
+      },
+      "badge": {
+        "needsConsent": "À confirmer",
+        "on": "Activée",
+        "running": "En cours",
+        "idle": "En attente",
+        "starting": "Démarrage",
+        "restarting": "Redémarrage",
+        "stopping": "Arrêt",
+        "errored": "Erreur",
+        "needsNode": "Node.js requis",
+        "unknown": "Inconnu",
+        "disabled": "Désactivée",
+        "needsSettings": "À configurer",
+        "tampered": "Modifiée",
+        "suspended": "Suspendue",
+        "needsNewerCodeg": "Mettre à jour Codeg",
+        "unsupported": "Non prise en charge",
+        "paused": "En pause",
+        "cleaning": "Nettoyage",
+        "updating": "Mise à jour"
+      },
+      "version": {
+        "title": "Version",
+        "devHint": "La version du dossier ; rechargée à chaque enregistrement",
+        "devNoCheck": "Pas de vérification des mises à jour",
+        "updating": "Mise à jour en cours",
+        "available": "Mise à jour disponible",
+        "latest": "À jour",
+        "pinned": "Version fixée",
+        "current": "Actuelle",
+        "next": "Nouvelle version",
+        "newer": "Plus récente",
+        "installedOn": "Installée le {date}",
+        "updateHint": "Avant la mise à jour, vous verrez si les autorisations changent.",
+        "updateTo": "Mettre à jour vers v{version}…",
+        "update": "Mettre à jour…",
+        "revision": "Publication {revision}"
+      },
+      "strip": {
+        "resident": "Processus résident",
+        "onDemand": "Démarre à la demande",
+        "pid": "pid {pid}",
+        "watching": "Se recharge quand le dossier change",
+        "idleHint": "Démarre quand il le faut et s’arrête après un moment d’inactivité",
+        "noCode": "N’exécute pas de code",
+        "disabledHint": "Ses panneaux, entrées de barre latérale, outils et hooks sont retirés ; réglages et données conservés",
+        "disabledNoCodeHint": "Ce qu’elle ajoute est retiré ; réactivez-la pour le retrouver",
+        "needsSettings": "Il manque des réglages pour fonctionner",
+        "needsSettingsHint": "Remplissez les réglages obligatoires et enregistrez ; elle démarrera seule",
+        "fill": "Remplir",
+        "viewLogs": "Voir les journaux"
+      },
+      "tabs": {
+        "about": "À propos",
+        "settings": "Réglages",
+        "grants": "Autorisations et contributions",
+        "logs": "Journaux"
       }
     },
     "U3": {
