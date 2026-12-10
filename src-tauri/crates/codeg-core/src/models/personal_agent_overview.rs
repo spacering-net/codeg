@@ -47,6 +47,10 @@ pub enum Ladder {
     Canceled,
     /// The owner took it over in its conversation.
     HandedOver,
+    /// Its task's record could not be read (a damaged row): what it really
+    /// is is unknown, and it is none of the states above. Never taken for
+    /// one of them, and nothing acts on it.
+    Unknown,
 }
 
 impl Ladder {
@@ -81,6 +85,7 @@ impl Ladder {
             Ladder::Paused => "set aside for later",
             Ladder::Canceled => "canceled",
             Ladder::HandedOver => "taken over by the owner",
+            Ladder::Unknown => "unknown: its task's record could not be read",
         }
     }
 }

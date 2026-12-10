@@ -549,7 +549,7 @@ pub(super) async fn db_facts(db: &AppDatabase, row: &agent_entity::Model) -> DbF
     }
     let hand_since: HashMap<i32, DateTime<Utc>> =
         dispatches.iter().map(|d| (d.id, d.updated_at)).collect();
-    let tasks = super::ladder::tasks_of(db, &dispatches).await;
+    let tasks = super::ladder::tasks_of(db, &dispatches).await.by_id();
     let prs = super::watch::facts_of_tasks(db, &tasks.keys().copied().collect::<Vec<_>>()).await;
     let ids: Vec<i32> = dispatches.iter().map(|d| d.id).collect();
     let answering = super::asks::answering_dispatches(db, &ids).await;

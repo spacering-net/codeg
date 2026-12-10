@@ -556,11 +556,15 @@ pub async fn closed_matters(
         .collect();
     let mut work_tasks: HashMap<i32, crate::db::entities::work_task::Model> = HashMap::new();
     for ids in task_ids.chunks(IN_CHUNK) {
-        for t in crate::db::entities::work_task::Entity::find()
-            .filter(crate::db::entities::work_task::Column::Id.is_in(ids.to_vec()))
-            .all(&db.conn)
-            .await
-            .or_failed()
+        // A task row the database kept damaged is left out (its state is
+        // unknown, not a failure): the rest of the day reads on.
+        for t in super::ladder::read_task_rows(
+            db,
+            crate::db::entities::work_task::Entity::find()
+                .filter(crate::db::entities::work_task::Column::Id.is_in(ids.to_vec())),
+        )
+        .await
+        .rows
         {
             work_tasks.insert(t.id, t);
         }
@@ -1244,7 +1248,7 @@ pub async fn today_from(
     let done_from = done_from.unwrap_or(day_start);
     let bots = svc::list_bots(&db.conn).await.or_failed();
     let folders = Folders::load(db).await;
-    let tasks = board(db, None).await;
+    let tasks = board(db, None).await.rows;
     let glances = manager.session_glances().await;
     let conv_ids: Vec<i32> = glances.iter().filter_map(|g| g.conversation_id).collect();
     let convs = conversations(db, &conv_ids).await;

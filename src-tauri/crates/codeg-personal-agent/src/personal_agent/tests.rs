@@ -26490,3 +26490,106 @@ fn an_id_is_read_with_its_own_mark_only() {
 /// Guidance for work under way (`guide`).
 #[path = "tests_guide.rs"]
 mod guide_tests;
+
+/// A task record the database kept damaged (a column holding something its
+/// type cannot read) does not fail the activity read: the rest of the page
+/// stands, and that work says its state is unknown — not a lawful state it
+/// was never recorded as.
+#[tokio::test]
+async fn a_damaged_task_row_leaves_the_activity_readable_with_its_state_unknown() {
+    use crate::models::personal_agent_overview::Ladder;
+    use sea_orm::ConnectionTrait;
+    let (engine, _tmp) = configured().await;
+    let bot = engine.bot().await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder =
+        crate::db::test_helpers::seed_folder(&engine.db, &dir.path().join("app").to_string_lossy())
+            .await;
+    let good = board_task(&engine, folder, "Readable", WorkTaskStatus::Running, |_| {}).await;
+    let good_d = task_dispatch(
+        &engine,
+        bot,
+        folder,
+        good.id,
+        "Readable",
+        DispatchState::Running,
+    )
+    .await;
+    let bad = board_task(&engine, folder, "Damaged", WorkTaskStatus::Canceled, |_| {}).await;
+    let bad_d = task_dispatch(
+        &engine,
+        bot,
+        folder,
+        bad.id,
+        "Damaged",
+        DispatchState::Canceled,
+    )
+    .await;
+    // The bytes a damaged page left in its status: none of the enum's.
+    engine
+        .db
+        .conn
+        .execute_unprepared(&format!(
+            "UPDATE work_task SET status = CAST(X'1B5B326D323032' AS TEXT) WHERE id = {}",
+            bad.id
+        ))
+        .await
+        .unwrap();
+
+    let view = crate::commands::personal_agent::personal_agent_activity_core(
+        &engine.db,
+        &engine.manager,
+        Some(bot),
+    )
+    .await
+    .expect("the page reads past the damaged row");
+    let good_info = view
+        .dispatches
+        .iter()
+        .find(|d| d.id == good_d.id)
+        .expect("the readable work");
+    assert!(good_info.task.is_some(), "its facts are read");
+    assert!(!good_info.task_damaged);
+    assert_eq!(good_info.ladder, Ladder::Working);
+    let bad_info = view
+        .dispatches
+        .iter()
+        .find(|d| d.id == bad_d.id)
+        .expect("the damaged work's row");
+    assert!(bad_info.task.is_none(), "no facts of a record it cannot read");
+    assert!(bad_info.task_damaged);
+    assert_eq!(bad_info.ladder, Ladder::Unknown, "unknown, not canceled");
+    // "today" reads past it the same way.
+    let today =
+        crate::commands::personal_agent::personal_agent_today_core(&engine.db, &engine.manager)
+            .await
+            .expect("today reads past it");
+    assert!(today
+        .dispatches
+        .iter()
+        .any(|d| d.id == bad_d.id && d.task_damaged));
+}
+
+/// A read that fails itself is still a failed reading ([`checked`]), so a
+/// broken database is not passed off as "no tasks".
+///
+/// [`checked`]: super::read_check::checked
+#[tokio::test]
+async fn a_task_read_that_fails_is_not_mistaken_for_no_tasks() {
+    use crate::db::entities::work_task;
+    use sea_orm::ConnectionTrait;
+    let (engine, _tmp) = configured().await;
+    engine
+        .db
+        .conn
+        .execute_unprepared("DROP TABLE work_task")
+        .await
+        .unwrap();
+    let (rows, failed) = super::read_check::checked(async {
+        super::ladder::read_task_rows(&engine.db, work_task::Entity::find()).await
+    })
+    .await;
+    assert!(rows.rows.is_empty());
+    assert!(rows.damaged.is_empty());
+    assert!(failed.is_some(), "the failed query was noted");
+}

@@ -2,16 +2,18 @@
 //! the dispatch and — for a task — the kanban task behind it, which is the
 //! fresher of the two (the dispatch follows the board on a poll).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, QueryFilter, QueryTrait,
+    Select,
+};
 
 use crate::db::entities::personal_agent_dispatch::{
     self as dispatch_entity, DispatchMode, DispatchState,
 };
 use crate::db::entities::work_task::{self, WorkTaskStatus};
 use crate::db::AppDatabase;
-use super::read_check::OrFailed;
 use crate::models::personal_agent_overview::{Ladder, TaskFacts};
 
 /// Where dispatch `d` stands; `task` is its kanban task when it has one.
@@ -187,28 +189,72 @@ pub fn task_facts_with(
     }
 }
 
-/// The kanban tasks of `dispatches`, by task id (deleted ones are absent).
-pub async fn tasks_of(
-    db: &AppDatabase,
-    dispatches: &[dispatch_entity::Model],
-) -> HashMap<i32, work_task::Model> {
+/// Board tasks a read got, and the rows of them it could not decode.
+#[derive(Debug, Default)]
+pub struct TaskRows {
+    /// The rows read, in the query's order.
+    pub rows: Vec<work_task::Model>,
+    /// Ids of rows that matched the query but whose stored values are not
+    /// what their columns' types read (a record the database kept damaged).
+    /// Their state is unknown — not any of the ladder's.
+    pub damaged: HashSet<i32>,
+}
+
+impl TaskRows {
+    /// The rows by task id, for a caller that looks them up by one.
+    pub fn by_id(&self) -> HashMap<i32, work_task::Model> {
+        self.rows.iter().cloned().map(|t| (t.id, t)).collect()
+    }
+}
+
+/// Read `query` row by row (C1): a row holding something its column's type
+/// cannot read — a task record the database kept damaged — is named in
+/// [`TaskRows::damaged`] and left out, rather than failing every other row
+/// with it and with them the page. A query that fails itself is still a
+/// failed reading: it is noted for [`checked`](super::read_check::checked),
+/// as any other.
+pub async fn read_task_rows(db: &AppDatabase, query: Select<work_task::Entity>) -> TaskRows {
+    let statement = query.build(DbBackend::Sqlite);
+    let rows = match db.conn.query_all_raw(statement).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            super::read_check::note(e.to_string());
+            return TaskRows::default();
+        }
+    };
+    let mut out = TaskRows::default();
+    for row in rows {
+        match work_task::Model::from_query_result(&row, "") {
+            Ok(task) => out.rows.push(task),
+            Err(_) => {
+                // The id itself is what names the damaged row for the page.
+                if let Ok(id) = row.try_get::<i32>("", "id") {
+                    out.damaged.insert(id);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The kanban tasks of `dispatches`, by task id (deleted ones are absent;
+/// a damaged one is named in `damaged`, not read as any state).
+pub async fn tasks_of(db: &AppDatabase, dispatches: &[dispatch_entity::Model]) -> TaskRows {
     let ids: Vec<i32> = dispatches
         .iter()
         .filter(|d| d.mode == DispatchMode::Task)
         .filter_map(|d| d.work_task_id)
         .collect();
     if ids.is_empty() {
-        return HashMap::new();
+        return TaskRows::default();
     }
-    work_task::Entity::find()
-        .filter(work_task::Column::Id.is_in(ids))
-        .filter(work_task::Column::DeletedAt.is_null())
-        .all(&db.conn)
-        .await
-        .or_failed()
-        .into_iter()
-        .map(|t| (t.id, t))
-        .collect()
+    read_task_rows(
+        db,
+        work_task::Entity::find()
+            .filter(work_task::Column::Id.is_in(ids))
+            .filter(work_task::Column::DeletedAt.is_null()),
+    )
+    .await
 }
 
 /// A diff in a few words: "+214 −37 in 6 files".
