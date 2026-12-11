@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useSyncExternalStore } from "react"
+import { useCallback, useId, useSyncExternalStore } from "react"
 import { Coins } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useConnectionStore } from "@/contexts/acp-connections-context"
@@ -10,6 +10,14 @@ import { ComposerUsageLimits } from "@/components/usage-limits/composer-usage-li
 import type { AgentType } from "@/lib/types"
 import { formatTokenCount } from "@/lib/token-format"
 import { formatContextWindowPercent } from "@/lib/context-window"
+import {
+  setAutoCompactPercent,
+  useAutoCompactPercent,
+} from "@/lib/auto-compact-preference"
+import {
+  AUTO_COMPACT_MAX_PERCENT,
+  AUTO_COMPACT_MIN_PERCENT,
+} from "@/lib/constants"
 import {
   CACHE_HIT_RATE_DIGITS,
   cacheHitRatio,
@@ -72,6 +80,21 @@ export function ComposerContextUsage({
       : null
   )
   const usage = sessionStats?.total_usage
+  // The per-conversation auto-compaction ratio. The panel's idle compactor
+  // reads the same store, so changing it here takes effect on the next idle
+  // without a restart.
+  const autoCompactPercent = useAutoCompactPercent(runtimeConversationId)
+  const autoCompactSelectId = useId()
+  const percentOptions: number[] = []
+  for (let p = 30; p <= 90; p += 10) percentOptions.push(p)
+  if (
+    autoCompactPercent >= AUTO_COMPACT_MIN_PERCENT &&
+    autoCompactPercent <= AUTO_COMPACT_MAX_PERCENT &&
+    !percentOptions.includes(autoCompactPercent)
+  ) {
+    percentOptions.push(autoCompactPercent)
+    percentOptions.sort((a, b) => a - b)
+  }
 
   const subscribeConn = useCallback(
     (cb: () => void) => {
@@ -156,12 +179,12 @@ export function ComposerContextUsage({
     reportedTotal != null && reportedTotal > 0 ? reportedTotal : fallbackTotal
 
   const dashOffset = ICON_CIRCUMFERENCE * (1 - (contextPercent ?? 0) / 100)
-  // Thresholds are occupancy, not token counts: the same 70 % means very
-  // different token budgets on a 200k and a 1M window. The idle compactor's
-  // 80k-token trigger usually fires first for a 200k window; these warnings
-  // exist for the cases it cannot run (busy background work, a viewer, an
-  // agent without `/compact`).
-  const highContext = contextPercent != null && contextPercent >= 70
+  // This chat's own auto-compaction ratio, capped at 90 so the warning still
+  // appears before the hard limit even if the setting is 95 %. The warnings
+  // matter most when the idle compactor cannot run (busy background work, a
+  // viewer, an agent without `/compact`).
+  const highContext =
+    contextPercent != null && contextPercent >= Math.min(autoCompactPercent, 90)
   const criticalContext = contextPercent != null && contextPercent >= 90
   const percentClass = criticalContext
     ? "text-destructive"
@@ -354,6 +377,35 @@ export function ComposerContextUsage({
               ))}
             </div>
           </>
+        ) : null}
+        {hasContext && runtimeConversationId != null ? (
+          <div className="flex items-center justify-between gap-2 pt-1 text-xs text-muted-foreground">
+            <label
+              htmlFor={autoCompactSelectId}
+              className="whitespace-nowrap"
+              title={t("autoCompactAtHint")}
+            >
+              {t("autoCompactAt")}
+            </label>
+            <select
+              id={autoCompactSelectId}
+              data-testid="auto-compact-percent"
+              value={autoCompactPercent}
+              onChange={(event) =>
+                setAutoCompactPercent(
+                  runtimeConversationId,
+                  Number(event.target.value)
+                )
+              }
+              className="rounded-md border border-border bg-background px-1 py-0.5 text-xs text-foreground"
+            >
+              {percentOptions.map((percent) => (
+                <option key={percent} value={percent}>
+                  {percent}%
+                </option>
+              ))}
+            </select>
+          </div>
         ) : null}
         {onCompact ? (
           <button

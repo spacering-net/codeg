@@ -77,6 +77,7 @@ import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useIdleCompaction } from "@/hooks/use-idle-compaction"
 import { supportsContextCompaction } from "@/lib/context-compaction"
+import { useAutoCompactPercent } from "@/lib/auto-compact-preference"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
@@ -1032,6 +1033,12 @@ const ConversationTabView = memo(function ConversationTabView({
       s.byConversationId.get(effectiveConversationId)?.sessionStats
         ?.context_window_used_tokens ?? 0
   )
+  const contextMaxTokens = useConversationRuntimeStore(
+    (s) =>
+      s.byConversationId.get(effectiveConversationId)?.sessionStats
+        ?.context_window_max_tokens ?? 0
+  )
+  const autoCompactPercent = useAutoCompactPercent(effectiveConversationId)
   // A connected status does not mean the session is idle: background shells,
   // async sub-agents, Remote Control and delegation children all outlive the
   // turn. Compacting under them would drop context they are still using.
@@ -1045,6 +1052,8 @@ const ConversationTabView = memo(function ConversationTabView({
     admitting,
     isViewer: conn.isViewer,
     usedTokens: contextUsedTokens,
+    contextMaxTokens,
+    thresholdPercent: autoCompactPercent,
     commands: connectionCommands,
     agentType: selectedAgent,
     conversationId: effectiveConversationId,

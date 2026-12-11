@@ -629,7 +629,8 @@ in `docs/performance/measurements.md`.
   next focus/send reconnects. Hidden conversation tabs are **unmounted**
   (tiered hydration), so their composer, transcript, images, Monaco models and
   terminal DOM are released.
-- **Token (long sessions):** at 80k context tokens, 30 s after a turn goes
+- **Token (long sessions):** at the conversation's configured share of its
+  window (default 40 %; 80k on a 200k window), 30 s after a turn goes
   idle, codeg sends the agent's own `/compact`
   (`hooks/use-idle-compaction.ts`, `constants.ts`). Claude Code's idle
   compaction does not run for the SDK entrypoint codeg drives, which is the
@@ -669,14 +670,17 @@ in `docs/performance/measurements.md`.
 
 Implemented from phases 1–4 after the first slice: tiered hydration for hidden
 tabs, terminal renderer lifecycle, one shared 1 Hz idle clock, the live-session
-cap, interactive idle compaction (80k/30 s, with cooldown), aux retention caps,
+cap, interactive idle compaction (a per-chat share of the window, default
+40 %; 30 s idle with cooldown), aux retention caps,
 a deterministic MCP roster, image URL memoization, and the nightly CI idle +
 token budget job (`perf.yml`).
 
 The composer now has a manual **Compact now** action in its context popover
 (under the same guards as the idle compactor: owner only, a resting turn, no
-live background work, an agent that offers `/compact`), and the context figure
-turns amber at 70 % and destructive at 90 %.
+live background work, an agent that offers `/compact`), a per-chat
+**auto-compact share** select (30–90 %, default 40 %, stored per conversation
+so a 1M window can compact at 700k instead of 80k), and the context figure
+turns amber at that share and destructive at 90 %.
 
 Still open (structural, not quick wins): a shared/HTTP MCP server to remove one
 process per session, parser-level turn indexing and `body_ref` streaming,

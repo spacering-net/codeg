@@ -2693,7 +2693,9 @@
         "compactNowHint": "Ask the agent to compact its context now",
         "compactUnavailable": "Not available while the agent is busy",
         "contextHigh": "Context is getting full — compacting keeps the next turns cheap.",
-        "contextCritical": "Context is nearly full — compact now to avoid dropped context."
+        "contextCritical": "Context is nearly full — compact now to avoid dropped context.",
+        "autoCompactAt": "Auto-compact at",
+        "autoCompactAtHint": "Compact automatically once this share of the context window is used"
       },
       "quickActions": {
         "title": "Quick actions",

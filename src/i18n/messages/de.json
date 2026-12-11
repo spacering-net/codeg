@@ -2693,7 +2693,9 @@
         "compactNowHint": "Den Agenten bitten, seinen Kontext jetzt zu komprimieren",
         "compactUnavailable": "Nicht verfügbar, während der Agent beschäftigt ist",
         "contextHigh": "Der Kontext füllt sich – Komprimieren hält die nächsten Züge günstig.",
-        "contextCritical": "Der Kontext ist fast voll – jetzt komprimieren, um Kontextverlust zu vermeiden."
+        "contextCritical": "Der Kontext ist fast voll – jetzt komprimieren, um Kontextverlust zu vermeiden.",
+        "autoCompactAt": "Automatisch komprimieren bei",
+        "autoCompactAtHint": "Automatisch komprimieren, sobald dieser Anteil des Kontextfensters belegt ist"
       },
       "quickActions": {
         "title": "Schnellaktionen",

@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  AUTO_COMPACT_DEFAULT_PERCENT,
   IDLE_COMPACTION_IDLE_MS,
   IDLE_COMPACTION_MIN_USED_TOKENS,
 } from "@/lib/constants"
@@ -20,6 +21,7 @@ function base(
     admitting: false,
     isViewer: false,
     usedTokens: IDLE_COMPACTION_MIN_USED_TOKENS,
+    thresholdPercent: AUTO_COMPACT_DEFAULT_PERCENT,
     commands: null,
     agentType: "claude_code",
     conversationId: 7,
@@ -103,6 +105,48 @@ describe("useIdleCompaction", () => {
       vi.advanceTimersByTime(IDLE_COMPACTION_IDLE_MS)
     })
     expect(sendPrompt).toHaveBeenCalledTimes(1)
+  })
+
+  it("triggers at the configured share of the reported window", () => {
+    // A 1M window at 70 % is 700k tokens — not the 80k absolute fallback, and
+    // not the 40 % a 200k window would imply.
+    mount(
+      base({
+        contextMaxTokens: 1_000_000,
+        thresholdPercent: 70,
+        usedTokens: 699_999,
+      })
+    )
+    act(() => {
+      vi.advanceTimersByTime(IDLE_COMPACTION_IDLE_MS * 2)
+    })
+    expect(sendPrompt).not.toHaveBeenCalled()
+
+    mount(
+      base({
+        contextMaxTokens: 1_000_000,
+        thresholdPercent: 70,
+        usedTokens: 700_000,
+      })
+    )
+    act(() => {
+      vi.advanceTimersByTime(IDLE_COMPACTION_IDLE_MS)
+    })
+    expect(sendPrompt).toHaveBeenCalledTimes(1)
+  })
+
+  it("falls back to the absolute threshold until the window is known", () => {
+    mount(
+      base({
+        contextMaxTokens: 0,
+        thresholdPercent: 10,
+        usedTokens: IDLE_COMPACTION_MIN_USED_TOKENS - 1,
+      })
+    )
+    act(() => {
+      vi.advanceTimersByTime(IDLE_COMPACTION_IDLE_MS * 2)
+    })
+    expect(sendPrompt).not.toHaveBeenCalled()
   })
 
   it("backs off for the cooldown after one compaction", () => {

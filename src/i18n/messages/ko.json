@@ -2693,7 +2693,9 @@
         "compactNowHint": "에이전트에게 지금 컨텍스트를 압축하도록 요청",
         "compactUnavailable": "에이전트가 작업 중일 때는 사용할 수 없습니다",
         "contextHigh": "컨텍스트가 차오르고 있습니다. 압축하면 다음 턴 비용이 줄어듭니다.",
-        "contextCritical": "컨텍스트가 거의 가득 찼습니다. 지금 압축하여 컨텍스트 손실을 방지하세요."
+        "contextCritical": "컨텍스트가 거의 가득 찼습니다. 지금 압축하여 컨텍스트 손실을 방지하세요.",
+        "autoCompactAt": "자동 압축 기준",
+        "autoCompactAtHint": "컨텍스트 창의 이 비율에 도달하면 자동으로 압축합니다"
       },
       "quickActions": {
         "title": "빠른 작업",

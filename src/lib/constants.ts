@@ -27,6 +27,17 @@ export const CONNECTION_ACTIVE_WARM_TIMEOUT_MS = 2 * 60 * 1000 // 2 minutes
 // growing prefix every turn until the model's own hard limit. T3 compacts at
 // 100k tokens; this does the same through the agent's advertised `/compact`
 // command, after a short idle so it never races a user's turn.
+// Absolute fallback for a session that has not reported its window yet.
 export const IDLE_COMPACTION_MIN_USED_TOKENS = 80_000
 export const IDLE_COMPACTION_IDLE_MS = 30 * 1000 // 30 seconds
 export const IDLE_COMPACTION_COOLDOWN_MS = 5 * 60 * 1000 // 5 minutes
+
+// Auto-compaction is configured per conversation as a share of the window the
+// session reports (80k is 40 % of 200k but 8 % of 1M). The default keeps the
+// previous 80k-on-200k behaviour and scales it to larger windows; a user can
+// raise or lower it per chat in the composer's context popover.
+export const AUTO_COMPACT_DEFAULT_PERCENT = 40
+export const AUTO_COMPACT_MIN_PERCENT = 10
+export const AUTO_COMPACT_MAX_PERCENT = 95
+// Never arm below this many tokens even if the ratio says so (a tiny window).
+export const AUTO_COMPACT_MIN_TRIGGER_TOKENS = 10_000

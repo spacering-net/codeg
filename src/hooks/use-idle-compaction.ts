@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react"
 import type { PromptInputBlock } from "@/lib/types"
 import { supportsContextCompaction } from "@/lib/context-compaction"
 import {
+  AUTO_COMPACT_MIN_TRIGGER_TOKENS,
   IDLE_COMPACTION_COOLDOWN_MS,
   IDLE_COMPACTION_IDLE_MS,
   IDLE_COMPACTION_MIN_USED_TOKENS,
@@ -18,6 +19,10 @@ export interface UseIdleCompactionOptions {
   isViewer: boolean
   /** Context-window tokens the session last reported. */
   usedTokens: number
+  /** The session's context-window size, when the agent reports one. */
+  contextMaxTokens?: number | null
+  /** Compact once this share of the window is used (per-conversation setting). */
+  thresholdPercent: number
   /** The agent's advertised slash commands, when known. */
   commands: readonly { name: string }[] | null
   /** Claude Code's `/compact` is standard even when not advertised. */
@@ -37,8 +42,9 @@ export interface UseIdleCompactionOptions {
  * Claude Code's own idle compaction does not run for the SDK `sdk-ts`
  * entrypoint codeg drives, so a long interactive session grows to the full
  * context window and re-sends it every turn. T3 compacts; this sends the
- * agent's `/compact` once the session has rested for a while above a
- * conservative context budget, then backs off for a cooldown.
+ * agent's `/compact` once the session has rested for a while above the
+ * conversation's configured share of its window, then backs off for a
+ * cooldown.
  *
  * It never runs during a turn, while a send is admitting, for a viewer, or
  * while background work still needs the context.
@@ -48,6 +54,8 @@ export function useIdleCompaction({
   admitting,
   isViewer,
   usedTokens,
+  contextMaxTokens = null,
+  thresholdPercent,
   commands,
   agentType,
   conversationId,
@@ -59,7 +67,17 @@ export function useIdleCompaction({
   useEffect(() => {
     if (status !== "connected" || admitting || isViewer) return
     if (hasLiveBackgroundWork) return
-    if (usedTokens < IDLE_COMPACTION_MIN_USED_TOKENS) return
+    // A ratio of the window the session reports, so a 1M agent is not
+    // compacted at 8 % the way a 200k one is at 40 %. The absolute fallback
+    // covers a session that has not reported a size yet.
+    const triggerTokens =
+      contextMaxTokens != null && contextMaxTokens > 0
+        ? Math.max(
+            AUTO_COMPACT_MIN_TRIGGER_TOKENS,
+            Math.round((contextMaxTokens * thresholdPercent) / 100)
+          )
+        : IDLE_COMPACTION_MIN_USED_TOKENS
+    if (usedTokens < triggerTokens) return
     if (!supportsContextCompaction(agentType, commands)) return
     if (
       Date.now() - lastCompactionAtRef.current <
@@ -79,11 +97,13 @@ export function useIdleCompaction({
     admitting,
     agentType,
     commands,
+    contextMaxTokens,
     conversationId,
     hasLiveBackgroundWork,
     isViewer,
     sendPrompt,
     status,
+    thresholdPercent,
     usedTokens,
   ])
 }

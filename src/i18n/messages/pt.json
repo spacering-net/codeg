@@ -2693,7 +2693,9 @@
         "compactNowHint": "Pedir ao agente para compactar o contexto agora",
         "compactUnavailable": "Indisponível enquanto o agente está ocupado",
         "contextHigh": "O contexto está enchendo — compactar mantém os próximos turnos baratos.",
-        "contextCritical": "O contexto está quase cheio — compacte agora para evitar perda de contexto."
+        "contextCritical": "O contexto está quase cheio — compacte agora para evitar perda de contexto.",
+        "autoCompactAt": "Compactar automaticamente em",
+        "autoCompactAtHint": "Compactar automaticamente quando esta parte da janela de contexto for usada"
       },
       "quickActions": {
         "title": "Ações rápidas",

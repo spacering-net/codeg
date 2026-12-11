@@ -371,6 +371,7 @@ describe("ComposerContextUsage account limits", () => {
 describe("ComposerContextUsage manual compaction", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    window.localStorage.clear()
     live.state.conn = undefined
     live.state.listeners.clear()
     mockTabs.mockImplementation((sel: (s: { tabs: unknown[] }) => unknown) =>
@@ -416,7 +417,7 @@ describe("ComposerContextUsage manual compaction", () => {
     expect(onCompact).toHaveBeenCalledTimes(1)
   })
 
-  it("warns at 70% and again at 90%, without blocking the action", async () => {
+  it("warns at the configured share and again at 90%, without blocking the action", async () => {
     const onCompact = vi.fn()
     const { unmount } = renderAt(72, { onCompact, compactAvailable: true })
     await openPopover()
@@ -445,5 +446,25 @@ describe("ComposerContextUsage manual compaction", () => {
     renderAt(50)
     await openPopover()
     expect(screen.queryByTestId("compact-context-now")).not.toBeInTheDocument()
+  })
+
+  it("stores this conversation's auto-compact share, not a global one", async () => {
+    renderAt(10, { onCompact: vi.fn(), compactAvailable: true })
+    await openPopover()
+
+    const select = screen.getByTestId("auto-compact-percent")
+    expect(select).toHaveValue("40")
+    await userEvent.selectOptions(select, "40")
+    expect(window.localStorage.getItem("codeg:auto-compact-percent:v1:7")).toBe(
+      "40"
+    )
+  })
+
+  it("uses the configured share to decide when the warning starts", async () => {
+    window.localStorage.setItem("codeg:auto-compact-percent:v1:7", "80")
+    renderAt(75, { onCompact: vi.fn(), compactAvailable: true })
+    await openPopover()
+    expect(screen.queryByText(copy.contextHigh)).not.toBeInTheDocument()
+    expect(screen.getByTestId("auto-compact-percent")).toHaveValue("80")
   })
 })

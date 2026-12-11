@@ -2693,7 +2693,9 @@
         "compactNowHint": "让代理立即压缩上下文",
         "compactUnavailable": "代理忙碌时不可用",
         "contextHigh": "上下文正在变满——压缩可让后续回合更省。",
-        "contextCritical": "上下文即将满——立即压缩以避免丢失上下文。"
+        "contextCritical": "上下文即将满——立即压缩以避免丢失上下文。",
+        "autoCompactAt": "自动压缩阈值",
+        "autoCompactAtHint": "当上下文窗口使用达到此比例时自动压缩"
       },
       "quickActions": {
         "title": "快捷操作",

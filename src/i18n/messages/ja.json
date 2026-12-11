@@ -2693,7 +2693,9 @@
         "compactNowHint": "エージェントに今すぐコンテキストを圧縮させる",
         "compactUnavailable": "エージェントの実行中は使用できません",
         "contextHigh": "コンテキストが増えています。圧縮すると次のターンを安く保てます。",
-        "contextCritical": "コンテキストがほぼ満杯です。今すぐ圧縮してコンテキストの欠落を防ぎましょう。"
+        "contextCritical": "コンテキストがほぼ満杯です。今すぐ圧縮してコンテキストの欠落を防ぎましょう。",
+        "autoCompactAt": "自動圧縮のしきい値",
+        "autoCompactAtHint": "コンテキストウィンドウのこの割合に達したら自動的に圧縮します"
       },
       "quickActions": {
         "title": "クイック操作",
