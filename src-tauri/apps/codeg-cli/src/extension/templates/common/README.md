@@ -25,8 +25,8 @@ so the build bundles every dependency in.
 
 An iframe panel (`"ui": "frame"`, `"entry": "ui/board.html"`) is built too:
 write the page as `src/ui/board.html` (with a `</body>`) and its script as
-`src/ui/board.ts`; the build bundles the script for the browser and inlines
-it into `dist/ui/board.html`.
+`src/ui/board.tsx` (or `.ts`); the build bundles the script for the browser
+and inlines it, and the CSS it imports, into `dist/ui/board.html`.
 
 ## Check and pack
 

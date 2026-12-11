@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "{{id}}",
+  "version": "0.1.0",
+  "codeg": "{{codeg}}",
+  "api": 1,
+  "title": { "en": "{{title}}" },
+  "description": { "en": "A workspace panel drawn with Codeg's own components." },
+  "runtime": { "node": ">=20", "main": "dist/index.js" },
+  "contributes": {
+    "panels": [
+      {
+        "id": "main",
+        "title": { "en": "{{title}}" },
+        "placements": ["workspace"],
+        "ui": "frame",
+        "entry": "ui/main.html"
+      }
+    ]
+  }
+}

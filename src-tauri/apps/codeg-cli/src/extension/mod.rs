@@ -2,7 +2,7 @@
 //! "MCP 启动器").
 //!
 //! ```text
-//! codeg-cli extension init [DIR] [--template panel|hook|mcp|theme] [--id ID]   (offline)
+//! codeg-cli extension init [DIR] [--template panel|frame|hook|mcp|theme] [--id ID]   (offline)
 //! codeg-cli extension validate DIR [--official]                                (offline)
 //! codeg-cli extension pack DIR [-o FILE] [--npm TARBALL]                       (offline)
 //! codeg-cli extension dev DIR [-y] [--no-follow]
@@ -107,6 +107,9 @@ pub enum Template {
     /// A panel with a process answering its requests.
     #[default]
     Panel,
+    /// An iframe panel drawn with Codeg's own components (React and the
+    /// SDK's UI kit), with a process answering its requests.
+    Frame,
     /// Hooks (prompt and permission) and an event.
     Hook,
     /// An MCP server for agents.

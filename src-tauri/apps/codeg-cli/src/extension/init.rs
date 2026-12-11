@@ -5,7 +5,8 @@
 //! Offline. Stream C1.
 //!
 //! The templates are the files under `templates/` (`common/` for every
-//! template, then `panel/`, `hook/`, `mcp/` or `theme/`), embedded with
+//! template, then `panel/`, `frame/`, `hook/`, `mcp/` or `theme/`; a file of
+//! the template's own replaces the common one of the same path), embedded with
 //! `include_str!`; `{{id}}`, `{{name}}`, `{{title}}`, `{{codeg}}` and
 //! `{{sdk}}` are filled in. The id defaults to `local.<folder name>`
 //! (lowercased, other characters as `-`) and must pass
@@ -18,7 +19,8 @@
 //! writes the whole installable package to `dist/` (the manifest, static
 //! folders, `src/index.ts` as `dist/dist/index.js`, `src/mcp/*.ts` as
 //! `dist/mcp/*.js`, CommonJS; each `"ui": "frame"` panel's `src/<entry>`
-//! page with its `.ts` script bundled and inlined). `validate`, `pack` and
+//! page with its `.tsx`/`.ts` script and that script's CSS bundled and
+//! inlined). `validate`, `pack` and
 //! `dev` take `dist`.
 
 use std::fs;
@@ -46,8 +48,9 @@ pub struct TemplateFile {
 }
 
 /// The `@spacering-net/codeg-extension` version range a new extension
-/// depends on.
-const SDK_SPEC: &str = "^1.0.0";
+/// depends on: the SDK of host API 1.4 (the authoring skill's), whose mount
+/// calls are typed.
+const SDK_SPEC: &str = "^1.4.2";
 
 /// Overrides [`SDK_SPEC`], e.g. with a `file:` path to a local SDK tarball
 /// (plan §11.9).
@@ -94,6 +97,35 @@ const PANEL_FILES: &[TemplateFile] = &[
     TemplateFile {
         path: "src/index.ts",
         contents: include_str!("templates/panel/src/index.ts"),
+    },
+];
+
+/// An iframe panel in React with the SDK's UI kit. Its `package.json` adds
+/// React to the common one's.
+const FRAME_FILES: &[TemplateFile] = &[
+    TemplateFile {
+        path: "package.json",
+        contents: include_str!("templates/frame/package.json"),
+    },
+    TemplateFile {
+        path: "codeg-extension.json",
+        contents: include_str!("templates/frame/codeg-extension.json"),
+    },
+    TemplateFile {
+        path: "src/index.ts",
+        contents: include_str!("templates/frame/src/index.ts"),
+    },
+    TemplateFile {
+        path: "src/ui/main.html",
+        contents: include_str!("templates/frame/src/ui/main.html"),
+    },
+    TemplateFile {
+        path: "src/ui/main.tsx",
+        contents: include_str!("templates/frame/src/ui/main.tsx"),
+    },
+    TemplateFile {
+        path: "src/ui/main.css",
+        contents: include_str!("templates/frame/src/ui/main.css"),
     },
 ];
 
@@ -263,6 +295,7 @@ fn print_summary(summary: &InitSummary) {
 fn template_name(template: Template) -> &'static str {
     match template {
         Template::Panel => "panel",
+        Template::Frame => "frame",
         Template::Hook => "hook",
         Template::Mcp => "mcp",
         Template::Theme => "theme",
@@ -277,10 +310,12 @@ fn io_failure(path: &Path, error: &io::Error) -> Failure {
     )
 }
 
-/// The files of `template`, the common ones first.
+/// The files of `template`, the common ones first; a file of the template's
+/// own replaces the common one of the same path.
 pub fn template_files(template: Template) -> Vec<TemplateFile> {
     let own: &[TemplateFile] = match template {
         Template::Panel => PANEL_FILES,
+        Template::Frame => FRAME_FILES,
         Template::Hook => HOOK_FILES,
         Template::Mcp => MCP_FILES,
         Template::Theme => THEME_FILES,
@@ -290,6 +325,7 @@ pub fn template_files(template: Template) -> Vec<TemplateFile> {
     if template != Template::Theme {
         files.push(TSCONFIG);
     }
+    files.retain(|common| !own.iter().any(|file| file.path == common.path));
     files.extend_from_slice(own);
     files
 }
@@ -378,7 +414,8 @@ fn json_string_body(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use codeg_extension::manifest::{
-        load_package, parse_manifest, HostCompat, PackageRules, VersionRange, MANIFEST_FILE_NAME,
+        load_package, parse_manifest, HostCompat, PackagePath, PackageRules, VersionRange,
+        MANIFEST_FILE_NAME,
     };
     use codeg_extension::tree_hash::ExecutableBits;
 
@@ -424,6 +461,15 @@ mod tests {
             fs::create_dir_all(dist.join("mcp")).expect("dist/mcp");
             fs::write(dist.join("mcp").join("server.js"), "\"use strict\";\n").expect("server");
         }
+        // Each frame page, as if its script were bundled into it.
+        if project.join("src").join("ui").join("main.html").is_file() {
+            fs::create_dir_all(dist.join("ui")).expect("dist/ui");
+            fs::copy(
+                project.join("src").join("ui").join("main.html"),
+                dist.join("ui").join("main.html"),
+            )
+            .expect("copy page");
+        }
         // D87: name and version from the project, `files` = every entry.
         let project_package: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(project.join("package.json")).expect("package.json"),
@@ -457,6 +503,7 @@ mod tests {
     fn init_every_template_validates() {
         for template in [
             Template::Panel,
+            Template::Frame,
             Template::Hook,
             Template::Mcp,
             Template::Theme,
@@ -634,6 +681,60 @@ mod tests {
     }
 
     #[test]
+    fn init_frame_template_draws_with_the_ui_kit() {
+        let files = template_files(Template::Frame);
+        // Its own package.json replaces the common one: one of each path.
+        let mut paths: Vec<&str> = files.iter().map(|file| file.path).collect();
+        paths.sort_unstable();
+        let count = paths.len();
+        paths.dedup();
+        assert_eq!(paths.len(), count, "{paths:?}");
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let project = temp.path().join("board");
+        init(&project, Template::Frame);
+        let package: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(project.join("package.json")).expect("package.json"),
+        )
+        .expect("package.json is JSON");
+        let common: serde_json::Value = serde_json::from_str(&render(
+            include_str!("templates/common/package.json"),
+            "local.sample",
+            "Sample",
+        ))
+        .expect("common package.json is JSON");
+        // The same scripts and tools as every template, plus React.
+        assert_eq!(package["scripts"], common["scripts"]);
+        for (name, range) in common["devDependencies"].as_object().expect("deps") {
+            assert_eq!(&package["devDependencies"][name], range, "{name}");
+        }
+        for name in ["react", "react-dom", "@types/react", "@types/react-dom"] {
+            assert!(package["devDependencies"][name].is_string(), "{name}");
+        }
+
+        let manifest = parse_manifest(&fs::read(project.join(MANIFEST_FILE_NAME)).expect("read"))
+            .expect("manifest parses");
+        let panel = &manifest.contributes.panels[0];
+        assert_eq!(
+            panel.entry.as_ref().map(PackagePath::as_str),
+            Some("ui/main.html")
+        );
+        let script = fs::read_to_string(project.join("src/ui/main.tsx")).expect("script");
+        assert!(script.contains(r#"from "@spacering-net/codeg-extension/ui""#));
+        assert!(script.contains(r#"import "@spacering-net/codeg-extension/ui/styles.css""#));
+        assert!(script.contains("await connect()"));
+        // What the page asks the process for is what the process answers.
+        let process = fs::read_to_string(project.join("src/index.ts")).expect("process");
+        assert!(script.contains(r#"codeg.request<string>("greet""#));
+        assert!(process.contains(r#"codeg.panels.handle("main", "greet""#));
+        assert!(fs::read_to_string(project.join("src/ui/main.html"))
+            .expect("page")
+            .contains("</body>"));
+        let tsconfig = fs::read_to_string(project.join("tsconfig.json")).expect("tsconfig");
+        assert!(tsconfig.contains(r#""jsx": "react-jsx""#));
+    }
+
+    #[test]
     fn init_build_script_builds_frame_panels() {
         // The template's build turns every `"ui": "frame"` panel into one
         // self-contained page, before `dist/package.json` lists `dist/`.
@@ -648,5 +749,13 @@ mod tests {
         assert!(script.contains(r#"platform: "browser""#));
         assert!(script.contains(r#"format: "iife""#));
         assert!(script.contains("</body>"));
+        // A .tsx page script, and the CSS it imports inlined as a <style>.
+        assert!(script.contains(r#"[".tsx", ".ts"]"#));
+        assert!(
+            script.contains("outfile:"),
+            "imported CSS needs an output path"
+        );
+        assert!(script.contains(r#"output(".css")"#));
+        assert!(script.contains("<style>"));
     }
 }
