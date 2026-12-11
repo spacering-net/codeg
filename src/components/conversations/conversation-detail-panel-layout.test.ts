@@ -463,7 +463,8 @@ describe("ConversationDetailPanel chat-mode send path", () => {
     // store. Unlike the old offline-compose path, the send awaits the
     // connection and rolls back the optimistic turn on failure — it never
     // parks the first prompt in the flush-on-connect queue.
-    expect(source).toContain("allowOfflineCompose={!hasPersistedConversation}")
+    expect(source).toContain("allowOfflineCompose")
+    expect(source).not.toContain("allowOfflineCompose={")
     expect(source).toContain("autoConnect: hasPersistedConversation")
   })
 

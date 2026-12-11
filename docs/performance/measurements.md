@@ -13,11 +13,12 @@ touch the agent/UI paths measured here.
 
 | Scenario | Before | After | Change |
 | --- | --- | --- | --- |
-| Fresh idle, nothing touched (PSS) | 674 MiB | **565–568 MiB** (2 × 45 s runs) | **−106 MiB (−16 %)** |
-| Fresh idle cgroup | 1036 MiB | **711–879 MiB** (run-to-run shmem/page-cache) | **−157 to −325 MiB** |
+| Fresh idle, nothing touched (PSS) | 674 MiB | **565–578 MiB** (3 × 45 s runs) | **−96 to −109 MiB (−14–16 %)** |
+| Fresh idle cgroup | 1036 MiB | **711–982 MiB** (run-to-run shmem/page-cache) | **−54 to −325 MiB; last run under 1 GiB** |
 | Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
 | Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 97–100 % busy, 7.8 wakeups/s, 2.5–3.0 % CPU | unchanged / slightly worse CPU from the newer main |
-| 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~1.2 GiB PSS / ~2.5–3 GiB cgroup / ~9 procs** | −60 % PSS |
+| 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.9–1.0 GiB PSS / ~1.0–1.3 GiB cgroup / 1 agent** | ~−75–80 % |
+| 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~1.0 GiB PSS / ~1.2–1.5 GiB cgroup / 1 agent + busy** | ~−65 % PSS |
 | 15 drafts opened, none sent (modeled) | 15 × ~250 MiB = ~3.75 GiB PSS (15 agents) | **~0.7–1.0 GiB PSS, 0 agents** | ~−3 GiB |
 | 3 sessions streaming (modeled) | UI 845 MiB + 3 × ~250 MiB = ~1.6 GiB PSS | **UI ≤ 600 MiB + 3 × ~250 MiB = ~1.4 GiB** | lower timer/terminal GPU |
 
@@ -35,7 +36,7 @@ Measured statically with `python3 bench/perf/token_overhead.py`; no model calls.
 | Predicted-prompt requests per 100 turns | 100 | **0** |
 | Tokens a prediction re-reads per 100 turns @ 20k prefix | ~2,010,000 | **0** |
 | Default Claude coding MCP schema per turn | 6,550 B (~1,637 tok) | 6,550 B (unchanged) |
-| Extension hidden context cap per prompt | 32,768 B (~8,192 tok) | 32,768 B (unchanged) |
+| Extension hidden context per prompt | up to 32,768 B **per extension**, no aggregate cap | **8,192 B total across extensions** |
 | Assistant brief per delegation resume | 20,000 chars (~5,000 tok) | 20,000 chars (unchanged) |
 | Parsed tool-result cap (RAM, not prompt) | unbounded | **262,144 chars** |
 
@@ -44,14 +45,35 @@ cannot see it; the call count above is from the code path
 (`wants_prompt_suggestions`) and should be confirmed against provider billing
 when the opt-in is used. `CODEG_CLAUDE_PROMPT_SUGGESTIONS=1` restores it.
 
+### Why the same project burned ~60M in Codeg and ~10M in T3
+
+Claude Code's own idle compaction (CLI 2.1.314+) runs for interactive, IDE,
+desktop and remote entrypoints — **not for the SDK `sdk-ts` entrypoint codeg
+drives** (`registry.rs:3160-3218`). T3 runs the agent in a way that compacts
+(T3's `IdleCompactionService` at >100k, and/or the CLI's idle compaction).
+A long Codeg SDK session therefore grew to the full context window and re-sent
+it on every turn; a long T3 thread compacted. This branch adds Codeg-side
+compaction at 80k context tokens after 30 s idle (`/compact`), plus predicted
+prompt off, an 8 KiB aggregate hidden-extension context, and a 256K parse cap.
+The exact 60M → X token result needs a live Claude A/B; this environment did
+not spend your Claude tokens, so it is not claimed here.
+
 ## What changed
 
 - Claude prompt prediction is off by default (opt-in env).
 - A new conversation (folderless chat draft or folder draft) no longer spawns
   an agent before its first send; the send connects first and rolls back on
   failure. Persisted conversations still resume on open.
-- Only the active + 2 most-recently-used open tabs (plus busy work) stay warm;
-  other tabs sleep after the backend's 180 s idle timeout and resume on show/send.
+- Only the active tab (plus busy work) stays warm; other tabs sleep and
+  resume on show/send. After **2 minutes of user inactivity even the active
+  tab sleeps** (the backend sweep reaps it), so an untouched workspace has no
+  agent at all. The composer stays editable (`allowOfflineCompose`) and
+  connects on focus/send. Hidden conversation tabs are unmounted (tiered
+  hydration), so a background tab no longer keeps a Tiptap composer, loaded
+  transcript, images, Monaco models or terminal DOM alive.
+- **Idle compaction:** at 80k context tokens, 30 s after a turn goes idle,
+  codeg sends the agent's own `/compact` (Claude's SDK entrypoint does not run
+  Claude Code's idle compaction). This is the main long-session token lever.
 - Terminal cursors blink only in the focused, visible terminal.
 - Live turn stats and running chips share one 1 Hz clock instead of one timer
   each; the token-speed sampler keeps its 500 ms cadence.
@@ -60,6 +82,8 @@ when the opt-in is used. `CODEG_CLAUDE_PROMPT_SUGGESTIONS=1` restores it.
 - Token-usage sync parses 2 transcripts at a time, not 4.
 - Event broadcast capacities 4096 → 1024 (per connection, internal bus, web
   broadcaster), so a delta flood no longer retains a deep per-subscriber copy.
+- Hidden extension context is capped at **8 KiB across all extensions per
+  prompt** (was up to 32 KiB per extension with no aggregate cap).
 - Claude tool results are capped at 256K chars when parsed (the full text stays
   in the agent's own transcript).
 

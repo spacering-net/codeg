@@ -75,6 +75,7 @@ import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
 import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
+import { useIdleCompaction } from "@/hooks/use-idle-compaction"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
@@ -1023,6 +1024,32 @@ const ConversationTabView = memo(function ConversationTabView({
   // the transcript tells them apart, badging from what this agent last
   // advertised in this folder while the list is unknown.
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
+  // Parsed session stats carry the same context-window used count the composer
+  // ring shows; the live `UsageUpdate` is not on the hook's return type.
+  const contextUsedTokens = useConversationRuntimeStore(
+    (s) =>
+      s.byConversationId.get(effectiveConversationId)?.sessionStats
+        ?.context_window_used_tokens ?? 0
+  )
+  // A connected status does not mean the session is idle: background shells,
+  // async sub-agents, Remote Control and delegation children all outlive the
+  // turn. Compacting under them would drop context they are still using.
+  const hasLiveBackgroundWork =
+    (conn.backgroundOutstanding ?? 0) > 0 ||
+    (conn.asyncTasks?.length ?? 0) > 0 ||
+    conn.remoteControl != null ||
+    (conn.delegatedChildren?.length ?? 0) > 0
+  useIdleCompaction({
+    status: connStatus,
+    admitting,
+    isViewer: conn.isViewer,
+    usedTokens: contextUsedTokens,
+    commands: connectionCommands,
+    agentType: selectedAgent,
+    conversationId: effectiveConversationId,
+    hasLiveBackgroundWork,
+    sendPrompt: conn.sendPrompt,
+  })
   // A persisted conversation follows the backend's record of the composer's
   // pending pick; a draft its local pick (codeg#1179).
   const isPersistedConversation = dbConversationId != null
@@ -3326,9 +3353,11 @@ const ConversationTabView = memo(function ConversationTabView({
                 // reads "connecting" until the connection's cwd matches, so the
                 // send affordance stays disabled until handleSend would accept it.
                 status={composerConnStatus}
-                // A new draft stays editable before it connects; the first
-                // send connects and delivers in one step (see `handleSend`).
-                allowOfflineCompose={!hasPersistedConversation}
+                // Editable before the agent is connected: a new draft, or a
+                // persisted tab whose idle agent slept. The first send/focus
+                // connects (`handleSend`/`handleFocus`) and never parks the
+                // prompt in a flush-on-connect queue.
+                allowOfflineCompose
                 promptCapabilities={conn.promptCapabilities}
                 defaultPath={workingDirForConnection}
                 agentName={getAgentLabel(selectedAgent)}
@@ -3862,6 +3891,15 @@ export function ConversationDetailPanel() {
     // Visible = tiled (all group members shown) or the group's selected tab.
     const visible = inScope && (canTileG || tab.id === groupSelection[groupId])
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
+    // Tiered hydration: only a tab that is actually on screen owns a full
+    // view (composer, transcript, advisors, subscriptions). Every hidden tab
+    // used to stay mounted behind `visibility:hidden`, so ten open sessions
+    // kept ten Tiptap composers and ten loaded transcripts alive. The runtime
+    // session and the ACP connection live outside this component, and the
+    // first-show path already claims/rehydrates them, so unmounting a hidden
+    // tab costs only its DOM (and its scroll offset). The active/visible tab
+    // keeps everything, including a live stream.
+    const hydrated = visible
     const view = (
       <ConversationTabView
         tabId={tab.id}
@@ -3918,7 +3956,7 @@ export function ConversationDetailPanel() {
             user switched to. The flag is additive, so a visible tab inside a
             covered workspace stays hidden. */}
         <OverlayHostHiddenProvider hidden={!visible}>
-          {view}
+          {hydrated ? view : null}
         </OverlayHostHiddenProvider>
       </div>
     )

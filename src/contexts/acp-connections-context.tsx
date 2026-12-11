@@ -154,6 +154,7 @@ import {
   localizeConfigValueLabel,
 } from "@/lib/agent-label-vocabulary"
 import {
+  CONNECTION_ACTIVE_WARM_TIMEOUT_MS,
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
   CONNECTION_WARM_IDLE_TIMEOUT_MS,
@@ -4688,7 +4689,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     const activeKey = storeRef.current.activeKey
     const openKeys = heldOpenKeys()
     const warm = new Set<string>()
-    if (activeKey) warm.add(activeKey)
+    const now = Date.now()
+    const activeRecent =
+      activeKey != null &&
+      now - (lastActivityRef.current.get(activeKey) ?? 0) <
+        CONNECTION_ACTIVE_WARM_TIMEOUT_MS
+    // Busy work is always warm, whatever the active tab is doing.
     for (const [contextKey, conn] of storeRef.current.connections) {
       if (!openKeys.has(contextKey) && contextKey !== activeKey) continue
       if (
@@ -4699,6 +4705,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         warm.add(contextKey)
       }
     }
+    if (activeKey && activeRecent) warm.add(activeKey)
+    // An idle active tab may sleep too: its composer stays editable and the
+    // next focus/send reconnects. Do not hand its slot to a background tab
+    // instead; only busy work stays warm in that state.
+    if (activeKey && !activeRecent) return warm
     const candidates = [...openKeys].filter(
       (contextKey) => !warm.has(contextKey)
     )

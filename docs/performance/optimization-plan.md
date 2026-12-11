@@ -622,10 +622,20 @@ in `docs/performance/measurements.md`.
   (`session_state.rs`); `CODEG_CLAUDE_PROMPT_SUGGESTIONS=1` opts back in. This
   removes one extra model request per user turn and the hidden per-turn call
   that `token_usage_turn` cannot see.
-- **RAM (agent lifetime):** only the active tab + 2 most-recently-used open
-  tabs + busy work stay warm (`acp-connections-context.tsx`,
-  `constants.ts`); other open tabs sleep after the backend's 180 s timeout and
-  resume when shown or sent to. A new conversation (folderless chat draft or a
+- **RAM (agent lifetime):** only the active tab + busy work stays warm
+  (`acp-connections-context.tsx`, `constants.ts`); other tabs sleep and resume
+  when shown or sent to. Even the active tab sleeps after 2 min of no user
+  interaction, and the composer stays editable (`allowOfflineCompose`) so the
+  next focus/send reconnects. Hidden conversation tabs are **unmounted**
+  (tiered hydration), so their composer, transcript, images, Monaco models and
+  terminal DOM are released.
+- **Token (long sessions):** at 80k context tokens, 30 s after a turn goes
+  idle, codeg sends the agent's own `/compact`
+  (`hooks/use-idle-compaction.ts`, `constants.ts`). Claude Code's idle
+  compaction does not run for the SDK entrypoint codeg drives, which is the
+  main reason a long Codeg session re-sends a growing prefix while the same
+  project under T3 compacts. Hidden extension context is also capped at 8 KiB
+  total per prompt (`prompt_admission.rs`). A new conversation (folderless chat draft or a
   folder draft) no longer spawns an agent before its first send
   (`use-connection-lifecycle.ts`, `conversation-detail-panel.tsx`); the send
   connects first and rolls back on failure. Persisted conversations still
