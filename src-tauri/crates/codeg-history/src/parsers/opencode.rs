@@ -246,15 +246,15 @@ impl OpenCodeParser {
         // writes down — see `opencode_context_window`. OpenCode 2 keeps the
         // catalog it looks it up in inside this very database.
         let context_window_used_tokens = super::latest_turn_prompt_usage_tokens(&turns);
-        let cached_catalog = match (
-            self.model_limits.database_catalog_key(),
-            self.db_path.as_deref(),
-        ) {
-            (Some(key), Some(db_path)) if latest_model.is_some() => {
-                database_catalog(&conn, db_path, &key).await
+        let mut cached_catalog = None;
+        if let (Some(db_path), Some(_)) = (self.db_path.as_deref(), latest_model.as_ref()) {
+            for key in self.model_limits.database_catalog_keys() {
+                cached_catalog = database_catalog(&conn, db_path, &key).await;
+                if cached_catalog.is_some() {
+                    break;
+                }
             }
-            _ => None,
-        };
+        }
         let context_window_max_tokens = latest_model
             .as_ref()
             .and_then(|model| {
@@ -3057,7 +3057,11 @@ fn background_job_of_call(tool_name: &str, state: Option<&serde_json::Value>) ->
 /// `jobID`, and the tool's result, now a plain string, carries the id only in
 /// its text, `Image job <id> started in the background…` / `Video job <id>
 /// started in the background…`. That text is the script's result only when the
-/// script returns it, so a script that drops it leaves its jobs unlinked.
+/// script returns it, so on 2.4.x a script that drops it leaves its jobs
+/// unlinked. Since 2.5.0 each `toolCalls` row also carries the call's own
+/// `metadata` (a `generate_image` row: `jobID`, `model`, `path`), so a job is
+/// linked from its row whatever the script returned, and the text still names
+/// the jobs of sessions written before.
 fn code_mode_background_jobs(state: Option<&serde_json::Value>) -> Vec<String> {
     let Some(calls) = state
         .and_then(|s| s.get("metadata"))
@@ -3066,6 +3070,17 @@ fn code_mode_background_jobs(state: Option<&serde_json::Value>) -> Vec<String> {
     else {
         return Vec::new();
     };
+    let mut keyed: Vec<String> = Vec::new();
+    for call in calls {
+        let Some(tool) = call.get("tool").and_then(|t| t.as_str()) else {
+            continue;
+        };
+        if let Some(key) = background_job_of_call(tool, Some(call)) {
+            if !keyed.contains(&key) {
+                keyed.push(key);
+            }
+        }
+    }
     let called = |tool: &str| {
         calls
             .iter()
@@ -3076,7 +3091,7 @@ fn code_mode_background_jobs(state: Option<&serde_json::Value>) -> Vec<String> {
         .and_then(|v| value_to_preview(Some(v)))
         .or_else(|| tool_content_text(state))
     else {
-        return Vec::new();
+        return keyed;
     };
     // (where its start text is, key), so the jobs keep the order they started in.
     let mut jobs: Vec<(usize, String)> = Vec::new();
@@ -3102,7 +3117,12 @@ fn code_mode_background_jobs(state: Option<&serde_json::Value>) -> Vec<String> {
         }
     }
     jobs.sort_by_key(|(at, _)| *at);
-    jobs.into_iter().map(|(_, key)| key).collect()
+    for (_, key) in jobs {
+        if !keyed.contains(&key) {
+            keyed.push(key);
+        }
+    }
+    keyed
 }
 
 /// Settle the background work a call started with the notices that report its
@@ -6491,6 +6511,48 @@ mod tests {
             )
         );
         assert_eq!(detail.turns.len(), 2);
+    }
+
+    /// 2.5.0 keeps each Code Mode call's own metadata on its `toolCalls` row,
+    /// so a job is linked from the row even when the script returned other
+    /// text; a job the text names too is listed once, and a 2.4.x row (no
+    /// metadata) still links only through the text.
+    #[test]
+    fn code_mode_jobs_link_from_the_call_rows_metadata() {
+        // The row as OpenCode 2.5.1 stored it, from a script that returned "ok".
+        let state = serde_json::json!({
+            "status": "completed",
+            "input": { "code": "await tools.generate_image({ prompt: 'a red square' });\nreturn 'ok'" },
+            "output": "ok",
+            "metadata": { "toolCalls": [{
+                "tool": "generate_image",
+                "status": "completed",
+                "input": { "prompt": "a red square" },
+                "metadata": {
+                    "jobID": "image_262e9a3e8002S13qboQ04bsVt5",
+                    "model": "fake/img-model",
+                    "path": "/tmp/images/image_262e9a3e8002S13qboQ04bsVt5"
+                }
+            }] }
+        });
+        assert_eq!(
+            super::code_mode_background_jobs(Some(&state)),
+            vec!["image:image_262e9a3e8002S13qboQ04bsVt5".to_string()]
+        );
+        let mut returned = state.clone();
+        returned["output"] = serde_json::json!(
+            "Image job image_262e9a3e8002S13qboQ04bsVt5 started in the background with fake/img-model."
+        );
+        assert_eq!(
+            super::code_mode_background_jobs(Some(&returned)),
+            vec!["image:image_262e9a3e8002S13qboQ04bsVt5".to_string()]
+        );
+        let mut old = state.clone();
+        old["metadata"]["toolCalls"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("metadata");
+        assert!(super::code_mode_background_jobs(Some(&old)).is_empty());
     }
 
     /// A sub-agent's report comes out of 2.4.0's `<background-result

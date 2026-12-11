@@ -550,7 +550,8 @@ pub fn json_value_to_text(val: &Option<serde_json::Value>) -> Option<String> {
 /// `_meta` key carrying the calls a code-mode script made: an array of
 /// `{tool, status, input?}`, where `tool` is the catalog path the script called
 /// (`"probe.echo"`, `"codeg-mcp.ask_user_question"`), `status` is `"running"` /
-/// `"completed"` / `"error"`, and `input` is the arguments as the agent shows
+/// `"completed"` / `"error"` / `"interrupted"` (OpenCode 2.5.0+: still pending
+/// when the script ended), and `input` is the arguments as the agent shows
 /// them. Agent-neutral by design — the card reads this key, whoever wrote it.
 /// Frontend twin: `CODE_MODE_CALLS_META_KEY` in `src/lib/activity/code-mode.ts`.
 ///

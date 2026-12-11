@@ -23267,7 +23267,7 @@ fn response_session_failure(
 /// metadata (`+sha`) is precedence-ignored per spec. Fail closed: anything
 /// `semver` can't parse (missing segments, `v` prefixes, garbage suffixes)
 /// routes live feedback to the MCP pull path — today's behavior.
-fn version_at_least(version: &str, min: &str) -> bool {
+pub(crate) fn version_at_least(version: &str, min: &str) -> bool {
     let (Ok(actual), Ok(floor)) = (
         semver::Version::parse(version.trim()),
         semver::Version::parse(min),

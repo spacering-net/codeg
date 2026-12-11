@@ -1166,9 +1166,10 @@ pub fn newest_round(
     let fallback = default_trajectory_dir();
     // Steps only: neither reader needs a model, so skip `gen_metadata`.
     let db_path = session_db_path(sessions_dir, fallback.as_deref(), session_id);
-    let (steps, _) = open_trajectory(&db_path)
+    let steps = open_trajectory(&db_path)
         .map(|conn| read_steps(&conn, &db_path))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .steps;
     let prompt = steps.iter().rposition(|step| step.user_input.is_some())?;
     let prompted_at = steps[prompt]
         .metadata
@@ -1229,9 +1230,10 @@ pub fn subagent_launches(sessions_dir: &Path, session_id: &str) -> Vec<(String, 
     }
     let fallback = default_trajectory_dir();
     let db_path = session_db_path(sessions_dir, fallback.as_deref(), session_id);
-    let (steps, _) = open_trajectory(&db_path)
+    let steps = open_trajectory(&db_path)
         .map(|conn| read_steps(&conn, &db_path))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .steps;
     steps
         .iter()
         .filter_map(|step| {
@@ -1532,14 +1534,14 @@ impl AntigravityParser {
         summary_index: Option<&SummaryIndex>,
         depth: TrajectoryRead,
     ) -> SessionParse {
-        let (steps, watermark) = read_trajectory(db_path, depth);
+        let read = read_trajectory(db_path, depth);
         let trajectory_meta = read_trajectory_metadata(db_path);
         let parent = trajectory_meta
             .as_ref()
             .and_then(TrajectoryMetadata::parent)
             .filter(|parent| parent != conversation_id);
-        let mut parsed = project_steps_in(&steps, parent.as_deref());
-        parsed.watermark = watermark;
+        let mut parsed = project_steps_in(&read.steps, Some(&read.idx), parent.as_deref());
+        parsed.watermark = read.watermark;
         parsed.parent_conversation_id = parent;
         // 优先读与该 `.db` 同目录的 `.meta` sidecar（旧 standalone server 格式），
         // 再读轨迹库自身的 `trajectory_metadata_blob`，然后查
@@ -1614,8 +1616,8 @@ impl AntigravityParser {
             let Some(db_path) = self.resolve_db(&launch.child_id) else {
                 continue;
             };
-            let (steps, _) = read_trajectory(&db_path, TrajectoryRead::Summary);
-            let child = project_steps_in(&steps, Some(parent_id));
+            let read = read_trajectory(&db_path, TrajectoryRead::Summary);
+            let child = project_steps_in(&read.steps, Some(&read.idx), Some(parent_id));
             let Some(stats) = subagent_stats(&child.turns, launch) else {
                 continue;
             };
@@ -1847,22 +1849,23 @@ pub enum TrajectoryRead {
 /// error — for the states that are normal rather than broken: the 0-byte DB a
 /// brand-new session starts as (no `steps` table yet), a file the ACP server
 /// currently holds, or a payload that fails to decode.
-pub fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> (Vec<Step>, Option<u64>) {
+pub fn read_trajectory(db_path: &Path, depth: TrajectoryRead) -> TrajectorySteps {
     let Some(conn) = open_trajectory(db_path) else {
-        return (Vec::new(), None);
+        return TrajectorySteps::default();
     };
-    let (mut steps, watermark) = read_steps(&conn, db_path);
+    let mut read = read_steps(&conn, db_path);
+    let steps = &mut read.steps;
     match depth {
-        TrajectoryRead::Full => backfill_step_models(&mut steps, &read_gen_models(&conn)),
+        TrajectoryRead::Full => backfill_step_models(steps, &read_gen_models(&conn)),
         TrajectoryRead::Summary => {
             // Its model not found from that step, the full read may still
             // find one on an earlier step: take the full read then.
-            if !backfill_last_step_model(&mut steps, &conn) {
-                backfill_step_models(&mut steps, &read_gen_models(&conn));
+            if !backfill_last_step_model(steps, &conn) {
+                backfill_step_models(steps, &read_gen_models(&conn));
             }
         }
     }
-    (steps, watermark)
+    read
 }
 
 /// The listing's half of [`backfill_step_models`]: only the step the
@@ -2036,17 +2039,31 @@ pub fn backfill_step_models(steps: &mut [Step], models: &GenModels) {
     }
 }
 
-pub fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>) {
+/// A trajectory's decodable steps, in `idx` order.
+#[derive(Default)]
+pub struct TrajectorySteps {
+    pub steps: Vec<Step>,
+    /// Each step's own `idx` row number, parallel to `steps`. An undecodable
+    /// row is skipped, so a step's position in `steps` is not its `idx`, and
+    /// `idx` is what `agy acp` names a step by (`step-<idx>`, see
+    /// [`PendingAssistant::last_step_idx`]).
+    pub idx: Vec<i64>,
+    /// Through which `idx` the published replies are covered.
+    pub watermark: Option<u64>,
+}
+
+pub fn read_steps(conn: &Connection, db_path: &Path) -> TrajectorySteps {
     let Ok(mut stmt) = conn.prepare("SELECT idx, step_payload FROM steps ORDER BY idx") else {
-        return (Vec::new(), None);
+        return TrajectorySteps::default();
     };
     let Ok(rows) = stmt.query_map([], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
     }) else {
-        return (Vec::new(), None);
+        return TrajectorySteps::default();
     };
 
     let mut steps = Vec::new();
+    let mut indices = Vec::new();
     let mut watermark = None;
     for (idx, payload) in rows.flatten() {
         match Step::decode(payload.as_slice()) {
@@ -2062,6 +2079,7 @@ pub fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>)
                     watermark = Some((idx + 1) as u64);
                 }
                 steps.push(step);
+                indices.push(idx);
             }
             // One unreadable step must not sink the conversation; the rest of
             // the trajectory still renders.
@@ -2073,7 +2091,11 @@ pub fn read_steps(conn: &Connection, db_path: &Path) -> (Vec<Step>, Option<u64>)
             }
         }
     }
-    (steps, watermark)
+    TrajectorySteps {
+        steps,
+        idx: indices,
+        watermark,
+    }
 }
 
 pub fn open_trajectory(db_path: &Path) -> Option<Connection> {
@@ -2388,6 +2410,13 @@ pub struct PendingAssistant {
     pub model: Option<String>,
     pub first_ts: Option<DateTime<Utc>>,
     pub last_ts: Option<DateTime<Utc>>,
+    /// The `idx` of the last step that put something in this turn (a reply,
+    /// a tool call or its result, a compaction). The finished turn's
+    /// `agent_message_id` is `step-<idx>`, the id `agy acp` (1.5.28+) stamps
+    /// on its message chunks and resolves a fork point by
+    /// (`_meta.jetbrains.air.fork.messageId`): it forks after the turn that
+    /// holds that step, so naming the bubble's last step keeps all of it.
+    pub last_step_idx: Option<i64>,
 }
 
 impl PendingAssistant {
@@ -2415,7 +2444,7 @@ impl PendingAssistant {
             duration_ms: None,
             model: self.model.take(),
             completed_at: self.last_ts,
-            agent_message_id: None,
+            agent_message_id: self.last_step_idx.take().map(|idx| format!("step-{idx}")),
         }
     }
 }
@@ -2432,14 +2461,24 @@ pub fn correlating_call(step: &Step) -> Option<&ChatToolCall> {
         .or_else(|| step.mcp_tool.as_ref().and_then(|t| t.tool_call.as_ref()))
 }
 
+/// Project steps read without their `idx` (a slice of a trajectory): the
+/// turns name no step ([`MessageTurn::agent_message_id`] stays `None`).
 pub fn project_steps(steps: &[Step]) -> SessionParse {
-    project_steps_in(steps, None)
+    project_steps_in(steps, None, None)
 }
 
 /// Project a trajectory into turns. `parent` is the conversation that launched
 /// this one when it is a sub-agent's: the task that parent sent it (an
 /// `agent_message` from the parent) is then the child's user turn.
-pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
+/// `step_idx` is each step's `idx` (parallel to `steps`, as
+/// [`TrajectorySteps::idx`]); with it every assistant turn is named by its
+/// last step ([`PendingAssistant::last_step_idx`]).
+pub fn project_steps_in(
+    steps: &[Step],
+    step_idx: Option<&[i64]>,
+    parent: Option<&str>,
+) -> SessionParse {
+    let step_idx = step_idx.filter(|idx| idx.len() == steps.len());
     let mut parsed = SessionParse::default();
     let mut pending = PendingAssistant::default();
     // Every sub-agent this trajectory launched, by the `invoke_subagent` call
@@ -2714,7 +2753,9 @@ pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
             });
         }
 
+        let db_idx = step_idx.map(|indices| indices[idx]);
         if let Some(planner) = step.planner_response.as_ref() {
+            pending.last_step_idx = db_idx.or(pending.last_step_idx);
             yielded = step.final_answer();
             if !planner.thinking.trim().is_empty() {
                 pending.blocks.push(ContentBlock::Thinking {
@@ -2737,6 +2778,7 @@ pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
         // A compaction (`/compact`) closes nothing and says nothing; it is
         // shown as the shared compaction card, in the turn that made it.
         if step.compacted() {
+            pending.last_step_idx = db_idx.or(pending.last_step_idx);
             pending
                 .blocks
                 .extend(compaction_blocks(format!("agy-{idx}-compaction")));
@@ -2754,6 +2796,7 @@ pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
             // it carries a tool call, in which case it IS a tool execution this
             // parser does not model.
             let Some(call) = call else { continue };
+            pending.last_step_idx = db_idx.or(pending.last_step_idx);
             if announced.insert(call.id.clone()) {
                 pending.blocks.push(tool_use_block(call));
             }
@@ -2779,6 +2822,7 @@ pub fn project_steps_in(steps: &[Step], parent: Option<&str>) -> SessionParse {
             continue;
         };
 
+        pending.last_step_idx = db_idx.or(pending.last_step_idx);
         if let Some(call) = call {
             if announced.insert(call.id.clone()) {
                 pending.blocks.push(tool_use_block(call));
@@ -5382,7 +5426,7 @@ mod tests {
         };
         write_steps(dir.path(), "test-session", &[step]);
         let parsed = project_steps(
-            &read_trajectory(&dir.path().join("test-session.db"), TrajectoryRead::Full).0,
+            &read_trajectory(&dir.path().join("test-session.db"), TrajectoryRead::Full).steps,
         );
         let blocks: Vec<&ContentBlock> = parsed.turns.iter().flat_map(|t| &t.blocks).collect();
         let name = blocks
@@ -5638,7 +5682,7 @@ mod tests {
             .join(CLI_SUBDIR)
             .join(SESSIONS_DIR_NAME)
             .join("wal-session.db");
-        let (steps, _) = read_trajectory(&cli_db, TrajectoryRead::Full);
+        let steps = read_trajectory(&cli_db, TrajectoryRead::Full).steps;
         assert_eq!(steps.len(), 1);
         assert_eq!(
             steps[0].user_input.as_ref().map(|u| u.query.as_str()),
@@ -5667,7 +5711,7 @@ mod tests {
         assert!(migrate_legacy_session_to_cli(root.path(), "placeholder-1").unwrap());
         assert_eq!(
             read_trajectory(&cli_conv.join("placeholder-1.db"), TrajectoryRead::Full)
-                .0
+                .steps
                 .len(),
             1
         );
@@ -5773,6 +5817,77 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    /// Each reply is named `step-<idx>` by its last step that shows
+    /// something, by the row's own `idx` — which an undecodable row ahead of
+    /// it puts out of step with its position — for `agy acp`'s fork point.
+    #[test]
+    fn replies_are_named_by_their_last_steps_idx() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = |at: i64, query: &str| Step {
+            metadata: Some(StepMetadata {
+                created_at: ts(at),
+                ..Default::default()
+            }),
+            user_input: Some(UserInput {
+                query: query.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let call = ChatToolCall {
+            id: "call-1".into(),
+            name: "list_dir".into(),
+            arguments_json: "{}".into(),
+        };
+        let rows: Vec<(i64, Vec<u8>)> = vec![
+            (0, user(1, "one").encode_to_vec()),
+            (1, vec![0xff, 0xff, 0xff]),
+            (2, planner(2, "first", Vec::new()).encode_to_vec()),
+            (3, user(3, "two").encode_to_vec()),
+            (4, planner(4, "", vec![call]).encode_to_vec()),
+            (5, planner(5, "second", Vec::new()).encode_to_vec()),
+            // A bookkeeping step with nothing to show names nothing.
+            (6, Step::default().encode_to_vec()),
+        ];
+        let conn = Connection::open(dir.path().join("named.db")).unwrap();
+        conn.execute(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_payload BLOB)",
+            [],
+        )
+        .unwrap();
+        for (idx, payload) in &rows {
+            conn.execute(
+                "INSERT INTO steps (idx, step_payload) VALUES (?1, ?2)",
+                rusqlite::params![idx, payload],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let read = read_trajectory(&dir.path().join("named.db"), TrajectoryRead::Full);
+        assert_eq!(read.idx, vec![0, 2, 3, 4, 5, 6]);
+        let parsed = project_steps_in(&read.steps, Some(&read.idx), None);
+        let named: Vec<(&str, Option<&str>)> = parsed
+            .turns
+            .iter()
+            .map(|turn| (turn.id.as_str(), turn.agent_message_id.as_deref()))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                ("agy-0-user", None),
+                ("agy-0", Some("step-2")),
+                ("agy-2-user", None),
+                ("agy-1", Some("step-5")),
+            ]
+        );
+        // Steps read without their `idx` name nothing.
+        assert!(project_steps(&read.steps)
+            .turns
+            .iter()
+            .all(|turn| turn.agent_message_id.is_none()));
     }
 
     fn write_parent_reference(dir: &Path, session_id: &str, parent: &str) {

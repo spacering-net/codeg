@@ -1717,6 +1717,7 @@ dependencies = [
  "codeg-base",
  "codeg-protocol",
  "dirs 6.0.0",
+ "flate2",
  "insta",
  "jsonc-parser",
  "percent-encoding",
