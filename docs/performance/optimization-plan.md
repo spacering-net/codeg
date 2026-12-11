@@ -641,10 +641,14 @@ in `docs/performance/measurements.md`.
   connects first and rolls back on failure. Persisted conversations still
   resume on open. Delegation completed-result cache 512 MB → 64 MB; spawn-lock map
   pruned past 4,096 entries; token-usage sync parses 2 transcripts at a time.
-- **CPU/GPU:** terminal caret blinks only in the focused, visible terminal;
-  live turn stats and running chips share the existing 1 Hz clock instead of
-  owning a timer each; event broadcast capacities 4096 → 1024; Claude tool
-  results are capped at 256K chars when parsed.
+- **CPU/GPU:** terminal caret blinks only in the focused, visible terminal and
+  only the visible terminal mounts an xterm renderer; live turn stats and
+  running chips share the existing 1 Hz clock instead of owning a timer each;
+  event broadcast capacities 4096 → 1024; Claude tool results are capped at
+  256K chars when parsed.
+- **Base process:** glibc `MALLOC_ARENA_MAX=4` + tokio
+  `TOKIO_WORKER_THREADS=4` are set before the webview and children start;
+  SQLite pool 5 → 3 with a 4 MiB cache; the global summary cache is bounded.
 
 Still open from the plan: tiered hydration for hidden tabs, parser-level
 turn indexing, event coalescing, extension-context dedupe, interactive

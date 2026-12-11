@@ -9,8 +9,9 @@ commits between that snapshot and this branch are extension features and do not
 touch the agent/UI paths measured here.
 **Tool:** `bench/perf/measure.py`; release vs release, quiet host, medians.
 
-**Bottom line:** a fresh idle workspace drops from **674 MiB to 564 MiB PSS**
-and **1036 MiB to 931 MiB cgroup**, with **zero agents** (was one, 202 MiB).
+**Bottom line:** a fresh idle workspace drops from **674 MiB to ~545–559 MiB
+PSS** and **1036 MiB to ~741–1016 MiB cgroup** (run-to-run page-cache
+variance), with **zero agents** (was one, 202 MiB).
 The modeled 5-session case falls from ~5 GB to **~0.9–1.0 GiB PSS with one
 active agent, and ~0.6 GiB with none active**. Long Claude sessions now compact
 at 80k tokens; predicted-next-prompt is off; hidden extension context is capped
@@ -20,8 +21,8 @@ at 8 KiB per prompt.
 
 | Scenario | Before | After | Change |
 | --- | --- | --- | --- |
-| Fresh idle, nothing touched (PSS) | 674 MiB | **565–578 MiB** (3 × 45 s runs) | **−96 to −109 MiB (−14–16 %)** |
-| Fresh idle cgroup | 1036 MiB | **711–982 MiB** (run-to-run shmem/page-cache) | **−54 to −325 MiB; last run under 1 GiB** |
+| Fresh idle, nothing touched (PSS) | 674 MiB | **544–578 MiB** (5 × 45 s runs; latest 544–559) | **−96 to −130 MiB (−14–19 %)** |
+| Fresh idle cgroup | 1036 MiB | **741–1016 MiB** (run-to-run shmem/page-cache) | **−20 to −295 MiB; several runs under 1 GiB** |
 | Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
 | Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 97–100 % busy, 7.8 wakeups/s, 2.5–3.0 % CPU | unchanged / slightly worse CPU from the newer main |
 | 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.9–1.0 GiB PSS / ~1.0–1.3 GiB cgroup / 1 agent** | ~−75–80 % |
@@ -94,6 +95,13 @@ not spend your Claude tokens, so it is not claimed here.
   prompt** (was up to 32 KiB per extension with no aggregate cap).
 - Claude tool results are capped at 256K chars when parsed (the full text stays
   in the agent's own transcript).
+- Base-process trims: glibc `MALLOC_ARENA_MAX=4` and tokio
+  `TOKIO_WORKER_THREADS=4` are set before the webview/children start; the
+  SQLite pool is 3 connections with a 4 MiB cache (was 5 × 8 MiB); the global
+  session-summary cache is capped at 2,048 entries.
+- Terminal tiered hydration: only the visible terminal owns an xterm renderer;
+  hidden terminal tabs release their DOM/scrollback and reattach on switch
+  (the PTY stays in the backend).
 
 ## Verification
 

@@ -10,6 +10,22 @@
 #![cfg_attr(debug_assertions, allow(linker_messages))]
 
 fn main() {
+    // Bound allocator/runtime fan-out before the first thread and the webview
+    // exist. A 20-core host otherwise gives glibc up to 8 arenas per core and
+    // tokio one worker per core; a desktop app with a handful of I/O-bound
+    // tasks does not need either, and the extra arenas/workers are resident
+    // memory in the app AND inherited by every WebKit/agent child. Respect an
+    // operator's explicit values.
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+            std::env::set_var("MALLOC_ARENA_MAX", "4");
+        }
+    }
+    if std::env::var_os("TOKIO_WORKER_THREADS").is_none() {
+        std::env::set_var("TOKIO_WORKER_THREADS", "4");
+    }
+
     // When called as a git credential helper, handle it immediately and exit.
     // This avoids starting the full Tauri GUI runtime.
     if std::env::args().any(|a| a == "--credential-helper") {
