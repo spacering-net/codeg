@@ -68,7 +68,7 @@ npm run build                       # writes the package into dist/
 codeg-cli extension validate dist   # fix every error it reports
 codeg-cli extension dev dist --no-follow   # load into the running Codeg (asks consent; see §13)
 codeg-cli extension logs dev:acme.my-board # read the process's log
-codeg-cli extension unlink acme.my-board   # when done: remove the link (see §13)
+codeg-cli extension unlink acme.my-board   # when done; install first if the user will use it (§13 step 7)
 ```
 
 - Templates: `panel` (default: a declarative panel answered by the process),
@@ -470,7 +470,7 @@ void main()
   `Select`, `Checkbox`, `Switch`, `RadioGroup`, `Tabs`, `Card` with
   `CardHeader` / `CardTitle` / `CardContent` (they hold the padding),
   `Badge`, `Table`, `Dialog`, `DropdownMenu`, `Popover`, `Tooltip`,
-  `Progress`, `Skeleton`, `Empty`, … (props:
+  `Progress`, `Skeleton`, `Empty`, … — no `Alert` (props:
   `node_modules/@spacering-net/codeg-extension/dist/ui/components/<name>.d.ts`);
   `Markdown` from `@spacering-net/codeg-extension/ui/markdown`. Never a
   native `<select>` (the operating system draws its menu) or hand-styled
@@ -654,9 +654,23 @@ state; the same `kind` and `id` replaces it) and removes it with
 6. **Look at the UI** you made in Codeg: the panel in a narrow workspace tab
    and wide, a dropdown or dialog opened, light and dark. When you cannot
    see it (no screenshots), say so and ask the user to look.
-7. **Unlink when done:** `codeg-cli extension unlink <id>`; then
-   `codeg-cli extension list` shows no `dev:<id>` row and the installed
-   `<id>` (if any) no longer `paused`. Keep the link only when the user asks.
+7. **Leave it the way the user will use it.** A `dev` link is for testing
+   only: it is gone when Codeg restarts, and `dev:<id>` keeps its own
+   storage, settings and secrets (what was saved while testing does not
+   carry over to an installed copy).
+   - The user wants to use the extension (they asked you to build one for
+     them): install the package —
+     `codeg-cli extension install /absolute/path/to/dist`, which shows its
+     own preview to agree to (`--yes` only with the user's go-ahead, as for
+     `dev`) — and once it is installed, unlink. Tell them what was saved
+     while testing (storage, settings, secrets) stayed with the link.
+   - Otherwise (a change to an extension they install elsewhere, or one to
+     publish): just unlink. Not sure which: ask.
+
+   Unlink with `codeg-cli extension unlink <id>`; then
+   `codeg-cli extension list` shows no `dev:<id>` row, and `<id>` (if
+   installed) no longer `paused` (normally `active`). Keep the link only
+   when the user asks.
 
 Common failures: `Needs Node.js …` (no Node 20+ on the backend); a
 `required` setting with no value; a handler that never runs (not declared,
@@ -690,7 +704,8 @@ capabilities and the hook rule: `runHook`, `emit`, `invokeCommand`,
 `requestPanel`, `callTool`, `requestContrib`, `setSettings`; `mock(method,
 value)` for host methods (storage, settings and secrets work in memory);
 `calls`, `assertCalled`, `assertNotCalled`; `statusBar`, `panelPosts`,
-`logs`. Add `vitest` and a `"test": "vitest run"` script.
+`logs`. Add vitest with `npm install -D vitest` and a
+`"test": "vitest run"` script.
 
 ## 15. Declarative contributions (no process)
 
@@ -756,8 +771,9 @@ value)` for host methods (storage, settings and secrets work in memory);
       dialog opened (§13 step 6) — or you told the user it is unchecked.
 - [ ] Tests (`createTestHost`) cover the hooks and handlers you wrote, and
       `npm test` passes.
-- [ ] The development link is gone (`codeg-cli extension unlink <id>`, then
-      `codeg-cli extension list`), unless the user asked to keep it.
+- [ ] Left the way the user will use it (§13 step 7): installed when they
+      want to use it, and the development link gone (`codeg-cli extension
+      list`), unless they asked to keep it.
 - [ ] `codeg` in the manifest is `>=0.54.0` or higher, never copied from an
       older example.
 - [ ] For a release: `version` bumped in `codeg-extension.json` and
