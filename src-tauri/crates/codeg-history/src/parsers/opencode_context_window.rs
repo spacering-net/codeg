@@ -177,8 +177,9 @@ impl ModelLimitSources {
     /// `models-dev:v7:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9`).
     /// `<N>` moves with the cached shape: v2 through 2.2.x, v4 by 2.4.3, v5 in
     /// 2.4.6–2.5.0, v7 in 2.5.1. Every version writes only its own key and
-    /// leaves the others in place, so the newest key present is the catalog
-    /// the latest OpenCode that ran cached; [`index_cached_catalog`] reads
+    /// leaves the others in place, so the newest key present is read: the
+    /// catalog of the newest OpenCode that ran here (an older one run since
+    /// refreshes only its own, older key). [`index_cached_catalog`] reads
     /// every shape.
     pub fn database_catalog_keys(&self) -> Vec<String> {
         const DEFAULT_SOURCE: &str = "https://models.opencode.ai";
@@ -563,7 +564,8 @@ pub async fn database_catalog(
 /// `{"updatedAt", "digest", "body"}`, `body` the catalog's raw JSON text;
 /// since 2.4.6 `{"updatedAt", "digest", "version", "base", "dateCosts"}`,
 /// `base` the base64 of the gzipped JSON of its normalized provider list
-/// (`gzipJson(snapshots)`), `[{info: {id}, models: [{id, limit: {context}}]}]`.
+/// (`gzipJson(snapshots)`), `[{info: {id}, models: [{id, limit: {context}}],
+/// speeds?: [...]}]`.
 /// `None` for a value in neither shape.
 fn index_cached_catalog(cached: &Value) -> Option<ContextIndex> {
     if let Some(base) = cached.get("base").and_then(Value::as_str) {
@@ -583,17 +585,19 @@ fn index_cached_catalog(cached: &Value) -> Option<ContextIndex> {
                 continue;
             };
             let windows = index.entry(provider.to_string()).or_default();
-            for model in snapshot
-                .get("models")
-                .and_then(Value::as_array)
+            // `speeds` (a provider with service tiers, 2.5.0+) repeats the
+            // base models and adds one per tier (`gpt-5.5-pro-flex`), with
+            // its base model's limit.
+            for model in ["models", "speeds"]
                 .into_iter()
+                .filter_map(|list| snapshot.get(list).and_then(Value::as_array))
                 .flatten()
             {
                 let Some(id) = model.get("id").and_then(Value::as_str) else {
                     continue;
                 };
                 let window = model.pointer("/limit/context").and_then(token_count);
-                windows.insert(id.to_string(), window);
+                windows.entry(id.to_string()).or_insert(window);
             }
         }
         return Some(index);
@@ -909,6 +913,41 @@ mod tests {
             Some(Some(123_457))
         );
         assert_eq!(catalog_entry(&index, "probeprov", "other"), None);
+
+        // A service tier is listed only under `speeds`.
+        let snapshots = serde_json::json!([{
+            "info": { "id": "openai" },
+            "models": [{ "id": "gpt-5.5-pro", "limit": { "context": 1_050_000 } }],
+            "speeds": [
+                { "id": "gpt-5.5-pro", "limit": { "context": 1_050_000 } },
+                {
+                    "id": "gpt-5.5-pro-flex",
+                    "limit": { "context": 1_050_000 },
+                    "experimental": { "speed": { "base": "gpt-5.5-pro", "id": "flex" } }
+                }
+            ]
+        }]);
+        let gzipped = {
+            use std::io::Write as _;
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder
+                .write_all(snapshots.to_string().as_bytes())
+                .expect("gzip");
+            encoder.finish().expect("gzip")
+        };
+        let tiers = serde_json::json!({
+            "base": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, gzipped)
+        });
+        let index = index_cached_catalog(&tiers).expect("a provider with tiers");
+        assert_eq!(
+            catalog_entry(&index, "openai", "gpt-5.5-pro-flex"),
+            Some(Some(1_050_000))
+        );
+        assert_eq!(
+            catalog_entry(&index, "openai", "gpt-5.5-pro"),
+            Some(Some(1_050_000))
+        );
 
         let body: Value = serde_json::json!({
             "updatedAt": 1_793_110_332_245_i64,
