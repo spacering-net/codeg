@@ -9644,9 +9644,11 @@ mod tests {
                 ("assistant", "<Bash>".to_string()),
                 ("user", "STEER_NOTE also check the tests".to_string()),
                 ("assistant", "<Bash>".to_string()),
+                ("assistant", "done".to_string()),
             ]
         );
-        // Each call keeps its own result: the command's output, and the refusal.
+        // Each call keeps its own result: the command's output, and the
+        // refusal; the reply after the refusal is a turn of its own.
         let result_of = |turn: &MessageTurn, id: &str| {
             turn.blocks.iter().any(|b| {
                 matches!(
@@ -9657,10 +9659,6 @@ mod tests {
         };
         assert!(result_of(&detail.turns[1], "toolu_3cbe"));
         assert!(result_of(&detail.turns[3], "toolu_c691"));
-        assert!(detail.turns[3]
-            .blocks
-            .iter()
-            .any(|b| matches!(b, ContentBlock::Text { text } if text == "done")));
     }
 
     /// The shape of #893: a background task's notification starts a turn

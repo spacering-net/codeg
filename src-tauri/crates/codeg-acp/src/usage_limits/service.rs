@@ -106,8 +106,11 @@ pub(in crate::usage_limits) struct Entry {
     listed: bool,
     /// When the running read started.
     fetch_started: Option<DateTime<Utc>>,
-    /// When a session of this login last reported, changed figures or not.
-    passive_at: Option<DateTime<Utc>>,
+    /// When a session of this login last reported each window, changed
+    /// figures or not, by window id: a read that was out meanwhile folds back
+    /// only those (`apply_attempt`), not every window it would otherwise
+    /// replace.
+    passive_windows: HashMap<String, DateTime<Utc>>,
     /// Rises each time the location comes back from Off: a read started
     /// before that is not applied after it.
     listing: u64,
@@ -150,7 +153,7 @@ impl Entry {
             target: found.target,
             listed: true,
             fetch_started: None,
-            passive_at: None,
+            passive_windows: HashMap::new(),
             listing: 0,
             extension_accounts: Vec::new(),
         }
@@ -165,7 +168,7 @@ impl Entry {
         self.report.account_label = None;
         self.report.plan_label = None;
         self.report.rejections.clear();
-        self.passive_at = None;
+        self.passive_windows.clear();
         self.fingerprint = None;
         self.extension_accounts.clear();
     }
@@ -628,17 +631,34 @@ fn apply_attempt(
     }
     match attempt.result {
         Ok(mut fetched) => {
-            // A session reported while the read was out: its figures are
-            // newer than the answer's. Fold them back in — same period only
-            // rises, a later period wins — rather than let the answer erase
-            // them.
-            let reported_since = match (entry.passive_at, started) {
-                (Some(live), Some(started)) => live >= started,
-                _ => false,
-            };
-            if reported_since {
+            // A session reported while the read was out: the windows it
+            // named are newer than the answer's. Fold those back in — same
+            // period only rises, a later period wins — rather than let the
+            // answer erase them. Only those: every other window of the
+            // previous figures is older than the answer (a spend figure with
+            // no reset would otherwise replace the fresh one). A model's
+            // weekly window takes the answer's id for that model, which the
+            // session may have named differently (`quota_window_for_report`).
+            if let Some(started) = started {
                 if let Some(previous) = entry.report.state.figures() {
-                    for window in previous.windows.clone() {
+                    for mut window in previous.windows.clone() {
+                        let reported = entry
+                            .passive_windows
+                            .get(&window.id)
+                            .is_some_and(|at| *at >= started);
+                        if !reported {
+                            continue;
+                        }
+                        if !window.model_scope.is_empty() {
+                            if let Some(known) = fetched.figures.windows.iter().find(|known| {
+                                known.id.starts_with("weekly_model:")
+                                    && known.model_scope == window.model_scope
+                            }) {
+                                window.id = known.id.clone();
+                                window.label = known.label.clone();
+                                window.scope_label = known.scope_label.clone();
+                            }
+                        }
                         merge_window(&mut fetched.figures, window, now);
                     }
                 }
@@ -774,7 +794,7 @@ fn apply_passive(
         (Some(known), Some(session)) if known == session => {}
         _ => return rejected,
     }
-    entry.passive_at = Some(now);
+    entry.passive_windows.insert(window.id.clone(), now);
     let changed = match &mut entry.report.state {
         UsageState::Available(figures) => merge_window(figures, window, now),
         UsageState::Unavailable { last, .. } => {
@@ -1101,7 +1121,9 @@ pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &
         let now = Utc::now();
         let mut changed = false;
         for window in windows {
-            let window = same_model_window(&state, binding, window);
+            let Some(window) = quota_window_for_report(&state, binding, window, now) else {
+                continue;
+            };
             changed |= apply_passive(&mut state, binding, window, None, now);
         }
         changed
@@ -1111,34 +1133,51 @@ pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &
     }
 }
 
-/// The snapshot names a model's weekly window by its display name only. The
-/// usage endpoint can name the same window by an id (`limits[].scope.model.id`),
-/// which [`sources::claude::parse_usage`] prefers, so a window the report
-/// already holds for that model keeps its id and label instead of a second row
-/// appearing beside it.
-fn same_model_window(
+/// A `quota/status_update` window as the report should take it, or `None`
+/// when it would only set the report back.
+///
+/// * The snapshot names a model's weekly window by its display name only. The
+///   usage endpoint can name the same window by an id
+///   (`limits[].scope.model.id`), which [`sources::claude::parse_usage`]
+///   prefers, so a window the report already holds for that model keeps its
+///   id and label instead of a second row appearing beside it.
+/// * The adapter re-sends its last good usage read with every changed
+///   snapshot, so a window can come back older than the report's own read. A
+///   window with no reset names no period to compare (`merge_window` takes it
+///   as it is): it is skipped while the report's window has a reset still
+///   ahead, or shows more.
+fn quota_window_for_report(
     state: &State,
     binding: &PassiveBinding,
     mut window: super::model::UsageWindow,
-) -> super::model::UsageWindow {
-    if window.model_scope.is_empty() {
-        return window;
-    }
-    let known = state
+    now: DateTime<Utc>,
+) -> Option<super::model::UsageWindow> {
+    let figures = state
         .entries
         .get(&binding.report_id)
-        .and_then(|entry| entry.report.state.figures())
-        .and_then(|figures| {
+        .and_then(|entry| entry.report.state.figures());
+    if !window.model_scope.is_empty() {
+        let known = figures.and_then(|figures| {
             figures.windows.iter().find(|known| {
                 known.id.starts_with("weekly_model:") && known.model_scope == window.model_scope
             })
         });
-    if let Some(known) = known {
-        window.id = known.id.clone();
-        window.label = known.label.clone();
-        window.scope_label = known.scope_label.clone();
+        if let Some(known) = known {
+            window.id = known.id.clone();
+            window.label = known.label.clone();
+            window.scope_label = known.scope_label.clone();
+        }
     }
-    window
+    if window.resets_at.is_none() {
+        let known = figures.and_then(|figures| figures.windows.iter().find(|w| w.id == window.id));
+        if known.is_some_and(|known| {
+            known.resets_at.is_some_and(|reset| reset > now)
+                || known.used_percent > window.used_percent
+        }) {
+            return None;
+        }
+    }
+    Some(window)
 }
 
 /// A Codex location as discovery finds it, for the tests of other modules
@@ -1568,7 +1607,7 @@ mod tests {
              "meters": [{"meterId": "seven_day", "usedPercent": 5}]}
         ]});
         for window in sources::claude::quota_windows(&snapshot) {
-            let window = same_model_window(&state, &binding, window);
+            let window = quota_window_for_report(&state, &binding, window, at(100)).unwrap();
             assert!(apply_passive(&mut state, &binding, window, None, at(100)));
         }
         let entry = &state.entries["claude:1"];
@@ -1584,6 +1623,121 @@ mod tests {
         assert_eq!(fable[0].used_percent, 35.5);
         // A model the report had no window for is added under its own id.
         assert!(windows.iter().any(|w| w.id == "weekly_model:haiku"));
+    }
+
+    /// The adapter re-sends its last good usage read with every changed
+    /// snapshot. A window there with no reset (a model's 0 % before its week
+    /// starts) must not wipe the report's newer figure and reset.
+    #[test]
+    fn a_resent_quota_window_without_a_reset_does_not_set_the_report_back() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        if let UsageState::Available(figures) = &mut entry.report.state {
+            figures.windows.push(UsageWindow {
+                id: "weekly_model:fable".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable".into(),
+                scope_label: Some("Fable".into()),
+                used_percent: 62.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let stale = sources::claude::quota_windows(&serde_json::json!({"pools": [
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 0}]}
+        ]}));
+        assert_eq!(stale.len(), 1);
+        assert!(quota_window_for_report(&state, &binding, stale[0].clone(), at(100)).is_none());
+        // A window the report does not have yet is taken, reset or not.
+        let fresh = sources::claude::quota_windows(&serde_json::json!({"pools": [
+            {"poolId": "seven_day_haiku", "label": "Haiku weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 0}]}
+        ]}));
+        assert!(quota_window_for_report(&state, &binding, fresh[0].clone(), at(100)).is_some());
+        // Once the report's week is over, the reading stands.
+        assert!(quota_window_for_report(&state, &binding, stale[0].clone(), at(9000)).is_none());
+        let mut lower = stale[0].clone();
+        lower.used_percent = 70.0;
+        assert!(quota_window_for_report(&state, &binding, lower, at(9000)).is_some());
+    }
+
+    /// A read that was out while a session reported folds back only the
+    /// windows the session named: the previous spend figure (no reset) does
+    /// not replace the fresh one, and a model window the session named by its
+    /// display name lands on the answer's own row for that model.
+    #[test]
+    fn an_overlapping_read_folds_back_only_the_windows_a_session_named() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        let spend = |used: f64| UsageWindow {
+            id: "monthly_spend".into(),
+            kind: WindowKind::Monthly,
+            label: "Monthly spend".into(),
+            scope_label: None,
+            used_percent: used,
+            resets_at: None,
+            duration_mins: Some(43_200),
+            model_scope: Vec::new(),
+        };
+        let mut first = ok(Some("acc"), 40.0);
+        if let Ok(fetched) = &mut first.result {
+            fetched.figures.windows.push(spend(10.0));
+        }
+        apply_attempt(&mut entry, first, &settings, at(0));
+        entry.fetch_started = Some(at(100));
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let snapshot = serde_json::json!({"pools": [
+            {"poolId": "plan", "label": "Plan usage", "state": "available",
+             "meters": [{"meterId": "five_hour", "usedPercent": 55,
+                         "resetsAt": at(3600).to_rfc3339()}]},
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 30,
+                         "resetsAt": at(7200).to_rfc3339()}]}
+        ]});
+        for window in sources::claude::quota_windows(&snapshot) {
+            let window = quota_window_for_report(&state, &binding, window, at(110)).unwrap();
+            assert!(apply_passive(&mut state, &binding, window, None, at(110)));
+        }
+        let entry = state.entries.get_mut("claude:1").unwrap();
+        // The answer, taken before the snapshot: more spent, and the Fable row
+        // under the id the endpoint gives it.
+        let mut answer = ok(Some("acc"), 50.0);
+        if let Ok(fetched) = &mut answer.result {
+            fetched.figures.windows.push(spend(25.0));
+            fetched.figures.windows.push(UsageWindow {
+                id: "weekly_model:claude_fable_5".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable 5".into(),
+                scope_label: Some("Fable 5".into()),
+                used_percent: 20.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        apply_attempt(entry, answer, &settings, at(120));
+        let windows = &entry.report.state.figures().unwrap().windows;
+        let by_id = |id: &str| windows.iter().find(|w| w.id == id).map(|w| w.used_percent);
+        assert_eq!(by_id("five_hour"), Some(55.0));
+        assert_eq!(by_id("monthly_spend"), Some(25.0));
+        assert_eq!(by_id("weekly_model:claude_fable_5"), Some(30.0));
+        assert_eq!(by_id("weekly_model:fable"), None);
     }
 
     #[test]

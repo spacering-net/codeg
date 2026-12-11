@@ -4083,8 +4083,9 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //   * #1758 makes a quiet `_session/read` poll cheap; codeg does
             //     not use `_session/read` (see 0.114.0).
             //
-            // 0.116.0 (2026-12-08) and 0.117.0 (2026-12-10) move to the Claude
-            // Agent SDK 0.3.341 (Claude Code 2.1.341) and ACP SDK 2.14.0;
+            // 0.116.0 (2026-12-08) keeps the Claude Agent SDK 0.3.337 and moves
+            // to ACP SDK 2.13.2; 0.117.0 (2026-12-10) moves to the Claude Agent
+            // SDK 0.3.341 (Claude Code 2.1.341) and ACP SDK 2.14.0.
             // `engines.node` stays ">=22". Measured over stdio with codeg's
             // client capabilities against a local fake Anthropic API, 0.115.1
             // and 0.117.0 side by side: `session/new`, two prompts,
