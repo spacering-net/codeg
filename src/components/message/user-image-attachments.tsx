@@ -6,11 +6,27 @@ import { Download } from "lucide-react"
 import { useTranslations } from "next-intl"
 import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { useImageDataUrl } from "@/lib/use-image-data-url"
 import { ImageActions, useImageActions } from "./image-actions"
 
 interface UserImageAttachmentsProps {
   images: UserImageDisplay[]
   className?: string
+}
+
+/** One thumbnail: its `data:` URL is memoized, not rebuilt per render. */
+function UserImageThumb({ image }: { image: UserImageDisplay }) {
+  const src = useImageDataUrl(image)
+  return (
+    <Image
+      src={src}
+      alt={image.name}
+      width={56}
+      height={56}
+      unoptimized
+      className="h-14 w-14 object-cover"
+    />
+  )
 }
 
 export function UserImageAttachments({
@@ -20,13 +36,14 @@ export function UserImageAttachments({
   const t = useTranslations("Folder.chat.messageList")
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
   const { canCopy, copy, download } = useImageActions()
-
-  if (images.length === 0) return null
-
+  // Hooks run unconditionally, before the empty-render early return.
   const previewImage =
     previewIndex !== null && previewIndex < images.length
       ? images[previewIndex]
       : null
+  const previewSrc = useImageDataUrl(previewImage)
+
+  if (images.length === 0) return null
 
   return (
     <div className={className}>
@@ -42,14 +59,7 @@ export function UserImageAttachments({
               onClick={() => setPreviewIndex(index)}
               className="block cursor-pointer transition-opacity hover:opacity-80"
             >
-              <Image
-                src={`data:${image.mime_type};base64,${image.data}`}
-                alt={image.name}
-                width={56}
-                height={56}
-                unoptimized
-                className="h-14 w-14 object-cover"
-              />
+              <UserImageThumb image={image} />
             </button>
             <button
               type="button"
@@ -67,11 +77,7 @@ export function UserImageAttachments({
         ))}
       </div>
       <ImagePreviewDialog
-        src={
-          previewImage
-            ? `data:${previewImage.mime_type};base64,${previewImage.data}`
-            : ""
-        }
+        src={previewSrc}
         alt={previewImage?.name ?? ""}
         open={previewImage !== null}
         onOpenChange={(open) => {

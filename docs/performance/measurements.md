@@ -11,8 +11,8 @@ touch the agent/UI paths measured here.
 
 **Bottom line:** a fresh idle workspace drops from **674 MiB to ~473–484 MiB
 PSS** and **1036 MiB to ~408–501 MiB cgroup**, with **zero agents** (was one, 202 MiB).
-The modeled 5-session case falls from ~5 GB to **~0.7–0.75 GiB PSS with one
-active agent, and ~0.5 GiB with none active**. Long Claude sessions now compact
+The modeled 5-session case falls from ~5 GB to **~0.8 GiB PSS with one
+active agent (measured end-to-end below), and ~0.5 GiB with none active**. Long Claude sessions now compact
 at 80k tokens; predicted-next-prompt is off; hidden extension context is capped
 at 8 KiB per prompt.
 
@@ -24,9 +24,9 @@ at 8 KiB per prompt.
 | Fresh idle cgroup | 1036 MiB | **408–501 MiB** (DMA-BUF off; latest 501) | **−535 to −628 MiB (−52–61 %)** |
 | Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
 | Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 0–100 % busy depending on whether the window is painting; latest 0 % (PASS) | idle render removed when not painting; CPU 2.0–3.0 % from the newer main |
-| 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.7–0.75 GiB PSS / ~0.7–0.85 GiB cgroup / 1 agent** | ~−85 % |
+| 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.8 GiB PSS / ~1.0–1.2 GiB cgroup / 1 agent** | ~−80 % |
 | 5 open sessions, none active > 5 min (modeled) | ~5 GB observed | **~0.5 GiB PSS / ~0.4–0.5 GiB cgroup / 0 agents** | idle well under 1 GiB |
-| 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~0.8–0.9 GiB PSS / ~0.7–1.0 GiB cgroup / 1 agent + busy** | ~−70 % PSS |
+| 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~0.8–1.2 GiB PSS / ~1.0–1.4 GiB cgroup / 1–3 active** | ~−60–70 % PSS |
 | 15 drafts opened, none sent (modeled) | 15 × ~250 MiB = ~3.75 GiB PSS (15 agents) | **~0.5 GiB PSS, 0 agents** | ~−3 GiB |
 | 3 sessions streaming (modeled) | UI 845 MiB + 3 × ~250 MiB = ~1.6 GiB PSS | **UI ≤ 600 MiB + 3 × ~250 MiB = ~1.4 GiB** | lower timer/terminal GPU |
 
@@ -108,6 +108,25 @@ not spend your Claude tokens, so it is not claimed here.
   339 → 245 MiB PSS, GPU memory 188 → 0 MiB, cgroup 938 → 408 MiB, total PSS
   539 → 473 MiB. The non-DMA-BUF path is a supported WebKit fallback; the
   opt-in restores the DMA-BUF path if it is known good/faster on a machine.
+
+## Real Codeg + Claude turn (project copy)
+
+An end-to-end run of the final Linux build against a **copy** of a small project
+(`/tmp/codeg-e2e-project`, never the original), driven through `codeg-cli` into
+a running Codeg desktop instance:
+
+- A tool-using prompt completed in ~44 s; the ACP log shows
+  `spawn → initialize → session/new → turn_complete → disconnect`.
+- With **one active Claude agent**: app 217 MiB, WebKit 264 MiB,
+  agents 318 MiB (`claude` 226 + `node` 88 + `codeg-mcp` 3), **total 799 MiB
+  PSS**, cgroup 1072 MiB, GPU 2.3 MiB / 0 %. (One active agent is the
+  under-1-GiB-PSS case; cgroup is ~1.07 GiB.)
+- The request shape is **38.9 KB ≈ 9.7K tokens** before any message: system
+  7.0 KB and tools 31.9 KB. A tool-using turn made three API requests; each
+  request reused the previous one as its cache base. This is the per-request
+  floor both Codeg and T3 pay.
+- The original project was not modified. The test instance and data dir are
+  disposable (`/tmp/codeg-e2e-data`).
 
 ## Verification
 

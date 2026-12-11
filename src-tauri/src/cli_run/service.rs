@@ -68,10 +68,10 @@ const MAX_RESERVATIONS: usize = 1000;
 
 /// How long, and how many, settled runs are kept for a CLI to collect.
 const RESULT_RETENTION: Duration = Duration::from_secs(30 * 60);
-const MAX_SETTLED_RUNS: usize = 200;
+const MAX_SETTLED_RUNS: usize = 64;
 
 /// Events kept per run; older ones are dropped and a late reader gets `gap`.
-const MAX_EVENTS_PER_RUN: usize = 10_000;
+const MAX_EVENTS_PER_RUN: usize = 4_000;
 
 /// Longest a poll waits for something new.
 const MAX_POLL_WAIT: Duration = Duration::from_secs(25);

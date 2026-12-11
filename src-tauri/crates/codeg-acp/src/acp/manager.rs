@@ -82,6 +82,23 @@ const SIGKILL_SETTLE: Duration = Duration::from_millis(200);
 /// `strong_count > 1` is exactly "keep".
 const SPAWN_LOCK_PRUNE_THRESHOLD: usize = 4096;
 
+/// Default ceiling on live ACP connections (each one owns an agent process
+/// tree). The frontend keeps only one tab warm; this bounds the background
+/// spawners — work tasks, automations, personal-agent dispatch, delegation and
+/// CLI runs — that can start connections without a user click. Before a new
+/// spawn the manager releases the oldest idle connections that carry no work a
+/// teardown would destroy. `0` disables the cap.
+const DEFAULT_MAX_LIVE_SESSIONS: usize = 6;
+
+/// `CODEG_ACP_MAX_LIVE_SESSIONS`, or [`DEFAULT_MAX_LIVE_SESSIONS`]. Unparseable
+/// values fall back to the default; `0` means no cap.
+fn max_live_sessions_from_env() -> usize {
+    std::env::var("CODEG_ACP_MAX_LIVE_SESSIONS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .unwrap_or(DEFAULT_MAX_LIVE_SESSIONS)
+}
+
 /// Why [`ConnectionManager::send_prompt_gated`] did not queue a prompt.
 #[derive(Debug)]
 enum SendGateError {
@@ -1191,6 +1208,56 @@ impl ConnectionManager {
         .await
     }
 
+    /// Make room for one more live connection under `cap`, by releasing the
+    /// oldest idle connections. A connection is a candidate only when it is
+    /// `Connected` and carries nothing a teardown would destroy (the same gate
+    /// as the idle sweep); busy work is never evicted, and when nothing can be
+    /// released the caller still spawns — the cap is a memory guard, not a
+    /// denial of service.
+    async fn enforce_live_session_cap(&self, cap: usize) {
+        if cap == 0 {
+            return;
+        }
+        let now = chrono::Utc::now();
+        let mut victims: Vec<(chrono::DateTime<chrono::Utc>, String)> = {
+            let connections = self.connections.lock().await;
+            let mut candidates = Vec::new();
+            for (id, conn) in connections.iter() {
+                let Ok(state) = conn.state.try_read() else {
+                    continue;
+                };
+                if state.status != ConnectionStatus::Connected {
+                    continue;
+                }
+                if teardown_blocker(&state, now, |child| connections.contains_key(child))
+                    .is_some()
+                {
+                    continue;
+                }
+                candidates.push((state.last_activity_at, id.clone()));
+            }
+            candidates
+        };
+        let live = victims.len();
+        if live < cap {
+            return;
+        }
+        victims.sort_by_key(|(activity, _)| *activity);
+        // We are about to add one: free `live - cap + 1`.
+        for (_, id) in victims.into_iter().take(live - cap + 1) {
+            match self.release_idle(&id, now).await {
+                Ok(true) => tracing::info!(
+                    target: "codeg_lib::acp::manager",
+                    "[ACP] live cap {}: released idle connection={}",
+                    cap,
+                    id
+                ),
+                Ok(false) => {}
+                Err(_) => {}
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn spawn_agent_seeded(
         &self,
@@ -1269,6 +1336,12 @@ impl ConnectionManager {
                 reused: true,
             });
         }
+
+        // Bound the live process trees before starting another one. This runs
+        // after the reuse check so a resumed session's own live connection is
+        // never evicted for itself; it only reaps other idle trees.
+        self.enforce_live_session_cap(max_live_sessions_from_env())
+            .await;
 
         // Extension seam (§7.2): a real launch for a session asks the
         // extensions here — after the reuse check, before the agent is built.
@@ -11206,6 +11279,56 @@ mod tests {
         assert!(
             mgr.connections.lock().await.get("stale").is_none(),
             "Idle connection must be removed after sweep"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_cap_releases_only_the_oldest_idle_connection() {
+        let mgr = ConnectionManager::new();
+        for (id, dir) in [("old", "/tmp/old"), ("fresh", "/tmp/fresh")] {
+            insert_fake_connection(
+                &mgr,
+                id,
+                AgentType::ClaudeCode,
+                Some(PathBuf::from(dir)),
+                EventEmitter::Noop,
+            )
+            .await;
+        }
+        backdate_last_activity(&mgr, "old", 600).await;
+        backdate_last_activity(&mgr, "fresh", 5).await;
+
+        // Two live, cap two, one more arriving: free exactly the oldest.
+        mgr.enforce_live_session_cap(2).await;
+
+        let conns = mgr.connections.lock().await;
+        assert!(conns.get("old").is_none(), "the oldest idle connection goes");
+        assert!(conns.get("fresh").is_some(), "recent activity is kept");
+    }
+
+    #[tokio::test]
+    async fn live_cap_never_evicts_a_prompting_connection() {
+        let mgr = ConnectionManager::new();
+        insert_fake_connection(
+            &mgr,
+            "busy",
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/busy")),
+            EventEmitter::Noop,
+        )
+        .await;
+        backdate_last_activity(&mgr, "busy", 600).await;
+        {
+            let conns = mgr.connections.lock().await;
+            conns.get("busy").unwrap().state.write().await.status =
+                ConnectionStatus::Prompting;
+        }
+
+        mgr.enforce_live_session_cap(1).await;
+
+        assert!(
+            mgr.connections.lock().await.get("busy").is_some(),
+            "a running turn is never evicted by the cap"
         );
     }
 

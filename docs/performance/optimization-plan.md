@@ -650,6 +650,18 @@ in `docs/performance/measurements.md`.
 - **Base process:** glibc `MALLOC_ARENA_MAX=4` + tokio
   `TOKIO_WORKER_THREADS=4` are set before the webview and children start;
   SQLite pool 5 → 3 with a 4 MiB cache; the global summary cache is bounded.
+- **Live-session cap:** `CODEG_ACP_MAX_LIVE_SESSIONS` (default 6, `0` off)
+  releases the oldest **idle** connections before a new spawn; a running turn,
+  pending permission, background work, Remote Control or live delegation is
+  never evicted.
+- **Aux retention:** workspace recent events 24 → 8, CLI settled runs 200 → 64,
+  events per run 10,000 → 4,000; image `data:` URLs are memoized per image
+  instead of rebuilt on every render; the MCP assistant roster is sorted for a
+  deterministic tools block.
+- **Handoff:** personal-agent read-along 24 → 4 MiB per delivery.
+- **CI:** `.github/workflows/perf.yml` runs the idle PSS/CPU/wakeup budget and
+  the model-free token-overhead probe nightly on a self-hosted reference
+  runner; `--fail-on-target` makes a regression fail the job.
 - **Linux WebKit:** the DMA-BUF renderer is off by default
   (`CODEG_KEEP_WEBKIT_DMABUF=1` opts in). Measured WebKit 339 → 245 MiB PSS,
   GPU 188 → 0 MiB, cgroup 938 → 408 MiB. This is the single biggest idle/GPU
