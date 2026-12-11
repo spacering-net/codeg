@@ -45,7 +45,7 @@ Measured statically with `python3 bench/perf/token_overhead.py`; no model calls.
 | Tokens a prediction re-reads per 100 turns @ 20k prefix | ~2,010,000 | **0** |
 | Default Claude coding MCP schema per turn | 6,550 B (~1,637 tok) | 6,550 B (unchanged) |
 | Extension hidden context per prompt | up to 32,768 B **per extension**, no aggregate cap | **8,192 B total across extensions** |
-| Assistant brief per delegation resume | 20,000 chars (~5,000 tok) | 20,000 chars (unchanged) |
+| Assistant brief per delegation resume | up to 20,000 chars (~5,000 tok) | **8,192 chars + marker (~2,000 tok)** |
 | Parsed tool-result cap (RAM, not prompt) | unbounded | **262,144 chars** |
 
 The predicted prompt is not written to the transcript, so `token_usage_turn`
@@ -92,6 +92,8 @@ not spend your Claude tokens, so it is not claimed here.
   broadcaster), so a delta flood no longer retains a deep per-subscriber copy.
 - Hidden extension context is capped at **8 KiB across all extensions per
   prompt** (was up to 32 KiB per extension with no aggregate cap).
+- Assistant briefs are capped at **8 KiB of instructions** (was up to 20K chars
+  per delegation resume), with a visible truncation marker.
 - Claude tool results are capped at 256K chars when parsed (the full text stays
   in the agent's own transcript).
 - Base-process trims: glibc `MALLOC_ARENA_MAX=4` and tokio

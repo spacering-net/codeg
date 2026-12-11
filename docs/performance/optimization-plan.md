@@ -635,7 +635,8 @@ in `docs/performance/measurements.md`.
   compaction does not run for the SDK entrypoint codeg drives, which is the
   main reason a long Codeg session re-sends a growing prefix while the same
   project under T3 compacts. Hidden extension context is also capped at 8 KiB
-  total per prompt (`prompt_admission.rs`). A new conversation (folderless chat draft or a
+  total per prompt (`prompt_admission.rs`), and the assistant brief at 8 KiB
+  of instructions per delegation resume (`agent_mentions.rs`). A new conversation (folderless chat draft or a
   folder draft) no longer spawns an agent before its first send
   (`use-connection-lifecycle.ts`, `conversation-detail-panel.tsx`); the send
   connects first and rolls back on failure. Persisted conversations still

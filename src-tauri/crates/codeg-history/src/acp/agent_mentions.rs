@@ -52,6 +52,10 @@ const ASSISTANT_BRIEF_FRAME_BODY_PREFIX: &str = "{\"kind\":\"codeg_internal_assi
 const ASSISTANT_BRIEF_FRAME_VERSION: u8 = 1;
 const ASSISTANT_BRIEF_LINE_PREFIX: &str = "Codeg assistant profile (authoritative): ";
 const MAX_ASSISTANT_BRIEF_FRAME_BYTES: usize = 256 * 1024;
+/// Longest instruction text the brief carries. The assistant row allows 20K
+/// chars, but this frame rides every delegation resume; 8K chars is ~2K tokens
+/// and still covers ordinary standing instructions. The tail is marked.
+const MAX_ASSISTANT_BRIEF_INSTRUCTIONS_CHARS: usize = 8 * 1024;
 
 /// The operation frame: the ledger id of a send the personal agent makes into a
 /// dispatched conversation, appended to that prompt so the agent's OWN record
@@ -552,7 +556,7 @@ pub fn render_assistant_brief(name: &str, instructions: &str) -> Option<String> 
         &descriptor,
         &AssistantProfile {
             name: name.to_string(),
-            instructions: instructions.to_string(),
+            instructions: brief_instructions(instructions),
         },
     );
     if body.len() > MAX_ASSISTANT_BRIEF_FRAME_BYTES {
@@ -565,6 +569,19 @@ pub fn render_assistant_brief(name: &str, instructions: &str) -> Option<String> 
         return None;
     }
     Some(format!("{ROUTE_FRAME_SEPARATOR}{body}{ROUTE_FRAME_SEPARATOR}"))
+}
+
+/// Keep the brief inside its per-resume token budget, never splitting a char.
+fn brief_instructions(instructions: &str) -> String {
+    if instructions.chars().count() <= MAX_ASSISTANT_BRIEF_INSTRUCTIONS_CHARS {
+        return instructions.to_string();
+    }
+    let mut cut: String = instructions
+        .chars()
+        .take(MAX_ASSISTANT_BRIEF_INSTRUCTIONS_CHARS)
+        .collect();
+    cut.push_str("\n…[instructions truncated]");
+    cut
 }
 
 /// Exactly three newline-terminated lines. Editing the wording orphans every
@@ -1833,6 +1850,29 @@ mod tests {
             .trim()
             .to_string();
         assert_eq!(strip_internal_frames(&routes), "");
+    }
+
+    #[test]
+    fn a_long_brief_is_capped_without_splitting_a_char() {
+        let long = "ü".repeat(MAX_ASSISTANT_BRIEF_INSTRUCTIONS_CHARS + 50);
+        let brief = render_assistant_brief("Reviewer", &long).unwrap();
+        let body = brief
+            .strip_prefix(ROUTE_FRAME_SEPARATOR)
+            .and_then(|s| s.strip_suffix(ROUTE_FRAME_SEPARATOR))
+            .expect("the brief is wrapped in separators");
+        let profile = parse_assistant_brief_body(&body).expect("still a brief");
+        assert_eq!(profile.name, "Reviewer");
+        assert!(
+            profile.instructions.chars().count()
+                <= MAX_ASSISTANT_BRIEF_INSTRUCTIONS_CHARS + 30,
+            "capped, with the marker"
+        );
+        assert!(
+            profile.instructions.ends_with("[instructions truncated]"),
+            "the cut is visible"
+        );
+        // The char boundary survived: every char is still a valid ü.
+        assert!(profile.instructions.chars().take(10).all(|c| c == 'ü'));
     }
 
     #[test]
