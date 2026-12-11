@@ -73,9 +73,13 @@ GROUPS = {
     ],
 }
 
-# Caps that are unchanged by this branch but matter to the per-turn budget.
-EXTENSION_CONTEXT_CAP_BYTES = 32 * 1024
-ASSISTANT_BRIEF_MAX_CHARS = 20_000
+# Caps that matter to the per-turn budget. The "before" values are what
+# upstream main allowed; the branch caps the aggregate extension context and
+# the assistant brief.
+EXTENSION_CONTEXT_CAP_BYTES_BEFORE = 32 * 1024  # per extension, no aggregate
+EXTENSION_CONTEXT_CAP_BYTES = 8 * 1024  # aggregate across extensions
+ASSISTANT_BRIEF_MAX_CHARS_BEFORE = 20_000
+ASSISTANT_BRIEF_MAX_CHARS = 8 * 1024
 TOOL_RESULT_PARSE_CAP_CHARS = 256 * 1024
 
 
@@ -109,10 +113,12 @@ def main() -> None:
     coding = bytes_of(tools, GROUPS["delegation"] + GROUPS["feedback"] +
                       GROUPS["ask"] + GROUPS["sessions"])
     print(f"\nDefault Claude coding session schema: {coding} B ~{coding // 4} tok")
-    print(f"Extension hidden context cap per prompt: {EXTENSION_CONTEXT_CAP_BYTES} B "
-          f"~{EXTENSION_CONTEXT_CAP_BYTES // 4} tok (unchanged)")
+    print(f"Extension hidden context per prompt: {EXTENSION_CONTEXT_CAP_BYTES} B "
+          f"~{EXTENSION_CONTEXT_CAP_BYTES // 4} tok total "
+          f"(before: {EXTENSION_CONTEXT_CAP_BYTES_BEFORE // 1024} KiB per extension, no aggregate)")
     print(f"Assistant brief per delegation resume: {ASSISTANT_BRIEF_MAX_CHARS} chars "
-          f"~{ASSISTANT_BRIEF_MAX_CHARS // 4} tok (unchanged)")
+          f"~{ASSISTANT_BRIEF_MAX_CHARS // 4} tok "
+          f"(before: {ASSISTANT_BRIEF_MAX_CHARS_BEFORE:,} chars)")
     print(f"Parsed tool-result cap (RAM, not prompt): {TOOL_RESULT_PARSE_CAP_CHARS} chars (new)")
 
     print("\nModel calls per user turn (Claude)")
