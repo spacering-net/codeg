@@ -163,18 +163,18 @@ pub fn resolve_fork_point(
 /// historical Codex or Antigravity turn, only fall back to the tail if it
 /// really is the tail (see [`is_thread_tail`]).
 ///
-/// Antigravity's last turn is forked bare even when it is named: the same fork,
-/// and the only one agy allows in a conversation that has invoked a sub-agent.
-/// Only the very last one ([`is_last_turn`]): a reply followed by failure lines
-/// may be followed by codeg's hidden continue prompt too (a round the parser
-/// shows only as its failure), which its step id leaves out and a tail fork
-/// would not.
+/// Antigravity's tail is forked bare even when it is named: the only fork agy
+/// allows in a conversation that has invoked a sub-agent, and one every `agy`
+/// honours. A tail reply followed by failure lines may also be followed by
+/// codeg's hidden continue prompt, a retry that failed before replying; the
+/// bare fork keeps that round, as the conversation forked from does, and it
+/// adds nothing the user sees.
 pub(super) fn requested_fork_point(
     turns: &[MessageTurn],
     turn_id: &str,
     agent_type: AgentType,
 ) -> Result<Option<ForkPoint>, AcpError> {
-    if agent_type == AgentType::Antigravity && is_last_turn(turns, turn_id) {
+    if agent_type == AgentType::Antigravity && is_thread_tail(turns, turn_id) {
         return Ok(None);
     }
     let point = resolve_fork_point(turns, turn_id, agent_type);
@@ -193,14 +193,6 @@ pub(super) fn requested_fork_point(
         )));
     }
     Ok(point)
-}
-
-/// Whether nothing at all is rendered after `turn_id`.
-fn is_last_turn(turns: &[MessageTurn], turn_id: &str) -> bool {
-    let Some(idx) = turns.iter().position(|t| t.id == turn_id) else {
-        return false;
-    };
-    turns[idx + 1..].iter().all(|t| t.blocks.is_empty())
 }
 
 /// The oldest `agy` that reads the fork point; an older one ignores it and
@@ -1052,8 +1044,7 @@ mod tests {
         unnamed[1].agent_message_id = None;
         assert!(requested_fork_point(&unnamed, "agy-0", AgentType::Antigravity).is_err());
         assert!(requested_fork_point(&[], "agy-0", AgentType::Antigravity).is_err());
-        // A reply followed only by failure lines keeps its step: codeg's hidden
-        // continue prompt may sit between them.
+        // A reply followed only by failure lines is still the tail.
         let mut failed = turns.clone();
         failed.push(MessageTurn {
             role: TurnRole::System,
@@ -1062,11 +1053,6 @@ mod tests {
             }],
             ..turn("agy-9-error", TurnRole::System, "", None)
         });
-        let point = requested_fork_point(&failed, "agy-1", AgentType::Antigravity)
-            .unwrap()
-            .expect("named before a failure line");
-        assert_eq!(point.message_id, "step-7");
-        failed[3].agent_message_id = None;
         assert!(
             requested_fork_point(&failed, "agy-1", AgentType::Antigravity)
                 .unwrap()

@@ -11375,7 +11375,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // it still works, in both releases. codeg uses it: the parser names
             // each reply by its last step's `idx` (`agent_message_id` =
             // `step-<idx>`), `acp::fork::resolve_fork_point` sends that id
-            // alone, and the last reply forks bare (`requested_fork_point`),
+            // alone, and the tail reply forks bare (`requested_fork_point`),
             // so a conversation with a sub-agent still forks at its tail and
             // refuses, with agy's error, only an earlier reply; a running agy
             // older than 1.5.28 is refused a fork point
