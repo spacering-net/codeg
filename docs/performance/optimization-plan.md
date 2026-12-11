@@ -667,9 +667,19 @@ in `docs/performance/measurements.md`.
   GPU 188 → 0 MiB, cgroup 938 → 408 MiB. This is the single biggest idle/GPU
   win; it uses WebKit's supported non-DMA-BUF fallback.
 
-Still open from the plan: tiered hydration for hidden tabs, parser-level
-turn indexing, event coalescing, extension-context dedupe, interactive
-compaction, shared MCP, and the CI budget job.
+Implemented from phases 1–4 after the first slice: tiered hydration for hidden
+tabs, terminal renderer lifecycle, one shared 1 Hz idle clock, the live-session
+cap, interactive idle compaction (80k/30 s, with cooldown), aux retention caps,
+a deterministic MCP roster, image URL memoization, and the nightly CI idle +
+token budget job (`perf.yml`).
+
+Still open (structural, not quick wins): a shared/HTTP MCP server to remove one
+process per session, parser-level turn indexing and `body_ref` streaming,
+backend delta coalescing plus per-client wire budgets, a byte-stable
+extension-context cache (the 8 KiB aggregate cap is in), a "Compact now"
+button and 70/90 % warnings in the composer, per-conversation `source`
+telemetry for background/prediction spend, and the `idle-15`/`stream-3` bench
+scenarios automated on a dedicated quiet runner.
 
 ## Appendix A — file map (starting points)
 

@@ -9,8 +9,9 @@ commits between that snapshot and this branch are extension features and do not
 touch the agent/UI paths measured here.
 **Tool:** `bench/perf/measure.py`; release vs release, quiet host, medians.
 
-**Bottom line:** a fresh idle workspace drops from **674 MiB to ~473–484 MiB
-PSS** and **1036 MiB to ~408–501 MiB cgroup**, with **zero agents** (was one, 202 MiB).
+**Bottom line:** a fresh idle workspace drops from **674 MiB to 474 MiB
+PSS** (final quiet run) and **1036 MiB to 611 MiB cgroup current / 803 MiB
+peak** (range 408–611 current), with **zero agents** (was one, 202 MiB).
 The modeled 5-session case falls from ~5 GB to **~0.8 GiB PSS with one
 active agent (measured end-to-end below), and ~0.5 GiB with none active**. Long Claude sessions now compact
 at 80k tokens; predicted-next-prompt is off; hidden extension context is capped
@@ -20,10 +21,10 @@ at 8 KiB per prompt.
 
 | Scenario | Before | After | Change |
 | --- | --- | --- | --- |
-| Fresh idle, nothing touched (PSS) | 674 MiB | **473–484 MiB** (DMA-BUF off; latest 484) | **−190 to −201 MiB (−28–30 %)** |
-| Fresh idle cgroup | 1036 MiB | **408–501 MiB** (DMA-BUF off; latest 501) | **−535 to −628 MiB (−52–61 %)** |
+| Fresh idle, nothing touched (PSS) | 674 MiB | **474 MiB** (final quiet run, DMA-BUF off; range 473–487) | **−200 MiB (−30 %)** |
+| Fresh idle cgroup | 1036 MiB | **611 MiB current / 803 MiB peak** (quiet run; range 408–611 current) | **−425 to −628 MiB (−41–61 %)** |
 | Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
-| Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 0–100 % busy depending on whether the window is painting; latest 0 % (PASS) | idle render removed when not painting; CPU 2.0–3.0 % from the newer main |
+| Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | **0.0 wakeups/s, 0 % busy, 1.96 % CPU** (PASS) | idle render removed when not painting; CPU ~2 % from the newer main |
 | 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.8 GiB PSS / ~1.0–1.2 GiB cgroup / 1 agent** | ~−80 % |
 | 5 open sessions, none active > 5 min (modeled) | ~5 GB observed | **~0.5 GiB PSS / ~0.4–0.5 GiB cgroup / 0 agents** | idle well under 1 GiB |
 | 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~0.8–1.2 GiB PSS / ~1.0–1.4 GiB cgroup / 1–3 active** | ~−60–70 % PSS |
@@ -131,10 +132,12 @@ a running Codeg desktop instance:
 ## Verification
 
 - `pnpm exec tsc -p tsconfig.build.json --noEmit` — passed.
-- `pnpm test` — 15,485 passed; 6 timing-sensitive tests in 5 files timed out
-  under a load average of ~30. The known failure
-  (`personal-agent/settings/settings-view.test.tsx`) reruns 20/20 clean.
-  Targeted tests for every changed area pass (56 tests).
+- `pnpm test` (quiet host, full suite) — **15,493 passed, 3 timed out** in
+  1,033 files. All three are 5 s timeouts under the suite's own parallel load
+  (`forge-page.selection`, `aux-panel-git-changes-tab`,
+  `personal-agent/settings`); rerun alone they pass **63/63 in 8 s**, so they
+  are load artifacts, not regressions. Targeted tests for every changed area
+  pass.
 - `pnpm lint .` — passed (exit 0).
 - `cargo check -p codeg-acp -p codeg-core` — passed (Rust 1.93 system toolchain).
 - `cargo test -p codeg-acp --features codeg-acp/test-utils ...` and
@@ -146,14 +149,14 @@ a running Codeg desktop instance:
 
 ## Limitations
 
-- The machine was busy during the "after" run; PSS is stable, CPU/GPU numbers
-  are indicative and must be re-run on a quiet host for the CI baseline.
-- A 25 s settle measured cgroup 1215 MiB (startup/page-cache); the steady 45 s
-  settle is 711 MiB. Use the 45 s idle number.
-- Idle CPU/render did not improve: a fresh idle has no terminal and no live
-  turn, so the terminal-blink/shared-clock changes do not apply. The remaining
-  97 % engine-busy is the focused composer/welcome repaint, and the app-main
-  CPU is the newer main's extension host; both are follow-ups.
+- The final "after" run was taken alone on a quiet host (ambient system CPU
+  2.0 %); earlier busy-host runs are kept only as the range. PSS is the stable
+  metric; cgroup includes page cache and startup shmem.
+- A 25 s settle measured cgroup 1215 MiB (startup/page-cache); the quiet 45 s
+  settle is 611 MiB current / 803 MiB peak. Use the 45 s idle number.
+- Idle render is now 0 wakeups/s and 0 % engine busy (PASS); the remaining
+  ~2 % CPU is the newer main's extension host and the focused composer, a
+  follow-up.
 - 15-session figures are modeled from the measured per-session agent cost; the
   `idle-15` bench scenario is specified but not yet automated.
 - Token counts are static overhead / call counts; a live Claude session was not
