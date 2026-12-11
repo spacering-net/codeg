@@ -649,6 +649,10 @@ in `docs/performance/measurements.md`.
 - **Base process:** glibc `MALLOC_ARENA_MAX=4` + tokio
   `TOKIO_WORKER_THREADS=4` are set before the webview and children start;
   SQLite pool 5 → 3 with a 4 MiB cache; the global summary cache is bounded.
+- **Linux WebKit:** the DMA-BUF renderer is off by default
+  (`CODEG_KEEP_WEBKIT_DMABUF=1` opts in). Measured WebKit 339 → 245 MiB PSS,
+  GPU 188 → 0 MiB, cgroup 938 → 408 MiB. This is the single biggest idle/GPU
+  win; it uses WebKit's supported non-DMA-BUF fallback.
 
 Still open from the plan: tiered hydration for hidden tabs, parser-level
 turn indexing, event coalescing, extension-context dedupe, interactive

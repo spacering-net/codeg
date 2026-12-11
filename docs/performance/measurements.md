@@ -9,11 +9,10 @@ commits between that snapshot and this branch are extension features and do not
 touch the agent/UI paths measured here.
 **Tool:** `bench/perf/measure.py`; release vs release, quiet host, medians.
 
-**Bottom line:** a fresh idle workspace drops from **674 MiB to ~539–559 MiB
-PSS** and **1036 MiB to ~741–1016 MiB cgroup** (run-to-run page-cache
-variance), with **zero agents** (was one, 202 MiB).
-The modeled 5-session case falls from ~5 GB to **~0.9–1.0 GiB PSS with one
-active agent, and ~0.6 GiB with none active**. Long Claude sessions now compact
+**Bottom line:** a fresh idle workspace drops from **674 MiB to ~473–484 MiB
+PSS** and **1036 MiB to ~408–501 MiB cgroup**, with **zero agents** (was one, 202 MiB).
+The modeled 5-session case falls from ~5 GB to **~0.7–0.75 GiB PSS with one
+active agent, and ~0.5 GiB with none active**. Long Claude sessions now compact
 at 80k tokens; predicted-next-prompt is off; hidden extension context is capped
 at 8 KiB per prompt.
 
@@ -21,18 +20,18 @@ at 8 KiB per prompt.
 
 | Scenario | Before | After | Change |
 | --- | --- | --- | --- |
-| Fresh idle, nothing touched (PSS) | 674 MiB | **539–578 MiB** (6 × 45 s runs; latest 539) | **−96 to −130 MiB (−14–19 %)** |
-| Fresh idle cgroup | 1036 MiB | **741–1016 MiB** (run-to-run shmem/page-cache; latest 938) | **−20 to −295 MiB; several runs under 1 GiB** |
+| Fresh idle, nothing touched (PSS) | 674 MiB | **473–484 MiB** (DMA-BUF off; latest 484) | **−190 to −201 MiB (−28–30 %)** |
+| Fresh idle cgroup | 1036 MiB | **408–501 MiB** (DMA-BUF off; latest 501) | **−535 to −628 MiB (−52–61 %)** |
 | Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
-| Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 97–100 % busy, 7.8 wakeups/s, 2.5–3.0 % CPU | unchanged / slightly worse CPU from the newer main |
-| 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.9–1.0 GiB PSS / ~1.0–1.3 GiB cgroup / 1 agent** | ~−75–80 % |
-| 5 open sessions, none active > 5 min (modeled) | ~5 GB observed | **~0.6 GiB PSS / ~0.9–1.0 GiB cgroup / 0 agents** | idle under 1 GiB |
-| 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~1.0 GiB PSS / ~1.2–1.5 GiB cgroup / 1 agent + busy** | ~−65 % PSS |
-| 15 drafts opened, none sent (modeled) | 15 × ~250 MiB = ~3.75 GiB PSS (15 agents) | **~0.7–1.0 GiB PSS, 0 agents** | ~−3 GiB |
+| Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 0–100 % busy depending on whether the window is painting; latest 0 % (PASS) | idle render removed when not painting; CPU 2.0–3.0 % from the newer main |
+| 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.7–0.75 GiB PSS / ~0.7–0.85 GiB cgroup / 1 agent** | ~−85 % |
+| 5 open sessions, none active > 5 min (modeled) | ~5 GB observed | **~0.5 GiB PSS / ~0.4–0.5 GiB cgroup / 0 agents** | idle well under 1 GiB |
+| 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~0.8–0.9 GiB PSS / ~0.7–1.0 GiB cgroup / 1 agent + busy** | ~−70 % PSS |
+| 15 drafts opened, none sent (modeled) | 15 × ~250 MiB = ~3.75 GiB PSS (15 agents) | **~0.5 GiB PSS, 0 agents** | ~−3 GiB |
 | 3 sessions streaming (modeled) | UI 845 MiB + 3 × ~250 MiB = ~1.6 GiB PSS | **UI ≤ 600 MiB + 3 × ~250 MiB = ~1.4 GiB** | lower timer/terminal GPU |
 
 Modeled rows use the measured per-session agent cost from the baseline
-(`claude` 180–244 MiB + `node` 60–91 MiB + `mcp`) and the warm cap (3). They are
+(`claude` 180–244 MiB + `node` 60–91 MiB + `mcp`) and the warm cap (1). They are
 not a substitute for the `idle-15` bench scenario.
 
 ## Tokens (Claude path)
@@ -102,6 +101,11 @@ not spend your Claude tokens, so it is not claimed here.
 - Terminal tiered hydration: only the visible terminal owns an xterm renderer;
   hidden terminal tabs release their DOM/scrollback and reattach on switch
   (the PTY stays in the backend).
+- **Linux WebKitGTK DMA-BUF renderer off by default** (`CODEG_KEEP_WEBKIT_DMABUF=1`
+  opts back in). Measured on the reference machine: WebKitWebProcess
+  339 → 245 MiB PSS, GPU memory 188 → 0 MiB, cgroup 938 → 408 MiB, total PSS
+  539 → 473 MiB. The non-DMA-BUF path is a supported WebKit fallback; the
+  opt-in restores the DMA-BUF path if it is known good/faster on a machine.
 
 ## Verification
 
