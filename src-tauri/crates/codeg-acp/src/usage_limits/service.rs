@@ -659,6 +659,15 @@ fn apply_attempt(
                                 window.scope_label = known.scope_label.clone();
                             }
                         }
+                        // Checked against the answer's own row, once the id
+                        // is resolved: a reading with no reset does not undo
+                        // a fresher dated one.
+                        let answered = fetched.figures.windows.iter().find(|w| w.id == window.id);
+                        if answered
+                            .is_some_and(|known| undated_reading_sets_back(known, &window, now))
+                        {
+                            continue;
+                        }
                         merge_window(&mut fetched.figures, window, now);
                     }
                 }
@@ -1144,8 +1153,7 @@ pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &
 /// * The adapter re-sends its last good usage read with every changed
 ///   snapshot, so a window can come back older than the report's own read. A
 ///   window with no reset names no period to compare (`merge_window` takes it
-///   as it is): it is skipped while the report's window has a reset still
-///   ahead, or shows more.
+///   as it is): see [`undated_reading_sets_back`].
 fn quota_window_for_report(
     state: &State,
     binding: &PassiveBinding,
@@ -1168,16 +1176,29 @@ fn quota_window_for_report(
             window.scope_label = known.scope_label.clone();
         }
     }
-    if window.resets_at.is_none() {
-        let known = figures.and_then(|figures| figures.windows.iter().find(|w| w.id == window.id));
-        if known.is_some_and(|known| {
-            known.resets_at.is_some_and(|reset| reset > now)
-                || known.used_percent > window.used_percent
-        }) {
-            return None;
-        }
+    let known = figures.and_then(|figures| figures.windows.iter().find(|w| w.id == window.id));
+    if known.is_some_and(|known| undated_reading_sets_back(known, &window, now)) {
+        return None;
     }
     Some(window)
+}
+
+/// Whether `incoming`, a reading with no reset, would only set `known` back:
+/// `known`'s period is still running, or neither names one and `known` shows
+/// more. A reading with a reset is left to `merge_window`, and so is one whose
+/// known period is over.
+fn undated_reading_sets_back(
+    known: &super::model::UsageWindow,
+    incoming: &super::model::UsageWindow,
+    now: DateTime<Utc>,
+) -> bool {
+    if incoming.resets_at.is_some() {
+        return false;
+    }
+    match known.resets_at {
+        Some(reset) => reset > now,
+        None => known.used_percent > incoming.used_percent,
+    }
 }
 
 /// A Codex location as discovery finds it, for the tests of other modules
@@ -1664,11 +1685,9 @@ mod tests {
              "meters": [{"meterId": "seven_day", "usedPercent": 0}]}
         ]}));
         assert!(quota_window_for_report(&state, &binding, fresh[0].clone(), at(100)).is_some());
-        // Once the report's week is over, the reading stands.
-        assert!(quota_window_for_report(&state, &binding, stale[0].clone(), at(9000)).is_none());
-        let mut lower = stale[0].clone();
-        lower.used_percent = 70.0;
-        assert!(quota_window_for_report(&state, &binding, lower, at(9000)).is_some());
+        // Once the report's week is over, the reading stands, even at 0 %:
+        // a spent window that expired must not stay spent.
+        assert!(quota_window_for_report(&state, &binding, stale[0].clone(), at(9000)).is_some());
     }
 
     /// A read that was out while a session reported folds back only the
@@ -1738,6 +1757,54 @@ mod tests {
         assert_eq!(by_id("monthly_spend"), Some(25.0));
         assert_eq!(by_id("weekly_model:claude_fable_5"), Some(30.0));
         assert_eq!(by_id("weekly_model:fable"), None);
+    }
+
+    /// A model window the report did not have, pushed with no reset while a
+    /// read was out, does not undo the answer's dated figure for that model
+    /// once both land on the answer's id.
+    #[test]
+    fn an_undated_pushed_window_does_not_undo_the_answers_dated_one() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        entry.fetch_started = Some(at(100));
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let cached = sources::claude::quota_windows(&serde_json::json!({"pools": [
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 0}]}
+        ]}));
+        let window = quota_window_for_report(&state, &binding, cached[0].clone(), at(110)).unwrap();
+        assert!(apply_passive(&mut state, &binding, window, None, at(110)));
+        let entry = state.entries.get_mut("claude:1").unwrap();
+        let mut answer = ok(Some("acc"), 50.0);
+        if let Ok(fetched) = &mut answer.result {
+            fetched.figures.windows.push(UsageWindow {
+                id: "weekly_model:claude_fable_5".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable 5".into(),
+                scope_label: Some("Fable 5".into()),
+                used_percent: 62.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        apply_attempt(entry, answer, &settings, at(120));
+        let windows = &entry.report.state.figures().unwrap().windows;
+        let fable: Vec<_> = windows
+            .iter()
+            .filter(|w| w.model_scope == ["fable"])
+            .collect();
+        assert_eq!(fable.len(), 1);
+        assert_eq!(fable[0].id, "weekly_model:claude_fable_5");
+        assert_eq!(fable[0].used_percent, 62.0);
+        assert_eq!(fable[0].resets_at, Some(at(7200)));
     }
 
     #[test]
