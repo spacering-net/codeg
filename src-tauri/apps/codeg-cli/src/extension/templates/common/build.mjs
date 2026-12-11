@@ -9,6 +9,10 @@
 //   src/<entry>.html + .ts      -> dist/<entry>.html   (each "ui": "frame" panel)
 //   package.json                -> dist/package.json   (name and version only)
 //
+// package.json's "version" must be the manifest's "version": npm publishes
+// the one, Codeg installs and shows the other. The build stops when they
+// differ; bump both for every release.
+//
 // Every path in the manifest is a path inside dist/. The Node bundles are
 // CommonJS, and dist/package.json has no "type": "module".
 //
@@ -34,6 +38,14 @@ import {
 import { dirname, isAbsolute, join, normalize } from "node:path"
 
 const OUT = "dist"
+
+const manifest = JSON.parse(readFileSync("codeg-extension.json", "utf8"))
+const project = JSON.parse(readFileSync("package.json", "utf8"))
+if (project.version !== manifest.version) {
+  throw new Error(
+    `build: package.json has version ${project.version} but codeg-extension.json has ${manifest.version}; make them the same (npm publishes the one, Codeg installs the other)`
+  )
+}
 const STATIC_FILES = ["codeg-extension.json", "README.md"]
 const STATIC_DIRS = ["panels", "media", "locales"]
 
@@ -119,7 +131,6 @@ async function buildFrame(entry) {
   writeFileSync(target, out)
 }
 
-const manifest = JSON.parse(readFileSync("codeg-extension.json", "utf8"))
 for (const panel of manifest.contributes?.panels ?? []) {
   if (panel.ui === "frame" && typeof panel.entry === "string") {
     await buildFrame(panel.entry)
@@ -127,7 +138,6 @@ for (const panel of manifest.contributes?.panels ?? []) {
 }
 
 // Last: dist/package.json lists what is in dist/ now (npm publishes only that).
-const project = JSON.parse(readFileSync("package.json", "utf8"))
 const files = readdirSync(OUT)
   .filter((name) => name !== "package.json")
   .sort()

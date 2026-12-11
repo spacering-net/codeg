@@ -6,6 +6,7 @@
 //! codeg-cli extension validate DIR [--official]                                (offline)
 //! codeg-cli extension pack DIR [-o FILE] [--npm TARBALL]                       (offline)
 //! codeg-cli extension dev DIR [-y] [--no-follow]
+//! codeg-cli extension unlink ID
 //! codeg-cli extension logs ID [-f]
 //! codeg-cli extension emit DIR|ID EVENT [--data JSON]
 //! codeg-cli extension request DIR|ID PANEL NAME [--input JSON]
@@ -43,6 +44,7 @@ pub mod mcp_launch;
 pub mod pack;
 pub mod request;
 pub mod uninstall;
+pub mod unlink;
 pub mod update;
 pub mod validate;
 
@@ -76,6 +78,9 @@ pub enum ExtensionAction {
     /// Load a folder into the running Codeg as a development extension
     /// (dev:<id>) and follow its log; Ctrl-C unlinks it.
     Dev(DevArgs),
+    /// Remove a development link (one `dev --no-follow` left); the installed
+    /// copy it paused runs again.
+    Unlink(UnlinkArgs),
     /// Show an extension's log.
     Logs(LogsArgs),
     /// Deliver an event to an extension, as if it happened.
@@ -182,11 +187,22 @@ pub struct DevArgs {
     pub yes: bool,
 
     /// Link and return instead of following the log (the link stays until
-    /// `codeg-cli extension dev` is run again or Codeg restarts).
+    /// `codeg-cli extension unlink ID` or Codeg restarts).
     #[arg(long)]
     pub no_follow: bool,
 
     /// Print JSON lines instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct UnlinkArgs {
+    /// The linked extension: <publisher>.<name> or dev:<publisher>.<name>.
+    #[arg(value_name = "ID")]
+    pub id: String,
+
+    /// Print JSON instead of a line.
     #[arg(long)]
     pub json: bool,
 }
@@ -310,6 +326,7 @@ impl ExtensionAction {
             ExtensionAction::Validate(a) => a.json,
             ExtensionAction::Pack(a) => a.json,
             ExtensionAction::Dev(a) => a.json,
+            ExtensionAction::Unlink(a) => a.json,
             ExtensionAction::Logs(a) => a.json,
             ExtensionAction::Emit(a) => a.json,
             ExtensionAction::Request(a) => a.json,
@@ -332,6 +349,9 @@ impl ExtensionAction {
                 "a --standalone server ends with its command, so a development link would end \
                  with it",
             ),
+            ExtensionAction::Unlink(_) => {
+                Some("a --standalone server has no development links to remove")
+            }
             ExtensionAction::Logs(a) if a.follow => {
                 Some("a --standalone server ends with its command, so there is no log to follow")
             }
@@ -353,6 +373,7 @@ pub async fn dispatch(global: &GlobalArgs, args: ExtensionArgs, env: &Env) -> i3
         ExtensionAction::Validate(a) => validate::run(global, a),
         ExtensionAction::Pack(a) => pack::run(global, a),
         ExtensionAction::Dev(a) => dev::run(global, a, env).await,
+        ExtensionAction::Unlink(a) => unlink::run(global, a, env).await,
         ExtensionAction::Logs(a) => logs::run(global, a, env).await,
         ExtensionAction::Emit(a) => emit::run(global, a, env).await,
         ExtensionAction::Request(a) => request::run(global, a, env).await,

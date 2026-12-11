@@ -500,6 +500,12 @@ mod tests {
                 "{template:?}: {:?}",
                 loaded.warnings
             );
+            // The build stops when package.json and the manifest disagree.
+            assert_eq!(
+                super::super::pack::npm_version_mismatch(&dist, &loaded.manifest.version),
+                None,
+                "{template:?}"
+            );
 
             let summary = super::super::validate::validate_dir(&dist, true)
                 .unwrap_or_else(|failure| panic!("{}", failure.message));

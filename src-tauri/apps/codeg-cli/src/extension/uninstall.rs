@@ -40,8 +40,8 @@ pub(super) fn extension_id_arg(raw: &str) -> Result<ExtensionId, Failure> {
         return Err(Failure::usage(
             "dev_link",
             format!(
-                "{raw} is a development link, not an installed extension: the \
-                 `codeg-cli extension dev` that made it removes it when it ends (Ctrl-C)"
+                "{raw} is a development link, not an installed extension: remove it with \
+                 `codeg-cli extension unlink {raw}`"
             ),
         ));
     }

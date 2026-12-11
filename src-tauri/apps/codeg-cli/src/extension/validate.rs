@@ -37,6 +37,7 @@ use serde::Serialize;
 use crate::args::GlobalArgs;
 use crate::Failure;
 
+use super::pack::npm_version_mismatch;
 use super::ValidateArgs;
 
 /// What `validate` found (the `--json` output).
@@ -79,7 +80,18 @@ const SKIPPED_DIRS: &[&str] = &["node_modules", ".git"];
 /// Runs `validate`.
 pub fn run(_global: &GlobalArgs, args: &ValidateArgs) -> Result<i32, Failure> {
     warn_if_dist_also(&args.dir);
-    let summary = validate_dir(&args.dir, args.official)?;
+    let inspection = inspect(&args.dir, args.official)?;
+    // A warning, and only on a valid package: only npm reads package.json
+    // (`pack --npm` refuses the mismatch).
+    if let Some(problem) = inspection
+        .manifest
+        .as_ref()
+        .filter(|_| inspection.summary.ok)
+        .and_then(|manifest| npm_version_mismatch(&args.dir, &manifest.version))
+    {
+        eprintln!("codeg-cli: warning: {problem}");
+    }
+    let summary = inspection.summary;
     if args.json {
         print_json(&summary)?;
     } else {

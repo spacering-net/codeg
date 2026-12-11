@@ -10,7 +10,8 @@
 //! publishes `./dist`, so the tarball's `package/` is the package `DIR`
 //! (`dist`) holds. Packing the project root instead puts the package under
 //! `package/dist/` and leaves the manifest's files missing; the check says
-//! so.
+//! so. The tarball's `package.json` must carry the manifest's `version`:
+//! npm publishes the one, Codeg installs and shows the other.
 
 use std::fs;
 use std::io::{self, Cursor};
@@ -19,7 +20,8 @@ use std::path::{Path, PathBuf};
 use codeg_extension::atomic;
 use codeg_extension::ids::ContentSha256;
 use codeg_extension::manifest::{
-    load_package, validate_package, HostCompat, ManifestProblem, PackageRules, MANIFEST_FILE_NAME,
+    load_package, validate_package, HostCompat, ManifestProblem, PackageRules, PackageVersion,
+    MANIFEST_FILE_NAME,
 };
 use codeg_extension::tree_hash::{
     digest_entries, digest_tree, is_package_path, walk_tree, ExecutableBits, TreeDigest, TreeEntry,
@@ -315,6 +317,21 @@ pub fn check_npm_tarball(dir: &Path, tarball: &Path) -> Result<PackSummary, Fail
             message,
         ));
     }
+    if let Some(problem) = packed_manifest
+        .as_ref()
+        .and_then(|packed| npm_version_mismatch(&root, &packed.version))
+    {
+        return Err(Failure::new(
+            Subtype::ErrorDuringExecution,
+            "version_mismatch",
+            format!("{}: {problem}", tarball.display()),
+        )
+        .with_next_steps([
+            "set the same version in package.json and codeg-extension.json, then `npm run build` \
+             and `npm pack ./dist` again"
+                .to_string(),
+        ]));
+    }
     if digest.file_size(MANIFEST_FILE_NAME).is_some()
         && fs::read(root.join(MANIFEST_FILE_NAME)).ok()
             != fs::read(dir.join(MANIFEST_FILE_NAME)).ok()
@@ -340,6 +357,29 @@ pub fn check_npm_tarball(dir: &Path, tarball: &Path) -> Result<PackSummary, Fail
         bytes: digest.bytes,
         missing,
     })
+}
+
+/// What is wrong with the `version` of the npm `package.json` in `dir` next
+/// to the manifest's `version`; `None` when they are the same, or when
+/// `dir` has no regular `package.json` with a `version` (a package for SRN
+/// needs none). Only a regular file is read (a pipe there would block), and a
+/// UTF-8 byte order mark is skipped as npm skips it.
+pub(super) fn npm_version_mismatch(dir: &Path, manifest: &PackageVersion) -> Option<String> {
+    let path = dir.join("package.json");
+    if !fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(&path).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let package: serde_json::Value = serde_json::from_str(text).ok()?;
+    let version = package.get("version")?.as_str()?;
+    if PackageVersion::parse(version).ok().as_ref() == Some(manifest) {
+        return None;
+    }
+    Some(format!(
+        "package.json has version {version:?} but {MANIFEST_FILE_NAME} has {manifest}: npm \
+         publishes the one, Codeg installs and shows the other; make them the same"
+    ))
 }
 
 /// The file a missing-file problem names (absent, or a directory).
@@ -685,6 +725,74 @@ mod tests {
         assert!(summary.missing.is_empty(), "{:?}", summary.missing);
         assert_eq!(summary.content_sha256, folder_hash);
         assert_eq!(summary.files, 3);
+    }
+
+    #[test]
+    fn pack_npm_tarball_with_another_version_is_refused() {
+        // npm would publish 0.9.0 while Codeg installs and shows 1.0.0.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let package = temp.path().join("dist");
+        write_package(
+            &package,
+            &code_manifest_json("acme.board"),
+            &[
+                ("dist/index.js", b"\"use strict\";\n".as_slice()),
+                (
+                    "package.json",
+                    br#"{"name":"board","version":"0.9.0","files":["codeg-extension.json","dist"]}"#
+                        .as_slice(),
+                ),
+            ],
+        )
+        .expect("package");
+
+        let tarball = temp.path().join("board-0.9.0.tgz");
+        let mut writer = ZipWriter::new(fs::File::create(&tarball).expect("tarball"));
+        let entries = walk_tree(&package, ExecutableBits::FromDisk).expect("walk");
+        for entry in &entries {
+            writer
+                .start_file(
+                    format!("package/{}", entry.path()),
+                    SimpleFileOptions::default(),
+                )
+                .expect("entry");
+            let source = entry
+                .path()
+                .split('/')
+                .fold(package.clone(), |acc, segment| acc.join(segment));
+            writer
+                .write_all(&fs::read(&source).expect("file"))
+                .expect("bytes");
+        }
+        writer.finish().expect("finish");
+
+        let failure = check_npm_tarball(&package, &tarball).expect_err("versions differ");
+        assert_eq!(failure.code, "version_mismatch");
+        assert_eq!(failure.exit_code(), 1);
+        assert!(
+            failure.message.contains("\"0.9.0\"") && failure.message.contains("1.0.0"),
+            "{}",
+            failure.message
+        );
+
+        // The same check, on the folder (validate warns with it).
+        let manifest_version = PackageVersion::parse("1.0.0").expect("version");
+        assert!(npm_version_mismatch(&package, &manifest_version).is_some());
+        // npm reads (and packs) a package.json that starts with a BOM.
+        fs::write(
+            package.join("package.json"),
+            "\u{feff}{\"name\":\"board\",\"version\":\"0.9.0\"}",
+        )
+        .expect("rewrite with a BOM");
+        assert!(npm_version_mismatch(&package, &manifest_version).is_some());
+        fs::write(
+            package.join("package.json"),
+            br#"{"name":"board","version":"1.0.0"}"#,
+        )
+        .expect("rewrite");
+        assert!(npm_version_mismatch(&package, &manifest_version).is_none());
+        fs::remove_file(package.join("package.json")).expect("remove");
+        assert!(npm_version_mismatch(&package, &manifest_version).is_none());
     }
 
     #[test]

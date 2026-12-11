@@ -1664,6 +1664,120 @@ mod tests {
             .starts_with(&format!("---\nname: {AUTHORING_SKILL_ID}\ndescription: ")));
     }
 
+    /// The `code spans` of the authoring skill (text between backticks).
+    fn authoring_code_spans() -> std::collections::BTreeSet<&'static str> {
+        AUTHORING_SKILL_MD
+            .split("```")
+            .step_by(2)
+            .flat_map(|prose| prose.split('`').skip(1).step_by(2))
+            .collect()
+    }
+
+    /// The skill names the host API version it was written for; a new
+    /// minor version means a new section of the skill.
+    #[test]
+    fn the_authoring_skill_is_written_for_this_host_api() {
+        use codeg_extension::api::{API_MAJOR, API_MINOR};
+        let named = format!("host API {API_MAJOR}.{API_MINOR}");
+        assert!(
+            AUTHORING_SKILL_MD.contains(&named),
+            "genui/codeg-extension-authoring/SKILL.md does not say `{named}`: document what the \
+             new host API version added, then update the version it names"
+        );
+    }
+
+    /// Every capability, hook, event and contribution kind the host knows is
+    /// in the skill, and every one the skill names exists: an agent that
+    /// follows it never misses a feature nor writes a manifest Codeg
+    /// refuses.
+    #[test]
+    fn the_authoring_skill_names_exactly_the_hosts_grants_and_kinds() {
+        use codeg_extension::manifest::CONTRIBUTION_KEYS;
+        use codeg_extension::{Capability, EventName, HookEvent};
+
+        let spans = authoring_code_spans();
+        let missing: Vec<String> = Capability::ALL
+            .iter()
+            .map(ToString::to_string)
+            .chain(HookEvent::ALL.iter().map(|hook| hook.as_str().to_owned()))
+            .chain(EventName::ALL.iter().map(|event| event.as_str().to_owned()))
+            .chain(CONTRIBUTION_KEYS.iter().map(|key| (*key).to_owned()))
+            .filter(|name| !spans.contains(name.as_str()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the authoring skill does not name (in backticks) {missing:?}"
+        );
+
+        // Names shaped like a capability or a hook must be real ones.
+        let unknown: Vec<&str> = spans
+            .iter()
+            .copied()
+            .filter(|span| {
+                let capability_like = span.split_once(':').is_some_and(|(namespace, name)| {
+                    (["hooks", "events"].contains(&namespace)
+                        || ["read", "write", "respond"].contains(&name))
+                        && !name.is_empty()
+                        && name.chars().all(|c| c.is_ascii_alphabetic())
+                });
+                (capability_like && span.parse::<Capability>().is_err())
+                    || (span.ends_with(".before")
+                        && !span.contains(' ')
+                        && !HookEvent::ALL.iter().any(|hook| hook.as_str() == *span))
+            })
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "the authoring skill names capabilities or hooks Codeg does not have: {unknown:?}"
+        );
+    }
+
+    /// The skill's table of host methods is the host's method table: every
+    /// `namespace/method` it names exists (or is a frame window method, or a
+    /// mount frame call), and every host method is there.
+    #[test]
+    fn the_authoring_skill_lists_exactly_the_hosts_methods() {
+        use codeg_extension::api::METHODS;
+        use codeg_extension::frame::window_method;
+        use codeg_extension::mounts::{FILE_VIEWER_READ, FILE_VIEWER_WRITE, TIMELINE_ITEM_READ};
+        const MOUNT_FRAME_CALLS: &[&str] =
+            &[FILE_VIEWER_READ, FILE_VIEWER_WRITE, TIMELINE_ITEM_READ];
+
+        let spans = authoring_code_spans();
+        let missing: Vec<&str> = METHODS
+            .iter()
+            .map(|spec| spec.name)
+            .filter(|name| !spans.contains(name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the authoring skill does not list the host methods {missing:?}"
+        );
+
+        let method_like = |span: &str| {
+            span.split_once('/').is_some_and(|(namespace, name)| {
+                !namespace.is_empty()
+                    && !name.is_empty()
+                    && namespace.chars().all(|c| c.is_ascii_alphabetic())
+                    && name.chars().all(|c| c.is_ascii_alphabetic())
+            })
+        };
+        let unknown: Vec<&str> = spans
+            .iter()
+            .copied()
+            .filter(|span| method_like(span))
+            .filter(|span| {
+                !METHODS.iter().any(|spec| spec.name == *span)
+                    && window_method(span).is_none()
+                    && !MOUNT_FRAME_CALLS.contains(span)
+            })
+            .collect();
+        assert!(
+            unknown.is_empty(),
+            "the authoring skill names host methods Codeg does not have: {unknown:?}"
+        );
+    }
+
     /// Like `ui-render`'s: `.gitattributes` pins `genui/` to LF, so a Windows
     /// checkout compiles in the same bytes.
     #[test]

@@ -5,7 +5,8 @@
 //! the user is asked (`-y` agrees), then the request is sent again with the
 //! preview's consent. Then it follows the instance's log (`route::LOGS`
 //! long polls, as `logs -f`) until Ctrl-C, and unlinks (`route::DEV_UNLINK`)
-//! on the way out; `--no-follow` returns after linking. A relative DIR is
+//! on the way out; `--no-follow` returns after linking and leaves the link
+//! for `codeg-cli extension unlink` (said on stderr). A relative DIR is
 //! made absolute when the runtime is on this machine; with `--url` it must
 //! already be absolute (a path on the server). Stream C2.
 
@@ -42,6 +43,16 @@ pub async fn run(global: &GlobalArgs, args: &DevArgs, env: &Env) -> Result<i32, 
     let mut out = std::io::stdout();
     write_linked(&linked, json, &mut out);
     if args.no_follow {
+        if !json {
+            let id = linked.instance.extension_id();
+            text_line(
+                &mut std::io::stderr(),
+                &format!(
+                    "codeg-cli: the link stays until `codeg-cli extension unlink {id}` (or \
+                     Codeg restarts)"
+                ),
+            );
+        }
         return Ok(0);
     }
     let mut err = std::io::stderr();

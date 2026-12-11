@@ -10,6 +10,11 @@ npm run build                     # builds the installable package into dist/
 codeg-cli extension dev dist      # loads dist/ into the running Codeg and follows its log
 ```
 
+`dev` links the folder as `dev:{{id}}`; while the link lasts, an installed
+`{{id}}` is paused. Ctrl-C ends `dev` and removes the link. With
+`--no-follow` it returns at once and the link stays: remove it with
+`codeg-cli extension unlink {{id}}`.
+
 Edit `codeg-extension.json` and `src/`, then run `npm run build` again:
 Codeg reloads a linked folder when its files change.
 
@@ -34,7 +39,9 @@ codeg-cli extension pack dist       # the zip to upload to SRN
 
 The build also writes `dist/package.json` (the `name` and `version` of this
 project's `package.json`, and `files` listing everything in `dist/`), so
-publish `dist/`, not the project root:
+publish `dist/`, not the project root. The `version` in `package.json` and
+in `codeg-extension.json` must be the same (the build stops otherwise): bump
+both for every release.
 
 ```sh
 npm run build
