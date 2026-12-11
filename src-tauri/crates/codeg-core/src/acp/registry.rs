@@ -8544,13 +8544,69 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // with the same replay. An approved plan review still settles
             // `ExitPlanMode` `completed` and a dismissed one `failed` with
             // `isError`, so the workaround stays.
+            //
+            // 2.10.0 is a minor release, and the mandated check passes
+            // verbatim: `acpMcpServersToConfigRecord` is byte-identical (an
+            // entry without `type` still becomes `{transport: "stdio", …,
+            // environment_id: "local"}`) and still serves `newSession`,
+            // `loadSession` and `resumeSession`, and neither
+            // `acpMcpServersToConfigs` nor the "does not declare a runtime
+            // identity" throw is in the bundle. `bin`, the postinstall and the
+            // runtime dependencies are unchanged, but `engines.node` rises from
+            // `>=22.19.0` to `>=24.15.0`, because the session index moved from
+            // Kimi's own minidb store to Node's `node:sqlite` (#4845), so
+            // `node_required` follows. Nothing enforces it at run time: driven
+            // on Node 22.19.0, 2.10.0 ran the whole live scenario below as it
+            // does on Node 24, printing only "ExperimentalWarning: SQLite is an
+            // experimental feature" to stderr, and codeg uses the floor only in
+            // the settings check and the diagnostics verdict.
+            //
+            // Four of the 25 `packages/acp-server` modules changed. Text,
+            // thought and streamed tool-call arguments now come from the
+            // engine's loop event bus (`llm.delta.part`) instead of separate
+            // delta events, and `session/list` asks only for sessions visible
+            // to ACP clients, which codeg never sends. `session_index.jsonl`
+            // lines and `state.json` gain `clientKind` and `visibility`
+            // (`["acp"]` for a session `kimi acp` opened), which the parser
+            // does not read, and the index database moves from
+            // `cache/query-store/` to `database/session-index-v5.sqlite`. Since
+            // #5850 a `kimi acp` stopped with SIGTERM deletes its session lock
+            // and presence files; 2.9.1 left the lock behind when it was killed
+            // within 3 s of going idle. The config.toml provider and model
+            // schemas (moved, byte-identical), `KIMI_MODEL_*`, the `mcp.json`
+            // schema, the four skill roots, the session lock texts and codes,
+            // the retry notice, the plan review tool, the 2 s MCP startup wait
+            // and the `moonshotai` models.dev rows are unchanged. The Skill
+            // tool drops its nesting limit, so a model's skill activation is
+            // always `trigger: "model-tool"` (no more `nested-skill`).
+            //
+            // A live A/B against a fresh 2.9.1 matched on `initialize`
+            // (`protocolVersion: 1`), `session/new` (the model, thinking and
+            // mode values, the 14 slash commands), text, thought, Bash, MCP,
+            // question, Edit, Skill, deny-rule, plan, sub-agent, fork and
+            // mid-turn switch turns, a tool call whose arguments stream in
+            // pieces, invalid tool arguments, provider errors with and without
+            // `session.notices`, a background task's own turn and a prompt sent
+            // during it (`turn.agent_busy`), a blocking Stop hook, a slow stdio
+            // server (still not in the first turn's tools), a Stop sent 0 or 20
+            // ms after a prompt (answered `cancelled` with no model call by
+            // both, so #5831 shows nothing over ACP) and the `wire.jsonl`
+            // record types and keys. Neither version sends `max_tokens`, and
+            // 2.10.0 loads and resumes a session 2.9.1 wrote with the same
+            // replay. The two-process session-lock probes were not run; the
+            // lock module only gained an internal `required` flag and its texts
+            // are unchanged. An approved plan review still settles
+            // `ExitPlanMode` `completed` and a dismissed one `failed`, so the
+            // workaround stays.
             distribution: AgentDistribution::Npx {
-                version: "2.9.1",
-                package: "@moonshot-ai/kimi-code@2.9.1",
+                version: "2.10.0",
+                package: "@moonshot-ai/kimi-code@2.10.0",
                 cmd: "kimi",
                 args: &["acp"],
                 env: &[],
-                node_required: Some("22.19.0"),
+                // `engines.node` is `>=24.15.0` from 2.10.0 (`>=22.19.0`
+                // before); see the 2.10.0 note above.
+                node_required: Some("24.15.0"),
             },
         },
         AgentType::Pi => AcpAgentMeta {
@@ -12448,9 +12504,9 @@ mod tests {
         // range dies on the codeg-mcp stdio entry (see the registry entry).
         assert_npx_version(
             AgentType::KimiCode,
-            "2.9.1",
-            "@moonshot-ai/kimi-code@2.9.1",
-            Some("22.19.0"),
+            "2.10.0",
+            "@moonshot-ai/kimi-code@2.10.0",
+            Some("24.15.0"),
         );
         assert_npx_version(
             AgentType::Codex,
