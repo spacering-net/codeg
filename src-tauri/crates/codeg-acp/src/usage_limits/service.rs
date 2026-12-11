@@ -1184,21 +1184,18 @@ fn quota_window_for_report(
 }
 
 /// Whether `incoming`, a reading with no reset, would only set `known` back:
-/// `known`'s period is still running, or neither names one and `known` shows
-/// more. A reading with a reset is left to `merge_window`, and so is one whose
-/// known period is over.
+/// it shows less while `known`'s period is still running, or while neither
+/// names one. A reading with a reset is left to `merge_window`, and so is one
+/// that shows as much or more (a session turned away with no reset reads
+/// 100 %, which must stand) or whose known period is over.
 fn undated_reading_sets_back(
     known: &super::model::UsageWindow,
     incoming: &super::model::UsageWindow,
     now: DateTime<Utc>,
 ) -> bool {
-    if incoming.resets_at.is_some() {
-        return false;
-    }
-    match known.resets_at {
-        Some(reset) => reset > now,
-        None => known.used_percent > incoming.used_percent,
-    }
+    incoming.resets_at.is_none()
+        && incoming.used_percent < known.used_percent
+        && known.resets_at.is_none_or(|reset| reset > now)
 }
 
 /// A Codex location as discovery finds it, for the tests of other modules
@@ -1805,6 +1802,46 @@ mod tests {
         assert_eq!(fable[0].id, "weekly_model:claude_fable_5");
         assert_eq!(fable[0].used_percent, 62.0);
         assert_eq!(fable[0].resets_at, Some(at(7200)));
+    }
+
+    /// A session turned away with no reset reads 100 % undated. A read that
+    /// sampled the window before the rejection and lands after it does not
+    /// put the window back to "available".
+    #[test]
+    fn a_rejection_while_a_read_was_out_outlives_the_answer() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        entry.fetch_started = Some(at(100));
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let rejected = sources::claude::stream_window(
+            &serde_json::json!({"status": "rejected", "rateLimitType": "five_hour"}),
+        )
+        .unwrap();
+        assert!(rejected.resets_at.is_none());
+        assert!(apply_passive(
+            &mut state,
+            &binding,
+            rejected,
+            Some(Some(1)),
+            at(110)
+        ));
+        let entry = state.entries.get_mut("claude:1").unwrap();
+        apply_attempt(entry, ok(Some("acc"), 62.0), &settings, at(120));
+        let windows = &entry.report.state.figures().unwrap().windows;
+        assert_eq!(
+            windows
+                .iter()
+                .find(|w| w.id == "five_hour")
+                .map(|w| w.used_percent),
+            Some(100.0)
+        );
     }
 
     #[test]
