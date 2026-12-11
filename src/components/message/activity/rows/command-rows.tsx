@@ -289,7 +289,7 @@ function ScriptCalls({ calls }: { calls: CodeModeCall[] }) {
               "shrink-0",
               call.status === "error"
                 ? "text-destructive"
-                : call.status === "running"
+                : call.status === "running" || call.status === "interrupted"
                   ? "text-muted-foreground"
                   : "text-emerald-500"
             )}
@@ -298,7 +298,9 @@ function ScriptCalls({ calls }: { calls: CodeModeCall[] }) {
               ? "✕"
               : call.status === "running"
                 ? "…"
-                : "✓"}
+                : call.status === "interrupted"
+                  ? "⊘"
+                  : "✓"}
           </span>
           <span className="shrink-0 text-foreground">{call.tool}</span>
           <span className="min-w-0 truncate text-activity-secondary">

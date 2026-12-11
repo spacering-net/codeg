@@ -17,7 +17,7 @@ pub mod sources;
 use serde_json::Value;
 
 pub use passive::PassiveBinding;
-pub use service::{claude_binding, observe_claude, UPDATED_EVENT};
+pub use service::{claude_binding, observe_claude, observe_claude_quota, UPDATED_EVENT};
 
 /// The `SDKRateLimitInfo` riding on a prompt claude-agent-acp failed with
 /// `errorKind: "rate_limit"` (its `data`), if any.

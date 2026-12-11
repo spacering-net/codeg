@@ -31,7 +31,9 @@ export const CODE_MODE_CALLS_META_KEY = "codeg.codeModeCalls"
 export interface CodeModeCall {
   /** The catalog path the script called: `probe.echo`, `codeg-mcp.ask_user_question`. */
   tool: string
-  status: "running" | "completed" | "error"
+  /** `interrupted`: still pending when the script ended (OpenCode 2.5.0+;
+   *  2.4.x reported those as `error`). */
+  status: "running" | "completed" | "error" | "interrupted"
   /** The call's arguments as the agent shows them; null when not reported. */
   input: Record<string, unknown> | null
 }
@@ -80,6 +82,7 @@ const CALL_STATUSES: ReadonlySet<string> = new Set([
   "running",
   "completed",
   "error",
+  "interrupted",
 ])
 
 /** The calls recorded on a call's `_meta` (see {@link CODE_MODE_CALLS_META_KEY}). */

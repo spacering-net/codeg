@@ -164,34 +164,47 @@ impl ModelLimitSources {
         }
     }
 
-    /// The `kv` key OpenCode 2 caches its catalog under, or `None` when that
-    /// cache is not read at all — `$OPENCODE_MODELS_PATH` replaces it.
+    /// The `kv` keys OpenCode 2 may have cached its catalog under, newest
+    /// first, or none when that cache is not read at all —
+    /// `$OPENCODE_MODELS_PATH` replaces it.
     ///
     /// `core/src/models-dev.ts` (`cacheKey`): the default source is cached as
-    /// `models-dev:v2:catalog`, any other `$OPENCODE_MODELS_URL` under that key
-    /// plus `:` and `Hash.fast(source)`, the source's hex SHA-1 (a 2.2.0 run
-    /// against `http://127.0.0.1:18504` wrote
-    /// `models-dev:v2:catalog:fb73518eae8e5cbcf17e14439fe08f166c8420a5`).
-    pub fn database_catalog_key(&self) -> Option<String> {
+    /// `models-dev:v<N>:catalog`, any other `$OPENCODE_MODELS_URL` under that
+    /// key plus `:` and `Hash.fast(source)`, the source's hex SHA-1 (a 2.2.0
+    /// run against `http://127.0.0.1:18504` wrote
+    /// `models-dev:v2:catalog:fb73518eae8e5cbcf17e14439fe08f166c8420a5`, a
+    /// 2.5.1 run against `http://127.0.0.1:18556`
+    /// `models-dev:v7:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9`).
+    /// `<N>` moves with the cached shape: v2 through 2.2.x, v4 by 2.4.3, v5 in
+    /// 2.4.6–2.5.0, v7 in 2.5.1. Every version writes only its own key and
+    /// leaves the others in place, so the newest key present is read: the
+    /// catalog of the newest OpenCode that ran here (an older one run since
+    /// refreshes only its own, older key). [`index_cached_catalog`] reads
+    /// every shape.
+    pub fn database_catalog_keys(&self) -> Vec<String> {
         const DEFAULT_SOURCE: &str = "https://models.opencode.ai";
-        const KEY: &str = "models-dev:v2:catalog";
+        const VERSIONS: [u32; 6] = [7, 6, 5, 4, 3, 2];
         if !self.database_catalog || self.catalog_file.is_some() {
-            return None;
+            return Vec::new();
         }
         // `options?.url || defaultSource`: an empty URL is the default too.
-        match self
+        let suffix = match self
             .models_url
             .as_deref()
             .filter(|url| !url.is_empty() && *url != DEFAULT_SOURCE)
         {
-            None => Some(KEY.to_string()),
+            None => String::new(),
             Some(url) => {
                 use sha1::{Digest, Sha1};
                 let digest = Sha1::digest(url.as_bytes());
                 let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-                Some(format!("{KEY}:{hex}"))
+                format!(":{hex}")
             }
-        }
+        };
+        VERSIONS
+            .iter()
+            .map(|version| format!("models-dev:v{version}:catalog{suffix}"))
+            .collect()
     }
 
     /// The window OpenCode gives `model` in a session run from `directory`, or
@@ -475,9 +488,9 @@ fn index_models_dev(raw: &str) -> ContextIndex {
 
 /// The models.dev catalog OpenCode 2 cached in a session's database.
 ///
-/// 2.x stopped writing `models.json`: its catalog lives in the `kv` table, as
-/// `{"updatedAt", "digest", "body"}` with `body` the catalog's raw JSON text
-/// (`core/src/models-dev.ts`, `writeCache`).
+/// 2.x stopped writing `models.json`: its catalog lives in the `kv` table
+/// (`core/src/models-dev.ts`, `writeCache`), in the shapes
+/// [`index_cached_catalog`] reads.
 #[derive(Clone, Debug)]
 pub struct DatabaseCatalog(Arc<ContextIndex>);
 
@@ -535,11 +548,7 @@ pub async fn database_catalog(
         .ok()??;
     let value: String = value_row.try_get("", "value").ok()?;
     let cached: Value = serde_json::from_str(&value).ok()?;
-    let index = match cached.get("body")? {
-        Value::String(body) => index_models_dev(body),
-        body => index_catalog(body),
-    };
-    let index = Arc::new(index);
+    let index = Arc::new(index_cached_catalog(&cached)?);
     if let Ok(mut slot) = SLOT.lock() {
         *slot = Some(CachedDatabaseCatalog {
             database: database.to_path_buf(),
@@ -549,6 +558,69 @@ pub async fn database_catalog(
         });
     }
     Some(DatabaseCatalog(index))
+}
+
+/// Index the value OpenCode 2 caches its catalog as: through 2.4.5
+/// `{"updatedAt", "digest", "body"}`, `body` the catalog's raw JSON text;
+/// since 2.4.6 `{"updatedAt", "digest", "version", "base", "dateCosts"}`,
+/// `base` the base64 of the gzipped JSON of its normalized provider list
+/// (`gzipJson(snapshots)`), `[{info: {id}, models: [{id, limit: {context}}],
+/// speeds?: [...]}]`.
+/// `None` for a value in neither shape.
+fn index_cached_catalog(cached: &Value) -> Option<ContextIndex> {
+    if let Some(base) = cached.get("base").and_then(Value::as_str) {
+        use base64::Engine as _;
+        use std::io::Read as _;
+        let gzipped = base64::engine::general_purpose::STANDARD
+            .decode(base)
+            .ok()?;
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(gzipped.as_slice())
+            .read_to_string(&mut json)
+            .ok()?;
+        let snapshots: Value = serde_json::from_str(&json).ok()?;
+        let mut index = ContextIndex::new();
+        for snapshot in snapshots.as_array()? {
+            let Some(provider) = snapshot.pointer("/info/id").and_then(Value::as_str) else {
+                continue;
+            };
+            // Within a list a later entry with the same id wins, as in
+            // OpenCode's provider index (a catalog model listed after a mode
+            // that generated the same id). `speeds` (a provider with service
+            // tiers, 2.5.0+) repeats the base models and adds one per tier
+            // (`gpt-5.5-pro-flex`, its base model's limit); it only fills ids
+            // `models` lacks.
+            let list = |name: &str| {
+                let mut windows: HashMap<String, Option<u64>> = HashMap::new();
+                for model in snapshot
+                    .get(name)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(id) = model.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let window = model.pointer("/limit/context").and_then(token_count);
+                    windows.insert(id.to_string(), window);
+                }
+                windows
+            };
+            let mut windows = list("models");
+            for (id, window) in list("speeds") {
+                windows.entry(id).or_insert(window);
+            }
+            index
+                .entry(provider.to_string())
+                .or_default()
+                .extend(windows);
+        }
+        return Some(index);
+    }
+    Some(match cached.get("body")? {
+        Value::String(body) => index_models_dev(body),
+        body => index_catalog(body),
+    })
 }
 
 /// `(mtime, size)`, the change detector `summary_cache` uses too.
@@ -797,11 +869,11 @@ mod tests {
             Some(333_000)
         );
         assert_eq!(window(&models_path, "retired", Some(&database)), None);
-        assert_eq!(models_path.database_catalog_key(), None);
+        assert!(models_path.database_catalog_keys().is_empty());
     }
 
     #[test]
-    fn the_database_catalog_key_follows_the_models_url() {
+    fn the_database_catalog_keys_follow_the_models_url() {
         let root = tempfile::tempdir().expect("tempdir");
         let with_url = |url: Option<&str>| ModelLimitSources {
             catalog_file: None,
@@ -809,33 +881,112 @@ mod tests {
             models_url: url.map(str::to_string),
             ..sources(root.path())
         };
+        let default_keys: Vec<String> = [7, 6, 5, 4, 3, 2]
+            .iter()
+            .map(|version| format!("models-dev:v{version}:catalog"))
+            .collect();
 
+        assert_eq!(with_url(None).database_catalog_keys(), default_keys);
+        assert_eq!(with_url(Some("")).database_catalog_keys(), default_keys);
         assert_eq!(
-            with_url(None).database_catalog_key().as_deref(),
-            Some("models-dev:v2:catalog")
+            with_url(Some("https://models.opencode.ai")).database_catalog_keys(),
+            default_keys
         );
+        // The keys a real OpenCode 2.5.1 and 2.2.0 wrote for these mirrors.
+        let keys = with_url(Some("http://127.0.0.1:18556")).database_catalog_keys();
         assert_eq!(
-            with_url(Some("")).database_catalog_key().as_deref(),
-            Some("models-dev:v2:catalog")
+            keys.first().map(String::as_str),
+            Some("models-dev:v7:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9")
         );
-        assert_eq!(
-            with_url(Some("https://models.opencode.ai"))
-                .database_catalog_key()
-                .as_deref(),
-            Some("models-dev:v2:catalog")
-        );
-        // The key a real OpenCode 2.2.0 wrote for this mirror.
-        assert_eq!(
-            with_url(Some("http://127.0.0.1:18504"))
-                .database_catalog_key()
-                .as_deref(),
-            Some("models-dev:v2:catalog:fb73518eae8e5cbcf17e14439fe08f166c8420a5")
-        );
+        assert!(with_url(Some("http://127.0.0.1:18504"))
+            .database_catalog_keys()
+            .contains(
+                &"models-dev:v2:catalog:fb73518eae8e5cbcf17e14439fe08f166c8420a5".to_string()
+            ));
         let off = ModelLimitSources {
             database_catalog: false,
             ..with_url(None)
         };
-        assert_eq!(off.database_catalog_key(), None);
+        assert!(off.database_catalog_keys().is_empty());
+    }
+
+    /// The value a real OpenCode 2.5.1 cached under `models-dev:v7:catalog`
+    /// for a one-model mirror, verbatim; the `body` shape of 2.4.5 and before
+    /// still reads.
+    #[test]
+    fn both_cached_catalog_shapes_index() {
+        let v7: Value = serde_json::json!({
+            "updatedAt": 1_796_956_335_164_i64,
+            "digest": "82f90ad0eb4e6148224a33c44629eb7b34dbd5a4b7d9ae85f1b62ea75f300307",
+            "version": "2.5.1",
+            "base": "H4sIAAAAAAAAE2WRW4vUQBCF/4qc597JZS8D/STiPoiKw4IPMgxSk5Q7hUl306lEZch/l8pmmXXtx9N1Tn2H2p8h4UeEP0NaeKQcj5xynOAQqGd47Ex6s8txkpYzHKhRmUglBnjQqBEOiZqf9Gjjb2Pi0MSWC5Iira6hMJXkqol9IpVjx3AYWFXC42DbjzTw14dP8DipJl8UVb3dlJtyU/mqmCrMs0MfW+4G+P1L2KtFxfr74f1/+jPD5Wvtp3+SATcn0tdtP6/el4TPOf+kzA4NJTpKJyq8zGmMBql5ZAcJaVT4PZR/Kw4OcdRXinKfOJOOmZ9cs8NEWSiodbUJMbQzMndMA7fw1fZuW9e3d6U9Y4iDZdoxl/Tqsqg2wua0BlALXzr8yqIMX87zwWFQ0nGwW9ph7TAc6NjZnqcSnfSi5m9iWKh9VV/f3G4vS26u62rJ4jBJjqHnsHTcPXx5d//94/03HObDX8JRAWtsAgAA",
+            "dateCosts": []
+        });
+        let index = index_cached_catalog(&v7).expect("the 2.5.1 shape");
+        assert_eq!(
+            catalog_entry(&index, "probeprov", "probe-model"),
+            Some(Some(123_457))
+        );
+        assert_eq!(catalog_entry(&index, "probeprov", "other"), None);
+
+        // A service tier is listed only under `speeds`; a later `models`
+        // entry with an id an earlier one had wins, as in OpenCode.
+        let snapshots = serde_json::json!([{
+            "info": { "id": "openai" },
+            "models": [
+                { "id": "gpt-5.5-pro", "limit": { "context": 1_050_000 } },
+                { "id": "dup-fast", "limit": { "context": 1_000_000 } },
+                { "id": "dup-fast", "limit": { "context": 500_000 } }
+            ],
+            "speeds": [
+                { "id": "dup-fast", "limit": { "context": 1_000_000 } },
+                { "id": "gpt-5.5-pro", "limit": { "context": 1_050_000 } },
+                {
+                    "id": "gpt-5.5-pro-flex",
+                    "limit": { "context": 1_050_000 },
+                    "experimental": { "speed": { "base": "gpt-5.5-pro", "id": "flex" } }
+                }
+            ]
+        }]);
+        let gzipped = {
+            use std::io::Write as _;
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder
+                .write_all(snapshots.to_string().as_bytes())
+                .expect("gzip");
+            encoder.finish().expect("gzip")
+        };
+        let tiers = serde_json::json!({
+            "base": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, gzipped)
+        });
+        let index = index_cached_catalog(&tiers).expect("a provider with tiers");
+        assert_eq!(
+            catalog_entry(&index, "openai", "gpt-5.5-pro-flex"),
+            Some(Some(1_050_000))
+        );
+        assert_eq!(
+            catalog_entry(&index, "openai", "gpt-5.5-pro"),
+            Some(Some(1_050_000))
+        );
+        assert_eq!(
+            catalog_entry(&index, "openai", "dup-fast"),
+            Some(Some(500_000))
+        );
+
+        let body: Value = serde_json::json!({
+            "updatedAt": 1_793_110_332_245_i64,
+            "digest": "86e0",
+            "body": "{\"fake\": {\"models\": {\"test-model\": {\"limit\": {\"context\": 123456}}}}}"
+        });
+        let index = index_cached_catalog(&body).expect("the 2.4.5 shape");
+        assert_eq!(
+            catalog_entry(&index, "fake", "test-model"),
+            Some(Some(123_456))
+        );
+
+        assert!(index_cached_catalog(&serde_json::json!({ "base": "not base64!" })).is_none());
+        assert!(index_cached_catalog(&serde_json::json!({ "digest": "x" })).is_none());
     }
 
     #[test]
