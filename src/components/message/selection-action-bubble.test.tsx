@@ -915,6 +915,58 @@ describe("checking a selected sentence (10.3)", () => {
     expect(removeAllRanges).toHaveBeenCalled()
   })
 
+  it("re-clamps against the edge when the Check action widens the row", () => {
+    // Moving the selection without a press (Shift+arrow) re-measures with the
+    // row as it was; the Check button that then appears widens it, and nothing
+    // but the row's own content changing says so.
+    vi.useFakeTimers()
+    const original = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetWidth"
+    )
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.querySelectorAll("button").length * 60
+      },
+    })
+    try {
+      render(<CheckHarness onCheck={vi.fn()} />)
+      const nearRight = {
+        ...SELECTION_RECT,
+        left: 360,
+        right: 400,
+        width: 40,
+        x: 360,
+      } as DOMRect
+      const pick = (start: string, end: string) =>
+        mockSelection(screen.getByTestId("box"), "text", nearRight, {
+          start: screen.getByTestId(start).firstChild as Node,
+          end: screen.getByTestId(end).firstChild as Node,
+        })
+      // Across two replies: Copy alone (60px wide, half = 30).
+      pick("two", "three")
+      selectionChanged()
+      act(() => vi.advanceTimersByTime(80))
+      expect(screen.getByRole("toolbar").style.left).toBe("362px")
+
+      // Within one reply: Copy + Check (120px wide, half = 60).
+      pick("one", "two")
+      selectionChanged()
+      expect(screen.getByRole("button", { name: "Check" })).toBeTruthy()
+      act(() => vi.advanceTimersByTime(80))
+      expect(screen.getByRole("toolbar").style.left).toBe("332px")
+    } finally {
+      vi.useRealTimers()
+      if (original) {
+        Object.defineProperty(HTMLElement.prototype, "offsetWidth", original)
+      } else {
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>)
+          .offsetWidth
+      }
+    }
+  })
+
   it("is not offered across two replies, outside one, or where it is not wanted", () => {
     const onCheck = vi.fn()
     const { unmount } = render(<CheckHarness onCheck={onCheck} />)

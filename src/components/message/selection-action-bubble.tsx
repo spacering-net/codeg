@@ -160,19 +160,11 @@ interface SelectionActionBubbleProps {
 }
 
 /**
- * Floating quick-action toolbar for a text selection inside a message
- * transcript: copy the selected text, quote it into the composer, or ask a
- * question about it in an ask conversation — written in a composer the bubble
- * opens in place of its buttons. Every action dismisses the toolbar
- * and drops the selection; copy confirms with a toast, since the toolbar it
- * would otherwise confirm on is gone by then.
- *
- * Rendered IN-TREE (not portalled to `body`) on purpose. Inactive conversation
- * tabs stay mounted and are hidden with `visibility: hidden`, which is
- * inherited — an in-tree overlay disappears with its tab for free, while a
- * portalled one would keep floating over whatever the user switched to.
+ * Calls the host's `renderAskComposer` from its own component, so `close` goes
+ * in as a prop rather than as an argument of a call made while the bubble
+ * renders (`react-hooks/refs` reads `dismiss`, which touches refs, as a ref
+ * read during render there).
  */
-/** Wraps the render-prop call in a JSX boundary so `onClose` is passed as a prop. */
 function AskComposerSlot({
   renderAskComposer,
   selection,
@@ -185,6 +177,19 @@ function AskComposerSlot({
   return <>{renderAskComposer(selection, onClose)}</>
 }
 
+/**
+ * Floating quick-action toolbar for a text selection inside a message
+ * transcript: copy the selected text, quote it into the composer, or ask a
+ * question about it in an ask conversation — written in a composer the bubble
+ * opens in place of its buttons. Every action dismisses the toolbar
+ * and drops the selection; copy confirms with a toast, since the toolbar it
+ * would otherwise confirm on is gone by then.
+ *
+ * Rendered IN-TREE (not portalled to `body`) on purpose. Inactive conversation
+ * tabs stay mounted and are hidden with `visibility: hidden`, which is
+ * inherited — an in-tree overlay disappears with its tab for free, while a
+ * portalled one would keep floating over whatever the user switched to.
+ */
 export function SelectionActionBubble({
   containerRef,
   isVisible = true,
@@ -269,7 +274,8 @@ export function SelectionActionBubble({
     // still lets half the toolbar hang past the edge — where the panel's
     // `overflow-hidden` shears it off (measured: 35px of a button gone in a
     // 300px-wide tiled column). `offsetWidth` is 0 on the very first measure,
-    // before the toolbar has rendered; the frame loop below re-measures with the
+    // before the toolbar has rendered (or holds a different set of buttons);
+    // rendering it wakes the position tracker below, which re-measures with the
     // real width on the next frame, and since the width doesn't depend on `x`
     // that settles in one step. A toolbar wider than its container can't fit
     // either way, so it just centres.
@@ -492,7 +498,16 @@ export function SelectionActionBubble({
     if (container && typeof MutationObserver !== "undefined") {
       mutationObserver = new MutationObserver((records) => {
         for (const record of records) {
-          if (bubbleRef.current?.contains(record.target)) continue
+          // The bubble's own restyling (each reposition rewrites its `style`)
+          // moves nothing it measures. Its content changing does: the Check
+          // action appearing or going changes the row's width, which the edge
+          // clamp has to be redone for.
+          if (
+            record.type === "attributes" &&
+            bubbleRef.current?.contains(record.target)
+          ) {
+            continue
+          }
           wake()
           return
         }
@@ -528,8 +543,9 @@ export function SelectionActionBubble({
    * Drop the selection and take the bubble down. Every action ends this way:
    * the work is done, so the toolbar gets out of the way instead of hovering
    * over text the user is finished with. Clearing the selection (rather than
-   * only hiding) is what makes the dismissal stick — the frame loop re-measures
-   * every frame and would put the bubble straight back otherwise.
+   * only hiding) is what makes the dismissal stick — the position tracker
+   * re-measures on the next scroll or reflow and would put the bubble straight
+   * back otherwise.
    */
   const dismiss = useCallback(() => {
     pressedInsideRef.current = false
