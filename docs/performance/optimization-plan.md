@@ -673,13 +673,17 @@ cap, interactive idle compaction (80k/30 s, with cooldown), aux retention caps,
 a deterministic MCP roster, image URL memoization, and the nightly CI idle +
 token budget job (`perf.yml`).
 
+The composer now has a manual **Compact now** action in its context popover
+(under the same guards as the idle compactor: owner only, a resting turn, no
+live background work, an agent that offers `/compact`), and the context figure
+turns amber at 70 % and destructive at 90 %.
+
 Still open (structural, not quick wins): a shared/HTTP MCP server to remove one
 process per session, parser-level turn indexing and `body_ref` streaming,
 backend delta coalescing plus per-client wire budgets, a byte-stable
-extension-context cache (the 8 KiB aggregate cap is in), a "Compact now"
-button and 70/90 % warnings in the composer, per-conversation `source`
-telemetry for background/prediction spend, and the `idle-15`/`stream-3` bench
-scenarios automated on a dedicated quiet runner.
+extension-context cache (the 8 KiB aggregate cap is in), per-conversation
+`source` telemetry for background/prediction spend, and the
+`idle-15`/`stream-3` bench scenarios automated on a dedicated quiet runner.
 
 ## Appendix A — file map (starting points)
 

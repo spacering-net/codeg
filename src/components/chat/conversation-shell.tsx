@@ -95,6 +95,10 @@ interface ConversationShellProps {
    *  composer offers it (see `MessageInput.promptSuggestion`). */
   promptSuggestion?: string | null
   attachmentTabId?: string | null
+  /** Pass-through: see `MessageInput.onCompact`. */
+  onCompact?: () => void
+  /** Pass-through: see `MessageInput.compactAvailable`. */
+  compactAvailable?: boolean
   /** Pass-through: see `MessageInput`. */
   folderPickerOverride?: ConversationFolderPickerOverride
   draftStorageKey?: string | null
@@ -206,6 +210,8 @@ export function ConversationShell({
   availableCommands,
   promptSuggestion,
   attachmentTabId,
+  onCompact,
+  compactAvailable,
   folderPickerOverride,
   draftStorageKey,
   getSentHistory,
@@ -340,6 +346,8 @@ export function ConversationShell({
               availableCommands={availableCommands}
               promptSuggestion={promptSuggestion}
               attachmentTabId={attachmentTabId}
+              onCompact={onCompact}
+              compactAvailable={compactAvailable}
               folderPickerOverride={folderPickerOverride}
               draftStorageKey={draftStorageKey}
               getSentHistory={getSentHistory}

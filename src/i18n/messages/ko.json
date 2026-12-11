@@ -2688,7 +2688,12 @@
         "cacheRead": "캐시 읽기",
         "cacheWrite": "캐시 쓰기",
         "total": "합계",
-        "cacheHit": "캐시 적중률"
+        "cacheHit": "캐시 적중률",
+        "compactNow": "지금 압축",
+        "compactNowHint": "에이전트에게 지금 컨텍스트를 압축하도록 요청",
+        "compactUnavailable": "에이전트가 작업 중일 때는 사용할 수 없습니다",
+        "contextHigh": "컨텍스트가 차오르고 있습니다. 압축하면 다음 턴 비용이 줄어듭니다.",
+        "contextCritical": "컨텍스트가 거의 가득 찼습니다. 지금 압축하여 컨텍스트 손실을 방지하세요."
       },
       "quickActions": {
         "title": "빠른 작업",

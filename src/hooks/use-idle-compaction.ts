@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react"
 import type { PromptInputBlock } from "@/lib/types"
+import { supportsContextCompaction } from "@/lib/context-compaction"
 import {
   IDLE_COMPACTION_COOLDOWN_MS,
   IDLE_COMPACTION_IDLE_MS,
@@ -59,13 +60,7 @@ export function useIdleCompaction({
     if (status !== "connected" || admitting || isViewer) return
     if (hasLiveBackgroundWork) return
     if (usedTokens < IDLE_COMPACTION_MIN_USED_TOKENS) return
-    const compact =
-      agentType === "claude_code" ||
-      (commands?.some(
-        (command) => command.name.replace(/^\//, "").toLowerCase() === "compact"
-      ) ??
-        false)
-    if (!compact) return
+    if (!supportsContextCompaction(agentType, commands)) return
     if (
       Date.now() - lastCompactionAtRef.current <
       IDLE_COMPACTION_COOLDOWN_MS

@@ -76,6 +76,7 @@ import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useIdleCompaction } from "@/hooks/use-idle-compaction"
+import { supportsContextCompaction } from "@/lib/context-compaction"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
@@ -1050,6 +1051,23 @@ const ConversationTabView = memo(function ConversationTabView({
     hasLiveBackgroundWork,
     sendPrompt: conn.sendPrompt,
   })
+  // Manual compaction, under the same guards as the idle one: the owner only,
+  // a resting turn, no background work that still needs the context, and an
+  // agent that actually offers `/compact`. The composer's context popover
+  // disables the button from these exact conditions.
+  const canCompactNow =
+    connStatus === "connected" &&
+    !admitting &&
+    !conn.isViewer &&
+    !hasLiveBackgroundWork &&
+    supportsContextCompaction(selectedAgent, connectionCommands)
+  const sendPrompt = conn.sendPrompt
+  const handleCompactNow = useCallback(() => {
+    if (!canCompactNow) return
+    void sendPrompt([{ type: "text", text: "/compact" }], {
+      conversationId: effectiveConversationId,
+    }).catch((e: unknown) => console.error("[compact] manual compaction:", e))
+  }, [canCompactNow, effectiveConversationId, sendPrompt])
   // A persisted conversation follows the backend's record of the composer's
   // pending pick; a draft its local pick (codeg#1179).
   const isPersistedConversation = dbConversationId != null
@@ -3230,6 +3248,8 @@ const ConversationTabView = memo(function ConversationTabView({
       // The previous agent's prediction is no use to the one just picked.
       promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
       attachmentTabId={tabId}
+      onCompact={handleCompactNow}
+      compactAvailable={canCompactNow}
       draftStorageKey={draftStorageKey}
       hideInput={isWelcomeMode || Boolean(acpLoadError)}
       injectContent={composerInject}

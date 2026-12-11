@@ -2688,7 +2688,12 @@
         "cacheRead": "Lectura de caché",
         "cacheWrite": "Escritura de caché",
         "total": "Total de tokens",
-        "cacheHit": "Tasa de aciertos de caché"
+        "cacheHit": "Tasa de aciertos de caché",
+        "compactNow": "Compactar ahora",
+        "compactNowHint": "Pedir al agente que compacte su contexto ahora",
+        "compactUnavailable": "No disponible mientras el agente está ocupado",
+        "contextHigh": "El contexto se está llenando: compactar mantiene baratos los próximos turnos.",
+        "contextCritical": "El contexto está casi lleno: compacta ahora para evitar perder contexto."
       },
       "quickActions": {
         "title": "Acciones rápidas",

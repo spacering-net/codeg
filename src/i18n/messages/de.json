@@ -2688,7 +2688,12 @@
         "cacheRead": "Cache lesen",
         "cacheWrite": "Cache schreiben",
         "total": "Gesamt",
-        "cacheHit": "Cache-Trefferquote"
+        "cacheHit": "Cache-Trefferquote",
+        "compactNow": "Jetzt komprimieren",
+        "compactNowHint": "Den Agenten bitten, seinen Kontext jetzt zu komprimieren",
+        "compactUnavailable": "Nicht verfügbar, während der Agent beschäftigt ist",
+        "contextHigh": "Der Kontext füllt sich – Komprimieren hält die nächsten Züge günstig.",
+        "contextCritical": "Der Kontext ist fast voll – jetzt komprimieren, um Kontextverlust zu vermeiden."
       },
       "quickActions": {
         "title": "Schnellaktionen",

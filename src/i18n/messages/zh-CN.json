@@ -2688,7 +2688,12 @@
         "cacheRead": "缓存读取",
         "cacheWrite": "缓存写入",
         "total": "总计",
-        "cacheHit": "缓存命中率"
+        "cacheHit": "缓存命中率",
+        "compactNow": "立即压缩",
+        "compactNowHint": "让代理立即压缩上下文",
+        "compactUnavailable": "代理忙碌时不可用",
+        "contextHigh": "上下文正在变满——压缩可让后续回合更省。",
+        "contextCritical": "上下文即将满——立即压缩以避免丢失上下文。"
       },
       "quickActions": {
         "title": "快捷操作",

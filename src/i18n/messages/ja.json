@@ -2688,7 +2688,12 @@
         "cacheRead": "キャッシュ読み取り",
         "cacheWrite": "キャッシュ書き込み",
         "total": "合計",
-        "cacheHit": "キャッシュヒット率"
+        "cacheHit": "キャッシュヒット率",
+        "compactNow": "今すぐ圧縮",
+        "compactNowHint": "エージェントに今すぐコンテキストを圧縮させる",
+        "compactUnavailable": "エージェントの実行中は使用できません",
+        "contextHigh": "コンテキストが増えています。圧縮すると次のターンを安く保てます。",
+        "contextCritical": "コンテキストがほぼ満杯です。今すぐ圧縮してコンテキストの欠落を防ぎましょう。"
       },
       "quickActions": {
         "title": "クイック操作",

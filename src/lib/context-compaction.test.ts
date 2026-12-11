@@ -5,7 +5,24 @@ import {
   contextCompactionPayload,
   contextCompactionSummary,
   isContextCompactionMeta,
+  supportsContextCompaction,
 } from "./context-compaction"
+
+describe("supportsContextCompaction", () => {
+  it("trusts Claude Code even when the adapter does not list /compact", () => {
+    expect(supportsContextCompaction("claude_code", null)).toBe(true)
+    expect(supportsContextCompaction("claude_code", [])).toBe(true)
+  })
+
+  it("trusts another agent only once it advertises a compact command", () => {
+    expect(supportsContextCompaction("codex", null)).toBe(false)
+    expect(supportsContextCompaction("codex", [{ name: "review" }])).toBe(false)
+    expect(supportsContextCompaction("codex", [{ name: "/compact" }])).toBe(
+      true
+    )
+    expect(supportsContextCompaction("codex", [{ name: "COMPACT" }])).toBe(true)
+  })
+})
 
 describe("isContextCompactionMeta", () => {
   it("accepts the legacy boolean marker (codex ≤1.2.x, grok bridge)", () => {

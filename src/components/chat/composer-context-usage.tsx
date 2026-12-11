@@ -39,9 +39,19 @@ const ICON_CIRCUMFERENCE = 2 * Math.PI * ICON_RADIUS
 export function ComposerContextUsage({
   tabId,
   agentType = null,
+  onCompact,
+  compactAvailable = false,
 }: {
   tabId: string | null
   agentType?: AgentType | null
+  /**
+   * Sends the agent's own `/compact`. Present only for a conversation composer
+   * whose owner may prompt the agent; absent on a viewer/status-only surface.
+   */
+  onCompact?: () => void
+  /** False while a turn runs, a send is admitting, background work is live, or
+   *  the agent has no compaction command. */
+  compactAvailable?: boolean
 }) {
   const t = useTranslations("Folder.statusBar.tokens")
   const store = useConnectionStore()
@@ -146,6 +156,18 @@ export function ComposerContextUsage({
     reportedTotal != null && reportedTotal > 0 ? reportedTotal : fallbackTotal
 
   const dashOffset = ICON_CIRCUMFERENCE * (1 - (contextPercent ?? 0) / 100)
+  // Thresholds are occupancy, not token counts: the same 70 % means very
+  // different token budgets on a 200k and a 1M window. The idle compactor's
+  // 80k-token trigger usually fires first for a 200k window; these warnings
+  // exist for the cases it cannot run (busy background work, a viewer, an
+  // agent without `/compact`).
+  const highContext = contextPercent != null && contextPercent >= 70
+  const criticalContext = contextPercent != null && contextPercent >= 90
+  const percentClass = criticalContext
+    ? "text-destructive"
+    : highContext
+      ? "text-amber-600 dark:text-amber-500"
+      : undefined
 
   const rows: {
     key: "input" | "output" | "cacheRead" | "cacheWrite" | "total"
@@ -236,7 +258,9 @@ export function ComposerContextUsage({
                   opacity="0.75"
                 />
               </svg>
-              <span>{formatContextWindowPercent(contextPercent)}</span>
+              <span className={percentClass}>
+                {formatContextWindowPercent(contextPercent)}
+              </span>
             </>
           ) : (
             <>
@@ -281,6 +305,17 @@ export function ComposerContextUsage({
                     </span>
                   </div>
                 ) : null}
+                {highContext ? (
+                  <p
+                    className={`pt-1 text-xs leading-snug ${
+                      criticalContext
+                        ? "text-destructive"
+                        : "text-amber-600 dark:text-amber-500"
+                    }`}
+                  >
+                    {criticalContext ? t("contextCritical") : t("contextHigh")}
+                  </p>
+                ) : null}
               </>
             ) : null}
             {/* Sits with the context figures rather than under the token
@@ -319,6 +354,20 @@ export function ComposerContextUsage({
               ))}
             </div>
           </>
+        ) : null}
+        {onCompact ? (
+          <button
+            type="button"
+            data-testid="compact-context-now"
+            onClick={onCompact}
+            disabled={!compactAvailable}
+            title={
+              compactAvailable ? t("compactNowHint") : t("compactUnavailable")
+            }
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1 text-xs font-medium transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t("compactNow")}
+          </button>
         ) : null}
         {agentType ? (
           <ComposerUsageLimits agentType={agentType} reportId={usageReportId} />

@@ -247,6 +247,14 @@ interface MessageInputProps {
   commandsLoading?: boolean
   promptCapabilities: PromptCapabilitiesInfo
   attachmentTabId?: string | null
+  /**
+   * Sends the agent's own `/compact` for this conversation. Absent on a
+   * viewer/settings-only composer; the context popover then hides the action.
+   */
+  onCompact?: () => void
+  /** False while a turn runs, a send is admitting, background work is live, or
+   *  the agent advertises no compaction command. */
+  compactAvailable?: boolean
   /** Identity + switching for a composer that isn't in a tab (a canvas card).
    *  Passed straight to the folder picker below the composer; without it that
    *  picker falls back to the workspace's active tab. */
@@ -384,6 +392,8 @@ export function MessageInput({
   commandsLoading = false,
   promptCapabilities,
   attachmentTabId,
+  onCompact,
+  compactAvailable = false,
   folderPickerOverride,
   draftStorageKey,
   isActive = false,
@@ -2705,6 +2715,8 @@ export function MessageInput({
               <ComposerContextUsage
                 tabId={attachmentTabId ?? null}
                 agentType={agentType ?? null}
+                onCompact={onCompact}
+                compactAvailable={compactAvailable}
               />
               <ComposerConnectionStatus tabId={attachmentTabId ?? null} />
             </div>

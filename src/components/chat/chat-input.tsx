@@ -45,6 +45,10 @@ interface ChatInputProps {
   /** Pass-through: see `MessageInput.promptSuggestion`. */
   promptSuggestion?: string | null
   attachmentTabId?: string | null
+  /** Pass-through: see `MessageInput.onCompact`. */
+  onCompact?: () => void
+  /** Pass-through: see `MessageInput.compactAvailable`. */
+  compactAvailable?: boolean
   /** Pass-through: see `MessageInput`. */
   folderPickerOverride?: ConversationFolderPickerOverride
   draftStorageKey?: string | null
@@ -134,6 +138,8 @@ export const ChatInput = memo(function ChatInput({
   availableCommands,
   promptSuggestion,
   attachmentTabId,
+  onCompact,
+  compactAvailable,
   folderPickerOverride,
   draftStorageKey,
   getSentHistory,
@@ -241,6 +247,8 @@ export const ChatInput = memo(function ChatInput({
         promptSuggestion={promptSuggestion}
         commandsLoading={commandsLoading}
         attachmentTabId={attachmentTabId}
+        onCompact={onCompact}
+        compactAvailable={compactAvailable ?? false}
         folderPickerOverride={folderPickerOverride}
         draftStorageKey={draftStorageKey}
         getSentHistory={getSentHistory}

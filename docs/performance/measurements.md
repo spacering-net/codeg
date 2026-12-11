@@ -83,6 +83,10 @@ not spend your Claude tokens, so it is not claimed here.
 - **Idle compaction:** at 80k context tokens, 30 s after a turn goes idle,
   codeg sends the agent's own `/compact` (Claude's SDK entrypoint does not run
   Claude Code's idle compaction). This is the main long-session token lever.
+- **Manual compaction:** the composer's context popover has a **Compact now**
+  action with the same guards (owner, resting turn, no live background work,
+  `/compact` available), and the context figure warns at 70 % (amber) and
+  90 % (destructive) when automatic compaction could not run.
 - Terminal cursors blink only in the focused, visible terminal.
 - Live turn stats and running chips share one 1 Hz clock instead of one timer
   each; the token-speed sampler keeps its 500 ms cadence.
