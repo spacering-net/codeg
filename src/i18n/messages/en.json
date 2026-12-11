@@ -13976,7 +13976,6 @@
         "none": "The permissions are the same; the code changed."
       },
       "actions": {
-        "logs": "Logs",
         "more": "More",
         "restart": "Restart",
         "checkUpdates": "Check for updates",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "What it adds is removed; enable it to bring it back",
         "needsSettings": "Needs settings before it can run",
         "needsSettingsHint": "Fill in the required settings and save; it starts on its own",
-        "fill": "Fill in",
-        "viewLogs": "View logs"
+        "fill": "Fill in"
       },
       "tabs": {
         "about": "About",

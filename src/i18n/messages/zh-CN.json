@@ -13976,7 +13976,6 @@
         "none": "权限没变，代码更新了。"
       },
       "actions": {
-        "logs": "日志",
         "more": "更多",
         "restart": "重启",
         "checkUpdates": "检查更新",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "它加的内容已撤下，重新启用即可恢复",
         "needsSettings": "还差设置才能用",
         "needsSettingsHint": "填好必填设置并保存后自动启动",
-        "fill": "去填写",
-        "viewLogs": "查看日志"
+        "fill": "去填写"
       },
       "tabs": {
         "about": "说明",

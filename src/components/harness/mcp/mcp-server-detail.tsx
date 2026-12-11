@@ -125,7 +125,7 @@ export function McpBackBar({
  *  boxes, at the detail's own inset. */
 export function DetailBodySkeleton() {
   return (
-    <div aria-hidden="true" className={HARNESS_DETAIL_CLASS}>
+    <div aria-hidden="true" className={cn(HARNESS_DETAIL_CLASS, "max-w-none")}>
       <div
         className={cn(
           HARNESS_DETAIL_HEADER_CLASS,
@@ -1184,7 +1184,10 @@ export function McpServerDetail({
       server.holders.filter((holder) => holder.entry.enabled)
     ).length
     body = (
-      <article aria-labelledby={headingId} className={HARNESS_DETAIL_CLASS}>
+      <article
+        aria-labelledby={headingId}
+        className={cn(HARNESS_DETAIL_CLASS, "max-w-none")}
+      >
         <header className={HARNESS_DETAIL_HEADER_CLASS}>
           <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-3">
             <span className={HARNESS_DETAIL_TILE_CLASS}>

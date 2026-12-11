@@ -13976,7 +13976,6 @@
         "none": "Les autorisations sont les mêmes ; le code a changé."
       },
       "actions": {
-        "logs": "Journaux",
         "more": "Plus",
         "restart": "Redémarrer",
         "checkUpdates": "Rechercher des mises à jour",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "Ce qu’elle ajoute est retiré ; réactivez-la pour le retrouver",
         "needsSettings": "Il manque des réglages pour fonctionner",
         "needsSettingsHint": "Remplissez les réglages obligatoires et enregistrez ; elle démarrera seule",
-        "fill": "Remplir",
-        "viewLogs": "Voir les journaux"
+        "fill": "Remplir"
       },
       "tabs": {
         "about": "À propos",

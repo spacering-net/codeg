@@ -13976,7 +13976,6 @@
         "none": "권한은 같고 코드가 바뀌었습니다."
       },
       "actions": {
-        "logs": "로그",
         "more": "더 보기",
         "restart": "다시 시작",
         "checkUpdates": "업데이트 확인",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "추가한 내용이 제거됨. 다시 켜면 복원됨",
         "needsSettings": "실행하려면 설정이 필요합니다",
         "needsSettingsHint": "필수 설정을 입력하고 저장하면 자동으로 시작합니다",
-        "fill": "입력하기",
-        "viewLogs": "로그 보기"
+        "fill": "입력하기"
       },
       "tabs": {
         "about": "설명",

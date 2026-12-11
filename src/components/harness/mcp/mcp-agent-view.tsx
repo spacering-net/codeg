@@ -530,7 +530,10 @@ export function McpAgentDetail({
   } else {
     const shown = entries ?? info.inventory.entries
     body = (
-      <article aria-labelledby={headingId} className={HARNESS_DETAIL_CLASS}>
+      <article
+        aria-labelledby={headingId}
+        className={cn(HARNESS_DETAIL_CLASS, "max-w-none")}
+      >
         <header
           className={cn(
             HARNESS_DETAIL_HEADER_CLASS,

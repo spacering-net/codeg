@@ -13976,7 +13976,6 @@
         "none": "Die Berechtigungen sind gleich; der Code hat sich geändert."
       },
       "actions": {
-        "logs": "Logs",
         "more": "Mehr",
         "restart": "Neu starten",
         "checkUpdates": "Nach Updates suchen",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "Was sie hinzufügt, ist entfernt; aktiviere sie, um es zurückzuholen",
         "needsSettings": "Braucht noch Einstellungen",
         "needsSettingsHint": "Pflichtfelder ausfüllen und speichern; sie startet dann von selbst",
-        "fill": "Ausfüllen",
-        "viewLogs": "Logs ansehen"
+        "fill": "Ausfüllen"
       },
       "tabs": {
         "about": "Info",

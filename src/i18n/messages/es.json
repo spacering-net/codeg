@@ -13976,7 +13976,6 @@
         "none": "Los permisos son los mismos; cambió el código."
       },
       "actions": {
-        "logs": "Registros",
         "more": "Más",
         "restart": "Reiniciar",
         "checkUpdates": "Buscar actualizaciones",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "Lo que añade se quitó; actívala para recuperarlo",
         "needsSettings": "Faltan ajustes para que funcione",
         "needsSettingsHint": "Rellena los ajustes obligatorios y guarda; se iniciará sola",
-        "fill": "Rellenar",
-        "viewLogs": "Ver registros"
+        "fill": "Rellenar"
       },
       "tabs": {
         "about": "Acerca de",

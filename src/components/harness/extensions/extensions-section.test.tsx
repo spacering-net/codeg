@@ -472,12 +472,7 @@ describe("harness extensions section", () => {
     renderSection()
     await openDetail("Board")
 
-    const strip = (await screen.findByText("catalog check failed")).closest(
-      '[role="status"]'
-    ) as HTMLElement
-    expect(
-      within(strip).queryByRole("button", { name: m.strip.viewLogs })
-    ).toBeNull()
+    expect(await screen.findByText("catalog check failed")).toBeInTheDocument()
     expect(screen.queryByRole("tab", { name: m.tabs.logs })).toBeNull()
   })
 
@@ -507,9 +502,20 @@ describe("harness extensions section", () => {
     renderSection()
     const user = await openDetail("Board")
 
-    await user.click(
-      await screen.findByRole("button", { name: m.actions.disable })
-    )
+    // The switch sits at the end of the status strip, which offers no logs
+    // (the Logs tab does).
+    const disable = await screen.findByRole("button", {
+      name: m.actions.disable,
+    })
+    const strip = disable.closest('[role="status"]') as HTMLElement
+    expect(strip).not.toBeNull()
+    expect(
+      within(strip).getByRole("button", { name: m.actions.more })
+    ).toBeInTheDocument()
+    expect(
+      within(strip).queryByRole("button", { name: m.tabs.logs })
+    ).toBeNull()
+    await user.click(disable)
     await waitFor(() =>
       expect(backend.lastCall("extensions_set_enabled")?.args).toEqual({
         id: "acme.board",
@@ -1033,9 +1039,7 @@ describe("harness extensions section", () => {
       })
     )
 
-    await user.click(
-      within(strip).getByRole("button", { name: m.strip.viewLogs })
-    )
+    await user.click(screen.getByRole("tab", { name: m.tabs.logs }))
     expect(screen.getByRole("tab", { name: m.tabs.logs })).toHaveAttribute(
       "aria-selected",
       "true"

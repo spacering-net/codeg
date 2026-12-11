@@ -13976,7 +13976,6 @@
         "none": "As permissões são as mesmas; o código mudou."
       },
       "actions": {
-        "logs": "Logs",
         "more": "Mais",
         "restart": "Reiniciar",
         "checkUpdates": "Verificar atualizações",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "O que ela adiciona foi removido; ative-a para recuperar",
         "needsSettings": "Faltam configurações para funcionar",
         "needsSettingsHint": "Preencha as configurações obrigatórias e salve; ela inicia sozinha",
-        "fill": "Preencher",
-        "viewLogs": "Ver logs"
+        "fill": "Preencher"
       },
       "tabs": {
         "about": "Sobre",

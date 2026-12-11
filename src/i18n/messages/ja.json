@@ -13976,7 +13976,6 @@
         "none": "権限は同じで、コードが更新されました。"
       },
       "actions": {
-        "logs": "ログ",
         "more": "その他",
         "restart": "再起動",
         "checkUpdates": "更新を確認",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "追加した内容は取り外されています。オンにすると戻ります",
         "needsSettings": "実行するには設定が必要です",
         "needsSettingsHint": "必須の設定を入力して保存すると自動で起動します",
-        "fill": "入力する",
-        "viewLogs": "ログを見る"
+        "fill": "入力する"
       },
       "tabs": {
         "about": "説明",

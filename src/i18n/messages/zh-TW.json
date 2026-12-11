@@ -13976,7 +13976,6 @@
         "none": "權限沒變，程式碼更新了。"
       },
       "actions": {
-        "logs": "日誌",
         "more": "更多",
         "restart": "重新啟動",
         "checkUpdates": "檢查更新",
@@ -14315,8 +14314,7 @@
         "disabledNoCodeHint": "它加入的內容已撤下，重新啟用即可恢復",
         "needsSettings": "還差設定才能用",
         "needsSettingsHint": "填好必填設定並儲存後自動啟動",
-        "fill": "去填寫",
-        "viewLogs": "查看日誌"
+        "fill": "去填寫"
       },
       "tabs": {
         "about": "說明",
