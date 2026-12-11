@@ -10153,7 +10153,11 @@
       "title": "Integrierter Browser",
       "description": "Eine aus der Unterhaltung geöffnete Webseite",
       "openInWorkspace": "Im Arbeitsbereich öffnen",
-      "cannotOpen": "Diese Adresse kann hier nicht geöffnet werden."
+      "cannotOpen": "Diese Adresse kann hier nicht geöffnet werden.",
+      "minimize": "Minimieren",
+      "reopen": "Browser wieder öffnen",
+      "closeMinimized": "Browser schließen",
+      "minimized": "Browser"
     },
     "bridge": {
       "frameTitle": "Vorschau des Entwicklungsservers",

@@ -10153,7 +10153,11 @@
       "title": "内蔵ブラウザ",
       "description": "会話から開いたウェブページ",
       "openInWorkspace": "ワークスペースで開く",
-      "cannotOpen": "このアドレスはここでは開けません。"
+      "cannotOpen": "このアドレスはここでは開けません。",
+      "minimize": "最小化",
+      "reopen": "ブラウザを再度開く",
+      "closeMinimized": "ブラウザを閉じる",
+      "minimized": "ブラウザ"
     },
     "bridge": {
       "frameTitle": "開発サーバーのプレビュー",

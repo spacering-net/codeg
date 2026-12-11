@@ -10153,7 +10153,11 @@
       "title": "내장 브라우저",
       "description": "대화에서 연 웹 페이지",
       "openInWorkspace": "작업 공간에서 열기",
-      "cannotOpen": "이 주소는 여기에서 열 수 없습니다."
+      "cannotOpen": "이 주소는 여기에서 열 수 없습니다.",
+      "minimize": "최소화",
+      "reopen": "브라우저 다시 열기",
+      "closeMinimized": "브라우저 닫기",
+      "minimized": "브라우저"
     },
     "bridge": {
       "frameTitle": "개발 서버 미리보기",

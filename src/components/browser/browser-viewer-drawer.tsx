@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
-import { PanelRightOpen } from "lucide-react"
+import { Minimize2, PanelRightOpen } from "lucide-react"
 
 import {
   Drawer,
@@ -68,12 +68,15 @@ export function BrowserViewerDrawer({
   remote = false,
   open,
   onOpenChange,
+  onMinimize,
 }: {
   url: string
   /** An address on the remote codeg host (`BrowserTabSeed.remote`). */
   remote?: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Collapse to a restore chip instead of dismissing the drawer's request. */
+  onMinimize?: () => void
 }) {
   const t = useTranslations("Browser.drawer")
   // The drawer is a state toggle, not a route: without a history entry behind
@@ -99,6 +102,7 @@ export function BrowserViewerDrawer({
             url={url}
             remote={remote}
             onOpenChange={onOpenChange}
+            onMinimize={onMinimize}
           />
         ) : null}
       </DrawerContent>
@@ -110,10 +114,12 @@ function BrowserViewerBody({
   url,
   remote,
   onOpenChange,
+  onMinimize,
 }: {
   url: string
   remote: boolean
   onOpenChange: (open: boolean) => void
+  onMinimize?: () => void
 }) {
   const t = useTranslations("Browser.drawer")
   const { openBrowserTab, switchFileTab } = useWorkspaceActions()
@@ -174,6 +180,17 @@ function BrowserViewerBody({
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/60 px-3 pr-12 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">{url}</span>
+        {onMinimize ? (
+          <button
+            type="button"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-border text-foreground hover:bg-primary/8"
+            title={t("minimize")}
+            aria-label={t("minimize")}
+            onClick={onMinimize}
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
         {route && tabId ? (
           <button
             type="button"

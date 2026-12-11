@@ -26,6 +26,8 @@
  */
 
 import * as React from "react"
+import { Globe, X } from "lucide-react"
+import { useTranslations } from "next-intl"
 
 import { BrowserViewerDrawer } from "@/components/browser/browser-viewer-drawer"
 import { FileViewerDrawer } from "@/components/files/file-viewer-drawer"
@@ -67,6 +69,10 @@ export function SessionViewerHost({
     null
   )
   const [open, setOpen] = React.useState(false)
+  // A browser drawer the person collapsed to the restore chip. Closing the
+  // drawer with its own X is still a dismissal; minimizing is the way to keep
+  // it without the panel taking the side of the page.
+  const [minimized, setMinimized] = React.useState(false)
   const onOpenRef = React.useRef(onOpen)
   React.useEffect(() => {
     onOpenRef.current = onOpen
@@ -76,6 +82,7 @@ export function SessionViewerHost({
     () => ({
       open: (next) => {
         onOpenRef.current?.(next)
+        setMinimized(false)
         setRequest(next)
         setOpen(true)
       },
@@ -126,9 +133,69 @@ export function SessionViewerHost({
           remote={request.remote === true}
           open={open}
           onOpenChange={setOpen}
+          onMinimize={() => {
+            setMinimized(true)
+            setOpen(false)
+          }}
         />
       )}
+      {request?.kind === "browser" && minimized && !open ? (
+        <BrowserRestoreChip
+          url={request.url}
+          onOpen={() => {
+            setMinimized(false)
+            setOpen(true)
+          }}
+          onDismiss={() => {
+            setMinimized(false)
+            setRequest(null)
+          }}
+        />
+      ) : null}
     </SessionViewerHostContext.Provider>
+  )
+}
+
+/** What the drawer leaves behind when it is minimized: the page stays loaded
+ *  in its workspace tab, and this puts it back without going through the
+ *  transcript link again. */
+function BrowserRestoreChip({
+  url,
+  onOpen,
+  onDismiss,
+}: {
+  url: string
+  onOpen: () => void
+  onDismiss: () => void
+}) {
+  const t = useTranslations("Browser.drawer")
+  let host = url
+  try {
+    host = new URL(url).host || url
+  } catch {
+    // Not a parseable absolute URL: the raw address is still the best label.
+  }
+  return (
+    <div className="fixed end-4 bottom-12 z-50 flex items-center gap-0.5 rounded-full border border-border bg-background/95 p-1 shadow-lg backdrop-blur">
+      <button
+        type="button"
+        onClick={onOpen}
+        title={t("reopen")}
+        className="flex min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-muted"
+      >
+        <Globe className="h-3.5 w-3.5 shrink-0" />
+        <span className="max-w-40 truncate">{host || t("minimized")}</span>
+      </button>
+      <button
+        type="button"
+        onClick={onDismiss}
+        title={t("closeMinimized")}
+        aria-label={t("closeMinimized")}
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
   )
 }
 

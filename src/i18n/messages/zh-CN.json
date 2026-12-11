@@ -10153,7 +10153,11 @@
       "title": "内置浏览器",
       "description": "从会话中打开的网页",
       "openInWorkspace": "在工作区中打开",
-      "cannotOpen": "无法在此打开该地址。"
+      "cannotOpen": "无法在此打开该地址。",
+      "minimize": "最小化",
+      "reopen": "重新打开浏览器",
+      "closeMinimized": "关闭浏览器",
+      "minimized": "浏览器"
     },
     "bridge": {
       "frameTitle": "开发服务器预览",

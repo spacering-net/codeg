@@ -10153,7 +10153,11 @@
       "title": "Navigateur intégré",
       "description": "Une page web ouverte depuis la conversation",
       "openInWorkspace": "Ouvrir dans l'espace de travail",
-      "cannotOpen": "Cette adresse ne peut pas être ouverte ici."
+      "cannotOpen": "Cette adresse ne peut pas être ouverte ici.",
+      "minimize": "Réduire",
+      "reopen": "Rouvrir le navigateur",
+      "closeMinimized": "Fermer le navigateur",
+      "minimized": "Navigateur"
     },
     "bridge": {
       "frameTitle": "Aperçu du serveur de développement",

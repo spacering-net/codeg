@@ -10153,7 +10153,11 @@
       "title": "Built-in browser",
       "description": "A web page opened from the conversation",
       "openInWorkspace": "Open in workspace",
-      "cannotOpen": "This address can't be opened here."
+      "cannotOpen": "This address can't be opened here.",
+      "minimize": "Minimize",
+      "reopen": "Reopen the browser",
+      "closeMinimized": "Close the browser",
+      "minimized": "Browser"
     },
     "bridge": {
       "frameTitle": "Dev server preview",

@@ -10153,7 +10153,11 @@
       "title": "內建瀏覽器",
       "description": "從對話中開啟的網頁",
       "openInWorkspace": "在工作區中開啟",
-      "cannotOpen": "無法在此開啟此網址。"
+      "cannotOpen": "無法在此開啟此網址。",
+      "minimize": "最小化",
+      "reopen": "重新開啟瀏覽器",
+      "closeMinimized": "關閉瀏覽器",
+      "minimized": "瀏覽器"
     },
     "bridge": {
       "frameTitle": "開發伺服器預覽",
