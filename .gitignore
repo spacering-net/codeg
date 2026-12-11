@@ -11,7 +11,7 @@ node_modules
 dist
 dist-ssr
 *.local
-tsconfig.tsbuildinfo
+*.tsbuildinfo
 
 # Next.js
 .next/
