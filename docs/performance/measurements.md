@@ -118,10 +118,16 @@ a running Codeg desktop instance:
 
 - A tool-using prompt completed in ~44 s; the ACP log shows
   `spawn → initialize → session/new → turn_complete → disconnect`.
-- With **one active Claude agent**: app 217 MiB, WebKit 264 MiB,
-  agents 318 MiB (`claude` 226 + `node` 88 + `codeg-mcp` 3), **total 799 MiB
-  PSS**, cgroup 1072 MiB, GPU 2.3 MiB / 0 %. (One active agent is the
-  under-1-GiB-PSS case; cgroup is ~1.07 GiB.)
+- With **one active Claude agent**: app 218 MiB, WebKit 257 MiB,
+  agents 292 MiB (`claude` 224 + `node` 65 + `codeg-mcp` 3), **total 767 MiB
+  PSS**, cgroup 1059 MiB, GPU 2.3 MiB / 0 %. (One active agent is the
+  under-1-GiB-PSS case; cgroup is ~1.04 GiB.)
+- Final-artifact repeat: the app reached `Connected → Prompting` on the same
+  project copy, but the provider (the user's opencode-console Anthropic proxy)
+  returned **401 authentication_error**, so that turn did not complete. The
+  ACP/agent lifecycle itself worked; the failure is the local provider token,
+  not Codeg. The measured 767 MiB above was taken with the agent up and
+  prompting.
 - The request shape is **38.9 KB ≈ 9.7K tokens** before any message: system
   7.0 KB and tools 31.9 KB. A tool-using turn made three API requests; each
   request reused the previous one as its cache base. This is the per-request
@@ -139,7 +145,11 @@ a running Codeg desktop instance:
   are load artifacts, not regressions. Targeted tests for every changed area
   pass.
 - `pnpm lint .` — passed (exit 0).
-- `cargo check -p codeg-acp -p codeg-core` — passed (Rust 1.93 system toolchain).
+- `cargo clippy` (desktop six-package set, `--all-targets --features
+  codeg/test-utils -- -D warnings`) — passed on rustup **1.100.1**.
+- `cargo check --no-default-features --features server-bin --bin codeg-server`
+  — passed on 1.100.1 (the check fails on the system 1.93 toolchain because
+  the lockfile needs ≥ 1.94, unrelated to this branch).
 - `cargo test -p codeg-acp --features codeg-acp/test-utils ...` and
   `cargo test -p codeg-history --features codeg-history/test-utils` — passed.
 - Release build needs the rustup **stable** toolchain (1.100.1 here): the
