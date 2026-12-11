@@ -555,6 +555,13 @@ pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'s
         // naming both messages). The prompt still settles on the result that
         // answers the steer — measured live; see the claude entry's (qq) for
         // what moving the tool cost codeg.
+        //
+        // claude-agent-acp 0.117.0 (#1809) sends the steer at priority `next`
+        // instead of `now`: the CLI moves no tool and cuts no reply, and takes
+        // the steer at the next tool boundary of the same turn (or right after
+        // the cycle when no tool follows). The prompt still settles once, on
+        // the result that answers the steer — measured live (see the 0.117.0
+        // notes in the claude entry), so the floor does not move.
         AgentType::ClaudeCode => Some("0.65.0"),
         // 2.4.0 (#593) adds the opt-in: when no turn can take the steer, the
         // adapter answers `{outcome:"promptRequired", reason:"noRunningTurn"}`
@@ -4075,9 +4082,103 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     neither is conversation.
             //   * #1758 makes a quiet `_session/read` poll cheap; codeg does
             //     not use `_session/read` (see 0.114.0).
+            //
+            // 0.116.0 (2026-12-08) keeps the Claude Agent SDK 0.3.337 and moves
+            // to ACP SDK 2.13.2; 0.117.0 (2026-12-10) moves to the Claude Agent
+            // SDK 0.3.341 (Claude Code 2.1.341) and ACP SDK 2.14.0.
+            // `engines.node` stays ">=22". Measured over stdio with codeg's
+            // client capabilities against a local fake Anthropic API, 0.115.1
+            // and 0.117.0 side by side: `session/new`, two prompts,
+            // `session/load` in a fresh process, a prompt after it and
+            // `_providers/models` answer alike.
+            //   * #1814 asks instead of refusing when auto mode cannot check an
+            //     action (a gateway that does not pass the check through).
+            //     Measured: 0.115.1 failed the Bash call ("Permission denied:
+            //     Classifier unavailable"); 0.117.0 sends a
+            //     `session/request_permission` with "No" (`reject_once`) first,
+            //     then "Yes" (`allow_once`), no always-allow, and
+            //     `_meta.jetbrains.air.permission` = {description: "Reason: Auto
+            //     mode can't check actions in this session, so this one needs
+            //     your approval", defaultToNo: true}. codeg's card already reads
+            //     both (see (m) and `hoist_request_permission_meta`): the reason
+            //     is shown and the decline is the primary button. The CLI's
+            //     notice now ends "Actions that need the check now ask for your
+            //     approval." The adapter lets a client that answers by itself
+            //     turn this off (`options.askWhenAutoModeCannotCheck: false`);
+            //     codeg's own answerers (a chat channel's auto-approve,
+            //     `codeg-cli --permissions allow`, an extension allowed to
+            //     answer) only answer where the user switched that on, so the
+            //     option stays the adapter's default.
+            //   * #1809 steers at priority `next` (see
+            //     `steering_prompt_required_min_version`). Measured: a steer
+            //     2.5 s into `sleep 8` no longer moves the command to the
+            //     background — it ends with its own output and the model reads
+            //     the steer after that result, one prompt settling once; a
+            //     steer into a streamed reply no longer cuts it, and is answered
+            //     after it. Claude Code records such a steer as a `queued_command`
+            //     attachment (origin human, `delivery_id`) with a
+            //     `queue-operation` `remove` / `absorbed_mid_turn`, which
+            //     `parsers::claude::queued_human_prompt` shows as the user's
+            //     message (a test pins the 2.1.341 records). A steer during
+            //     codeg's own `ask_user_question` would wait for the answer; the
+            //     Steer arm of `run_conversation_loop` still declines the
+            //     question first.
+            //   * #1802 adds the draft ACP quota extension: `quota: {}` in the
+            //     agent capabilities, `quota/status`, and a `quota/status_update`
+            //     pushed to every client whenever the account's snapshot
+            //     changes. codeg now folds the push into the usage page
+            //     (`connection::QuotaStatusUpdateNotification`,
+            //     `usage_limits::observe_claude_quota`). Through the gateway
+            //     `quota/status` answers `{pools: []}` and nothing is pushed. A
+            //     turn rejected by a used-up window fails with `-32003` only for
+            //     a client without AIR session failures; codeg's turn ends
+            //     `end_turn` with the `sessionFailure`, as before, and the
+            //     `_claude/rateLimit` meta it reads is kept.
+            //   * #1800 reports a refused API key or auth token while Claude
+            //     Code retries it. Measured with every request answered 401 and
+            //     `CLAUDE_CODE_MAX_RETRIES=3`: 0.115.1 said nothing until the
+            //     prompt failed `authRequired`; 0.117.0 upserts one
+            //     `sessionFailure` warning (category `access`, "Retrying Claude,
+            //     attempt 2 of 3.", "HTTP 401 (authentication failed). Next
+            //     attempt in 1s.") per retry on one id, then fails the prompt
+            //     `authRequired` as before. codeg shows it as any retry incident
+            //     and keeps it after that failure, which is not a recovery.
+            //   * #1804 publishes a `/rename` as it happens and, on
+            //     `session/resume` and `session/load` of a named session, the
+            //     name at once (measured; 0.115.1 sent it only at turn end).
+            //     codeg holds Claude's wire title for the transcript watcher,
+            //     which reads the same `custom-title` record.
+            //   * Transcripts of 2.1.341 add `holdsPersonsWords` and
+            //     `toolCallEnded` to `user` records (a refused call's
+            //     `tool_result` carries both) and `commandUuid` / `deliveryId`
+            //     / `reason` to `queue-operation`; a parser test pins that the
+            //     refused call stays a tool result.
+            //   * #1767 takes `ANTHROPIC_MODEL` from `settings.env`, which is
+            //     where codeg writes a bound provider's main model for Claude
+            //     (`CLAUDE_MODEL_KEY_MAP`; the launch env never carries it).
+            //     Measured with `{"env": {"ANTHROPIC_MODEL": "gw-main-model"}}`:
+            //     both versions send every request to `gw-main-model`, but
+            //     0.115.1's picker showed `opus` (or the settings' `model`,
+            //     `sonnet`) as current; 0.117.0 shows `gw-main-model`, the
+            //     model that actually answers. A pick the user saved is still
+            //     replayed on connect (`apply_preferred_session_options`).
+            //   * Inert for codeg: #1759's writer guard needs the
+            //     `sessionWriterGuard` client capability and its subagent ends
+            //     ride the load replay codeg discards; #1792's `after:` end
+            //     cursors are announced for `session/fork`, while codeg builds
+            //     its own `before:` rewind cursors; #1715 serves AIR's session
+            //     index (`sessionIndex` / `sessionTranscriptText`, not
+            //     declared) and #1750 a `providers/set` gateway's `x_air` model
+            //     listing (codeg sends no `providers/set`); #1795 is native
+            //     subagent sessions; #1801 fences Bash output for clients without a
+            //     terminal (codeg withholds it only under
+            //     `HostToolsPolicy::Agent`, where the fix is a straight win);
+            //     #1807 and #1788 settle the auth status codeg only logs; the
+            //     `v1` fixes (#1773–#1776) are the adapter's own command and
+            //     tool bookkeeping.
             distribution: AgentDistribution::Npx {
-                version: "0.115.1",
-                package: "@agentclientprotocol/claude-agent-acp@0.115.1",
+                version: "0.117.0",
+                package: "@agentclientprotocol/claude-agent-acp@0.117.0",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -12360,8 +12461,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.115.1",
-            "@agentclientprotocol/claude-agent-acp@0.115.1",
+            "0.117.0",
+            "@agentclientprotocol/claude-agent-acp@0.117.0",
             Some("22.0.0"),
         );
         assert_npx_version(

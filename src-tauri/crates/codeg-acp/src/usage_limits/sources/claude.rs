@@ -716,6 +716,97 @@ pub fn stream_window(info: &Value) -> Option<UsageWindow> {
     })
 }
 
+/// The windows of an ACP `quota/status_update` (claude-agent-acp 0.117.0,
+/// #1802, the RFD's `unstable_quota`): `{pools: [{poolId, label, state,
+/// meters: [{meterId, label, usedPercent?, window?, resetsAt?, status?}]}]}`.
+///
+/// The adapter builds it from Claude Code's `rate_limit_event`s and the
+/// `/usage` read it runs through a live session after each of them, so unlike
+/// one event it carries the usage of every window. Its ids are fixed by the
+/// adapter (`src/quota-status.ts`): pool `plan` holds the meters `five_hour`
+/// and `seven_day`; each model's weekly window is pool
+/// `seven_day_<model slug>`, labelled `"<model> weekly"`, with the meter
+/// `seven_day`. They map onto the windows [`parse_usage`] and
+/// [`stream_window`] name. `seven_day_overage_included` and the `extra_usage`
+/// pool have no window of codeg's and are left out; the usage endpoint reports
+/// the spend. `usedPercent` is a percentage with one decimal; a meter whose
+/// `status` is `exceeded` is spent whatever the figure says, as a rejected
+/// event is.
+pub fn quota_windows(status: &Value) -> Vec<UsageWindow> {
+    let mut windows = Vec::new();
+    for pool in status
+        .get("pools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(pool_id) = pool.get("poolId").and_then(Value::as_str) else {
+            continue;
+        };
+        for meter in pool
+            .get("meters")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let meter_id = meter.get("meterId").and_then(Value::as_str);
+            let (id, kind, label, mins, scope) = match (pool_id, meter_id) {
+                ("plan", Some("five_hour")) => (
+                    "five_hour".to_string(),
+                    WindowKind::Session,
+                    "Session".to_string(),
+                    300,
+                    None,
+                ),
+                ("plan", Some("seven_day")) => (
+                    "weekly".to_string(),
+                    WindowKind::Weekly,
+                    "Weekly".to_string(),
+                    10_080,
+                    None,
+                ),
+                (model_pool, Some("seven_day")) if model_pool.starts_with("seven_day_") => {
+                    let Some(model) = pool
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .and_then(|label| label.trim().strip_suffix(" weekly"))
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty())
+                    else {
+                        continue;
+                    };
+                    (
+                        format!("weekly_model:{}", normalize_name(model)),
+                        WindowKind::Weekly,
+                        format!("Weekly · {model}"),
+                        10_080,
+                        Some(model.to_string()),
+                    )
+                }
+                _ => continue,
+            };
+            let exceeded = meter.get("status").and_then(Value::as_str) == Some("exceeded");
+            let used = match number(meter.get("usedPercent")) {
+                Some(percent) if exceeded => percent.max(100.0),
+                Some(percent) => percent,
+                None if exceeded => 100.0,
+                None => continue,
+            };
+            windows.push(UsageWindow {
+                id,
+                kind,
+                label,
+                model_scope: scope.iter().map(|s| normalize_name(s)).collect(),
+                scope_label: scope,
+                used_percent: clamp_percent(used),
+                resets_at: time(meter.get("resetsAt")),
+                duration_mins: Some(mins),
+            });
+        }
+    }
+    windows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,5 +984,67 @@ mod tests {
         assert!(
             stream_window(&json!({"status": "allowed", "rateLimitType": "five_hour"})).is_none()
         );
+    }
+
+    /// A `quota/status_update` in the shape claude-agent-acp 0.117.0's own
+    /// tests pin (`src/tests/quota-status.test.ts`): the plan's windows, a
+    /// model's weekly window, and the pools codeg has no window for.
+    #[test]
+    fn quota_snapshot_maps_onto_the_usage_windows() {
+        let windows = quota_windows(&json!({"pools": [
+            {"poolId": "plan", "label": "Plan usage", "state": "available", "meters": [
+                {"meterId": "five_hour", "label": "5-hour limit", "usedPercent": 10,
+                 "window": "PT5H", "status": "ok"},
+                {"meterId": "seven_day", "label": "Weekly limit", "usedPercent": 44.8,
+                 "window": "P7D", "resetsAt": "2023-11-14T22:13:20.000Z", "status": "ok"},
+                {"meterId": "seven_day_overage_included", "label": "Weekly limit (overage included)",
+                 "usedPercent": 50, "window": "P7D"}
+            ]},
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "exhausted", "meters": [
+                {"meterId": "seven_day", "label": "Weekly limit", "usedPercent": 99.6,
+                 "window": "P7D", "resetsAt": "2023-11-14T22:13:20.000Z", "status": "exceeded"}
+            ]},
+            {"poolId": "seven_day_claude_opus", "label": "Claude Opus weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "label": "Weekly limit", "window": "P7D"}]},
+            {"poolId": "extra_usage", "label": "Extra usage", "state": "available", "meters": [
+                {"meterId": "monthly_cap", "label": "Monthly spend limit", "usedPercent": 25,
+                 "used": 12.4, "limit": 50, "unit": "USD"}
+            ]},
+            {"poolId": "extra_usage", "label": "Extra usage", "state": "unavailable", "meters": []}
+        ]}));
+        type Row<'a> = (&'a str, f64, Option<i64>, Option<&'a str>, Vec<String>);
+        let rows: Vec<Row> = windows
+            .iter()
+            .map(|w| {
+                (
+                    w.id.as_str(),
+                    w.used_percent,
+                    w.resets_at.map(|t| t.timestamp()),
+                    w.scope_label.as_deref(),
+                    w.model_scope.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("five_hour", 10.0, None, None, vec![]),
+                ("weekly", 44.8, Some(1_700_000_000), None, vec![]),
+                // Spent: the integer read said 100, which is what `exceeded` means.
+                (
+                    "weekly_model:fable",
+                    100.0,
+                    Some(1_700_000_000),
+                    Some("Fable"),
+                    vec!["fable".to_string()]
+                ),
+            ]
+        );
+        assert_eq!(windows[2].label, "Weekly · Fable");
+        assert_eq!(windows[2].kind, WindowKind::Weekly);
+        assert_eq!(windows[0].duration_mins, Some(300));
+        assert!(quota_windows(&json!({"pools": []})).is_empty());
+        assert!(quota_windows(&json!({"pools": "none"})).is_empty());
+        assert!(quota_windows(&json!({})).is_empty());
     }
 }
