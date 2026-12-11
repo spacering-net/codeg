@@ -584,21 +584,36 @@ fn index_cached_catalog(cached: &Value) -> Option<ContextIndex> {
             let Some(provider) = snapshot.pointer("/info/id").and_then(Value::as_str) else {
                 continue;
             };
-            let windows = index.entry(provider.to_string()).or_default();
-            // `speeds` (a provider with service tiers, 2.5.0+) repeats the
-            // base models and adds one per tier (`gpt-5.5-pro-flex`), with
-            // its base model's limit.
-            for model in ["models", "speeds"]
-                .into_iter()
-                .filter_map(|list| snapshot.get(list).and_then(Value::as_array))
-                .flatten()
-            {
-                let Some(id) = model.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                let window = model.pointer("/limit/context").and_then(token_count);
-                windows.entry(id.to_string()).or_insert(window);
+            // Within a list a later entry with the same id wins, as in
+            // OpenCode's provider index (a catalog model listed after a mode
+            // that generated the same id). `speeds` (a provider with service
+            // tiers, 2.5.0+) repeats the base models and adds one per tier
+            // (`gpt-5.5-pro-flex`, its base model's limit); it only fills ids
+            // `models` lacks.
+            let list = |name: &str| {
+                let mut windows: HashMap<String, Option<u64>> = HashMap::new();
+                for model in snapshot
+                    .get(name)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(id) = model.get("id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let window = model.pointer("/limit/context").and_then(token_count);
+                    windows.insert(id.to_string(), window);
+                }
+                windows
+            };
+            let mut windows = list("models");
+            for (id, window) in list("speeds") {
+                windows.entry(id).or_insert(window);
             }
+            index
+                .entry(provider.to_string())
+                .or_default()
+                .extend(windows);
         }
         return Some(index);
     }
@@ -914,11 +929,17 @@ mod tests {
         );
         assert_eq!(catalog_entry(&index, "probeprov", "other"), None);
 
-        // A service tier is listed only under `speeds`.
+        // A service tier is listed only under `speeds`; a later `models`
+        // entry with an id an earlier one had wins, as in OpenCode.
         let snapshots = serde_json::json!([{
             "info": { "id": "openai" },
-            "models": [{ "id": "gpt-5.5-pro", "limit": { "context": 1_050_000 } }],
+            "models": [
+                { "id": "gpt-5.5-pro", "limit": { "context": 1_050_000 } },
+                { "id": "dup-fast", "limit": { "context": 1_000_000 } },
+                { "id": "dup-fast", "limit": { "context": 500_000 } }
+            ],
             "speeds": [
+                { "id": "dup-fast", "limit": { "context": 1_000_000 } },
                 { "id": "gpt-5.5-pro", "limit": { "context": 1_050_000 } },
                 {
                     "id": "gpt-5.5-pro-flex",
@@ -947,6 +968,10 @@ mod tests {
         assert_eq!(
             catalog_entry(&index, "openai", "gpt-5.5-pro"),
             Some(Some(1_050_000))
+        );
+        assert_eq!(
+            catalog_entry(&index, "openai", "dup-fast"),
+            Some(Some(500_000))
         );
 
         let body: Value = serde_json::json!({
