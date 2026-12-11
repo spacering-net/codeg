@@ -6139,12 +6139,12 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             description: "The open source coding agent",
             // OpenCode 2. 2.2.0 (2026-10-27) is the first 2.x release on
             // GitHub, and the ACP registry's `opencode` entry moved to it the
-            // same day. This pin is 2.4.6 (2026-12-08), which the registry
+            // same day. This pin is 2.5.1 (2026-12-09), which the registry
             // entry names too, with the same sha256s; GitHub's "latest" marks
             // it as well (it still marked 1.19.6 when 2.4.3 was pinned). The
             // archives keep the 1.x names and layout, a single `opencode` /
             // `opencode.exe` at the root, and the darwin binaries carry the
-            // Developer ID signature 1.18.34 introduced: 2.4.6's darwin-arm64
+            // Developer ID signature 1.18.34 introduced: 2.5.1's darwin-arm64
             // and darwin-x64 pass `codesign --verify --strict`.
             //
             // codeg no longer runs 1.x (`opencode_launch` refuses it). 2.x
@@ -6245,7 +6245,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // deletes it; a loaded, resumed or forked session closed the same
             // way stays. codeg closes only the session a fork left, and OpenCode
             // refuses to fork an empty session, so none of codeg's is removed.
-            // The new per-server `pool: true` is opt-in, and codeg writes none.
+            // The new per-server `pool` is on by default since 2.5.0 (remote
+            // servers on the 2026-07-28 revision only), and codeg writes none.
             // The flags 2.2.6 moved behind `Flag.resolve` (`todo`,
             // `background_compaction`, `media_blob`, `schedules`) stay off in
             // this `latest`-channel build unless `experimental.<flag>`,
@@ -6609,40 +6610,94 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // with `providerMetadata` is renamed to `native` as it is read;
             // and the experimental `/speed` and `/fast` commands are gone
             // (never offered over ACP here).
+            //
+            // 2.5.1 (2026-12-09) follows 2.5.0 the same day; there was no
+            // 2.4.7, and both are covered here. Measured over stdio with
+            // codeg's client capabilities against 2.4.6: `initialize`
+            // (`protocolVersion: 1`), the model, effort and mode values, the
+            // slash commands, the scripted tool turn and its permission
+            // options, a rejection, Stop, `/compact`, the shell results, the
+            // error texts codeg classifies (the Go refusal too), the
+            // credential calls, an automation run, a Code Mode image job,
+            // `/goal` and its `_meta["opencode/goal"]` updates, and the model
+            // a new session starts on match, the stored rows differ only in
+            // ids and times, and a stdio MCP server handed over on
+            // `session/new` (codeg-mcp too) still reaches the model. The ACP
+            // bridge (`cli/src/acp`) is byte-identical to 2.4.6's. One
+            // migration (75 in all) adds an `env_secret` table for the
+            // experimental `request_secret` tool (off unless `env_secrets` is
+            // on); the session tables keep their shapes, `session/load` reads
+            // the other version's database in both directions, and 2.4.6
+            // opens a migrated one without a warning. The integration list
+            // gains `google-ai-plan` (no longer behind a flag; 23 entries),
+            // which offers only `oauth`, so codeg's connect dialog, which
+            // lists integrations with a key method, does not show it. What
+            // reached codeg:
+            //   * A Code Mode call still pending when its script ends is now
+            //     `interrupted` in `metadata.toolCalls`, live and in the
+            //     database, where 2.4.6 said `error` (measured with a call
+            //     the script did not await); the script's card shows it as
+            //     interrupted (`codeModeCalls`). A row may also carry the
+            //     call's own `metadata` (a `generate_image` row: `jobID`,
+            //     `model`, `path`), which the parser reads to link the
+            //     script's jobs (`code_mode_background_jobs`).
+            //   * A structured refusal (`delta.refusal`, on OpenAI-compatible
+            //     hosts too) now ends the turn with `stopReason: "refusal"`
+            //     where 2.4.6 answered `end_turn`, and the message is stored
+            //     with `finish: "content-filter"` and `error.type:
+            //     "provider.content-filter"` ("Provider blocked the
+            //     response"), which history shows after the refusal's text
+            //     (measured with a fake model).
+            //   * The models.dev catalog is cached as `models-dev:v7:catalog`
+            //     (2.4.6–2.5.0: v5), `base` holding the gzipped normalized
+            //     provider list (since 2.4.6; `body` before);
+            //     `opencode_context_window` reads the newest key present in
+            //     either shape. It had read only v2's `body`, so since 2.4.3
+            //     the context gauge had fallen back to the bundled snapshot.
+            // Read in the source, not run: remote MCP servers that negotiate
+            // the 2026-07-28 revision now share one connection across
+            // directories unless `pool: false` (stdio servers, such as the
+            // ones codeg hands over, never do); a Claude Agent plan limit
+            // fails as a quota error with its reset instead of being retried;
+            // `identities`, and `identity` on a provider or remote MCP server,
+            // are new keys behind the `identities` flag, which codeg writes
+            // none of; and forks and reverts rebuild the instruction state
+            // from an `instructionDelta` on the `system` notice rows the
+            // parser skips.
             distribution: AgentDistribution::Binary {
-                version: "2.4.6",
+                version: "2.5.1",
                 cmd: "opencode",
                 args: &["acp"],
                 env: &[],
                 platforms: &[
                     PlatformBinary {
                         platform: "darwin-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-darwin-arm64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-darwin-arm64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "darwin-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-darwin-x64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-darwin-x64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "linux-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-linux-arm64.tar.gz",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "linux-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-linux-x64.tar.gz",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "windows-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-windows-arm64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-windows-arm64.zip",
                         sha256: None,
                     },
                     PlatformBinary {
                         platform: "windows-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.4.6/opencode-windows-x64.zip",
+                        url: "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-windows-x64.zip",
                         sha256: None,
                     },
                 ],
@@ -12539,7 +12594,7 @@ mod tests {
             "command-code@1.96.0",
             Some("22.0.0"),
         );
-        assert_binary_version(AgentType::OpenCode, "2.4.6", "/releases/download/v2.4.6/");
+        assert_binary_version(AgentType::OpenCode, "2.5.1", "/releases/download/v2.5.1/");
         // Hermes rides the community npm bridge (upstream retired its PyPI
         // channel at 0.19.0; see the registry entry). The npm package version
         // tracks the upstream version 1:1, and the pin must stay EXACT — the
