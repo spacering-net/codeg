@@ -9,8 +9,8 @@ commits between that snapshot and this branch are extension features and do not
 touch the agent/UI paths measured here.
 **Tool:** `bench/perf/measure.py`; release vs release, quiet host, medians.
 
-**Bottom line:** a fresh idle workspace drops from **674 MiB to 474–506 MiB
-PSS** (medians of quiet runs; latest rebuilt-binary smoke 506) and **1036 MiB
+**Bottom line:** a fresh idle workspace drops from **674 MiB to 472–506 MiB
+PSS** (medians of quiet runs; latest rebuilt-binary smoke 472) and **1036 MiB
 to 611–650 MiB cgroup current / ~803 MiB peak**, with **zero agents** (was
 one, 202 MiB).
 The modeled 5-session case falls from ~5 GB to **~0.8 GiB PSS with one
@@ -22,8 +22,9 @@ at 8 KiB per prompt.
 
 | Scenario | Before | After | Change |
 | --- | --- | --- | --- |
-| Fresh idle, nothing touched (PSS) | 674 MiB | **474 MiB** (final quiet run, DMA-BUF off; range 473–506 across runs) | **−168 to −201 MiB (−25–30 %)** |
+| Fresh idle, nothing touched (PSS) | 674 MiB | **472 MiB** (latest rebuilt-binary smoke; range 472–506 across runs) | **−168 to −202 MiB (−25–30 %)** |
 | Fresh idle cgroup | 1036 MiB | **611–650 MiB current / ~803 MiB peak** (quiet runs; range 408–650 current) | **−386 to −628 MiB (−37–61 %)** |
+| Latest rebuilt binary | — | **471.7 MiB PSS · 0.0 % CPU · 0 render wakeups · 0 agents** | PASS |
 | Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
 | Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | **0.0 wakeups/s, 0 % busy, 1.96 % CPU** (PASS) | idle render removed when not painting; CPU ~2 % from the newer main |
 | 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.8 GiB PSS / ~1.0–1.2 GiB cgroup / 1 agent** | ~−80 % |
@@ -147,11 +148,11 @@ a running Codeg desktop instance:
 ## Verification
 
 - `pnpm exec tsc -p tsconfig.build.json --noEmit` — passed.
-- `pnpm test` (quiet host, full suite) — **15,499 passed, 3 timed out** in
-  1,033 files after the manual-compaction change. All three are 5 s timeouts
+- `pnpm test` (quiet host, full suite) — **15,507 passed, 3 timed out** in
+  1,034 files after the per-chat compaction-share change. All three are 5 s timeouts
   under the suite's own parallel load (`forge-page.selection`,
   `aux-panel-git-changes-tab`, `personal-agent/settings`); rerun alone they
-  pass **63/63 in 9 s**, so they are load artifacts, not regressions.
+  pass **63/63 in 16 s**, so they are load artifacts, not regressions.
   Targeted tests for every changed area pass (composer, compaction helper and
   hook, all four composer suites: 156 tests).
 - `pnpm lint .` — passed (exit 0).
@@ -173,7 +174,7 @@ a running Codeg desktop instance:
   2.0 %); earlier busy-host runs are kept only as the range. PSS is the stable
   metric; cgroup includes page cache and startup shmem.
 - A 25 s settle measured cgroup 1215 MiB (startup/page-cache); the quiet 45 s
-  settle is 611 MiB current / 803 MiB peak. Use the 45 s idle number.
+  settle is 611–650 MiB current / ~803 MiB peak. Use the 45 s idle number.
 - Idle render is now 0 wakeups/s and 0 % engine busy (PASS); the remaining
   ~2 % CPU is the newer main's extension host and the focused composer, a
   follow-up.
