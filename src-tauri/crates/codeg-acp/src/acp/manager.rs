@@ -3942,6 +3942,12 @@ impl ConnectionManager {
                             &turn_id,
                             agent_type,
                         )?;
+                        let agent_info = state_arc.read().await.agent_info.clone();
+                        crate::acp::fork::check_fork_point_support(
+                            agent_type,
+                            agent_info.as_ref().map(|(_, version)| version.as_str()),
+                            point.as_ref(),
+                        )?;
                         if point.is_none() {
                             tracing::info!(target: "codeg_lib::acp::manager", 
                                 connection_id = %conn_id,

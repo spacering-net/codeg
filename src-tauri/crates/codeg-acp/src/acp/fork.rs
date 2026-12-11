@@ -163,14 +163,18 @@ pub fn resolve_fork_point(
 /// historical Codex or Antigravity turn, only fall back to the tail if it
 /// really is the tail (see [`is_thread_tail`]).
 ///
-/// Antigravity's tail is forked bare even when it is named: the same fork, and
-/// the only one agy allows in a conversation that has invoked a sub-agent.
+/// Antigravity's last turn is forked bare even when it is named: the same fork,
+/// and the only one agy allows in a conversation that has invoked a sub-agent.
+/// Only the very last one ([`is_last_turn`]): a reply followed by failure lines
+/// may be followed by codeg's hidden continue prompt too (a round the parser
+/// shows only as its failure), which its step id leaves out and a tail fork
+/// would not.
 pub(super) fn requested_fork_point(
     turns: &[MessageTurn],
     turn_id: &str,
     agent_type: AgentType,
 ) -> Result<Option<ForkPoint>, AcpError> {
-    if agent_type == AgentType::Antigravity && is_thread_tail(turns, turn_id) {
+    if agent_type == AgentType::Antigravity && is_last_turn(turns, turn_id) {
         return Ok(None);
     }
     let point = resolve_fork_point(turns, turn_id, agent_type);
@@ -189,6 +193,44 @@ pub(super) fn requested_fork_point(
         )));
     }
     Ok(point)
+}
+
+/// Whether nothing at all is rendered after `turn_id`.
+fn is_last_turn(turns: &[MessageTurn], turn_id: &str) -> bool {
+    let Some(idx) = turns.iter().position(|t| t.id == turn_id) else {
+        return false;
+    };
+    turns[idx + 1..].iter().all(|t| t.blocks.is_empty())
+}
+
+/// The oldest `agy` that reads the fork point; an older one ignores it and
+/// forks at the tail.
+const ANTIGRAVITY_FORK_POINT_MIN: &str = "1.5.28";
+
+/// Refuse a fork point the running agent would silently ignore: an `agy`
+/// older than [`ANTIGRAVITY_FORK_POINT_MIN`] (launch may resolve a cached
+/// older binary or one on PATH) forks at the tail whatever it is sent, which
+/// would copy the replies after the chosen one. Its version comes from
+/// `initialize`'s `agentInfo`; one that reports none is refused too. A bare
+/// tail fork is always allowed.
+pub(super) fn check_fork_point_support(
+    agent_type: AgentType,
+    agent_version: Option<&str>,
+    point: Option<&ForkPoint>,
+) -> Result<(), AcpError> {
+    if agent_type != AgentType::Antigravity || point.is_none() {
+        return Ok(());
+    }
+    if agent_version.is_some_and(|version| {
+        crate::acp::connection::version_at_least(version, ANTIGRAVITY_FORK_POINT_MIN)
+    }) {
+        return Ok(());
+    }
+    Err(AcpError::protocol(format!(
+        "Forking from an earlier reply needs Antigravity CLI {ANTIGRAVITY_FORK_POINT_MIN} or \
+         newer (running {}); fork from the latest reply instead",
+        agent_version.unwrap_or("an unknown version")
+    )))
 }
 
 /// Whether a tail fork lands on `turn_id`: nothing the agent carries on from
@@ -1010,6 +1052,26 @@ mod tests {
         unnamed[1].agent_message_id = None;
         assert!(requested_fork_point(&unnamed, "agy-0", AgentType::Antigravity).is_err());
         assert!(requested_fork_point(&[], "agy-0", AgentType::Antigravity).is_err());
+        // A reply followed only by failure lines keeps its step: codeg's hidden
+        // continue prompt may sit between them.
+        let mut failed = turns.clone();
+        failed.push(MessageTurn {
+            role: TurnRole::System,
+            blocks: vec![ContentBlock::TurnError {
+                message: "overloaded".into(),
+            }],
+            ..turn("agy-9-error", TurnRole::System, "", None)
+        });
+        let point = requested_fork_point(&failed, "agy-1", AgentType::Antigravity)
+            .unwrap()
+            .expect("named before a failure line");
+        assert_eq!(point.message_id, "step-7");
+        failed[3].agent_message_id = None;
+        assert!(
+            requested_fork_point(&failed, "agy-1", AgentType::Antigravity)
+                .unwrap()
+                .is_none()
+        );
         // A live turn the parse does not know yet is only ever offered as the
         // tail.
         assert!(
@@ -1017,6 +1079,26 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// An `agy` older than 1.5.28 ignores the fork point, so one is refused
+    /// there rather than silently forking at the tail; a bare fork is not.
+    #[test]
+    fn antigravity_fork_points_need_agy_1_5_28() {
+        let point = ForkPoint {
+            message_id: "step-3".into(),
+            message_fingerprint: None,
+            message_occurrence: None,
+        };
+        let check = |version: Option<&str>, point: Option<&ForkPoint>| {
+            check_fork_point_support(AgentType::Antigravity, version, point).is_ok()
+        };
+        assert!(check(Some("1.5.28"), Some(&point)));
+        assert!(check(Some("1.6.0"), Some(&point)));
+        assert!(!check(Some("1.5.27"), Some(&point)));
+        assert!(!check(None, Some(&point)));
+        assert!(check(Some("1.5.27"), None));
+        assert!(check_fork_point_support(AgentType::Codex, None, Some(&point)).is_ok());
     }
 
     /// Every other agent forks at the tail — advertising a fork point they do

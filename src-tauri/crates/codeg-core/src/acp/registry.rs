@@ -11375,9 +11375,12 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // it still works, in both releases. codeg uses it: the parser names
             // each reply by its last step's `idx` (`agent_message_id` =
             // `step-<idx>`), `acp::fork::resolve_fork_point` sends that id
-            // alone, and the tail reply forks bare (`requested_fork_point`),
+            // alone, and the last reply forks bare (`requested_fork_point`),
             // so a conversation with a sub-agent still forks at its tail and
-            // refuses, with agy's error, only an earlier reply. The CLI
+            // refuses, with agy's error, only an earlier reply; a running agy
+            // older than 1.5.28 is refused a fork point
+            // (`check_fork_point_support`) rather than forking at the tail
+            // unasked. The CLI
             // gains top-level `agy login` / `agy logout`; `agy acp --help`, the
             // `agy acp --login` prompt text and the unauthenticated `-32000`
             // are unchanged. `session/new` (configOptions, modes, models, the
