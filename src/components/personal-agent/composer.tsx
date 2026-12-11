@@ -57,6 +57,7 @@ import {
   stripEmbeddedReferences,
 } from "@/components/chat/composer/reference-uri"
 import { useComposerAttachments } from "@/components/chat/composer/use-composer-attachments"
+import { registerAssistantPageHandoff } from "@/lib/assistant-page-handoff"
 import type { InputAttachment } from "@/components/chat/message-input-attachments"
 import { useComposerChromeFocus } from "@/components/chat/composer/use-composer-chrome-focus"
 import { useComposerMentionLabels } from "@/components/chat/composer/use-composer-mention-labels"
@@ -234,6 +235,24 @@ export function PersonalAgentComposer({
     defaultPath: agent.workdir,
     logLabel: "PersonalAgentComposer",
   })
+
+  // The browser's "Send to chat" targets this box while the Assistants page is
+  // showing. The page mounts one composer for the assistant it shows, so the
+  // box itself is the destination — there is no tab id to route by.
+  const { appendTextSnapshotAttachment, appendFilesFromInput } = attach
+  useEffect(() => {
+    return registerAssistantPageHandoff((handoff) => {
+      const name = handoff.label.trim() || "Page"
+      appendTextSnapshotAttachment({
+        name,
+        text: handoff.uri ? `${handoff.uri}\n\n${handoff.text}` : handoff.text,
+        mimeType: "text/plain",
+      })
+      // The page's picture follows the text through the box's ordinary image
+      // path, so an agent that takes no images simply never uploads it.
+      if (handoff.image) void appendFilesFromInput([handoff.image])
+    })
+  }, [appendFilesFromInput, appendTextSnapshotAttachment])
 
   // Its attachments kept as they change — not before the kept ones are back
   // (`attachmentsBack`), which would drop them — and put back once.

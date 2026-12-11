@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "Enviar esta página al chat",
       "sendLabel": "Enviar al chat",
-      "noConversation": "Abre una conversación a la que enviar esta página",
       "pickElement": "Elegir un elemento…",
       "screenshot": "Enviar una captura",
       "markUp": "Marcar una captura…",
@@ -10354,7 +10353,9 @@
       "markupHint": "Arrastra sobre la imagen para dibujar. Cada marca lleva un número al que tu mensaje puede referirse.",
       "markupCount": "{count, plural, one {# marca} other {# marcas}}",
       "markupCancel": "Cancelar",
-      "markupSend": "Añadir al chat"
+      "markupSend": "Añadir al chat",
+      "noTarget": "Abre una conversación o un asistente para enviar esta página",
+      "markUpConversationOnly": "El marcado solo se envía a una conversación"
     }
   },
   "browser": {

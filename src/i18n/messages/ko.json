@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "이 페이지를 대화로 보내기",
       "sendLabel": "대화로 보내기",
-      "noConversation": "보낼 대화를 먼저 열어 주세요",
       "pickElement": "요소 선택…",
       "screenshot": "스크린샷 보내기",
       "markUp": "스크린샷에 표시하기…",
@@ -10354,7 +10353,9 @@
       "markupHint": "그림 위를 드래그해서 그리세요. 표시마다 번호가 붙어서 메시지에서 번호로 가리킬 수 있습니다.",
       "markupCount": "{count, plural, other {표시 #개}}",
       "markupCancel": "취소",
-      "markupSend": "대화에 추가"
+      "markupSend": "대화에 추가",
+      "noTarget": "이 페이지를 보내려면 대화나 어시스턴트를 여세요",
+      "markUpConversationOnly": "마크업은 대화로만 전송됩니다"
     }
   },
   "browser": {

@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "把這個頁面傳給對話",
       "sendLabel": "傳給對話",
-      "noConversation": "先開啟一個對話，才能把頁面傳過去",
       "pickElement": "選擇一個元素…",
       "screenshot": "傳送一張截圖",
       "markUp": "標註一張截圖…",
@@ -10354,7 +10353,9 @@
       "markupHint": "在圖上拖曳來畫。每個標註都有編號，訊息裡可以直接用編號指稱。",
       "markupCount": "{count, plural, other {# 個標註}}",
       "markupCancel": "取消",
-      "markupSend": "加入對話"
+      "markupSend": "加入對話",
+      "noTarget": "開啟一個會話或助理以傳送此頁面",
+      "markUpConversationOnly": "標註僅傳送到會話"
     }
   },
   "browser": {

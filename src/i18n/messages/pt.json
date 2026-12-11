@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "Enviar esta página para a conversa",
       "sendLabel": "Enviar para a conversa",
-      "noConversation": "Abre uma conversa para onde enviar esta página",
       "pickElement": "Escolher um elemento…",
       "screenshot": "Enviar uma captura",
       "markUp": "Marcar uma captura…",
@@ -10354,7 +10353,9 @@
       "markupHint": "Arraste sobre a imagem para desenhar. Cada marca recebe um número a que a sua mensagem pode fazer referência.",
       "markupCount": "{count, plural, one {# marca} other {# marcas}}",
       "markupCancel": "Cancelar",
-      "markupSend": "Adicionar à conversa"
+      "markupSend": "Adicionar à conversa",
+      "noTarget": "Abra uma conversa ou um assistente para enviar esta página",
+      "markUpConversationOnly": "A marcação só é enviada para uma conversa"
     }
   },
   "browser": {

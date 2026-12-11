@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "Diese Seite an den Chat senden",
       "sendLabel": "An den Chat senden",
-      "noConversation": "Öffne eine Unterhaltung, an die die Seite gehen soll",
       "pickElement": "Ein Element auswählen…",
       "screenshot": "Einen Screenshot senden",
       "markUp": "Screenshot markieren…",
@@ -10354,7 +10353,9 @@
       "markupHint": "Zieh über das Bild, um zu zeichnen. Jede Markierung bekommt eine Nummer, auf die sich deine Nachricht beziehen kann.",
       "markupCount": "{count, plural, one {# Markierung} other {# Markierungen}}",
       "markupCancel": "Abbrechen",
-      "markupSend": "Zum Chat hinzufügen"
+      "markupSend": "Zum Chat hinzufügen",
+      "noTarget": "Öffne eine Unterhaltung oder einen Assistenten, um diese Seite dorthin zu senden",
+      "markUpConversationOnly": "Markieren sendet nur an eine Unterhaltung"
     }
   },
   "browser": {

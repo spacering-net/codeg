@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "Send this page to the chat",
       "sendLabel": "Send to chat",
-      "noConversation": "Open a conversation to send this page to",
       "pickElement": "Pick an element…",
       "screenshot": "Send a screenshot",
       "markUp": "Mark up a screenshot…",
@@ -10354,7 +10353,9 @@
       "markupHint": "Drag across the picture to draw. Each mark gets a number your message can refer to.",
       "markupCount": "{count, plural, one {# mark} other {# marks}}",
       "markupCancel": "Cancel",
-      "markupSend": "Add to chat"
+      "markupSend": "Add to chat",
+      "noTarget": "Open a conversation or an assistant to send this page to",
+      "markUpConversationOnly": "Mark-up sends only to a conversation"
     }
   },
   "browser": {

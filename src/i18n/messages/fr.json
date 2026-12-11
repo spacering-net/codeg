@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "Envoyer cette page à la conversation",
       "sendLabel": "Envoyer à la conversation",
-      "noConversation": "Ouvre une conversation à laquelle envoyer cette page",
       "pickElement": "Choisir un élément…",
       "screenshot": "Envoyer une capture",
       "markUp": "Annoter une capture…",
@@ -10354,7 +10353,9 @@
       "markupHint": "Faites glisser sur l'image pour dessiner. Chaque marque porte un numéro auquel votre message peut faire référence.",
       "markupCount": "{count, plural, one {# marque} other {# marques}}",
       "markupCancel": "Annuler",
-      "markupSend": "Ajouter à la conversation"
+      "markupSend": "Ajouter à la conversation",
+      "noTarget": "Ouvrez une conversation ou un assistant pour envoyer cette page",
+      "markUpConversationOnly": "Le marquage n'envoie qu'à une conversation"
     }
   },
   "browser": {

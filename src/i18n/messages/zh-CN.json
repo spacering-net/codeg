@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "把这个页面发给对话",
       "sendLabel": "发给对话",
-      "noConversation": "先打开一个对话，才能把页面发过去",
       "pickElement": "选择一个元素…",
       "screenshot": "发送一张截图",
       "markUp": "标注一张截图…",
@@ -10354,7 +10353,9 @@
       "markupHint": "在图上拖动来画。每个标注都带编号，消息里可以直接用编号指代。",
       "markupCount": "{count, plural, other {# 个标注}}",
       "markupCancel": "取消",
-      "markupSend": "加入对话"
+      "markupSend": "加入对话",
+      "noTarget": "打开一个会话或助理以发送此页面",
+      "markUpConversationOnly": "标注仅发送到会话"
     }
   },
   "browser": {

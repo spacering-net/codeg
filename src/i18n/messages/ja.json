@@ -10327,7 +10327,6 @@
     "handoff": {
       "send": "このページをチャットに送る",
       "sendLabel": "チャットに送る",
-      "noConversation": "送り先の会話を開いてください",
       "pickElement": "要素を選ぶ…",
       "screenshot": "スクリーンショットを送る",
       "markUp": "スクリーンショットに書き込む…",
@@ -10354,7 +10353,9 @@
       "markupHint": "画像の上をドラッグして描きます。マークには番号が付くので、メッセージではその番号で指し示せます。",
       "markupCount": "{count, plural, other {マーク # 個}}",
       "markupCancel": "キャンセル",
-      "markupSend": "チャットに追加"
+      "markupSend": "チャットに追加",
+      "noTarget": "このページを送るには会話またはアシスタントを開いてください",
+      "markUpConversationOnly": "マークアップは会話にのみ送信できます"
     }
   },
   "browser": {
