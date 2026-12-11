@@ -3924,7 +3924,7 @@ impl ConnectionManager {
 
         // Resolve the fork point BEFORE the cancellation shield below: this is
         // a read-only parse, so a caller that disappears here has changed
-        // nothing. A historical Codex point must not silently select a later tail.
+        // nothing. A historical Codex or Antigravity point must not silently select a later tail.
         let fork_point = match fork_from_turn_id {
             None => None,
             Some(turn_id) => {
@@ -3953,14 +3953,14 @@ impl ConnectionManager {
                         point
                     }
                     Err(e) => {
-                        // A historical Codex point refuses rather than tail-forks;
+                        // A historical Codex or Antigravity point refuses rather than tail-forks;
                         // say why it could not be located, not just that it wasn't.
                         let point =
                             crate::acp::fork::requested_fork_point(&[], &turn_id, agent_type)
                                 .map_err(|_| {
                                     AcpError::protocol(format!(
                                         "Cannot read the conversation to locate the selected \
-                                         Codex fork point {turn_id}: {e}"
+                                         {agent_type} fork point {turn_id}: {e}"
                                     ))
                                 })?;
                         tracing::warn!(target: "codeg_lib::acp::manager", 

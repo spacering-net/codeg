@@ -11372,8 +11372,12 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // answers `-32602`. A conversation that has invoked a sub-agent
             // refuses every fork point (`-32603` "forking is not supported for
             // conversations that have invoked subagents") while a tail fork of
-            // it still works, in both releases. `acp::fork::resolve_fork_point`
-            // has no Antigravity arm, so codeg still forks at the tail. The CLI
+            // it still works, in both releases. codeg uses it: the parser names
+            // each reply by its last step's `idx` (`agent_message_id` =
+            // `step-<idx>`), `acp::fork::resolve_fork_point` sends that id
+            // alone, and the tail reply forks bare (`requested_fork_point`),
+            // so a conversation with a sub-agent still forks at its tail and
+            // refuses, with agy's error, only an earlier reply. The CLI
             // gains top-level `agy login` / `agy logout`; `agy acp --help`, the
             // `agy acp --login` prompt text and the unauthenticated `-32000`
             // are unchanged. `session/new` (configOptions, modes, models, the
