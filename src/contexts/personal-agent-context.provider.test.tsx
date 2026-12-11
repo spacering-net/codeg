@@ -221,6 +221,37 @@ describe("PersonalAgentProvider, whose broadcast it is", () => {
     expect(ctx?.rows.map((r) => r.id)).toEqual([1, 2, 4, 5])
   })
 
+  /**
+   * A broadcast can be lost while the window sleeps, and waking up does not
+   * reconnect anything: the store reads the newest rows again rather than
+   * waiting for a push that may never come. Without this a message written
+   * meanwhile stays unseen until the page is mounted again.
+   */
+  it("reads the newest rows again when the window comes back", async () => {
+    const T1 = "2026-11-04T10:00:01Z"
+    const T2 = "2026-11-04T10:00:05Z"
+    const first = row(1, "owner", T1)
+    const later = row(2, "reply", T2, { body: "the plan is ready" })
+    api.personalAgentGet.mockResolvedValue({
+      ...snapshot("here"),
+      agent: { id: 7 },
+    } as unknown as PersonalAgentSnapshot)
+    api.personalAgentTimeline.mockResolvedValueOnce(page([first]))
+    api.personalAgentTimeline.mockResolvedValue(page([first, later]))
+    render(
+      <PersonalAgentProvider>
+        <Probe onValue={keep} />
+      </PersonalAgentProvider>
+    )
+    await act(flush)
+    expect(ctx?.rows.map((r) => r.id)).toEqual([1])
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"))
+      await flush()
+    })
+    expect(ctx?.rows.map((r) => r.id)).toEqual([1, 2])
+  })
+
   /** The primary deleted, and another set up: the old one's rows go, and
    *  the new one's broadcasts are placed by its own id. */
   it("lets the deleted primary's rows go and follows the one set up next", async () => {

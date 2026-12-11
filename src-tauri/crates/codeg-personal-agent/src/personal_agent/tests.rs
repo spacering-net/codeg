@@ -535,6 +535,17 @@ fn turn_complete(stop_reason: &str) -> AcpEvent {
     }
 }
 
+/// A completion of a turn the agent opened itself (Claude Code surfacing a
+/// finished background task, Grok its own turn).
+fn own_turn_complete(stop_reason: &str) -> AcpEvent {
+    AcpEvent::TurnComplete {
+        origin: crate::acp::types::TurnCompletionOrigin::AgentInitiated,
+        session_id: "s".into(),
+        stop_reason: stop_reason.into(),
+        agent_type: "claude_code".into(),
+    }
+}
+
 /// The agent's report of a compaction (`contextCompaction` on a tool call).
 fn compaction_report(tool_call_id: &str, failed: bool) -> AcpEvent {
     AcpEvent::ToolCallUpdate {
@@ -1525,6 +1536,29 @@ async fn start_prompt(state: &State, token: Option<&str>) {
     s.event_seq += 1;
 }
 
+/// A turn the agent starts on its own, with no delivery behind it, still has
+/// the owner told what it said: Claude Code opens one when the background
+/// work a delivery started finishes, and no delivery's reply row carries it.
+#[tokio::test]
+async fn a_turn_the_agent_starts_itself_has_its_words_kept() {
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, state) = live_connection(&engine, seg, "pa-own").await;
+    agent_turn(&state).await;
+    emit(&engine, &state, "pa-own", text("Background job done. "), true).await;
+    emit(&engine, &state, "pa-own", text("The plan is in docs/plan.md."), true).await;
+    emit(&engine, &state, "pa-own", own_turn_complete("end_turn"), true).await;
+
+    let rows = svc::page(&engine.db.conn, engine.bot().await, None, 50).await.unwrap().0;
+    let said = rows
+        .iter()
+        .find(|r| r.kind == TimelineKind::Reply)
+        .expect("the turn's words");
+    assert_eq!(said.body, "Background job done. The plan is in docs/plan.md.");
+    assert_eq!(data_of(said)["state"], "done");
+    assert_eq!(said.segment_id, Some(seg));
+}
+
 /// A turn the agent starts on its own (Grok does).
 async fn agent_turn(state: &State) {
     let mut s = state.write().await;
@@ -1648,7 +1682,7 @@ async fn only_the_completion_of_its_own_prompt_settles_a_delivery() {
     // Grok runs a turn of its own; the delivery is admitted meanwhile.
     agent_turn(&state).await;
     emit(&engine, &state, "pa-2", text("Grok's own words."), true).await;
-    engine
+    let owner = engine
         .send_owner_message("hello".into(), Vec::new(), None)
         .await
         .unwrap();
@@ -1666,12 +1700,23 @@ async fn only_the_completion_of_its_own_prompt_settles_a_delivery() {
     assert!(!engine.turn_in_flight_for_test().await);
     let batch = svc::running_batches(&engine.db.conn, engine.bot().await).await.unwrap();
     assert!(batch.is_empty());
-    let rows = svc::page(&engine.db.conn, engine.bot().await, None, 50).await.unwrap().0;
-    let reply = rows
-        .iter()
-        .find(|r| r.kind == TimelineKind::Reply)
-        .expect("the reply");
+    // The delivery's reply is its own row, settling with its words.
+    let batch = svc::get_row(&engine.db.conn, owner.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .batch_id
+        .unwrap();
+    let reply = reply_of(&engine, batch).await;
     assert_eq!(reply.body, "Hi there.");
+    // Grok's own words are kept too: no delivery's reply row would carry
+    // them, so the owner sees them as the reply they are.
+    let rows = svc::page(&engine.db.conn, engine.bot().await, None, 50).await.unwrap().0;
+    let own = rows
+        .iter()
+        .find(|r| r.kind == TimelineKind::Reply && r.body == "Grok's own words.")
+        .expect("the words of the agent's own turn");
+    assert_eq!(data_of(own)["state"], "done");
 }
 
 /// The end is decided by the completion that sealed the delivery's reply;

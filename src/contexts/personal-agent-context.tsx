@@ -792,7 +792,20 @@ function usePersonalAgentStore(
       const ids = [...dispatchByIdRef.current.keys()]
       if (ids.length > 0) void fetchDispatches(ids)
     })
+    // A broadcast can be lost while the window sleeps or the page is
+    // hidden, and no reconnect follows a wake-up: coming back reads the
+    // newest rows rather than waiting for a push that may never come.
+    // (Once the engine runs here this store does not poll, so without this
+    // a dropped message stays unseen until the page is mounted again.)
+    const onAwake = () => {
+      if (cancelled || document.visibilityState === "hidden") return
+      void refresh()
+    }
+    document.addEventListener("visibilitychange", onAwake)
+    window.addEventListener("focus", onAwake)
     return () => {
+      document.removeEventListener("visibilitychange", onAwake)
+      window.removeEventListener("focus", onAwake)
       cancelled = true
       // A recovery under way draws nothing into a store let go.
       recovery.gen++
