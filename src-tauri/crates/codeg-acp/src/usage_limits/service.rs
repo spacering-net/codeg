@@ -1153,7 +1153,8 @@ pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &
 /// * The adapter re-sends its last good usage read with every changed
 ///   snapshot, so a window can come back older than the report's own read. A
 ///   window with no reset names no period to compare (`merge_window` takes it
-///   as it is): see [`undated_reading_sets_back`].
+///   as it is): it is skipped while the report's window has a reset still
+///   ahead, or neither has one and the report's shows more.
 fn quota_window_for_report(
     state: &State,
     binding: &PassiveBinding,
@@ -1176,16 +1177,26 @@ fn quota_window_for_report(
             window.scope_label = known.scope_label.clone();
         }
     }
+    // Stricter than the fold-back's rule: the adapter keeps an undated
+    // reading (a rejection with no reset included) and resends it with every
+    // changed snapshot, so here it may not even rise over a window whose
+    // period is still running. A live rejection reaches the report through
+    // `observe_claude`, not here.
     let known = figures.and_then(|figures| figures.windows.iter().find(|w| w.id == window.id));
-    if known.is_some_and(|known| undated_reading_sets_back(known, &window, now)) {
+    if window.resets_at.is_none()
+        && known.is_some_and(|known| match known.resets_at {
+            Some(reset) => reset > now,
+            None => known.used_percent > window.used_percent,
+        })
+    {
         return None;
     }
     Some(window)
 }
 
-/// Whether `incoming`, a reading with no reset, would only set `known` back:
-/// it shows less while `known`'s period is still running, or while neither
-/// names one. A reading with a reset is left to `merge_window`, and so is one
+/// For `apply_attempt`'s fold-back: whether `incoming`, a session's reading
+/// with no reset, would only set the answer's `known` row back: it shows less
+/// while `known`'s period is still running, or while neither names one. A reading with a reset is left to `merge_window`, and so is one
 /// that shows as much or more (a session turned away with no reset reads
 /// 100 %, which must stand) or whose known period is over.
 fn undated_reading_sets_back(
@@ -1676,6 +1687,10 @@ mod tests {
         ]}));
         assert_eq!(stale.len(), 1);
         assert!(quota_window_for_report(&state, &binding, stale[0].clone(), at(100)).is_none());
+        // Nor does a resent undated rejection over a window whose period runs.
+        let mut spent = stale[0].clone();
+        spent.used_percent = 100.0;
+        assert!(quota_window_for_report(&state, &binding, spent, at(100)).is_none());
         // A window the report does not have yet is taken, reset or not.
         let fresh = sources::claude::quota_windows(&serde_json::json!({"pools": [
             {"poolId": "seven_day_haiku", "label": "Haiku weekly", "state": "available",
