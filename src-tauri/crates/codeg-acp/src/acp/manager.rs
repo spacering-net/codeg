@@ -34,6 +34,7 @@ use crate::acp::types::{
 };
 use crate::db::entities::conversation::{self, ConversationKind, ConversationStatus};
 use crate::db::service::conversation_service;
+use crate::db::service::tab_service::OpenConversations;
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
@@ -1426,6 +1427,21 @@ impl ConnectionManager {
     /// `idle_timeout`. `Prompting` connections are always preserved (a turn is
     /// in flight). Returns the number of connections that were disconnected.
     pub async fn sweep_idle(&self, idle_timeout: Duration) -> usize {
+        self.sweep_idle_except(idle_timeout, &OpenConversations::default(), 0)
+            .await
+    }
+
+    /// [`Self::sweep_idle`], sparing connections working on a conversation
+    /// open in a workspace tab (see `acp::idle_sweep`). At most `keep_max` of
+    /// them are spared: the ones with the most recent activity. Each one is an
+    /// agent process tree kept in memory, so the rest fall back to the idle
+    /// timeout.
+    pub async fn sweep_idle_except(
+        &self,
+        idle_timeout: Duration,
+        open_conversations: &OpenConversations,
+        keep_max: usize,
+    ) -> usize {
         let now = chrono::Utc::now();
         let timeout = match chrono::Duration::from_std(idle_timeout) {
             Ok(d) => d,
@@ -1434,6 +1450,9 @@ impl ConnectionManager {
         let to_disconnect: Vec<String> = {
             let connections = self.connections.lock().await;
             let mut victims = Vec::new();
+            // (last activity, id, idle past the timeout) of each connection
+            // an open tab would spare.
+            let mut open = Vec::new();
             for (id, conn) in connections.iter() {
                 let Ok(state) = conn.state.try_read() else {
                     // Per-state writer holds the lock; a future tick will
@@ -1448,11 +1467,26 @@ impl ConnectionManager {
                 {
                     continue;
                 }
-                let elapsed = now.signed_duration_since(state.last_activity_at);
-                if elapsed >= timeout {
+                let idle = now.signed_duration_since(state.last_activity_at) >= timeout;
+                if open_conversations.contains(
+                    state.conversation_id,
+                    conn.agent_type,
+                    state.external_id.as_deref(),
+                ) {
+                    open.push((state.last_activity_at, id.clone(), idle));
+                    continue;
+                }
+                if idle {
                     victims.push(id.clone());
                 }
             }
+            open.sort_by(|a, b| b.0.cmp(&a.0));
+            victims.extend(
+                open.into_iter()
+                    .skip(keep_max)
+                    .filter(|(_, _, idle)| *idle)
+                    .map(|(_, id, _)| id),
+            );
             victims
         };
         let mut disconnected = 0;
@@ -11193,6 +11227,101 @@ mod tests {
             mgr.connections.lock().await.get("stale").is_none(),
             "Idle connection must be removed after sweep"
         );
+    }
+
+    /// A conversation open in a workspace tab keeps its agent while no client
+    /// touches it (a laptop asleep, a phone in the background); the same
+    /// connection is reclaimed once its tab is closed.
+    #[tokio::test]
+    async fn sweep_idle_except_spares_a_conversation_open_in_a_tab() {
+        let mgr = ConnectionManager::new();
+        for (id, conversation) in [("open", 7), ("closed", 8)] {
+            insert_fake_connection(&mgr, id, AgentType::ClaudeCode, None, EventEmitter::Noop).await;
+            backdate_last_activity(&mgr, id, 600).await;
+            let state = mgr.get_state(id).await.unwrap();
+            state.write().await.conversation_id = Some(conversation);
+        }
+
+        let open = OpenConversations {
+            ids: std::collections::HashSet::from([7]),
+            ..Default::default()
+        };
+        let n = mgr
+            .sweep_idle_except(Duration::from_secs(300), &open, 3)
+            .await;
+        assert_eq!(n, 1);
+        let connections = mgr.connections.lock().await;
+        assert!(connections.contains_key("open"));
+        assert!(!connections.contains_key("closed"));
+        drop(connections);
+
+        let n = mgr
+            .sweep_idle_except(Duration::from_secs(300), &OpenConversations::default(), 3)
+            .await;
+        assert_eq!(n, 1, "the tab was closed");
+    }
+
+    /// Open tabs spare at most `keep_max` agents, the most recently active
+    /// ones; the others are swept like any idle connection.
+    #[tokio::test]
+    async fn sweep_idle_except_spares_at_most_keep_max_open_tabs() {
+        let mgr = ConnectionManager::new();
+        for (id, conversation, secs_ago) in
+            [("newest", 1, 400), ("middle", 2, 500), ("oldest", 3, 600)]
+        {
+            insert_fake_connection(&mgr, id, AgentType::ClaudeCode, None, EventEmitter::Noop).await;
+            backdate_last_activity(&mgr, id, secs_ago).await;
+            let state = mgr.get_state(id).await.unwrap();
+            state.write().await.conversation_id = Some(conversation);
+        }
+        let open = OpenConversations {
+            ids: std::collections::HashSet::from([1, 2, 3]),
+            ..Default::default()
+        };
+
+        let n = mgr
+            .sweep_idle_except(Duration::from_secs(300), &open, 2)
+            .await;
+        assert_eq!(n, 1);
+        let connections = mgr.connections.lock().await;
+        assert!(connections.contains_key("newest"));
+        assert!(connections.contains_key("middle"));
+        assert!(!connections.contains_key("oldest"));
+        drop(connections);
+
+        let n = mgr
+            .sweep_idle_except(Duration::from_secs(300), &open, 0)
+            .await;
+        assert_eq!(n, 2, "a limit of 0 spares none");
+    }
+
+    /// A conversation opened from history and only read: its connection binds
+    /// the conversation on the first prompt, so until then it is matched by
+    /// its session — of the same agent only.
+    #[tokio::test]
+    async fn sweep_idle_except_matches_an_unprompted_connection_by_its_session() {
+        let mgr = ConnectionManager::new();
+        for (id, agent) in [("read", AgentType::ClaudeCode), ("other", AgentType::Codex)] {
+            insert_fake_connection(&mgr, id, agent, None, EventEmitter::Noop).await;
+            backdate_last_activity(&mgr, id, 600).await;
+            let state = mgr.get_state(id).await.unwrap();
+            state.write().await.external_id = Some("sess-1".to_string());
+        }
+
+        let open = OpenConversations {
+            ids: std::collections::HashSet::from([7]),
+            sessions: std::collections::HashSet::from([(
+                AgentType::ClaudeCode,
+                "sess-1".to_string(),
+            )]),
+        };
+        let n = mgr
+            .sweep_idle_except(Duration::from_secs(300), &open, 3)
+            .await;
+        assert_eq!(n, 1);
+        let connections = mgr.connections.lock().await;
+        assert!(connections.contains_key("read"));
+        assert!(!connections.contains_key("other"), "same id, another agent");
     }
 
     #[tokio::test]
