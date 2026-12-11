@@ -29,6 +29,8 @@
 //! process). Queues of revoked activations are dropped.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::process::Output;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -1994,20 +1996,18 @@ async fn current_branch(path: &str) -> Option<String> {
 }
 
 /// git's trimmed stdout, when it ran and succeeded with output within
-/// [`GIT_TIMEOUT`].
+/// [`GIT_TIMEOUT`]. Dropping the output future on timeout kills the child.
 async fn git_stdout(path: &str, args: &[&str]) -> Option<String> {
-    git_stdout_within(GIT_TIMEOUT, path, args).await
-}
-
-/// [`git_stdout`] with its time limit; a git still running at `limit` counts
-/// as failed and is killed.
-async fn git_stdout_within(limit: Duration, path: &str, args: &[&str]) -> Option<String> {
     let mut command = crate::process::tokio_command("git");
     command.args(args).current_dir(path).kill_on_drop(true);
-    let output = tokio::time::timeout(limit, command.output())
-        .await
-        .ok()?
-        .ok()?;
+    git_stdout_within(GIT_TIMEOUT, command.output()).await
+}
+
+async fn git_stdout_within(
+    limit: Duration,
+    output: impl Future<Output = std::io::Result<Output>>,
+) -> Option<String> {
+    let output = tokio::time::timeout(limit, output).await.ok()?.ok()?;
     if !output.status.success() {
         return None;
     }
@@ -3346,10 +3346,17 @@ mod tests {
             version.is_some_and(|text| text.starts_with("git version")),
             "git runs within its limit"
         );
-        assert_eq!(
-            git_stdout_within(Duration::ZERO, dir, &["--version"]).await,
-            None
-        );
+        // Keep output pending past the deadline regardless of process scheduling.
+        tokio::time::pause();
+        let slow_output = async {
+            tokio::time::sleep(GIT_TIMEOUT * 2).await;
+            Ok(Output {
+                status: std::process::ExitStatus::default(),
+                stdout: b"git version test\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        };
+        assert_eq!(git_stdout_within(GIT_TIMEOUT, slow_output).await, None);
     }
 
     #[tokio::test]
