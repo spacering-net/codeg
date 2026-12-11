@@ -1079,6 +1079,68 @@ pub fn observe_claude(
     }
 }
 
+/// A session's `quota/status_update` (claude-agent-acp 0.117.0+): every
+/// window the adapter knows, read after each `rate_limit_event`, folded in
+/// like [`observe_claude`]'s single window. No rejection is kept from it: a
+/// spent window there is a state, not a turn that was turned away, which the
+/// failed prompt reports on its own.
+pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &EventEmitter) {
+    let windows = sources::claude::quota_windows(status);
+    if windows.is_empty() {
+        return;
+    }
+    let changed = {
+        let mut state = lock();
+        if !state
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.enabled && !s.disabled_agents.contains(&binding.agent))
+        {
+            return;
+        }
+        let now = Utc::now();
+        let mut changed = false;
+        for window in windows {
+            let window = same_model_window(&state, binding, window);
+            changed |= apply_passive(&mut state, binding, window, None, now);
+        }
+        changed
+    };
+    if changed {
+        emit(emitter);
+    }
+}
+
+/// The snapshot names a model's weekly window by its display name only. The
+/// usage endpoint can name the same window by an id (`limits[].scope.model.id`),
+/// which [`sources::claude::parse_usage`] prefers, so a window the report
+/// already holds for that model keeps its id and label instead of a second row
+/// appearing beside it.
+fn same_model_window(
+    state: &State,
+    binding: &PassiveBinding,
+    mut window: super::model::UsageWindow,
+) -> super::model::UsageWindow {
+    if window.model_scope.is_empty() {
+        return window;
+    }
+    let known = state
+        .entries
+        .get(&binding.report_id)
+        .and_then(|entry| entry.report.state.figures())
+        .and_then(|figures| {
+            figures.windows.iter().find(|known| {
+                known.id.starts_with("weekly_model:") && known.model_scope == window.model_scope
+            })
+        });
+    if let Some(known) = known {
+        window.id = known.id.clone();
+        window.label = known.label.clone();
+        window.scope_label = known.scope_label.clone();
+    }
+    window
+}
+
 /// A Codex location as discovery finds it, for the tests of other modules
 /// (`sources::extensions`) that put a built-in report beside theirs.
 #[cfg(test)]
@@ -1469,6 +1531,59 @@ mod tests {
         let windows = &entry.report.state.figures().unwrap().windows;
         assert_eq!(windows[0].used_percent, 100.0);
         assert!(windows.iter().any(|w| w.id == "weekly"));
+    }
+
+    /// A `quota/status_update` names a model's weekly window by its display
+    /// name; a window the usage endpoint gave an id keeps that id, so the
+    /// snapshot updates it rather than adding a second Fable row.
+    #[test]
+    fn a_quota_snapshot_updates_the_model_window_the_report_already_has() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        if let UsageState::Available(figures) = &mut entry.report.state {
+            figures.windows.push(UsageWindow {
+                id: "weekly_model:claude_fable_5".into(),
+                kind: WindowKind::Weekly,
+                label: "Weekly · Fable 5".into(),
+                scope_label: Some("Fable 5".into()),
+                used_percent: 20.0,
+                resets_at: Some(at(7200)),
+                duration_mins: Some(10_080),
+                model_scope: vec!["fable".into()],
+            });
+        }
+        state.entries.insert("claude:1".into(), entry);
+        let binding = PassiveBinding {
+            agent: AgentType::ClaudeCode,
+            report_id: "claude:1".into(),
+            fingerprint: Some("acc".into()),
+        };
+        let snapshot = serde_json::json!({"pools": [
+            {"poolId": "seven_day_fable", "label": "Fable weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 35.5,
+                         "resetsAt": at(7200).to_rfc3339()}]},
+            {"poolId": "seven_day_haiku", "label": "Haiku weekly", "state": "available",
+             "meters": [{"meterId": "seven_day", "usedPercent": 5}]}
+        ]});
+        for window in sources::claude::quota_windows(&snapshot) {
+            let window = same_model_window(&state, &binding, window);
+            assert!(apply_passive(&mut state, &binding, window, None, at(100)));
+        }
+        let entry = &state.entries["claude:1"];
+        assert!(entry.report.rejections.is_empty());
+        let windows = &entry.report.state.figures().unwrap().windows;
+        let fable: Vec<_> = windows
+            .iter()
+            .filter(|w| w.model_scope == ["fable"])
+            .collect();
+        assert_eq!(fable.len(), 1);
+        assert_eq!(fable[0].id, "weekly_model:claude_fable_5");
+        assert_eq!(fable[0].label, "Weekly · Fable 5");
+        assert_eq!(fable[0].used_percent, 35.5);
+        // A model the report had no window for is added under its own id.
+        assert!(windows.iter().any(|w| w.id == "weekly_model:haiku"));
     }
 
     #[test]

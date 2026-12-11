@@ -9582,6 +9582,87 @@ mod tests {
         );
     }
 
+    /// claude-agent-acp 0.117.0 (#1809) steers at priority `next`. Claude Code
+    /// 2.1.341 no longer moves the running command to the background: the
+    /// command ends with its own output, a `queue-operation` `remove`
+    /// (`absorbed_mid_turn`) and the steer's `queued_command` follow it, then
+    /// the reply. And a call the user refused (auto mode asking, #1814) carries
+    /// `holdsPersonsWords` / `toolCallEnded` on its `tool_result` record, which
+    /// stays the call's result, not a user turn. The records as measured, ids
+    /// shortened.
+    #[test]
+    fn cli_2_1_341_steer_at_the_tool_boundary_and_a_refused_call() {
+        let records = vec![
+            json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-11T00:16:50.000Z",
+                   "origin": {"kind": "human"}, "turnOrigin": "human", "promptSource": "sdk",
+                   "message": {"role": "user", "content": [{"type": "text", "text": "PLEASE_BASH: sleep 8"}]}}),
+            json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+                   "timestamp": "2026-12-11T00:16:50.100Z",
+                   "message": {"role": "assistant", "content": [{
+                       "type": "tool_use", "id": "toolu_3cbe", "name": "Bash",
+                       "input": {"command": "sleep 8; echo slept-done", "description": "probe command"}}]}}),
+            json!({"type": "queue-operation", "operation": "enqueue",
+                   "timestamp": "2026-12-11T00:16:52.405Z", "sessionId": "s",
+                   "content": "STEER_NOTE also check the tests"}),
+            json!({"type": "user", "uuid": "r1", "parentUuid": "a1",
+                   "timestamp": "2026-12-11T00:16:58.150Z", "sourceToolAssistantUUID": "a1",
+                   "message": {"role": "user", "content": [{
+                       "tool_use_id": "toolu_3cbe", "type": "tool_result",
+                       "content": "slept-done", "is_error": false}]}}),
+            json!({"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn",
+                   "deliveryId": "728d2b67", "timestamp": "2026-12-11T00:16:58.152Z", "sessionId": "s"}),
+            json!({"type": "attachment", "uuid": "q1", "parentUuid": "r1",
+                   "timestamp": "2026-12-11T00:16:58.153Z",
+                   "attachment": {"type": "queued_command",
+                       "prompt": [{"type": "text", "text": "STEER_NOTE also check the tests"}],
+                       "source_uuid": "6aa48dcb", "delivery_id": "728d2b67",
+                       "commandMode": "prompt", "origin": {"kind": "human"},
+                       "timestamp": "2026-12-11T00:16:52.405Z", "humanTurn": true}}),
+            json!({"type": "assistant", "uuid": "a2", "parentUuid": "q1",
+                   "timestamp": "2026-12-11T00:16:58.160Z",
+                   "message": {"role": "assistant", "content": [{
+                       "type": "tool_use", "id": "toolu_c691", "name": "Bash",
+                       "input": {"command": "rm -rf /tmp/x", "description": "probe command"}}]}}),
+            json!({"type": "user", "uuid": "r2", "parentUuid": "a2",
+                   "timestamp": "2026-12-11T00:16:58.170Z",
+                   "toolUseResult": "Error: User refused permission to run tool",
+                   "toolDenialKind": "permission-rule", "toolCallEnded": "refused",
+                   "holdsPersonsWords": true, "sourceToolAssistantUUID": "a2",
+                   "permissionDecision": {"decision": "reject", "source": "user_reject", "reasonCode": "other"},
+                   "message": {"role": "user", "content": [{
+                       "type": "tool_result", "content": "User refused permission to run tool",
+                       "is_error": true, "tool_use_id": "toolu_c691"}]}}),
+            json!({"type": "assistant", "uuid": "a3", "parentUuid": "r2",
+                   "timestamp": "2026-12-11T00:16:58.180Z",
+                   "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}]}}),
+        ];
+        let detail = parse_lines("steer-2.1.341", &record_lines(&records));
+        assert_eq!(
+            turn_texts(&detail.turns),
+            vec![
+                ("user", "PLEASE_BASH: sleep 8".to_string()),
+                ("assistant", "<Bash>".to_string()),
+                ("user", "STEER_NOTE also check the tests".to_string()),
+                ("assistant", "<Bash>".to_string()),
+            ]
+        );
+        // Each call keeps its own result: the command's output, and the refusal.
+        let result_of = |turn: &MessageTurn, id: &str| {
+            turn.blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    ContentBlock::ToolResult { tool_use_id: Some(t), .. } if t == id
+                )
+            })
+        };
+        assert!(result_of(&detail.turns[1], "toolu_3cbe"));
+        assert!(result_of(&detail.turns[3], "toolu_c691"));
+        assert!(detail.turns[3]
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text == "done")));
+    }
+
     /// The shape of #893: a background task's notification starts a turn
     /// Claude Code runs on its own, and a prompt the user sends while that turn
     /// runs a tool is folded into it. The notification renders nothing; the
