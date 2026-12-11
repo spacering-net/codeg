@@ -595,12 +595,11 @@ no `args` gets the place's `{ conversationId?, folderId? }`.
 | `fileViewers` | 8 | `id`, `title`, `patterns` (1–16 globs over the path inside the folder), `panel` (a `frame` panel), `writable?` | "Open with" for matching text files |
 
 A file viewer's frame reads the file with
-`callMount(codeg, "fileViewer/read", {})` → `{ path, content, revision,
+`codeg.call("fileViewer/read", {})` → `{ path, content, revision,
 writable }` and, when `writable`, writes with
-`callMount(codeg, "fileViewer/write", { content, baseRevision, save? })` →
-`{ revision }` (`conflict` when the file changed meanwhile). `callMount`
-comes from `@spacering-net/codeg-extension/frame` (SDK 1.4.1 or later; it
-types the calls `codeg.call` does not take).
+`codeg.call("fileViewer/write", { content, baseRevision, save? })` →
+`{ revision }` (`conflict` when the file changed meanwhile). These mount
+calls are typed from SDK 1.4.2.
 
 **Answered by the process** (need `runtime`; Codeg starts the process on
 demand). Register each with
@@ -635,7 +634,7 @@ a non-object under `value`; the same `kind` and `id` again replaces its
 `rate_limited`)
 and removes it with `removeTimelineItem({ conversationId, kind, id })`. Not
 from inside a hook. A frame panel reads its item with
-`callMount(codeg, "timelineItem/read", {})`.
+`codeg.call("timelineItem/read", {})`.
 
 Test with `host.requestContrib(kind, id, input)` (§14).
 
