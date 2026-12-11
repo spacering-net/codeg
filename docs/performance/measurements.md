@@ -9,6 +9,13 @@ commits between that snapshot and this branch are extension features and do not
 touch the agent/UI paths measured here.
 **Tool:** `bench/perf/measure.py`; release vs release, quiet host, medians.
 
+**Bottom line:** a fresh idle workspace drops from **674 MiB to 564 MiB PSS**
+and **1036 MiB to 931 MiB cgroup**, with **zero agents** (was one, 202 MiB).
+The modeled 5-session case falls from ~5 GB to **~0.9–1.0 GiB PSS with one
+active agent, and ~0.6 GiB with none active**. Long Claude sessions now compact
+at 80k tokens; predicted-next-prompt is off; hidden extension context is capped
+at 8 KiB per prompt.
+
 ## RAM, CPU, GPU
 
 | Scenario | Before | After | Change |
@@ -18,6 +25,7 @@ touch the agent/UI paths measured here.
 | Fresh idle agents | 202 MiB (1 auto-connected agent) | **0** | **−202 MiB** |
 | Idle render | 97 % engine busy, 7.8 wakeups/s, 1.9 % CPU | 97–100 % busy, 7.8 wakeups/s, 2.5–3.0 % CPU | unchanged / slightly worse CPU from the newer main |
 | 5 open sessions, 1 active (user's 5 GB case; modeled) | ~5 GB observed (processes + cgroup) | **~0.9–1.0 GiB PSS / ~1.0–1.3 GiB cgroup / 1 agent** | ~−75–80 % |
+| 5 open sessions, none active > 5 min (modeled) | ~5 GB observed | **~0.6 GiB PSS / ~0.9–1.0 GiB cgroup / 0 agents** | idle under 1 GiB |
 | 16 open sessions, 3 active (modeled) | 3083 MiB PSS / 7056 MiB cgroup / 47 agent procs | **~1.0 GiB PSS / ~1.2–1.5 GiB cgroup / 1 agent + busy** | ~−65 % PSS |
 | 15 drafts opened, none sent (modeled) | 15 × ~250 MiB = ~3.75 GiB PSS (15 agents) | **~0.7–1.0 GiB PSS, 0 agents** | ~−3 GiB |
 | 3 sessions streaming (modeled) | UI 845 MiB + 3 × ~250 MiB = ~1.6 GiB PSS | **UI ≤ 600 MiB + 3 × ~250 MiB = ~1.4 GiB** | lower timer/terminal GPU |
