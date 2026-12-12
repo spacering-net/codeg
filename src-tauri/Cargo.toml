@@ -381,7 +381,6 @@ toml = "0.8"
 # clobbering comments/layout). Already in the lock tree via `toml` 0.8.
 toml_edit = "0.19"
 serde_yaml = "0.9"
-notify = "6"
 base64 = "0.22"
 kill_tree = { version = "0.2", features = ["tokio"] }
 which = "7"
@@ -451,6 +450,9 @@ tauri-plugin-autostart = { version = "2", optional = true }
 # Input Monitoring with it — out of reach.
 tauri-plugin-global-shortcut = { version = "2", optional = true }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+notify = "6"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = "0.6"
 # Built-in browser macOS shim (isolated world, world-scoped eval, snapshots,
@@ -480,6 +482,7 @@ webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+notify = "8.2.2"
 # Built-in browser Linux shim (isolated world, world-scoped eval, snapshots,
 # find, history, typed load failures, the subframe fence). Pinned to the exact
 # versions wry 0.57 resolves: these types are the ones tauri's `with_webview`

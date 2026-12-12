@@ -12,6 +12,11 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
 
+#[cfg(target_os = "linux")]
+mod linux_watch;
+#[cfg(target_os = "linux")]
+use linux_watch::{LinuxWatchMapper, LinuxWatchTopology};
+
 use crate::app_error::AppCommandError;
 use crate::commands::folders::{self, FileTreeNode};
 use crate::git_repo::is_git_repo;
@@ -26,6 +31,20 @@ const WATCH_MAX_CHANGED_PATHS: usize = 2_000;
 const WATCH_EVENT_CHANNEL_CAPACITY: usize = 2_048;
 const RECENT_EVENT_CAPACITY: usize = 24;
 const WORKSPACE_TREE_MAX_DEPTH: usize = 2;
+
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Default)]
+struct WorkspaceWatchMapper;
+
+#[cfg(not(target_os = "linux"))]
+impl WorkspaceWatchMapper {
+    fn prepare_event(&self, event: notify::Event) -> (notify::Event, bool) {
+        (event, false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+type WorkspaceWatchMapper = LinuxWatchMapper;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkspaceGitEntry {
@@ -261,10 +280,82 @@ impl WorkspaceStateCore {
     }
 }
 
+struct WorkspaceWatcher {
+    inner: RecommendedWatcher,
+    #[cfg(target_os = "linux")]
+    topology: Option<LinuxWatchTopology>,
+}
+
+impl WorkspaceWatcher {
+    fn new(inner: RecommendedWatcher) -> Self {
+        Self {
+            inner,
+            #[cfg(target_os = "linux")]
+            topology: None,
+        }
+    }
+
+    fn register(
+        &mut self,
+        root: &Path,
+        mapper: WorkspaceWatchMapper,
+        git_watch_dirs: &[GitWatchDir],
+        root_display: &str,
+    ) -> Result<bool, String> {
+        #[cfg(target_os = "linux")]
+        let complete = {
+            let mut topology = LinuxWatchTopology::new(root.to_path_buf(), mapper);
+            let complete = topology.reconcile(&mut self.inner)?;
+            self.topology = Some(topology);
+            complete
+        };
+
+        #[cfg(not(target_os = "linux"))]
+        let complete = {
+            let _ = mapper;
+            self.inner
+                .watch(root, RecursiveMode::Recursive)
+                .map_err(|error| error.to_string())?;
+            true
+        };
+
+        for dir in git_watch_dirs {
+            if let Err(error) = self.inner.watch(&dir.path, RecursiveMode::Recursive) {
+                tracing::info!(
+                    "[workspace-state-watch] worktree git-dir watch failed for {} ({}): {}",
+                    root_display,
+                    dir.path.display(),
+                    error
+                );
+            }
+        }
+
+        Ok(complete)
+    }
+
+    fn reconcile(&mut self) -> Result<bool, String> {
+        #[cfg(target_os = "linux")]
+        {
+            let topology = self
+                .topology
+                .as_mut()
+                .ok_or_else(|| "workspace watch topology is not initialized".to_string())?;
+            topology.reconcile(&mut self.inner)
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            Ok(true)
+        }
+    }
+}
+
+type SharedWorkspaceWatcher = Arc<Mutex<WorkspaceWatcher>>;
+
 struct WorkspaceStreamEntry {
     root_canonical: PathBuf,
     root_display: String,
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<SharedWorkspaceWatcher>,
     task: Option<tokio::task::JoinHandle<()>>,
     ref_count: usize,
     // Number of subscribers that consume tree/git snapshots (aux file tree,
@@ -292,6 +383,7 @@ struct WatchEventBatch {
     has_create: bool,
     has_remove: bool,
     overflowed: bool,
+    topology_changed: bool,
 }
 
 impl WatchEventBatch {
@@ -301,10 +393,11 @@ impl WatchEventBatch {
         self.has_create = false;
         self.has_remove = false;
         self.overflowed = false;
+        self.topology_changed = false;
     }
 
     fn is_empty(&self) -> bool {
-        !self.overflowed && self.changed_paths.is_empty()
+        !self.overflowed && !self.topology_changed && self.changed_paths.is_empty()
     }
 
     fn ingest_event(
@@ -312,6 +405,7 @@ impl WatchEventBatch {
         root_canonical: &Path,
         git_watch_dirs: &[GitWatchDir],
         event: notify::Event,
+        topology_changed: bool,
     ) {
         // The OS dropped events (inotify queue overflow, FSEvents
         // must-scan-subdirs): notify reports that as a successful event with
@@ -320,8 +414,11 @@ impl WatchEventBatch {
             self.overflowed = true;
             self.changed_paths.clear();
             self.structural_paths.clear();
+            self.topology_changed = true;
             return;
         }
+
+        self.topology_changed |= topology_changed;
 
         if !should_emit_watch_event(&event.kind) {
             return;
@@ -801,6 +898,10 @@ fn should_emit_watch_event(kind: &EventKind) -> bool {
     )
 }
 
+fn should_queue_watch_event(event: &notify::Event) -> bool {
+    event.need_rescan() || should_emit_watch_event(&event.kind)
+}
+
 fn normalize_git_status_path(path: &str) -> String {
     let normalized = path.trim().replace('\\', "/");
     if let Some(index) = normalized.rfind(" -> ") {
@@ -1074,6 +1175,61 @@ async fn flush_watch_batch(
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn reconcile_workspace_watch_topology(
+    watcher: &SharedWorkspaceWatcher,
+    state: &Arc<Mutex<WorkspaceStateCore>>,
+    root_display: &str,
+) -> bool {
+    let watcher = Arc::clone(watcher);
+    let result = tokio::task::spawn_blocking(move || {
+        let mut watcher = watcher
+            .lock()
+            .map_err(|_| "failed to lock workspace watcher".to_string())?;
+        watcher.reconcile()
+    })
+    .await;
+
+    let complete = match result {
+        Ok(Ok(complete)) => complete,
+        Ok(Err(error)) => {
+            tracing::warn!(
+                "[workspace-state-watch] failed to reconcile {}: {}",
+                root_display, error
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(
+                "[workspace-state-watch] reconcile task failed for {}: {}",
+                root_display, error
+            );
+            false
+        }
+    };
+
+    if let Ok(mut state) = state.lock() {
+        state.degraded = !complete;
+    }
+    complete
+}
+
+fn ingest_workspace_watch_event(
+    batch: &mut WatchEventBatch,
+    root_canonical: &Path,
+    git_watch_dirs: &[GitWatchDir],
+    mapper: &WorkspaceWatchMapper,
+    event: notify::Event,
+) {
+    let (event, topology_changed) = mapper.prepare_event(event);
+    batch.ingest_event(
+        root_canonical,
+        git_watch_dirs,
+        event,
+        topology_changed,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_workspace_watch_event_loop(
     mut event_rx: mpsc::Receiver<notify::Event>,
     dropped_events: Arc<AtomicBool>,
@@ -1083,6 +1239,8 @@ async fn run_workspace_watch_event_loop(
     root_canonical: PathBuf,
     git_watch_dirs: Vec<GitWatchDir>,
     full_subscribers: Arc<AtomicUsize>,
+    watcher: SharedWorkspaceWatcher,
+    mapper: WorkspaceWatchMapper,
 ) {
     let git_watch_dirs = git_watch_dirs.as_slice();
     let debounce = Duration::from_millis(WATCH_DEBOUNCE_MS);
@@ -1093,6 +1251,7 @@ async fn run_workspace_watch_event_loop(
     loop {
         if dropped_events.swap(false, Ordering::AcqRel) {
             batch.overflowed = true;
+            batch.topology_changed = true;
             if batch_started_at.is_none() {
                 batch_started_at = Some(Instant::now());
             }
@@ -1101,7 +1260,13 @@ async fn run_workspace_watch_event_loop(
         if batch.is_empty() {
             match event_rx.recv().await {
                 Some(event) => {
-                    batch.ingest_event(&root_canonical, git_watch_dirs, event);
+                    ingest_workspace_watch_event(
+                        &mut batch,
+                        &root_canonical,
+                        git_watch_dirs,
+                        &mapper,
+                        event,
+                    );
                     if !batch.is_empty() {
                         batch_started_at = Some(Instant::now());
                     }
@@ -1111,9 +1276,20 @@ async fn run_workspace_watch_event_loop(
         } else {
             match tokio::time::timeout(debounce, event_rx.recv()).await {
                 Ok(Some(event)) => {
-                    batch.ingest_event(&root_canonical, git_watch_dirs, event);
+                    ingest_workspace_watch_event(
+                        &mut batch,
+                        &root_canonical,
+                        git_watch_dirs,
+                        &mapper,
+                        event,
+                    );
                 }
                 Ok(None) => {
+                    if batch.topology_changed
+                        && !reconcile_workspace_watch_topology(&watcher, &state, &root_display).await
+                    {
+                        batch.overflowed = true;
+                    }
                     flush_watch_batch(
                         &state,
                         &emitter,
@@ -1126,6 +1302,11 @@ async fn run_workspace_watch_event_loop(
                     break;
                 }
                 Err(_) => {
+                    if batch.topology_changed
+                        && !reconcile_workspace_watch_topology(&watcher, &state, &root_display).await
+                    {
+                        batch.overflowed = true;
+                    }
                     flush_watch_batch(
                         &state,
                         &emitter,
@@ -1143,11 +1324,18 @@ async fn run_workspace_watch_event_loop(
         }
 
         while let Ok(next_event) = event_rx.try_recv() {
-            batch.ingest_event(&root_canonical, git_watch_dirs, next_event);
+            ingest_workspace_watch_event(
+                &mut batch,
+                &root_canonical,
+                git_watch_dirs,
+                &mapper,
+                next_event,
+            );
         }
 
         if dropped_events.swap(false, Ordering::AcqRel) {
             batch.overflowed = true;
+            batch.topology_changed = true;
             if batch_started_at.is_none() {
                 batch_started_at = Some(Instant::now());
             }
@@ -1158,6 +1346,11 @@ async fn run_workspace_watch_event_loop(
             .unwrap_or(false);
 
         if should_flush {
+            if batch.topology_changed
+                && !reconcile_workspace_watch_topology(&watcher, &state, &root_display).await
+            {
+                batch.overflowed = true;
+            }
             flush_watch_batch(
                 &state,
                 &emitter,
@@ -1173,6 +1366,11 @@ async fn run_workspace_watch_event_loop(
     }
 
     if !batch.is_empty() {
+        if batch.topology_changed
+            && !reconcile_workspace_watch_topology(&watcher, &state, &root_display).await
+        {
+            batch.overflowed = true;
+        }
         flush_watch_batch(
             &state,
             &emitter,
@@ -1339,108 +1537,69 @@ pub async fn start_workspace_state_stream_core(
     let dropped_events = Arc::new(AtomicBool::new(false));
     let full_subscribers = Arc::new(AtomicUsize::new(usize::from(wants_tree_git)));
 
-    let state_for_task = Arc::clone(&state);
-    let emitter_for_task = emitter.clone();
-    let root_display_for_task = root_path.clone();
-    let root_canonical_for_task = root_canonical.clone();
-    let git_watch_dirs_for_task = git_watch_dirs.clone();
-    let dropped_events_for_task = Arc::clone(&dropped_events);
-    let full_subscribers_for_task = Arc::clone(&full_subscribers);
-    let mut task = Some(tokio::spawn(async move {
-        run_workspace_watch_event_loop(
-            event_rx,
-            dropped_events_for_task,
-            state_for_task,
-            emitter_for_task,
-            root_display_for_task,
-            root_canonical_for_task,
-            git_watch_dirs_for_task,
-            full_subscribers_for_task,
-        )
-        .await;
-    }));
-
+    #[cfg(target_os = "linux")]
+    let mapper = WorkspaceWatchMapper::default();
+    #[cfg(not(target_os = "linux"))]
+    let mapper = WorkspaceWatchMapper;
     let root_display_for_error = root_path.clone();
     let root_canonical_for_error = root_canonical.clone();
     let dropped_events_for_callback = Arc::clone(&dropped_events);
-    let mut watcher = Some(
-        notify::recommended_watcher(
-            move |result: Result<notify::Event, notify::Error>| match result {
-                Ok(event) => match event_tx.try_send(event) {
+    let event_tx_for_callback = event_tx.clone();
+    let created_watcher = notify::recommended_watcher(
+        move |result: Result<notify::Event, notify::Error>| match result {
+            Ok(event) if should_queue_watch_event(&event) => {
+                match event_tx_for_callback.try_send(event) {
                     Ok(()) => {}
                     Err(TrySendError::Full(_)) => {
                         dropped_events_for_callback.store(true, Ordering::Release);
                     }
                     Err(TrySendError::Closed(_)) => {}
-                },
-                Err(err) => {
-                    tracing::error!(
-                        "[workspace-state-watch] failed event for {}: {}",
-                        root_display_for_error, err
-                    );
-                    // Changes may have been lost: search must not trust its
-                    // event-maintained snapshot of this root.
-                    crate::commands::workspace_file_search::watch_changed(
-                        &root_canonical_for_error,
-                        &HashSet::new(),
-                        &HashSet::new(),
-                        true,
-                    );
                 }
-            },
-        )
-        .map_err(|e| {
-            AppCommandError::io_error("Failed to create workspace state watcher")
-                .with_detail(e.to_string())
-        })?,
-    );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::error!(
+                    "[workspace-state-watch] failed event for {}: {}",
+                    root_display_for_error, err
+                );
+                dropped_events_for_callback.store(true, Ordering::Release);
+                let _ = event_tx_for_callback.try_send(
+                    notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
+                );
+                crate::commands::workspace_file_search::watch_changed(
+                    &root_canonical_for_error,
+                    &HashSet::new(),
+                    &HashSet::new(),
+                    true,
+                );
+            }
+        },
+    )
+    .map_err(|e| {
+        AppCommandError::io_error("Failed to create workspace state watcher")
+            .with_detail(e.to_string())
+    })?;
 
-    // Registering a recursive watch is blocking I/O: on Linux `notify`
-    // walks the whole tree to add one inotify watch per directory, and
-    // `watch()` waits for that walk to finish. On a large network mount
-    // (SSHFS) that takes minutes or never ends, so it must not run on an
-    // async worker — doing so starved the runtime and codeg-server stopped
-    // accepting connections (issue #1292).
-    let mut created_watcher = watcher
-        .take()
-        .ok_or_else(|| AppCommandError::task_execution_failed("Failed to create watcher"))?;
+    // Registration walks the workspace on Linux. Keep it off async workers:
+    // a large network mount can take minutes and starve codeg-server (#1292).
+    let mut created_watcher = WorkspaceWatcher::new(created_watcher);
     let watch_root = root_canonical.clone();
     let watch_git_dirs = git_watch_dirs.clone();
     let watch_root_display = root_path.clone();
+    let mapper_for_registration = mapper.clone();
     let registered = tokio::task::spawn_blocking(move || {
-        let watch_result = created_watcher.watch(&watch_root, RecursiveMode::Recursive);
-        if watch_result.is_ok() {
-            // Root watch is live; also watch the linked worktree's external
-            // git metadata dirs (private index/HEAD + shared refs) so commit /
-            // stage / checkout / ref-move refresh git status. Best-effort per
-            // dir: a failure only loses that refresh path (working-tree edits
-            // still update), so we log and keep the stream healthy rather
-            // than degrading it. Cleanup rides on the watcher's Drop, which
-            // unwatches every registered path — no separate bookkeeping
-            // needed.
-            for dir in &watch_git_dirs {
-                if let Err(err) = created_watcher.watch(&dir.path, RecursiveMode::Recursive) {
-                    tracing::info!(
-                        "[workspace-state-watch] worktree git-dir watch failed for {} ({}): {}",
-                        watch_root_display,
-                        dir.path.display(),
-                        err
-                    );
-                }
-            }
-        }
-        (created_watcher, watch_result)
+        let result = created_watcher.register(
+            &watch_root,
+            mapper_for_registration,
+            &watch_git_dirs,
+            &watch_root_display,
+        );
+        (created_watcher, result)
     })
     .await;
-    let watch_result = match registered {
-        Ok((created_watcher, watch_result)) => {
-            watcher = Some(created_watcher);
-            watch_result
-        }
+    let (created_watcher, registration) = match registered {
+        Ok(result) => result,
         Err(err) => {
-            if let Some(created_task) = task.take() {
-                created_task.abort();
-            }
             return Err(AppCommandError::task_execution_failed(
                 "Failed to register workspace watcher",
             )
@@ -1448,19 +1607,48 @@ pub async fn start_workspace_state_stream_core(
         }
     };
 
-    if let Err(err) = watch_result {
-        tracing::info!(
-            "[workspace-state-watch] degraded (no realtime updates) for {}: {}",
-            root_path, err
-        );
-        if let Some(mut created_watcher) = watcher.take() {
-            let _ = created_watcher.unwatch(&root_canonical);
+    let mut watcher = None;
+    let mut task = None;
+    match registration {
+        Ok(complete) => {
+            if let Ok(mut guard) = state.lock() {
+                guard.degraded = !complete;
+            }
+            let shared_watcher = Arc::new(Mutex::new(created_watcher));
+            let watcher_for_task = Arc::clone(&shared_watcher);
+            let state_for_task = Arc::clone(&state);
+            let emitter_for_task = emitter.clone();
+            let root_display_for_task = root_path.clone();
+            let root_canonical_for_task = root_canonical.clone();
+            let git_watch_dirs_for_task = git_watch_dirs.clone();
+            let dropped_events_for_task = Arc::clone(&dropped_events);
+            let full_subscribers_for_task = Arc::clone(&full_subscribers);
+            let mapper_for_task = mapper.clone();
+            task = Some(tokio::spawn(async move {
+                run_workspace_watch_event_loop(
+                    event_rx,
+                    dropped_events_for_task,
+                    state_for_task,
+                    emitter_for_task,
+                    root_display_for_task,
+                    root_canonical_for_task,
+                    git_watch_dirs_for_task,
+                    full_subscribers_for_task,
+                    watcher_for_task,
+                    mapper_for_task,
+                )
+                .await;
+            }));
+            watcher = Some(shared_watcher);
         }
-        if let Some(created_task) = task.take() {
-            created_task.abort();
-        }
-        if let Ok(mut guard) = state.lock() {
-            guard.degraded = true;
+        Err(err) => {
+            tracing::info!(
+                "[workspace-state-watch] degraded (no realtime updates) for {}: {}",
+                root_path, err
+            );
+            if let Ok(mut guard) = state.lock() {
+                guard.degraded = true;
+            }
         }
     }
 
@@ -1520,12 +1708,10 @@ pub async fn start_workspace_state_stream_core(
     };
 
     if should_cleanup_new_stream {
-        if let Some(mut created_watcher) = watcher.take() {
-            let _ = created_watcher.unwatch(&root_canonical);
-        }
         if let Some(created_task) = task.take() {
             created_task.abort();
         }
+        drop(watcher.take());
     }
 
     if let Some((winner_state, winner_display)) = lost_race_upgrade {
@@ -1596,13 +1782,10 @@ pub async fn stop_workspace_state_stream_core(
         if let Some(token) = entry.search_watch.take() {
             crate::commands::workspace_file_search::watch_stopped(&entry.root_canonical, token);
         }
-        if let Some(mut watcher) = entry.watcher.take() {
-            let _ = watcher.unwatch(&entry.root_canonical);
-            drop(watcher);
-        }
         if let Some(task) = entry.task.take() {
             task.abort();
         }
+        drop(entry.watcher.take());
     }
 
     Ok(())
@@ -2116,6 +2299,7 @@ mod tests {
                 EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content)),
                 "edited.ts",
             ),
+            false,
         );
         batch.ingest_event(
             &root,
@@ -2124,11 +2308,13 @@ mod tests {
                 EventKind::Modify(ModifyKind::Metadata(notify::event::MetadataKind::Any)),
                 "chmod.ts",
             ),
+            false,
         );
         batch.ingest_event(
             &root,
             &[],
             event(EventKind::Create(notify::event::CreateKind::File), "new.ts"),
+            false,
         );
         batch.ingest_event(
             &root,
@@ -2137,17 +2323,20 @@ mod tests {
                 EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Any)),
                 "renamed.ts",
             ),
+            false,
         );
         batch.ingest_event(
             &root,
             &[],
             event(EventKind::Remove(notify::event::RemoveKind::Any), "gone.ts"),
+            false,
         );
         // Backends that cannot tell what changed count as structural.
         batch.ingest_event(
             &root,
             &[],
             event(EventKind::Modify(ModifyKind::Any), "any.ts"),
+            false,
         );
         let mut structural: Vec<_> = batch.structural_paths.iter().cloned().collect();
         structural.sort();
@@ -2166,14 +2355,27 @@ mod tests {
             &[],
             notify::Event::new(EventKind::Create(notify::event::CreateKind::File))
                 .add_path(root.join("a.ts")),
+            false,
         );
         batch.ingest_event(
             &root,
             &[],
             notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
+            false,
         );
         assert!(batch.overflowed);
         assert!(batch.changed_paths.is_empty() && batch.structural_paths.is_empty());
+    }
+
+    #[test]
+    fn callback_drops_access_events_but_keeps_rescan_notices() {
+        let access = notify::Event::new(EventKind::Access(notify::event::AccessKind::Open(
+            notify::event::AccessMode::Read,
+        )));
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+
+        assert!(!should_queue_watch_event(&access));
+        assert!(should_queue_watch_event(&rescan));
     }
 
     // ── Linked-worktree git-status watch coverage ───────────────────────────
@@ -2368,7 +2570,7 @@ mod tests {
         let dirs = [private_dir("/ws/main/.git/worktrees/wt")];
         let git_dir = &dirs[0].path;
         let mut batch = WatchEventBatch::default();
-        batch.ingest_event(root, &dirs, modify_event(git_dir.join("index")));
+        batch.ingest_event(root, &dirs, modify_event(git_dir.join("index")), false);
         assert!(batch.changed_paths.contains(".git/index"));
         // `.git/index` is git-metadata → drives a git-status refresh, exactly
         // like a normal repo's in-tree `.git/index`.
