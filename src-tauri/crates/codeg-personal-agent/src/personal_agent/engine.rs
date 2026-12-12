@@ -487,8 +487,6 @@ struct ReplyOutcome {
 struct StrayTurn {
     conn_id: String,
     text: String,
-    /// Envelope `seq` of the last delta taken.
-    last_seq: u64,
     started_at: DateTime<Utc>,
 }
 
@@ -1680,7 +1678,6 @@ impl PersonalAgentEngine {
             st.stray = Some(StrayTurn {
                 conn_id: conn_id.to_string(),
                 text: String::new(),
-                last_seq: seq,
                 started_at: Utc::now(),
             });
         }
@@ -1688,7 +1685,6 @@ impl PersonalAgentEngine {
             if held.text.chars().count() < MAX_STRAY_CHARS {
                 held.text.push_str(text);
             }
-            held.last_seq = seq;
         }
     }
 
