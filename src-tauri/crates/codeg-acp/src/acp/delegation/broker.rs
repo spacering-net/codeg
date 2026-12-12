@@ -4610,15 +4610,28 @@ impl DelegationBroker {
         task_id: &str,
     ) -> SteerTarget {
         let ended = {
-            let inner = self.pending.inner.lock().await;
+            let mut inner = self.pending.inner.lock().await;
+            inner.claim_conversation(parent_connection_id, parent_conversation_id, Instant::now());
             if let Some(c) = inner.completed.get(task_id) {
-                if c.parent_connection_id != parent_connection_id {
+                if !is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    parent_connection_id,
+                    parent_conversation_id,
+                ) {
                     return SteerTarget::Refused(unknown_report(task_id));
                 }
                 Some(completed_report(task_id, c))
             } else {
                 match inner.running.get(task_id) {
-                    Some(r) if r.parent_connection_id == parent_connection_id => {
+                    Some(r)
+                        if is_owner(
+                            &r.parent_connection_id,
+                            r.parent_conversation_id,
+                            parent_connection_id,
+                            parent_conversation_id,
+                        ) =>
+                    {
                         return SteerTarget::Running {
                             child_connection_id: r.child_connection_id.clone(),
                             report: running_report(task_id, r),
@@ -11432,6 +11445,62 @@ mod tests {
             .await;
         assert_eq!(report.status, TaskStatus::Completed);
         assert_eq!(report.text.as_deref(), Some("done"));
+    }
+
+    /// Steering follows the same ownership: after the parent connection's
+    /// teardown, a reconnect of the same conversation gets the finished-task
+    /// refusal, not "unknown task", even as its first call.
+    #[tokio::test]
+    async fn reconnect_in_same_conversation_steers_completed_task_after_teardown() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        let task_id = broker
+            .start_delegation(request_on("P1", 7, "pt-1"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .complete_call(
+                &task_id,
+                DelegationOutcome::Ok(DelegationSuccess {
+                    text: "done".into(),
+                    child_conversation_id: 42,
+                    child_agent_type: AgentType::ClaudeCode,
+                    turn_count: 1,
+                    duration_ms: 5,
+                    token_usage: None,
+                }),
+            )
+            .await;
+        broker.cancel_by_parent("P1").await;
+
+        let SteerTarget::Refused(foreign) = broker.steer_target("P3", Some(8), &task_id).await
+        else {
+            panic!("a foreign conversation must not reach the child");
+        };
+        assert_eq!(foreign.status, TaskStatus::Unknown);
+
+        let SteerTarget::Refused(report) = broker.steer_target("P2", Some(7), &task_id).await
+        else {
+            panic!("a completed task has no child to steer");
+        };
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.error_code.as_deref(), Some(NOT_STEERED_CODE));
+        assert_eq!(
+            report.message.as_deref(),
+            Some(
+                format!(
+                    "Not delivered: {}",
+                    not_running_steer_reason(TaskStatus::Completed)
+                )
+                .as_str()
+            )
+        );
     }
 
     /// Cancel and resume follow the same ownership: a later connection of the

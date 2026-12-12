@@ -3227,7 +3227,7 @@ mod tests {
         let listener = DelegationListener::new(
             broker.clone(),
             tokens,
-            Arc::new(StaticParentLookup(Some(1))),
+            Arc::new(SteerParentLookup),
             feedback,
             Arc::new(StubQuestion::default()),
             Arc::new(StubSessionInfo::default()),
@@ -3238,6 +3238,21 @@ mod tests {
             Arc::new(crate::acp::result_tool::NoResultTool),
         );
         (broker, listener, task_id)
+    }
+
+    /// The steer fixture's parents: "parent-conn" is in conversation 1, any
+    /// other connection in conversation 2, so it is another parent rather than
+    /// a reconnect of the task's conversation.
+    struct SteerParentLookup;
+    #[async_trait]
+    impl ParentSessionLookup for SteerParentLookup {
+        async fn current_conversation_id(&self, parent_connection_id: &str) -> Option<i32> {
+            Some(if parent_connection_id == "parent-conn" {
+                1
+            } else {
+                2
+            })
+        }
     }
 
     async fn steer_over_listener(
