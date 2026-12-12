@@ -3,6 +3,7 @@
 import { useEffect, type ReactNode } from "react"
 import { getGitHead } from "@/lib/api"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { cancelSessionDragForConversation } from "@/lib/session-drag"
 import { useAcpEvent } from "@/contexts/acp-connections-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
@@ -73,6 +74,7 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
             // is open and this client is a pure viewer of it.
             syncOpenViewerDetail(change.summary.id)
           } else if (change.kind === "deleted") {
+            cancelSessionDragForConversation(change.id)
             store.applyConversationRemove(change.id)
           } else {
             store.updateConversationLocal(change.id, {
