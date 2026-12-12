@@ -2027,15 +2027,20 @@
   background-color: transparent;
 }
 
-/* Toolbar: float over table top-right, no vertical space. Inline tables only:
+/* Toolbar: float just above the table, no vertical space. Inline tables only:
    the fullscreen view (`table-fullscreen`, portaled to <body>) reuses the
    wrapper attribute, and floating its toolbar there lifts the exit button
-   above the top of the screen. */
+   above the top of the screen.
+
+   The end side, not `right`: the paragraph above ends its last line there,
+   and that line is usually short, so the buttons sit over empty space. Under
+   `right` a right-to-left paragraph starts its line on that side, and the
+   icons landed on its words. */
 [data-streamdown="table-wrapper"]:not([data-streamdown="table-fullscreen"] > *)
   > div:first-child:has(button) {
   position: absolute;
   top: -2rem;
-  right: 0;
+  inset-inline-end: 0;
   z-index: 10;
 }
 
@@ -2058,6 +2063,11 @@
    底边叠成双线）。 */
 [data-streamdown="table-header"]:not(:last-child) {
   border-bottom: 1px solid var(--border);
+}
+/* A header is a phrase, not a token: kept on one line, a Persian column title
+   stretched the table past the message and was the first thing cut. */
+[data-streamdown="table-header-cell"] {
+  white-space: normal;
 }
 /* 全屏表格（2.7 的 table-fullscreen）：滚动容器是 flex-1 + p-4 pt-0，上面那条卡片边框会沿着
    整块屏幕画框、表格缩在框里。改成贴着表格：去掉内边距换成外边距，按内容高度撑开。

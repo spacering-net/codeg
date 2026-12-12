@@ -67,9 +67,13 @@ function tableScrollportRef(table: HTMLTableElement | null) {
 }
 
 /** Streamdown's own table — copy, download and full-screen controls and all —
- *  on the app's scrollbars. */
+ *  on the app's scrollbars, and in the direction of its own text: its cells
+ *  already take theirs, but the column order is the table's, so a Persian
+ *  table in an English reply used to keep its first column on the left. */
 function ScrollportTable(props: ComponentProps<DefaultComponents["table"]>) {
-  return <defaultComponents.table {...props} ref={tableScrollportRef} />
+  return (
+    <defaultComponents.table {...props} dir="auto" ref={tableScrollportRef} />
+  )
 }
 
 export const scrollportComponents: Components = { table: ScrollportTable }

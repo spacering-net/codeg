@@ -72,6 +72,20 @@ describe("attachOverlayScrollport", () => {
 })
 
 describe("MessageResponse scrollports", () => {
+  it("lets the table take the direction of its own text", () => {
+    const { container } = render(
+      <MessageResponse>
+        {"| کار | مال کی |\n| --- | --- |\n| یک بریف | من |"}
+      </MessageResponse>
+    )
+    // Its cells carry their own direction; the column order is the table's,
+    // so a Persian table in an English reply keeps its first column left
+    // without this.
+    expect(
+      container.querySelector('[data-streamdown="table"]')
+    ).toHaveAttribute("dir", "auto")
+  })
+
   it("puts the table's own scroll container on the app's scrollbars", () => {
     const { container, unmount } = render(
       <MessageResponse>{REPLY}</MessageResponse>

@@ -207,7 +207,9 @@ function MirrorCardBody({ item }: { item: MirrorItem }) {
           <SheetPart className={FLAT_REQUEST}>{request}</SheetPart>
         ) : (
           <SheetPart>
-            <p className="text-sm leading-5 break-words">{row.body}</p>
+            <p dir="auto" className="text-sm leading-5 break-words">
+              {row.body}
+            </p>
           </SheetPart>
         )}
         {/* Settled: how, where its answer was. */}

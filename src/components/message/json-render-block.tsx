@@ -65,7 +65,7 @@ function Link({ props, on }: BaseComponentProps<ShadcnProps<"Link">>) {
     return (
       <button
         type="button"
-        className="wrap-anywhere appearance-none text-left text-sm font-medium text-primary underline"
+        className="wrap-anywhere appearance-none text-start text-sm font-medium text-primary underline"
         onClick={() => on("press").emit()}
       >
         {props.label}
@@ -94,13 +94,94 @@ function Link({ props, on }: BaseComponentProps<ShadcnProps<"Link">>) {
 const ShadcnCard = shadcnComponents.Card
 
 /** json-render's card without its shadow, whatever classes the spec gives
- *  it: a card in a reply is part of the message, not a layer above it. */
-function Card({ props, ...rest }: BaseComponentProps<ShadcnProps<"Card">>) {
+ *  it: a card in a reply is part of the message, not a layer above it. Its
+ *  direction follows what it holds (`dir="auto"`): a card written in Persian
+ *  reads right to left in an English interface, the way the reply around it
+ *  does, and one written in English keeps reading left to right. The wrapper
+ *  is `display: contents`, so the card is still the box and the flex item. */
+function Card({
+  props,
+  children,
+  ...rest
+}: BaseComponentProps<ShadcnProps<"Card">>) {
   return (
-    <ShadcnCard
-      {...rest}
-      props={{ ...props, className: cn(props.className, "shadow-none") }}
-    />
+    <div dir="auto" className="contents">
+      <ShadcnCard
+        {...rest}
+        props={{ ...props, className: cn(props.className, "shadow-none") }}
+      >
+        {children}
+      </ShadcnCard>
+    </div>
+  )
+}
+
+/** json-render's paragraphs and headings, right-aligned where the text runs
+ *  right to left. The library writes `text-left` on both, which pins a
+ *  Persian line to the left of an English page; `text-start` follows the
+ *  text's own direction, and `dir="auto"` gives each line its own. */
+function Text({ props }: BaseComponentProps<ShadcnProps<"Text">>) {
+  const className =
+    props.variant === "caption"
+      ? "text-xs"
+      : props.variant === "muted"
+        ? "text-sm text-muted-foreground"
+        : props.variant === "lead"
+          ? "text-xl text-muted-foreground"
+          : props.variant === "code"
+            ? "font-mono text-sm bg-muted px-1.5 py-0.5 rounded"
+            : "text-sm"
+  if (props.variant === "code") {
+    return (
+      <code dir="auto" className={cn(className, "text-start")}>
+        {props.text}
+      </code>
+    )
+  }
+  return (
+    <p dir="auto" className={cn(className, "text-start")}>
+      {props.text}
+    </p>
+  )
+}
+
+function Heading({ props }: BaseComponentProps<ShadcnProps<"Heading">>) {
+  const level = props.level ?? "h2"
+  const className = cn(
+    "text-start",
+    level === "h1"
+      ? "text-2xl font-bold"
+      : level === "h3"
+        ? "text-base font-semibold"
+        : level === "h4"
+          ? "text-sm font-semibold"
+          : "text-lg font-semibold"
+  )
+  if (level === "h1") {
+    return (
+      <h1 dir="auto" className={className}>
+        {props.text}
+      </h1>
+    )
+  }
+  if (level === "h3") {
+    return (
+      <h3 dir="auto" className={className}>
+        {props.text}
+      </h3>
+    )
+  }
+  if (level === "h4") {
+    return (
+      <h4 dir="auto" className={className}>
+        {props.text}
+      </h4>
+    )
+  }
+  return (
+    <h2 dir="auto" className={className}>
+      {props.text}
+    </h2>
   )
 }
 
@@ -121,7 +202,13 @@ function Table({ props }: BaseComponentProps<ShadcnProps<"Table">>) {
       className="w-full min-w-0 overflow-hidden rounded-md border border-border"
     >
       <ScrollArea x="scroll" y="hidden">
-        <table data-slot="table" className="w-full caption-bottom text-sm">
+        {/* Its direction follows its own text: a Persian table in an English
+            card puts its first column on the right, as the writer read it. */}
+        <table
+          data-slot="table"
+          dir="auto"
+          className="w-full caption-bottom text-sm"
+        >
           {props.caption ? (
             <caption
               data-slot="table-caption"
@@ -139,7 +226,8 @@ function Table({ props }: BaseComponentProps<ShadcnProps<"Table">>) {
                 <th
                   key={col}
                   data-slot="table-head"
-                  className="h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground"
+                  dir="auto"
+                  className="h-10 px-2 text-start align-middle font-medium whitespace-nowrap text-foreground"
                 >
                   {col}
                 </th>
@@ -157,7 +245,11 @@ function Table({ props }: BaseComponentProps<ShadcnProps<"Table">>) {
                   <td
                     key={j}
                     data-slot="table-cell"
-                    className="p-2 align-middle whitespace-nowrap"
+                    dir="auto"
+                    // Wrapped, not kept on one line: a cell holding a sentence
+                    // (Persian especially, where a line is short) would
+                    // otherwise run past the card and read as cut off.
+                    className="p-2 align-middle break-words whitespace-normal"
                   >
                     {cell}
                   </td>
@@ -199,8 +291,10 @@ export const jsonRenderComponents = {
   ...shadcnComponents,
   ...codegJsonRenderComponents,
   Card,
+  Heading,
   Link,
   Table,
+  Text,
   AreaChart: chart("AreaChart"),
   BarChart: chart("BarChart"),
   LineChart: chart("LineChart"),
