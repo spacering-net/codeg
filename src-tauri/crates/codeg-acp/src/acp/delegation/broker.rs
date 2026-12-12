@@ -11662,6 +11662,13 @@ mod tests {
         mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2"))).await;
         mock.queue_resume_send(Ok(())).await;
 
+        assert!(!broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .child_conversations
+            .contains(&42));
         let mut req = resume_request("task-1");
         req.reason = Some("machine rebooted".into());
         let ack = broker.resume_delegation(req).await;
@@ -11669,6 +11676,15 @@ mod tests {
         assert_eq!(ack.task_id.as_deref(), Some("task-1"));
         assert_eq!(ack.child_conversation_id, Some(42));
         assert!(ack.message.unwrap().starts_with("Delegation resumed. task_id=task-1"));
+        // The resumed child is marked as a delegation child, so its orphaned
+        // results are evicted before a user conversation's.
+        assert!(broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .child_conversations
+            .contains(&42));
 
         // The spawn resumed the recorded agent session in the recorded dir.
         let spawns = mock.resume_spawn_args.lock().await;
