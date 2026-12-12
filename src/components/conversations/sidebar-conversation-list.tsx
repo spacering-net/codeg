@@ -1,6 +1,7 @@
 "use client"
 
 import { useFolderTabsStore } from "@/stores/folder-tabs-store"
+import { detectPlatform } from "@/hooks/use-platform"
 import {
   memo,
   useCallback,
@@ -503,7 +504,7 @@ const FolderHeader = memo(function FolderHeader({
                 "group flex h-[1.9375rem] w-full items-center",
                 "rounded-full",
                 "transition-colors duration-150",
-                isDragging ? "cursor-grabbing" : "cursor-grab",
+                isDragging ? "cursor-grabbing" : "cursor-pointer",
                 scopeSelected
                   ? "bg-sidebar-primary/8"
                   : !isDragging &&
@@ -526,7 +527,7 @@ const FolderHeader = memo(function FolderHeader({
                   "relative flex h-full min-w-0 flex-1 items-center pr-[0.5rem] outline-none",
                   "rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   "text-sidebar-foreground",
-                  isDragging ? "cursor-grabbing" : "cursor-grab"
+                  isDragging ? "cursor-grabbing" : "cursor-pointer"
                 )}
                 style={{
                   paddingLeft: `calc(var(--conv-rail-axis) + 0.875rem + ${depth} * ${CONV_RAIL_DEPTH_STEP})`,
@@ -1345,8 +1346,11 @@ export function SidebarConversationList({
     startY: number
     lastY: number
     started: boolean
+    /** macOS: the hold completed, so movement may start a drag. */
+    armed: boolean
   } | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
+  const dragArmTimerRef = useRef<number | null>(null)
   const autoscrollRef = useRef<number | null>(null)
   // Snapshots read by the imperative drag listeners without re-subscribing them.
   const layoutRef = useRef<SidebarLayout>(EMPTY_SIDEBAR_LAYOUT)
@@ -2737,6 +2741,12 @@ export function SidebarConversationList({
   // is 48px at 150%, and a fixed 32 would map the pointer to a slot a third too
   // far down — a drop the gesture then persists as the new folder order.
   const FOLDER_ROW_HEIGHT = 2 * ((16 * zoomLevel) / 100)
+  // macOS trackpads: a press that drifts a few pixels is still a CLICK, so a
+  // reorder only becomes available after the press has been held this long.
+  const DRAG_LONG_PRESS_MS = 350
+  // Travel allowed DURING that hold before we give up on it.
+  const DRAG_ARM_CANCEL_PX = 8
+  const macLongPress = detectPlatform() === "macos"
   const DRAG_THRESHOLD_PX = 6
   const AUTOSCROLL_EDGE_PX = 28
   const AUTOSCROLL_STEP_PX = 12
@@ -2842,11 +2852,35 @@ export function SidebarConversationList({
     [stopAutoscroll, updateDragTarget]
   )
 
+  const clearDragArmTimer = useCallback(() => {
+    if (dragArmTimerRef.current !== null) {
+      window.clearTimeout(dragArmTimerRef.current)
+      dragArmTimerRef.current = null
+    }
+  }, [])
+
+  const restoreCursor = useCallback(() => {
+    document.body.style.cursor = ""
+  }, [])
+
   const teardownDragListeners = useCallback(() => {
     dragCleanupRef.current?.()
     dragCleanupRef.current = null
+    clearDragArmTimer()
+    restoreCursor()
     stopAutoscroll()
-  }, [stopAutoscroll])
+  }, [clearDragArmTimer, restoreCursor, stopAutoscroll])
+
+  // macOS: the hold has completed. It only grants permission — nothing visual
+  // happens here, so a slow click still behaves as a click.
+  const armDrag = useCallback(() => {
+    const state = dragPointerRef.current
+    if (!state || state.armed) return
+    state.armed = true
+    // The hold is now "armed to drag": show the grab cursor from here, and put
+    // the click cursor back the moment the gesture ends without one.
+    document.body.style.cursor = "grabbing"
+  }, [])
 
   const cancelDrag = useCallback(() => {
     teardownDragListeners()
@@ -2874,6 +2908,16 @@ export function SidebarConversationList({
       const state = dragPointerRef.current
       if (!state || event.pointerId !== state.pointerId) return
       state.lastY = event.clientY
+      if (!state.started && macLongPress && !state.armed) {
+        // Inside the hold window on a trackpad: travel means "click or
+        // scroll", so abandon the gesture instead of hijacking it.
+        const moved = Math.hypot(
+          event.clientX - state.startX,
+          event.clientY - state.startY
+        )
+        if (moved >= DRAG_ARM_CANCEL_PX) cancelDrag()
+        return
+      }
       if (!state.started) {
         const moved = Math.hypot(
           event.clientX - state.startX,
@@ -2889,7 +2933,7 @@ export function SidebarConversationList({
       updateDragTarget(event.clientY)
       maybeAutoscroll(event.clientY)
     },
-    [updateDragTarget, maybeAutoscroll]
+    [updateDragTarget, maybeAutoscroll, macLongPress, cancelDrag]
   )
 
   const onDragPointerUp = useCallback(
@@ -2931,6 +2975,13 @@ export function SidebarConversationList({
         startY: event.clientY,
         lastY: event.clientY,
         started: false,
+        armed: false,
+      }
+      if (macLongPress) {
+        dragArmTimerRef.current = window.setTimeout(() => {
+          dragArmTimerRef.current = null
+          armDrag()
+        }, DRAG_LONG_PRESS_MS)
       }
       window.addEventListener("pointermove", onDragPointerMove)
       window.addEventListener("pointerup", onDragPointerUp)
@@ -2943,7 +2994,14 @@ export function SidebarConversationList({
         window.removeEventListener("keydown", onDragKeyDown)
       }
     },
-    [onDragPointerMove, onDragPointerUp, onDragPointerCancel, onDragKeyDown]
+    [
+      onDragPointerMove,
+      onDragPointerUp,
+      onDragPointerCancel,
+      onDragKeyDown,
+      armDrag,
+      macLongPress,
+    ]
   )
 
   // Per-kind adapters so the memoized headers get an `(id, event)` callback with

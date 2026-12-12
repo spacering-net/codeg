@@ -357,9 +357,15 @@ function folder(
 // on each conversations change.
 const harness: {
   rerender: () => void
+  /** Platform the list thinks it runs on; "linux" keeps the old threshold. */
+  platform: string
   /** The sections' order the list is given; its default when unset. */
   sectionOrder?: SidebarSectionOrder
-} = { rerender: () => {} }
+} = { rerender: () => {}, platform: "linux" }
+
+vi.mock("@/hooks/use-platform", () => ({
+  detectPlatform: () => harness.platform,
+}))
 function Harness() {
   const [, setTick] = useState(0)
   useEffect(() => {
@@ -389,6 +395,7 @@ function tree() {
 // flips the loading flags off and installs the stable action spies, and each
 // describe's own beforeEach seeds its folders/conversations fixture on top.
 beforeEach(() => {
+  harness.platform = "linux"
   harness.sectionOrder = undefined
   resetAppWorkspaceStore()
   useAppWorkspaceStore.setState({
@@ -611,6 +618,49 @@ describe("SidebarConversationList — folder drag gesture", () => {
     // Surface mounted now → retarget to slot 1.
     act(() => firePointer(window, "pointermove", { clientY: 40 }))
   }
+
+  it("keeps a slowly released macOS click as a click", async () => {
+    harness.platform = "macos"
+    render(tree())
+    const button = document.querySelector(
+      '[data-folder-id="1"]'
+    ) as HTMLButtonElement
+    const before = button.getAttribute("aria-expanded")
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
+    act(() => vi.advanceTimersByTime(400))
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 100 })
+    })
+    fireEvent.click(button)
+    expect(button.getAttribute("aria-expanded")).toBe(
+      before === "true" ? "false" : "true"
+    )
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+  })
+
+  it("starts a macOS drag only after the hold and a real move", async () => {
+    harness.platform = "macos"
+    render(tree())
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
+    // A move inside the hold window abandons the gesture (click/scroll).
+    act(() => firePointer(window, "pointermove", { clientY: 120 }))
+    act(() => vi.advanceTimersByTime(400))
+    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 40 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).not.toHaveBeenCalled()
+
+    // Hold, then move past the threshold: a real reorder.
+    act(() => firePointer(grip(1), "pointerdown", { clientY: 100 }))
+    act(() => vi.advanceTimersByTime(400))
+    act(() => firePointer(window, "pointermove", { clientY: 120 }))
+    act(() => firePointer(window, "pointermove", { clientY: 40 }))
+    await act(async () => {
+      firePointer(window, "pointerup", { clientY: 40 })
+    })
+    expect(stableWorkspaceFns.applySidebarLayout).toHaveBeenCalledTimes(1)
+  })
 
   it("commits the reorder to the targeted slot on pointerup", async () => {
     render(tree())

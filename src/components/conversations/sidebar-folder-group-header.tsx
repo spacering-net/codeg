@@ -174,7 +174,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
           "transition-colors duration-150",
           isDragging
             ? "cursor-grabbing"
-            : "cursor-grab hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
+            : "cursor-pointer hover:bg-[color-mix(in_oklab,var(--sidebar-accent),var(--sidebar-foreground)_2%)]"
         )}
       >
         <button
@@ -185,7 +185,7 @@ export const SidebarFolderGroupHeader = memo(function SidebarFolderGroupHeader({
             "relative flex h-full min-w-0 flex-1 items-center pr-[0.5rem] outline-none",
             "rounded-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
             "text-sidebar-foreground",
-            isDragging ? "cursor-grabbing" : "cursor-grab"
+            isDragging ? "cursor-grabbing" : "cursor-pointer"
           )}
           style={{
             paddingLeft: "calc(var(--conv-rail-axis) + 0.875rem)",
