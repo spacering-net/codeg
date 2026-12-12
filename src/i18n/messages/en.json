@@ -2322,7 +2322,8 @@
         "updateGroupFailed": "Failed to update group: {message}",
         "deleteGroupFailed": "Failed to delete group: {message}",
         "moveToGroupFailed": "Failed to move folder: {message}",
-        "applyLayoutFailed": "Failed to save the folder order: {message}"
+        "applyLayoutFailed": "Failed to save the folder order: {message}",
+        "assistantsSectionHidden": "The assistants section is hidden. Turn it back on in View options → Conversation list."
       },
       "statsLabel": "{folders} folders · {convos} conversations",
       "reorderHandle": "Drag to reorder",
@@ -2332,6 +2333,7 @@
       "listOptions": "Conversation list",
       "showCompleted": "Show completed conversations",
       "showAssistant": "Show assistant conversations",
+      "showAssistantsSection": "Show assistants section",
       "showWorktrees": "Show worktree branches",
       "showRecent": "Show Recent group",
       "tabsFollowFolder": "Tabs follow folder",

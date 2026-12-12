@@ -1238,6 +1238,65 @@ describe("SidebarConversationList — worktree grouping (Show worktrees)", () =>
   })
 })
 
+describe("SidebarConversationList — the assistants' section", () => {
+  function sectionTree(showAssistantsSection?: boolean) {
+    return (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SidebarConversationList
+          showCompleted
+          showAssistantsSection={showAssistantsSection}
+          showRecent
+          sortMode="created"
+        />
+      </NextIntlClientProvider>
+    )
+  }
+  const title = enMessages.Folder.sidebar.sectionAssistants
+
+  beforeEach(() => {
+    store.activeTabId = null
+    store.tabSpec = []
+    useAppWorkspaceStore.setState({
+      folders: [folder(1, "Repo")],
+      allFolders: [folder(1, "Repo")],
+      conversations: [conv(11, 1)],
+    })
+  })
+
+  it("is listed by default", () => {
+    render(sectionTree())
+    expect(screen.getByText(title)).toBeInTheDocument()
+  })
+
+  it("is left out entirely when switched off", () => {
+    render(sectionTree(false))
+    expect(screen.queryByText(title)).toBeNull()
+  })
+
+  it("answers a 'show assistants' request with a toast while hidden, not by opening it", () => {
+    const toastInfo = vi.spyOn(toast, "info").mockImplementation(() => 0)
+    render(sectionTree(false))
+    act(() => {
+      window.dispatchEvent(new Event("codeg:sidebar-show-assistants"))
+    })
+    expect(toastInfo).toHaveBeenCalledWith(
+      enMessages.Folder.sidebar.toasts.assistantsSectionHidden
+    )
+    expect(screen.queryByText(title)).toBeNull()
+    toastInfo.mockRestore()
+  })
+
+  it("does not toast for that request while the section is shown", () => {
+    const toastInfo = vi.spyOn(toast, "info").mockImplementation(() => 0)
+    render(sectionTree(true))
+    act(() => {
+      window.dispatchEvent(new Event("codeg:sidebar-show-assistants"))
+    })
+    expect(toastInfo).not.toHaveBeenCalled()
+    toastInfo.mockRestore()
+  })
+})
+
 describe("SidebarConversationList — assistants' conversations", () => {
   function assistantTree(showAssistant: boolean) {
     return (

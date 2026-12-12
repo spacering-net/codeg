@@ -2322,7 +2322,8 @@
         "updateGroupFailed": "그룹 업데이트 실패: {message}",
         "deleteGroupFailed": "그룹 삭제 실패: {message}",
         "moveToGroupFailed": "폴더 이동 실패: {message}",
-        "applyLayoutFailed": "폴더 순서 저장 실패: {message}"
+        "applyLayoutFailed": "폴더 순서 저장 실패: {message}",
+        "assistantsSectionHidden": "어시스턴트 섹션이 숨겨져 있습니다. '보기 옵션 → 대화 목록'에서 다시 켤 수 있습니다."
       },
       "statsLabel": "{folders}개 폴더 · {convos}개 대화",
       "reorderHandle": "드래그하여 순서 변경",
@@ -2332,6 +2333,7 @@
       "listOptions": "대화 목록",
       "showCompleted": "완료된 대화 표시",
       "showAssistant": "어시스턴트 대화 표시",
+      "showAssistantsSection": "어시스턴트 섹션 표시",
       "showWorktrees": "워크트리 브랜치 표시",
       "showRecent": "'최근' 그룹 표시",
       "tabsFollowFolder": "폴더에 따라 탭 전환",

@@ -2322,7 +2322,8 @@
         "updateGroupFailed": "Échec de la mise à jour du groupe : {message}",
         "deleteGroupFailed": "Échec de la suppression du groupe : {message}",
         "moveToGroupFailed": "Échec du déplacement du dossier : {message}",
-        "applyLayoutFailed": "Échec de l'enregistrement de l'ordre des dossiers : {message}"
+        "applyLayoutFailed": "Échec de l'enregistrement de l'ordre des dossiers : {message}",
+        "assistantsSectionHidden": "La section des assistants est masquée. Réactivez-la dans Options d'affichage → Liste des conversations."
       },
       "statsLabel": "{folders} dossiers · {convos} conversations",
       "reorderHandle": "Glisser pour réorganiser",
@@ -2332,6 +2333,7 @@
       "listOptions": "Liste des conversations",
       "showCompleted": "Afficher les conversations terminées",
       "showAssistant": "Afficher les conversations des assistants",
+      "showAssistantsSection": "Afficher la section des assistants",
       "showWorktrees": "Afficher les branches de worktree",
       "showRecent": "Afficher le groupe Récents",
       "tabsFollowFolder": "Les onglets suivent le dossier",
