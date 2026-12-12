@@ -46,6 +46,25 @@
 <tr>
 <td width="50%" valign="middle">
 
+### Assistants personnels
+
+Des assistants avec leur propre persona et leur mémoire. Discutez avec eux ou mentionnez-les avec `@` dans n'importe quelle conversation ; ils distribuent le travail et le suivent jusqu'à la PR.
+
+[Documentation →](https://docs.codeg.app/guide/assistants) · [Préférences →](https://docs.codeg.app/guide/assistant-preferences)
+
+</td>
+<td width="50%" valign="middle">
+
+- **Distribuent le travail** et vérifient les résultats
+- **Surveillent les pull requests** et transmettent les retours de revue
+- **Répondent à votre place** aux questions des agents
+- **Vous tiennent informé** avec un point du matin
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### Une interface pour tous les agents
 
 20 agents intégrés et tout agent ACP, dans un même chat avec cartes d'outils, diffs et réponses interactives.
@@ -197,6 +216,28 @@ codeg-cli -a codex \
 
 git diff | codeg-cli -a codex \
   -p "Review this diff"
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Extensions
+
+Ajoutez à Codeg des panneaux, des commandes, des thèmes et des hooks, ou donnez de nouveaux outils aux agents. À installer depuis le centre d'extensions, npm ou GitHub.
+
+[Documentation →](https://docs.codeg.app/guide/extensions) · [En écrire une →](https://docs.codeg.app/reference/extensions/) · [La faire écrire par un agent →](https://docs.codeg.app/reference/extensions/#let-an-agent-write-it)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+codeg-cli extension init my-board \
+  --template panel --id acme.my-board
+cd my-board
+npm install && npm run build
+codeg-cli extension dev dist
 ```
 
 </td>

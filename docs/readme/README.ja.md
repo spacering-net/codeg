@@ -46,6 +46,25 @@
 <tr>
 <td width="50%" valign="middle">
 
+### パーソナルアシスタント
+
+独自のペルソナと記憶を持つアシスタント。専用ページで話したり、どの会話でも `@` で呼べます。仕事を割り振り、PR まで見届けます。
+
+[ドキュメント →](https://docs.codeg.app/guide/assistants) · [設定 →](https://docs.codeg.app/guide/assistant-preferences)
+
+</td>
+<td width="50%" valign="middle">
+
+- **仕事を割り振り**、結果を確認
+- **PR を見張り**、レビュー指摘を伝達
+- エージェントの**質問に代わりに回答**
+- **朝のブリーフ**で状況を報告
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### すべてのエージェントを、ひとつのインターフェースで
 
 20 の内蔵エージェントと任意の ACP エージェントに対応。ツールカードや差分、対話型の返答を同じ画面で。
@@ -197,6 +216,28 @@ codeg-cli -a codex \
 
 git diff | codeg-cli -a codex \
   -p "Review this diff"
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 拡張機能
+
+Codeg にパネル、コマンド、テーマ、フックを追加し、エージェントに新しいツールを提供。拡張センター、npm、GitHub からインストールできます。
+
+[ドキュメント →](https://docs.codeg.app/guide/extensions) · [拡張機能を作る →](https://docs.codeg.app/reference/extensions/) · [エージェントに書かせる →](https://docs.codeg.app/reference/extensions/#let-an-agent-write-it)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+codeg-cli extension init my-board \
+  --template panel --id acme.my-board
+cd my-board
+npm install && npm run build
+codeg-cli extension dev dist
 ```
 
 </td>

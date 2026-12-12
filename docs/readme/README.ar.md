@@ -46,6 +46,25 @@
 <tr>
 <td width="50%" valign="middle">
 
+### المساعدون الشخصيون
+
+مساعدون لكل منهم شخصيته وذاكرته. تحدّث معهم في صفحتهم أو اذكرهم بـ `@` في أي محادثة؛ يوزّعون العمل ويتابعونه حتى طلب الدمج (PR).
+
+[التوثيق ←](https://docs.codeg.app/guide/assistants) · [التفضيلات ←](https://docs.codeg.app/guide/assistant-preferences)
+
+</td>
+<td width="50%" valign="middle">
+
+- **يوزّعون العمل** ويتحقّقون من النتائج
+- **يراقبون طلبات الدمج** وينقلون ملاحظات المراجعة
+- **يجيبون عن أسئلة الوكلاء** نيابةً عنك
+- **يُطلعونك أولًا بأول** بموجز صباحي
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### واجهة واحدة لكل الوكلاء
 
 20 وكيلًا مدمجًا وأي وكيل ACP، في محادثة واحدة مع بطاقات أدوات وفروق مباشرة وردود تفاعلية.
@@ -197,6 +216,28 @@ codeg-cli -a codex \
 
 git diff | codeg-cli -a codex \
   -p "Review this diff"
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### الامتدادات
+
+أضف إلى Codeg لوحات وأوامر وسمات وخطافات، أو امنح الوكلاء أدوات جديدة. ثبّتها من مركز الامتدادات أو npm أو GitHub.
+
+[التوثيق ←](https://docs.codeg.app/guide/extensions) · [اكتب امتدادًا ←](https://docs.codeg.app/reference/extensions/) · [دع وكيلًا يكتبها ←](https://docs.codeg.app/reference/extensions/#let-an-agent-write-it)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+codeg-cli extension init my-board \
+  --template panel --id acme.my-board
+cd my-board
+npm install && npm run build
+codeg-cli extension dev dist
 ```
 
 </td>

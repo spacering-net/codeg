@@ -46,6 +46,25 @@
 <tr>
 <td width="50%" valign="middle">
 
+### 개인 어시스턴트
+
+자신만의 페르소나와 기억을 가진 어시스턴트. 전용 페이지에서 대화하거나 어느 대화에서든 `@`로 부를 수 있고, 일을 나눠 맡겨 PR까지 챙깁니다.
+
+[문서 →](https://docs.codeg.app/guide/assistants) · [환경설정 →](https://docs.codeg.app/guide/assistant-preferences)
+
+</td>
+<td width="50%" valign="middle">
+
+- **일을 나눠 맡기고** 결과를 확인
+- **PR을 지켜보며** 리뷰 피드백을 전달
+- 에이전트의 **질문에 대신 답변**
+- **아침 브리핑**으로 진행 상황 공유
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### 모든 에이전트를 하나의 인터페이스로
 
 내장 에이전트 20개와 모든 ACP 에이전트를 한 화면에서. 도구 카드, 실시간 diff, 대화형 응답을 제공합니다.
@@ -197,6 +216,28 @@ codeg-cli -a codex \
 
 git diff | codeg-cli -a codex \
   -p "Review this diff"
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 확장
+
+Codeg에 패널, 명령, 테마, 훅을 추가하거나 에이전트에 새 도구를 제공합니다. 확장 센터, npm, GitHub에서 설치할 수 있습니다.
+
+[문서 →](https://docs.codeg.app/guide/extensions) · [확장 만들기 →](https://docs.codeg.app/reference/extensions/) · [에이전트에게 맡기기 →](https://docs.codeg.app/reference/extensions/#let-an-agent-write-it)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+codeg-cli extension init my-board \
+  --template panel --id acme.my-board
+cd my-board
+npm install && npm run build
+codeg-cli extension dev dist
 ```
 
 </td>

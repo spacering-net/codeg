@@ -46,6 +46,25 @@
 <tr>
 <td width="50%" valign="middle">
 
+### 個人助手
+
+有自己人設與記憶的助手。可單獨聊天，也能在任意對話裡 `@` 它；它會分派工作，一路跟到 PR。
+
+[文件 →](https://docs.codeg.app/zh/guide/assistants) · [偏好設定 →](https://docs.codeg.app/zh/guide/assistant-preferences)
+
+</td>
+<td width="50%" valign="middle">
+
+- **分派工作**並檢查結果
+- **盯住 PR**，轉達審查意見
+- **替你回答**智慧體的提問
+- **晨報**讓你隨時掌握進度
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### 一個介面，容納所有智慧體
 
 二十個內建智慧體，相容任意 ACP 智慧體。工具卡片、即時 diff 與互動式回覆，盡在同一介面。
@@ -197,6 +216,28 @@ codeg-cli -a codex \
 
 git diff | codeg-cli -a codex \
   -p "Review this diff"
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 擴充
+
+為 Codeg 新增面板、命令、主題和鉤子，或為智慧體提供新工具。可從擴充中心、npm 或 GitHub 安裝。
+
+[文件 →](https://docs.codeg.app/zh/guide/extensions) · [撰寫擴充 →](https://docs.codeg.app/zh/reference/extensions/) · [讓智慧體來寫 →](https://docs.codeg.app/zh/reference/extensions/#let-an-agent-write-it)
+
+</td>
+<td width="50%" valign="middle">
+
+```bash
+codeg-cli extension init my-board \
+  --template panel --id acme.my-board
+cd my-board
+npm install && npm run build
+codeg-cli extension dev dist
 ```
 
 </td>
