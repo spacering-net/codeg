@@ -127,27 +127,24 @@ describe("shouldRejectDuplicateCreate", () => {
 })
 
 describe("sendMayProceed", () => {
-  it("sends on a ready connection, whatever the tab is", () => {
-    expect(sendMayProceed(true, false, "connected")).toBe(true)
-    expect(sendMayProceed(true, true, "connected")).toBe(true)
+  it("sends on a ready connection", () => {
+    expect(sendMayProceed(true, "connected")).toBe(true)
   })
 
-  it("lets a new conversation with NO connection through: the send connects", () => {
-    expect(sendMayProceed(false, false, null)).toBe(true)
-    expect(sendMayProceed(false, false, undefined)).toBe(true)
-    expect(sendMayProceed(false, false, "connecting")).toBe(true)
-    expect(sendMayProceed(false, false, "disconnected")).toBe(true)
-    expect(sendMayProceed(false, false, "error")).toBe(true)
+  it("lets a send connect for a conversation with no live connection left", () => {
+    for (const status of [
+      null,
+      undefined,
+      "connecting",
+      "disconnected",
+      "error",
+    ]) {
+      expect(sendMayProceed(false, status)).toBe(true)
+    }
   })
 
-  it("holds a draft whose live connection belongs to another agent or cwd", () => {
-    expect(sendMayProceed(false, false, "connected")).toBe(false)
-    expect(sendMayProceed(false, false, "prompting")).toBe(false)
-  })
-
-  it("never sends a persisted conversation on a mismatched connection", () => {
-    expect(sendMayProceed(false, true, null)).toBe(false)
-    expect(sendMayProceed(false, true, "connecting")).toBe(false)
-    expect(sendMayProceed(false, true, "connected")).toBe(false)
+  it("holds a send on a live connection that does not match the tab", () => {
+    expect(sendMayProceed(false, "connected")).toBe(false)
+    expect(sendMayProceed(false, "prompting")).toBe(false)
   })
 })

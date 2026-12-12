@@ -98,15 +98,14 @@ export function isConnectionReady(
  */
 export function sendMayProceed(
   connectionReady: boolean,
-  hasPersistedConversation: boolean,
   connStatus: string | null | undefined
 ): boolean {
   if (connectionReady) return true
-  // A persisted conversation's live connection must match before sending: a
-  // mismatched one is a reconnect still landing, not a send to connect for.
-  if (hasPersistedConversation) return false
-  // A draft with a live connection bound elsewhere (agent switch, retarget)
-  // waits for the reconnect; every other state is the send's to connect.
+  // A live connection bound elsewhere (an agent switch or retarget whose
+  // reconnect has yet to land) must not receive the prompt: `lifecycleSend`
+  // would skip its own connect for a "connected" status and send to it.
+  // Every other state — no connection, still connecting, gone — is the
+  // send's to connect for, a new conversation's first send included.
   return connStatus !== "connected" && connStatus !== "prompting"
 }
 
