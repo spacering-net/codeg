@@ -1860,7 +1860,7 @@ mod tests {
             .strip_prefix(ROUTE_FRAME_SEPARATOR)
             .and_then(|s| s.strip_suffix(ROUTE_FRAME_SEPARATOR))
             .expect("the brief is wrapped in separators");
-        let profile = parse_assistant_brief_body(&body).expect("still a brief");
+        let profile = parse_assistant_brief_body(body).expect("still a brief");
         assert_eq!(profile.name, "Reviewer");
         assert!(
             profile.instructions.chars().count()
