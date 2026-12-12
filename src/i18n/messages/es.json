@@ -12104,7 +12104,9 @@
       "waiting_checks_n": "Comprobaciones {passed}/{total}",
       "checks_failed": "Comprobaciones fallidas",
       "stuck": "Atascada",
-      "pr_closed": "PR cerrada"
+      "pr_closed": "PR cerrada",
+      "unknown": "Estado desconocido",
+      "unknown_hint": "El registro de la tarea está dañado: no se puede leer el estado y no se ofrece ninguna acción."
     },
     "taskCard": {
       "diff": "<add>+{added}</add> <del>−{removed}</del>, {files, plural, one {# archivo} other {# archivos}}",

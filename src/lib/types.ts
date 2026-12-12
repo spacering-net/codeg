@@ -2367,6 +2367,9 @@ export interface DispatchInfo {
   ladder: Ladder
   /** The kanban task behind a task dispatch, while it exists. */
   task: TaskFacts | null
+  /** Its task's row could not be decoded (a damaged record): `task` is
+   *  absent and `ladder` is "unknown". Nothing acts on it. */
+  task_damaged: boolean
   /** How many of its work's questions and plan approvals its assistant
    *  answered for the owner (7.3.1). */
   answered_for_you: number
@@ -2762,6 +2765,9 @@ export type Ladder =
   | "paused"
   | "canceled"
   | "handed_over"
+  /** Its task's record could not be read (a damaged row): what it is is
+   *  unknown — none of the rungs above. Nothing acts on it. */
+  | "unknown"
 
 /** Where a watched pull request stands (Rust `watch::Phase`). */
 export type PrPhase =

@@ -311,6 +311,7 @@ async fn local_lead(
     let folders = Folders::load(db).await;
     let mut failed: Vec<work_task::Model> = board(db, None)
         .await
+        .rows
         .into_iter()
         .filter(|t| {
             t.status == WorkTaskStatus::Failed

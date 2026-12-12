@@ -140,6 +140,7 @@ function dispatch(patch: Partial<DispatchInfo>): DispatchInfo {
     finished_at: null,
     ladder: "working",
     task: null,
+    task_damaged: false,
     answered_for_you: 0,
     ...patch,
   }

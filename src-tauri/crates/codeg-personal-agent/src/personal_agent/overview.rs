@@ -263,8 +263,9 @@ async fn assistants(
     out
 }
 
-/// Tasks of the board, live folders only, archived ones left out.
-pub(super) async fn board(db: &AppDatabase, project: Option<i32>) -> Vec<work_task::Model> {
+/// Tasks of the board, live folders only, archived ones left out; a row
+/// the database kept damaged is named in `damaged`, not read as a state.
+pub(super) async fn board(db: &AppDatabase, project: Option<i32>) -> ladder::TaskRows {
     let mut q = work_task::Entity::find()
         .filter(work_task::Column::DeletedAt.is_null())
         .filter(work_task::Column::ArchivedAt.is_null())
@@ -273,11 +274,12 @@ pub(super) async fn board(db: &AppDatabase, project: Option<i32>) -> Vec<work_ta
     if let Some(p) = project {
         q = q.filter(work_task::Column::FolderId.eq(p));
     }
-    q.order_by_asc(work_task::Column::SortOrder)
-        .order_by_asc(work_task::Column::Id)
-        .all(&db.conn)
-        .await
-        .or_failed()
+    ladder::read_task_rows(
+        db,
+        q.order_by_asc(work_task::Column::SortOrder)
+            .order_by_asc(work_task::Column::Id),
+    )
+    .await
 }
 
 /// A task waits on the owner as the sidebar badge counts it: awaiting
@@ -763,7 +765,7 @@ impl PersonalAgentEngine {
         let all = assistants(self).await;
         let (bot_text, bot_data) = self.assistant_lines(&all).await;
         let folders = Folders::load(db).await;
-        let tasks = board(db, None).await;
+        let tasks = board(db, None).await.rows;
         let glances = self.manager.session_glances().await;
         let conv_ids: Vec<i32> = glances.iter().filter_map(|g| g.conversation_id).collect();
         let convs = conversations(db, &conv_ids).await;
@@ -1009,7 +1011,7 @@ impl PersonalAgentEngine {
                 ));
             }
         }
-        let tasks = board(db, project).await;
+        let tasks = board(db, project).await.rows;
         let dispatch_ids: Vec<i32> = tasks
             .iter()
             .filter_map(|t| t.personal_agent_dispatch_id)
@@ -1463,7 +1465,7 @@ impl PersonalAgentEngine {
             .all(&db.conn)
             .await
             .or_failed();
-        let tasks = ladder::tasks_of(db, &dispatches).await;
+        let tasks = ladder::tasks_of(db, &dispatches).await.by_id();
         for d in &dispatches {
             let Some(bot) = d.bot_id else { continue };
             if let Some(c) = d.conversation_id {
