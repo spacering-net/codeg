@@ -2044,6 +2044,18 @@
   z-index: 10;
 }
 
+/* A right-to-left table floats its controls in ITS end corner. The wrapper
+   takes the page's direction (English: left to right), where
+   `inset-inline-end` is the right — the side the line above a Persian table
+   starts on, so the buttons sat on its words. Marked by the table itself
+   (`markdown-scrollport.tsx`). */
+[data-streamdown="table-wrapper"]:has([data-rtl])
+  > div:first-child:has(button) {
+  inset-inline-end: auto;
+  right: auto;
+  left: 0;
+}
+
 /* 表格圆角卡片化（与背景图无关，始终生效·点③·参考委派卡）：把圆角 + 边框挂在滚动容器
    （直接包着 <table> 的 overflow-x-auto div）——它已有 overflow(auto)，border-radius 会把表格裁到
    圆角；复制工具条是 table-wrapper 的兄弟、不在此容器内，故不被裁（无需搬动）。底色透明：
