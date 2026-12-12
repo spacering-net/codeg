@@ -70,14 +70,12 @@ export function ComposerDockStrip({
   return (
     <div role={role} className={cn("border-t px-4", TONE_CLASSES[tone])}>
       <div className="flex items-center gap-2">
-        <Icon
+        <span
           aria-hidden="true"
-          className={cn(
-            "shrink-0",
-            muted ? "h-3 w-3" : "h-3.5 w-3.5",
-            iconClassName
-          )}
-        />
+          className={cn("inline-flex shrink-0", iconClassName)}
+        >
+          <Icon className={muted ? "h-3 w-3" : "h-3.5 w-3.5"} />
+        </span>
         <span className="min-w-0 flex-1 truncate" title={hint ?? title}>
           <span className={muted ? undefined : "font-medium"}>{title}</span>
         </span>

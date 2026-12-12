@@ -2681,7 +2681,9 @@ const ConversationTabView = memo(function ConversationTabView({
               className="flex shrink-0 items-center gap-1 rounded border border-destructive/40 px-2 py-0.5 font-medium transition-colors hover:bg-destructive/10 disabled:pointer-events-none disabled:opacity-50"
             >
               {detailLoading ? (
-                <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
+                <span aria-hidden="true" className="inline-flex animate-spin">
+                  <Loader2 className="h-3 w-3" />
+                </span>
               ) : (
                 <RefreshCw aria-hidden="true" className="h-3 w-3" />
               )}

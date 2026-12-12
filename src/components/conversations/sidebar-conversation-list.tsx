@@ -3655,7 +3655,9 @@ export function SidebarConversationList({
         >
           <SubsessionAncestorRails depth={row.depth} fullHeight />
           <span className="relative flex items-center gap-1.5">
-            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
+            <span className="inline-flex shrink-0 animate-spin" aria-hidden>
+              <Loader2 className="h-3 w-3" />
+            </span>
             {t("loadingSubsessions")}
           </span>
         </div>
@@ -3737,7 +3739,9 @@ export function SidebarConversationList({
         // z-20 keeps the refresh spinner above the sticky header overlay (z-10),
         // which lives in a later sibling and would otherwise paint over it.
         <div className="absolute top-0 left-0 right-0 flex items-center justify-center py-1 z-20 pointer-events-none">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+          <span className="inline-flex animate-spin" aria-hidden>
+            <Loader2 className="h-3.5 w-3.5 text-muted-foreground" />
+          </span>
         </div>
       )}
 

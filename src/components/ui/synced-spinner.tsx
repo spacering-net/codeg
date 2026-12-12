@@ -7,8 +7,14 @@
 
 import { Loader2 } from "lucide-react"
 
-import { SPIN_MS, SPIN_SMALL_MS, useSyncedSpin } from "@/lib/motion/synced-spin"
+import {
+  SPIN_MS,
+  SPIN_SMALL_MS,
+  useSyncedSpinRef,
+} from "@/lib/motion/synced-spin"
 import { cn } from "@/lib/utils"
+
+const EXPLICIT_SIZE_RE = /\b(?:size|w|h)-/
 
 export function SyncedSpinner({
   small,
@@ -18,13 +24,25 @@ export function SyncedSpinner({
   small?: boolean
   className?: string
 }) {
-  const style = useSyncedSpin(small ? SPIN_SMALL_MS : SPIN_MS)
+  const spinRef = useSyncedSpinRef(small ? SPIN_SMALL_MS : SPIN_MS)
+  const hasExplicitSize = Boolean(className && EXPLICIT_SIZE_RE.test(className))
   return (
-    <Loader2
+    /* The rotation runs on an HTML span, not the SVG: Chromium falls back from
+       compositor rotation to main-thread style recalc on `<svg>` elements. */
+    <span
+      ref={spinRef}
       aria-hidden
       data-slot="synced-spinner"
-      className={cn(small ? "motion-spin-small" : "motion-spin", className)}
-      style={style}
-    />
+      className={cn(
+        "flex w-fit shrink-0 items-center justify-center",
+        small ? "motion-spin-small" : "motion-spin",
+        className
+      )}
+    >
+      <Loader2
+        aria-hidden
+        className={hasExplicitSize ? "size-full" : undefined}
+      />
+    </span>
   )
 }

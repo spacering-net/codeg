@@ -117,7 +117,14 @@ export function UsageLimitsPanel() {
             disabled={!snapshot.settings.enabled || reports.length === 0}
             onClick={() => refresh()}
           >
-            <RefreshCw className={anyFetching ? "animate-spin" : undefined} />
+            <span
+              aria-hidden="true"
+              className={
+                anyFetching ? "inline-flex animate-spin" : "inline-flex"
+              }
+            >
+              <RefreshCw />
+            </span>
             {t("refreshAll")}
           </Button>
           <Button

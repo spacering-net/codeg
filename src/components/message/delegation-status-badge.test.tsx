@@ -29,6 +29,17 @@ describe("StatusBadge", () => {
     renderBadge({ status: "err", errorCode: "timeout" })
     expect(screen.getByText("timeout")).toHaveAttribute("title", "timeout")
   })
+
+  it("rotates a span wrapper instead of the SVG icon for starting and running states", () => {
+    for (const status of ["starting", "running"] as const) {
+      const { container, unmount } = renderBadge({ status })
+      const turning = container.querySelector(".animate-spin")
+      expect(turning?.tagName).toBe("SPAN")
+      expect(turning?.querySelector("svg")).not.toBeNull()
+      expect(container.querySelector("svg.animate-spin")).toBeNull()
+      unmount()
+    }
+  })
 })
 
 describe("DelegationStatusWord", () => {

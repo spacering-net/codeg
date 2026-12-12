@@ -455,7 +455,7 @@ describe("hidden transcript pause", () => {
     expect(lastResize()).not.toBe("instant")
   })
 
-  it("pauses infinite animations in hidden tabs without pausing one-shot animationend rules or synced spinners", () => {
+  it("pauses infinite animations and stops spinners in hidden tabs without pausing one-shot animationend rules", () => {
     const css = readFileSync(
       resolve(process.cwd(), "src/app/globals.css"),
       "utf8"
@@ -465,16 +465,26 @@ describe("hidden transcript pause", () => {
     )
     expect(start).toBeGreaterThan(-1)
     const rule = css.slice(start, css.indexOf("}", start) + 1)
+    expect(rule).toContain(
+      ".conversation-tab-hidden .codeg-composer-flow-ring::before"
+    )
     expect(rule).toContain("animation-play-state: paused !important;")
-    // Spinners share one phase across the screen (useSyncedSpin, rail-icon
-    // turnInStep); a paused one would come back off it.
-    expect(rule).not.toMatch(/animate-spin|motion-spin/)
+    // Spinners are stopped with `animation-name: none` (not `paused`) so
+    // hidden tabs drop Chromium's visibility:hidden main-thread fallback AND
+    // restart cleanly on the shared phase when re-stamped on reveal.
+    const spinStart = css.indexOf(
+      ".conversation-tab-hidden :is(.animate-spin, .motion-spin, .motion-spin-small)"
+    )
+    expect(spinStart).toBeGreaterThan(-1)
+    const spinRule = css.slice(spinStart, css.indexOf("}", spinStart) + 1)
+    expect(spinRule).toContain("animation-name: none !important;")
     // A hidden window renders nothing anyway: nothing app-wide is paused.
     expect(css).not.toContain("data-window-hidden")
-    // Must never blanket-pause every element under .conversation-tab-hidden
-    // (one-shot rail growth and collapsible exit animations listen for animationend).
+    // Must never blanket-pause or blanket-stop every element under
+    // .conversation-tab-hidden (one-shot rail growth and collapsible exit
+    // animations listen for animationend).
     expect(css).not.toMatch(
-      /\.conversation-tab-hidden\s*\*\s*\{[^}]*animation-play-state/
+      /\.conversation-tab-hidden\s*\*\s*\{[^}]*(?:animation-play-state|animation-name)/
     )
   })
 })
