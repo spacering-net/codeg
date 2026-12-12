@@ -38,6 +38,7 @@ pub fn registry_id_for(agent_type: AgentType) -> &'static str {
         AgentType::CommandCode => "codeg-command-code",
         // Preserve pre-existing hand-registered mcode / minimax-code agents.
         AgentType::MiniMaxCode => "codeg-minimax-code",
+        AgentType::OhMyPi => "codeg-oh-my-pi",
         // A custom agent's registry id IS its identity.
         AgentType::Custom(id) => id,
     }

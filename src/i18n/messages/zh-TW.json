@@ -1546,6 +1546,12 @@
       "baseUrlInvalid": "請輸入合法的 http(s) 位址。",
       "loginHint": "沒有 API Key？在終端機執行「codebuddy」用騰訊雲帳號登入。"
     },
+    "ohMyPi": {
+      "title": "Oh My Pi 設定",
+      "description": "Codeg 透過 omp acp 直接執行 Oh My Pi，並使用其原生供應商設定。",
+      "setupHint": "請在執行 Codeg 的機器上透過 Oh My Pi 設定供應商並登入。啟動其互動式命令列：",
+      "modelHint": "模型、思考層級和模式選項來自原生 ACP 工作階段設定。可用選項取決於安裝的版本和模型。"
+    },
     "minimaxCode": {
       "title": "MiniMax Code 設定",
       "description": "沿用 mcode 自身的憑證與服務商——API 金鑰請在 mcode 中設定，不在這裡。BYOK 無須額外登入。",

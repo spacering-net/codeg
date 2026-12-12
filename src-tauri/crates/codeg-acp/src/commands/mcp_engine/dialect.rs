@@ -60,6 +60,7 @@ fn family(app: McpAppType) -> Family {
         | McpAppType::Pi
         | McpAppType::DeepSeek
         | McpAppType::ZCode
+        | McpAppType::OhMyPi
         | McpAppType::MiniMaxCode
         | McpAppType::Antigravity => Family::Generic,
         McpAppType::Gemini | McpAppType::Qoder => Family::Gemini,

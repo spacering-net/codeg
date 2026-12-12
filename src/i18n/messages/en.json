@@ -1546,6 +1546,12 @@
       "baseUrlInvalid": "Enter a valid http(s) URL.",
       "loginHint": "No API key? Run “codebuddy” in a terminal to sign in with Tencent."
     },
+    "ohMyPi": {
+      "title": "Oh My Pi setup",
+      "description": "Codeg runs Oh My Pi directly with omp acp and reuses its native provider configuration.",
+      "setupHint": "Configure providers and sign in through Oh My Pi on the machine running Codeg. Start its interactive CLI:",
+      "modelHint": "Model, thinking level and mode choices come from the native ACP session configuration. Available choices depend on your installed version and model."
+    },
     "minimaxCode": {
       "title": "MiniMax Code setup",
       "description": "Uses mcode's own credentials and provider — set API keys in mcode, not here. BYOK needs no extra login.",

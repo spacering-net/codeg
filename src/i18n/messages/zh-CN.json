@@ -1546,6 +1546,12 @@
       "baseUrlInvalid": "请输入合法的 http(s) 地址。",
       "loginHint": "没有 API Key？在终端运行 “codebuddy” 用腾讯云账号登录。"
     },
+    "ohMyPi": {
+      "title": "Oh My Pi 设置",
+      "description": "Codeg 通过 omp acp 直接运行 Oh My Pi，并使用其原生服务商配置。",
+      "setupHint": "请在运行 Codeg 的机器上通过 Oh My Pi 配置服务商并登录。启动其交互式命令行：",
+      "modelHint": "模型、思考级别和模式选项来自原生 ACP 会话配置。可用选项取决于安装的版本和模型。"
+    },
     "minimaxCode": {
       "title": "MiniMax Code 设置",
       "description": "沿用 mcode 自身的凭据与服务商——API 密钥请在 mcode 中配置，不在这里。BYOK 无需额外登录。",
