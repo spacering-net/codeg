@@ -3,6 +3,7 @@ import {
   flushRetryDelayMs,
   isConnectionReady,
   QUEUE_FLUSH_RETRY_BACKOFF_MS,
+  sendMayProceed,
   shouldQueueDirectSend,
   shouldRejectDuplicateCreate,
 } from "./queue-flush"
@@ -122,5 +123,31 @@ describe("shouldRejectDuplicateCreate", () => {
   it("never single-flights a persisted conversation (it allows concurrent queued sends)", () => {
     expect(shouldRejectDuplicateCreate(true, true)).toBe(false)
     expect(shouldRejectDuplicateCreate(true, false)).toBe(false)
+  })
+})
+
+describe("sendMayProceed", () => {
+  it("sends on a ready connection, whatever the tab is", () => {
+    expect(sendMayProceed(true, false, "connected")).toBe(true)
+    expect(sendMayProceed(true, true, "connected")).toBe(true)
+  })
+
+  it("lets a new conversation with NO connection through: the send connects", () => {
+    expect(sendMayProceed(false, false, null)).toBe(true)
+    expect(sendMayProceed(false, false, undefined)).toBe(true)
+    expect(sendMayProceed(false, false, "connecting")).toBe(true)
+    expect(sendMayProceed(false, false, "disconnected")).toBe(true)
+    expect(sendMayProceed(false, false, "error")).toBe(true)
+  })
+
+  it("holds a draft whose live connection belongs to another agent or cwd", () => {
+    expect(sendMayProceed(false, false, "connected")).toBe(false)
+    expect(sendMayProceed(false, false, "prompting")).toBe(false)
+  })
+
+  it("never sends a persisted conversation on a mismatched connection", () => {
+    expect(sendMayProceed(false, true, null)).toBe(false)
+    expect(sendMayProceed(false, true, "connecting")).toBe(false)
+    expect(sendMayProceed(false, true, "connected")).toBe(false)
   })
 })

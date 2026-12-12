@@ -123,6 +123,7 @@ import { isWindowedDetail } from "@/lib/turn-window"
 import {
   flushRetryDelayMs,
   isConnectionReady,
+  sendMayProceed,
   shouldQueueDirectSend,
   shouldRejectDuplicateCreate,
 } from "@/lib/queue-flush"
@@ -1561,7 +1562,12 @@ const ConversationTabView = memo(function ConversationTabView({
       // `connStatus === "connected"` is not enough: a chat draft mid-reconnect can
       // read a stale "connected" for the old cwd, and an inline send then would
       // deliver to the wrong workspace. Same predicate the flush effect uses.
-      if (!connectionReady) return
+      // A new conversation has NO connection until this send (the lifecycle
+      // connects for it), so that gate alone dropped its first send in silence.
+      if (
+        !sendMayProceed(connectionReady, hasPersistedConversation, connStatus)
+      )
+        return
 
       // While an edited message is on its way nothing else is sent or queued:
       // if the edit does not go through, a follow-up typed meanwhile must not
@@ -1920,6 +1926,7 @@ const ConversationTabView = memo(function ConversationTabView({
       bindConversationTab,
       canAutoConnect,
       connectionReady,
+      connStatus,
       effectiveConversationId,
       folderId,
       hasPersistedConversation,

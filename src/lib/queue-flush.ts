@@ -86,6 +86,31 @@ export function isConnectionReady(
 }
 
 /**
+ * Whether a send may go past the connection-readiness gate.
+ *
+ * A NEW CONVERSATION is a draft with no connection at all until that very
+ * send: the lifecycle connects for it (`lifecycleSend` awaits `connConnect`
+ * before the prompt). Readiness only guards a connection that already exists —
+ * one bound to another agent or working dir must not receive the prompt — so a
+ * draft whose connection is absent, still connecting, or gone is let through
+ * to the connect-and-send path. Gating it on `connectionReady` alone dropped
+ * the first send of every new conversation in silence: no prompt, no error.
+ */
+export function sendMayProceed(
+  connectionReady: boolean,
+  hasPersistedConversation: boolean,
+  connStatus: string | null | undefined
+): boolean {
+  if (connectionReady) return true
+  // A persisted conversation's live connection must match before sending: a
+  // mismatched one is a reconnect still landing, not a send to connect for.
+  if (hasPersistedConversation) return false
+  // A draft with a live connection bound elsewhere (agent switch, retarget)
+  // waits for the reconnect; every other state is the send's to connect.
+  return connStatus !== "connected" && connStatus !== "prompting"
+}
+
+/**
  * Whether a direct submit must be rejected because an unbound new-tab create is
  * already in flight (single-flight the create).
  *
