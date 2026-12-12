@@ -5997,6 +5997,35 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
   animation-play-state: paused !important;
 }
 
+/* A look that moves for as long as it lasts — thinking, working, waiting, a
+   sleeping face's z, the ring round a picture — rests while the pointer is
+   away. They run for a window left open all day, and with the renderer
+   compositing in software (Linux) every frame was a repaint of the window:
+   measured at a whole core with the roster in the sidebar. Hovering (or
+   keyboard focus) brings the motion back; the face's colours, ring and label
+   still say what it is doing. The JS face loop rests on the same rule
+   (`SELF_MOTION_S` in bot-face-motion). */
+.pa-face[data-bot-look="thinking"]:not(:hover):not(:focus-visible)
+  > .pa-face-move,
+.pa-face[data-bot-look="working"]:not(:hover):not(:focus-visible)
+  > .pa-face-move,
+.pa-face[data-bot-look="waiting"]:not(:hover):not(:focus-visible)
+  > .pa-face-move,
+.pa-face[data-bot-look="stuck"]:not(:hover):not(:focus-visible)
+  > .pa-face-move,
+.pa-face[data-bot-look="sleeping"]:not(:hover):not(:focus-visible)
+  > .pa-face-move,
+.pa-face[data-bot-look="thinking"]:not(:hover):not(:focus-visible)
+  > .pa-face-pic,
+.pa-face[data-bot-look="working"]:not(:hover):not(:focus-visible)
+  > .pa-face-pic,
+.pa-face[data-bot-look="waiting"]:not(:hover):not(:focus-visible)
+  > .pa-face-pic,
+.pa-face:not(:hover):not(:focus-visible) .pa-face-ring,
+.pa-face:not(:hover):not(:focus-visible) .pa-face-z {
+  animation-play-state: paused !important;
+}
+
 /* Thinking: its head tilted one way, then the other, lifted a little. */
 @keyframes pa-face-ponder {
   0%,
