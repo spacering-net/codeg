@@ -5,6 +5,8 @@ export const ATTACH_FILE_TO_SESSION_EVENT = "codeg:attach-file-to-session"
 export interface AttachFileToSessionDetail {
   tabId: string
   path: string
+  /** Set to "dir" when `path` is a folder, so its badge draws as one. */
+  kind?: "file" | "dir"
   /**
    * Optional 1-based, inclusive line span to attach as a ranged file badge
    * (`foo.ts:10-25`). Omitted by whole-file callers (file tree, git changes);
