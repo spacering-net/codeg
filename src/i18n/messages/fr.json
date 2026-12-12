@@ -4083,6 +4083,7 @@
             "child_empty": "sous-agent sans sortie",
             "child_auth_required": "sous-agent : connexion requise",
             "child_rejected": "sous-agent : requête rejetée",
+            "child_exited": "sous-agent : arrêt inattendu",
             "child_unknown": "sous-agent : erreur",
             "unknown": "tâche inconnue",
             "assistant_not_found": "Assistant introuvable",

@@ -167,6 +167,8 @@ export function ErrorLabel({ code }: { code?: string }) {
       return <>{t("child_auth_required")}</>
     case "child_rejected":
       return <>{t("child_rejected")}</>
+    case "child_exited":
+      return <>{t("child_exited")}</>
     case "child_unknown":
       return <>{t("child_unknown")}</>
     case "unknown":

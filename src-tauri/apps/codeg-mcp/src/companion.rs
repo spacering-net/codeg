@@ -75,6 +75,7 @@ use codeg_protocol::acp::delegation::transport::{
     BrokerListAssistantsRequest, BrokerRequest, BrokerResponse, BrokerResultSchemaRequest,
     BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSteerTaskRequest,
     BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
+    REQUEST_ID_TTL,
 };
 use codeg_protocol::acp::question::parse_questions;
 use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
@@ -599,6 +600,8 @@ pub struct InflightCalls {
     /// Back-to-back empty `check_user_feedback` deliveries. One companion
     /// serves one agent connection, so this is the loop that agent is in.
     feedback_poll: FeedbackPollGuard,
+    /// `request_id`s of side-effecting calls whose outcome never came back.
+    unknown_outcomes: UnknownOutcomeMemo,
 }
 
 impl InflightCalls {
@@ -636,6 +639,162 @@ impl InflightCalls {
             self.feedback_poll.observe(count, Instant::now()),
         )
     }
+}
+
+/// The `request_id` a side-effecting call goes out with. A call that got no
+/// answer (the round trip failed, so the listener may still have acted) leaves
+/// its id here for [`REQUEST_ID_TTL`]; the model's retry — a new `tools/call`
+/// with the same tool and arguments — reuses it, and the listener answers the
+/// retry with the first outcome instead of acting twice. An answer, or a
+/// `notifications/cancelled` for the call, forgets the id: the next identical
+/// call is a new intent.
+#[derive(Default)]
+struct UnknownOutcomeMemo {
+    inner: std::sync::Mutex<MemoState>,
+}
+
+/// `(tool name, canonical arguments)`.
+type MemoKey = (String, String);
+
+#[derive(Default)]
+struct MemoState {
+    /// Calls without an answer: their `request_id` and when they were given up.
+    abandoned: HashMap<MemoKey, (String, Instant)>,
+    /// In-flight calls by JSON-RPC id key, so a cancel can find their entry.
+    /// A call missing here when it settles was cancelled.
+    in_flight: HashMap<String, (MemoKey, String)>,
+}
+
+/// One tracked call: settle it with [`UnknownOutcomeMemo::settle`].
+struct MemoTicket {
+    call: String,
+    key: MemoKey,
+    request_id: String,
+}
+
+impl UnknownOutcomeMemo {
+    fn state(&self) -> std::sync::MutexGuard<'_, MemoState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The `request_id` for a call: the abandoned one for the same tool and
+    /// arguments while it is live, a new one otherwise.
+    fn begin(&self, call: &str, tool: &str, arguments: &Value) -> MemoTicket {
+        let key = (tool.to_string(), canonical_json(arguments));
+        let mut state = self.state();
+        state
+            .abandoned
+            .retain(|_, (_, at)| at.elapsed() < REQUEST_ID_TTL);
+        let request_id = match state.abandoned.get(&key) {
+            Some((id, _)) => id.clone(),
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        state
+            .in_flight
+            .insert(call.to_string(), (key.clone(), request_id.clone()));
+        MemoTicket {
+            call: call.to_string(),
+            key,
+            request_id,
+        }
+    }
+
+    /// Record how the round trip ended: `answered` forgets the id, anything
+    /// else keeps it for a retry. A call cancelled meanwhile keeps nothing.
+    fn settle(&self, ticket: MemoTicket, answered: bool) {
+        let mut state = self.state();
+        if state.in_flight.remove(&ticket.call).is_none() {
+            return;
+        }
+        if answered {
+            state.forget(&ticket.key, &ticket.request_id);
+        } else {
+            state
+                .abandoned
+                .insert(ticket.key, (ticket.request_id, Instant::now()));
+        }
+    }
+
+    /// The call was cancelled: the user meant to stop, so a retry is new.
+    fn cancelled(&self, call: &str) {
+        let mut state = self.state();
+        if let Some((key, request_id)) = state.in_flight.remove(call) {
+            state.forget(&key, &request_id);
+        }
+    }
+}
+
+impl MemoState {
+    /// Drop the abandoned entry for `key` if it is this call's id; an
+    /// identical call running alongside may have left its own.
+    fn forget(&mut self, key: &MemoKey, request_id: &str) {
+        if self.abandoned.get(key).is_some_and(|(id, _)| id == request_id) {
+            self.abandoned.remove(key);
+        }
+    }
+}
+
+/// `value` as JSON with every object's keys sorted, so the same arguments in
+/// another key order are the same call. Sorted here rather than trusting
+/// `serde_json::Map`, whose order depends on its `preserve_order` feature.
+fn canonical_json(value: &Value) -> String {
+    fn write(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, key) in keys.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String(key.clone()).to_string());
+                    out.push(':');
+                    write(&map[key], out);
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write(item, out);
+                }
+                out.push(']');
+            }
+            scalar => out.push_str(&scalar.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(value, &mut out);
+    out
+}
+
+/// Run `round_trip` for a call tracked by `ticket`, settling the memo by how
+/// it ended. Not settled when dropped unfinished (a cancel, which forgets the
+/// id itself).
+async fn tracked(
+    inflight: Arc<InflightCalls>,
+    ticket: MemoTicket,
+    round_trip: impl std::future::Future<Output = std::io::Result<BrokerResponse>>,
+) -> std::io::Result<BrokerResponse> {
+    let result = round_trip.await;
+    inflight.unknown_outcomes.settle(ticket, result.is_ok());
+    // Only these calls carry a key, so only their timeout may say so.
+    result.map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut => std::io::Error::new(
+            e.kind(),
+            format!(
+                "{e} The action may still have happened; calling it again with the same \
+                 arguments within the next few minutes will not repeat it."
+            ),
+        ),
+        _ => e,
+    })
 }
 
 /// Canonicalize a JSON-RPC `id` to a string suitable as a `HashMap` key.
@@ -1082,14 +1241,18 @@ async fn build_tools_call_spawn(
                 _ => None,
             };
             let support = ctx.assistant_support.clone();
+            let ticket = inflight
+                .unknown_outcomes
+                .begin(&request_id_key(&id), &name, &arguments);
             let req = BrokerRequest {
                 token: ctx.token.clone(),
                 parent_connection_id: ctx.parent_connection_id.clone(),
                 parent_tool_use_id: tool_use_id,
                 external_handle: Some(external_handle.clone()),
+                request_id: Some(ticket.request_id.clone()),
                 input: arguments,
             };
-            let round_trip = Box::pin(async move {
+            let round_trip = Box::pin(tracked(inflight.clone(), ticket, async move {
                 if let Some(bot) = needs {
                     let answer = if bot {
                         support.resolve_bots(&socket).await
@@ -1117,7 +1280,7 @@ async fn build_tools_call_spawn(
                     }
                 }
                 client_round_trip(&socket, &req).await
-            });
+            }));
             register_and_spawn(
                 inflight,
                 id,
@@ -1664,15 +1827,20 @@ async fn build_tools_call_spawn(
                 Ok(s) => s,
                 Err(msg) => return LineAction::Respond(err(id, -32602, msg)),
             };
+            let ticket = inflight
+                .unknown_outcomes
+                .begin(&request_id_key(&id), &name, &arguments);
             let req = BrokerCreateAutomationRequest {
                 token: ctx.token.clone(),
                 spec,
+                request_id: Some(ticket.request_id.clone()),
             };
             // No external_handle: a create either lands or it doesn't. Canceling
             // only suppresses the response — there is no in-flight child to tear
             // down broker-side.
-            let round_trip =
-                Box::pin(async move { client_create_automation_round_trip(&socket, &req).await });
+            let round_trip = Box::pin(tracked(inflight.clone(), ticket, async move {
+                client_create_automation_round_trip(&socket, &req).await
+            }));
             register_and_spawn(inflight, id, None, round_trip, render_authoring_result).await
         }
         "create_work_task" => {
@@ -1680,12 +1848,17 @@ async fn build_tools_call_spawn(
                 Ok(s) => s,
                 Err(msg) => return LineAction::Respond(err(id, -32602, msg)),
             };
+            let ticket = inflight
+                .unknown_outcomes
+                .begin(&request_id_key(&id), &name, &arguments);
             let req = BrokerCreateWorkTaskRequest {
                 token: ctx.token.clone(),
                 spec,
+                request_id: Some(ticket.request_id.clone()),
             };
-            let round_trip =
-                Box::pin(async move { client_create_work_task_round_trip(&socket, &req).await });
+            let round_trip = Box::pin(tracked(inflight.clone(), ticket, async move {
+                client_create_work_task_round_trip(&socket, &req).await
+            }));
             register_and_spawn(inflight, id, None, round_trip, render_authoring_result).await
         }
         "project_list"
@@ -1967,6 +2140,7 @@ async fn handle_cancel_notification(
         None => return,
     };
     let id_key = request_id_key(&request_id);
+    inflight.unknown_outcomes.cancelled(&id_key);
     let Some(entry) = inflight.take(&id_key).await else {
         return;
     };
@@ -9218,5 +9392,251 @@ mod tests {
             panic!("refused at once");
         };
         assert!(resp.error.unwrap().message.contains("unknown tool"));
+    }
+
+    // -- request_id for side-effecting calls ----------------------------------
+
+    /// A parent on a real socket that records every message it reads and
+    /// answers the `n`th (from 1) with `answer(n)`; `None` drops the
+    /// connection unanswered, as a parent that went away mid-call does.
+    struct RecordingParent {
+        socket: String,
+        seen: Arc<std::sync::Mutex<Vec<Value>>>,
+        #[cfg(unix)]
+        _dir: tempfile::TempDir,
+    }
+
+    impl RecordingParent {
+        /// The `request_id` of every message that carried one, in order.
+        fn request_ids(&self) -> Vec<String> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["request_id"].as_str().map(str::to_string))
+                .collect()
+        }
+    }
+
+    fn recording_parent(
+        answer: impl Fn(usize) -> Option<Value> + Send + Sync + 'static,
+    ) -> RecordingParent {
+        use codeg_protocol::acp::delegation::transport::{read_frame, write_frame, BrokerMessage};
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_by_server = seen.clone();
+        let respond = move |msg: BrokerMessage| {
+            let mut seen = seen_by_server.lock().unwrap();
+            seen.push(serde_json::to_value(&msg).unwrap());
+            answer(seen.len()).map(|outcome| BrokerResponse { outcome })
+        };
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir_in("/tmp").unwrap();
+            let socket = dir.path().join("rp.sock").to_string_lossy().to_string();
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            tokio::spawn(async move {
+                while let Ok((mut conn, _)) = listener.accept().await {
+                    let Ok(msg) = read_frame::<_, BrokerMessage>(&mut conn).await else {
+                        continue;
+                    };
+                    if let Some(resp) = respond(msg) {
+                        let _ = write_frame(&mut conn, &resp).await;
+                    }
+                }
+            });
+            RecordingParent {
+                socket,
+                seen,
+                _dir: dir,
+            }
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ServerOptions;
+            let socket = format!(r"\\.\pipe\codeg-mcp-test-rp-{}", uuid::Uuid::new_v4());
+            let mut server = ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(&socket)
+                .unwrap();
+            let name = socket.clone();
+            tokio::spawn(async move {
+                while server.connect().await.is_ok() {
+                    let next = ServerOptions::new().create(&name).unwrap();
+                    let mut conn = std::mem::replace(&mut server, next);
+                    let Ok(msg) = read_frame::<_, BrokerMessage>(&mut conn).await else {
+                        continue;
+                    };
+                    if let Some(resp) = respond(msg) {
+                        let _ = write_frame(&mut conn, &resp).await;
+                    }
+                }
+            });
+            RecordingParent { socket, seen }
+        }
+    }
+
+    fn tool_call_line(id: u64, tool: &str, arguments: &Value) -> String {
+        json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments }
+        })
+        .to_string()
+    }
+
+    async fn run_call(
+        ctx: &CompanionContext,
+        inflight: &Arc<InflightCalls>,
+        line: &str,
+    ) -> JsonRpcResponse {
+        let LineAction::Spawn(call) = dispatch_line(ctx, inflight.clone(), line).await else {
+            panic!("expected Spawn");
+        };
+        call.future.await.response.expect("not cancelled")
+    }
+
+    fn side_effect_ctx(socket: &str) -> CompanionContext {
+        let mut ctx = ctx_with(CompanionFeatures::parse(Some(
+            "delegation,automations,taskboard",
+        )));
+        ctx.socket_path = socket.to_string();
+        ctx
+    }
+
+    /// A delegation left without an answer, then retried by the model as a
+    /// new `tools/call`: the retry carries the first call's `request_id`, so
+    /// the listener can answer it instead of starting a second child.
+    #[tokio::test]
+    async fn a_retry_of_an_unanswered_call_carries_its_request_id() {
+        let parent =
+            recording_parent(|n| (n > 1).then(|| json!({"status": "running", "task_id": "t"})));
+        let ctx = side_effect_ctx(&parent.socket);
+        let inflight = Arc::new(InflightCalls::new());
+        let x = json!({"agent_type": "codex", "task": "do x"});
+        let y = json!({"agent_type": "codex", "task": "do y"});
+
+        let unanswered = run_call(&ctx, &inflight, &tool_call_line(1, "delegate_to_agent", &x)).await;
+        assert!(unanswered.error.is_some(), "no answer is an error");
+        run_call(&ctx, &inflight, &tool_call_line(2, "delegate_to_agent", &y)).await;
+        // The same arguments with the keys in another order.
+        let retry = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"delegate_to_agent","arguments":{"task":"do x","agent_type":"codex"}}}"#;
+        let answered = run_call(&ctx, &inflight, retry).await;
+        assert!(answered.error.is_none());
+        run_call(&ctx, &inflight, &tool_call_line(4, "delegate_to_agent", &x)).await;
+
+        let ids = parent.request_ids();
+        assert_eq!(ids.len(), 4, "{ids:?}");
+        assert_ne!(ids[1], ids[0], "other arguments are another call");
+        assert_eq!(ids[2], ids[0], "the retry carries the unanswered call's id");
+        assert_ne!(ids[3], ids[0], "once answered, the same call is a new one");
+    }
+
+    /// A cancelled call is one the user meant to stop: the next identical
+    /// call is a new intent, not a retry.
+    #[tokio::test]
+    async fn a_cancel_forgets_the_request_id_of_an_unanswered_call() {
+        let parent =
+            recording_parent(|n| (n > 1).then(|| json!({"status": "running", "task_id": "t"})));
+        let ctx = side_effect_ctx(&parent.socket);
+        let inflight = Arc::new(InflightCalls::new());
+        let x = json!({"agent_type": "codex", "task": "do x"});
+
+        run_call(&ctx, &inflight, &tool_call_line(1, "delegate_to_agent", &x)).await;
+        let LineAction::Spawn(retry) =
+            dispatch_line(&ctx, inflight.clone(), &tool_call_line(2, "delegate_to_agent", &x))
+                .await
+        else {
+            panic!("expected Spawn");
+        };
+        let cancel = json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 }
+        });
+        dispatch_line(&ctx, inflight.clone(), &cancel.to_string()).await;
+        assert!(retry.future.await.response.is_none(), "a cancelled call is not answered");
+        run_call(&ctx, &inflight, &tool_call_line(3, "delegate_to_agent", &x)).await;
+
+        let ids = parent.request_ids();
+        assert_eq!(ids.len(), 2, "the cancelled call never went out: {ids:?}");
+        assert_ne!(ids[1], ids[0]);
+    }
+
+    #[tokio::test]
+    async fn every_side_effecting_tool_reuses_the_id_of_an_unanswered_call() {
+        // Odd messages go unanswered, even ones are answered.
+        let parent = recording_parent(|n| (n % 2 == 0).then(|| json!({"recorded": true})));
+        let ctx = side_effect_ctx(&parent.socket);
+        let inflight = Arc::new(InflightCalls::new());
+        let calls = [
+            ("create_work_task", json!({"title": "t", "prompt": "p"})),
+            ("create_automation", json!({"name": "n", "prompt": "p"})),
+        ];
+        for (i, (tool, arguments)) in calls.iter().enumerate() {
+            let first = 2 * i as u64 + 1;
+            run_call(&ctx, &inflight, &tool_call_line(first, tool, arguments)).await;
+            run_call(&ctx, &inflight, &tool_call_line(first + 1, tool, arguments)).await;
+        }
+
+        let ids = parent.request_ids();
+        assert_eq!(ids.len(), 4, "{ids:?}");
+        for pair in ids.chunks(2) {
+            assert_eq!(pair[0], pair[1], "{ids:?}");
+        }
+        assert_ne!(ids[0], ids[2]);
+    }
+
+    #[test]
+    fn canonical_json_sorts_keys_at_every_depth() {
+        let a: Value = serde_json::from_str(r#"{"b":1,"a":{"y":[{"q":1,"p":2}],"x":"s"}}"#).unwrap();
+        assert_eq!(
+            canonical_json(&a),
+            r#"{"a":{"x":"s","y":[{"p":2,"q":1}]},"b":1}"#
+        );
+    }
+
+    /// Two identical calls running alongside: the answered one must not
+    /// forget the id the unanswered one left for its retry.
+    #[test]
+    fn an_answer_forgets_only_its_own_request_id() {
+        let memo = UnknownOutcomeMemo::default();
+        let args = json!({"task": "x"});
+        let a = memo.begin("1", "delegate_to_agent", &args);
+        let b = memo.begin("2", "delegate_to_agent", &args);
+        assert_ne!(a.request_id, b.request_id);
+        let a_id = a.request_id.clone();
+        memo.settle(a, false);
+        memo.settle(b, true);
+        let retry = memo.begin("3", "delegate_to_agent", &args);
+        assert_eq!(retry.request_id, a_id);
+    }
+
+    /// A cancel that lands before the round trip fails: the failure must not
+    /// bring the cancelled call's id back.
+    #[test]
+    fn a_call_cancelled_before_it_fails_leaves_no_request_id() {
+        let memo = UnknownOutcomeMemo::default();
+        let args = json!({"task": "x"});
+        let cancelled = memo.begin("1", "delegate_to_agent", &args);
+        let cancelled_id = cancelled.request_id.clone();
+        memo.cancelled("1");
+        memo.settle(cancelled, false);
+        let next = memo.begin("2", "delegate_to_agent", &args);
+        assert_ne!(next.request_id, cancelled_id);
+    }
+
+    /// Only a keyed call's timeout says a retry will not repeat the action.
+    #[tokio::test]
+    async fn a_keyed_calls_timeout_says_a_retry_is_safe() {
+        let inflight = Arc::new(InflightCalls::new());
+        let ticket = inflight
+            .unknown_outcomes
+            .begin("1", "create_work_task", &json!({}));
+        let err = tracked(inflight.clone(), ticket, async {
+            Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "codeg stopped answering."))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        let text = err.to_string();
+        assert!(text.starts_with("codeg stopped answering."), "{text}");
+        assert!(text.contains("will not repeat it"), "{text}");
     }
 }

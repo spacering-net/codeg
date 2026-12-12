@@ -4083,6 +4083,7 @@
             "child_empty": "子代理無回應",
             "child_auth_required": "子智慧體需登入",
             "child_rejected": "子代理拒絕該請求",
+            "child_exited": "子智慧體意外退出",
             "child_unknown": "子代理未知錯誤",
             "unknown": "未知任務",
             "assistant_not_found": "助手不存在",

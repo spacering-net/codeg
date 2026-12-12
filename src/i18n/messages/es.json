@@ -4083,6 +4083,7 @@
             "child_empty": "subagente sin salida",
             "child_auth_required": "subagente requiere sesión",
             "child_rejected": "subagente rechazó la solicitud",
+            "child_exited": "subagente terminó inesperadamente",
             "child_unknown": "subagente: error",
             "unknown": "tarea desconocida",
             "assistant_not_found": "Asistente no encontrado",

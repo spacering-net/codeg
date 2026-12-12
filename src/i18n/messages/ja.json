@@ -4083,6 +4083,7 @@
             "child_empty": "サブエージェント応答なし",
             "child_auth_required": "サブエージェント要サインイン",
             "child_rejected": "サブエージェント: 要求拒否",
+            "child_exited": "サブエージェント異常終了",
             "child_unknown": "サブエージェント: エラー",
             "unknown": "不明なタスク",
             "assistant_not_found": "アシスタントが見つかりません",

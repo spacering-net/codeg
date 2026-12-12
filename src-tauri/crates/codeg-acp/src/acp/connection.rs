@@ -17193,7 +17193,7 @@ fn turn_failure_error_event(
         details,
         // Non-terminal: this Error is paired with a `TurnComplete`
         // carrying the same stop reason. The connection stays alive and
-        // the broker's pending entry is drained by `complete_call` with
+        // the broker's pending entry is drained by `complete_child_turn` with
         // the correct child-side mapping (`ChildRefusal` /
         // `ChildMaxTokens` / …). See F1 in the v0.14.3 sub-agent
         // delegation post-mortem.

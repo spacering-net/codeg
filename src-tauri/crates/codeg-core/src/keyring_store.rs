@@ -119,9 +119,17 @@ fn read_tokens_at_checked(
     }
 }
 
+/// Read-modify-write of the whole store. The read is the checked one: a store
+/// that exists but will not open or parse fails the write instead of being
+/// rewritten from an empty map, which would silently drop every other entry.
 #[cfg(not(feature = "tauri-runtime"))]
-fn write_tokens(tokens: &std::collections::HashMap<String, String>) -> Result<(), String> {
-    write_tokens_at(&tokens_file_path(), tokens)
+fn update_tokens(
+    edit: impl FnOnce(&mut std::collections::HashMap<String, String>),
+) -> Result<(), String> {
+    let path = tokens_file_path();
+    let mut tokens = read_tokens_at_checked(&path)?;
+    edit(&mut tokens);
+    write_tokens_at(&path, &tokens)
 }
 
 /// Persist the token map without ever exposing a wide-permission file, even
@@ -186,9 +194,9 @@ fn write_tokens_at(
 
 #[cfg(not(feature = "tauri-runtime"))]
 pub fn set_token(account_id: &str, token: &str) -> Result<(), String> {
-    let mut tokens = read_tokens();
-    tokens.insert(token_key(account_id), token.to_string());
-    write_tokens(&tokens)
+    update_tokens(|tokens| {
+        tokens.insert(token_key(account_id), token.to_string());
+    })
 }
 
 #[cfg(not(feature = "tauri-runtime"))]
@@ -198,9 +206,9 @@ pub fn get_token(account_id: &str) -> Option<String> {
 
 #[cfg(not(feature = "tauri-runtime"))]
 pub fn delete_token(account_id: &str) -> Result<(), String> {
-    let mut tokens = read_tokens();
-    tokens.remove(&token_key(account_id));
-    write_tokens(&tokens)
+    update_tokens(|tokens| {
+        tokens.remove(&token_key(account_id));
+    })
 }
 
 // ── Chat channel token helpers ──
@@ -234,9 +242,9 @@ pub fn delete_channel_token(channel_id: i32) -> Result<(), String> {
 
 #[cfg(not(feature = "tauri-runtime"))]
 pub fn set_channel_token(channel_id: i32, token: &str) -> Result<(), String> {
-    let mut tokens = read_tokens();
-    tokens.insert(channel_token_key(channel_id), token.to_string());
-    write_tokens(&tokens)
+    update_tokens(|tokens| {
+        tokens.insert(channel_token_key(channel_id), token.to_string());
+    })
 }
 
 #[cfg(not(feature = "tauri-runtime"))]
@@ -246,9 +254,9 @@ pub fn get_channel_token(channel_id: i32) -> Option<String> {
 
 #[cfg(not(feature = "tauri-runtime"))]
 pub fn delete_channel_token(channel_id: i32) -> Result<(), String> {
-    let mut tokens = read_tokens();
-    tokens.remove(&channel_token_key(channel_id));
-    write_tokens(&tokens)
+    update_tokens(|tokens| {
+        tokens.remove(&channel_token_key(channel_id));
+    })
 }
 
 // ── Named secrets ──
@@ -526,5 +534,55 @@ mod tests {
         let tokens = read_tokens_at_checked(&path).expect("readable");
         assert_eq!(tokens.get("github-token:a").map(String::as_str), Some("s1"));
         assert!(!tokens.contains_key(&secret_key("ext")));
+    }
+
+    /// Runs `f` with `CODEG_DATA_DIR` pointed at a fresh temp dir and hands it
+    /// the store path. `temp_env` serializes every env-touching test.
+    fn with_store(f: impl FnOnce(&std::path::Path)) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().to_string_lossy().to_string();
+        temp_env::with_vars([("CODEG_DATA_DIR", Some(&data_dir))], || {
+            f(&dir.path().join("tokens.json"))
+        });
+    }
+
+    /// A store that exists but is not valid JSON must refuse every write and
+    /// stay byte-for-byte as it was; rewriting it from an empty map would wipe
+    /// the account tokens and seal key it may still hold.
+    #[test]
+    fn test_writes_refuse_corrupt_store_and_leave_it_untouched() {
+        with_store(|path| {
+            let corrupt = b"{\"github-token:a\":\"keep\",\"secret:srn\":\"keep2\"";
+            std::fs::write(path, corrupt).expect("seed corrupt store");
+            assert!(set_secret("webdav", "v").is_err());
+            assert!(delete_secret("srn").is_err());
+            assert!(set_token("a", "t").is_err());
+            assert!(delete_token("a").is_err());
+            assert!(set_channel_token(1, "t").is_err());
+            assert!(delete_channel_token(1).is_err());
+            assert_eq!(std::fs::read(path).expect("read"), corrupt);
+        });
+    }
+
+    #[test]
+    fn test_set_secret_creates_missing_store() {
+        with_store(|path| {
+            assert!(!path.exists());
+            set_secret("webdav", "v").expect("first write");
+            assert_eq!(get_secret("webdav").unwrap().as_deref(), Some("v"));
+        });
+    }
+
+    #[test]
+    fn test_set_and_delete_preserve_other_entries() {
+        with_store(|_| {
+            set_token("a", "t").expect("set token");
+            set_secret("one", "1").expect("set one");
+            set_secret("two", "2").expect("set two");
+            delete_secret("one").expect("delete one");
+            assert_eq!(get_secret("one").unwrap(), None);
+            assert_eq!(get_secret("two").unwrap().as_deref(), Some("2"));
+            assert_eq!(get_token("a").as_deref(), Some("t"));
+        });
     }
 }

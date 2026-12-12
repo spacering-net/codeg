@@ -39,7 +39,7 @@ use crate::acp::delegation::transport::{
     BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerResponse,
     BrokerResultSchemaRequest, BrokerResumeTaskRequest, BrokerSessionRequest,
     BrokerStatusRequest, BrokerSteerTaskRequest, BrokerSubmitResultRequest,
-    BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
+    BrokerTaskCompleteRequest, BrokerTaskProgressRequest, REQUEST_ID_TTL,
 };
 use crate::acp::delegation::assistants::assistant_not_found_message;
 use crate::acp::delegation::types::{
@@ -100,6 +100,82 @@ pub struct TokenEntry {
 #[derive(Default)]
 pub struct TokenRegistry {
     inner: RwLock<HashMap<String, TokenEntry>>,
+    /// Outcomes of calls that carried a `request_id`, per token. Lives here so
+    /// a revoked token takes its entries with it. Lock order: `inner`, then
+    /// this; never held across an await.
+    replays: std::sync::Mutex<IdempotencyCache>,
+}
+
+/// `token → request_id → slot`. See [`BrokerRequest::request_id`].
+type IdempotencyCache = HashMap<String, HashMap<String, ReplaySlot>>;
+
+/// Most `request_id`s remembered per token. The oldest finished one makes room.
+const REPLAYS_PER_TOKEN: usize = 256;
+
+/// How long an outcome is replayed, counted from its execution or its latest
+/// replay. Longer than the companion keeps an id ([`REQUEST_ID_TTL`], counted
+/// from when it gave up, which comes after either), so a retry it still keys
+/// finds the outcome.
+const REPLAY_TTL: std::time::Duration =
+    REQUEST_ID_TTL.saturating_add(std::time::Duration::from_secs(2 * 60));
+
+enum ReplaySlot {
+    /// Executing now; a retry waits on it for the outcome. Dropped (closing
+    /// the channel) when the execution ends without one.
+    InFlight(tokio::sync::watch::Sender<Option<Value>>),
+    Done { outcome: Value, at: std::time::Instant },
+}
+
+/// What to do with a call that carries a `request_id`.
+enum Claim<'a> {
+    /// The token is not registered: no entry is kept for it.
+    Untracked,
+    Replay(Value),
+    Wait(tokio::sync::watch::Receiver<Option<Value>>),
+    Run(ReplayGuard<'a>),
+}
+
+/// The right to execute one `(token, request_id)`. Dropped without
+/// [`ReplayGuard::finish`], it frees the slot so a waiting retry runs instead.
+struct ReplayGuard<'a> {
+    registry: &'a TokenRegistry,
+    token: String,
+    request_id: String,
+}
+
+impl ReplayGuard<'_> {
+    async fn finish(self, outcome: &Value) {
+        let tokens = self.registry.inner.read().await;
+        let mut replays = self.registry.replays();
+        let Some(slots) = replays.get_mut(&self.token) else {
+            return;
+        };
+        if let Some(ReplaySlot::InFlight(tx)) = slots.get(&self.request_id) {
+            tx.send_replace(Some(outcome.clone()));
+        }
+        if tokens.contains_key(&self.token) {
+            slots.insert(
+                self.request_id.clone(),
+                ReplaySlot::Done {
+                    outcome: outcome.clone(),
+                    at: std::time::Instant::now(),
+                },
+            );
+        } else {
+            slots.remove(&self.request_id);
+        }
+    }
+}
+
+impl Drop for ReplayGuard<'_> {
+    fn drop(&mut self) {
+        let mut replays = self.registry.replays();
+        if let Some(slots) = replays.get_mut(&self.token) {
+            if matches!(slots.get(&self.request_id), Some(ReplaySlot::InFlight(_))) {
+                slots.remove(&self.request_id);
+            }
+        }
+    }
 }
 
 impl TokenRegistry {
@@ -108,7 +184,9 @@ impl TokenRegistry {
     }
 
     pub async fn revoke(&self, token: &str) {
-        self.inner.write().await.remove(token);
+        let mut map = self.inner.write().await;
+        map.remove(token);
+        self.replays().remove(token);
     }
 
     pub async fn lookup(&self, token: &str) -> Option<TokenEntry> {
@@ -120,6 +198,69 @@ impl TokenRegistry {
     pub async fn revoke_by_parent(&self, parent_connection_id: &str) {
         let mut map = self.inner.write().await;
         map.retain(|_, entry| entry.parent_connection_id != parent_connection_id);
+        self.replays().retain(|token, _| map.contains_key(token));
+    }
+
+    fn replays(&self) -> std::sync::MutexGuard<'_, IdempotencyCache> {
+        self.replays
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Look `(token, request_id)` up, claiming it for execution on a miss.
+    async fn claim(&self, token: &str, request_id: &str) -> Claim<'_> {
+        self.claim_at(token, request_id, std::time::Instant::now())
+            .await
+    }
+
+    /// [`Self::claim`] as of `now`.
+    async fn claim_at(
+        &self,
+        token: &str,
+        request_id: &str,
+        now: std::time::Instant,
+    ) -> Claim<'_> {
+        let tokens = self.inner.read().await;
+        if !tokens.contains_key(token) {
+            return Claim::Untracked;
+        }
+        let mut replays = self.replays();
+        let slots = replays.entry(token.to_string()).or_default();
+        slots.retain(|_, slot| match slot {
+            ReplaySlot::InFlight(_) => true,
+            ReplaySlot::Done { at, .. } => now.saturating_duration_since(*at) < REPLAY_TTL,
+        });
+        match slots.get_mut(request_id) {
+            // A replay the companion may give up on again restarts its
+            // memory of the id, so it restarts ours too.
+            Some(ReplaySlot::Done { outcome, at }) => {
+                *at = now;
+                return Claim::Replay(outcome.clone());
+            }
+            Some(ReplaySlot::InFlight(tx)) => return Claim::Wait(tx.subscribe()),
+            None => {}
+        }
+        if slots.len() >= REPLAYS_PER_TOKEN {
+            let oldest = slots
+                .iter()
+                .filter_map(|(id, slot)| match slot {
+                    ReplaySlot::Done { at, .. } => Some((*at, id.clone())),
+                    ReplaySlot::InFlight(_) => None,
+                })
+                .min();
+            if let Some((_, id)) = oldest {
+                slots.remove(&id);
+            }
+        }
+        slots.insert(
+            request_id.to_string(),
+            ReplaySlot::InFlight(tokio::sync::watch::channel(None).0),
+        );
+        Claim::Run(ReplayGuard {
+            registry: self,
+            token: token.to_string(),
+            request_id: request_id.to_string(),
+        })
     }
 
     /// How many companions are currently reachable, and across how many
@@ -462,7 +603,13 @@ impl DelegationListener {
             BrokerMessage::ListAssistants(req) => BrokerResponse {
                 outcome: self.process_list_assistants(req).await,
             },
-            BrokerMessage::Call(req) => report_response(self.process(req).await)?,
+            BrokerMessage::Call(req) => {
+                let (token, request_id) = (req.token.clone(), req.request_id.clone());
+                self.once(&token, request_id, async {
+                    report_response(self.process(req).await)
+                })
+                .await?
+            }
             BrokerMessage::Status(req) => {
                 // A status long-poll — especially `wait_ms = 0` (block until
                 // terminal) — can park for the whole lifetime of the child.
@@ -642,10 +789,18 @@ impl DelegationListener {
                 // there is no peer-close race to run — and unlike Ask there is
                 // nothing to tear down if the caller cancels: either the row
                 // landed or it didn't, and the response is simply dropped.
-                authoring_response(self.process_create_automation(req).await)?
+                let (token, request_id) = (req.token.clone(), req.request_id.clone());
+                self.once(&token, request_id, async {
+                    authoring_response(self.process_create_automation(req).await)
+                })
+                .await?
             }
             BrokerMessage::CreateWorkTask(req) => {
-                authoring_response(self.process_create_work_task(req).await)?
+                let (token, request_id) = (req.token.clone(), req.request_id.clone());
+                self.once(&token, request_id, async {
+                    authoring_response(self.process_create_work_task(req).await)
+                })
+                .await?
             }
             BrokerMessage::PersonalAgent(req) if req.tool == "dispatch_wait" => {
                 // The one personal-agent tool that waits (for news of the
@@ -813,6 +968,40 @@ impl DelegationListener {
         };
         write_frame(conn, &resp).await?;
         Ok(())
+    }
+
+    /// Run `execute` at most once per `(token, request_id)`: a call repeating a
+    /// `request_id` gets the first execution's outcome, waiting for it when
+    /// that execution is still running. No `request_id`, or a token that is
+    /// not registered (the call is refused anyway), executes as is.
+    async fn once(
+        &self,
+        token: &str,
+        request_id: Option<String>,
+        execute: impl std::future::Future<Output = std::io::Result<BrokerResponse>>,
+    ) -> std::io::Result<BrokerResponse> {
+        let Some(request_id) = request_id else {
+            return execute.await;
+        };
+        loop {
+            match self.tokens.claim(token, &request_id).await {
+                Claim::Untracked => return execute.await,
+                Claim::Replay(outcome) => return Ok(BrokerResponse { outcome }),
+                Claim::Wait(mut rx) => {
+                    if let Ok(outcome) = rx.wait_for(Option::is_some).await {
+                        return Ok(BrokerResponse {
+                            outcome: outcome.clone().unwrap_or_default(),
+                        });
+                    }
+                    // The execution ended without an outcome: claim again.
+                }
+                Claim::Run(guard) => {
+                    let resp = execute.await?;
+                    guard.finish(&resp.outcome).await;
+                    return Ok(resp);
+                }
+            }
+        }
     }
 
     /// Validate the token, resolve the caller's parent connection/conversation,
@@ -2512,6 +2701,7 @@ mod tests {
             parent_connection_id: "parent-conn".into(),
             parent_tool_use_id: "pt-1".into(),
             external_handle: None,
+            request_id: None,
             input,
         }
     }
@@ -2608,7 +2798,7 @@ mod tests {
     }
 
     /// Full async round-trip through the listener: `delegate_to_agent` returns a
-    /// Running ack, the lifecycle resolves the child via `complete_call`, and a
+    /// Running ack, the lifecycle resolves the child via `complete_child_turn`, and a
     /// follow-up `get_delegation_status` collects the Completed result.
     #[tokio::test]
     async fn happy_path_ack_then_status_collects_result() {
@@ -2639,6 +2829,7 @@ mod tests {
             parent_connection_id: "parent-conn".into(),
             parent_tool_use_id: "pt-1".into(),
             external_handle: None,
+            request_id: None,
             input: json!({"agent_type": "codex", "task": "do x"}),
         });
         write_frame(&mut client, &msg).await.unwrap();
@@ -3036,7 +3227,7 @@ mod tests {
         let listener = DelegationListener::new(
             broker.clone(),
             tokens,
-            Arc::new(StaticParentLookup(Some(1))),
+            Arc::new(SteerParentLookup),
             feedback,
             Arc::new(StubQuestion::default()),
             Arc::new(StubSessionInfo::default()),
@@ -3047,6 +3238,21 @@ mod tests {
             Arc::new(crate::acp::result_tool::NoResultTool),
         );
         (broker, listener, task_id)
+    }
+
+    /// The steer fixture's parents: "parent-conn" is in conversation 1, any
+    /// other connection in conversation 2, so it is another parent rather than
+    /// a reconnect of the task's conversation.
+    struct SteerParentLookup;
+    #[async_trait]
+    impl ParentSessionLookup for SteerParentLookup {
+        async fn current_conversation_id(&self, parent_connection_id: &str) -> Option<i32> {
+            Some(if parent_connection_id == "parent-conn" {
+                1
+            } else {
+                2
+            })
+        }
     }
 
     async fn steer_over_listener(
@@ -3656,6 +3862,7 @@ mod tests {
         });
         let msg = BrokerMessage::CreateAutomation(BrokerCreateAutomationRequest {
             token: "tok".into(),
+            request_id: None,
             spec: NewAutomationSpec {
                 name: "Nightly audit".into(),
                 prompt: "audit deps".into(),
@@ -3704,6 +3911,7 @@ mod tests {
         });
         let msg = BrokerMessage::CreateWorkTask(BrokerCreateWorkTaskRequest {
             token: "tok".into(),
+            request_id: None,
             spec: NewWorkTaskSpec {
                 title: "Fix the flake".into(),
                 prompt: "the retry test is flaky".into(),
@@ -3753,6 +3961,7 @@ mod tests {
         });
         let msg = BrokerMessage::CreateWorkTask(BrokerCreateWorkTaskRequest {
             token: "tok".into(),
+            request_id: None,
             spec: NewWorkTaskSpec {
                 title: "t".into(),
                 prompt: "p".into(),
@@ -3785,6 +3994,7 @@ mod tests {
         });
         let msg = BrokerMessage::CreateAutomation(BrokerCreateAutomationRequest {
             token: "bogus".into(),
+            request_id: None,
             spec: NewAutomationSpec {
                 name: "n".into(),
                 prompt: "p".into(),
@@ -4884,6 +5094,7 @@ mod tests {
             parent_connection_id: "parent-conn".into(),
             parent_tool_use_id: "pt-1".into(),
             external_handle: None,
+            request_id: None,
             input,
         })
     }
@@ -5138,5 +5349,332 @@ mod tests {
             .unwrap()
             .iter()
             .all(|(conn, _)| conn == "parent-conn"));
+    }
+
+    // ── request_id: one execution per (token, request_id) ───────────────────
+
+    async fn register_token(tokens: &TokenRegistry, token: &str) {
+        tokens
+            .register(
+                token.into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+    }
+
+    fn keyed_call(request_id: Option<&str>) -> BrokerMessage {
+        BrokerMessage::Call(BrokerRequest {
+            token: "tok".into(),
+            parent_connection_id: "parent-conn".into(),
+            parent_tool_use_id: "pt-1".into(),
+            external_handle: None,
+            request_id: request_id.map(Into::into),
+            input: json!({"agent_type": "codex", "task": "do x"}),
+        })
+    }
+
+    fn keyed_work_task(token: &str, request_id: Option<&str>) -> BrokerMessage {
+        BrokerMessage::CreateWorkTask(BrokerCreateWorkTaskRequest {
+            token: token.into(),
+            request_id: request_id.map(Into::into),
+            spec: NewWorkTaskSpec {
+                title: "t".into(),
+                prompt: "p".into(),
+                agent_type: None,
+                folder_path: None,
+                attachments: Vec::new(),
+            },
+        })
+    }
+
+    /// A delegation whose answer never reached the companion, retried with
+    /// the same `request_id`: one child, and the retry is told its task id.
+    #[tokio::test]
+    async fn a_repeated_request_id_spawns_one_child_and_replays_its_ack() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        mock.queue_spawn(Ok("child-2".into())).await;
+        mock.queue_send(Ok(43)).await;
+        let tokens = Arc::new(TokenRegistry::default());
+        register_token(&tokens, "tok").await;
+        let listener = make_listener(make_broker(mock.clone()).await, tokens, Some(1));
+
+        let first = serve(listener.clone(), keyed_call(Some("r1"))).await;
+        let retry = serve(listener.clone(), keyed_call(Some("r1"))).await;
+        assert_eq!(first["status"], "running");
+        assert_eq!(
+            serde_json::to_vec(&retry).unwrap(),
+            serde_json::to_vec(&first).unwrap(),
+            "the retry gets the first answer, byte for byte"
+        );
+        assert_eq!(mock.spawn_args.lock().await.len(), 1);
+    }
+
+    /// The retry lands while the first execution is still in the spawn: it
+    /// waits for that outcome rather than starting a second child.
+    #[tokio::test]
+    async fn a_retry_during_the_first_execution_waits_for_its_outcome() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        mock.queue_spawn(Ok("child-2".into())).await;
+        mock.queue_send(Ok(43)).await;
+        let gate = mock.install_spawn_gate().await;
+        let tokens = Arc::new(TokenRegistry::default());
+        register_token(&tokens, "tok").await;
+        let listener = make_listener(make_broker(mock.clone()).await, tokens, Some(1));
+
+        let first = tokio::spawn(serve(listener.clone(), keyed_call(Some("r1"))));
+        while mock.spawn_args.lock().await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let retry = tokio::spawn(serve(listener.clone(), keyed_call(Some("r1"))));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!retry.is_finished(), "the retry waits for the first execution");
+        gate.send(()).unwrap();
+        let (first, retry) = (first.await.unwrap(), retry.await.unwrap());
+        assert_eq!(first["status"], "running");
+        assert_eq!(retry, first);
+        assert_eq!(mock.spawn_args.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_request_id_creates_one_work_task_and_one_automation() {
+        let authoring = Arc::new(StubAuthoring::default());
+        let tokens = Arc::new(TokenRegistry::default());
+        register_token(&tokens, "tok").await;
+        let listener = make_authoring_listener(tokens, authoring.clone(), Some(1));
+
+        let first = serve(listener.clone(), keyed_work_task("tok", Some("r1"))).await;
+        let retry = serve(listener.clone(), keyed_work_task("tok", Some("r1"))).await;
+        assert_eq!(first["created"], true);
+        assert_eq!(retry, first);
+        assert_eq!(authoring.work_tasks.lock().await.len(), 1);
+
+        let automation = || {
+            BrokerMessage::CreateAutomation(BrokerCreateAutomationRequest {
+                token: "tok".into(),
+                request_id: Some("r2".into()),
+                spec: NewAutomationSpec {
+                    name: "n".into(),
+                    prompt: "p".into(),
+                    cron: None,
+                    timezone: None,
+                    action: Default::default(),
+                    agent_type: None,
+                    folder_path: None,
+                    enabled: true,
+                },
+            })
+        };
+        let first = serve(listener.clone(), automation()).await;
+        let retry = serve(listener.clone(), automation()).await;
+        assert_eq!(first["created"], true);
+        assert_eq!(retry, first);
+        assert_eq!(authoring.automations.lock().await.len(), 1);
+    }
+
+    /// The key is the pair: another token, no `request_id`, or a token
+    /// revoked since, each execute again.
+    #[tokio::test]
+    async fn only_the_same_token_and_request_id_are_deduplicated() {
+        let authoring = Arc::new(StubAuthoring::default());
+        let tokens = Arc::new(TokenRegistry::default());
+        register_token(&tokens, "tok").await;
+        register_token(&tokens, "tok2").await;
+        let listener = make_authoring_listener(tokens.clone(), authoring.clone(), Some(1));
+
+        serve(listener.clone(), keyed_work_task("tok", Some("r1"))).await;
+        serve(listener.clone(), keyed_work_task("tok2", Some("r1"))).await;
+        assert_eq!(
+            authoring.work_tasks.lock().await.len(),
+            2,
+            "another token is another caller"
+        );
+
+        serve(listener.clone(), keyed_work_task("tok", None)).await;
+        serve(listener.clone(), keyed_work_task("tok", None)).await;
+        assert_eq!(
+            authoring.work_tasks.lock().await.len(),
+            4,
+            "no request_id executes every time"
+        );
+
+        tokens.revoke("tok").await;
+        register_token(&tokens, "tok").await;
+        serve(listener.clone(), keyed_work_task("tok", Some("r1"))).await;
+        assert_eq!(
+            authoring.work_tasks.lock().await.len(),
+            5,
+            "revoking a token forgets its outcomes"
+        );
+
+        tokens.revoke_by_parent("parent-conn").await;
+        assert!(tokens.replays().is_empty());
+    }
+
+    fn answer(outcome: Value) -> std::io::Result<BrokerResponse> {
+        Ok(BrokerResponse { outcome })
+    }
+
+    async fn replay_listener() -> (Arc<DelegationListener>, Arc<TokenRegistry>) {
+        let tokens = Arc::new(TokenRegistry::default());
+        register_token(&tokens, "tok").await;
+        let listener = make_listener(
+            make_broker(Arc::new(MockSpawner::new())).await,
+            tokens.clone(),
+            Some(1),
+        );
+        (listener, tokens)
+    }
+
+    fn in_flight(tokens: &TokenRegistry, token: &str, request_id: &str) -> bool {
+        matches!(
+            tokens.replays().get(token).and_then(|s| s.get(request_id)),
+            Some(ReplaySlot::InFlight(_))
+        )
+    }
+
+    /// The first execution is dropped without an outcome (its connection
+    /// task ended): the waiting retry executes instead of hanging.
+    #[tokio::test]
+    async fn a_waiting_retry_executes_when_the_first_execution_is_dropped() {
+        let (listener, tokens) = replay_listener().await;
+        let first = {
+            let listener = listener.clone();
+            tokio::spawn(async move {
+                listener
+                    .once(
+                        "tok",
+                        Some("r1".into()),
+                        std::future::pending::<std::io::Result<BrokerResponse>>(),
+                    )
+                    .await
+            })
+        };
+        while !in_flight(&tokens, "tok", "r1") {
+            tokio::task::yield_now().await;
+        }
+        let retry = {
+            let listener = listener.clone();
+            tokio::spawn(async move {
+                listener
+                    .once("tok", Some("r1".into()), async { answer(json!("retry")) })
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!retry.is_finished(), "the retry waits while the first runs");
+        first.abort();
+        let resp = tokio::time::timeout(Duration::from_secs(5), retry)
+            .await
+            .expect("the retry is not left waiting")
+            .unwrap()
+            .unwrap();
+        assert_eq!(resp.outcome, json!("retry"));
+    }
+
+    /// A token revoked while its call executes: the caller still gets its
+    /// answer, but nothing is kept for the dead token.
+    #[tokio::test]
+    async fn a_token_revoked_mid_execution_keeps_no_outcome() {
+        let (listener, tokens) = replay_listener().await;
+        let (release, released) = oneshot::channel::<()>();
+        let first = {
+            let listener = listener.clone();
+            tokio::spawn(async move {
+                listener
+                    .once("tok", Some("r1".into()), async {
+                        let _ = released.await;
+                        answer(json!("first"))
+                    })
+                    .await
+            })
+        };
+        while !in_flight(&tokens, "tok", "r1") {
+            tokio::task::yield_now().await;
+        }
+        tokens.revoke("tok").await;
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().unwrap().outcome, json!("first"));
+        assert!(tokens.replays().get("tok").is_none());
+
+        register_token(&tokens, "tok").await;
+        let again = listener
+            .once("tok", Some("r1".into()), async { answer(json!("again")) })
+            .await
+            .unwrap();
+        assert_eq!(again.outcome, json!("again"));
+    }
+
+    /// The per-token cap makes room by dropping finished outcomes, never a
+    /// call that is still executing.
+    #[tokio::test]
+    async fn the_cap_evicts_finished_outcomes_only() {
+        let tokens = TokenRegistry::default();
+        register_token(&tokens, "tok").await;
+        let Claim::Run(running) = tokens.claim("tok", "running").await else {
+            panic!("a new id runs");
+        };
+        for i in 0..REPLAYS_PER_TOKEN + 20 {
+            let Claim::Run(guard) = tokens.claim("tok", &format!("r{i}")).await else {
+                panic!("a new id runs");
+            };
+            guard.finish(&json!(i)).await;
+        }
+        assert_eq!(tokens.replays()["tok"].len(), REPLAYS_PER_TOKEN);
+        assert!(in_flight(&tokens, "tok", "running"));
+        let last = format!("r{}", REPLAYS_PER_TOKEN + 19);
+        assert!(matches!(
+            tokens.claim("tok", &last).await,
+            Claim::Replay(v) if v == json!(REPLAYS_PER_TOKEN + 19)
+        ));
+        drop(running);
+    }
+
+    /// An outcome outlives the companion's memory of the id, a replay
+    /// restarts its clock, and one never replayed expires.
+    #[tokio::test]
+    async fn an_outcome_is_replayed_past_the_companion_ttl_then_expires() {
+        let tokens = TokenRegistry::default();
+        register_token(&tokens, "tok").await;
+        let executed = std::time::Instant::now();
+        {
+            let mut replays = tokens.replays();
+            let slots = replays.entry("tok".into()).or_default();
+            for id in ["replayed", "idle"] {
+                slots.insert(
+                    id.into(),
+                    ReplaySlot::Done {
+                        outcome: json!(id),
+                        at: executed,
+                    },
+                );
+            }
+        }
+        let past_companion_ttl = executed + REQUEST_ID_TTL + Duration::from_secs(1);
+        assert!(matches!(
+            tokens.claim_at("tok", "replayed", past_companion_ttl).await,
+            Claim::Replay(v) if v == json!("replayed")
+        ));
+        assert!(matches!(
+            tokens.replays()["tok"]["replayed"],
+            ReplaySlot::Done { at, .. } if at == past_companion_ttl
+        ));
+
+        let past_replay_ttl = executed + REPLAY_TTL + Duration::from_secs(1);
+        assert!(matches!(
+            tokens.claim_at("tok", "replayed", past_replay_ttl).await,
+            Claim::Replay(_)
+        ));
+        assert!(matches!(
+            tokens.claim_at("tok", "idle", past_replay_ttl).await,
+            Claim::Run(_)
+        ));
     }
 }

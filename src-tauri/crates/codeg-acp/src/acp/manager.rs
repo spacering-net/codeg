@@ -7192,8 +7192,9 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
         // instead of minting a fresh one — unless a live connection already
         // represents that session (e.g. the user has the canceled child open
         // in a tab), which the dedup hands back instead. The broker must know
-        // which, because its failure teardown may only disconnect a connection
-        // this call actually created; and a reused connection must not take
+        // which, because it refuses the resume when the connection was reused
+        // (it neither drives nor tears down a connection it did not create);
+        // and a reused connection must not take
         // the parent's CLI run tag, or the run's policy would answer the cards
         // of a session a person is driving. `reused` is the dedup's own
         // verdict, so a connection appearing just before the spawn cannot slip

@@ -359,6 +359,12 @@ pub enum DelegationError {
     ChildUnknown(String),
     #[error("canceled: {reason}")]
     Canceled { reason: String },
+    /// Child session ended without a clean TurnComplete: its process exited,
+    /// crashed or errored out. Distinct from [`Self::Canceled`] (nobody asked
+    /// for it), so the parent is not told to blindly resume a failure that
+    /// will repeat. `detail` is the full reason, terminal error included.
+    #[error("{detail}")]
+    ChildExited { detail: String },
     #[error("parent session is gone")]
     ParentSessionGone,
 }
@@ -569,6 +575,7 @@ impl DelegationOutcome {
             DelegationError::ChildRejected => "child_rejected",
             DelegationError::ChildUnknown(_) => "child_unknown",
             DelegationError::Canceled { .. } => "canceled",
+            DelegationError::ChildExited { .. } => "child_exited",
             DelegationError::ParentSessionGone => "canceled",
         };
         DelegationOutcome::Err {
@@ -656,6 +663,12 @@ mod tests {
             (
                 DelegationError::ChildUnknown("whatever".into()),
                 "child_unknown",
+            ),
+            (
+                DelegationError::ChildExited {
+                    detail: "transport closed".into(),
+                },
+                "child_exited",
             ),
         ];
         for (err, expected) in cases {

@@ -13,13 +13,13 @@
 //! child is spawned and its first prompt is in flight — and `emit_completed`
 //! from every terminal path:
 //!
-//! 1. `complete_call` — happy path (kind=ok) and error completions
+//! 1. `complete_child_turn` — happy path (kind=ok) and error completions
 //!    (kind=err) propagated by the listener/lifecycle.
 //! 2. `cancel_by_external_handle` — MCP `notifications/cancelled`
 //!    routed from the companion drains the pending entry; emits
 //!    `Err{error_code: "canceled"}`.
 //! 3. `handle_request` completion-channel-dropped — emits `Err{error_code: "canceled"}`.
-//! 4. `cancel_by_child_connection` — emits `Err{error_code: "canceled"}` for
+//! 4. `cancel_by_child_connection` — emits `Err{error_code: "child_exited"}` for
 //!    every drained pending entry whose child matches.
 //! 5. `cancel_by_parent` — emits `Err{error_code: "canceled"}` for every
 //!    drained pending entry whose parent matches.

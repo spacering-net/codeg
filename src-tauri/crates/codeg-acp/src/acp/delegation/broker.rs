@@ -25,7 +25,7 @@
 //!    during setup / a cancel reached it mid-setup / setup itself failed).
 //! 6. Later, a terminal event resolves the task — migrating it `running` →
 //!    `completed` and tearing the child down:
-//!       - the lifecycle calling [`DelegationBroker::complete_call`] on
+//!       - the lifecycle calling [`DelegationBroker::complete_child_turn`] on
 //!         `TurnComplete` (happy path), or
 //!       - a cancel — MCP-side (`notifications/cancelled` →
 //!         [`DelegationBroker::cancel_by_external_handle`]), child-side
@@ -100,6 +100,14 @@ const DEFAULT_COMPLETED_CACHE_CAP_BYTES: usize = 512 * 1024 * 1024;
 /// (`DEFAULT_COMPLETED_CACHE_CAP_BYTES`), the newest result always fits and is
 /// never the eviction victim in `insert_completed`.
 const COMPLETED_TEXT_CAP: usize = 256 * 1024;
+
+/// How long the completed results of a conversation whose parent connection
+/// tore down stay readable by a reconnect of that same conversation.
+const ORPHAN_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Most torn-down ("orphaned") conversations whose completed results are kept
+/// at once; past it the one orphaned longest ago is dropped first.
+const MAX_ORPHANED_CONVERSATIONS: usize = 32;
 
 /// Cap on the `task_preview` carried by the `DelegationStarted` event and the
 /// parent-card meta writes. The full task text lives in the MCP call (and, on
@@ -281,6 +289,9 @@ struct RunningTask {
     child_connection_id: String,
     child_conversation_id: i32,
     parent_connection_id: String,
+    /// The parent's conversation when the task started. A later connection in
+    /// the same conversation owns the task too (see [`is_owner`]).
+    parent_conversation_id: Option<i32>,
     parent_tool_use_id: String,
     /// Target agent — surfaced in status reports.
     agent_type: AgentType,
@@ -328,12 +339,18 @@ struct SurfacedBlock {
 
 /// A terminal delegation result retained so `get_delegation_status` /
 /// `cancel_delegation` can answer after the lifecycle resolved the task.
-/// Parent-scoped, FIFO-evicted once the parent's retained result text exceeds
-/// `PendingInner::completed_cap_bytes`, and dropped wholesale when the parent
-/// connection tears down.
+/// Owner-scoped ([`OwnerKey`]), FIFO-evicted once the owner's retained result
+/// text exceeds `PendingInner::completed_cap_bytes`. On parent connection
+/// teardown a connection-scoped entry is dropped; a conversation-scoped one
+/// is kept for a reconnect of that conversation (bounded by [`ORPHAN_TTL`]
+/// and [`MAX_ORPHANED_CONVERSATIONS`]).
 #[derive(Clone)]
 struct CompletedTask {
+    /// The connection currently owning the entry: the one that ran the task,
+    /// or a later connection of the same conversation that adopted it after
+    /// the owner tore down.
     parent_connection_id: String,
+    parent_conversation_id: Option<i32>,
     child_conversation_id: i32,
     agent_type: AgentType,
     assistant: Option<AssistantRef>,
@@ -349,6 +366,45 @@ struct CompletedTask {
     /// byte valve like `message`). `None` when the child called no tool or
     /// finished on a path that never saw its session.
     progress: Option<DelegationProgress>,
+}
+
+impl CompletedTask {
+    fn owner_key(&self) -> OwnerKey {
+        OwnerKey::of(&self.parent_connection_id, self.parent_conversation_id)
+    }
+}
+
+/// Owner of completed results for the byte valve and teardown: the parent
+/// conversation when known (it survives a reconnect), else the connection.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OwnerKey {
+    Conversation(i32),
+    Connection(String),
+}
+
+impl OwnerKey {
+    fn of(parent_connection_id: &str, parent_conversation_id: Option<i32>) -> Self {
+        match parent_conversation_id {
+            Some(id) => Self::Conversation(id),
+            None => Self::Connection(parent_connection_id.to_string()),
+        }
+    }
+}
+
+/// Whether a caller owns a running or completed task: the same parent
+/// connection, or the same parent conversation (a reconnect). Both caller ids
+/// come from the caller's token (the listener resolves the conversation from
+/// the token's connection), never from tool arguments, so a conversation
+/// match cannot be forged. A caller with no conversation matches only by
+/// connection.
+fn is_owner(
+    owner_connection_id: &str,
+    owner_conversation_id: Option<i32>,
+    caller_connection_id: &str,
+    caller_conversation_id: Option<i32>,
+) -> bool {
+    owner_connection_id == caller_connection_id
+        || (owner_conversation_id.is_some() && owner_conversation_id == caller_conversation_id)
 }
 
 #[derive(Default)]
@@ -369,9 +425,9 @@ struct PendingCalls {
 /// Both CHILD-terminal pre-park resolvers are covered, because either can win
 /// the race against the parent `write_meta` await between `send_prompt` and the
 /// park:
-///   * `complete_call` — a fast/empty turn's `TurnComplete` (the prompt is only
+///   * `complete_child_turn` — a fast/empty turn's `TurnComplete` (the prompt is only
 ///     *enqueued* by `send_prompt`; the child loop emits `TurnComplete`
-///     independently). Keyed by `call_id`.
+///     independently). Keyed by `child_connection_id`.
 ///   * `cancel_by_child_connection` — a freshly-spawned child connection dying
 ///     before its first prompt is answered. Keyed by `child_connection_id`.
 ///
@@ -396,20 +452,33 @@ struct PendingInner {
     /// task as neither running nor completed.
     running: HashMap<String, RunningTask>,
     /// Terminal results retained for `get_delegation_status` / `cancel_delegation`,
-    /// keyed by `task_id`. Bounded by the per-parent byte valve
+    /// keyed by `task_id`. Bounded by the per-owner byte valve
     /// (`completed_cap_bytes` over `completed_bytes`, FIFO-evicted via
-    /// `completed_order`) and dropped per-parent on connection teardown.
+    /// `completed_order`); on connection teardown connection-scoped entries
+    /// are dropped and conversation-scoped ones become `orphaned`.
     /// Evicted/unknown tasks fall back to the DB status lookup.
     completed: HashMap<String, CompletedTask>,
-    /// Per-parent FIFO index over `completed` for byte-valve eviction and
-    /// per-parent teardown. Keyed by `parent_connection_id`; each deque holds
-    /// that parent's completed `task_id`s oldest-first.
-    completed_order: HashMap<String, VecDeque<String>>,
-    /// Per-parent running total of retained completed result-text bytes (the
+    /// Per-owner FIFO index over `completed` for byte-valve eviction and
+    /// teardown. Each deque holds that owner's completed `task_id`s
+    /// oldest-first.
+    completed_order: HashMap<OwnerKey, VecDeque<String>>,
+    /// Per-owner running total of retained completed result-text bytes (the
     /// `CompletedTask::text` lengths). Drives the `completed_cap_bytes` valve in
-    /// `insert_completed`; kept in sync on insert/evict and cleared per-parent
-    /// on teardown.
-    completed_bytes: HashMap<String, usize>,
+    /// `insert_completed`; kept in sync on insert/evict and cleared with the
+    /// owner's entries.
+    completed_bytes: HashMap<OwnerKey, usize>,
+    /// Parent connections that tore down, with the moment they did. A
+    /// completed result owned by one of them is ORPHANED: still readable by a
+    /// later connection of the same conversation (which adopts it) until
+    /// [`ORPHAN_TTL`] passes or more than [`MAX_ORPHANED_CONVERSATIONS`]
+    /// conversations hold orphans. A torn-down connection never adopts.
+    /// Pruned lazily on teardown, insert and conversation-scoped access.
+    dead_connections: HashMap<String, Instant>,
+    /// Conversations that are delegation children (recorded when a delegation
+    /// or resume registers its child). Their orphans are results only a resume
+    /// of that child could read, so the orphan cap drops them before any other
+    /// conversation's. Grows by one id per delegation for the process lifetime.
+    child_conversations: HashSet<i32>,
     /// Per-parent byte budget for retained completed result text. `0` =
     /// unlimited (no eviction). Seeded by `set_config` from the live
     /// `DelegationConfig` (default until then: `0`, but `set_config` always runs
@@ -432,7 +501,7 @@ struct PendingInner {
     /// Cancel reasons captured by a child failure that beat registration (gated
     /// by `setups`), keyed by `child_connection_id`. The value pairs the `seq`
     /// arrival stamp (for the park's first-terminal-wins ordering against a
-    /// racing parent cancel) with the pre-computed `Canceled { reason }` text
+    /// racing parent cancel) with the pre-computed `ChildExited { detail }` text
     /// (same wording the parked `cancel_by_child_connection` path produces);
     /// `handle_request` rebuilds the full outcome at park with the real
     /// `child_conversation_id` (which the resolver, finding no entry, lacked).
@@ -510,17 +579,23 @@ impl PendingInner {
             .any(|child| child == child_connection_id)
     }
 
-    /// Buffer a completion for a still-reserved delegation, stamped with the
-    /// current arrival clock so the park can order it against a racing parent
-    /// cancel. No-op when the `call_id` isn't reserved (already resolved by
-    /// another terminal path), so the buffer only ever holds genuine
-    /// pre-registration races.
-    fn buffer_early_complete(&mut self, call_id: &str, outcome: DelegationOutcome) {
-        if self.setups.contains_key(call_id) {
-            let stamp = self.tick();
-            self.early_completes
-                .insert(call_id.to_string(), (stamp, outcome));
-        }
+    /// Buffer a child's completion for the delegation reserved on that child
+    /// connection, stamped with the current arrival clock so the park can
+    /// order it against a racing parent cancel. No-op when no setup is
+    /// reserved on this child (already resolved by another terminal path, or
+    /// a replaced child of a resumed task), so the buffer only ever holds
+    /// genuine pre-registration races.
+    fn buffer_early_complete(&mut self, child_connection_id: &str, outcome: DelegationOutcome) {
+        let Some(call_id) = self
+            .setups
+            .iter()
+            .find(|(_, child)| *child == child_connection_id)
+            .map(|(call_id, _)| call_id.clone())
+        else {
+            return;
+        };
+        let stamp = self.tick();
+        self.early_completes.insert(call_id, (stamp, outcome));
     }
 
     /// Buffer a child failure for a still-reserved delegation, stamped with the
@@ -630,15 +705,30 @@ impl PendingInner {
     /// this insert under one lock, then notifies long-poll waiters AFTER
     /// releasing the lock.
     fn insert_completed(&mut self, call_id: &str, task: CompletedTask) {
-        let parent = task.parent_connection_id.clone();
+        self.insert_completed_at(call_id, task, Instant::now());
+    }
+
+    /// [`Self::insert_completed`] with an explicit clock. Expired orphans are
+    /// pruned first so they cannot be revived; a live owner then adopts its
+    /// conversation's orphans. An insert from a torn-down connection (a setup
+    /// that was in flight at teardown) lands as an orphan stamped with that
+    /// teardown, so the TTL and the orphan cap apply to it. The setup already
+    /// left `inflight` when it records, so the prune is told to remember the
+    /// inserting connection: forgetting it here would make it look live.
+    fn insert_completed_at(&mut self, call_id: &str, task: CompletedTask, now: Instant) {
+        self.prune_orphans(now, Some(&task.parent_connection_id));
+        if let Some(conversation) = task.parent_conversation_id {
+            self.adopt_orphans(conversation, &task.parent_connection_id);
+        }
+        let owner = task.owner_key();
         let task_bytes = task.text.as_ref().map_or(0, |t| t.len());
         self.completed.insert(call_id.to_string(), task);
-        *self.completed_bytes.entry(parent.clone()).or_insert(0) += task_bytes;
+        *self.completed_bytes.entry(owner.clone()).or_insert(0) += task_bytes;
         self.completed_order
-            .entry(parent.clone())
+            .entry(owner.clone())
             .or_default()
             .push_back(call_id.to_string());
-        self.evict_completed_over_cap(&parent);
+        self.evict_completed_over_cap(&owner);
     }
 
     /// Evict `parent`'s OLDEST completed results until its retained result-text
@@ -647,44 +737,41 @@ impl PendingInner {
     /// session). The newest entry is never evicted: a single result is capped at
     /// [`COMPLETED_TEXT_CAP`] (256 KiB), far below any MB-scale budget, so the
     /// LLM's immediate `get_delegation_status` always hits.
-    fn evict_completed_over_cap(&mut self, parent: &str) {
+    fn evict_completed_over_cap(&mut self, parent: &OwnerKey) {
         let cap = self.completed_cap_bytes;
         if cap == 0 {
             return;
         }
-        loop {
-            if self.completed_bytes.get(parent).copied().unwrap_or(0) <= cap {
-                break;
-            }
-            let evicted = match self.completed_order.get_mut(parent) {
-                Some(order) if order.len() > 1 => order.pop_front(),
+        while self.completed_bytes.get(parent).copied().unwrap_or(0) > cap {
+            let victim = match self.completed_order.get(parent) {
+                Some(order) if order.len() > 1 => order.front().cloned(),
                 _ => None,
             };
-            let Some(evicted) = evicted else {
+            let Some(victim) = victim else {
                 break;
             };
-            if let Some(removed) = self.completed.remove(&evicted) {
-                let freed = removed.text.as_ref().map_or(0, |t| t.len());
-                if let Some(slot) = self.completed_bytes.get_mut(parent) {
-                    *slot = slot.saturating_sub(freed);
-                }
-            }
+            self.remove_completed(&victim);
         }
     }
 
-    /// Remove one completed entry WITH its byte / FIFO-order bookkeeping.
-    /// Used by `resume_delegation` when it re-registers a canceled task as
+    /// Remove one completed entry WITH its byte / FIFO-order bookkeeping,
+    /// forgetting the owner key once it holds nothing. Used by eviction, orphan
+    /// pruning and `resume_delegation` (which re-registers a canceled task as
     /// running again: a plain `completed.remove` would leave the id in
-    /// `completed_order` (a later re-terminal would then double-push it) and
-    /// leave its bytes counted against the parent's cap forever.
+    /// `completed_order` and its bytes counted against the owner's cap).
     fn remove_completed(&mut self, call_id: &str) -> Option<CompletedTask> {
         let removed = self.completed.remove(call_id)?;
         let freed = removed.text.as_ref().map_or(0, |t| t.len());
-        if let Some(slot) = self.completed_bytes.get_mut(&removed.parent_connection_id) {
+        let owner = removed.owner_key();
+        if let Some(slot) = self.completed_bytes.get_mut(&owner) {
             *slot = slot.saturating_sub(freed);
         }
-        if let Some(order) = self.completed_order.get_mut(&removed.parent_connection_id) {
+        if let Some(order) = self.completed_order.get_mut(&owner) {
             order.retain(|id| id != call_id);
+            if order.is_empty() {
+                self.completed_order.remove(&owner);
+                self.completed_bytes.remove(&owner);
+            }
         }
         Some(removed)
     }
@@ -698,23 +785,149 @@ impl PendingInner {
         if self.completed_cap_bytes == 0 {
             return;
         }
-        let parents: Vec<String> = self.completed_bytes.keys().cloned().collect();
+        let parents: Vec<OwnerKey> = self.completed_bytes.keys().cloned().collect();
         for parent in parents {
             self.evict_completed_over_cap(&parent);
         }
     }
 
-    /// Forget every completed result for a parent. Called on connection
-    /// teardown (the parent is gone — nothing left to query). A turn cancel
+    /// Parent connection teardown. Results with no conversation are dropped
+    /// (nothing could ever claim them again). The connection is remembered as
+    /// torn down, which orphans the conversation results it owned: a reconnect
+    /// of the same conversation still reads them, until [`ORPHAN_TTL`] or the
+    /// [`MAX_ORPHANED_CONVERSATIONS`] cap drops them. A turn cancel
     /// deliberately does NOT call this: the connection stays alive and the LLM
     /// may still query its just-canceled tasks.
-    fn drop_completed_for_parent(&mut self, parent_connection_id: &str) {
-        self.completed_bytes.remove(parent_connection_id);
-        if let Some(ids) = self.completed_order.remove(parent_connection_id) {
+    fn drop_completed_for_parent(&mut self, parent_connection_id: &str, now: Instant) {
+        let owner = OwnerKey::Connection(parent_connection_id.to_string());
+        self.completed_bytes.remove(&owner);
+        if let Some(ids) = self.completed_order.remove(&owner) {
             for id in ids {
                 self.completed.remove(&id);
             }
         }
+        self.dead_connections
+            .entry(parent_connection_id.to_string())
+            .or_insert(now);
+        self.prune_orphans(now, None);
+    }
+
+    /// A caller of `conversation` (resolved from its token) touched the
+    /// completed-cache: drop expired orphans first so they cannot be revived,
+    /// then hand the conversation's orphans to the caller if it is live.
+    fn claim_conversation(
+        &mut self,
+        caller_connection_id: &str,
+        conversation: Option<i32>,
+        now: Instant,
+    ) {
+        self.prune_orphans(now, None);
+        if let Some(conversation) = conversation {
+            self.adopt_orphans(conversation, caller_connection_id);
+        }
+    }
+
+    /// Make the live `connection_id` the owner of `conversation`'s ORPHANED
+    /// results (owned by a torn-down connection), so its own teardown orphans
+    /// them again. Results owned by another live connection stay with it, and
+    /// a torn-down connection adopts nothing.
+    fn adopt_orphans(&mut self, conversation: i32, connection_id: &str) {
+        if self.dead_connections.contains_key(connection_id) {
+            return;
+        }
+        let Some(ids) = self
+            .completed_order
+            .get(&OwnerKey::Conversation(conversation))
+        else {
+            return;
+        };
+        for id in ids {
+            if let Some(task) = self.completed.get_mut(id) {
+                if self
+                    .dead_connections
+                    .contains_key(&task.parent_connection_id)
+                {
+                    task.parent_connection_id = connection_id.to_string();
+                }
+            }
+        }
+    }
+
+    /// Conversations holding orphaned results, each with its most recent
+    /// orphaning (the teardown of the connection owning the result).
+    fn orphaned_conversations(&self) -> HashMap<i32, Instant> {
+        let mut out: HashMap<i32, Instant> = HashMap::new();
+        for task in self.completed.values() {
+            let (Some(conversation), Some(at)) = (
+                task.parent_conversation_id,
+                self.dead_connections.get(&task.parent_connection_id),
+            ) else {
+                continue;
+            };
+            let slot = out.entry(conversation).or_insert(*at);
+            *slot = (*slot).max(*at);
+        }
+        out
+    }
+
+    /// Drop orphaned results past [`ORPHAN_TTL`], then, while more than
+    /// [`MAX_ORPHANED_CONVERSATIONS`] hold any, the orphans of delegation-child
+    /// conversations and then of the rest, each orphaned longest ago first (so
+    /// nested children finishing cannot evict a user conversation's unread
+    /// results), then forget torn-down connections past the TTL with no setup
+    /// left in flight (nothing of theirs can be inserted any more), except
+    /// `keep`. Linear in the completed-cache; a no-op while no connection has
+    /// torn down.
+    fn prune_orphans(&mut self, now: Instant, keep: Option<&str>) {
+        if self.dead_connections.is_empty() {
+            return;
+        }
+        let expired = |at: &Instant| now.saturating_duration_since(*at) >= ORPHAN_TTL;
+        let mut victims: Vec<String> = self
+            .completed
+            .iter()
+            .filter(|(_, task)| {
+                self.dead_connections
+                    .get(&task.parent_connection_id)
+                    .is_some_and(expired)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut orphaned: Vec<(i32, Instant)> = self.orphaned_conversations().into_iter().collect();
+        if orphaned.len() > MAX_ORPHANED_CONVERSATIONS {
+            orphaned.sort_by_key(|(conversation, at)| {
+                (
+                    !self.child_conversations.contains(conversation),
+                    *at,
+                    *conversation,
+                )
+            });
+            let excess = orphaned.len() - MAX_ORPHANED_CONVERSATIONS;
+            let evicted: HashSet<i32> = orphaned[..excess].iter().map(|(c, _)| *c).collect();
+            victims.extend(
+                self.completed
+                    .iter()
+                    .filter(|(_, task)| {
+                        self.dead_connections
+                            .contains_key(&task.parent_connection_id)
+                            && task
+                                .parent_conversation_id
+                                .is_some_and(|c| evicted.contains(&c))
+                    })
+                    .map(|(id, _)| id.clone()),
+            );
+        }
+        for id in victims {
+            self.remove_completed(&id);
+        }
+        let in_flight: HashSet<&str> = self
+            .inflight
+            .values()
+            .map(|setup| setup.parent_connection_id.as_str())
+            .collect();
+        self.dead_connections.retain(|conn, at| {
+            !expired(at) || in_flight.contains(conn.as_str()) || keep == Some(conn.as_str())
+        });
     }
 }
 
@@ -751,8 +964,9 @@ fn truncate_on_char_boundary(s: &str, cap: usize) -> String {
 }
 
 /// Derive the completed-cache fields (status / text / error_code / message)
-/// from a resolved [`DelegationOutcome`]. `Canceled`-coded errors map to
-/// [`TaskStatus::Canceled`]; every other error maps to [`TaskStatus::Failed`].
+/// from a resolved [`DelegationOutcome`]. `canceled`- and `child_exited`-coded
+/// errors map to [`TaskStatus::Canceled`] (both are resumable); every other
+/// error maps to [`TaskStatus::Failed`].
 fn terminal_fields(
     outcome: &DelegationOutcome,
 ) -> (TaskStatus, Option<String>, Option<String>, Option<String>) {
@@ -764,7 +978,7 @@ fn terminal_fields(
             None,
         ),
         DelegationOutcome::Err { code, message, .. } => {
-            let status = if code == "canceled" {
+            let status = if code == "canceled" || code == "child_exited" {
                 TaskStatus::Canceled
             } else {
                 TaskStatus::Failed
@@ -777,6 +991,7 @@ fn terminal_fields(
 /// Build a [`CompletedTask`] from a resolved outcome for the completed-cache.
 fn build_completed(
     parent_connection_id: &str,
+    parent_conversation_id: Option<i32>,
     child_conversation_id: i32,
     agent_type: AgentType,
     assistant: Option<&AssistantRef>,
@@ -786,6 +1001,7 @@ fn build_completed(
     let (status, text, error_code, message) = terminal_fields(outcome);
     CompletedTask {
         parent_connection_id: parent_connection_id.to_string(),
+        parent_conversation_id,
         child_conversation_id,
         agent_type,
         assistant: assistant.cloned(),
@@ -809,6 +1025,8 @@ fn canceled_outcome(child_conversation_id: i32, reason: &str) -> DelegationOutco
 }
 
 /// Remove `keys` from `running`, recording each as a `Canceled` completed entry
+/// carrying `err` ([`DelegationError::Canceled`], or
+/// [`DelegationError::ChildExited`] for a child that died)
 /// (so a `get_delegation_status` still answers) and returning the drained tasks
 /// — each paired with the `duration_ms` captured at this drain point — for I/O
 /// teardown. MUST be called with the pending lock held so the running →
@@ -822,17 +1040,19 @@ fn canceled_outcome(child_conversation_id: i32, reason: &str) -> DelegationOutco
 fn drain_and_record_canceled(
     inner: &mut PendingInner,
     keys: Vec<String>,
-    reason: &str,
+    err: &DelegationError,
 ) -> Vec<(RunningTask, u64)> {
     let mut out = Vec::with_capacity(keys.len());
     for k in keys {
         let task = inner.running.remove(&k).expect("key just observed");
-        let outcome = canceled_outcome(task.child_conversation_id, reason);
+        let outcome =
+            DelegationOutcome::from_err(err.clone(), Some(task.child_conversation_id));
         let duration_ms = task.started_at.elapsed().as_millis() as u64;
         inner.insert_completed(
             &k,
             build_completed(
                 &task.parent_connection_id,
+                task.parent_conversation_id,
                 task.child_conversation_id,
                 task.agent_type,
                 task.assistant.as_ref(),
@@ -868,7 +1088,12 @@ fn report_from_outcome(
     outcome: &DelegationOutcome,
     duration_ms: Option<u64>,
 ) -> DelegationTaskReport {
-    let (status, text, error_code, message) = terminal_fields(outcome);
+    let (status, text, error_code, mut message) = terminal_fields(outcome);
+    // A child that died during setup answers the call right here, so it gets
+    // the same hint as its later status read.
+    if error_code.as_deref() == Some("child_exited") {
+        message = Some(with_child_exit_hint(message.as_deref()));
+    }
     let child_conversation_id = match outcome {
         DelegationOutcome::Ok(ok) => Some(ok.child_conversation_id),
         DelegationOutcome::Err {
@@ -967,6 +1192,14 @@ const RESUME_REASON_CAP: usize = 2 * 1024;
 /// Distinct from the task's own status so the caller can tell "this task is
 /// completed" (status) from "and that is why it was not resumed" (code).
 pub const NOT_RESUMABLE_CODE: &str = "not_resumable";
+
+/// Refusal reason when a canceled child session still has a live connection:
+/// either the user has it open in the app (resuming would take over their
+/// connection) or the cancel that ended it is still tearing it down.
+const CHILD_SESSION_OPEN: &str = "the child session still has a live connection: \
+                                  it is open in the app, or still shutting down \
+                                  after being canceled. Try again shortly, or close \
+                                  it in the app, then resume.";
 
 /// Build the fixed continuation prompt a resumed child receives. Deliberately
 /// NOT caller-controlled beyond the bounded `reason`: `resume_delegation`
@@ -1216,9 +1449,70 @@ fn with_resume_hint(message: Option<&str>) -> String {
     }
 }
 
+/// Note on a task whose child ended its turn while delegations it started
+/// (`task_ids`, non-empty) were still running: the child's teardown cancels
+/// them, and the parent would otherwise see only a plain result. Worded as
+/// "ending the turn cancels" rather than "were canceled": one may still finish
+/// on its own between this snapshot and the teardown.
+fn orphaned_children_note(task_ids: &[&str]) -> String {
+    let (count, verb, pronoun) = match task_ids.len() {
+        1 => ("1 background delegation".to_string(), "was", "it"),
+        n => (format!("{n} background delegations"), "were", "them"),
+    };
+    format!(
+        "This sub-agent ended its turn while {count} it started {verb} still running; \
+         ending the turn cancels {pronoun}: {}. Their partial changes may remain in the \
+         working tree.",
+        task_ids.join(", ")
+    )
+}
+
+/// Child terminal-error codes (the `[code]` prefix the lifecycle's
+/// `format_terminal_error` puts on a child's error, `code` being
+/// `AcpError::code()`) that fail the same way on every retry, so a
+/// `child_exited` report carrying one gets no resume hint.
+const NON_TRANSIENT_EXIT_CODES: &[&str] = &["[agent_auth_required]", "[auth_required]"];
+
+/// Opens the hint of a `child_exited` report that may be resumed.
+const CHILD_EXIT_HINT_LEAD: &str = "The child process exited unexpectedly";
+
+/// The hint of a `child_exited` report whose cause will not go away by itself.
+const CHILD_EXIT_FATAL_HINT: &str =
+    "This failure repeats on retry: do not retry it. Report the error.";
+
+/// `message` (a `child_exited` reason, see [`child_canceled_reason`]) with a
+/// hint on its own line: a conditional resume pointer, or none at all when the
+/// terminal error is one of [`NON_TRANSIENT_EXIT_CODES`].
+fn with_child_exit_hint(message: Option<&str>) -> String {
+    let message = message.unwrap_or_default();
+    let detail = message
+        .strip_prefix(CHILD_ENDED)
+        .and_then(|r| r.strip_prefix(": "))
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    let non_transient =
+        detail.is_some_and(|d| NON_TRANSIENT_EXIT_CODES.iter().any(|c| d.starts_with(c)));
+    let hint = if non_transient {
+        CHILD_EXIT_FATAL_HINT.to_string()
+    } else {
+        format!(
+            "{CHILD_EXIT_HINT_LEAD}{}. resume_delegation may continue it if the cause was \
+             transient; if it fails the same way, do not retry. Report the error.",
+            detail.map(|d| format!(" ({d})")).unwrap_or_default()
+        )
+    };
+    if message.is_empty() {
+        hint
+    } else {
+        format!("{message}\n{hint}")
+    }
+}
+
 /// Status report from a cached completed result.
 fn completed_report(task_id: &str, c: &CompletedTask) -> DelegationTaskReport {
-    let message = if c.status == TaskStatus::Canceled {
+    let message = if c.error_code.as_deref() == Some("child_exited") {
+        Some(with_child_exit_hint(c.message.as_deref()))
+    } else if c.status == TaskStatus::Canceled {
         Some(with_resume_hint(c.message.as_deref()))
     } else {
         c.message.clone()
@@ -1341,18 +1635,38 @@ enum StatusClass {
 /// held. Mirrors the single-task resolution order — completed cache (parent
 /// scoped) → running set (parent scoped) → not-in-memory — and yields a
 /// cross-parent hit as `unknown` so a task owned by another parent never leaks.
-fn classify_locked(inner: &PendingInner, parent_connection_id: &str, task_id: &str) -> StatusClass {
+/// Ownership is [`is_owner`]: same connection, or same parent conversation.
+fn classify_locked(
+    inner: &PendingInner,
+    parent_connection_id: &str,
+    parent_conversation_id: Option<i32>,
+    task_id: &str,
+) -> StatusClass {
     if let Some(c) = inner.completed.get(task_id) {
-        if c.parent_connection_id == parent_connection_id {
+        if is_owner(
+            &c.parent_connection_id,
+            c.parent_conversation_id,
+            parent_connection_id,
+            parent_conversation_id,
+        ) {
             return StatusClass::Settled(completed_report(task_id, c));
         }
         return StatusClass::Settled(unknown_report(task_id));
     }
     match inner.running.get(task_id) {
-        Some(r) if r.parent_connection_id == parent_connection_id => StatusClass::Running {
-            report: running_report(task_id, r),
-            child_connection_id: r.child_connection_id.clone(),
-        },
+        Some(r)
+            if is_owner(
+                &r.parent_connection_id,
+                r.parent_conversation_id,
+                parent_connection_id,
+                parent_conversation_id,
+            ) =>
+        {
+            StatusClass::Running {
+                report: running_report(task_id, r),
+                child_connection_id: r.child_connection_id.clone(),
+            }
+        }
         Some(_) => StatusClass::Settled(unknown_report(task_id)),
         None => StatusClass::NotInMemory,
     }
@@ -1380,12 +1694,21 @@ fn report_to_outcome(report: &DelegationTaskReport) -> DelegationOutcome {
                 .error_code
                 .clone()
                 .unwrap_or_else(|| "canceled".to_string()),
-            // The resume pointer is for the delegating agent, not part of
-            // the outcome this shim stands in for.
+            // The resume / child-exit hints are for the delegating agent, not
+            // part of the outcome this shim stands in for.
             message: report
                 .message
                 .as_deref()
-                .map(|m| m.strip_suffix(RESUME_HINT).map_or(m, |m| m.trim_end_matches('\n')))
+                .map(|m| {
+                    if let Some(head) = m.strip_suffix(RESUME_HINT) {
+                        head.trim_end_matches('\n')
+                    } else if let Some(head) = m.strip_suffix(CHILD_EXIT_FATAL_HINT) {
+                        head.trim_end_matches('\n')
+                    } else {
+                        m.rfind(&format!("\n{CHILD_EXIT_HINT_LEAD}"))
+                            .map_or(m, |i| &m[..i])
+                    }
+                })
                 .unwrap_or_default()
                 .to_string(),
             child_conversation_id: report.child_conversation_id,
@@ -1393,16 +1716,17 @@ fn report_to_outcome(report: &DelegationTaskReport) -> DelegationOutcome {
     }
 }
 
-/// Build the `Canceled { reason }` string for a child that ended without a
+/// Opens every [`child_canceled_reason`].
+const CHILD_ENDED: &str = "child session ended without TurnComplete";
+
+/// Build the `ChildExited { detail }` string for a child that ended without a
 /// clean `TurnComplete`, optionally stitching in the terminal `Error` detail.
 /// Shared by `cancel_by_child_connection` and `handle_request`'s early-terminal
 /// pickup so both surface the same wording.
 fn child_canceled_reason(terminal_error: Option<&str>) -> String {
     match terminal_error {
-        Some(detail) if !detail.trim().is_empty() => {
-            format!("child session ended without TurnComplete: {detail}")
-        }
-        _ => "child session ended without TurnComplete".to_string(),
+        Some(detail) if !detail.trim().is_empty() => format!("{CHILD_ENDED}: {detail}"),
+        _ => CHILD_ENDED.to_string(),
     }
 }
 
@@ -2576,7 +2900,7 @@ impl DelegationBroker {
     /// (claim/depth checks → spawn → send first prompt), registers the task in
     /// `running`, and returns a `Running` ack [`DelegationTaskReport`] WITHOUT
     /// waiting for the child to finish. The child resolves later via the
-    /// lifecycle → [`complete_call`] (or a cancel path), which migrates the task
+    /// lifecycle → [`complete_child_turn`] (or a cancel path), which migrates the task
     /// into `completed` and wakes any `get_delegation_status` long-poll.
     ///
     /// Returns a terminal report instead of a `Running` ack in three cases: the
@@ -2905,10 +3229,9 @@ impl DelegationBroker {
         // no-oping and stranding `rx.await`. There is no `.await` between this
         // reservation and `send_prompt` (so nothing the child does can be
         // observed before the reservation is in place); it's cleared at park or
-        // on the send-failure path. Reserving by `call_id` AND
-        // `child_connection_id` lets each resolver gate on the id it holds —
-        // `complete_call` the `call_id`, `cancel_by_child_connection` the
-        // `child_connection_id`.
+        // on the send-failure path. The reservation maps the `call_id` to the
+        // `child_connection_id` both child resolvers
+        // (`complete_child_turn`, `cancel_by_child_connection`) gate on.
         self.pending
             .inner
             .lock()
@@ -2991,7 +3314,7 @@ impl DelegationBroker {
         // everything a concurrent resolver may have recorded while we were
         // setting up:
         //   * a child terminal buffered against the reservation — a
-        //     `TurnComplete` via `complete_call` (keyed by `call_id`) OR a child
+        //     `TurnComplete` via `complete_child_turn` (keyed by connection) OR a child
         //     failure via `cancel_by_child_connection` (keyed by
         //     `child_connection_id`); either can race ahead of this park; or
         //   * a parent cancel that flagged this in-flight setup
@@ -3020,6 +3343,7 @@ impl DelegationBroker {
         let setup_duration_ms = started_at.elapsed().as_millis() as u64;
         let disposition = {
             let mut inner = self.pending.inner.lock().await;
+            inner.child_conversations.insert(child_conversation_id);
             // Each buffered child terminal carries (arrival_stamp, outcome).
             let child_terminal: Option<(u64, DelegationOutcome)> =
                 if let Some((stamp, outcome)) = inner.take_early_complete(&call_id) {
@@ -3031,7 +3355,7 @@ impl DelegationBroker {
                             (
                                 stamp,
                                 DelegationOutcome::from_err(
-                                    DelegationError::Canceled { reason },
+                                    DelegationError::ChildExited { detail: reason },
                                     Some(child_conversation_id),
                                 ),
                             )
@@ -3049,6 +3373,7 @@ impl DelegationBroker {
                     &call_id,
                     build_completed(
                         &req.parent_connection_id,
+                        Some(req.parent_conversation_id),
                         child_conversation_id,
                         req.agent_type,
                         identity.as_ref(),
@@ -3098,6 +3423,7 @@ impl DelegationBroker {
                             child_connection_id: child_connection_id.clone(),
                             child_conversation_id,
                             parent_connection_id: req.parent_connection_id.clone(),
+                            parent_conversation_id: Some(req.parent_conversation_id),
                             parent_tool_use_id: req.parent_tool_use_id.clone(),
                             agent_type: req.agent_type,
                             assistant: identity.clone(),
@@ -3210,6 +3536,7 @@ impl DelegationBroker {
                             &call_id,
                             build_completed(
                                 &req.parent_connection_id,
+                                Some(req.parent_conversation_id),
                                 child_conversation_id,
                                 req.agent_type,
                                 identity.as_ref(),
@@ -3265,91 +3592,134 @@ impl DelegationBroker {
         }
 
         // Registered and running in the background — return the ack. The child
-        // resolves later via the lifecycle → `complete_call` (or a cancel path).
+        // resolves later via the lifecycle → `complete_child_turn` (or a cancel path).
         running_ack(call_id, child_conversation_id, req.agent_type)
     }
 
-    /// Called by the child-session lifecycle subscriber on `TurnComplete`
-    /// (success path) or by error mappers (failure path).
+    /// Called by the child-session lifecycle subscriber when the child
+    /// connection `child_connection_id` ends a prompt turn with `outcome`.
+    ///
+    /// Only the task this connection is currently running is resolved: a
+    /// resumed task keeps its `call_id` but runs on a new child connection, so
+    /// a late `TurnComplete` from the replaced child must not end the resumed
+    /// run. A connection running no task (a plain conversation, or a child
+    /// whose task already resolved) is a no-op, so the call is idempotent.
     ///
     /// Migrates the task from `running` into `completed` (atomically, under one
     /// lock) and then finalizes (terminal meta + `DelegationCompleted` event +
     /// child teardown) and wakes any `get_delegation_status` long-poll.
     ///
-    /// If no entry is in `running` under `call_id`, the outcome is buffered for
-    /// a racing `start_delegation` to drain at registration — but ONLY while the
-    /// delegation is still reserved (mid-setup). This closes the window where a
-    /// fast/empty turn's `TurnComplete` propagates through the lifecycle while
-    /// `start_delegation` is still between `send_prompt` and the `running`
-    /// insert: the prompt is only *enqueued* by `send_prompt`, and the child
-    /// loop emits `TurnComplete` independently, so a completion CAN beat it. When
-    /// the `call_id` is no longer reserved the call was already resolved by
-    /// another terminal path, so the buffer is skipped (silent no-op).
-    pub async fn complete_call(&self, call_id: &str, outcome: DelegationOutcome) {
+    /// If this connection runs no entry in `running`, the outcome is buffered
+    /// for a racing `start_delegation` to drain at registration — but ONLY while
+    /// a delegation is still reserved (mid-setup) on this connection. This
+    /// closes the window where a fast/empty turn's `TurnComplete` propagates
+    /// through the lifecycle while `start_delegation` is still between
+    /// `send_prompt` and the `running` insert: the prompt is only *enqueued* by
+    /// `send_prompt`, and the child loop emits `TurnComplete` independently, so
+    /// a completion CAN beat it.
+    pub async fn complete_child_turn(&self, child_connection_id: &str, outcome: DelegationOutcome) {
+        let call_id = {
+            let mut inner = self.pending.inner.lock().await;
+            let running = inner
+                .running
+                .iter()
+                .find(|(_, task)| task.child_connection_id == child_connection_id)
+                .map(|(call_id, _)| call_id.clone());
+            match running {
+                Some(call_id) => call_id,
+                None => {
+                    inner.buffer_early_complete(child_connection_id, outcome);
+                    return;
+                }
+            }
+        };
         // What the child got through, for the finished report. Read with the
         // pending lock released — the child's `SessionState` lock never nests
         // inside it (see the live-reply lock-ordering note) — and before the
         // teardown below takes the child down. Its turn's tool calls are
         // already cleared by now, so this is the tally its `TurnComplete` kept.
+        let progress = self.live_reply_lookup.progress(child_connection_id).await;
+        let (task, duration_ms) = {
+            let mut inner = self.pending.inner.lock().await;
+            // Re-checked: the task may have resolved, and even been resumed on
+            // another child, while the lock was released.
+            let still_ours = inner
+                .running
+                .get(&call_id)
+                .is_some_and(|task| task.child_connection_id == child_connection_id);
+            let Some(task) = still_ours.then(|| inner.running.remove(&call_id)).flatten() else {
+                inner.buffer_early_complete(child_connection_id, outcome);
+                return;
+            };
+            // Atomic running → completed so a concurrent status query
+            // never sees the task as neither running nor completed.
+            let duration_ms = task.started_at.elapsed().as_millis() as u64;
+            let mut completed = build_completed(
+                &task.parent_connection_id,
+                task.parent_conversation_id,
+                task.child_conversation_id,
+                task.agent_type,
+                task.assistant.as_ref(),
+                duration_ms,
+                &outcome,
+            );
+            completed.progress = progress;
+            // The teardown below disconnects the child, and its connection
+            // cleanup cancels every delegation it still runs. Say so instead
+            // of letting those grandchildren vanish behind a plain result.
+            let mut orphaned: Vec<&str> = inner
+                .running
+                .iter()
+                .filter(|(_, t)| t.parent_connection_id == child_connection_id)
+                .map(|(id, _)| id.as_str())
+                .collect();
+            orphaned.sort_unstable();
+            if !orphaned.is_empty() {
+                let note = orphaned_children_note(&orphaned);
+                completed.message = Some(match completed.message.take() {
+                    Some(m) if !m.is_empty() => format!("{m}\n{note}"),
+                    _ => note,
+                });
+            }
+            inner.insert_completed(&call_id, completed);
+            (task, duration_ms)
+        };
+        self.finalize_delegation(
+            &task.parent_connection_id,
+            &task.parent_tool_use_id,
+            &task.child_connection_id,
+            task.child_conversation_id,
+            task.agent_type,
+            task.assistant.as_ref(),
+            duration_ms,
+            &outcome,
+            &task.task_preview,
+            &task.task_id,
+        )
+        .await;
+        self.result_notify.notify_waiters();
+    }
+
+    /// Test-only: resolve the task `call_id` as its current child connection
+    /// would, through [`Self::complete_child_turn`].
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn complete_call(&self, call_id: &str, outcome: DelegationOutcome) {
         let child_connection_id = {
             let inner = self.pending.inner.lock().await;
             inner
                 .running
                 .get(call_id)
                 .map(|task| task.child_connection_id.clone())
+                .or_else(|| inner.setups.get(call_id).cloned())
         };
-        let progress = match &child_connection_id {
-            Some(child) => self.live_reply_lookup.progress(child).await,
-            None => None,
-        };
-        let task = {
-            let mut inner = self.pending.inner.lock().await;
-            match inner.running.remove(call_id) {
-                Some(task) => {
-                    // Atomic running → completed so a concurrent status query
-                    // never sees the task as neither running nor completed.
-                    let duration_ms = task.started_at.elapsed().as_millis() as u64;
-                    let mut completed = build_completed(
-                        &task.parent_connection_id,
-                        task.child_conversation_id,
-                        task.agent_type,
-                        task.assistant.as_ref(),
-                        duration_ms,
-                        &outcome,
-                    );
-                    completed.progress = progress;
-                    inner.insert_completed(call_id, completed);
-                    Some((task, duration_ms))
-                }
-                None => {
-                    // Buffer for the racing `start_delegation` to drain iff still
-                    // reserved (mid-setup); a no-op otherwise, so the clone only
-                    // materializes on the genuine pre-registration race.
-                    inner.buffer_early_complete(call_id, outcome.clone());
-                    None
-                }
-            }
-        };
-        if let Some((task, duration_ms)) = task {
-            self.finalize_delegation(
-                &task.parent_connection_id,
-                &task.parent_tool_use_id,
-                &task.child_connection_id,
-                task.child_conversation_id,
-                task.agent_type,
-                task.assistant.as_ref(),
-                duration_ms,
-                &outcome,
-                &task.task_preview,
-                &task.task_id,
-            )
-            .await;
-            self.result_notify.notify_waiters();
+        if let Some(child_connection_id) = child_connection_id {
+            self.complete_child_turn(&child_connection_id, outcome)
+                .await;
         }
     }
 
     /// Write the terminal meta, emit `DelegationCompleted`, and tear down the
-    /// child for a resolved delegation. Shared by `complete_call` and
+    /// child for a resolved delegation. Shared by `complete_child_turn` and
     /// `start_delegation`'s early-terminal pickup. Mirrors the resolution onto
     /// the parent's `delegate_to_agent` ToolCallState meta (including a bounded
     /// `text_preview` on the completed path so a post-refresh snapshot renders
@@ -3537,7 +3907,7 @@ impl DelegationBroker {
                 .filter(|(_, v)| v.external_handle.as_deref() == Some(external_handle))
                 .map(|(k, _)| k.clone())
                 .collect();
-            drain_and_record_canceled(&mut inner, keys, &reason)
+            drain_and_record_canceled(&mut inner, keys, &DelegationError::Canceled { reason })
         };
         if drained.is_empty() {
             // Race: the cancel beat the handle's `running` registration. Buffer
@@ -3549,13 +3919,15 @@ impl DelegationBroker {
         }
         for (task, duration_ms) in drained {
             // A turn is in flight, so cancel + disconnect.
-            self.teardown_canceled_child(&task, duration_ms, true).await;
+            self.teardown_canceled_child(&task, duration_ms, true, "canceled")
+                .await;
         }
         self.result_notify.notify_waiters();
     }
 
     /// Resolve the pending delegation whose child matches
-    /// `child_connection_id` with a `canceled` outcome. Used when a child
+    /// `child_connection_id` with a `child_exited` outcome (status `Canceled`,
+    /// so it stays resumable). Used when a child
     /// session disconnects or errors out without firing a clean
     /// TurnComplete — the parent's `tool_use_id` shouldn't dangle.
     /// No-op when no matching entry exists.
@@ -3563,7 +3935,7 @@ impl DelegationBroker {
     /// `terminal_error` carries the child connection's last `AcpEvent::Error`
     /// detail when the lifecycle worker is dispatching off an `Error` event
     /// (vs. a bare `Disconnected`). When present, it gets appended to the
-    /// `Canceled { reason }` string so the parent agent's tool-call result
+    /// `ChildExited { detail }` string so the parent agent's tool-call result
     /// surfaces the real cause (e.g. "Authentication required",
     /// "transport closed") instead of the opaque default. Falls back to
     /// the default reason when `None`.
@@ -3594,13 +3966,18 @@ impl DelegationBroker {
                 );
                 Vec::new()
             } else {
-                drain_and_record_canceled(&mut inner, keys, &reason)
+                drain_and_record_canceled(
+                    &mut inner,
+                    keys,
+                    &DelegationError::ChildExited { detail: reason },
+                )
             }
         };
         for (task, duration_ms) in drained {
             // The child already disconnected/errored — disconnect-only teardown
             // (no spawner `cancel`, there's no live turn to interrupt).
-            self.teardown_canceled_child(&task, duration_ms, false).await;
+            self.teardown_canceled_child(&task, duration_ms, false, "child_exited")
+                .await;
         }
         self.result_notify.notify_waiters();
     }
@@ -3697,8 +4074,9 @@ impl DelegationBroker {
     /// `keep_consumed` also governs the completed-cache: a **live-parent** cancel
     /// (`true`) records each drained task as `Canceled` so the still-alive
     /// connection's LLM can still query it; a **connection teardown** (`false`)
-    /// drops the parent's whole completed-cache instead — the parent is gone, so
-    /// nothing will query it.
+    /// records nothing and releases the parent's completed-cache instead: results
+    /// with no conversation are dropped, results of a conversation are kept for
+    /// a reconnect of that conversation (see `drop_completed_for_parent`).
     async fn drain_for_parent_cancel(
         &self,
         parent_connection_id: &str,
@@ -3727,12 +4105,20 @@ impl DelegationBroker {
             if keep_consumed {
                 // Live-parent cancel: connection stays alive → keep each
                 // canceled result queryable.
-                drain_and_record_canceled(&mut inner, keys, "parent canceled")
+                drain_and_record_canceled(
+                    &mut inner,
+                    keys,
+                    &DelegationError::Canceled {
+                        reason: "parent canceled".into(),
+                    },
+                )
             } else {
-                // Connection teardown: just remove the running tasks and drop the
-                // whole completed-cache for this parent. No completed entry to
-                // match, but still capture the elapsed once (at drain time) so
-                // the teardown meta doesn't recompute it later.
+                // Connection teardown: just remove the running tasks and release
+                // this parent's completed-cache (connection-scoped results are
+                // dropped, conversation-scoped ones are orphaned for a
+                // reconnect). No completed entry to match, but still capture
+                // the elapsed once (at drain time) so the teardown meta doesn't
+                // recompute it later.
                 let drained: Vec<(RunningTask, u64)> = keys
                     .into_iter()
                     .map(|k| {
@@ -3741,7 +4127,7 @@ impl DelegationBroker {
                         (task, duration_ms)
                     })
                     .collect();
-                inner.drop_completed_for_parent(parent_connection_id);
+                inner.drop_completed_for_parent(parent_connection_id, Instant::now());
                 drained
             }
         };
@@ -3758,11 +4144,12 @@ impl DelegationBroker {
     async fn finalize_parent_cancel(&self, drained: Vec<(RunningTask, u64)>) {
         for (task, duration_ms) in drained {
             // A turn was in flight → cancel + disconnect.
-            self.teardown_canceled_child(&task, duration_ms, true).await;
+            self.teardown_canceled_child(&task, duration_ms, true, "canceled")
+                .await;
         }
     }
 
-    /// Shared canceled-child teardown: best-effort `failed`/`canceled` meta
+    /// Shared canceled-child teardown: best-effort `failed`/`<error_code>` meta
     /// patch (so a parent-side snapshot post-cancel shows the delegation as
     /// canceled rather than stuck on "running"), a `DelegationCompleted` err
     /// event, then child teardown. `cancel_turn` is `true` when a turn is in
@@ -3774,11 +4161,16 @@ impl DelegationBroker {
     /// drain time — reused here (not recomputed) so the parent-card meta matches
     /// the completed-cache duration the status/cancel cards report, even when
     /// this teardown is backgrounded.
+    ///
+    /// `error_code` is the code the drain recorded (`canceled`, or
+    /// `child_exited` for a child that died), so the card and the event agree
+    /// with the status report.
     async fn teardown_canceled_child(
         &self,
         task: &RunningTask,
         duration_ms: u64,
         cancel_turn: bool,
+        error_code: &str,
     ) {
         self.write_meta_if_real(
             &task.parent_connection_id,
@@ -3787,7 +4179,7 @@ impl DelegationBroker {
                 "failed",
                 Some(&task.child_connection_id),
                 Some(task.child_conversation_id),
-                Some("canceled"),
+                Some(error_code),
                 None,
                 Some(duration_ms),
                 Some(&task.task_preview),
@@ -3804,7 +4196,7 @@ impl DelegationBroker {
             task.agent_type,
             task.assistant.as_ref(),
             DelegationResultSummary::Err {
-                error_code: "canceled".to_string(),
+                error_code: error_code.to_string(),
             },
         )
         .await;
@@ -3896,10 +4288,17 @@ impl DelegationBroker {
             // resolution of running (live reply) / not-in-memory (DB) ids is
             // deferred to `assemble_reports`, OUTSIDE this lock.
             let classes: Vec<StatusClass> = {
-                let inner = self.pending.inner.lock().await;
+                let mut inner = self.pending.inner.lock().await;
+                inner.claim_conversation(
+                    parent_connection_id,
+                    parent_conversation_id,
+                    Instant::now(),
+                );
                 task_ids
                     .iter()
-                    .map(|id| classify_locked(&inner, parent_connection_id, id))
+                    .map(|id| {
+                        classify_locked(&inner, parent_connection_id, parent_conversation_id, id)
+                    })
                     .collect()
             };
             let running_count = classes
@@ -4141,18 +4540,33 @@ impl DelegationBroker {
     ) -> DelegationTaskReport {
         let drained = {
             let mut inner = self.pending.inner.lock().await;
+            inner.claim_conversation(parent_connection_id, parent_conversation_id, Instant::now());
             if let Some(c) = inner.completed.get(task_id) {
-                if c.parent_connection_id == parent_connection_id {
+                if is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    parent_connection_id,
+                    parent_conversation_id,
+                ) {
                     return completed_report(task_id, c);
                 }
                 return unknown_report(task_id);
             }
             match inner.running.get(task_id) {
-                Some(r) if r.parent_connection_id == parent_connection_id => {
+                Some(r)
+                    if is_owner(
+                        &r.parent_connection_id,
+                        r.parent_conversation_id,
+                        parent_connection_id,
+                        parent_conversation_id,
+                    ) =>
+                {
                     drain_and_record_canceled(
                         &mut inner,
                         vec![task_id.to_string()],
-                        "canceled by request",
+                        &DelegationError::Canceled {
+                            reason: "canceled by request".into(),
+                        },
                     )
                     .pop()
                 }
@@ -4165,7 +4579,8 @@ impl DelegationBroker {
                 // A turn is in flight → cancel + disconnect. Reuse the duration
                 // captured at drain time for both the teardown meta and the
                 // report, so all three (completed-cache, meta, report) agree.
-                self.teardown_canceled_child(&task, duration_ms, true).await;
+                self.teardown_canceled_child(&task, duration_ms, true, "canceled")
+                    .await;
                 self.result_notify.notify_waiters();
                 report_from_outcome(
                     Some(task_id.to_string()),
@@ -4195,15 +4610,28 @@ impl DelegationBroker {
         task_id: &str,
     ) -> SteerTarget {
         let ended = {
-            let inner = self.pending.inner.lock().await;
+            let mut inner = self.pending.inner.lock().await;
+            inner.claim_conversation(parent_connection_id, parent_conversation_id, Instant::now());
             if let Some(c) = inner.completed.get(task_id) {
-                if c.parent_connection_id != parent_connection_id {
+                if !is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    parent_connection_id,
+                    parent_conversation_id,
+                ) {
                     return SteerTarget::Refused(unknown_report(task_id));
                 }
                 Some(completed_report(task_id, c))
             } else {
                 match inner.running.get(task_id) {
-                    Some(r) if r.parent_connection_id == parent_connection_id => {
+                    Some(r)
+                        if is_owner(
+                            &r.parent_connection_id,
+                            r.parent_conversation_id,
+                            parent_connection_id,
+                            parent_conversation_id,
+                        ) =>
+                    {
                         return SteerTarget::Running {
                             child_connection_id: r.child_connection_id.clone(),
                             report: running_report(task_id, r),
@@ -4257,7 +4685,10 @@ impl DelegationBroker {
     /// Resumable states — and nothing else:
     ///   * `Canceled` — explicit `cancel_delegation`, parent teardown, a child
     ///     process dying without `TurnComplete`, or app shutdown; the child row
-    ///     records `cancelled`.
+    ///     records `cancelled`. Refused with `not_resumable` all the same when
+    ///     the child session still has a live connection
+    ///     ([`CHILD_SESSION_OPEN`]): a person is driving it, or the cancel is
+    ///     still tearing the old connection down.
     ///   * A stale `in_progress` child row with NO live connection — the
     ///     leftover of a hard crash that never ran any cancel path.
     ///
@@ -4271,10 +4702,10 @@ impl DelegationBroker {
     /// `external_id`), nudged by a fixed continuation prompt that may carry
     /// only the bounded `reason` as interruption context.
     ///
-    /// The resumed run KEEPS the task id: the child row already persists it as
-    /// `delegation_call_id`, so the lifecycle's TurnComplete routing
-    /// (`forward_turn_complete_to_broker` → [`Self::complete_call`]) re-arms
-    /// automatically once the continuation prompt lands in the same row — and
+    /// The resumed run KEEPS the task id (the child row already persists it as
+    /// `delegation_call_id`) but is registered on the new child connection, so
+    /// only that connection's TurnComplete ([`Self::complete_child_turn`])
+    /// resolves it — not a late one from the replaced child — and
     /// the caller's `get_delegation_status` / `cancel_delegation` keep working
     /// on the id they already hold. Ownership is re-anchored to the CALLER:
     /// the registered [`RunningTask`] carries the calling connection (the
@@ -4361,8 +4792,19 @@ impl DelegationBroker {
         }
         let gate = {
             let mut inner = self.pending.inner.lock().await;
+            let caller_conversation = Some(req.parent_conversation_id);
+            inner.claim_conversation(
+                &req.parent_connection_id,
+                caller_conversation,
+                Instant::now(),
+            );
             if let Some(c) = inner.completed.get(&req.task_id) {
-                if c.parent_connection_id != req.parent_connection_id {
+                if !is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     MemGate::Refuse(Box::new(unknown_report(&req.task_id)))
                 } else {
                     // Copy the report fields out so the `completed` borrow ends
@@ -4410,7 +4852,12 @@ impl DelegationBroker {
                     }
                 }
             } else if let Some(r) = inner.running.get(&req.task_id) {
-                if r.parent_connection_id != req.parent_connection_id {
+                if !is_owner(
+                    &r.parent_connection_id,
+                    r.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     MemGate::Refuse(Box::new(unknown_report(&req.task_id)))
                 } else {
                     MemGate::Refuse(Box::new(not_resumable_report(
@@ -4461,15 +4908,26 @@ impl DelegationBroker {
     ) -> (Option<AgentType>, Option<AssistantRef>) {
         {
             let inner = self.pending.inner.lock().await;
+            let caller_conversation = Some(req.parent_conversation_id);
             if let Some(c) = inner.completed.get(&req.task_id) {
-                return if c.parent_connection_id == req.parent_connection_id {
+                return if is_owner(
+                    &c.parent_connection_id,
+                    c.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     (Some(c.agent_type), c.assistant.clone())
                 } else {
                     (None, None)
                 };
             }
             if let Some(r) = inner.running.get(&req.task_id) {
-                return if r.parent_connection_id == req.parent_connection_id {
+                return if is_owner(
+                    &r.parent_connection_id,
+                    r.parent_conversation_id,
+                    &req.parent_connection_id,
+                    caller_conversation,
+                ) {
                     (Some(r.agent_type), r.assistant.clone())
                 } else {
                     (None, None)
@@ -4544,8 +5002,25 @@ impl DelegationBroker {
             );
         }
         match ctx.status {
-            // Recorded canceled — the canonical interrupted state.
-            TaskStatus::Canceled => {}
+            // Recorded canceled — the canonical interrupted state, unless the
+            // user has since opened the child session: a resume would drive
+            // their connection, and its teardown would disconnect it.
+            TaskStatus::Canceled => {
+                if self
+                    .spawner
+                    .has_live_connection_for_conversation(ctx.child_conversation_id)
+                    .await
+                {
+                    self.drop_inflight(inflight_id).await;
+                    return not_resumable_report(
+                        &req.task_id,
+                        TaskStatus::Canceled,
+                        Some(ctx.child_conversation_id),
+                        Some(ctx.agent_type),
+                        CHILD_SESSION_OPEN,
+                    );
+                }
+            }
             // `in_progress` row: a live connection means the child session is
             // genuinely active (either as somebody's running delegation or
             // driven by the user in a tab) — hands off. No live connection
@@ -4676,16 +5151,25 @@ impl DelegationBroker {
                 );
             }
         };
-        let child_connection_id = spawned.connection_id.clone();
+        // A DEDUP-REUSED connection means somebody opened the child session
+        // after the gate above. It is not ours: refuse before sending anything,
+        // so it is left exactly as found and the delegation only ever runs on,
+        // and tears down, a connection it spawned itself.
+        if spawned.reused {
+            self.drop_inflight(inflight_id).await;
+            return not_resumable_report(
+                &req.task_id,
+                ctx.status,
+                Some(ctx.child_conversation_id),
+                Some(ctx.agent_type),
+                CHILD_SESSION_OPEN,
+            );
+        }
+        let child_connection_id = spawned.connection_id;
         // Checkpoint #2: a parent cancel during spawn — the connection exists
-        // but no prompt went out; disconnect-only teardown. A DEDUP-REUSED
-        // connection (the user has the child session open — see
-        // `ResumedSpawn::reused`) is not ours to tear down: nothing was sent
-        // on it, so abandoning the resume leaves it exactly as found.
+        // but no prompt went out; disconnect-only teardown.
         if self.take_inflight_cancel(inflight_id).await {
-            if !spawned.reused {
-                let _ = self.spawner.disconnect(&child_connection_id).await;
-            }
+            let _ = self.spawner.disconnect(&child_connection_id).await;
             return report_from_outcome(
                 Some(req.task_id.clone()),
                 Some(ctx.agent_type),
@@ -4715,9 +5199,8 @@ impl DelegationBroker {
 
         // Reserve BEFORE sending — identical race contract to
         // `start_delegation`: once the continuation prompt is dispatched, a
-        // fast TurnComplete (`complete_call`, keyed by `call_id` — live again
-        // because the row's `delegation_call_id` never changed) or an immediate
-        // child failure (`cancel_by_child_connection`, keyed by connection) can
+        // fast TurnComplete (`complete_child_turn`) or an immediate child
+        // failure (`cancel_by_child_connection`), both keyed by connection, can
         // fire before the entry is parked; the reservation buffers either for
         // the disposition block to drain.
         self.pending
@@ -4745,20 +5228,12 @@ impl DelegationBroker {
                 inner.unreserve(&call_id, &child_connection_id);
                 inner.deregister_inflight(inflight_id);
             }
-            // Tear the connection down iff WE spawned it. A fresh connection is
-            // ours to disconnect even when the failed send got far enough to
-            // bind it to the conversation (a post-link status-write / enqueue
-            // failure) — skipping it there would leak a live, bound connection
-            // that blocks every future resume behind the "currently active"
-            // gate. A DEDUP-REUSED connection is the opposite: it belonged to
-            // whoever was already driving it (the user's open tab, having
-            // raced past the live-connection gate), so it is left alone. The
-            // spawn-time `reused` fact is the only reliable discriminator — a
-            // post-hoc liveness probe can't tell our own just-bound connection
-            // from a foreign one.
-            if !spawned.reused {
-                let _ = self.spawner.disconnect(&child_connection_id).await;
-            }
+            // The connection is ours (a reused one was refused above), so it is
+            // disconnected even when the failed send got far enough to bind it
+            // to the conversation (a post-link status-write / enqueue failure)
+            // — skipping it there would leak a live, bound connection that
+            // blocks every future resume behind the live-connection gate.
+            let _ = self.spawner.disconnect(&child_connection_id).await;
             return report_from_outcome(
                 Some(call_id),
                 Some(ctx.agent_type),
@@ -4817,6 +5292,7 @@ impl DelegationBroker {
         let setup_duration_ms = started_at.elapsed().as_millis() as u64;
         let disposition = {
             let mut inner = self.pending.inner.lock().await;
+            inner.child_conversations.insert(ctx.child_conversation_id);
             inner.remove_completed(&call_id);
             let child_terminal: Option<(u64, DelegationOutcome)> =
                 if let Some((stamp, outcome)) = inner.take_early_complete(&call_id) {
@@ -4828,7 +5304,7 @@ impl DelegationBroker {
                             (
                                 stamp,
                                 DelegationOutcome::from_err(
-                                    DelegationError::Canceled { reason },
+                                    DelegationError::ChildExited { detail: reason },
                                     Some(ctx.child_conversation_id),
                                 ),
                             )
@@ -4841,6 +5317,7 @@ impl DelegationBroker {
                     &call_id,
                     build_completed(
                         &req.parent_connection_id,
+                        Some(req.parent_conversation_id),
                         ctx.child_conversation_id,
                         ctx.agent_type,
                         identity.as_ref(),
@@ -4883,6 +5360,7 @@ impl DelegationBroker {
                             child_connection_id: child_connection_id.clone(),
                             child_conversation_id: ctx.child_conversation_id,
                             parent_connection_id: req.parent_connection_id.clone(),
+                            parent_conversation_id: Some(req.parent_conversation_id),
                             parent_tool_use_id: parent_tool_use_id.clone(),
                             agent_type: ctx.agent_type,
                             assistant: identity.clone(),
@@ -4981,6 +5459,7 @@ impl DelegationBroker {
                             &call_id,
                             build_completed(
                                 &req.parent_connection_id,
+                                Some(req.parent_conversation_id),
                                 ctx.child_conversation_id,
                                 ctx.agent_type,
                                 identity.as_ref(),
@@ -7886,6 +8365,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lifecycle_child_ending_with_running_grandchild_reports_the_cancel() {
+        // A child that ends its turn while a delegation it started still runs
+        // is torn down, and its teardown cancels that grandchild. The parent's
+        // result must say so instead of reading as a plain completion.
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-c".into())).await;
+        mock.queue_send(Ok(42)).await;
+        mock.queue_spawn(Ok("gc-conn".into())).await;
+        mock.queue_send(Ok(43)).await;
+        let writer = Arc::new(MockMetaWriter::new());
+        let broker = broker_with_meta(mock.clone(), writer.clone()).await;
+
+        let child_id = broker
+            .start_delegation(request(1, "pt-child"))
+            .await
+            .task_id
+            .unwrap();
+        let mut gc_req = request(42, "pt-gc");
+        gc_req.parent_connection_id = "child-conn-c".into();
+        let gc_id = broker.start_delegation(gc_req).await.task_id.unwrap();
+
+        let ok = |conv| {
+            DelegationOutcome::Ok(DelegationSuccess {
+                text: "done".into(),
+                child_conversation_id: conv,
+                child_agent_type: AgentType::ClaudeCode,
+                turn_count: 1,
+                duration_ms: 5,
+                token_usage: None,
+            })
+        };
+        broker.complete_call(&child_id, ok(42)).await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &child_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("done"));
+        let message = report.message.expect("the cancel must be reported");
+        assert!(message.contains("1 background delegation it started was"), "{message}");
+        assert!(message.contains(&format!("ending the turn cancels it: {gc_id}.")), "{message}");
+
+        // The grandchild itself started nothing: its result stays plain.
+        broker.complete_call(&gc_id, ok(43)).await;
+        let report = broker
+            .get_task_status("child-conn-c", Some(42), &gc_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.message, None);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_canceled_child_with_running_grandchildren_keeps_its_reason() {
+        // An errored turn already carries a message: the note joins it on its
+        // own line instead of replacing it, and names every grandchild.
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-c".into())).await;
+        mock.queue_send(Ok(42)).await;
+        for (conn, conv) in [("gc-conn-1", 43), ("gc-conn-2", 44)] {
+            mock.queue_spawn(Ok(conn.into())).await;
+            mock.queue_send(Ok(conv)).await;
+        }
+        let broker = broker_with_meta(mock.clone(), Arc::new(MockMetaWriter::new())).await;
+
+        let child_id = broker
+            .start_delegation(request(1, "pt-child"))
+            .await
+            .task_id
+            .unwrap();
+        let mut gc_ids = Vec::new();
+        for tool_use in ["pt-gc-1", "pt-gc-2"] {
+            let mut gc_req = request(42, tool_use);
+            gc_req.parent_connection_id = "child-conn-c".into();
+            gc_ids.push(broker.start_delegation(gc_req).await.task_id.unwrap());
+        }
+        gc_ids.sort();
+
+        broker
+            .complete_call(&child_id, canceled_outcome(42, "stopped by user"))
+            .await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &child_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Canceled);
+        let message = report.message.unwrap();
+        let (reason, rest) = message.split_once('\n').unwrap();
+        assert!(reason.contains("stopped by user"), "{message}");
+        assert!(
+            rest.starts_with(
+                "This sub-agent ended its turn while 2 background delegations it started \
+                 were still running; ending the turn cancels them:"
+            ),
+            "{message}"
+        );
+        assert!(rest.contains(&format!("{}, {}.", gc_ids[0], gc_ids[1])), "{message}");
+    }
+
+    #[tokio::test]
     async fn identityless_fifo_claim_restores_delegate_identity() {
         // Cursor path: the ACP announcement registered an identity-less
         // candidate ("MCP: tool" + "{}"), the MCP round-trip arrives with no
@@ -8211,7 +8787,7 @@ mod tests {
     /// it parked the pending entry must still resolve the parked request — not
     /// no-op and strand it on `rx.await` forever. The `send_gate` pins
     /// `handle_request` in exactly that window; we fire the failure, release the
-    /// gate, and assert the request resolves as canceled (carrying the
+    /// gate, and assert the request resolves as child_exited (carrying the
     /// terminal-error detail) with a single child disconnect and a clean
     /// running→failed meta trail.
     #[tokio::test]
@@ -8255,7 +8831,7 @@ mod tests {
                 message,
                 child_conversation_id,
             } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert!(
                     message.contains("Authentication required"),
                     "reason should carry the terminal-error detail, got: {message}"
@@ -8271,7 +8847,7 @@ mod tests {
         assert_eq!(broker.early_cancel_count().await, 0);
         assert_eq!(mock.disconnects.lock().await.as_slice(), &["c-fast-fail"]);
 
-        // Meta trail: running (written pre-park) then failed/canceled (pickup).
+        // Meta trail: running (written pre-park) then failed/child_exited (pickup).
         let calls = writer.snapshot().await;
         assert_eq!(calls.len(), 2);
         let running = calls[0]
@@ -8290,11 +8866,11 @@ mod tests {
         assert_eq!(failed.get("status").unwrap().as_str().unwrap(), "failed");
         assert_eq!(
             failed.get("error_code").unwrap().as_str().unwrap(),
-            "canceled"
+            "child_exited"
         );
     }
 
-    /// The SAME race on the SUCCESS path: a `TurnComplete` whose `complete_call`
+    /// The SAME race on the SUCCESS path: a `TurnComplete` whose `complete_child_turn`
     /// fires AFTER the delegation reserved but BEFORE `handle_request` parked (a
     /// fast/empty turn whose completion propagates while the broker is still
     /// awaiting the parent `write_meta`) must still resolve the request. The
@@ -8823,7 +9399,7 @@ mod tests {
                 message,
                 child_conversation_id,
             } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert!(
                     message.contains("boom detail"),
                     "child failure detail must survive, got: {message}"
@@ -9121,7 +9697,7 @@ mod tests {
     // Issue: `.docs/issues/2026-05-24-delegation-termination-cascade.md`.
     // The broker must emit `AcpEvent::DelegationCompleted` once per drained
     // pending entry, regardless of which terminal path drained it (happy
-    // `complete_call`, MCP `cancel_by_external_handle`, child-disconnect
+    // `complete_child_turn`, MCP `cancel_by_external_handle`, child-disconnect
     // cleanup, or parent-cancel cascade). Without these emits the frontend's live
     // delegation binding stays at "running" forever — see the issue doc
     // for the full path matrix.
@@ -9524,7 +10100,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn emitter_records_canceled_on_cancel_by_child_connection() {
+    async fn emitter_records_child_exited_on_cancel_by_child_connection() {
         let mock = Arc::new(MockSpawner::new());
         mock.queue_spawn(Ok("c-dropped".into())).await;
         mock.queue_send(Ok(55)).await;
@@ -9543,23 +10119,23 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 // No terminal_error supplied → falls back to default reason.
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete"
+                    "child session ended without TurnComplete"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         let calls = emitter.snapshot().await;
         assert_eq!(calls.len(), 1);
         match &calls[0].result {
             DelegationResultSummary::Err { error_code } => {
-                assert_eq!(error_code, "canceled")
+                assert_eq!(error_code, "child_exited")
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
     }
 
@@ -9567,7 +10143,7 @@ mod tests {
     async fn cancel_by_child_connection_threads_terminal_error_into_reason() {
         // The lifecycle worker forwards the child's last AcpEvent::Error
         // detail through `cancel_by_child_connection`. The broker stitches it
-        // into the `Canceled { reason }` message so the parent's
+        // into the `ChildExited { detail }` message so the parent's
         // `delegate_to_agent` tool-call result surfaces the real failure
         // cause (e.g. Gemini OAuth expired) instead of the opaque default.
         let mock = Arc::new(MockSpawner::new());
@@ -9585,20 +10161,163 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         broker
-            .cancel_by_child_connection("c-auth", Some("[auth_required] Authentication required"))
+            .cancel_by_child_connection("c-auth", Some("[agent_auth_required] Authentication required"))
             .await;
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete: \
-                     [auth_required] Authentication required"
+                    "child session ended without TurnComplete: \
+                     [agent_auth_required] Authentication required"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
+        // The teardown writes the code the drain recorded, not a hard-coded
+        // `canceled`: the card meta and the DelegationCompleted event agree.
+        let metas = writer.snapshot().await;
+        let last = metas.last().expect("terminal meta written");
+        assert_eq!(
+            last.meta["codeg.delegation"]["error_code"].as_str(),
+            Some("child_exited")
+        );
+        let events = emitter.snapshot().await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        match &events[0].result {
+            DelegationResultSummary::Err { error_code } => assert_eq!(error_code, "child_exited"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
+        }
+    }
+
+    /// A child that died is reported as `child_exited` (still `Canceled`, so
+    /// resumable), never with the unconditional resume hint of a real cancel:
+    /// a transient exit gets a conditional pointer, a known non-transient one
+    /// (a sign-out) gets none. The sign-out detail is built by the real
+    /// producer, so the non-transient list cannot drift from it.
+    #[tokio::test]
+    async fn child_exit_report_hint_depends_on_the_terminal_error() {
+        let auth = crate::acp::error::AcpError::agent_auth_required("x");
+        let auth_detail =
+            crate::acp::lifecycle::format_terminal_error(&auth.to_string(), auth.code());
+        assert!(auth_detail.starts_with("[agent_auth_required]"), "{auth_detail}");
+        for (detail, transient) in [
+            (auth_detail.as_str(), false),
+            ("[auth_required] x", false),
+            ("transport closed", true),
+        ] {
+            let mock = Arc::new(MockSpawner::new());
+            mock.queue_spawn(Ok("c-exit".into())).await;
+            mock.queue_send(Ok(77)).await;
+            let broker =
+                DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+            enable_delegation(&broker).await;
+            let task_id = broker
+                .start_delegation(request(1, "pt-exit"))
+                .await
+                .task_id
+                .expect("running task carries an id");
+
+            broker.cancel_by_child_connection("c-exit", Some(detail)).await;
+            let report = broker
+                .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+                .await;
+            assert_eq!(report.status, TaskStatus::Canceled, "{detail}");
+            assert_eq!(report.error_code.as_deref(), Some("child_exited"), "{detail}");
+            let message = report.message.unwrap();
+            assert!(!message.contains(RESUME_HINT), "{message}");
+            if transient {
+                assert!(
+                    message.ends_with(
+                        "The child process exited unexpectedly (transport closed). \
+                         resume_delegation may continue it if the cause was transient; \
+                         if it fails the same way, do not retry. Report the error."
+                    ),
+                    "{message}"
+                );
+            } else {
+                assert!(!message.contains("resume_delegation"), "{message}");
+                assert!(message.ends_with(CHILD_EXIT_FATAL_HINT), "{message}");
+            }
+        }
+    }
+
+    /// A child that dies during setup answers `delegate_to_agent` right away;
+    /// that report carries the child-exit hint too.
+    #[tokio::test]
+    async fn child_exit_during_setup_report_carries_the_hint() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("c-setup-exit".into())).await;
+        mock.queue_send(Ok(55)).await;
+        let release = mock.install_send_gate().await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+        let driver = {
+            let broker = broker.clone();
+            tokio::spawn(async move { broker.start_delegation(request(1, "pt-setup")).await })
+        };
+        while broker.reserved_child_count().await != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        broker
+            .cancel_by_child_connection("c-setup-exit", Some("transport closed"))
+            .await;
+        let _ = release.send(());
+        let report = driver.await.unwrap();
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some("child_exited"));
+        let message = report.message.unwrap();
+        assert!(
+            message.contains("The child process exited unexpectedly (transport closed)."),
+            "{message}"
+        );
+        assert!(!message.contains(RESUME_HINT), "{message}");
+    }
+
+    /// `report_from_outcome` hints only `child_exited`; a plain cancel there
+    /// stays as it was, with no resume hint.
+    #[test]
+    fn report_from_outcome_hints_child_exit_only() {
+        let exited = report_from_outcome(
+            None,
+            None,
+            &DelegationOutcome::from_err(
+                DelegationError::ChildExited {
+                    detail: child_canceled_reason(Some("[agent_auth_required] x")),
+                },
+                Some(1),
+            ),
+            None,
+        );
+        assert!(exited.message.unwrap().ends_with(CHILD_EXIT_FATAL_HINT));
+        let canceled =
+            report_from_outcome(None, None, &canceled_outcome(1, "parent canceled"), None);
+        assert_eq!(canceled.message.as_deref(), Some("canceled: parent canceled"));
+    }
+
+    /// A real cancel keeps its `canceled` code and the unconditional hint.
+    #[tokio::test]
+    async fn requested_cancel_keeps_canceled_code_and_resume_hint() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("c-req".into())).await;
+        mock.queue_send(Ok(77)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+        let task_id = broker
+            .start_delegation(request(1, "pt-req"))
+            .await
+            .task_id
+            .expect("running task carries an id");
+        broker.cancel_children_of_parent("parent-conn").await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some("canceled"));
+        assert!(report.message.unwrap().ends_with(RESUME_HINT));
     }
 
     #[tokio::test]
@@ -9625,10 +10344,7 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { message, .. } => {
-                assert_eq!(
-                    message,
-                    "canceled: child session ended without TurnComplete"
-                );
+                assert_eq!(message, "child session ended without TurnComplete");
             }
             other => panic!("expected Err, got {other:?}"),
         }
@@ -10203,6 +10919,7 @@ mod tests {
     fn completed_with_text(parent: &str, text_len: usize) -> CompletedTask {
         CompletedTask {
             parent_connection_id: parent.to_string(),
+            parent_conversation_id: None,
             child_conversation_id: 1,
             agent_type: AgentType::ClaudeCode,
             status: TaskStatus::Completed,
@@ -10229,8 +10946,14 @@ mod tests {
         assert!(inner.completed.contains_key("b"));
         assert!(inner.completed.contains_key("c"), "newest must be retained");
         // Counter + order reflect only the two retained entries.
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(800));
-        assert_eq!(inner.completed_order.get("p1").map(|o| o.len()), Some(2));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(800)
+        );
+        assert_eq!(
+            inner.completed_order.get(&conn_key("p1")).map(|o| o.len()),
+            Some(2)
+        );
         // Survivors keep their FULL text — the valve drops whole entries, it
         // never truncates a survivor.
         assert_eq!(
@@ -10257,7 +10980,10 @@ mod tests {
         };
         inner.insert_completed("solo", completed_with_text("p1", 500));
         assert!(inner.completed.contains_key("solo"));
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(500));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(500)
+        );
     }
 
     #[test]
@@ -10267,7 +10993,10 @@ mod tests {
             inner.insert_completed(&format!("t{i}"), completed_with_text("p1", 10_000));
         }
         assert_eq!(inner.completed.len(), 50, "cap 0 disables eviction");
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(500_000));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(500_000)
+        );
     }
 
     #[test]
@@ -10286,8 +11015,14 @@ mod tests {
             inner.completed.contains_key("b1"),
             "p2 must be untouched by p1 overflow"
         );
-        assert_eq!(inner.completed_bytes.get("p1").copied(), Some(600));
-        assert_eq!(inner.completed_bytes.get("p2").copied(), Some(600));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(600)
+        );
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p2")).copied(),
+            Some(600)
+        );
     }
 
     #[test]
@@ -10295,15 +11030,518 @@ mod tests {
         let mut inner = PendingInner::default(); // unlimited; teardown still clears
         inner.insert_completed("a", completed_with_text("p1", 100));
         inner.insert_completed("b", completed_with_text("p2", 100));
-        inner.drop_completed_for_parent("p1");
+        inner.drop_completed_for_parent("p1", Instant::now());
         assert!(!inner.completed.contains_key("a"));
         assert!(inner.completed.contains_key("b"));
         assert_eq!(
-            inner.completed_bytes.get("p1"),
+            inner.completed_bytes.get(&conn_key("p1")),
             None,
             "byte counter must be cleared on teardown"
         );
-        assert_eq!(inner.completed_bytes.get("p2").copied(), Some(100));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p2")).copied(),
+            Some(100)
+        );
+    }
+
+    fn conn_key(parent: &str) -> OwnerKey {
+        OwnerKey::Connection(parent.to_string())
+    }
+
+    fn completed_in(parent: &str, conversation: Option<i32>) -> CompletedTask {
+        CompletedTask {
+            parent_conversation_id: conversation,
+            ..completed_with_text(parent, 10)
+        }
+    }
+
+    #[test]
+    fn teardown_keeps_conversation_results_and_drops_connection_only_ones() {
+        let mut inner = PendingInner::default();
+        let now = Instant::now();
+        inner.insert_completed("loose", completed_in("p1", None));
+        inner.insert_completed("scoped", completed_in("p1", Some(7)));
+        inner.insert_completed("other", completed_in("p2", Some(8)));
+        inner.drop_completed_for_parent("p1", now);
+        assert!(
+            !inner.completed.contains_key("loose"),
+            "no conversation: dropped"
+        );
+        assert!(
+            inner.completed.contains_key("scoped"),
+            "conversation: orphaned"
+        );
+        assert!(inner.completed.contains_key("other"));
+        assert_eq!(
+            inner
+                .orphaned_conversations()
+                .into_keys()
+                .collect::<Vec<_>>(),
+            vec![7]
+        );
+        assert_eq!(inner.completed_bytes.get(&conn_key("p1")), None);
+        assert_eq!(
+            inner
+                .completed_bytes
+                .get(&OwnerKey::Conversation(7))
+                .copied(),
+            Some(10)
+        );
+
+        // A reconnect of conversation 7 adopts the orphan: no longer orphaned,
+        // owned by the new connection, and orphaned again when it tears down.
+        inner.claim_conversation("p3", Some(7), now);
+        assert!(inner.orphaned_conversations().is_empty());
+        assert_eq!(inner.completed["scoped"].parent_connection_id, "p3");
+        inner.drop_completed_for_parent("p3", now);
+        assert!(inner.orphaned_conversations().contains_key(&7));
+        assert!(inner.completed.contains_key("scoped"));
+    }
+
+    #[test]
+    fn orphaned_results_expire_after_ttl() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("scoped", completed_in("p1", Some(7)));
+        inner.drop_completed_for_parent("p1", t0);
+
+        // An unrelated conversation's access prunes lazily; not yet expired.
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL - Duration::from_secs(1));
+        assert!(inner.completed.contains_key("scoped"));
+
+        // Past the TTL the orphan is gone, and a late reconnect cannot revive it.
+        inner.claim_conversation("p2", Some(7), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("scoped"));
+        assert!(inner.orphaned_conversations().is_empty());
+        assert!(inner.dead_connections.is_empty(), "p1 forgotten after TTL");
+        assert_eq!(inner.completed_bytes.get(&OwnerKey::Conversation(7)), None);
+        assert_eq!(inner.completed_order.get(&OwnerKey::Conversation(7)), None);
+    }
+
+    #[test]
+    fn orphaned_conversations_are_capped_oldest_first() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        let total = MAX_ORPHANED_CONVERSATIONS as i32 + 1;
+        for i in 0..total {
+            let conn = format!("p{i}");
+            inner.insert_completed(&format!("t{i}"), completed_in(&conn, Some(i)));
+            inner.drop_completed_for_parent(&conn, t0 + Duration::from_secs(i as u64));
+        }
+        let orphaned = inner.orphaned_conversations();
+        assert_eq!(orphaned.len(), MAX_ORPHANED_CONVERSATIONS);
+        assert!(!inner.completed.contains_key("t0"), "oldest orphan evicted");
+        assert!(!orphaned.contains_key(&0));
+        assert!(inner.completed.contains_key("t1"));
+        assert!(inner.completed.contains_key(&format!("t{}", total - 1)));
+    }
+
+    /// Both ways a torn-down connection can still reach the cache — a status
+    /// long-poll parked across the teardown, and a setup in flight at the
+    /// teardown recording its result — leave the conversation orphaned, so
+    /// the TTL still drops it.
+    #[test]
+    fn torn_down_connection_never_adopts_and_its_late_insert_is_orphaned() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("done", completed_in("p1", Some(7)));
+        inner.drop_completed_for_parent("p1", t0);
+
+        inner.claim_conversation("p1", Some(7), t0);
+        inner.insert_completed_at("late", completed_in("p1", Some(7)), t0);
+        assert_eq!(
+            inner.orphaned_conversations().get(&7).copied(),
+            Some(t0),
+            "still orphaned, stamped with the teardown"
+        );
+
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("done"));
+        assert!(!inner.completed.contains_key("late"));
+        assert_eq!(inner.completed_order.get(&OwnerKey::Conversation(7)), None);
+    }
+
+    /// Two live connections in one conversation: each keeps its own results.
+    /// One polling and then tearing down neither moves nor orphans the
+    /// other's.
+    #[test]
+    fn a_live_connections_results_stay_with_it() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("l1", completed_in("L1", Some(7)));
+        inner.insert_completed("l2", completed_in("L2", Some(7)));
+        inner.claim_conversation("L2", Some(7), t0);
+        assert_eq!(inner.completed["l1"].parent_connection_id, "L1");
+
+        inner.drop_completed_for_parent("L2", t0);
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL);
+        assert!(inner.completed.contains_key("l1"), "L1's result kept");
+        assert_eq!(inner.completed["l1"].parent_connection_id, "L1");
+        assert!(!inner.completed.contains_key("l2"), "L2's orphan expired");
+        assert!(inner.orphaned_conversations().is_empty());
+    }
+
+    #[test]
+    fn insert_does_not_revive_expired_orphans() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        inner.insert_completed("old", completed_in("p1", Some(7)));
+        inner.drop_completed_for_parent("p1", t0);
+        // Nothing pruned between the teardown and this insert, TTL later.
+        inner.insert_completed_at("new", completed_in("p2", Some(7)), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("old"));
+        assert_eq!(inner.completed["new"].parent_connection_id, "p2");
+        assert_eq!(
+            inner
+                .completed_bytes
+                .get(&OwnerKey::Conversation(7))
+                .copied(),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn empty_owner_keys_are_removed() {
+        let mut inner = PendingInner {
+            completed_cap_bytes: 15,
+            ..Default::default()
+        };
+        inner.insert_completed("x", completed_in("p1", Some(7)));
+        inner.remove_completed("x");
+        assert_eq!(inner.completed_order.get(&OwnerKey::Conversation(7)), None);
+        assert_eq!(inner.completed_bytes.get(&OwnerKey::Conversation(7)), None);
+
+        // Eviction keeps the survivor's key; teardown clears connection keys.
+        inner.insert_completed("a", completed_in("p1", None));
+        inner.insert_completed("b", completed_in("p1", None));
+        assert!(!inner.completed.contains_key("a"));
+        assert_eq!(
+            inner.completed_bytes.get(&conn_key("p1")).copied(),
+            Some(10)
+        );
+        inner.drop_completed_for_parent("p1", Instant::now());
+        assert!(inner.completed_order.is_empty());
+        assert!(inner.completed_bytes.is_empty());
+    }
+
+    /// A setup in flight at its parent's teardown records its result after
+    /// leaving `inflight`, possibly past the TTL: its connection must still
+    /// count as torn down then, so it adopts nothing and its result expires.
+    #[test]
+    fn a_late_insert_past_the_ttl_stays_orphaned() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        let p0_down = t0 + Duration::from_secs(600);
+        inner.drop_completed_for_parent("P1", t0);
+        inner.insert_completed("p0", completed_in("P0", Some(7)));
+        inner.drop_completed_for_parent("P0", p0_down);
+
+        inner.insert_completed_at("late", completed_in("P1", Some(7)), t0 + ORPHAN_TTL);
+        assert_eq!(inner.completed["p0"].parent_connection_id, "P0");
+
+        inner.claim_conversation("p9", Some(9), p0_down + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("late"), "late result expired");
+        assert!(!inner.completed.contains_key("p0"), "P0's orphan expired");
+    }
+
+    /// A torn-down connection polling its conversation must not take other
+    /// orphans over: that would restamp them with its own later teardown.
+    #[test]
+    fn a_torn_down_caller_does_not_take_over_older_orphans() {
+        let mut inner = PendingInner::default();
+        let t0 = Instant::now();
+        let p1_down = t0 + Duration::from_secs(600);
+        inner.insert_completed("p0", completed_in("P0", Some(7)));
+        inner.drop_completed_for_parent("P0", t0);
+        inner.drop_completed_for_parent("P1", p1_down);
+
+        inner.claim_conversation("P1", Some(7), p1_down);
+        assert_eq!(inner.completed["p0"].parent_connection_id, "P0");
+        inner.claim_conversation("p9", Some(9), t0 + ORPHAN_TTL);
+        assert!(!inner.completed.contains_key("p0"), "expires on P0's clock");
+    }
+
+    /// A status long-poll parked across its connection's teardown wakes up and
+    /// must not take the conversation's results back for the dead connection.
+    #[tokio::test]
+    async fn a_poll_parked_across_teardown_does_not_adopt() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-a".into())).await;
+        mock.queue_send(Ok(42)).await;
+        mock.queue_spawn(Ok("child-b".into())).await;
+        mock.queue_send(Ok(43)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        let done = broker
+            .start_delegation(request_on("P1", 7, "pt-a"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .complete_call(
+                &done,
+                DelegationOutcome::Ok(DelegationSuccess {
+                    text: "done".into(),
+                    child_conversation_id: 42,
+                    child_agent_type: AgentType::ClaudeCode,
+                    turn_count: 1,
+                    duration_ms: 5,
+                    token_usage: None,
+                }),
+            )
+            .await;
+        let running = broker
+            .start_delegation(request_on("P1", 7, "pt-b"))
+            .await
+            .task_id
+            .unwrap();
+        let poll = {
+            let broker = broker.clone();
+            tokio::spawn(async move {
+                broker
+                    .get_task_status("P1", Some(7), &running, StatusWait::Infinite)
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!poll.is_finished(), "poll parks while the task runs");
+
+        broker.cancel_by_parent("P1").await;
+        poll.await.unwrap();
+
+        let inner = broker.pending.inner.lock().await;
+        assert_eq!(inner.completed[&done].parent_connection_id, "P1");
+        assert!(inner.orphaned_conversations().contains_key(&7));
+    }
+
+    /// A user conversation's unread result, orphaned by its parent's teardown,
+    /// survives more than `MAX_ORPHANED_CONVERSATIONS` delegation children
+    /// tearing down with orphaned results of their own (from grandchildren):
+    /// those children's orphans are dropped first.
+    #[tokio::test]
+    async fn child_teardowns_do_not_evict_a_user_conversations_orphan() {
+        let ok = |text: &str, child_conversation_id: i32| {
+            DelegationOutcome::Ok(DelegationSuccess {
+                text: text.into(),
+                child_conversation_id,
+                child_agent_type: AgentType::ClaudeCode,
+                turn_count: 1,
+                duration_ms: 5,
+                token_usage: None,
+            })
+        };
+        let mock = Arc::new(MockSpawner::new());
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        mock.queue_spawn(Ok("child-of-7".into())).await;
+        mock.queue_send(Ok(70)).await;
+        let unread = broker
+            .start_delegation(request_on("P7", 7, "pt-user"))
+            .await
+            .task_id
+            .unwrap();
+        broker.complete_call(&unread, ok("for 7", 70)).await;
+        broker.cancel_by_parent("P7").await;
+
+        for i in 0..=MAX_ORPHANED_CONVERSATIONS as i32 {
+            let child_conn = format!("child-{i}");
+            let child_conv = 1000 + i;
+            mock.queue_spawn(Ok(child_conn.clone())).await;
+            mock.queue_send(Ok(child_conv)).await;
+            let child = broker
+                .start_delegation(request_on("Q", 500, &format!("pt-child-{i}")))
+                .await
+                .task_id
+                .unwrap();
+            mock.queue_spawn(Ok(format!("grandchild-{i}"))).await;
+            mock.queue_send(Ok(2000 + i)).await;
+            let grandchild = broker
+                .start_delegation(request_on(
+                    &child_conn,
+                    child_conv,
+                    &format!("pt-grandchild-{i}"),
+                ))
+                .await
+                .task_id
+                .unwrap();
+            broker
+                .complete_call(&grandchild, ok("for the child", 2000 + i))
+                .await;
+            broker.complete_call(&child, ok("for Q", child_conv)).await;
+            broker.cancel_by_parent(&child_conn).await;
+        }
+
+        let report = broker
+            .get_task_status("P7b", Some(7), &unread, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("for 7"));
+        let orphaned = broker.pending.inner.lock().await.orphaned_conversations();
+        assert_eq!(
+            orphaned.len(),
+            MAX_ORPHANED_CONVERSATIONS - 1,
+            "children still capped; 7 adopted by the reconnect"
+        );
+        assert!(
+            !orphaned.contains_key(&1000),
+            "oldest child orphan dropped"
+        );
+    }
+
+    fn request_on(parent_conn: &str, parent_conv: i32, tool_use: &str) -> DelegationRequest {
+        DelegationRequest {
+            parent_connection_id: parent_conn.into(),
+            ..request(parent_conv, tool_use)
+        }
+    }
+
+    /// A result completed but not yet read survives its parent connection's
+    /// teardown for a reconnect of the same conversation, and only for it.
+    #[tokio::test]
+    async fn reconnect_in_same_conversation_reads_result_after_teardown() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        let task_id = broker
+            .start_delegation(request_on("P1", 7, "pt-1"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .complete_call(
+                &task_id,
+                DelegationOutcome::Ok(DelegationSuccess {
+                    text: "done".into(),
+                    child_conversation_id: 42,
+                    child_agent_type: AgentType::ClaudeCode,
+                    turn_count: 1,
+                    duration_ms: 5,
+                    token_usage: None,
+                }),
+            )
+            .await;
+        broker.cancel_by_parent("P1").await;
+
+        let foreign = broker
+            .get_task_status("P3", Some(8), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(foreign.status, TaskStatus::Unknown);
+        assert_eq!(foreign.text, None);
+        let no_conversation = broker
+            .get_task_status("P4", None, &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(no_conversation.status, TaskStatus::Unknown);
+
+        let report = broker
+            .get_task_status("P2", Some(7), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("done"));
+    }
+
+    /// Steering follows the same ownership: after the parent connection's
+    /// teardown, a reconnect of the same conversation gets the finished-task
+    /// refusal, not "unknown task", even as its first call.
+    #[tokio::test]
+    async fn reconnect_in_same_conversation_steers_completed_task_after_teardown() {
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let broker =
+            DelegationBroker::new(mock.clone() as Arc<dyn ConnectionSpawner>, shallow_lookup());
+        enable_delegation(&broker).await;
+
+        let task_id = broker
+            .start_delegation(request_on("P1", 7, "pt-1"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .complete_call(
+                &task_id,
+                DelegationOutcome::Ok(DelegationSuccess {
+                    text: "done".into(),
+                    child_conversation_id: 42,
+                    child_agent_type: AgentType::ClaudeCode,
+                    turn_count: 1,
+                    duration_ms: 5,
+                    token_usage: None,
+                }),
+            )
+            .await;
+        broker.cancel_by_parent("P1").await;
+
+        let SteerTarget::Refused(foreign) = broker.steer_target("P3", Some(8), &task_id).await
+        else {
+            panic!("a foreign conversation must not reach the child");
+        };
+        assert_eq!(foreign.status, TaskStatus::Unknown);
+
+        let SteerTarget::Refused(report) = broker.steer_target("P2", Some(7), &task_id).await
+        else {
+            panic!("a completed task has no child to steer");
+        };
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.error_code.as_deref(), Some(NOT_STEERED_CODE));
+        assert_eq!(
+            report.message.as_deref(),
+            Some(
+                format!(
+                    "Not delivered: {}",
+                    not_running_steer_reason(TaskStatus::Completed)
+                )
+                .as_str()
+            )
+        );
+    }
+
+    /// Cancel and resume follow the same ownership: a later connection of the
+    /// task's conversation may act on it, another conversation may not.
+    #[tokio::test]
+    async fn cancel_and_resume_are_scoped_by_conversation() {
+        let mut ctx = resume_ctx(TaskStatus::Canceled);
+        ctx.parent_id = Some(7);
+        let (mock, _lookup, broker) = resume_harness(Some(ctx)).await;
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let task_id = broker
+            .start_delegation(request_on("P1", 7, "pt-orig"))
+            .await
+            .task_id
+            .unwrap();
+
+        let foreign = broker.cancel_task_by_id("P3", Some(8), &task_id).await;
+        assert_eq!(foreign.status, TaskStatus::Unknown);
+        assert_eq!(broker.pending_count().await, 1, "still running");
+        let canceled = broker.cancel_task_by_id("P2", Some(7), &task_id).await;
+        assert_eq!(canceled.status, TaskStatus::Canceled);
+
+        // The original connection goes away; the canceled record is orphaned.
+        broker.cancel_by_parent("P1").await;
+
+        let resume_as = |conn: &str, conv: i32| ResumeDelegationRequest {
+            parent_connection_id: conn.into(),
+            parent_conversation_id: conv,
+            ..resume_request(&task_id)
+        };
+        let report = broker.resume_delegation(resume_as("P3", 8)).await;
+        assert_eq!(report.status, TaskStatus::Unknown);
+        assert!(mock.resume_spawn_args.lock().await.is_empty());
+
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2")))
+            .await;
+        mock.queue_resume_send(Ok(())).await;
+        let ack = broker.resume_delegation(resume_as("P2", 7)).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        assert_eq!(broker.pending_count().await, 1);
     }
 
     #[tokio::test]
@@ -10325,7 +11563,10 @@ mod tests {
                 inner.insert_completed(&format!("t{i}"), completed_with_text("p1", 400));
             }
             assert_eq!(inner.completed.len(), 5);
-            assert_eq!(inner.completed_bytes.get("p1").copied(), Some(2000));
+            assert_eq!(
+                inner.completed_bytes.get(&conn_key("p1")).copied(),
+                Some(2000)
+            );
         }
         // Lower the cap to 1000 bytes — existing results must be pruned NOW,
         // not only on the next completion (which may never arrive).
@@ -10337,7 +11578,12 @@ mod tests {
             .await;
         let inner = broker.pending.inner.lock().await;
         assert!(
-            inner.completed_bytes.get("p1").copied().unwrap_or(0) <= 1000,
+            inner
+                .completed_bytes
+                .get(&conn_key("p1"))
+                .copied()
+                .unwrap_or(0)
+                <= 1000,
             "retained bytes must fit the lowered cap"
         );
         assert!(
@@ -10477,14 +11723,21 @@ mod tests {
     /// A crash-interrupted task (nothing in memory, DB row `cancelled`) resumes:
     /// Running ack under the SAME id, the child re-spawned by loading the
     /// recorded agent session in the recorded working dir, the continuation
-    /// prompt sent into the SAME conversation row — and a later `complete_call`
-    /// on the unchanged id finishes it normally.
+    /// prompt sent into the SAME conversation row — and a later turn end from the
+    /// resumed child finishes it under the unchanged id.
     #[tokio::test]
     async fn resume_after_interruption_runs_under_same_id_then_completes() {
         let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
         mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2"))).await;
         mock.queue_resume_send(Ok(())).await;
 
+        assert!(!broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .child_conversations
+            .contains(&42));
         let mut req = resume_request("task-1");
         req.reason = Some("machine rebooted".into());
         let ack = broker.resume_delegation(req).await;
@@ -10492,6 +11745,15 @@ mod tests {
         assert_eq!(ack.task_id.as_deref(), Some("task-1"));
         assert_eq!(ack.child_conversation_id, Some(42));
         assert!(ack.message.unwrap().starts_with("Delegation resumed. task_id=task-1"));
+        // The resumed child is marked as a delegation child, so its orphaned
+        // results are evicted before a user conversation's.
+        assert!(broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .child_conversations
+            .contains(&42));
 
         // The spawn resumed the recorded agent session in the recorded dir.
         let spawns = mock.resume_spawn_args.lock().await;
@@ -10514,7 +11776,7 @@ mod tests {
             .await;
         assert_eq!(report.status, TaskStatus::Running);
 
-        // TurnComplete routes through the unchanged delegation_call_id.
+        // The resumed child's turn end resolves the task under the unchanged id.
         broker
             .complete_call(
                 "task-1",
@@ -10586,6 +11848,85 @@ mod tests {
             .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
             .await;
         assert_eq!(report.status, TaskStatus::Completed);
+    }
+
+    /// A resumed task keeps its id but runs on a new child connection: a late
+    /// turn end from the canceled child leaves the resumed run alone, and only
+    /// the current child's turn end resolves it.
+    #[tokio::test]
+    async fn late_turn_end_from_a_replaced_child_does_not_end_the_resumed_run() {
+        let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
+        mock.queue_spawn(Ok("child-conn-1".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let task_id = broker
+            .start_delegation(request(1, "pt-orig"))
+            .await
+            .task_id
+            .unwrap();
+        broker
+            .cancel_task_by_id("parent-conn", Some(1), &task_id)
+            .await;
+        mock.queue_resume_spawn(Ok(ResumedSpawn::fresh("child-conn-2")))
+            .await;
+        mock.queue_resume_send(Ok(())).await;
+        let ack = broker.resume_delegation(resume_request(&task_id)).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        let outcome = |text: &str| {
+            DelegationOutcome::Ok(DelegationSuccess {
+                text: text.into(),
+                child_conversation_id: 42,
+                child_agent_type: AgentType::ClaudeCode,
+                turn_count: 1,
+                duration_ms: 5,
+                token_usage: None,
+            })
+        };
+
+        broker
+            .complete_child_turn("child-conn-1", outcome("stale"))
+            .await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Running);
+
+        broker
+            .complete_child_turn("child-conn-2", outcome("resumed"))
+            .await;
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Immediate)
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert_eq!(report.text.as_deref(), Some("resumed"));
+    }
+
+    /// A turn end that beats registration is buffered only for the child the
+    /// setup is reserved on, never for another connection.
+    #[tokio::test]
+    async fn early_turn_end_is_buffered_only_for_the_reserved_child() {
+        let broker = DelegationBroker::new(Arc::new(MockSpawner::new()), shallow_lookup());
+        broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .reserve("task-1", "child-conn-2");
+
+        broker
+            .complete_child_turn("child-conn-1", canceled_outcome(42, "stale"))
+            .await;
+        assert!(broker.pending.inner.lock().await.early_completes.is_empty());
+
+        broker
+            .complete_child_turn("child-conn-2", canceled_outcome(42, "early"))
+            .await;
+        assert!(broker
+            .pending
+            .inner
+            .lock()
+            .await
+            .early_completes
+            .contains_key("task-1"));
     }
 
     /// A still-running task is NOT resumable — and stays untouched.
@@ -10703,7 +12044,8 @@ mod tests {
         assert_eq!(report.status, TaskStatus::Unknown);
         assert!(mock.resume_spawn_args.lock().await.is_empty());
 
-        // Canceled cache entry owned by ANOTHER parent connection: opaque.
+        // Canceled cache entry owned by ANOTHER parent connection in ANOTHER
+        // conversation: opaque.
         let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
         mock.queue_spawn(Ok("child-conn-1".into())).await;
         mock.queue_send(Ok(42)).await;
@@ -10714,6 +12056,7 @@ mod tests {
             .await;
         let mut req = resume_request(&task_id);
         req.parent_connection_id = "other-parent".into();
+        req.parent_conversation_id = 2;
         let report = broker.resume_delegation(req).await;
         assert_eq!(report.status, TaskStatus::Unknown);
     }
@@ -10848,27 +12191,55 @@ mod tests {
         assert!(broker.pending.inner.lock().await.resuming.is_empty());
     }
 
-    /// A failed send on a DEDUP-REUSED connection must NOT disconnect it — it
-    /// belongs to whoever was already driving it (the user's open tab that
-    /// raced past the live-connection gate). Only broker-spawned connections
-    /// are torn down; bookkeeping still unwinds either way.
+    /// A canceled task whose child session the user has open in the app is
+    /// NOT resumable: nothing is spawned, sent, canceled or disconnected.
     #[tokio::test]
-    async fn resume_send_failure_on_reused_connection_skips_disconnect() {
+    async fn resume_refuses_canceled_task_whose_child_session_is_open() {
+        let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
+        mock.mark_conversation_live(42).await;
+        let report = broker.resume_delegation(resume_request("task-1")).await;
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some(NOT_RESUMABLE_CODE));
+        let message = report.message.unwrap();
+        assert!(message.contains("open in the app"));
+        assert!(message.contains("still shutting down"));
+        assert!(mock.resume_spawn_args.lock().await.is_empty());
+        assert!(mock.cancels.lock().await.is_empty());
+        assert!(mock.disconnects.lock().await.is_empty());
+        assert_eq!(broker.pending_count().await, 0);
+        assert_eq!(broker.inflight_count().await, 0);
+        assert!(broker.pending.inner.lock().await.resuming.is_empty());
+    }
+
+    /// The user opens the child session between the live-connection gate and
+    /// the spawn, so the spawn hands back their DEDUP-REUSED connection. The
+    /// resume is refused before anything is sent on it, and no later turn end
+    /// or cancel of the task can cancel or disconnect it.
+    #[tokio::test]
+    async fn resume_onto_reused_connection_is_refused_and_left_alone() {
         let (mock, _lookup, broker) = resume_harness(Some(resume_ctx(TaskStatus::Canceled))).await;
         mock.queue_resume_spawn(Ok(ResumedSpawn::reused("user-conn")))
             .await;
-        mock.queue_resume_send(Err(SpawnerError::Send("turn in flight".into())))
-            .await;
+        mock.queue_resume_send(Ok(())).await;
         let report = broker.resume_delegation(resume_request("task-1")).await;
-        assert_eq!(report.status, TaskStatus::Failed);
-        assert_eq!(report.error_code.as_deref(), Some("spawn_failed"));
-        assert!(
-            mock.disconnects.lock().await.is_empty(),
-            "a reused connection must be left alone"
-        );
+        assert_eq!(report.status, TaskStatus::Canceled);
+        assert_eq!(report.error_code.as_deref(), Some(NOT_RESUMABLE_CODE));
+        assert!(report.message.unwrap().contains("still has a live connection"));
+        assert!(mock.resume_send_args.lock().await.is_empty());
+        assert_eq!(broker.pending_count().await, 0);
         assert_eq!(broker.inflight_count().await, 0);
         assert_eq!(broker.reserved_call_count().await, 0);
         assert!(broker.pending.inner.lock().await.resuming.is_empty());
+
+        // The user's own turn end and a cancel of the task touch nothing.
+        broker
+            .complete_child_turn("user-conn", canceled_outcome(42, "user turn"))
+            .await;
+        broker
+            .cancel_task_by_id("parent-conn", Some(1), "task-1")
+            .await;
+        assert!(mock.cancels.lock().await.is_empty());
+        assert!(mock.disconnects.lock().await.is_empty());
     }
 
     /// A resumed task is cancelable again through the ordinary path — the
@@ -11180,6 +12551,7 @@ mod tests {
 
         let mut foreign = resume_request(&task_id);
         foreign.parent_connection_id = "someone-else".into();
+        foreign.parent_conversation_id = 2;
         let refused = broker.resume_delegation(foreign).await;
         assert_eq!(refused.agent_type, None);
         assert_eq!(refused.assistant_id, None, "no identity for a foreign caller");

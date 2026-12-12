@@ -222,13 +222,35 @@ async fn handle_event_with_retry(
     }
     // Given up. A turn's status write is released, so a CLI run's fallback —
     // the one other writer — may still make it.
-    if matches!(envelope.payload, AcpEvent::TurnComplete { .. }) {
-        if let Some(((state, _), _)) = live_or_known(manager, &envelope.connection_id, known).await
+    if let AcpEvent::TurnComplete {
+        origin,
+        stop_reason,
+        ..
+    } = &envelope.payload
+    {
+        if let Some(((state, _), live)) =
+            live_or_known(manager, &envelope.connection_id, known).await
         {
-            state
-                .write()
-                .await
-                .release_turn_status(envelope.seq, TurnStatusWriter::Lifecycle);
+            let (conversation_id, agent_type, last_text) = {
+                let mut snap = state.write().await;
+                snap.release_turn_status(envelope.seq, TurnStatusWriter::Lifecycle);
+                (
+                    snap.conversation_id,
+                    snap.agent_type,
+                    snap.last_assistant_text.clone(),
+                )
+            };
+            // The turn still ended: a delegated task it was running must reach
+            // a terminal state even though its status could not be written.
+            if let (true, Some(b), Some(cid)) = (
+                live,
+                broker.filter(|_| *origin == TurnCompletionOrigin::Prompt),
+                conversation_id,
+            ) {
+                let outcome = delegation_outcome(stop_reason, last_text, cid, agent_type);
+                b.complete_child_turn(&envelope.connection_id, outcome)
+                    .await;
+            }
         }
     }
 }
@@ -432,7 +454,7 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let (conversation_id, last_text, claimed) = {
+            let (conversation_id, agent_type, last_text, claimed) = {
                 let mut snap = state_arc.write().await;
                 // Re-entrant for this worker: a retry of this same envelope
                 // claims again and goes on. Only a CLI run's fallback that
@@ -440,6 +462,7 @@ pub async fn handle_event(
                 let claimed = snap.claim_turn_status(envelope.seq, TurnStatusWriter::Lifecycle);
                 (
                     snap.conversation_id,
+                    snap.agent_type,
                     snap.last_assistant_text.clone(),
                     claimed,
                 )
@@ -461,18 +484,15 @@ pub async fn handle_event(
                 write_turn_status(db_conn, &state_arc, &emitter, cid, stop_reason).await?;
             }
 
-            // If this conversation was spawned by a delegation, resolve the
-            // pending broker call. The broker maps the outcome onto the
-            // parent's `tool_use_id` via the registered `call_id`.
+            // If this connection is running a delegated task, resolve it. Only
+            // after the status write: resolving tears the child down, and a
+            // retry of a failed write would then find the connection gone and
+            // skip it. When every retry fails, `handle_event_with_retry`
+            // resolves the task instead.
             if let Some(b) = broker.filter(|_| *origin == TurnCompletionOrigin::Prompt) {
-                forward_turn_complete_to_broker(
-                    db_conn,
-                    b.as_ref(),
-                    cid,
-                    stop_reason.as_str(),
-                    last_text,
-                )
-                .await;
+                let outcome = delegation_outcome(stop_reason, last_text, cid, agent_type);
+                b.complete_child_turn(&envelope.connection_id, outcome)
+                    .await;
             }
             Ok(())
         }
@@ -567,44 +587,21 @@ pub async fn handle_event(
     }
 }
 
-/// On TurnComplete for a delegation child, resolve the pending broker call
-/// and let the broker drive the rest of the lifecycle (meta write, the
+/// The delegation outcome a child's `TurnComplete` with `stop_reason` maps to.
+/// The broker drives the rest of the lifecycle from it (meta write, the
 /// `AcpEvent::DelegationCompleted` emit against the parent stream, child
-/// disconnect, tx.send). Keeping the emit responsibility inside
-/// `broker.complete_call` is what guarantees the broker's other terminal
+/// disconnect). Keeping the emit responsibility inside
+/// `broker.complete_child_turn` is what guarantees the broker's other terminal
 /// paths (`timeout` / `cancel_by_child_connection` / `cancel_by_parent`)
 /// also surface the event — see
 /// `.docs/issues/2026-05-24-delegation-termination-cascade.md`.
-async fn forward_turn_complete_to_broker(
-    db_conn: &DatabaseConnection,
-    broker: &DelegationBroker,
-    conversation_id: i32,
+fn delegation_outcome(
     stop_reason: &str,
     last_text: Option<String>,
-) {
-    let row = match conversation_service::get_by_id(db_conn, conversation_id).await {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::error!(target: "codeg_lib::acp::lifecycle", 
-                "[delegation][lifecycle] couldn't fetch child conversation \
-                 {conversation_id} for outcome routing: {e}"
-            );
-            return;
-        }
-    };
-    let call_id = match row.delegation_call_id.clone() {
-        Some(id) => id,
-        None => return, // not a delegation child; nothing to do.
-    };
-    if row.parent_tool_use_id.is_none() {
-        tracing::info!(target: "codeg_lib::acp::lifecycle", 
-            "[delegation][lifecycle] conversation {conversation_id} has \
-             delegation_call_id but no parent_tool_use_id; dropping"
-        );
-        return;
-    }
-    let agent_type = row.agent_type;
-    let outcome = match stop_reason {
+    conversation_id: i32,
+    agent_type: crate::models::agent::AgentType,
+) -> DelegationOutcome {
+    match stop_reason {
         "end_turn" => DelegationOutcome::Ok(DelegationSuccess {
             text: last_text.unwrap_or_default(),
             child_conversation_id: conversation_id,
@@ -644,8 +641,7 @@ async fn forward_turn_complete_to_broker(
             DelegationError::ChildUnknown(other.to_string()),
             Some(conversation_id),
         ),
-    };
-    broker.complete_call(&call_id, outcome).await;
+    }
 }
 
 /// Snapshot the connection's `(state, emitter)` into the lifecycle cache when
@@ -721,7 +717,7 @@ async fn handle_terminal_event(
 }
 
 /// On a non-TurnComplete terminal event (Disconnected / Error) for a
-/// delegation child, surface a `canceled` outcome to the broker. The
+/// delegation child, surface a `child_exited` outcome to the broker. The
 /// child's DB row may already be marked `Cancelled` by `handle_terminal_event`
 /// above; this separately wakes the parent's pending `delegate_to_agent`
 /// tool_use_id. Match-by-`child_connection_id` is O(pending), bounded by
@@ -729,7 +725,7 @@ async fn handle_terminal_event(
 ///
 /// `terminal_error` is the formatted `AcpEvent::Error` detail (when the
 /// caller arrived via `Error` rather than a bare `Disconnected`). It gets
-/// stitched into the broker's canceled reason so the parent's
+/// stitched into the broker's `child_exited` detail so the parent's
 /// `delegate_to_agent` tool-call result surfaces the real failure cause.
 async fn forward_disconnect_to_broker(
     broker: &DelegationBroker,
@@ -746,7 +742,7 @@ async fn forward_disconnect_to_broker(
 /// (so the parent agent sees both the machine-readable bucket and the
 /// human-readable text). Trims trailing whitespace; returns `message`
 /// verbatim when no code is provided.
-fn format_terminal_error(message: &str, code: Option<&str>) -> String {
+pub(crate) fn format_terminal_error(message: &str, code: Option<&str>) -> String {
     let trimmed = message.trim();
     match code {
         Some(c) if !c.trim().is_empty() => format!("[{c}] {trimmed}"),
@@ -2686,7 +2682,7 @@ async fn connection_worker_loop(
                 //   corrects it (cosmetic but jumpy).
                 // - draining the broker would race-cancel a pending
                 //   delegation that the upcoming `TurnComplete` →
-                //   `complete_call` would have mapped to a proper child-side
+                //   `complete_child_turn` would have mapped to a proper child-side
                 //   error code (`ChildRefusal` / `ChildMaxTokens` / …).
                 //
                 // F2 in the v0.14.3 sub-agent delegation post-mortem.
@@ -4503,7 +4499,7 @@ mod tests {
     // `turn_failure_error_event` (refusal / max_tokens / empty / unknown)
     // immediately before `TurnComplete`, while the child connection stays
     // alive. Cancelling at Error there would race-drain the pending
-    // broker entry before `complete_call` could map the real stop reason
+    // broker entry before `complete_child_turn` could map the real stop reason
     // — surfacing "canceled" to the parent agent instead of
     // `ChildRefusal` / `ChildMaxTokens` / …. (See F1 in the v0.14.3
     // sub-agent delegation post-mortem.)
@@ -4518,9 +4514,13 @@ mod tests {
     // `DelegationBroker` + `MockSpawner` so the dispatcher → worker →
     // broker chain is exercised the same way it runs in production.
 
-    use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationBroker};
-    use crate::acp::delegation::spawner::{mock::MockSpawner, ConnectionSpawner};
-    use crate::acp::delegation::types::{DelegationError, DelegationOutcome, DelegationRequest};
+    use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationBroker, StatusWait};
+    use crate::acp::delegation::spawner::{
+        mock::MockSpawner, ConnectionSpawner, DelegationLink, ResumedSpawn, SpawnerError,
+    };
+    use crate::acp::delegation::types::{
+        DelegationError, DelegationOutcome, DelegationRequest, TaskStatus,
+    };
     use async_trait::async_trait;
 
     struct NoopDepthLookup;
@@ -4590,9 +4590,341 @@ mod tests {
         (broker, driver)
     }
 
+    /// The mock spawner, except that `disconnect` drops the connection from the
+    /// manager the way the real one does.
+    struct DroppingSpawner {
+        mock: MockSpawner,
+        mgr: ConnectionManager,
+    }
+
+    #[async_trait]
+    impl ConnectionSpawner for DroppingSpawner {
+        async fn spawn(
+            &self,
+            parent_connection_id: &str,
+            agent_type: AgentType,
+            working_dir: Option<String>,
+            preferred_mode_id: Option<String>,
+            preferred_config_values: std::collections::BTreeMap<String, String>,
+        ) -> Result<String, SpawnerError> {
+            self.mock
+                .spawn(
+                    parent_connection_id,
+                    agent_type,
+                    working_dir,
+                    preferred_mode_id,
+                    preferred_config_values,
+                )
+                .await
+        }
+
+        async fn send_prompt_linked_for_delegation(
+            &self,
+            conn_id: &str,
+            task: String,
+            link: DelegationLink,
+            brief: Option<String>,
+        ) -> Result<i32, SpawnerError> {
+            self.mock
+                .send_prompt_linked_for_delegation(conn_id, task, link, brief)
+                .await
+        }
+
+        async fn spawn_for_resume(
+            &self,
+            parent_connection_id: &str,
+            agent_type: AgentType,
+            working_dir: Option<String>,
+            external_session_id: &str,
+            preferred_mode_id: Option<String>,
+            preferred_config_values: std::collections::BTreeMap<String, String>,
+        ) -> Result<ResumedSpawn, SpawnerError> {
+            self.mock
+                .spawn_for_resume(
+                    parent_connection_id,
+                    agent_type,
+                    working_dir,
+                    external_session_id,
+                    preferred_mode_id,
+                    preferred_config_values,
+                )
+                .await
+        }
+
+        async fn send_resume_prompt(
+            &self,
+            conn_id: &str,
+            prompt: String,
+            folder_id: i32,
+            child_conversation_id: i32,
+            brief: Option<String>,
+        ) -> Result<(), SpawnerError> {
+            self.mock
+                .send_resume_prompt(conn_id, prompt, folder_id, child_conversation_id, brief)
+                .await
+        }
+
+        async fn has_live_connection_for_conversation(&self, conversation_id: i32) -> bool {
+            self.mock
+                .has_live_connection_for_conversation(conversation_id)
+                .await
+        }
+
+        async fn cancel(&self, conn_id: &str) -> Result<(), SpawnerError> {
+            self.mock.cancel(conn_id).await
+        }
+
+        async fn disconnect(&self, conn_id: &str) -> Result<(), SpawnerError> {
+            self.mgr.connections.lock().await.remove(conn_id);
+            self.mock.disconnect(conn_id).await
+        }
+    }
+
+    /// Start a delegation running on `child_conn_id` and return its broker and
+    /// task id. The child's conversation id is `child_conv_id`; tearing the
+    /// child down removes it from `mgr`.
+    async fn start_running_delegation(
+        mgr: &ConnectionManager,
+        child_conn_id: &str,
+        child_conv_id: i32,
+    ) -> (Arc<DelegationBroker>, String) {
+        let spawner = DroppingSpawner {
+            mock: MockSpawner::new(),
+            mgr: mgr.clone_ref(),
+        };
+        spawner
+            .mock
+            .queue_spawn(Ok(child_conn_id.to_string()))
+            .await;
+        spawner.mock.queue_send(Ok(child_conv_id)).await;
+        let broker = Arc::new(DelegationBroker::new(
+            Arc::new(spawner) as Arc<dyn ConnectionSpawner>,
+            Arc::new(NoopDepthLookup) as Arc<dyn ConversationDepthLookup>,
+        ));
+        broker
+            .set_config(crate::acp::delegation::broker::DelegationConfig {
+                enabled: true,
+                ..crate::acp::delegation::broker::DelegationConfig::default()
+            })
+            .await;
+        let ack = broker
+            .start_delegation(delegation_request(child_conn_id))
+            .await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        (broker, ack.task_id.expect("running ack carries a task id"))
+    }
+
+    fn turn_complete(seq: u64, connection_id: &str) -> EventEnvelope {
+        EventEnvelope {
+            seq,
+            connection_id: connection_id.to_string(),
+            payload: AcpEvent::TurnComplete {
+                origin: Default::default(),
+                session_id: "ext-1".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            },
+        }
+    }
+
+    /// A child's turn still resolves its task when every retry of the turn's
+    /// status write fails (here: the child row does not exist), so a
+    /// `wait_ms: 0` status poll returns instead of parking forever.
+    #[tokio::test]
+    async fn turn_complete_resolves_delegation_when_status_write_fails() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let mgr = ConnectionManager::new();
+        let (broker, task_id) = start_running_delegation(&mgr, "c-write-fails", 9999).await;
+        {
+            let mut map = mgr.connections.lock().await;
+            map.insert(
+                "c-write-fails".to_string(),
+                fake_connection_with_state("c-write-fails", Some(9999)),
+            );
+        }
+        let waiter = {
+            let broker = broker.clone();
+            let task_id = task_id.clone();
+            tokio::spawn(async move {
+                broker
+                    .get_task_status(
+                        "parent-of-c-write-fails",
+                        Some(1),
+                        &task_id,
+                        StatusWait::Infinite,
+                    )
+                    .await
+            })
+        };
+
+        handle_event_with_retry(
+            &db.conn,
+            &mgr,
+            &turn_complete(1, "c-write-fails"),
+            Some(&broker),
+            None,
+        )
+        .await;
+
+        let report = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("an infinite status wait must return once the turn ended")
+            .unwrap();
+        assert_eq!(report.status, TaskStatus::Completed);
+    }
+
+    /// A status write that fails once and then succeeds leaves the task
+    /// completed AND the child row `PendingReview`. The task is resolved only
+    /// after the write: resolving it tears the child down, and the retry would
+    /// then find the connection gone and skip the write, leaving the row for
+    /// the trailing `Disconnected` to flip to `Cancelled`.
+    #[tokio::test]
+    async fn turn_complete_retry_writes_the_child_row_before_resolving_the_task() {
+        use crate::db::entities::conversation;
+        use sea_orm::{ActiveModelTrait, EntityTrait};
+
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/write-retry").await;
+        let mgr = ConnectionManager::new();
+        let (broker, task_id) = start_running_delegation(&mgr, "c-retry", 777).await;
+        let parent =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        let child = conversation_service::create_with_delegation(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            None,
+            None,
+            Some(DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-c-retry".into(),
+                delegation_call_id: task_id.clone(),
+                assistant: None,
+            }),
+        )
+        .await
+        .unwrap();
+        mgr.connections.lock().await.insert(
+            "c-retry".to_string(),
+            fake_connection_with_state("c-retry", Some(child.id)),
+        );
+        let env = turn_complete(1, "c-retry");
+
+        // First attempt: the row is briefly unreadable, so the write fails.
+        conversation::Entity::delete_by_id(child.id)
+            .exec(&db.conn)
+            .await
+            .unwrap();
+        assert!(handle_event(&db.conn, &mgr, &env, Some(&broker), None)
+            .await
+            .is_err());
+        // The retry: the row is back and the write goes through.
+        conversation::ActiveModel::from(child.clone())
+            .reset_all()
+            .insert(&db.conn)
+            .await
+            .unwrap();
+        handle_event(&db.conn, &mgr, &env, Some(&broker), None)
+            .await
+            .unwrap();
+
+        let report = broker
+            .get_task_status(
+                "parent-of-c-retry",
+                Some(1),
+                &task_id,
+                StatusWait::Immediate,
+            )
+            .await;
+        assert_eq!(report.status, TaskStatus::Completed);
+        assert!(
+            mgr.connections.lock().await.get("c-retry").is_none(),
+            "resolving the task tore the child down"
+        );
+        assert_eq!(
+            read_row_status(&db, child.id).await,
+            ConversationStatus::PendingReview
+        );
+    }
+
+    /// Only the connection running a task may complete it. A resumed task
+    /// keeps its id (and its child row) but runs on a new connection: a late
+    /// turn end from the replaced connection, bound to the same row, leaves the
+    /// resumed run alone, while the current connection's turn end resolves it.
+    #[tokio::test]
+    async fn turn_complete_from_a_replaced_child_does_not_resolve_the_task() {
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/replaced-child").await;
+        let mgr = ConnectionManager::new();
+        let (broker, task_id) = start_running_delegation(&mgr, "c-current", 777).await;
+        let parent =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        let child = conversation_service::create_with_delegation(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            None,
+            None,
+            Some(crate::acp::delegation::spawner::DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-c-current".into(),
+                delegation_call_id: task_id.clone(),
+                assistant: None,
+            }),
+        )
+        .await
+        .unwrap();
+        {
+            let mut map = mgr.connections.lock().await;
+            for id in ["c-replaced", "c-current"] {
+                map.insert(
+                    id.to_string(),
+                    fake_connection_with_state(id, Some(child.id)),
+                );
+            }
+        }
+        let status = || async {
+            broker
+                .get_task_status(
+                    "parent-of-c-current",
+                    Some(1),
+                    &task_id,
+                    StatusWait::Immediate,
+                )
+                .await
+                .status
+        };
+
+        handle_event(
+            &db.conn,
+            &mgr,
+            &turn_complete(1, "c-replaced"),
+            Some(&broker),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status().await, TaskStatus::Running);
+
+        handle_event(
+            &db.conn,
+            &mgr,
+            &turn_complete(2, "c-current"),
+            Some(&broker),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(status().await, TaskStatus::Completed);
+    }
+
     /// `Error` alone must NOT drain the broker. The pending entry stays
     /// in-flight so an upcoming `TurnComplete` can resolve it via
-    /// `complete_call` with the correct child-side error mapping.
+    /// `complete_child_turn` with the correct child-side error mapping.
     #[tokio::test]
     async fn dispatcher_error_alone_does_not_drain_broker_pending_entry() {
         let db = test_helpers::fresh_in_memory_db().await;
@@ -4617,7 +4949,7 @@ mod tests {
                 code: Some("turn_failed_refusal".into()),
                 details: None,
                 // turn-failure Error: non-terminal. Worker MUST no-op (the
-                // upcoming TurnComplete maps the outcome via complete_call).
+                // upcoming TurnComplete maps the outcome via complete_child_turn).
                 terminal: false,
             },
         }));
@@ -4687,13 +5019,13 @@ mod tests {
             .unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
-                    message, "canceled: child session ended without TurnComplete: transport closed",
+                    message, "child session ended without TurnComplete: transport closed",
                     "terminal Error detail must reach the broker without waiting for Disconnected"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);
@@ -4729,7 +5061,7 @@ mod tests {
             payload: AcpEvent::Error {
                 message: "Authentication required".into(),
                 agent_type: "gemini".into(),
-                code: Some("auth_required".into()),
+                code: Some("agent_auth_required".into()),
                 details: None,
                 // Genuinely terminal: matches `connection.rs:493`, the only
                 // emit site where the run_connection task is unwinding.
@@ -4747,15 +5079,15 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete: \
-                     [auth_required] Authentication required",
-                    "the buffered Error detail must be stitched into the canceled reason"
+                    "child session ended without TurnComplete: \
+                     [agent_auth_required] Authentication required",
+                    "the buffered Error detail must be stitched into the child_exited detail"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);
@@ -4791,13 +5123,13 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
                     message,
-                    "canceled: child session ended without TurnComplete"
+                    "child session ended without TurnComplete"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);
@@ -4852,13 +5184,13 @@ mod tests {
         let outcome = driver.await.unwrap();
         match &outcome {
             DelegationOutcome::Err { code, message, .. } => {
-                assert_eq!(code, "canceled");
+                assert_eq!(code, "child_exited");
                 assert_eq!(
-                    message, "canceled: child session ended without TurnComplete",
+                    message, "child session ended without TurnComplete",
                     "non-terminal Error must NOT be buffered into the broker's cancel reason"
                 );
             }
-            other => panic!("expected Err{{canceled}}, got {other:?}"),
+            other => panic!("expected Err{{child_exited}}, got {other:?}"),
         }
 
         drop(bus);

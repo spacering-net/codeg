@@ -4083,6 +4083,7 @@
             "child_empty": "subagent no output",
             "child_auth_required": "subagent needs sign-in",
             "child_rejected": "subagent rejected",
+            "child_exited": "subagent exited",
             "child_unknown": "subagent unknown error",
             "unknown": "unknown task",
             "assistant_not_found": "Assistant not found",
