@@ -5943,7 +5943,7 @@
     "proxyUnsupported": "Indisponible sur cette version de macOS (14 ou ultérieure requise).",
     "proxyUnusable": "Le proxy configuré n’est pas d’un type utilisable par les onglets du navigateur (http et socks5 uniquement).",
     "suspendTitle": "Décharger les onglets en arrière-plan",
-    "suspendHint": "Libère la mémoire des onglets du navigateur restés 30 minutes en arrière-plan. Ils se rechargent quand vous y revenez ; la position de défilement et l’historique sont perdus.",
+    "suspendHint": "Libère la mémoire des onglets du navigateur restés 5 minutes en arrière-plan. Ils se rechargent quand vous y revenez ; la position de défilement et l’historique sont perdus.",
     "downloadsTitle": "Téléchargements",
     "downloadsHint": "Les fichiers téléchargés par une page sont enregistrés dans {dir}. Rien n’est ouvert automatiquement et aucun fichier existant n’est remplacé.",
     "rulesTitle": "Règles de site",
@@ -10069,6 +10069,9 @@
     }
   },
   "Browser": {
+    "panel": {
+      "back": "Retour au panneau"
+    },
     "toolbar": {
       "back": "Précédent",
       "forward": "Suivant",
@@ -10523,7 +10526,12 @@
       "startedValue": "Commencée le {when}",
       "pendingValue": "Une nouvelle session commence au prochain message : {reason}",
       "agent": "Agent",
-      "state": "État"
+      "state": "État",
+      "compactNow": "Compacter maintenant",
+      "compactAt": "Compactage auto à {percent} %",
+      "compactAtOff": "Compactage auto désactivé",
+      "compactAtHint": "Changer l’endroit où codeg range son contexte",
+      "compactAtOption": "{percent} %"
     },
     "items": {
       "waitingAnswer": "En attente de la réponse de {name} : {text}",
@@ -11415,7 +11423,11 @@
       "newSession": "Démarrer une nouvelle session…",
       "stopAll": "Tout arrêter",
       "stopAllHint": "Arrête la réponse, le travail confié et les messages que personne n’a commencés",
-      "stoppedAll": "Tout ce que cet assistant avait en cours a été arrêté"
+      "stoppedAll": "Tout ce que cet assistant avait en cours a été arrêté",
+      "compactAt": "Compactage auto à {percent} %",
+      "compactAtOff": "Compactage auto désactivé",
+      "compactAtHint": "Changer l’endroit où codeg range son contexte",
+      "compactAtOption": "{percent} %"
     },
     "newSession": {
       "title": "Démarrer une nouvelle session ?",

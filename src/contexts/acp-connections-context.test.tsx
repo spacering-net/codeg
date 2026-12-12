@@ -8233,6 +8233,135 @@ describe("a `prompting` state whose connection is gone can always recover", () =
   })
 })
 
+// A session behind a tab nobody is looking at costs an agent tree (node host +
+// CLI + its MCP servers, ~160 MB measured), so the keepalive renews only what
+// is on screen. What is on screen must still never be swept, and a tab that
+// comes back after being swept must come back by itself.
+describe("the keepalive renews only what is on screen", () => {
+  function mountDesktop() {
+    return render(
+      <AcpConnectionsProvider>
+        <Probe />
+      </AcpConnectionsProvider>
+    )
+  }
+
+  beforeEach(() => {
+    h.eventStreamValue = null
+    vi.mocked(subscribe).mockClear()
+    vi.mocked(subscribe).mockImplementation(async () => () => {})
+  })
+
+  afterEach(() => {
+    vi.mocked(subscribe).mockImplementation(async () => () => {})
+  })
+
+  /** One connected tab, nothing else on screen. */
+  async function seedConnectedTab() {
+    mountDesktop()
+    await act(async () => {})
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+    })
+    // The desktop path learns the connection settled from its own event.
+    const onEvent = vi.mocked(subscribe).mock.calls[0]![1] as (
+      envelope: EventEnvelope
+    ) => void
+    act(() => {
+      onEvent({
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "connected",
+      } as EventEnvelope)
+    })
+    expect(h.store!.getConnection(TAB)!.status).toBe("connected")
+  }
+
+  it("leaves an open tab behind another one to the backend sweep", async () => {
+    vi.useFakeTimers()
+    try {
+      await seedConnectedTab()
+      // Open in the strip, but the person is reading another conversation.
+      act(() => h.actions!.registerOpenTabKeys(new Set([TAB])))
+      act(() => h.actions!.setActiveKey("some-other-conversation"))
+      h.acpTouchConnection.mockClear()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3 * CONNECTION_KEEPALIVE_INTERVAL_MS)
+      })
+
+      // Nothing renewed it: the backend's sweep can now reclaim the tree.
+      expect(h.acpTouchConnection).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("still renews a card that is on screen without being the active key", async () => {
+    vi.useFakeTimers()
+    try {
+      await seedConnectedTab()
+      // A canvas card showing this connection is on screen while another
+      // conversation is the active key — the sweep must not take it.
+      act(() => h.actions!.registerLiveSurfaceKeys("canvas", new Set([TAB])))
+      act(() => h.actions!.setActiveKey("some-other-conversation"))
+      h.acpTouchConnection.mockClear()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2 * CONNECTION_KEEPALIVE_INTERVAL_MS)
+      })
+
+      expect(h.acpTouchConnection.mock.calls).toEqual([
+        ["spawned-conn"],
+        ["spawned-conn"],
+      ])
+      expect(h.store!.getConnection(TAB)!.status).toBe("connected")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("resumes the session when its tab comes back after the sweep took it", async () => {
+    await seedConnectedTab()
+    act(() => h.actions!.registerOpenTabKeys(new Set([TAB])))
+    act(() => h.actions!.setActiveKey("some-other-conversation"))
+    // The sweep ran while the tab was off screen: the backend no longer knows
+    // this connection, and nothing told the window.
+    h.acpTouchConnection.mockClear()
+    h.acpTouchConnection.mockResolvedValue(false)
+
+    await act(async () => {
+      h.actions!.setActiveKey(TAB)
+    })
+    await act(async () => {})
+
+    // Probed on arrival, settled, and rebuilt — as the SAME session, not a new
+    // one, so the transcript's identity survives.
+    expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    expect(h.acpConnect).toHaveBeenCalledTimes(2)
+    expect(h.store!.getConnection(TAB)!.connectionId).toBe("spawned-conn")
+    expect(h.store!.getConnection(TAB)!.status).not.toBe("disconnected")
+  })
+
+  it("leaves a healthy tab alone when it comes back", async () => {
+    await seedConnectedTab()
+    act(() => h.actions!.registerOpenTabKeys(new Set([TAB])))
+    act(() => h.actions!.setActiveKey("some-other-conversation"))
+    h.acpTouchConnection.mockClear()
+    h.acpTouchConnection.mockResolvedValue(true)
+
+    await act(async () => {
+      h.actions!.setActiveKey(TAB)
+    })
+    await act(async () => {})
+
+    expect(h.acpTouchConnection).toHaveBeenCalledWith("spawned-conn")
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.store!.getConnection(TAB)!.status).toBe("connected")
+  })
+})
+
 // Teardown races around the awaits inside `connect()`. Every one of them can
 // otherwise resurrect a surface the caller just closed, or kill a connection
 // another surface is watching.

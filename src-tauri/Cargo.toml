@@ -526,3 +526,16 @@ temp-env = { version = "0.3", features = ["async_closure"] }
 tokio = { version = "1", features = ["test-util", "macros", "rt", "sync", "time"] }
 insta = { version = "1", features = ["json", "redactions"] }
 axum-test = { version = "17", features = ["ws"] }
+
+# A debug build of this crate is one `rlib` of the whole graph (see `[lib]`
+# above). With cargo's default full debug info that archive passes 4 GB on
+# Windows and MSVC's link.exe gives up on it — "LNK4003: invalid library
+# format; library ignored" — so the bin reports unresolved `codeg_lib`
+# symbols and `tauri dev` never links. Line tables alone keep readable
+# backtraces at a fraction of the size.
+#
+# Scoped to this package: it is the only crate whose rlib gets that big, and
+# an override here leaves every dependency's already-built artifact valid.
+[profile.dev.package.codeg]
+debug = 1
+

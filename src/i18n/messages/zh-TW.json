@@ -5943,7 +5943,7 @@
     "proxyUnsupported": "目前的 macOS 版本不支援（需要 macOS 14 或更新）。",
     "proxyUnusable": "設定的代理不是瀏覽器分頁能使用的類型（僅支援 http 與 socks5）。",
     "suspendTitle": "卸載背景分頁",
-    "suspendHint": "釋放在背景停留 30 分鐘的瀏覽器分頁所佔的記憶體。切回時會重新載入；捲動位置與歷史記錄會遺失。",
+    "suspendHint": "釋放在背景停留 5 分鐘的瀏覽器分頁所佔的記憶體。切回時會重新載入；捲動位置與歷史記錄會遺失。",
     "downloadsTitle": "下載",
     "downloadsHint": "網頁下載的檔案儲存於 {dir}。不會自動開啟，也不會覆蓋既有檔案。",
     "rulesTitle": "站點規則",
@@ -10069,6 +10069,9 @@
     }
   },
   "Browser": {
+    "panel": {
+      "back": "返回面板"
+    },
     "toolbar": {
       "back": "上一頁",
       "forward": "下一頁",
@@ -10523,7 +10526,12 @@
       "startedValue": "開始於 {when}",
       "pendingValue": "下一則訊息起新會話：{reason}",
       "agent": "智能體",
-      "state": "狀態"
+      "state": "狀態",
+      "compactNow": "立即壓縮",
+      "compactAt": "在 {percent}% 時自動壓縮",
+      "compactAtOff": "自動壓縮已關閉",
+      "compactAtHint": "變更 codeg 整理上下文的位置",
+      "compactAtOption": "{percent}%"
     },
     "items": {
       "waitingAnswer": "等 {name} 回覆：{text}",
@@ -11415,7 +11423,11 @@
       "newSession": "開啟新工作階段…",
       "stopAll": "全部停下",
       "stopAllHint": "停下回覆、它派出的工作，以及對方還沒開始處理的訊息",
-      "stoppedAll": "這個助手手上的事已全部停下"
+      "stoppedAll": "這個助手手上的事已全部停下",
+      "compactAt": "在 {percent}% 時自動壓縮",
+      "compactAtOff": "自動壓縮已關閉",
+      "compactAtHint": "變更 codeg 整理上下文的位置",
+      "compactAtOption": "{percent}%"
     },
     "newSession": {
       "title": "開啟新工作階段？",
