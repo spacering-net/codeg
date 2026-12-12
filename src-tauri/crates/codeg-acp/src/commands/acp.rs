@@ -10542,6 +10542,22 @@ fn persist_agent_local_config_json(
     Ok(())
 }
 
+/// Global roots read by the ZCode runtime under Node's effective home.
+pub fn zcode_global_skill_dirs(env: &crate::parsers::AgentEnv) -> Vec<PathBuf> {
+    zcode_global_skill_dirs_for_home_key(env, CHILD_HOME_KEY)
+}
+
+fn zcode_global_skill_dirs_for_home_key(
+    env: &crate::parsers::AgentEnv,
+    home_key: &str,
+) -> Vec<PathBuf> {
+    let home = node_home_from(env.var_os(home_key));
+    vec![
+        home.join(".zcode").join("skills"),
+        home.join(".agents").join("skills"),
+    ]
+}
+
 pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
     match agent_type {
         AgentType::ClaudeCode => Some(SkillStorageSpec {
@@ -10835,10 +10851,9 @@ pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
         // plugin caches, which stay ZCode's. Bundles only (`<id>/SKILL.md`).
         // [`project_skill_bases`] walks the same project folders.
         //
-        // The OS home is what Node's `os.homedir()` answers, which on Windows
-        // is `USERPROFILE`, not the profile folder `dirs::home_dir()` asks the
-        // OS for ([`inherited_node_home_dir`]). It is never `ZCODE_HOME`: no
-        // runtime caller passes a home directory to that function, and the
+        // Node's `os.homedir()` reads `HOME` on Unix or `USERPROFILE` on
+        // Windows from the launched environment ([`zcode_global_skill_dirs`]).
+        // The runtime's default roots use that home. The
         // bridge hands `ZCODE_HOME` to the runtime only as its data root
         // (`ZCODE_DATA_BASE_DIR`, and only when the path ends in `.zcode`),
         // which the skill roots do not use. The bridge's command list reads
@@ -10855,17 +10870,11 @@ pub fn skill_storage_spec(agent_type: AgentType) -> Option<SkillStorageSpec> {
         // `.agents/skills`, so project skills created here are not offered as
         // commands, though the runtime loads them. Codeg runs the agent in the
         // session cwd, which is what both the bridge and the runtime scan from.
-        AgentType::ZCode => {
-            let home = inherited_node_home_dir();
-            Some(SkillStorageSpec {
-                kind: SkillStorageKind::SkillDirectoryOnly,
-                global_dirs: vec![
-                    home.join(".zcode").join("skills"),
-                    home.join(".agents").join("skills"),
-                ],
-                project_rel_dirs: vec![".zcode/skills", ".agents/skills"],
-            })
-        }
+        AgentType::ZCode => Some(SkillStorageSpec {
+            kind: SkillStorageKind::SkillDirectoryOnly,
+            global_dirs: zcode_global_skill_dirs(&crate::parsers::AgentEnv::inherited()),
+            project_rel_dirs: vec![".zcode/skills", ".agents/skills"],
+        }),
         // MiniMax Code's native profile roots and external skill discovery are
         // CLI-owned; do not install into a different profile than the launch
         // env selects.
@@ -16905,6 +16914,38 @@ mod zcode_skills_tests {
                     vec![".zcode/skills", ".agents/skills"]
                 );
             },
+        );
+    }
+
+    #[test]
+    fn zcode_skill_roots_follow_both_node_home_variables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let unix = tmp.path().join("Unix Home");
+        let windows = tmp.path().join("Windows Profile");
+        let config = tmp.path().join("ZCode Data");
+        let env = crate::parsers::AgentEnv::from_overrides(BTreeMap::from([
+            ("HOME".into(), unix.to_string_lossy().into_owned()),
+            ("USERPROFILE".into(), windows.to_string_lossy().into_owned()),
+            ("ZCODE_HOME".into(), config.to_string_lossy().into_owned()),
+        ]));
+        for (key, home) in [("HOME", &unix), ("USERPROFILE", &windows)] {
+            assert_eq!(
+                zcode_global_skill_dirs_for_home_key(&env, key),
+                vec![
+                    home.join(".zcode").join("skills"),
+                    home.join(".agents").join("skills")
+                ],
+            );
+        }
+
+        let removed = crate::parsers::AgentEnv::from_overrides(BTreeMap::from([(
+            CHILD_HOME_KEY.into(),
+            String::new(),
+        )]));
+        let fallback = node_home_from(None);
+        assert_eq!(
+            zcode_global_skill_dirs(&removed)[0],
+            fallback.join(".zcode").join("skills"),
         );
     }
 

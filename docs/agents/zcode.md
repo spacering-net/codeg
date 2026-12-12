@@ -55,9 +55,10 @@ cwd. The bridge's command list reads `$ZCODE_HOME/skills/` instead of
 `~/.zcode/skills/`. With `ZCODE_HOME` pointing elsewhere, it can therefore
 offer commands for skills the runtime cannot load, and leave out skills Codeg
 installed. Extra folders added with ZCode's `skills.roots` setting are not
-listed. Codeg finds the home directory the way ZCode's Node runtime does, from
-`HOME`, or `USERPROFILE` on Windows, in Codeg's own process environment. It does
-not read the agent's environment overrides.
+listed. The Skills page uses the same home directory as sessions launched
+with the saved ZCode environment: `HOME` on macOS and Linux, or `USERPROFILE`
+on Windows. With no override, ZCode inherits that variable from Codeg. An
+empty override removes the variable, so Node uses the OS account home.
 
 Codeg manages user-owned files and installation links; the bridge continues to
 decide which skills appear as commands. Native per-path disable flags in
