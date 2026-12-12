@@ -42,6 +42,7 @@ vi.mock("@/lib/personal-agent-notify", () => ({
   followPersonalAgentLink: (link: unknown) => follow(link),
 }))
 
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
 import {
   CheckMarks,
@@ -458,5 +459,58 @@ describe("MessageChecks (10.3)", () => {
     })
     expect(screen.getByText("“The tests pass.”: Partly true")).toBeTruthy()
     expect(screen.getByText("Check: Not true")).toBeTruthy()
+  })
+
+  it("pauses running check polling while its tab is hidden and reloads once on reveal", async () => {
+    vi.useFakeTimers()
+    try {
+      const checking = check({
+        id: 5,
+        state: "checking",
+        verdict: null,
+        evidence: null,
+      })
+      api.checks.mockResolvedValue([checking])
+
+      const tree = (hidden: boolean) => (
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <OverlayHostHiddenProvider hidden={hidden}>
+            <MessageChecksProvider conversationId={42}>
+              <Probe text={REPLY} />
+            </MessageChecksProvider>
+          </OverlayHostHiddenProvider>
+        </NextIntlClientProvider>
+      )
+
+      const { rerender } = render(tree(false))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(api.checks).toHaveBeenCalledTimes(1)
+
+      // Hide the tab while a check is still running: polling must stop.
+      rerender(tree(true))
+      api.checks.mockClear()
+      await act(async () => {
+        vi.advanceTimersByTime(15_000)
+        await Promise.resolve()
+      })
+      expect(api.checks).not.toHaveBeenCalled()
+
+      // Revealing the tab triggers an immediate catch-up reload and resumes polling.
+      rerender(tree(false))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(api.checks).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        vi.advanceTimersByTime(5_000)
+        await Promise.resolve()
+      })
+      expect(api.checks).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
