@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react"
+import { act, render, renderHook, screen } from "@testing-library/react"
 import { useEffect } from "react"
 import type { Monaco } from "@monaco-editor/react"
 import { useTrackMonacoModel } from "@/contexts/monaco-model-context"
@@ -3527,6 +3527,55 @@ describe("unified absolute-path file tabs (outside-workspace opens)", () => {
     expect(snap().tabs).toHaveLength(1)
     expect(snap().tabs[0].id).toBe(fileTabId("/repo/a.ts"))
     expect(mockedApi.readFileForEdit).toHaveBeenCalledTimes(1)
+  })
+
+  it("opens a relative file in the selected folder with a trailing space and keeps its sibling distinct", async () => {
+    const plainRoot = "/work/ip_available"
+    const spacedRoot = `${plainRoot} `
+    const name = "get_ip.py"
+    const spacedFile = `${spacedRoot}/${name}`
+    const plainFile = `${plainRoot}/${name}`
+    const [folder, sibling] = useAppWorkspaceStore.getState().allFolders
+    useAppWorkspaceStore.setState({
+      allFolders: [
+        { ...folder, path: spacedRoot },
+        { ...sibling, path: plainRoot },
+      ],
+      activeFolderId: folder.id,
+    })
+    useFolderTabsStore.getState().setEnabled(true)
+    useFolderTabsStore.getState().activateScope(folder.id)
+    const { result } = renderHook(useWorkspaceContext, {
+      wrapper: WorkspaceProvider,
+    })
+
+    await act(async () => {
+      await result.current.openFilePreview(name)
+    })
+    expect(mockedApi.readFileForEdit.mock.calls).toEqual([[spacedRoot, name]])
+    expect(result.current.activeFileTabId).toBe(fileTabId(spacedFile))
+
+    await act(async () => {
+      await result.current.openFilePreview(spacedFile)
+    })
+    expect(mockedApi.readFileForEdit).toHaveBeenCalledTimes(1)
+    expect(result.current.allFileTabs.map((tab) => tab.id)).toEqual([
+      fileTabId(spacedFile),
+    ])
+
+    act(() => useFolderTabsStore.getState().activateScope(sibling.id))
+    await act(async () => {
+      await result.current.openFilePreview(name)
+    })
+    expect(mockedApi.readFileForEdit.mock.calls).toEqual([
+      [spacedRoot, name],
+      [plainRoot, name],
+    ])
+    expect(result.current.activeFileTabId).toBe(fileTabId(plainFile))
+    expect(result.current.allFileTabs.map((tab) => tab.id)).toEqual([
+      fileTabId(spacedFile),
+      fileTabId(plainFile),
+    ])
   })
 
   it("canonicalizes root casing through the owning folder (Windows aliases)", async () => {
