@@ -1559,6 +1559,26 @@ async fn a_turn_the_agent_starts_itself_has_its_words_kept() {
     assert_eq!(said.segment_id, Some(seg));
 }
 
+/// The same turn surfaced again (a transcript rollover reads it anew) is
+/// still one message: its words were already said.
+#[tokio::test]
+async fn the_same_words_surfaced_twice_are_one_message() {
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, state) = live_connection(&engine, seg, "pa-own-2").await;
+    for _ in 0..2 {
+        agent_turn(&state).await;
+        emit(&engine, &state, "pa-own-2", text("The plan is ready."), true).await;
+        emit(&engine, &state, "pa-own-2", own_turn_complete("end_turn"), true).await;
+    }
+    let rows = svc::page(&engine.db.conn, engine.bot().await, None, 50).await.unwrap().0;
+    let said = rows
+        .iter()
+        .filter(|r| r.kind == TimelineKind::Reply && r.body == "The plan is ready.")
+        .count();
+    assert_eq!(said, 1);
+}
+
 /// A turn the agent starts on its own (Grok does).
 async fn agent_turn(state: &State) {
     let mut s = state.write().await;
