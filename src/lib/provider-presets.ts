@@ -197,6 +197,15 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     keysUrl: "https://openrouter.ai/keys",
   },
   {
+    id: "martllm",
+    name: "MartLLM",
+    endpoints: [
+      { protocol: "anthropic_messages", baseUrl: "https://api.martllm.com" },
+      { protocol: "openai_chat", baseUrl: "https://api.martllm.com/v1" },
+    ],
+    keysUrl: "https://martllm.com/signup",
+  },
+  {
     id: "siliconflow-cn",
     name: "SiliconFlow",
     region: "cn",
