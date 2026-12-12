@@ -4,13 +4,14 @@ import { NextIntlClientProvider } from "next-intl"
 import { act } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import en from "@/i18n/messages/en.json"
-import type { TokenUsageReport } from "@/lib/types"
+import type { OpenCodeCatalogProvider, TokenUsageReport } from "@/lib/types"
 import { TokenUsagePage } from "./token-usage-page"
 
 const h = vi.hoisted(() => ({
   report: vi.fn(),
   facets: vi.fn(),
   sync: vi.fn(),
+  catalog: [] as OpenCodeCatalogProvider[],
   staleConversations: 0,
   handlers: new Map<string, (payload: unknown) => void>(),
   agents: [] as { agent_type: string; name: string; enabled: boolean }[],
@@ -28,7 +29,7 @@ vi.mock("@/lib/api", () => ({
     running: false,
   }),
   tokenUsageSync: h.sync,
-  opencodeProviderCatalog: async () => [],
+  opencodeProviderCatalog: async () => h.catalog,
 }))
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({ agents: h.agents, fresh: true, refresh: vi.fn() }),
@@ -299,5 +300,121 @@ describe("Token Usage time range", () => {
       calls.indexOf(new Date(2026, 7, 3, 15).toISOString())
     )
     expect(afterAdvance.every((e) => e === last)).toBe(true)
+  })
+})
+
+describe("Token Usage API list estimate", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    h.handlers.clear()
+    h.staleConversations = 0
+    h.agents = [
+      { agent_type: "antigravity", name: "Antigravity", enabled: true },
+    ]
+    h.catalog = [
+      {
+        id: "google",
+        name: "Google",
+        npm: null,
+        env: [],
+        doc: null,
+        auth_kind: "api",
+        models: [
+          {
+            id: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            reasoning: true,
+            tool_call: true,
+            context: 1_000_000,
+            cost_in: 3,
+            cost_out: 15,
+            cost_cache_read: 0.15,
+            cost_cache_write: null,
+          },
+        ],
+      },
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        npm: null,
+        env: [],
+        doc: null,
+        auth_kind: "api",
+        models: [
+          {
+            id: "claude-opus-5-5",
+            name: "Claude Opus 5.5",
+            reasoning: true,
+            tool_call: true,
+            context: 1_000_000,
+            cost_in: 4,
+            cost_out: 20,
+            cost_cache_read: 0.2,
+            cost_cache_write: 5,
+          },
+        ],
+      },
+    ]
+    h.facets.mockResolvedValue({
+      folders: [],
+      agents: ["antigravity"],
+      models: ["gemini-4-neon-xhigh", "claude-opus-5-5-medium"],
+      data_start: null,
+      data_end: null,
+    })
+    h.report.mockResolvedValue({
+      ...report,
+      totals: {
+        ...report.totals,
+        input_tokens: 2_000_000,
+        output_tokens: 200_000,
+        cache_creation_tokens: 0,
+        cache_read_tokens: 10_000_000,
+        total_tokens: 12_200_000,
+        conversation_count: 2,
+      },
+      by_model: [
+        {
+          key: "gemini-4-neon-xhigh",
+          label: "gemini-4-neon-xhigh",
+          input_tokens: 1_000_000,
+          output_tokens: 100_000,
+          cache_creation_tokens: 0,
+          cache_read_tokens: 10_000_000,
+          total_tokens: 11_100_000,
+          turn_count: 5,
+          conversation_count: 1,
+        },
+        {
+          key: "claude-opus-5-5-medium",
+          label: "claude-opus-5-5-medium",
+          input_tokens: 1_000_000,
+          output_tokens: 100_000,
+          cache_creation_tokens: 0,
+          cache_read_tokens: 0,
+          total_tokens: 1_100_000,
+          turn_count: 2,
+          conversation_count: 1,
+        },
+      ],
+    })
+  })
+
+  afterEach(() => {
+    h.catalog = []
+  })
+
+  it("prices Antigravity effort-suffixed models in both hero and breakdown", async () => {
+    const user = userEvent.setup()
+    render(page())
+    // gemini-4-neon: $3 + $1.50 + $1.50 = $6.00; claude-opus-5-5: $4 + $2 = $6.00 -> $12.00 total
+    expect(await screen.findByText("≈ $12.00 API list")).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole("button", { name: en.TokenUsage.byModelTitle })
+    )
+    expect(screen.getByText("gemini-4-neon-xhigh")).toBeInTheDocument()
+    expect(screen.getByText("claude-opus-5-5-medium")).toBeInTheDocument()
+    expect(screen.getAllByText(/≈ \$6\.00 API list/)).toHaveLength(2)
   })
 })
