@@ -12480,10 +12480,10 @@ async fn try_bridge_pi_select_ask(
         match answer {
             Some(outcome) => {
                 let option_id = crate::acp::question::pi_select_option_id(&outcome, &ask);
-                // Keep the record honest: an answer pi could not be given (a
-                // decline, or free text typed into the card's always-present
-                // "Other" box) is reported as a decline, which is exactly what
-                // pi is about to be told.
+                // Keep the record honest: a decline IS a decline. A free-text
+                // Other answer travels inside `option_id` (pi-acp forwards it
+                // verbatim; pi-ask maps it to the custom answer), so the
+                // outcome stays as the user shaped it.
                 let recorded = if option_id.is_some() {
                     outcome
                 } else {

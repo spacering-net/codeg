@@ -538,28 +538,42 @@ pub fn parse_pi_select_ask(tool_call: &Value, options: &[(String, String)]) -> O
             multi_select: false,
             options: choices,
             is_secret: false,
-            allow_other: false,
+            // [codeg patch 2026-12-13] The card's Other box is ALLOWED again:
+            // pi-acp forwards a non-`choice-` optionId verbatim as the select
+            // value, and pi-ask's local patch maps an unknown value to the
+            // custom answer. Typed text therefore round-trips end to end.
+            allow_other: true,
         },
         option_ids,
     })
 }
 
-/// The permission `optionId` that answers pi with what the user picked, or
-/// `None` when the card produced nothing pi can accept: a declined card, or a
-/// free-text "Other" answer (the card hides "Other" for this ask —
-/// `allow_other: false` — since pi's select can only be answered with one of ITS
-/// options; the check stays as the backstop). `None` means reply `Cancelled`,
-/// which pi-acp forwards to the extension as `{cancelled: true}` — the same
-/// thing `ctx.ui.select` returns when a TUI user presses Escape.
+/// The permission `optionId` that answers pi with what the user picked.
+///
+/// A picked label maps back to the `choice-<index>` id the label arrived with.
+/// Free text typed into the card's "Other" box is NOT a known label — it is
+/// returned verbatim as the optionId: pi-acp forwards any non-`choice-` value
+/// as the select result, and pi-ask maps that unknown value to the custom
+/// answer (`customText`), so the user's typed words reach the session.
+/// `None` means reply `Cancelled` — a declined card, or a submission with no
+/// usable pick. `Cancelled` is what `ctx.ui.select` returns when a TUI user
+/// presses Escape.
 pub fn pi_select_option_id(outcome: &QuestionOutcome, ask: &PiSelectAsk) -> Option<String> {
     if outcome.declined {
         return None;
     }
     let picked = outcome.answers.first()?.selected.first()?;
-    ask.option_ids
-        .iter()
-        .find(|(label, _)| label == picked)
-        .map(|(_, option_id)| option_id.clone())
+    if let Some((_, option_id)) =
+        ask.option_ids
+            .iter()
+            .find(|(label, _)| label == picked)
+    {
+        return Some(option_id.clone());
+    }
+    // Not a known label → the card's Other box sent free text. pi-acp (with the
+    // [codeg patch] forwarding branch) hands it to the extension as the select
+    // value; pi-ask's local patch maps the unknown value to the custom answer.
+    Some(picked.clone())
 }
 
 /// True when a host's name for a tool is codeg's OWN `ask_user_question`
@@ -4054,7 +4068,9 @@ mod tests {
         );
         // `ctx.ui.select` yields one value.
         assert!(!ask.spec.multi_select);
-        assert!(!ask.spec.allow_other);
+        // [codeg patch 2026-12-13] Other stays enabled: typed text is forwarded
+        // verbatim (pi-acp non-choice optionId → pi-ask custom answer).
+        assert!(ask.spec.allow_other);
         assert_eq!(ask.spec.options.len(), 4);
         assert_eq!(
             ask.spec.options[0].label,
@@ -4206,11 +4222,13 @@ mod tests {
             ),
             None
         );
-        // Free text typed into the card's always-present "Other" box has no
-        // option id, so pi can only be told the dialog was cancelled.
+        // Free text typed into the card's "Other" box has no matching label: it
+        // is forwarded verbatim as the optionId (pi-acp hands non-`choice-`
+        // values to the extension as the select result; pi-ask maps the unknown
+        // value to the custom answer), so the typed words reach the session.
         assert_eq!(
-            pi_select_option_id(&answered(vec!["something else"]), &ask),
-            None
+            pi_select_option_id(&answered(vec!["something else"]), &ask).as_deref(),
+            Some("something else")
         );
         assert_eq!(pi_select_option_id(&answered(vec![]), &ask), None);
     }
