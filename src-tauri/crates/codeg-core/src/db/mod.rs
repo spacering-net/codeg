@@ -93,11 +93,16 @@ pub async fn init_database_with(
 
     // Runtime connection pool. Migrations are already applied above, so the
     // schema is stable and spreading queries across pooled connections is safe.
+    // Three connections, not five: each SQLite connection carries its own
+    // page cache (see `cache_size` below), and the desktop app's DB work is
+    // short, WAL-serialized queries. The pool is a steady resident cost in the
+    // app process; three is the concurrency the UI, token sync and history
+    // paths actually use.
     let mut opts = ConnectOptions::new(db_url);
-    opts.max_connections(5)
+    opts.max_connections(3)
         .min_connections(1)
         .connect_timeout(Duration::from_secs(10))
-        .idle_timeout(Duration::from_secs(300))
+        .idle_timeout(Duration::from_secs(120))
         .sqlx_logging(false);
     let conn = Database::connect(opts).await?;
     apply_sqlite_pragmas(&conn).await?;
@@ -155,7 +160,10 @@ async fn apply_sqlite_pragmas(conn: &DatabaseConnection) -> Result<(), DbError> 
         "PRAGMA busy_timeout=5000;",
         "PRAGMA synchronous=NORMAL;",
         "PRAGMA foreign_keys=ON;",
-        "PRAGMA cache_size=-8000;",
+        // 4 MiB per connection (was 8). The pool is three, so this is ~12 MiB
+        // of page cache instead of ~40 MiB; SQLite's WAL and OS page cache
+        // still absorb the hot pages.
+        "PRAGMA cache_size=-4000;",
     ] {
         conn.execute_raw(Statement::from_string(DbBackend::Sqlite, pragma.to_owned()))
             .await?;

@@ -90,6 +90,11 @@ struct CacheEntry {
 /// by parser identity.
 type Cache = HashMap<AgentType, HashMap<PathBuf, CacheEntry>>;
 
+/// Hard ceiling on cached session summaries across every agent. The cache is
+/// process-global and keyed by every file a list pass ever saw; past this it is
+/// cleared rather than allowed to grow with the user's history.
+const SUMMARY_CACHE_MAX_ENTRIES: usize = 2_048;
+
 fn cache() -> &'static Mutex<Cache> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -195,6 +200,13 @@ where
                         summary: summary.clone(),
                     },
                 );
+                // The cache lives for the process lifetime and is keyed by
+                // every session file ever listed. Bound it; a clear costs a
+                // re-parse, unbounded growth costs RAM for a list nobody reads.
+                let total: usize = map.values().map(HashMap::len).sum();
+                if total > SUMMARY_CACHE_MAX_ENTRIES {
+                    map.clear();
+                }
             }
         }
     }

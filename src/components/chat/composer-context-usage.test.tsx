@@ -367,3 +367,104 @@ describe("ComposerContextUsage account limits", () => {
     })
   })
 })
+
+describe("ComposerContextUsage manual compaction", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    window.localStorage.clear()
+    live.state.conn = undefined
+    live.state.listeners.clear()
+    mockTabs.mockImplementation((sel: (s: { tabs: unknown[] }) => unknown) =>
+      sel({ tabs: [{ id: "tab-1", kind: "conversation", conversationId: 7 }] })
+    )
+  })
+
+  function renderAt(percent: number, props: Record<string, unknown> = {}) {
+    mockRuntime.mockImplementation(
+      (sel: (s: { byConversationId: Map<number, unknown> }) => unknown) =>
+        sel({
+          byConversationId: new Map([
+            [
+              7,
+              {
+                sessionStats: {
+                  total_usage: usage({ input_tokens: 1_000 }),
+                  total_tokens: 1_000,
+                  total_duration_ms: 0,
+                  context_window_usage_percent: percent,
+                },
+              },
+            ],
+          ]),
+        })
+    )
+    return render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ComposerContextUsage tabId="tab-1" {...props} />
+      </NextIntlClientProvider>
+    )
+  }
+
+  it("offers the action and sends it when the owner clicks", async () => {
+    const onCompact = vi.fn()
+    renderAt(10, { onCompact, compactAvailable: true })
+    await openPopover()
+
+    const button = screen.getByTestId("compact-context-now")
+    expect(button).toHaveTextContent(copy.compactNow)
+    expect(button).toBeEnabled()
+    await userEvent.click(button)
+    expect(onCompact).toHaveBeenCalledTimes(1)
+  })
+
+  it("warns at the configured share and again at 90%, without blocking the action", async () => {
+    const onCompact = vi.fn()
+    const { unmount } = renderAt(72, { onCompact, compactAvailable: true })
+    await openPopover()
+    expect(screen.getByText(copy.contextHigh)).toBeInTheDocument()
+    expect(screen.queryByText(copy.contextCritical)).not.toBeInTheDocument()
+    unmount()
+
+    renderAt(95, { onCompact, compactAvailable: true })
+    await openPopover()
+    expect(screen.getByText(copy.contextCritical)).toBeInTheDocument()
+    // The trigger and the popover both print the figure; the ring's copy is
+    // the one that turns critical.
+    const colored = screen
+      .getAllByText("95.0%")
+      .filter((node) => node.classList.contains("text-destructive"))
+    expect(colored).toHaveLength(1)
+  })
+
+  it("is disabled when a turn or background work blocks compaction", async () => {
+    renderAt(50, { onCompact: vi.fn(), compactAvailable: false })
+    await openPopover()
+    expect(screen.getByTestId("compact-context-now")).toBeDisabled()
+  })
+
+  it("hides the action on a surface that may not prompt the agent", async () => {
+    renderAt(50)
+    await openPopover()
+    expect(screen.queryByTestId("compact-context-now")).not.toBeInTheDocument()
+  })
+
+  it("stores this conversation's auto-compact share, not a global one", async () => {
+    renderAt(10, { onCompact: vi.fn(), compactAvailable: true })
+    await openPopover()
+
+    const select = screen.getByTestId("auto-compact-percent")
+    expect(select).toHaveValue("40")
+    await userEvent.selectOptions(select, "40")
+    expect(window.localStorage.getItem("codeg:auto-compact-percent:v1:7")).toBe(
+      "40"
+    )
+  })
+
+  it("uses the configured share to decide when the warning starts", async () => {
+    window.localStorage.setItem("codeg:auto-compact-percent:v1:7", "80")
+    renderAt(75, { onCompact: vi.fn(), compactAvailable: true })
+    await openPopover()
+    expect(screen.queryByText(copy.contextHigh)).not.toBeInTheDocument()
+    expect(screen.getByTestId("auto-compact-percent")).toHaveValue("80")
+  })
+})

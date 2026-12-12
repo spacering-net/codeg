@@ -1,7 +1,8 @@
 "use client"
 
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useMemo, useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
+import { useSharedNow } from "@/components/message/activity/use-live-elapsed"
 import type {
   LiveContentBlock,
   LiveMessage,
@@ -344,6 +345,39 @@ export function LiveTurnStats({
   )
 }
 
+/**
+ * The elapsed clock. While live it follows the shared one-second tick; while
+ * paused it captures the pause instant on mount and holds it, so a paused row
+ * keeps the time it stopped at. Splitting the two states means neither needs an
+ * effect that sets state (which would cascade an extra render per pause).
+ */
+function ElapsedLabel({
+  startedAt,
+  paused,
+}: {
+  startedAt: number
+  paused: boolean
+}) {
+  return paused ? (
+    <PausedElapsed startedAt={startedAt} />
+  ) : (
+    <LiveElapsed startedAt={startedAt} />
+  )
+}
+
+function PausedElapsed({ startedAt }: { startedAt: number }) {
+  const t = useTranslations("Folder.chat.liveTurnStats")
+  // Lazy initializer: the pause instant, captured once when the pause mounts.
+  const [now] = useState(() => Date.now())
+  return <>{formatElapsedLabel(Math.max(0, now - startedAt), t)}</>
+}
+
+function LiveElapsed({ startedAt }: { startedAt: number }) {
+  const t = useTranslations("Folder.chat.liveTurnStats")
+  const now = useSharedNow(true)
+  return <>{formatElapsedLabel(Math.max(0, now - startedAt), t)}</>
+}
+
 function LiveTurnFigures({
   message,
   paused,
@@ -353,9 +387,6 @@ function LiveTurnFigures({
 }) {
   const locale = useLocale()
   const t = useTranslations("Folder.chat.liveTurnStats")
-  const [elapsedSeconds, setElapsedSeconds] = useState(() =>
-    Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
-  )
   const editStats = useMemo(() => extractLiveEditStats(message), [message])
   const tps = useTokenOutputSpeed(message, paused)
   const compactNumberFormatter = useMemo(
@@ -367,28 +398,11 @@ function LiveTurnFigures({
     [locale]
   )
 
-  useEffect(() => {
-    if (paused) return
-    const tick = () => {
-      setElapsedSeconds(
-        Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
-      )
-    }
-    const resumeTimer = setTimeout(tick, 0)
-    const timer = setInterval(tick, 1_000)
-    return () => {
-      clearTimeout(resumeTimer)
-      clearInterval(timer)
-    }
-  }, [message.startedAt, paused])
-
-  const elapsedLabel = formatElapsedLabel(elapsedSeconds * 1_000, t)
-
   return (
     <>
       <span className="inline-flex items-center gap-1 leading-none">
         <Timer className="h-3 w-3 shrink-0" />
-        {elapsedLabel}
+        <ElapsedLabel startedAt={message.startedAt} paused={paused} />
       </span>
       {editStats.files > 0 && (
         <>

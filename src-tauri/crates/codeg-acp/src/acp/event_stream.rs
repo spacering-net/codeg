@@ -8,8 +8,11 @@ use crate::acp::types::{AcpEvent, EventEnvelope, ToolCallImageInfo, UserMessageB
 /// Capacity of the per-connection broadcast channel. Sized to absorb a brief
 /// burst when a slow subscriber lags; broadcast::channel drops oldest events
 /// past capacity (RecvError::Lagged), which the subscriber surfaces as a
-/// `replay_lagged` cue and the client converts to a re-attach.
-const BROADCAST_CAPACITY: usize = 4096;
+/// `replay_lagged` cue and the client converts to a re-attach. 1024, not 4096:
+/// every buffered envelope is retained for every lagging subscriber, and a
+/// content-delta flood made the deep buffer a large, short-lived allocation per
+/// connection. A lagging client already has the snapshot/replay path.
+const BROADCAST_CAPACITY: usize = 1024;
 
 /// Maximum byte total retained in the recent-events ring buffer. Sized so
 /// even an active streaming session with several tool-call updates fits

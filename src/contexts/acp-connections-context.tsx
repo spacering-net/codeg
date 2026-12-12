@@ -154,8 +154,11 @@ import {
   localizeConfigValueLabel,
 } from "@/lib/agent-label-vocabulary"
 import {
+  CONNECTION_ACTIVE_WARM_TIMEOUT_MS,
   CONNECTION_IDLE_TIMEOUT_MS,
   CONNECTION_KEEPALIVE_INTERVAL_MS,
+  CONNECTION_WARM_IDLE_TIMEOUT_MS,
+  CONNECTION_WARM_TAB_LIMIT,
   IDLE_SWEEP_INTERVAL_MS,
 } from "@/lib/constants"
 import {
@@ -4668,6 +4671,59 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
 
   // Activity tracking (no re-renders)
   const lastActivityRef = useRef(new Map<string, number>())
+
+  /**
+   * The open surfaces allowed to keep an agent process warm.
+   *
+   * Every open tab used to stay warm forever: the keepalive touched all of
+   * them and the sweeps exempted them, so opening five Claude sessions pinned
+   * five process trees (~250-300 MiB PSS each) whether or not anyone used
+   * them. A warm tab costs a quarter of a gigabyte, so the set is now bounded:
+   * the active tab plus the most recently used open tabs (LRU by
+   * `lastActivityRef`), plus any tab with work a disconnect would destroy
+   * (prompting/connecting/background/Remote Control/delegation). Everything
+   * else is left to the idle sweep; activating it again reconnects with the
+   * stored session id.
+   */
+  const warmOpenKeys = useCallback((): Set<string> => {
+    const activeKey = storeRef.current.activeKey
+    const openKeys = heldOpenKeys()
+    const warm = new Set<string>()
+    const now = Date.now()
+    const activeRecent =
+      activeKey != null &&
+      now - (lastActivityRef.current.get(activeKey) ?? 0) <
+        CONNECTION_ACTIVE_WARM_TIMEOUT_MS
+    // Busy work is always warm, whatever the active tab is doing.
+    for (const [contextKey, conn] of storeRef.current.connections) {
+      if (!openKeys.has(contextKey) && contextKey !== activeKey) continue
+      if (
+        conn.status === "prompting" ||
+        conn.status === "connecting" ||
+        isConnectionBusy(conn)
+      ) {
+        warm.add(contextKey)
+      }
+    }
+    if (activeKey && activeRecent) warm.add(activeKey)
+    // An idle active tab may sleep too: its composer stays editable and the
+    // next focus/send reconnects. Do not hand its slot to a background tab
+    // instead; only busy work stays warm in that state.
+    if (activeKey && !activeRecent) return warm
+    const candidates = [...openKeys].filter(
+      (contextKey) => !warm.has(contextKey)
+    )
+    candidates.sort(
+      (a, b) =>
+        (lastActivityRef.current.get(b) ?? 0) -
+        (lastActivityRef.current.get(a) ?? 0)
+    )
+    for (const contextKey of candidates) {
+      if (warm.size >= CONNECTION_WARM_TAB_LIMIT) break
+      warm.add(contextKey)
+    }
+    return warm
+  }, [heldOpenKeys])
   // Streaming coalescing queue + its window, PER CONNECTION (see
   // `flushStreamingQueue`). Entries are created on the first delta after a
   // flush and removed by the flush that drains them, so both maps hold only
@@ -7600,9 +7656,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // Frontend is the only side that knows which conversation tabs the
   // user has open. Without this, the backend's idle sweep
   // (CODEG_ACP_IDLE_TIMEOUT_SECS, default 180s) would reap connections
-  // backing visible tabs whenever the user was just reading without
+  // backing warm tabs whenever the user was just reading without
   // sending — forcing them to re-spawn the agent on next message.
   // Touching only bumps last_activity_at; it does not emit any event.
+  //
+  // Only the warm set is touched (active tab + LRU open tabs + busy work):
+  // touching every open tab kept five Claude sessions' process trees alive
+  // forever. A non-warm tab is left to the idle sweep and reconnects when it
+  // is activated again.
   //
   // The touch doubles as a liveness probe, and every non-terminal state is
   // probed — not just `connected`. A `prompting` entry whose terminal event
@@ -7614,8 +7675,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     const pending = new Map<string, Set<string>>()
     let disposed = false
     const timer = setInterval(() => {
-      const currentActiveKey = storeRef.current.activeKey
-      const currentOpenTabKeys = heldOpenKeys()
+      const warmKeys = warmOpenKeys()
       const seen = new Set<string>()
       const toTouch: { contextKey: string; connectionId: string }[] = []
       const consider = (contextKey: string) => {
@@ -7630,8 +7690,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (conn.isDelegationChild) return
         toTouch.push({ contextKey, connectionId: conn.connectionId })
       }
-      if (currentActiveKey) consider(currentActiveKey)
-      for (const contextKey of currentOpenTabKeys) consider(contextKey)
+      for (const contextKey of warmKeys) consider(contextKey)
       for (const { contextKey, connectionId } of toTouch) {
         // A slow IPC must not leave another unresolved probe on every tick.
         const contexts = pending.get(connectionId) ?? new Set<string>()
@@ -7653,28 +7712,30 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       disposed = true
       clearInterval(timer)
     }
-  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
+  }, [warmOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
 
   // ── Idle sweep timer ──
-  // Complements the backend keepalive: this sweep targets connections
-  // that are NOT in `openTabKeys ∪ {activeKey}` — i.e. connections the
-  // frontend opened but is no longer surfacing to the user (panel
-  // dismissed, navigated away). The backend's own idle sweep would
-  // reap them on its 60s cadence regardless; doing it here too keeps
-  // the React store free of stale entries and triggers an explicit
-  // disconnect rather than waiting for the backend's own timeout.
-  // Connections backing currently-open tabs are never reaped here —
-  // those are kept alive by the keepalive loop above.
+  // Complements the backend keepalive: this sweep targets connections the
+  // frontend opened but is no longer surfacing to the user (panel dismissed,
+  // navigated away), AND open tabs outside the warm set once they have been
+  // inactive for CONNECTION_WARM_IDLE_TIMEOUT_MS. The backend's own idle sweep
+  // would reap them on its 60s cadence regardless; doing it here too keeps the
+  // React store free of stale entries and triggers an explicit disconnect
+  // rather than waiting for the backend's own timeout. A sleeping open tab
+  // reconnects with its stored session id when activated; the active tab and
+  // the other warm tabs are never reaped here.
   useEffect(() => {
     const timer = setInterval(() => {
       const now = Date.now()
       const currentActiveKey = storeRef.current.activeKey
 
       const currentOpenTabKeys = heldOpenKeys()
+      const warmKeys = warmOpenKeys()
       const toDisconnect: { contextKey: string; connectionId: string }[] = []
       for (const [contextKey, conn] of storeRef.current.connections) {
         if (contextKey === currentActiveKey) continue
-        if (currentOpenTabKeys.has(contextKey)) continue
+        if (warmKeys.has(contextKey)) continue
+        const isOpen = currentOpenTabKeys.has(contextKey)
         if (conn.status === "prompting" || conn.status === "connecting") {
           continue
         }
@@ -7697,7 +7758,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // `outstanding: 0` or the task's terminal frame re-arms this sweep.
         if (isConnectionBusy(conn)) continue
         const lastActive = lastActivityRef.current.get(contextKey) ?? 0
-        if (now - lastActive > CONNECTION_IDLE_TIMEOUT_MS) {
+        // A dismissed connection is reclaimed after a minute; an open but
+        // non-warm tab gets the longer grace so switching back within a work
+        // session usually finds the agent still up.
+        const idleTimeout = isOpen
+          ? CONNECTION_WARM_IDLE_TIMEOUT_MS
+          : CONNECTION_IDLE_TIMEOUT_MS
+        if (now - lastActive > idleTimeout) {
           toDisconnect.push({
             contextKey,
             connectionId: conn.connectionId,
@@ -7735,6 +7802,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     heldOpenKeys,
     releaseConnectionRoute,
     teardownAttachSubscription,
+    warmOpenKeys,
   ])
 
   // Disconnect every idle owned connection on unmount

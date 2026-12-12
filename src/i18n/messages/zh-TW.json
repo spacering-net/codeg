@@ -2688,7 +2688,14 @@
         "cacheRead": "快取讀取",
         "cacheWrite": "快取寫入",
         "total": "總計",
-        "cacheHit": "快取命中率"
+        "cacheHit": "快取命中率",
+        "compactNow": "立即壓縮",
+        "compactNowHint": "讓代理立即壓縮上下文",
+        "compactUnavailable": "代理忙碌時無法使用",
+        "contextHigh": "上下文正在變滿——壓縮可讓後續回合更省。",
+        "contextCritical": "上下文即將滿——立即壓縮以避免遺失上下文。",
+        "autoCompactAt": "自動壓縮閾值",
+        "autoCompactAtHint": "當上下文視窗使用達到此比例時自動壓縮"
       },
       "quickActions": {
         "title": "快捷操作",
@@ -10146,7 +10153,11 @@
       "title": "內建瀏覽器",
       "description": "從對話中開啟的網頁",
       "openInWorkspace": "在工作區中開啟",
-      "cannotOpen": "無法在此開啟此網址。"
+      "cannotOpen": "無法在此開啟此網址。",
+      "minimize": "最小化",
+      "reopen": "重新開啟瀏覽器",
+      "closeMinimized": "關閉瀏覽器",
+      "minimized": "瀏覽器"
     },
     "bridge": {
       "frameTitle": "開發伺服器預覽",
@@ -10320,7 +10331,6 @@
     "handoff": {
       "send": "把這個頁面傳給對話",
       "sendLabel": "傳給對話",
-      "noConversation": "先開啟一個對話，才能把頁面傳過去",
       "pickElement": "選擇一個元素…",
       "screenshot": "傳送一張截圖",
       "markUp": "標註一張截圖…",
@@ -10347,7 +10357,9 @@
       "markupHint": "在圖上拖曳來畫。每個標註都有編號，訊息裡可以直接用編號指稱。",
       "markupCount": "{count, plural, other {# 個標註}}",
       "markupCancel": "取消",
-      "markupSend": "加入對話"
+      "markupSend": "加入對話",
+      "noTarget": "開啟一個會話或助理以傳送此頁面",
+      "markUpConversationOnly": "標註僅傳送到會話"
     }
   },
   "browser": {

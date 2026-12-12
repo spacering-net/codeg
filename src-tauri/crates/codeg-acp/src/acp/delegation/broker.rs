@@ -91,7 +91,7 @@ use crate::models::AgentType;
 /// This is the seed value baked into `DelegationConfig::default()`; the live
 /// value is user-configurable from the settings page (in MB) and `0` disables
 /// eviction entirely. See `PendingInner::completed_cap_bytes`.
-const DEFAULT_COMPLETED_CACHE_CAP_BYTES: usize = 512 * 1024 * 1024;
+const DEFAULT_COMPLETED_CACHE_CAP_BYTES: usize = 64 * 1024 * 1024;
 
 /// Per-result cap on cached completed text. The full child output always lives
 /// in the child's own session (viewable via the frontend's child-session

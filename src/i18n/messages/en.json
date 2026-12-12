@@ -2688,7 +2688,14 @@
         "cacheRead": "Cache Read",
         "cacheWrite": "Cache Write",
         "total": "Total",
-        "cacheHit": "Cache Hit Rate"
+        "cacheHit": "Cache Hit Rate",
+        "compactNow": "Compact now",
+        "compactNowHint": "Ask the agent to compact its context now",
+        "compactUnavailable": "Not available while the agent is busy",
+        "contextHigh": "Context is getting full — compacting keeps the next turns cheap.",
+        "contextCritical": "Context is nearly full — compact now to avoid dropped context.",
+        "autoCompactAt": "Auto-compact at",
+        "autoCompactAtHint": "Compact automatically once this share of the context window is used"
       },
       "quickActions": {
         "title": "Quick actions",
@@ -10146,7 +10153,11 @@
       "title": "Built-in browser",
       "description": "A web page opened from the conversation",
       "openInWorkspace": "Open in workspace",
-      "cannotOpen": "This address can't be opened here."
+      "cannotOpen": "This address can't be opened here.",
+      "minimize": "Minimize",
+      "reopen": "Reopen the browser",
+      "closeMinimized": "Close the browser",
+      "minimized": "Browser"
     },
     "bridge": {
       "frameTitle": "Dev server preview",
@@ -10320,7 +10331,6 @@
     "handoff": {
       "send": "Send this page to the chat",
       "sendLabel": "Send to chat",
-      "noConversation": "Open a conversation to send this page to",
       "pickElement": "Pick an element…",
       "screenshot": "Send a screenshot",
       "markUp": "Mark up a screenshot…",
@@ -10347,7 +10357,9 @@
       "markupHint": "Drag across the picture to draw. Each mark gets a number your message can refer to.",
       "markupCount": "{count, plural, one {# mark} other {# marks}}",
       "markupCancel": "Cancel",
-      "markupSend": "Add to chat"
+      "markupSend": "Add to chat",
+      "noTarget": "Open a conversation or an assistant to send this page to",
+      "markUpConversationOnly": "Mark-up sends only to a conversation"
     }
   },
   "browser": {

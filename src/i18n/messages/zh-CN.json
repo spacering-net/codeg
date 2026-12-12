@@ -2688,7 +2688,14 @@
         "cacheRead": "缓存读取",
         "cacheWrite": "缓存写入",
         "total": "总计",
-        "cacheHit": "缓存命中率"
+        "cacheHit": "缓存命中率",
+        "compactNow": "立即压缩",
+        "compactNowHint": "让代理立即压缩上下文",
+        "compactUnavailable": "代理忙碌时不可用",
+        "contextHigh": "上下文正在变满——压缩可让后续回合更省。",
+        "contextCritical": "上下文即将满——立即压缩以避免丢失上下文。",
+        "autoCompactAt": "自动压缩阈值",
+        "autoCompactAtHint": "当上下文窗口使用达到此比例时自动压缩"
       },
       "quickActions": {
         "title": "快捷操作",
@@ -10146,7 +10153,11 @@
       "title": "内置浏览器",
       "description": "从会话中打开的网页",
       "openInWorkspace": "在工作区中打开",
-      "cannotOpen": "无法在此打开该地址。"
+      "cannotOpen": "无法在此打开该地址。",
+      "minimize": "最小化",
+      "reopen": "重新打开浏览器",
+      "closeMinimized": "关闭浏览器",
+      "minimized": "浏览器"
     },
     "bridge": {
       "frameTitle": "开发服务器预览",
@@ -10320,7 +10331,6 @@
     "handoff": {
       "send": "把这个页面发给对话",
       "sendLabel": "发给对话",
-      "noConversation": "先打开一个对话，才能把页面发过去",
       "pickElement": "选择一个元素…",
       "screenshot": "发送一张截图",
       "markUp": "标注一张截图…",
@@ -10347,7 +10357,9 @@
       "markupHint": "在图上拖动来画。每个标注都带编号，消息里可以直接用编号指代。",
       "markupCount": "{count, plural, other {# 个标注}}",
       "markupCancel": "取消",
-      "markupSend": "加入对话"
+      "markupSend": "加入对话",
+      "noTarget": "打开一个会话或助理以发送此页面",
+      "markUpConversationOnly": "标注仅发送到会话"
     }
   },
   "browser": {

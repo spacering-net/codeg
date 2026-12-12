@@ -870,13 +870,19 @@ async fn offer_assistants_in_delegate_schema(ctx: &CompanionContext, tools: &mut
             }
         }
     };
-    let (roster, bots) = match tokio::time::timeout(TOOLS_LIST_ASSISTANT_BUDGET, lookup).await {
+    let (mut roster, bots) = match tokio::time::timeout(TOOLS_LIST_ASSISTANT_BUDGET, lookup).await {
         Ok(None) => return,
         Ok(Some(found)) => found,
         // Out of time: offer the parameters without a roster — calls by uid
         // do not depend on it.
         Err(_) => (None, true),
     };
+    // Deterministic bytes for an unchanged roster: the DB returns rows in
+    // whatever order it likes, and a reordered roster makes `tools/list` a
+    // different schema, which invalidates the model's cached tools block.
+    if let Some(entries) = roster.as_mut() {
+        entries.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.uid.cmp(&b.uid)));
+    }
     describe_assistants_in_delegate_schema(tools, roster.as_deref(), bots);
 }
 

@@ -36,6 +36,8 @@ vi.mock("next-intl", () => ({
 }))
 
 const sendPrompt = vi.fn()
+const connectMock = vi.fn()
+let connectionStatus: "connected" | "disconnected" = "connected"
 
 vi.mock("@/contexts/acp-connections-context", () => ({
   useAcpActions: () => ({
@@ -55,9 +57,9 @@ vi.mock("@/contexts/task-context", () => ({
 
 vi.mock("@/hooks/use-connection", () => ({
   useConnection: () => ({
-    status: "connected",
+    status: connectionStatus,
     selectorsReady: true,
-    connect: vi.fn().mockResolvedValue(undefined),
+    connect: connectMock,
     disconnect: vi.fn().mockResolvedValue(undefined),
     sendPrompt,
     setMode: vi.fn().mockResolvedValue(undefined),
@@ -102,6 +104,8 @@ async function flush() {
 describe("useConnectionLifecycle send-failure surfacing", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    connectionStatus = "connected"
+    connectMock.mockResolvedValue(undefined)
   })
 
   it("toasts a structured backend error with its message", async () => {
@@ -195,6 +199,40 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
 
     expect(sendPrompt).toHaveBeenCalledTimes(1)
     expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("connects before sending a lazy draft's first prompt", async () => {
+    // A folderless chat draft does not spawn an agent when it opens; the
+    // first send is where the agent becomes necessary.
+    connectionStatus = "disconnected"
+    sendPrompt.mockResolvedValue(true)
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft())
+      await flush()
+    })
+
+    expect(connectMock).toHaveBeenCalledTimes(1)
+    expect(sendPrompt).toHaveBeenCalledTimes(1)
+    expect(toastError).not.toHaveBeenCalled()
+  })
+
+  it("rolls back instead of sending when the pre-send connect fails", async () => {
+    connectionStatus = "disconnected"
+    const error = { code: "connect_failed", message: "agent not installed" }
+    connectMock.mockRejectedValue(error)
+    const onSendFailed = vi.fn()
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, { onSendFailed })
+      await flush()
+    })
+
+    expect(sendPrompt).not.toHaveBeenCalled()
+    expect(onSendFailed).toHaveBeenCalledWith(error)
+    expect(toastError).toHaveBeenCalledTimes(1)
   })
   // E2Efix7 (E2E-R-mac O5): once a send went to the backend and until it
   // answers (the extensions are still admitting it), the composer offers its

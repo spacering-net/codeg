@@ -1,6 +1,12 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
 
 import {
   Bug,
@@ -21,7 +27,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useTabStore } from "@/contexts/tab-context"
+import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
+import {
+  canSendPageToAssistant,
+  sendPageToAssistant,
+  subscribeAssistantPageHandoff,
+} from "@/lib/assistant-page-handoff"
 import {
   browserPageCapture,
   browserPageConsole,
@@ -90,6 +102,21 @@ export function BrowserSendToChatControl({
   const t = useTranslations("Browser.handoff")
   const backendId = browserTabBackendId(tab.id)
   const conversationTabId = useTargetConversation()
+  const route = useOptionalWorkbenchRoute()
+  // On the Assistants page the browser pane sits beside the assistant, not a
+  // conversation: the handoff goes to the mounted assistant composer. Anywhere
+  // else it keeps targeting the active conversation tab.
+  const onAssistantsPage = route?.routeId === "personalAgent"
+  const assistantReady = useSyncExternalStore(
+    subscribeAssistantPageHandoff,
+    canSendPageToAssistant,
+    canSendPageToAssistant
+  )
+  const assistantTarget = onAssistantsPage && assistantReady
+  // A conversation tab still exists while the Assistants page is shown; it is
+  // not what the person is looking at, so it must not silently take the page.
+  const conversationTargetId = onAssistantsPage ? null : conversationTabId
+  const hasTarget = Boolean(conversationTargetId || assistantTarget)
   const marked = useBrowserConsoleErrors(tab.id)
   const [picking, setPicking] = useState(false)
   // What the tab's console actually holds, asked when the menu opens. The
@@ -98,7 +125,7 @@ export function BrowserSendToChatControl({
   // subscribed to anything) cannot leave the entry dead.
   const [errorCount, setErrorCount] = useState<number | null>(null)
   const hasConsoleErrors = errorCount === null ? marked : errorCount > 0
-  const ready = Boolean(backendId) && Boolean(state)
+  const ready = Boolean(backendId) && Boolean(state) && hasTarget
 
   const countErrors = useCallback(
     (open: boolean) => {
@@ -116,27 +143,34 @@ export function BrowserSendToChatControl({
 
   const deliver = useCallback(
     (handoff: PageHandoff, label: string, fileName: string) => {
-      if (!conversationTabId) return
       if (handoff.cancelled) return
-      // The conversation this was started for, not whichever is active now —
-      // but a person can close it while they are choosing an element, and a
-      // composer that is gone hears nothing. The event says whether one took
-      // it, so "added to the chat" is never said about a page that went
-      // nowhere.
-      const accepted = emitAttachPageToSession({
-        tabId: conversationTabId,
-        label: handoff.label || label,
-        text: handoff.text,
-        uri: handoff.url,
-        image: imageFile(
-          handoff,
-          safeName(handoff.label || fileName, fileName)
-        ),
-      })
+      if (!conversationTargetId && !assistantTarget) return
+      // The target this was started for, not whichever is active now — but a
+      // person can close it while they are choosing an element, and a composer
+      // that is gone hears nothing. Each path says whether a composer took it,
+      // so "added to the chat" is never said about a page that went nowhere.
+      const image = imageFile(
+        handoff,
+        safeName(handoff.label || fileName, fileName)
+      )
+      const accepted = conversationTargetId
+        ? emitAttachPageToSession({
+            tabId: conversationTargetId,
+            label: handoff.label || label,
+            text: handoff.text,
+            uri: handoff.url,
+            image,
+          })
+        : sendPageToAssistant({
+            label: handoff.label || label,
+            text: handoff.text,
+            uri: handoff.url,
+            image,
+          })
       if (accepted) toast.success(t("sent"))
       else toast.error(t("gone"))
     },
-    [conversationTabId, t]
+    [assistantTarget, conversationTargetId, t]
   )
 
   const failed = useCallback(
@@ -147,13 +181,13 @@ export function BrowserSendToChatControl({
   )
 
   const pick = useCallback(() => {
-    if (!backendId || !conversationTabId) return
+    if (!backendId || !hasTarget) return
     setPicking(true)
     void browserPickElement(backendId)
       .then((handoff) => deliver(handoff, t("chipElement"), "element"))
       .catch(failed)
       .finally(() => setPicking(false))
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, deliver, failed, hasTarget, t])
 
   const stopPicking = useCallback(() => {
     if (!backendId) return
@@ -183,11 +217,11 @@ export function BrowserSendToChatControl({
   }, [backendId])
 
   const screenshot = useCallback(() => {
-    if (!backendId || !conversationTabId) return
+    if (!backendId || !hasTarget) return
     void browserPageCapture(backendId)
       .then((handoff) => deliver(handoff, t("chipScreenshot"), "screenshot"))
       .catch(failed)
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, deliver, failed, hasTarget, t])
 
   // The picture is taken first and marked up after, so what the person draws
   // on is the page as it was when they asked for it — the dialog covers the
@@ -195,8 +229,11 @@ export function BrowserSendToChatControl({
   // meant. The dialog itself lives in the workspace, not in this toolbar (see
   // `BrowserScreenshotMarkupHost`).
   const markUp = useCallback(() => {
-    if (!backendId || !conversationTabId) return
-    const target = conversationTabId
+    // The markup host delivers to a conversation tab; the assistant's box has
+    // no tab id to route through yet, so this entry stays conversation-only
+    // (the plain screenshot entry serves the assistant).
+    if (!backendId || !conversationTargetId) return
+    const target = conversationTargetId
     void browserPageCapture(backendId)
       .then((handoff) => {
         // Nothing to draw on — send what there is, as the plain entry would.
@@ -212,10 +249,10 @@ export function BrowserSendToChatControl({
         })
       })
       .catch(failed)
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, conversationTargetId, deliver, failed, t])
 
   const sendConsole = useCallback(() => {
-    if (!backendId || !conversationTabId) return
+    if (!backendId || !hasTarget) return
     void browserPageConsole(backendId, true)
       .then((handoff) => {
         if (handoff.count === 0) {
@@ -225,7 +262,7 @@ export function BrowserSendToChatControl({
         deliver(handoff, t("chipConsole", { count: handoff.count }), "console")
       })
       .catch(failed)
-  }, [backendId, conversationTabId, deliver, failed, t])
+  }, [backendId, deliver, failed, hasTarget, t])
 
   // While a pick is armed every press inside the page belongs to the picker,
   // so the way out has to be outside it. The control becomes that way out —
@@ -258,9 +295,9 @@ export function BrowserSendToChatControl({
         <button
           type="button"
           className={cn(FIELD_BTN, "relative")}
-          title={conversationTabId ? t("send") : t("noConversation")}
+          title={hasTarget ? t("send") : t("noTarget")}
           aria-label={t("sendLabel")}
-          disabled={!ready || !conversationTabId}
+          disabled={!ready}
         >
           <MousePointerClick className="h-3.5 w-3.5" />
           {/* Something on this page threw. Shown without a number: within one
@@ -289,7 +326,11 @@ export function BrowserSendToChatControl({
           <Camera className="h-3.5 w-3.5" />
           <span>{t("screenshot")}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={markUp}>
+        <DropdownMenuItem
+          onSelect={markUp}
+          disabled={!conversationTargetId}
+          title={conversationTargetId ? undefined : t("markUpConversationOnly")}
+        >
           <PencilLine className="h-3.5 w-3.5" />
           <span>{t("markUp")}</span>
         </DropdownMenuItem>

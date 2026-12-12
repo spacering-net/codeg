@@ -188,6 +188,45 @@ describe("json-render Card in Codeg", () => {
   })
 })
 
+describe("json-render prose in Codeg", () => {
+  it("gives a paragraph and a heading their own direction, aligned to their start", () => {
+    const { container } = render(
+      <JsonRenderBlock
+        source={[
+          line({ op: "add", path: "/root", value: "main" }),
+          line({
+            op: "add",
+            path: "/elements/main",
+            value: { type: "Card", props: {}, children: ["h", "p"] },
+          }),
+          line({
+            op: "add",
+            path: "/elements/h",
+            value: { type: "Heading", props: { text: "فاز یک", level: "h2" } },
+          }),
+          line({
+            op: "add",
+            path: "/elements/p",
+            value: {
+              type: "Text",
+              props: { text: "کاری که از سمت ما لازم است" },
+            },
+          }),
+        ].join("\n")}
+        fallback={null}
+      />
+    )
+    const heading = container.querySelector("h2")
+    expect(heading).toHaveAttribute("dir", "auto")
+    expect(heading?.className).toContain("text-start")
+    expect(heading?.className).not.toContain("text-left")
+    const paragraph = container.querySelector("p")
+    expect(paragraph).toHaveAttribute("dir", "auto")
+    expect(paragraph?.className).toContain("text-start")
+    expect(paragraph?.className).not.toContain("text-left")
+  })
+})
+
 describe("json-render Table in Codeg", () => {
   it("is as wide as its container in a Stack, so a wide one scrolls rather than spilling out", () => {
     const { container } = render(
@@ -215,8 +254,8 @@ describe("json-render Table in Codeg", () => {
       />
     )
     // json-render's Stack puts its children at the start, each as wide as
-    // what it holds: the table's box must take its container's width for
-    // its cells, which never wrap, to scroll inside it.
+    // what it holds: the table's box must take its container's width for a
+    // wide table to scroll inside it.
     const stack = container.querySelector("[data-json-render] > div")
     expect(stack?.classList.contains("items-start")).toBe(true)
     const box = container.querySelector("[data-json-render-table]")
@@ -224,6 +263,45 @@ describe("json-render Table in Codeg", () => {
     expect(box?.classList.contains("overflow-hidden")).toBe(true)
     expect(box?.querySelector('[data-slot="table"]')).not.toBeNull()
     expect(screen.getByText("Overview")).toBeInTheDocument()
+  })
+
+  it("reads a table in its own direction, and lets a sentence in a cell wrap", () => {
+    const { container } = render(
+      <JsonRenderBlock
+        source={[
+          line({ op: "add", path: "/root", value: "main" }),
+          line({
+            op: "add",
+            path: "/elements/main",
+            value: {
+              type: "Table",
+              props: {
+                columns: ["کار", "مال کی"],
+                rows: [["یک جملهٔ بلند فارسی در یک خانه", "من مینویسم"]],
+              },
+            },
+          }),
+        ].join("\n")}
+        fallback={null}
+      />
+    )
+    // The table's own direction: a Persian table in an English card puts its
+    // first column on the right, where its reader starts.
+    expect(container.querySelector('[data-slot="table"]')).toHaveAttribute(
+      "dir",
+      "auto"
+    )
+    const head = container.querySelector('[data-slot="table-head"]')
+    expect(head).toHaveAttribute("dir", "auto")
+    // `text-start`, not `text-left`: a left-pinned header sits on the wrong
+    // side of a Persian table.
+    expect(head?.className).toContain("text-start")
+    expect(head?.className).not.toContain("text-left")
+    const cell = container.querySelector('[data-slot="table-cell"]')
+    expect(cell).toHaveAttribute("dir", "auto")
+    // A sentence in a cell wraps instead of running past the card.
+    expect(cell?.className).toContain("whitespace-normal")
+    expect(cell?.className).not.toContain("whitespace-nowrap")
   })
 })
 

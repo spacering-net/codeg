@@ -2688,7 +2688,14 @@
         "cacheRead": "Cache lesen",
         "cacheWrite": "Cache schreiben",
         "total": "Gesamt",
-        "cacheHit": "Cache-Trefferquote"
+        "cacheHit": "Cache-Trefferquote",
+        "compactNow": "Jetzt komprimieren",
+        "compactNowHint": "Den Agenten bitten, seinen Kontext jetzt zu komprimieren",
+        "compactUnavailable": "Nicht verfügbar, während der Agent beschäftigt ist",
+        "contextHigh": "Der Kontext füllt sich – Komprimieren hält die nächsten Züge günstig.",
+        "contextCritical": "Der Kontext ist fast voll – jetzt komprimieren, um Kontextverlust zu vermeiden.",
+        "autoCompactAt": "Automatisch komprimieren bei",
+        "autoCompactAtHint": "Automatisch komprimieren, sobald dieser Anteil des Kontextfensters belegt ist"
       },
       "quickActions": {
         "title": "Schnellaktionen",
@@ -10146,7 +10153,11 @@
       "title": "Integrierter Browser",
       "description": "Eine aus der Unterhaltung geöffnete Webseite",
       "openInWorkspace": "Im Arbeitsbereich öffnen",
-      "cannotOpen": "Diese Adresse kann hier nicht geöffnet werden."
+      "cannotOpen": "Diese Adresse kann hier nicht geöffnet werden.",
+      "minimize": "Minimieren",
+      "reopen": "Browser wieder öffnen",
+      "closeMinimized": "Browser schließen",
+      "minimized": "Browser"
     },
     "bridge": {
       "frameTitle": "Vorschau des Entwicklungsservers",
@@ -10320,7 +10331,6 @@
     "handoff": {
       "send": "Diese Seite an den Chat senden",
       "sendLabel": "An den Chat senden",
-      "noConversation": "Öffne eine Unterhaltung, an die die Seite gehen soll",
       "pickElement": "Ein Element auswählen…",
       "screenshot": "Einen Screenshot senden",
       "markUp": "Screenshot markieren…",
@@ -10347,7 +10357,9 @@
       "markupHint": "Zieh über das Bild, um zu zeichnen. Jede Markierung bekommt eine Nummer, auf die sich deine Nachricht beziehen kann.",
       "markupCount": "{count, plural, one {# Markierung} other {# Markierungen}}",
       "markupCancel": "Abbrechen",
-      "markupSend": "Zum Chat hinzufügen"
+      "markupSend": "Zum Chat hinzufügen",
+      "noTarget": "Öffne eine Unterhaltung oder einen Assistenten, um diese Seite dorthin zu senden",
+      "markUpConversationOnly": "Markieren sendet nur an eine Unterhaltung"
     }
   },
   "browser": {

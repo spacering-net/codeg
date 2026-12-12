@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -148,6 +148,24 @@ describe("BrowserViewerDrawer", () => {
   })
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it("offers minimizing without dismissing the drawer's request", () => {
+    const onMinimize = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <BrowserViewerDrawer
+          url="http://localhost:3000/"
+          open
+          onOpenChange={() => {}}
+          onMinimize={onMinimize}
+        />
+      </NextIntlClientProvider>
+    )
+    act(() => {
+      screen.getByRole("button", { name: "Minimize" }).click()
+    })
+    expect(onMinimize).toHaveBeenCalledTimes(1)
   })
 
   it("opens the workspace record without activating the file column", () => {

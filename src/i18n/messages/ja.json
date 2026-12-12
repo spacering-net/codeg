@@ -2688,7 +2688,14 @@
         "cacheRead": "キャッシュ読み取り",
         "cacheWrite": "キャッシュ書き込み",
         "total": "合計",
-        "cacheHit": "キャッシュヒット率"
+        "cacheHit": "キャッシュヒット率",
+        "compactNow": "今すぐ圧縮",
+        "compactNowHint": "エージェントに今すぐコンテキストを圧縮させる",
+        "compactUnavailable": "エージェントの実行中は使用できません",
+        "contextHigh": "コンテキストが増えています。圧縮すると次のターンを安く保てます。",
+        "contextCritical": "コンテキストがほぼ満杯です。今すぐ圧縮してコンテキストの欠落を防ぎましょう。",
+        "autoCompactAt": "自動圧縮のしきい値",
+        "autoCompactAtHint": "コンテキストウィンドウのこの割合に達したら自動的に圧縮します"
       },
       "quickActions": {
         "title": "クイック操作",
@@ -10146,7 +10153,11 @@
       "title": "内蔵ブラウザ",
       "description": "会話から開いたウェブページ",
       "openInWorkspace": "ワークスペースで開く",
-      "cannotOpen": "このアドレスはここでは開けません。"
+      "cannotOpen": "このアドレスはここでは開けません。",
+      "minimize": "最小化",
+      "reopen": "ブラウザを再度開く",
+      "closeMinimized": "ブラウザを閉じる",
+      "minimized": "ブラウザ"
     },
     "bridge": {
       "frameTitle": "開発サーバーのプレビュー",
@@ -10320,7 +10331,6 @@
     "handoff": {
       "send": "このページをチャットに送る",
       "sendLabel": "チャットに送る",
-      "noConversation": "送り先の会話を開いてください",
       "pickElement": "要素を選ぶ…",
       "screenshot": "スクリーンショットを送る",
       "markUp": "スクリーンショットに書き込む…",
@@ -10347,7 +10357,9 @@
       "markupHint": "画像の上をドラッグして描きます。マークには番号が付くので、メッセージではその番号で指し示せます。",
       "markupCount": "{count, plural, other {マーク # 個}}",
       "markupCancel": "キャンセル",
-      "markupSend": "チャットに追加"
+      "markupSend": "チャットに追加",
+      "noTarget": "このページを送るには会話またはアシスタントを開いてください",
+      "markUpConversationOnly": "マークアップは会話にのみ送信できます"
     }
   },
   "browser": {
