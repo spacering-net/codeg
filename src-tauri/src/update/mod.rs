@@ -82,7 +82,15 @@ fn reexec() -> ! {
     let exe = runtime::self_exe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     tracing::info!("[update] re-spawn {} {:?}", exe.display(), args);
-    match std::process::Command::new(&exe).args(&args).spawn() {
+    // The child waits for this pid before binding: on Windows the spawn
+    // starts while the port is still ours (see `wait_for_predecessor_exit`).
+    match std::process::Command::new(&exe)
+        .args(&args)
+        .env(
+            runtime::ENV_REEXEC_PREDECESSOR_PID,
+            std::process::id().to_string(),
+        )
+        .spawn() {
         Ok(_) => std::process::exit(0),
         Err(e) => {
             tracing::error!("[update] re-spawn failed: {e}");
