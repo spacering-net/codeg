@@ -10604,7 +10604,7 @@
       "agentOptions": "Modell und Optionen",
       "switchNote": "Der Wechsel zu einem anderen Agenten startet mit deiner nächsten Nachricht eine neue Sitzung. Eine alte wird nicht fortgesetzt; stattdessen übergibt codeg der neuen Sitzung die Zeitleiste.",
       "autoCompact": "Schwellenwert für automatische Verdichtung",
-      "autoCompactHint": "Ist der Kontext mindestens so voll, sendet codeg vor der nächsten Nachricht den Verdichtungsbefehl. 0 schaltet sie aus. Halte den Wert unter dem eigenen Auslöser des Agenten.",
+      "autoCompactHint": "Ist der Kontext mindestens so voll, sendet codeg vor der nächsten Nachricht den Verdichtungsbefehl. 0 schaltet sie aus. Halte den Wert unter dem eigenen Auslöser des Agenten. Kann codeg die Fenstergröße nicht bestimmen, verdichtet es stattdessen bei 150k Token.",
       "compactCommand": "Verdichtungsbefehl",
       "compactCommandHint": "Wird wörtlich gesendet. Leer wählt den eigenen Befehl des Agenten (/compact, /compress…). Wird beim Wechsel zu einem anderen Agenten geleert.",
       "compactionNote": "Verdichten behält dieselbe Sitzung bei: Die nächste Nachricht enthält eine Statuskarte mit Persona, Regeln und offenen Punkten. Hilft das Verdichten zweimal hintereinander nicht, pausiert die automatische Verdichtung für diese Sitzung.",

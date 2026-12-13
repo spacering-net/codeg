@@ -10603,7 +10603,7 @@
       "agentOptions": "Model and options",
       "switchNote": "Switching to another agent starts a new session with your next message. It does not resume an old one; codeg hands the new session the timeline instead.",
       "autoCompact": "Auto-compact threshold",
-      "autoCompactHint": "When the context is at least this full, codeg sends the compact command before the next message. 0 turns it off. Keep it below the agent's own trigger.",
+      "autoCompactHint": "When the context is at least this full, codeg sends the compact command before the next message. 0 turns it off. Keep it below the agent's own trigger. When codeg cannot size the window, it compacts at 150k tokens.",
       "compactCommand": "Compact command",
       "compactCommandHint": "Sent as typed. Empty picks the agent's own (/compact, /compress…). Cleared when you switch to another agent.",
       "compactionNote": "Compacting keeps the same session: the next message carries a state card with the persona, rules and open matters. If compacting does not help twice in a row, auto-compaction pauses for that session.",

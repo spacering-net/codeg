@@ -4318,7 +4318,7 @@ async fn the_owners_language_lives_on_the_primarys_row_only() {
     );
     let v: serde_json::Value = serde_json::from_str(&merged).unwrap();
     assert_eq!(v["prefs"]["tone"], "short");
-    assert_eq!(v["auto_compact_percent"], 50);
+    assert_eq!(v["auto_compact_percent"], 20);
     let v: serde_json::Value = serde_json::from_str(&crate::models::personal_agent::merge_settings_json(
         r#"{"prefs":{"tone":"short"}}"#,
         &PersonalAgentSettings::default(),
@@ -19086,6 +19086,97 @@ async fn notes_go_before_an_automatic_compaction_and_the_compaction_follows() {
     assert!(token.is_some());
     assert!(delivery.contains("hello"), "{delivery}");
     let _ = seg;
+}
+
+/// A delivery that ends over the threshold compacts before the idle that
+/// follows it, not at the wake after it: the wake's read would be a cache
+/// miss, while the compact right here is a hit. The notes go first, and the
+/// compaction follows their turn with nothing else to bring the pump back.
+#[tokio::test]
+async fn a_turn_that_ends_over_the_threshold_compacts_while_it_is_warm() {
+    let (engine, _tmp) = configured().await;
+    let (_seg, mut rx, state) = filled(&engine, "pa-warm", 5).await;
+    // Below the threshold at the delivery: no compaction before it.
+    let token = owner_delivery(&engine, &mut rx, &state, "hello").await;
+    assert!(!token.is_empty());
+    // The turn's own reply is what pushes the context over the threshold.
+    state.write().await.usage = Some(crate::acp::session_state::UsageInfo {
+        used: 150_000,
+        size: 200_000,
+    });
+    emit(&engine, &state, "pa-warm", text("all done"), true).await;
+    emit(
+        &engine,
+        &state,
+        "pa-warm",
+        turn_complete("end_turn"),
+        true,
+    )
+    .await;
+    assert!(!engine.turn_in_flight_for_test().await);
+
+    // No owner message and no event: the compaction alone, while the cache
+    // the turn just wrote is still warm. Notes first (7.7).
+    engine.pump().await;
+    let (notes, token) = next_prompt(&mut rx).expect("the notes");
+    assert!(token.is_none());
+    assert!(notes.contains("<codeg-flush>"), "{notes}");
+    start_prompt(&state, None).await;
+    emit(&engine, &state, "pa-warm", text("[[silent]]"), true).await;
+    emit(
+        &engine,
+        &state,
+        "pa-warm",
+        turn_complete("end_turn"),
+        true,
+    )
+    .await;
+
+    // The notes' turn settled with nothing queued: the compaction follows
+    // anyway, and not a second round of notes.
+    engine.pump().await;
+    let (compact, token) = next_prompt(&mut rx).expect("the compaction");
+    assert_eq!(compact, "/compact");
+    assert!(token.is_none());
+    start_prompt(&state, None).await;
+    state.write().await.usage = Some(crate::acp::session_state::UsageInfo {
+        used: 10_000,
+        size: 200_000,
+    });
+    emit(
+        &engine,
+        &state,
+        "pa-warm",
+        turn_complete("end_turn"),
+        true,
+    )
+    .await;
+    let markers = compaction_markers(&engine).await;
+    let last = markers.last().expect("a compaction marker");
+    assert_eq!(last["status"], "ok");
+}
+
+/// The control: a turn that ends below the threshold asks for nothing before
+/// the idle.
+#[tokio::test]
+async fn a_turn_below_the_threshold_compacts_nothing_before_the_idle() {
+    let (engine, _tmp) = configured().await;
+    let (_seg, mut rx, state) = filled(&engine, "pa-cool", 5).await;
+    owner_delivery(&engine, &mut rx, &state, "hello").await;
+    emit(&engine, &state, "pa-cool", text("all done"), true).await;
+    emit(
+        &engine,
+        &state,
+        "pa-cool",
+        turn_complete("end_turn"),
+        true,
+    )
+    .await;
+    engine.pump().await;
+    assert!(
+        next_prompt(&mut rx).is_none(),
+        "no notes and no compaction"
+    );
 }
 
 /// The owner writes while the notes are taken (4.7): they are cut short and

@@ -10604,7 +10604,7 @@
       "agentOptions": "Modelo y opciones",
       "switchNote": "Cambiar a otro agente inicia una sesión nueva con tu próximo mensaje. No reanuda una anterior; en su lugar, codeg le pasa la línea de tiempo a la sesión nueva.",
       "autoCompact": "Umbral de compactación automática",
-      "autoCompactHint": "Cuando el contexto está al menos así de lleno, codeg envía el comando de compactación antes del próximo mensaje. 0 la desactiva. Mantenlo por debajo del umbral propio del agente.",
+      "autoCompactHint": "Cuando el contexto está al menos así de lleno, codeg envía el comando de compactación antes del próximo mensaje. 0 la desactiva. Mantenlo por debajo del umbral propio del agente. Si codeg no puede determinar el tamaño de la ventana, compacta a los 150k tokens.",
       "compactCommand": "Comando de compactación",
       "compactCommandHint": "Se envía tal cual. Si lo dejas vacío, se usa el propio del agente (/compact, /compress…). Se borra al cambiar a otro agente.",
       "compactionNote": "Compactar mantiene la misma sesión: el próximo mensaje lleva una tarjeta de estado con la personalidad, las reglas y los asuntos pendientes. Si compactar no sirve dos veces seguidas, la compactación automática se pausa en esa sesión.",

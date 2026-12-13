@@ -10603,7 +10603,7 @@
       "agentOptions": "模型和配置",
       "switchNote": "换成另一个 agent 后，下一条消息会新起一个会话。不会续接旧会话，codeg 把时间线交接给新会话。",
       "autoCompact": "自动压缩阈值",
-      "autoCompactHint": "上下文占用达到这个比例时，codeg 在下一条消息前先发压缩命令。0 表示关闭。应低于 agent 自己的自动压缩触发点。",
+      "autoCompactHint": "上下文占用达到这个比例时，codeg 在下一条消息前先发压缩命令。0 表示关闭。应低于 agent 自己的自动压缩触发点。 codeg 无法确定上下文窗口大小时，将在 15 万 token 处压缩。",
       "compactCommand": "压缩命令",
       "compactCommandHint": "按原样发送；留空时自动选用 agent 自己的命令（/compact、/compress…）。切换到别的 agent 时清空。",
       "compactionNote": "压缩后还是同一个会话：下一条消息会附上状态卡，带上人设、规则和在途事项。连续两次压缩都没起作用，本段会暂停自动压缩。",

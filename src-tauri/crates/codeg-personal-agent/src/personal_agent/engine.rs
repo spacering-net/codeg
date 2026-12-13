@@ -527,6 +527,12 @@ pub(super) struct EngineState {
     flush_outcome: Option<&'static str>,
     /// The owner's compaction, due once its notes are taken.
     owner_compact: bool,
+    /// A turn ended over the threshold: compact before the idle gap that
+    /// would lose the provider's cache for this conversation (see
+    /// `after_turn_bookkeeping`). It stays set while the notes the
+    /// compaction asks for are being taken — their turn settles with no
+    /// owner message or event to bring the pump back.
+    warm_compact: bool,
     /// How long notes may take ([`FLUSH_LIMIT`]; shorter in tests).
     flush_limit: Option<std::time::Duration>,
     /// Agent compactions already recorded, by tool-call id.
@@ -2623,6 +2629,74 @@ impl PersonalAgentEngine {
                 }
             }
         }
+        // A turn that ended over the threshold compacts now, while the
+        // provider's cache for this conversation is warm. The same tokens
+        // read at the hit price here and at the miss price after the idle
+        // that loses the cache (measured: the cache survives a 30-minute
+        // gap, and a 60-minute one reads back almost nothing), so the
+        // compaction is taken before the gap rather than at the wake after
+        // it. The decision is the pre-delivery one, only earlier.
+        if self.state.lock().await.warm_compact {
+            if self.state.lock().await.skip_compaction_once {
+                // A compaction skipped once (4.7): the owner's message goes
+                // uncompacted, and this was not theirs to make.
+                self.state.lock().await.warm_compact = false;
+            } else if let Ok(session) = self.ensure_session(&row).await {
+                if session.fresh {
+                    self.state.lock().await.warm_compact = false;
+                } else {
+                    let seg_state = SegmentState::parse(&session.segment.state);
+                    let settings = settings_of(&row);
+                    let reading = self
+                        .context_reading(&session.conn_id, session.segment.conversation_id)
+                        .await;
+                    let decision = compaction::decide(
+                        seg_state.force_compact,
+                        settings.auto_compact_percent,
+                        session.segment.auto_compact_paused,
+                        false,
+                        reading.map_or(compaction::Reading::default(), |r| compaction::Reading {
+                            percent: Some(r.percent),
+                            used: r.used,
+                        }),
+                    );
+                    if decision != (PreDelivery::Compact { forced: false }) {
+                        // No longer over the threshold, paused, or an
+                        // overflow with its own path: nothing to do here.
+                        self.state.lock().await.warm_compact = false;
+                    } else {
+                        // Notes were just taken for it (7.7): not again.
+                        let flushed =
+                            self.state.lock().await.flushed.take() == Some(session.segment.id);
+                        if !flushed
+                            && self.prefs().await.flushes()
+                            && matches!(self.compact_command(&row, &session).await, Ok(Some(_)))
+                            && self.start_flush(&session, CompactInitiator::Auto).await
+                        {
+                            // The flag stays set: the compaction follows the
+                            // notes' own turn, and no owner message or event
+                            // brings the pump back for it.
+                            return Ok(());
+                        }
+                        self.state.lock().await.warm_compact = false;
+                        if let Ok(CompactionStart::Started) = self
+                            .start_compaction(
+                                &row,
+                                &session,
+                                CompactInitiator::Auto,
+                                reading,
+                                false,
+                            )
+                            .await
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
+            } else {
+                self.state.lock().await.warm_compact = false;
+            }
+        }
         let owners = svc::queued_owner_rows(&self.db.conn, self.bot().await)
             .await
             .map_err(|e| e.to_string())?;
@@ -2662,7 +2736,10 @@ impl PersonalAgentEngine {
                 settings.auto_compact_percent,
                 session.segment.auto_compact_paused,
                 skip_once,
-                reading.map(|r| r.percent),
+                reading.map_or(compaction::Reading::default(), |r| compaction::Reading {
+                    percent: Some(r.percent),
+                    used: r.used,
+                }),
             );
             // Notes were just taken for this compaction (7.7): not again.
             let flushed = self.state.lock().await.flushed.take() == Some(session.segment.id);
@@ -4840,15 +4917,40 @@ impl PersonalAgentEngine {
             }
             let settings = settings_of(&row);
             let reading = self.context_reading(&turn.conn_id, seg.conversation_id).await;
+            let judged = reading.map_or(compaction::Reading::default(), |r| {
+                compaction::Reading {
+                    percent: Some(r.percent),
+                    used: r.used,
+                }
+            });
             // Read and written in one hold: what changed in the state
             // meanwhile stays.
             let mut paused = false;
             self.update_segment_state(seg.id, |state| {
                 paused = state
                     .streaks
-                    .after_turn(settings.auto_compact_percent, reading.map(|r| r.percent));
+                    .after_turn(settings.auto_compact_percent, judged);
             })
             .await;
+            // The turn ended over the threshold: compact now, while this
+            // schedule's cache is warm. A wake after the provider's 30–60
+            // minute cache life reads the same context back at the miss
+            // price, so the compaction is paid for at the hit price before
+            // the gap instead. Only a normal delivery sets it: a compaction
+            // or the notes before one are already the step that runs.
+            if !paused
+                && turn.kind == BatchKind::Delivery
+                && turn.flush.is_none()
+                && compaction::decide(
+                    false,
+                    settings.auto_compact_percent,
+                    seg.auto_compact_paused,
+                    false,
+                    judged,
+                ) == (PreDelivery::Compact { forced: false })
+            {
+                self.state.lock().await.warm_compact = true;
+            }
             if paused {
                 let _ = svc::set_segment_paused(&self.db.conn, seg.id, true).await;
                 self.marker(

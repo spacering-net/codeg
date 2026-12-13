@@ -24,7 +24,16 @@ use crate::db::entities::personal_agent_timeline::{OwnerStatus, TimelineKind};
 /// The default auto-compaction threshold. Unlike the kanban's (off by
 /// default), the personal agent's session is in use all the time, so without
 /// compaction it fills up for certain.
-pub const DEFAULT_AUTO_COMPACT_PERCENT: i32 = 50;
+///
+/// It is low on purpose. The personal agent wakes between deliveries, and on
+/// a large window (1M) the old 50 did not trip until 500k, so the segment
+/// sat at 250–300k forever — and every wake whose prefix the provider had
+/// dropped (wakes 30–60 minutes apart routinely read the whole context back
+/// as a miss: 264 977 in / 768 cache-read on one measured turn) paid that
+/// whole context again. At 20 the same window compacts at 200k, which is
+/// still far more history than a delivery needs, and each wake re-reads a
+/// prefix that fits the provider's cache far more often.
+pub const DEFAULT_AUTO_COMPACT_PERCENT: i32 = 20;
 /// The default size budget of a handoff card, in characters.
 pub const DEFAULT_HANDOFF_BUDGET_CHARS: u32 = 32_000;
 /// The default number of dispatched conversations running at once.
@@ -55,7 +64,9 @@ fn default_true() -> bool {
 pub struct PersonalAgentSettings {
     /// Context occupancy, in percent, at or above which codeg compacts the
     /// session before the next delivery. `0` turns it off (the agent's own
-    /// compaction is all that is left).
+    /// compaction is all that is left). When the window's size cannot be
+    /// worked out, the count alone decides, at
+    /// `personal_agent::compaction::ABSOLUTE_COMPACT_TOKENS`.
     #[serde(default = "default_auto_compact_percent")]
     pub auto_compact_percent: i32,
     /// The compact command, sent verbatim; `None` resolves it the way the

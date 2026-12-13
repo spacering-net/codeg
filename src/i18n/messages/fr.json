@@ -10604,7 +10604,7 @@
       "agentOptions": "Modèle et options",
       "switchNote": "Passer à un autre agent démarre une nouvelle session avec votre prochain message. L'ancienne n'est pas reprise ; codeg transmet plutôt la chronologie à la nouvelle session.",
       "autoCompact": "Seuil de compactage automatique",
-      "autoCompactHint": "Quand le contexte est au moins rempli à ce point, codeg envoie la commande de compactage avant le prochain message. 0 le désactive. Restez en dessous du déclencheur propre à l'agent.",
+      "autoCompactHint": "Quand le contexte est au moins rempli à ce point, codeg envoie la commande de compactage avant le prochain message. 0 le désactive. Restez en dessous du déclencheur propre à l'agent. Si codeg ne peut pas déterminer la taille de la fenêtre, il compacte à 150k tokens.",
       "compactCommand": "Commande de compactage",
       "compactCommandHint": "Envoyée telle quelle. Vide : celle de l'agent (/compact, /compress…). Effacée quand vous passez à un autre agent.",
       "compactionNote": "Le compactage conserve la même session : le prochain message emporte une fiche d'état avec la persona, les règles et les points en suspens. Si le compactage n'aide pas deux fois de suite, le compactage automatique est suspendu pour cette session.",

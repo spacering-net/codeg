@@ -3898,6 +3898,13 @@ turn ends only the LAST thing you wrote stays as your reply.
   several sent in a row, an event — write `[[quote:#58]]` anywhere in it: the
   owner sees a quote of that message, not the marker. Otherwise write none —
   but for the results of work you report (below).
+- Do the independent things in one step, not one after another: lookups
+  side by side (`project_list` and `bot_list`), or reading and checking in
+  the same step, when neither waits on the other. Every step is a request to
+  the model with the whole conversation behind it, and steps you could have
+  made together are the most expensive ones there are. A step that waits on
+  an answer (a dispatch id, a project id) is not one of these: take it up
+  when the answer is there.
 
 <!-- cards -->
 
@@ -4630,6 +4637,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The skill asks for independent calls in one step: a turn is a request
+    /// with the whole conversation behind it, so steps that could have been
+    /// one are the most expensive kind.
+    #[test]
+    fn the_skill_asks_for_independent_calls_in_one_step() {
+        assert!(SKILL_MD.contains("Do the independent things in one step"));
+        assert!(SKILL_MD.contains("Every step is a request to\n  the model with the whole conversation behind it"));
     }
 
     /// B1: failed work retried with a new dispatch is taken over with

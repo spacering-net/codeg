@@ -10604,7 +10604,7 @@
       "agentOptions": "Modelo e opções",
       "switchNote": "Trocar para outro agente inicia uma nova sessão com a sua próxima mensagem. Uma sessão antiga não é retomada; em vez disso, o codeg passa a linha do tempo para a nova sessão.",
       "autoCompact": "Limite de autocompactação",
-      "autoCompactHint": "Quando o contexto estiver pelo menos tão cheio, o codeg envia o comando de compactação antes da próxima mensagem. 0 desliga. Mantenha abaixo do gatilho do próprio agente.",
+      "autoCompactHint": "Quando o contexto estiver pelo menos tão cheio, o codeg envia o comando de compactação antes da próxima mensagem. 0 desliga. Mantenha abaixo do gatilho do próprio agente. Se o codeg não conseguir determinar o tamanho da janela, compacta aos 150k tokens.",
       "compactCommand": "Comando de compactação",
       "compactCommandHint": "Enviado como digitado. Vazio escolhe o do próprio agente (/compact, /compress…). É limpo quando você troca para outro agente.",
       "compactionNote": "Compactar mantém a mesma sessão: a próxima mensagem leva um cartão de estado com a persona, as regras e as pendências. Se compactar não ajudar duas vezes seguidas, a autocompactação é pausada nessa sessão.",
