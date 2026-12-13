@@ -1178,6 +1178,17 @@ fn claude_context_window_max_tokens_for_model(model: Option<&str>) -> Option<u64
     None
 }
 
+/// Whether this turn is a synthesized compaction divider (see
+/// [`compaction_blocks`]).
+fn is_compaction_turn(turn: &MessageTurn) -> bool {
+    turn.blocks.iter().any(|b| {
+        matches!(
+            b,
+            ContentBlock::ToolUse { tool_name, .. } if tool_name == "context_compaction"
+        )
+    })
+}
+
 /// Post-compaction occupancy carried by a synthesized compaction divider, if
 /// this turn is one. See [`compaction_blocks`] for where the marker is built.
 fn compaction_post_tokens(turn: &MessageTurn) -> Option<u64> {
@@ -1214,11 +1225,22 @@ fn compaction_post_tokens(turn: &MessageTurn) -> Option<u64> {
 /// when nothing has been said since. The two are disjoint per turn — a
 /// compaction divider is synthesized as a turn of its own and never carries
 /// usage.
+///
+/// A boundary that carries no `postTokens` still STOPS the scan: the count it
+/// lacks means the compaction has not been measured yet, not that the window
+/// is the one it just replaced. Claude Code 2.1.346 writes `preTokens` alone,
+/// and walking past that boundary reported a 168K window for a context the
+/// boundary had just emptied — the gauge then sat at its pre-compaction figure
+/// after every `/compact`, so a manual compaction looked like it did nothing
+/// and the idle compactor kept seeing a threshold it had already passed.
+/// Zero is what the live gauge shows for the same boundary (the adapter
+/// answers it with `used: post_tokens ?? 0`), and the next reply reprices it.
 fn latest_claude_context_window_used_tokens(turns: &[MessageTurn]) -> Option<u64> {
     turns.iter().rev().find_map(|turn| {
-        compaction_post_tokens(turn).or_else(|| super::latest_turn_prompt_usage_tokens(
-            std::slice::from_ref(turn),
-        ))
+        if is_compaction_turn(turn) {
+            return Some(compaction_post_tokens(turn).unwrap_or(0));
+        }
+        super::latest_turn_prompt_usage_tokens(std::slice::from_ref(turn))
     })
 }
 
@@ -5496,6 +5518,77 @@ mod tests {
         assert_eq!(
             latest_claude_context_window_used_tokens(&[usage_turn("turn-0", 108_307)]),
             Some(108_307)
+        );
+    }
+
+    /// A boundary with no `postTokens` — what Claude Code 2.1.346 actually
+    /// writes (`preTokens` alone) — still ends the pre-compaction window.
+    ///
+    /// Walking past it reported the window the compaction had just replaced:
+    /// the gauge stayed at 16.8 % of 1M after a completed `/compact`, so the
+    /// manual action looked dead and the idle compactor kept seeing a
+    /// threshold it had already crossed.
+    #[test]
+    fn an_unmeasured_compaction_resets_the_gauge_instead_of_keeping_the_old_window() {
+        let reply = |id: &str, prompt: u64| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
+            id: id.into(),
+            role: TurnRole::Assistant,
+            blocks: vec![ContentBlock::Text {
+                text: "reply".into(),
+            }],
+            timestamp: Utc::now(),
+            usage: Some(TurnUsage {
+                input_tokens: prompt,
+                output_tokens: 500,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
+            }),
+            duration_ms: None,
+            model: None,
+            completed_at: None,
+            agent_message_id: Some(id.into()),
+        };
+        // The real record: preTokens and the preserved segment, no post count.
+        let boundary = |id: &str, tool_id: &str| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
+            id: id.into(),
+            role: TurnRole::Assistant,
+            blocks: compaction_blocks(
+                &json!({"compactMetadata": {
+                    "trigger": "manual",
+                    "preTokens": 168210,
+                    "durationMs": 55856,
+                    "preservedSegment": {"headUuid": "h", "anchorUuid": "a", "tailUuid": "t"}
+                }}),
+                tool_id.into(),
+            ),
+            timestamp: Utc::now(),
+            usage: None,
+            duration_ms: None,
+            model: None,
+            completed_at: None,
+            agent_message_id: None,
+        };
+
+        assert_eq!(
+            latest_claude_context_window_used_tokens(&[
+                reply("turn-0", 168_210),
+                boundary("turn-c", "cb2"),
+            ]),
+            Some(0),
+            "the replaced window must not survive an unmeasured boundary"
+        );
+        // A reply after it prices the compacted window as usual.
+        assert_eq!(
+            latest_claude_context_window_used_tokens(&[
+                reply("turn-0", 168_210),
+                boundary("turn-c", "cb2"),
+                reply("turn-2", 12_000),
+            ]),
+            Some(12_000)
         );
     }
 
