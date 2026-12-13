@@ -846,6 +846,7 @@ async fn end_to_end_uds_assistant_delegation() {
         custom_agents: Vec::new(),
         disabled_agents: Vec::new(),
         assistant_support: Default::default(),
+        assistant_roster: Default::default(),
         result_schema: Default::default(),
     };
     let inflight = Arc::new(InflightCalls::new());
