@@ -12876,6 +12876,10 @@ pub async fn build_runtime_env_for_agent(
     apply_model_provider_env(agent_type, setting.as_ref(), &mut runtime_env, &db.conn).await;
     if agent_type == AgentType::ClaudeCode {
         apply_claude_model_picker_env(setting.as_ref(), &mut runtime_env, &db.conn).await;
+        // A codeg session only shrinks between turns, and a work task is one
+        // long turn: the owner's `autoCompactWindow` is what bounds it, and the
+        // bundled CLI ignores the setting. See `acp::claude_auto_compact`.
+        crate::acp::claude_auto_compact::apply(&mut runtime_env);
     }
     // `apply_model_provider_env` writes this agent's generic credential trio —
     // for cline that is `CLINE_BASE_URL`/`CLINE_API_KEY`/`CLINE_MODEL` — so a
@@ -21159,6 +21163,71 @@ wire_api = "chat"
         assert!(store_claude_model_picker(&too_many, &db.conn)
             .await
             .is_err());
+    }
+
+    /// A Claude launch is bounded by the owner's `autoCompactWindow`: the
+    /// bundled CLI reads that setting only as an env var, so the launch env is
+    /// where it has to land. It is read from the config dir the launch itself
+    /// uses (`CLAUDE_CONFIG_DIR` from the agent's settings), and no other
+    /// agent's launch gets the key.
+    #[tokio::test]
+    async fn a_claude_launch_carries_the_owners_compact_window() {
+        use crate::acp::claude_auto_compact::WINDOW_ENV;
+        use crate::db::entities::agent_setting;
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let config_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config_dir.path().join("settings.json"),
+            r#"{"autoCompactWindow": 170000}"#,
+        )
+        .unwrap();
+        let env_json = serde_json::json!({
+            "CLAUDE_CONFIG_DIR": config_dir.path().to_string_lossy(),
+        })
+        .to_string();
+        let now = chrono::Utc::now();
+        // Rows are keyed by the JSON form of the agent type (`"claude_code"`,
+        // quotes included) — a plain string never matches the lookup.
+        for agent_type in [AgentType::ClaudeCode, AgentType::Codex] {
+            let stored = serde_json::to_string(&agent_type).unwrap();
+            agent_setting::ActiveModel {
+                agent_type: Set(stored),
+                registry_id: Set(agent_type.to_string()),
+                enabled: Set(true),
+                sort_order: Set(0),
+                env_json: Set(Some(env_json.clone())),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&db.conn)
+            .await
+            .unwrap();
+        }
+        let data_dir = tempfile::tempdir().unwrap();
+        let launch = |agent_type| {
+            build_runtime_env_for_agent(&db, agent_type, None, data_dir.path(), true)
+        };
+
+        let claude = launch(AgentType::ClaudeCode).await.unwrap();
+        assert_eq!(claude.get(WINDOW_ENV).map(String::as_str), Some("170000"));
+
+        // An owner who never set a window still gets the default: leaving the
+        // provider's advertised window in force is what let a work task run to
+        // 405k with zero compactions.
+        std::fs::remove_file(config_dir.path().join("settings.json")).unwrap();
+        let claude = launch(AgentType::ClaudeCode).await.unwrap();
+        assert_eq!(
+            claude.get(WINDOW_ENV).map(String::as_str),
+            Some("150000"),
+            "a launch without an owner window carries the default"
+        );
+
+        // The window is Claude's problem: no other launch is given the key.
+        let codex = launch(AgentType::Codex).await.unwrap();
+        assert_eq!(codex.get(WINDOW_ENV), None);
     }
 
     #[tokio::test]
