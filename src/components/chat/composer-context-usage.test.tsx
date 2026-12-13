@@ -460,6 +460,18 @@ describe("ComposerContextUsage manual compaction", () => {
     )
   })
 
+  it("offers every five percent from 10 to 90", async () => {
+    renderAt(10, { onCompact: vi.fn(), compactAvailable: true })
+    await openPopover()
+    const select = screen.getByTestId(
+      "auto-compact-percent"
+    ) as HTMLSelectElement
+    const values = Array.from(select.options, (option) => Number(option.value))
+    expect(values).toEqual(
+      Array.from({ length: 17 }, (_, index) => 10 + index * 5)
+    )
+  })
+
   it("uses the configured share to decide when the warning starts", async () => {
     window.localStorage.setItem("codeg:auto-compact-percent:v1:7", "80")
     renderAt(75, { onCompact: vi.fn(), compactAvailable: true })

@@ -38,6 +38,6 @@ export const IDLE_COMPACTION_COOLDOWN_MS = 5 * 60 * 1000 // 5 minutes
 // raise or lower it per chat in the composer's context popover.
 export const AUTO_COMPACT_DEFAULT_PERCENT = 40
 export const AUTO_COMPACT_MIN_PERCENT = 10
-export const AUTO_COMPACT_MAX_PERCENT = 95
+export const AUTO_COMPACT_MAX_PERCENT = 90
 // Never arm below this many tokens even if the ratio says so (a tiny window).
 export const AUTO_COMPACT_MIN_TRIGGER_TOKENS = 10_000

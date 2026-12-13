@@ -86,7 +86,8 @@ export function ComposerContextUsage({
   const autoCompactPercent = useAutoCompactPercent(runtimeConversationId)
   const autoCompactSelectId = useId()
   const percentOptions: number[] = []
-  for (let p = 30; p <= 90; p += 10) percentOptions.push(p)
+  for (let p = AUTO_COMPACT_MIN_PERCENT; p <= AUTO_COMPACT_MAX_PERCENT; p += 5)
+    percentOptions.push(p)
   if (
     autoCompactPercent >= AUTO_COMPACT_MIN_PERCENT &&
     autoCompactPercent <= AUTO_COMPACT_MAX_PERCENT &&
