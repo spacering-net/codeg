@@ -195,6 +195,8 @@ function renderStats(stats: SessionStats | null) {
 describe("ComposerContextUsage zeroed counters", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    live.state.conn = undefined
+    live.state.listeners.clear()
   })
 
   it("hides a breakdown of zeros rather than claiming nothing was spent", async () => {
@@ -215,6 +217,26 @@ describe("ComposerContextUsage zeroed counters", () => {
     // Nor a "Used / Max --": the two counts were never reported, and an empty
     // labelled row reads as a figure that failed to load.
     expect(screen.queryByText(copy.usedMax)).not.toBeInTheDocument()
+  })
+
+  it("shows the emptied context a completed compaction reported, not the stale pre-compaction figure", async () => {
+    // Claude's adapter answers a compact boundary with used=0 and the model's
+    // window; the reducer stores it as a real measurement (CONTEXT_COMPACTED).
+    // Falling back to sessionStats there left the ring stuck at the figure the
+    // compaction had just replaced, so "Compact now" looked like a no-op.
+    live.state.conn = { usage: { used: 0, size: 1_000_000 } }
+    renderStats({
+      total_usage: usage(),
+      total_tokens: 0,
+      total_duration_ms: 0,
+      context_window_used_tokens: 168_210,
+      context_window_max_tokens: 1_000_000,
+      context_window_usage_percent: 16.8,
+    } as SessionStats)
+
+    expect(screen.getByText("0.0%")).toBeInTheDocument()
+    await openPopover()
+    expect(valueFor(copy.usedMax)).toBe("0 / 1M")
   })
 
   it("renders nothing when the counters are zero and no occupancy is known", () => {

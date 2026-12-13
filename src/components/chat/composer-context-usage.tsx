@@ -132,10 +132,15 @@ export function ComposerContextUsage({
 
   const rawLiveUsed = liveUsage?.used ?? null
   const rawLiveSize = liveUsage?.size ?? null
-  // Treat live used=0 as "no data" so we fall back to sessionStats —
-  // Claude Code sends used=0 for synthetic local commands (/context etc.)
+  // A lone used=0 is "no data" (an adapter's synthetic local command), so the
+  // session stats stand in. A zero that arrives WITH a window size is a real
+  // measurement of an emptied context — exactly what claude reports through a
+  // completed compaction (see the reducer's `CONTEXT_COMPACTED`), and showing
+  // the pre-compaction figure there is what made "Compact now" look dead.
   const liveContextUsed =
-    rawLiveUsed != null && rawLiveUsed > 0 ? rawLiveUsed : null
+    rawLiveUsed != null && (rawLiveUsed > 0 || (rawLiveSize ?? 0) > 0)
+      ? rawLiveUsed
+      : null
   const liveContextMax =
     rawLiveSize != null && rawLiveSize > 0 ? rawLiveSize : null
 

@@ -191,6 +191,7 @@ import {
 import { rememberModelLabels } from "@/lib/model-label-store"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { noteTurnFailure } from "@/lib/usage-limits/turn-failures"
+import { isContextCompactionMeta } from "@/lib/context-compaction"
 
 /**
  * A session id we are willing to interpolate into a shell command we hand the
@@ -978,6 +979,18 @@ type Action =
       type: "USAGE_UPDATE"
       contextKey: string
       usage: SessionUsageUpdateInfo
+    }
+  | {
+      /**
+       * A context compaction just completed on this connection. Claude's
+       * adapter answers a `compact_boundary` with `usage_update {used: 0}`
+       * (2.1.346 transcripts carry no `post_tokens`), but [`USAGE_UPDATE`]
+       * deliberately drops a zero that would replace a real figure — so the
+       * emptied context is recorded here instead, and only from an in-turn
+       * compaction card (never from the history a resume replays).
+       */
+      type: "CONTEXT_COMPACTED"
+      contextKey: string
     }
   | {
       type: "PROMPT_SUGGESTION"
@@ -3655,6 +3668,20 @@ function connectionsReducer(
       return next
     }
 
+    case "CONTEXT_COMPACTED": {
+      const conn = state.get(action.contextKey)
+      // Only a figure we already hold can be stale; with none, the session
+      // stats (recomputed from the transcript after the turn) are the only
+      // answer and the next reply reprices the connection.
+      if (!conn?.usage) return state
+      // The window itself is untouched by a compaction — only occupancy is.
+      const usage = { used: 0, size: conn.usage.size }
+      if (conn.usage.used === 0 && conn.usage.size === usage.size) return state
+      const next = new Map(state)
+      next.set(action.contextKey, { ...conn, usage })
+      return next
+    }
+
     case "PROMPT_SUGGESTION": {
       const conn = state.get(action.contextKey)
       if (!conn || conn.promptSuggestion === action.text) return state
@@ -5954,6 +5981,19 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         case "tool_call":
           settleRetryIncidentsOnProgress(contextKey)
           flushStreamingQueue(contextKey)
+          // A completed compaction means the context was just replaced: the
+          // ring's figure is stale from this instant, not from the next reply.
+          // In-turn only: the history replay that follows a resume forwards old
+          // compaction cards through this same channel (see
+          // `replayed_compaction`), and one of those must not wipe the figure a
+          // later turn reported.
+          if (
+            e.status === "completed" &&
+            isContextCompactionMeta(e.meta) &&
+            storeRef.current.connections.get(contextKey)?.status === "prompting"
+          ) {
+            dispatch({ type: "CONTEXT_COMPACTED", contextKey })
+          }
           dispatch({
             type: "TOOL_CALL",
             contextKey,
@@ -5971,6 +6011,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           break
         case "tool_call_update":
           flushStreamingQueue(contextKey)
+          if (
+            e.status === "completed" &&
+            isContextCompactionMeta(e.meta) &&
+            storeRef.current.connections.get(contextKey)?.status === "prompting"
+          ) {
+            dispatch({ type: "CONTEXT_COMPACTED", contextKey })
+          }
           pendingToolCallUpdates.current.push({
             contextKey,
             tool_call_id: e.tool_call_id,

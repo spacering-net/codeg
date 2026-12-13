@@ -1057,7 +1057,13 @@ const ConversationTabView = memo(function ConversationTabView({
     thresholdPercent: autoCompactPercent,
     commands: connectionCommands,
     agentType: selectedAgent,
-    conversationId: effectiveConversationId,
+    // The persisted row, not the tab's runtime key: a draft that never
+    // persisted (or a virtual negative id) has no row for the backend to
+    // link, and `send_prompt` rejects a `conversation_id` it cannot pair
+    // with a `folder_id`.
+    conversationId: dbConversationId,
+    // The same folder the composer's sends carry.
+    folderId,
     hasLiveBackgroundWork,
     sendPrompt: conn.sendPrompt,
   })
@@ -1065,19 +1071,32 @@ const ConversationTabView = memo(function ConversationTabView({
   // a resting turn, no background work that still needs the context, and an
   // agent that actually offers `/compact`. The composer's context popover
   // disables the button from these exact conditions.
+  //
+  // A connection the idle sweep put to sleep still compacts: the send is the
+  // moment the agent is needed, and `lifecycleSend` reconnects it first (the
+  // same readiness predicate every other send uses). Requiring
+  // `"connected"` here is what made the button a no-op on a slept chat.
   const canCompactNow =
-    connStatus === "connected" &&
+    dbConversationId != null &&
+    sendMayProceed(connectionReady, connStatus) &&
+    connStatus !== "prompting" &&
     !admitting &&
     !conn.isViewer &&
     !hasLiveBackgroundWork &&
     supportsContextCompaction(selectedAgent, connectionCommands)
-  const sendPrompt = conn.sendPrompt
   const handleCompactNow = useCallback(() => {
-    if (!canCompactNow) return
-    void sendPrompt([{ type: "text", text: "/compact" }], {
-      conversationId: effectiveConversationId,
-    }).catch((e: unknown) => console.error("[compact] manual compaction:", e))
-  }, [canCompactNow, effectiveConversationId, sendPrompt])
+    if (!canCompactNow || dbConversationId == null) return
+    // Through the lifecycle send, not the raw `sendPrompt`: it connects a
+    // slept conversation first and reports a failure to the owner instead of
+    // leaving it in the console. Both ids go out: `send_prompt` refuses a
+    // `conversation_id` that arrives without its `folder_id`, and the pair is
+    // what pins the prompt to this row instead of minting a duplicate.
+    void lifecycleSend(
+      { blocks: [{ type: "text", text: "/compact" }], displayText: "/compact" },
+      null,
+      { folderId, conversationId: dbConversationId }
+    )
+  }, [canCompactNow, dbConversationId, folderId, lifecycleSend])
   // A persisted conversation follows the backend's record of the composer's
   // pending pick; a draft its local pick (codeg#1179).
   const isPersistedConversation = dbConversationId != null

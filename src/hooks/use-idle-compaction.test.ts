@@ -25,6 +25,7 @@ function base(
     commands: null,
     agentType: "claude_code",
     conversationId: 7,
+    folderId: 3,
     hasLiveBackgroundWork: false,
     sendPrompt,
     ...overrides,
@@ -59,8 +60,25 @@ describe("useIdleCompaction", () => {
     })
     expect(sendPrompt).toHaveBeenCalledWith(
       [{ type: "text", text: "/compact" }],
-      { conversationId: 7 }
+      { conversationId: 7, folderId: 3 }
     )
+  })
+
+  it("does not send a conversation id the backend cannot pair", () => {
+    // `send_prompt` rejects `conversation_id` without `folder_id`; a draft that
+    // never persisted has one or neither, and compacting it is meaningless.
+    for (const overrides of [
+      { conversationId: null },
+      { folderId: null },
+    ] satisfies Partial<UseIdleCompactionOptions>[]) {
+      sendPrompt.mockClear()
+      const { unmount } = mount(base(overrides))
+      act(() => {
+        vi.advanceTimersByTime(IDLE_COMPACTION_IDLE_MS * 2)
+      })
+      expect(sendPrompt).not.toHaveBeenCalled()
+      unmount()
+    }
   })
 
   it("does nothing below the context threshold", () => {

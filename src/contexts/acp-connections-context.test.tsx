@@ -4616,6 +4616,126 @@ describe("out-of-turn wire guard + background activity", () => {
   })
 })
 
+describe("a completed compaction empties the context gauge", () => {
+  async function mountOwnerConnection() {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    return latestAttachHandlers()
+  }
+
+  const usageOf = () => h.store!.getConnection(TAB)!.usage
+
+  it("resets used to 0 when the compaction card completes, keeping the window", async () => {
+    const handlers = await mountOwnerConnection()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "usage_update",
+      used: 168_210,
+      size: 1_000_000,
+    })
+    expect(usageOf()).toEqual({ used: 168_210, size: 1_000_000 })
+
+    const compactionMeta = {
+      contextCompaction: { version: 1, preTokens: 168_210 },
+    }
+    // Opening frame first, as the adapter sends it — the completion alone is
+    // what frees the context.
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "tool_call_update",
+      tool_call_id: "compact_1",
+      title: "Context compaction",
+      status: "in_progress",
+      content: null,
+      raw_input: null,
+      raw_output: null,
+      meta: compactionMeta,
+    })
+    expect(usageOf()).toEqual({ used: 168_210, size: 1_000_000 })
+
+    emitAcpEvent(handlers, {
+      seq: 4,
+      connection_id: "spawned-conn",
+      type: "tool_call_update",
+      tool_call_id: "compact_1",
+      title: "Context compaction",
+      status: "completed",
+      content: null,
+      raw_input: null,
+      raw_output: null,
+      meta: compactionMeta,
+    })
+    // The window is the model's, unchanged by compaction; only occupancy fell.
+    expect(usageOf()).toEqual({ used: 0, size: 1_000_000 })
+  })
+
+  it("leaves a zero from a plain frame alone, so a synthetic local command cannot wipe the figure", async () => {
+    const handlers = await mountOwnerConnection()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "usage_update",
+      used: 168_210,
+      size: 1_000_000,
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "usage_update",
+      used: 0,
+      size: 1_000_000,
+    })
+    expect(usageOf()).toEqual({ used: 168_210, size: 1_000_000 })
+  })
+
+  it("a failed compaction keeps the figure: nothing was freed", async () => {
+    const handlers = await mountOwnerConnection()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "usage_update",
+      used: 168_210,
+      size: 1_000_000,
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "tool_call_update",
+      tool_call_id: "compact_1",
+      title: "Context compaction",
+      status: "failed",
+      content: null,
+      raw_input: null,
+      raw_output: null,
+      meta: { contextCompaction: { version: 1 } },
+    })
+    expect(usageOf()).toEqual({ used: 168_210, size: 1_000_000 })
+  })
+})
+
 describe("streaming flush window widens with the run it re-renders", () => {
   async function mountStreamingOwner() {
     h.acpFindConnectionForConversation.mockResolvedValue(null)

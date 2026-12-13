@@ -27,12 +27,16 @@ export interface UseIdleCompactionOptions {
   commands: readonly { name: string }[] | null
   /** Claude Code's `/compact` is standard even when not advertised. */
   agentType: string
-  conversationId: number
+  /** The persisted conversation row; `null` for a draft with nothing to compact. */
+  conversationId: number | null
+  /** The conversation's folder. The backend refuses a `conversation_id`
+   * without its `folder_id`, so the send must carry both. */
+  folderId: number | null
   /** Background shells/sub-agents/Remote Control/delegation outlive the turn. */
   hasLiveBackgroundWork: boolean
   sendPrompt: (
     blocks: PromptInputBlock[],
-    opts: { conversationId: number }
+    opts: { conversationId: number; folderId: number | null }
   ) => Promise<boolean>
 }
 
@@ -59,6 +63,7 @@ export function useIdleCompaction({
   commands,
   agentType,
   conversationId,
+  folderId,
   hasLiveBackgroundWork,
   sendPrompt,
 }: UseIdleCompactionOptions): void {
@@ -66,6 +71,9 @@ export function useIdleCompaction({
 
   useEffect(() => {
     if (status !== "connected" || admitting || isViewer) return
+    // A send needs the row it links and the folder that owns it; a draft that
+    // never persisted has neither, and `send_prompt` refuses half a pair.
+    if (conversationId == null || folderId == null) return
     if (hasLiveBackgroundWork) return
     // A ratio of the window the session reports, so a 1M agent is not
     // compacted at 8 % the way a 200k one is at 40 %. The absolute fallback
@@ -90,6 +98,7 @@ export function useIdleCompaction({
       lastCompactionAtRef.current = Date.now()
       void sendPrompt([{ type: "text", text: "/compact" }], {
         conversationId,
+        folderId,
       }).catch((e: unknown) => console.error("[useIdleCompaction] compact:", e))
     }, IDLE_COMPACTION_IDLE_MS)
     return () => window.clearTimeout(timer)
@@ -99,6 +108,7 @@ export function useIdleCompaction({
     commands,
     contextMaxTokens,
     conversationId,
+    folderId,
     hasLiveBackgroundWork,
     isViewer,
     sendPrompt,
