@@ -95,6 +95,13 @@ use crate::acp::agent_mentions::{self, strip_route_separator_from_prompt, ROUTE_
 use crate::acp::error::AcpError;
 use crate::acp::feedback::{FeedbackStatus, PendingFeedback};
 use crate::acp::manager::ConnectionManager;
+
+/// Total hidden extension context one prompt may carry, across every
+/// contributing extension. Each extension's frame is capped at 32 KiB by the
+/// contract; without an aggregate cap a chain of extensions adds hundreds of
+/// KiB to every prompt, which the model re-reads on every turn. 8 KiB keeps
+/// the useful project note without letting hidden context become the budget.
+const MAX_HIDDEN_CONTEXT_TOTAL_BYTES: usize = 8 * 1024;
 use crate::acp::types::{
     AcpEvent, PromptDenial, PromptDisplayCopy, PromptHandle, PromptInputBlock, PromptReroute,
     UserMessageBlock,
@@ -1253,8 +1260,22 @@ fn apply_result(
         }
     }
     let mut extension_frames = Vec::new();
+    let mut hidden_total = 0usize;
     for (instance, body) in hidden {
-        let body = clipped(body, MAX_EXTENSION_CONTEXT_BYTES);
+        // Per-frame contract 32 KiB, but the whole prompt gets 8 KiB. Truncate
+        // the frame that crosses the budget instead of dropping it whole, so a
+        // single extension still contributes what fits.
+        let remaining = MAX_HIDDEN_CONTEXT_TOTAL_BYTES.saturating_sub(hidden_total);
+        if remaining == 0 {
+            tracing::warn!(
+                target: "codeg_lib::extensions::hooks",
+                extension = %instance,
+                "[extensions] hidden prompt context budget exhausted; dropped"
+            );
+            continue;
+        }
+        let body = clipped(body, MAX_EXTENSION_CONTEXT_BYTES.min(remaining));
+        hidden_total = hidden_total.saturating_add(body.len());
         match agent_mentions::render_extension_context_frame(&instance.to_string(), &body) {
             Some(frame) => extension_frames.push(PromptInputBlock::Text { text: frame }),
             None => tracing::warn!(
@@ -2787,10 +2808,13 @@ mod tests {
         assert_eq!(first[0].body, "PROJ-1: Login fails\n\nPROJ-2: Logout fails");
         let second = agent_mentions::extension_contexts_in(&frames[1]);
         assert_eq!(second[0].extension, "acme.sentry");
-        assert_eq!(
-            second[0].body.len(),
-            MAX_EXTENSION_CONTEXT_BYTES,
-            "cut to the budget"
+        assert!(
+            second[0].body.len() < MAX_EXTENSION_CONTEXT_BYTES,
+            "cut to the prompt-wide budget, not the per-frame one"
+        );
+        assert!(
+            second[0].body.len() <= MAX_HIDDEN_CONTEXT_TOTAL_BYTES,
+            "the whole prompt stays within the aggregate budget"
         );
 
         // On the wire (deltas D12): the frames, then the internal suffix.

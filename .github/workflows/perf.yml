@@ -1,0 +1,58 @@
+name: Performance
+
+# Runs on the reference Linux machine (a registered self-hosted runner with
+# the WebKitGTK desktop session, pnpm and the rustup stable toolchain). A
+# hosted runner has no compositor and produces numbers that mean nothing, so
+# this intentionally does not use ubuntu-latest.
+on:
+  workflow_dispatch:
+  schedule:
+    # Nightly, quiet hours on the reference machine.
+    - cron: "0 3 * * *"
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  idle:
+    runs-on: [self-hosted, linux, perf]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the release binary
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          export RUSTUP_TOOLCHAIN=stable
+          pnpm install --frozen-lockfile
+          CARGO_BUILD_JOBS=6 pnpm tauri build --no-bundle
+
+      - name: Measure idle and enforce the budget
+        run: |
+          python3 bench/perf/measure.py launch \
+            --binary src-tauri/target/release/codeg \
+            --profile idle \
+            --settle 45 \
+            --duration 30 \
+            --label "ci-idle-${GITHUB_SHA::8}" \
+            --output perf-idle.json \
+            --target-idle-pss 600 \
+            --target-idle-cpu 4 \
+            --target-idle-frame-wakeups 20 \
+            --target-idle-frame-cpu 4 \
+            --target-idle-busy-fraction 1.0 \
+            --fail-on-target
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-idle
+          path: perf-idle.json
+          if-no-files-found: ignore
+
+      # The token overhead probe is model-free and cheap enough to run here as
+      # a second budget: it catches a tool/skill schema that grew unannounced.
+      - name: Token overhead probe
+        run: python3 bench/perf/token_overhead.py --turns 100 --context-tokens 20000

@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useSyncExternalStore } from "react"
+import { useCallback, useId, useSyncExternalStore } from "react"
 import { Coins } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useConnectionStore } from "@/contexts/acp-connections-context"
@@ -10,6 +10,14 @@ import { ComposerUsageLimits } from "@/components/usage-limits/composer-usage-li
 import type { AgentType } from "@/lib/types"
 import { formatTokenCount } from "@/lib/token-format"
 import { formatContextWindowPercent } from "@/lib/context-window"
+import {
+  setAutoCompactPercent,
+  useAutoCompactPercent,
+} from "@/lib/auto-compact-preference"
+import {
+  AUTO_COMPACT_MAX_PERCENT,
+  AUTO_COMPACT_MIN_PERCENT,
+} from "@/lib/constants"
 import {
   CACHE_HIT_RATE_DIGITS,
   cacheHitRatio,
@@ -39,9 +47,19 @@ const ICON_CIRCUMFERENCE = 2 * Math.PI * ICON_RADIUS
 export function ComposerContextUsage({
   tabId,
   agentType = null,
+  onCompact,
+  compactAvailable = false,
 }: {
   tabId: string | null
   agentType?: AgentType | null
+  /**
+   * Sends the agent's own `/compact`. Present only for a conversation composer
+   * whose owner may prompt the agent; absent on a viewer/status-only surface.
+   */
+  onCompact?: () => void
+  /** False while a turn runs, a send is admitting, background work is live, or
+   *  the agent has no compaction command. */
+  compactAvailable?: boolean
 }) {
   const t = useTranslations("Folder.statusBar.tokens")
   const store = useConnectionStore()
@@ -62,6 +80,22 @@ export function ComposerContextUsage({
       : null
   )
   const usage = sessionStats?.total_usage
+  // The per-conversation auto-compaction ratio. The panel's idle compactor
+  // reads the same store, so changing it here takes effect on the next idle
+  // without a restart.
+  const autoCompactPercent = useAutoCompactPercent(runtimeConversationId)
+  const autoCompactSelectId = useId()
+  const percentOptions: number[] = []
+  for (let p = AUTO_COMPACT_MIN_PERCENT; p <= AUTO_COMPACT_MAX_PERCENT; p += 5)
+    percentOptions.push(p)
+  if (
+    autoCompactPercent >= AUTO_COMPACT_MIN_PERCENT &&
+    autoCompactPercent <= AUTO_COMPACT_MAX_PERCENT &&
+    !percentOptions.includes(autoCompactPercent)
+  ) {
+    percentOptions.push(autoCompactPercent)
+    percentOptions.sort((a, b) => a - b)
+  }
 
   const subscribeConn = useCallback(
     (cb: () => void) => {
@@ -98,10 +132,15 @@ export function ComposerContextUsage({
 
   const rawLiveUsed = liveUsage?.used ?? null
   const rawLiveSize = liveUsage?.size ?? null
-  // Treat live used=0 as "no data" so we fall back to sessionStats —
-  // Claude Code sends used=0 for synthetic local commands (/context etc.)
+  // A lone used=0 is "no data" (an adapter's synthetic local command), so the
+  // session stats stand in. A zero that arrives WITH a window size is a real
+  // measurement of an emptied context — exactly what claude reports through a
+  // completed compaction (see the reducer's `CONTEXT_COMPACTED`), and showing
+  // the pre-compaction figure there is what made "Compact now" look dead.
   const liveContextUsed =
-    rawLiveUsed != null && rawLiveUsed > 0 ? rawLiveUsed : null
+    rawLiveUsed != null && (rawLiveUsed > 0 || (rawLiveSize ?? 0) > 0)
+      ? rawLiveUsed
+      : null
   const liveContextMax =
     rawLiveSize != null && rawLiveSize > 0 ? rawLiveSize : null
 
@@ -146,6 +185,18 @@ export function ComposerContextUsage({
     reportedTotal != null && reportedTotal > 0 ? reportedTotal : fallbackTotal
 
   const dashOffset = ICON_CIRCUMFERENCE * (1 - (contextPercent ?? 0) / 100)
+  // This chat's own auto-compaction ratio, capped at 90 so the warning still
+  // appears before the hard limit even if the setting is 95 %. The warnings
+  // matter most when the idle compactor cannot run (busy background work, a
+  // viewer, an agent without `/compact`).
+  const highContext =
+    contextPercent != null && contextPercent >= Math.min(autoCompactPercent, 90)
+  const criticalContext = contextPercent != null && contextPercent >= 90
+  const percentClass = criticalContext
+    ? "text-destructive"
+    : highContext
+      ? "text-amber-600 dark:text-amber-500"
+      : undefined
 
   const rows: {
     key: "input" | "output" | "cacheRead" | "cacheWrite" | "total"
@@ -236,7 +287,9 @@ export function ComposerContextUsage({
                   opacity="0.75"
                 />
               </svg>
-              <span>{formatContextWindowPercent(contextPercent)}</span>
+              <span className={percentClass}>
+                {formatContextWindowPercent(contextPercent)}
+              </span>
             </>
           ) : (
             <>
@@ -281,6 +334,17 @@ export function ComposerContextUsage({
                     </span>
                   </div>
                 ) : null}
+                {highContext ? (
+                  <p
+                    className={`pt-1 text-xs leading-snug ${
+                      criticalContext
+                        ? "text-destructive"
+                        : "text-amber-600 dark:text-amber-500"
+                    }`}
+                  >
+                    {criticalContext ? t("contextCritical") : t("contextHigh")}
+                  </p>
+                ) : null}
               </>
             ) : null}
             {/* Sits with the context figures rather than under the token
@@ -319,6 +383,49 @@ export function ComposerContextUsage({
               ))}
             </div>
           </>
+        ) : null}
+        {hasContext && runtimeConversationId != null ? (
+          <div className="flex items-center justify-between gap-2 pt-1 text-xs text-muted-foreground">
+            <label
+              htmlFor={autoCompactSelectId}
+              className="whitespace-nowrap"
+              title={t("autoCompactAtHint")}
+            >
+              {t("autoCompactAt")}
+            </label>
+            <select
+              id={autoCompactSelectId}
+              data-testid="auto-compact-percent"
+              value={autoCompactPercent}
+              onChange={(event) =>
+                setAutoCompactPercent(
+                  runtimeConversationId,
+                  Number(event.target.value)
+                )
+              }
+              className="rounded-md border border-border bg-background px-1 py-0.5 text-xs text-foreground"
+            >
+              {percentOptions.map((percent) => (
+                <option key={percent} value={percent}>
+                  {percent}%
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+        {onCompact ? (
+          <button
+            type="button"
+            data-testid="compact-context-now"
+            onClick={onCompact}
+            disabled={!compactAvailable}
+            title={
+              compactAvailable ? t("compactNowHint") : t("compactUnavailable")
+            }
+            className="mt-1 w-full rounded-md border border-border bg-background px-2 py-1 text-xs font-medium transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t("compactNow")}
+          </button>
         ) : null}
         {agentType ? (
           <ComposerUsageLimits agentType={agentType} reportId={usageReportId} />

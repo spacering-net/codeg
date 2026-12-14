@@ -26,6 +26,27 @@
  * (`ai-elements-adapter.ts`) and the card/renderer can share it without an
  * import cycle (the card re-exports `ToolCallState` from the adapter).
  */
+/**
+ * Whether the agent can compact its own context on request.
+ *
+ * Claude Code's `/compact` is standard even when the adapter does not list it
+ * among the advertised commands; every other agent is trusted only when it
+ * advertises a `compact` slash command. Shared by the idle auto-compaction
+ * hook and the composer's manual "Compact now" action so the two can never
+ * disagree about which sessions offer it.
+ */
+export function supportsContextCompaction(
+  agentType: string | null | undefined,
+  commands: readonly { name: string }[] | null | undefined
+): boolean {
+  if (agentType === "claude_code") return true
+  return (
+    commands?.some(
+      (command) => command.name.replace(/^\//, "").toLowerCase() === "compact"
+    ) ?? false
+  )
+}
+
 export function isContextCompactionMeta(meta: unknown): boolean {
   if (!meta || typeof meta !== "object") return false
   const marker = (meta as Record<string, unknown>).contextCompaction

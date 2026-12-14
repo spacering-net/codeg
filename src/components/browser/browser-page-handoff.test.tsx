@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { BrowserWorkspaceTab } from "@/contexts/workspace-context"
 import enMessages from "@/i18n/messages/en.json"
 import type { BrowserTabState, PageHandoff } from "@/lib/browser/types"
+import { registerAssistantPageHandoff } from "@/lib/assistant-page-handoff"
 import {
   ATTACH_PAGE_TO_SESSION_EVENT,
   type AttachPageToSessionDetail,
@@ -19,6 +20,15 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
   activeTabId: "conv-1" as string | null,
+  routeId: "conversations" as string,
+}))
+vi.mock("@/contexts/workbench-route-context", () => ({
+  useOptionalWorkbenchRoute: () => ({
+    routeId: mocks.routeId,
+    isConversations: mocks.routeId === "conversations",
+    setRoute: vi.fn(),
+    openConversations: vi.fn(),
+  }),
 }))
 vi.mock("@/lib/browser/browser-api", () => ({
   browserPickElement: mocks.pick,
@@ -168,6 +178,7 @@ describe("sending a page to the chat", () => {
   beforeEach(() => {
     resetBrowserTabStoreForTests()
     mocks.activeTabId = "conv-1"
+    mocks.routeId = "conversations"
     for (const fn of [
       mocks.pick,
       mocks.pickCancel,
@@ -334,7 +345,7 @@ describe("sending a page to the chat", () => {
     expect(trigger).toBeDisabled()
     expect(trigger).toHaveAttribute(
       "title",
-      "Open a conversation to send this page to"
+      "Open a conversation or an assistant to send this page to"
     )
   })
 
@@ -557,5 +568,33 @@ describe("marking up a screenshot", () => {
       "This page could not be sent to the chat",
       { description: "Error: no pixels" }
     )
+  })
+})
+
+describe("sending a page to the assistant", () => {
+  it("hands a picked element to the mounted assistant box", async () => {
+    mocks.routeId = "personalAgent"
+    const accept = vi.fn()
+    const unregister = registerAssistantPageHandoff(accept)
+    mocks.pick.mockResolvedValue(handoff({ label: "button#site" }))
+
+    wrap()
+    await openMenu()
+    await choose("Pick an element…")
+
+    expect(accept).toHaveBeenCalledWith({
+      label: "button#site",
+      text: "Captured from a web page…",
+      uri: "https://example.com/orders",
+      image: undefined,
+    })
+    expect(mocks.success).toHaveBeenCalledWith("Added to the chat")
+    unregister()
+  })
+
+  it("stays disabled on the assistants page with no box mounted", () => {
+    mocks.routeId = "personalAgent"
+    wrap()
+    expect(screen.getByRole("button", { name: "Send to chat" })).toBeDisabled()
   })
 })

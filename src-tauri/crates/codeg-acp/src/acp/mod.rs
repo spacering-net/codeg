@@ -10,6 +10,7 @@ pub use codeg_core::acp::binary_lookup;
 pub use codeg_protocol::acp::browser_tools;
 pub use codeg_protocol::acp::chat_authoring;
 pub mod chat_bridge;
+pub mod claude_auto_compact;
 pub mod claude_model_picker;
 pub mod codex_catalog_commit;
 pub mod codex_catalog_refresh;

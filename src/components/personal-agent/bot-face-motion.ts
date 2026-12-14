@@ -59,6 +59,13 @@ const EASE_TURN = 0.14
 const EASE_EYES = 0.2
 /** The least time between two drawings of a face the pointer is not on. */
 const DRAW_EVERY_MS = 32
+/** How long a thinking or working face keeps moving by itself after a look
+ *  begins. Those looks move forever, and a window left open on one repainted
+ *  at the display rate — on Linux, where the renderer composites in software,
+ *  that was a core spent on a bob in the sidebar. Alone, the face eases into
+ *  the look and rests; the pointer over it wakes it, and a new look starts
+ *  the window over (`globals.css` rests the CSS half on the same rule). */
+const SELF_MOTION_S = 1.2
 
 interface Face extends FaceMotionState {
   el: Element
@@ -99,6 +106,26 @@ function step(face: Face, now: number): boolean {
   if (!face.el.isConnected) return true
   if (face.since < 0) face.since = now
   const t = (now - face.since) / 1000
+  // Alone on a look that never stops moving: having eased into it, rest at
+  // its still pose and leave the loop. The colour and ring still say what it
+  // is doing; the pointer brings the motion back.
+  if (
+    (face.look === "thinking" || face.look === "working") &&
+    face.ptr == null &&
+    t >= SELF_MOTION_S
+  ) {
+    const rest = poseAt(face.shape, face.look, 0, null, face.glance)
+    face.cur = rest
+    if (face.visible) {
+      const key = poseKey(rest)
+      if (key !== face.drawnKey) {
+        face.el.innerHTML = draw(face, rest)
+        face.drawnKey = key
+        face.drawnAt = now
+      }
+    }
+    return true
+  }
   const target = poseAt(face.shape, face.look, t, face.ptr, face.glance)
   const dt = face.steppedAt ? Math.min(100, now - face.steppedAt) : 1000 / 60
   face.steppedAt = now

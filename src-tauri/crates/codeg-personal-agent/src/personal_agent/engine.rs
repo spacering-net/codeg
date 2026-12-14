@@ -479,6 +479,20 @@ struct ReplyOutcome {
     error: Option<String>,
 }
 
+/// A turn the agent opened on its own connection with no delivery behind it
+/// (Claude Code surfacing work it had running, a session carrying on after a
+/// prompt from elsewhere). Its words belong to the conversation but no reply
+/// row is being built for them, so they are held here and written when the
+/// turn ends.
+struct StrayTurn {
+    conn_id: String,
+    text: String,
+    started_at: DateTime<Utc>,
+}
+
+/// The longest such a turn's words are kept: a book, not a chat.
+const MAX_STRAY_CHARS: usize = 64 * 1024;
+
 /// The pushes and checkpoints of the reply in flight.
 #[derive(Default)]
 struct ReplyPush {
@@ -497,6 +511,9 @@ pub(super) struct EngineState {
     pub(super) connection_id: Option<String>,
     pub(super) connection_segment: Option<i32>,
     turn: Option<ActiveTurn>,
+    /// What a turn the agent started itself is saying, while no delivery is
+    /// in flight ([`StrayTurn`]).
+    stray: Option<StrayTurn>,
     /// `connection_id -> seq`: completions at or below are a settled turn's.
     fence: HashMap<String, u64>,
     last_check: Option<CompactCheck>,
@@ -510,6 +527,12 @@ pub(super) struct EngineState {
     flush_outcome: Option<&'static str>,
     /// The owner's compaction, due once its notes are taken.
     owner_compact: bool,
+    /// A turn ended over the threshold: compact before the idle gap that
+    /// would lose the provider's cache for this conversation (see
+    /// `after_turn_bookkeeping`). It stays set while the notes the
+    /// compaction asks for are being taken — their turn settles with no
+    /// owner message or event to bring the pump back.
+    warm_compact: bool,
     /// How long notes may take ([`FLUSH_LIMIT`]; shorter in tests).
     flush_limit: Option<std::time::Duration>,
     /// Agent compactions already recorded, by tool-call id.
@@ -1429,6 +1452,12 @@ impl PersonalAgentEngine {
     }
 
     async fn on_own_event(&self, env: &EventEnvelope) {
+        // A completion closes a turn — ours or one the agent started on its
+        // own. The latter has no reply row being built for it, so whatever
+        // it said is held ([`Self::hold_stray`]) and written here.
+        if matches!(&env.payload, AcpEvent::TurnComplete { .. }) {
+            self.flush_stray(&env.connection_id).await;
+        }
         match &env.payload {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
@@ -1483,6 +1512,16 @@ impl PersonalAgentEngine {
                     _ => {}
                 }
             }
+            // What the agent says under a turn codeg did not start: Claude
+            // Code surfacing work it had running, a session carrying on
+            // after a prompt from elsewhere. No delivery is building a
+            // reply row for it, so the words are kept for that turn's end.
+            AcpEvent::ContentDelta {
+                text,
+                parent_tool_use_id: None,
+            } => {
+                self.hold_stray(&env.connection_id, text, env.seq).await;
+            }
             AcpEvent::Error {
                 message,
                 code,
@@ -1502,6 +1541,7 @@ impl PersonalAgentEngine {
                     let capture = self.capture_reply(&env.connection_id).await;
                     self.finish_turn(TurnEnd::Lost(message.clone()), None, capture)
                         .await;
+                    self.flush_stray(&env.connection_id).await;
                     self.drop_connection(&env.connection_id).await;
                 }
                 self.emit(PersonalAgentChange::Status);
@@ -1516,6 +1556,7 @@ impl PersonalAgentEngine {
                     capture,
                 )
                 .await;
+                self.flush_stray(&env.connection_id).await;
                 self.drop_connection(&env.connection_id).await;
                 self.emit(PersonalAgentChange::Status);
             }
@@ -1624,8 +1665,86 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// Keep a word of a turn the agent started itself, while no delivery is
+    /// in flight. A delta at or below the fence belongs to a settled
+    /// delivery's tail, and one while a delivery runs is its own reply's.
+    async fn hold_stray(&self, conn_id: &str, text: &str, seq: u64) {
+        if text.is_empty() {
+            return;
+        }
+        let mut st = self.state.lock().await;
+        if st.turn.is_some() || st.fence.get(conn_id).is_some_and(|mark| seq <= *mark) {
+            return;
+        }
+        if st
+            .stray
+            .as_ref()
+            .is_none_or(|held| held.conn_id != conn_id)
+        {
+            st.stray = Some(StrayTurn {
+                conn_id: conn_id.to_string(),
+                text: String::new(),
+                started_at: Utc::now(),
+            });
+        }
+        if let Some(held) = st.stray.as_mut() {
+            if held.text.chars().count() < MAX_STRAY_CHARS {
+                held.text.push_str(text);
+            }
+        }
+    }
+
+    /// Write what a turn the agent started itself said, if anything, as the
+    /// reply it is: no delivery's reply row would ever carry it, so without
+    /// this the owner was never told what it said.
+    pub(super) async fn flush_stray(&self, conn_id: &str) {
+        let (text, segment, started_at) = {
+            let mut st = self.state.lock().await;
+            if st
+                .stray
+                .as_ref()
+                .is_none_or(|held| held.conn_id != conn_id)
+            {
+                return;
+            }
+            let held = st.stray.take().expect("checked above");
+            (held.text, st.connection_segment, held.started_at)
+        };
+        let body = text.trim();
+        if body.is_empty() {
+            return;
+        }
+        // The same words already said: one turn read twice (a transcript
+        // rollover surfaces it again) is still one message.
+        if let Ok((rows, _)) = svc::page(&self.db.conn, self.bot().await, None, 50).await {
+            if rows
+                .iter()
+                .rev()
+                .find(|r| r.kind == TimelineKind::Reply)
+                .is_some_and(|r| r.body.trim() == body)
+            {
+                return;
+            }
+        }
+        let mut row = NewRow::new(TimelineKind::Reply, body);
+        row.segment_id = segment;
+        row.data = Some(serde_json::json!({
+            "state": "done",
+            "why": null,
+            "stop_reason": "end_turn",
+            "error": null,
+            "started_at": started_at,
+            "finished_at": Utc::now(),
+            "agent_said": true,
+        }));
+        self.push_row(row).await;
+    }
+
     /// The connection is gone: forget it, so the next delivery reconnects.
     async fn drop_connection(&self, conn_id: &str) {
+        // Whatever a turn of the agent's own was saying is not carried by
+        // any reply row: write it before the connection it belongs to goes.
+        self.flush_stray(conn_id).await;
         let mut st = self.state.lock().await;
         if st.connection_id.as_deref() == Some(conn_id) {
             st.connection_id = None;
@@ -2510,6 +2629,74 @@ impl PersonalAgentEngine {
                 }
             }
         }
+        // A turn that ended over the threshold compacts now, while the
+        // provider's cache for this conversation is warm. The same tokens
+        // read at the hit price here and at the miss price after the idle
+        // that loses the cache (measured: the cache survives a 30-minute
+        // gap, and a 60-minute one reads back almost nothing), so the
+        // compaction is taken before the gap rather than at the wake after
+        // it. The decision is the pre-delivery one, only earlier.
+        if self.state.lock().await.warm_compact {
+            if self.state.lock().await.skip_compaction_once {
+                // A compaction skipped once (4.7): the owner's message goes
+                // uncompacted, and this was not theirs to make.
+                self.state.lock().await.warm_compact = false;
+            } else if let Ok(session) = self.ensure_session(&row).await {
+                if session.fresh {
+                    self.state.lock().await.warm_compact = false;
+                } else {
+                    let seg_state = SegmentState::parse(&session.segment.state);
+                    let settings = settings_of(&row);
+                    let reading = self
+                        .context_reading(&session.conn_id, session.segment.conversation_id)
+                        .await;
+                    let decision = compaction::decide(
+                        seg_state.force_compact,
+                        settings.auto_compact_percent,
+                        session.segment.auto_compact_paused,
+                        false,
+                        reading.map_or(compaction::Reading::default(), |r| compaction::Reading {
+                            percent: Some(r.percent),
+                            used: r.used,
+                        }),
+                    );
+                    if decision != (PreDelivery::Compact { forced: false }) {
+                        // No longer over the threshold, paused, or an
+                        // overflow with its own path: nothing to do here.
+                        self.state.lock().await.warm_compact = false;
+                    } else {
+                        // Notes were just taken for it (7.7): not again.
+                        let flushed =
+                            self.state.lock().await.flushed.take() == Some(session.segment.id);
+                        if !flushed
+                            && self.prefs().await.flushes()
+                            && matches!(self.compact_command(&row, &session).await, Ok(Some(_)))
+                            && self.start_flush(&session, CompactInitiator::Auto).await
+                        {
+                            // The flag stays set: the compaction follows the
+                            // notes' own turn, and no owner message or event
+                            // brings the pump back for it.
+                            return Ok(());
+                        }
+                        self.state.lock().await.warm_compact = false;
+                        if let Ok(CompactionStart::Started) = self
+                            .start_compaction(
+                                &row,
+                                &session,
+                                CompactInitiator::Auto,
+                                reading,
+                                false,
+                            )
+                            .await
+                        {
+                            return Ok(());
+                        }
+                    }
+                }
+            } else {
+                self.state.lock().await.warm_compact = false;
+            }
+        }
         let owners = svc::queued_owner_rows(&self.db.conn, self.bot().await)
             .await
             .map_err(|e| e.to_string())?;
@@ -2549,7 +2736,10 @@ impl PersonalAgentEngine {
                 settings.auto_compact_percent,
                 session.segment.auto_compact_paused,
                 skip_once,
-                reading.map(|r| r.percent),
+                reading.map_or(compaction::Reading::default(), |r| compaction::Reading {
+                    percent: Some(r.percent),
+                    used: r.used,
+                }),
             );
             // Notes were just taken for this compaction (7.7): not again.
             let flushed = self.state.lock().await.flushed.take() == Some(session.segment.id);
@@ -4727,15 +4917,40 @@ impl PersonalAgentEngine {
             }
             let settings = settings_of(&row);
             let reading = self.context_reading(&turn.conn_id, seg.conversation_id).await;
+            let judged = reading.map_or(compaction::Reading::default(), |r| {
+                compaction::Reading {
+                    percent: Some(r.percent),
+                    used: r.used,
+                }
+            });
             // Read and written in one hold: what changed in the state
             // meanwhile stays.
             let mut paused = false;
             self.update_segment_state(seg.id, |state| {
                 paused = state
                     .streaks
-                    .after_turn(settings.auto_compact_percent, reading.map(|r| r.percent));
+                    .after_turn(settings.auto_compact_percent, judged);
             })
             .await;
+            // The turn ended over the threshold: compact now, while this
+            // schedule's cache is warm. A wake after the provider's 30–60
+            // minute cache life reads the same context back at the miss
+            // price, so the compaction is paid for at the hit price before
+            // the gap instead. Only a normal delivery sets it: a compaction
+            // or the notes before one are already the step that runs.
+            if !paused
+                && turn.kind == BatchKind::Delivery
+                && turn.flush.is_none()
+                && compaction::decide(
+                    false,
+                    settings.auto_compact_percent,
+                    seg.auto_compact_paused,
+                    false,
+                    judged,
+                ) == (PreDelivery::Compact { forced: false })
+            {
+                self.state.lock().await.warm_compact = true;
+            }
             if paused {
                 let _ = svc::set_segment_paused(&self.db.conn, seg.id, true).await;
                 self.marker(

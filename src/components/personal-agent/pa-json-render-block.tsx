@@ -441,7 +441,7 @@ function PaLink(ctx: BaseComponentProps<ShadcnProps<"Link">>) {
       disabled={marked.disabled}
       data-pa-card-button={marked.done ? "done" : ""}
       onClick={(event) => marked.press(event, () => emit("press"))}
-      className="inline-flex appearance-none items-center gap-1 text-left text-sm font-medium text-primary underline disabled:cursor-default disabled:no-underline disabled:opacity-50"
+      className="inline-flex appearance-none items-center gap-1 text-start text-sm font-medium text-primary underline disabled:cursor-default disabled:no-underline disabled:opacity-50"
     >
       {marked.done ? <Check className="size-3.5" aria-hidden /> : null}
       {props.label}

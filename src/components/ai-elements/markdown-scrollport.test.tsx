@@ -72,6 +72,29 @@ describe("attachOverlayScrollport", () => {
 })
 
 describe("MessageResponse scrollports", () => {
+  it("reads a Persian table right to left, and says so to the page", () => {
+    const { container } = render(
+      <MessageResponse>
+        {"| کار | مال کی |\n| --- | --- |\n| یک بریف | من |"}
+      </MessageResponse>
+    )
+    // Its cells carry their own direction; the column order is the table's,
+    // so a Persian table in an English reply keeps its first column left
+    // without this. `data-rtl` is what puts its control buttons at the table's
+    // own end (globals.css): the page's direction is English, and the buttons
+    // otherwise land on the start of the line above.
+    const table = container.querySelector('[data-streamdown="table"]')
+    expect(table).toHaveAttribute("dir", "rtl")
+    expect(table).toHaveAttribute("data-rtl")
+  })
+
+  it("leaves an English table to its own text", () => {
+    const { container } = render(<MessageResponse>{REPLY}</MessageResponse>)
+    const table = container.querySelector('[data-streamdown="table"]')
+    expect(table).toHaveAttribute("dir", "auto")
+    expect(table).not.toHaveAttribute("data-rtl")
+  })
+
   it("puts the table's own scroll container on the app's scrollbars", () => {
     const { container, unmount } = render(
       <MessageResponse>{REPLY}</MessageResponse>

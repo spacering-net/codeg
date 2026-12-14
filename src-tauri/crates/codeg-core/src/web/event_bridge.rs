@@ -36,7 +36,11 @@ impl Default for WebEventBroadcaster {
 
 impl WebEventBroadcaster {
     pub fn new() -> Self {
-        let (sender, _) = broadcast::channel(4096);
+        // 1024, not 4096: each lagging WebSocket/Tauri subscriber retains its
+        // own copy of every buffered envelope. The broadcaster's slow-client
+        // path already falls back to a snapshot/replay, so a deep buffer only
+        // buys a larger transient allocation under a delta flood.
+        let (sender, _) = broadcast::channel(1024);
         Self { sender }
     }
 

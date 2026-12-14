@@ -26,10 +26,12 @@ use tokio::sync::broadcast;
 
 use crate::acp::types::EventEnvelope;
 
-/// Capacity of the broadcast channel. Sized to the same headroom as
-/// `WebEventBroadcaster` (4096) — they observe the same emit rate so the
-/// burst tolerance is identical.
-const BUS_CAPACITY: usize = 4096;
+/// Capacity of the broadcast channel. Same headroom as the per-connection
+/// stream and `WebEventBroadcaster` — they observe the same emit rate, so the
+/// burst tolerance is identical. 1024, not 4096: a lagging subscriber keeps a
+/// copy of every buffered envelope, and the deep buffer was a large transient
+/// allocation under a content-delta flood.
+const BUS_CAPACITY: usize = 1024;
 
 /// Process-wide bus delivering ACP envelopes to in-process consumers.
 ///

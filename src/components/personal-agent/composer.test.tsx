@@ -103,6 +103,10 @@ vi.mock("@/components/chat/composer/composer-add-menu", () => ({
     </button>
   ),
 }))
+const attachmentApi = vi.hoisted(() => ({
+  appendTextSnapshotAttachment: vi.fn(),
+  appendFilesFromInput: vi.fn(),
+}))
 vi.mock("@/components/chat/composer/use-composer-attachments", () => ({
   useComposerAttachments: () => ({
     attachments: [],
@@ -116,6 +120,8 @@ vi.mock("@/components/chat/composer/use-composer-attachments", () => ({
     isDragActive: false,
     showNativePaperclip: true,
     removeAttachment: () => {},
+    appendTextSnapshotAttachment: attachmentApi.appendTextSnapshotAttachment,
+    appendFilesFromInput: attachmentApi.appendFilesFromInput,
   }),
 }))
 vi.mock("@/components/chat/composer/use-reference-search", () => ({
@@ -143,6 +149,10 @@ import {
   loadMessageInputDraftV2,
   saveMessageInputDraftV2,
 } from "@/lib/message-input-draft"
+import {
+  canSendPageToAssistant,
+  sendPageToAssistant,
+} from "@/lib/assistant-page-handoff"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import { PersonalAgentComposer } from "./composer"
@@ -197,6 +207,8 @@ beforeEach(() => {
   for (const id of [1, 2, 7]) clearMessageInputDraftV2(draftKey(id))
   api.personalAgentSend.mockReset()
   api.personalAgentSend.mockResolvedValue({ id: 9 })
+  attachmentApi.appendTextSnapshotAttachment.mockClear()
+  attachmentApi.appendFilesFromInput.mockClear()
   usePersonalAgentUi.setState({
     pendingAnswer: {},
     answerSending: {},
@@ -633,5 +645,32 @@ describe("PersonalAgentComposer", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }))
     })
     expect(onSent).not.toHaveBeenCalled()
+  })
+})
+
+describe("PersonalAgentComposer page handoff", () => {
+  it("takes a browser page into its own box", () => {
+    draw(null)
+
+    expect(canSendPageToAssistant()).toBe(true)
+    expect(
+      sendPageToAssistant({
+        label: "Save button",
+        text: "<button id=save>Save</button>",
+        uri: "http://127.0.0.1:5175/admin",
+      })
+    ).toBe(true)
+    expect(attachmentApi.appendTextSnapshotAttachment).toHaveBeenCalledWith({
+      name: "Save button",
+      text: "http://127.0.0.1:5175/admin\n\n<button id=save>Save</button>",
+      mimeType: "text/plain",
+    })
+  })
+
+  it("stops accepting once the box is gone", () => {
+    draw(null)
+    cleanup()
+    expect(canSendPageToAssistant()).toBe(false)
+    expect(sendPageToAssistant({ label: "x", text: "y", uri: "z" })).toBe(false)
   })
 })

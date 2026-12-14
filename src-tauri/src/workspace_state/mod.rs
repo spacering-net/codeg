@@ -24,7 +24,10 @@ const WATCH_DEBOUNCE_MS: u64 = 300;
 const WATCH_MAX_BATCH_WINDOW_MS: u64 = 1_500;
 const WATCH_MAX_CHANGED_PATHS: usize = 2_000;
 const WATCH_EVENT_CHANNEL_CAPACITY: usize = 2_048;
-const RECENT_EVENT_CAPACITY: usize = 24;
+// Enough to replay a short burst; a structural TreeReplace carries a whole
+// tree, so 24 of them could retain a lot of memory for a client that has
+// already scrolled past. A client that needs more re-snapshots.
+const RECENT_EVENT_CAPACITY: usize = 8;
 const WORKSPACE_TREE_MAX_DEPTH: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

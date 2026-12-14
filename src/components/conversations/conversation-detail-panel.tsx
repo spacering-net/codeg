@@ -75,6 +75,9 @@ import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
 import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
+import { useIdleCompaction } from "@/hooks/use-idle-compaction"
+import { supportsContextCompaction } from "@/lib/context-compaction"
+import { useAutoCompactPercent } from "@/lib/auto-compact-preference"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import { ChatInput } from "@/components/chat/chat-input"
@@ -120,6 +123,7 @@ import { isWindowedDetail } from "@/lib/turn-window"
 import {
   flushRetryDelayMs,
   isConnectionReady,
+  sendMayProceed,
   shouldQueueDirectSend,
   shouldRejectDuplicateCreate,
 } from "@/lib/queue-flush"
@@ -614,10 +618,10 @@ const ConversationTabView = memo(function ConversationTabView({
   const hasPersistedConversation = dbConversationId != null
 
   // A folderless chat draft before its first send (chat tab, not yet persisted).
-  // Used to trigger the eager scratch-dir prepare below, which gives the draft a
-  // real workingDir so the ACP connection can spawn BEFORE the first send — the
-  // composer is gated on `connected` like any normal conversation (no offline
-  // compose). Once bound it has a persisted row + workingDir and this is false.
+  // Used to trigger the eager scratch-dir prepare below, which gives the first
+  // send a real cwd to connect at. The draft itself composes offline and spawns
+  // no agent until that send (see `autoConnect`/`allowOfflineCompose`). Once
+  // bound it has a persisted row + workingDir and this is false.
   const isChatDraft = useMemo(
     () => ownTab?.isChat === true && !hasPersistedConversation,
     [ownTab, hasPersistedConversation]
@@ -678,8 +682,8 @@ const ConversationTabView = memo(function ConversationTabView({
   }, [selectedAgent])
 
   // Eagerly create the chat-mode scratch dir the moment this becomes an unbound
-  // chat draft, so the ACP connection can spawn at a real cwd BEFORE the first
-  // send — picking "no-folder mode" no longer leaves the agent unconnected.
+  // chat draft, so the first send can connect at a real cwd — picking
+  // "no-folder mode" must not leave the send without a directory.
   // Filesystem-only (writes no DB rows), so the lazy-conversation invariant
   // holds; the first send reuses this dir via createChatConversation(existingDir),
   // keeping the connection's cwd put across the bind. Single-flight and
@@ -696,11 +700,10 @@ const ConversationTabView = memo(function ConversationTabView({
           setChatDraftWorkingDir(tabId, res.path)
         }
       } catch (e) {
-        // The composer is gated on a live connection (no offline compose), and
-        // the connection needs this scratch dir. If the mkdir fails the draft
-        // would otherwise sit with a permanently disabled composer and no
-        // explanation — surface it on the welcome screen's error banner so the
-        // user can re-enter chat mode to retry.
+        // The first send connects at this scratch dir; without it the send
+        // cannot start. Surface the failure on the welcome screen's error
+        // banner so the user can re-enter chat mode to retry instead of
+        // watching a send fail silently.
         console.error("[ConversationTabView] prepare chat dir:", e)
         if (mountedRef.current) {
           setAgentConnectError(tWelcome("prepareSessionFailed"))
@@ -902,6 +905,17 @@ const ConversationTabView = memo(function ConversationTabView({
     contextKey: tabId,
     agentType: selectedAgent,
     isActive: isActive && canAutoConnect,
+    // A new conversation is a draft until its first send. Spawning an agent
+    // just because a tab opened pins ~200 MiB per draft (a folderless chat
+    // draft, a new folder tab, a restored draft) and is what turned five open
+    // sessions into gigabytes. A persisted conversation still auto-connects to
+    // resume; a draft connects on send.
+    autoConnect: hasPersistedConversation,
+    // A split pane that is on screen reconnects after the warm-tab LRU let it
+    // sleep; `isActive` alone is the group's selected tab, not visibility.
+    // Gated by the same readiness as `isActive`: a historical tab must not
+    // connect before its `external_id` resolves.
+    visible: isVisible && canAutoConnect,
     workingDir: workingDirForConnection,
     sessionId:
       dbConversationId != null && selectedAgent !== "cline"
@@ -1013,6 +1027,76 @@ const ConversationTabView = memo(function ConversationTabView({
   // the transcript tells them apart, badging from what this agent last
   // advertised in this folder while the list is unknown.
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
+  // Parsed session stats carry the same context-window used count the composer
+  // ring shows; the live `UsageUpdate` is not on the hook's return type.
+  const contextUsedTokens = useConversationRuntimeStore(
+    (s) =>
+      s.byConversationId.get(effectiveConversationId)?.sessionStats
+        ?.context_window_used_tokens ?? 0
+  )
+  const contextMaxTokens = useConversationRuntimeStore(
+    (s) =>
+      s.byConversationId.get(effectiveConversationId)?.sessionStats
+        ?.context_window_max_tokens ?? 0
+  )
+  const autoCompactPercent = useAutoCompactPercent(effectiveConversationId)
+  // A connected status does not mean the session is idle: background shells,
+  // async sub-agents, Remote Control and delegation children all outlive the
+  // turn. Compacting under them would drop context they are still using.
+  const hasLiveBackgroundWork =
+    (conn.backgroundOutstanding ?? 0) > 0 ||
+    (conn.asyncTasks?.length ?? 0) > 0 ||
+    conn.remoteControl != null ||
+    (conn.delegatedChildren?.length ?? 0) > 0
+  useIdleCompaction({
+    status: connStatus,
+    admitting,
+    isViewer: conn.isViewer,
+    usedTokens: contextUsedTokens,
+    contextMaxTokens,
+    thresholdPercent: autoCompactPercent,
+    commands: connectionCommands,
+    agentType: selectedAgent,
+    // The persisted row, not the tab's runtime key: a draft that never
+    // persisted (or a virtual negative id) has no row for the backend to
+    // link, and `send_prompt` rejects a `conversation_id` it cannot pair
+    // with a `folder_id`.
+    conversationId: dbConversationId,
+    // The same folder the composer's sends carry.
+    folderId,
+    hasLiveBackgroundWork,
+    sendPrompt: conn.sendPrompt,
+  })
+  // Manual compaction, under the same guards as the idle one: the owner only,
+  // a resting turn, no background work that still needs the context, and an
+  // agent that actually offers `/compact`. The composer's context popover
+  // disables the button from these exact conditions.
+  //
+  // A connection the idle sweep put to sleep still compacts: the send is the
+  // moment the agent is needed, and `lifecycleSend` reconnects it first (the
+  // same readiness predicate every other send uses). Requiring
+  // `"connected"` here is what made the button a no-op on a slept chat.
+  const canCompactNow =
+    dbConversationId != null &&
+    sendMayProceed(connectionReady, connStatus) &&
+    connStatus !== "prompting" &&
+    !admitting &&
+    !conn.isViewer &&
+    !hasLiveBackgroundWork &&
+    supportsContextCompaction(selectedAgent, connectionCommands)
+  const handleCompactNow = useCallback(() => {
+    if (!canCompactNow || dbConversationId == null) return
+    // Through the lifecycle send, not the raw `sendPrompt`: it connects a
+    // slept conversation first and reports a failure to the owner instead of
+    // leaving it in the console. Both ids go out: `send_prompt` refuses a
+    // `conversation_id` that arrives without its `folder_id`, and the pair is
+    // what pins the prompt to this row instead of minting a duplicate.
+    void lifecycleSend(
+      { blocks: [{ type: "text", text: "/compact" }], displayText: "/compact" },
+      null,
+      { folderId, conversationId: dbConversationId }
+    )
+  }, [canCompactNow, dbConversationId, folderId, lifecycleSend])
   // A persisted conversation follows the backend's record of the composer's
   // pending pick; a draft its local pick (codeg#1179).
   const isPersistedConversation = dbConversationId != null
@@ -1497,7 +1581,10 @@ const ConversationTabView = memo(function ConversationTabView({
       // `connStatus === "connected"` is not enough: a chat draft mid-reconnect can
       // read a stale "connected" for the old cwd, and an inline send then would
       // deliver to the wrong workspace. Same predicate the flush effect uses.
-      if (!connectionReady) return
+      // A conversation with no live connection left connects on send (the
+      // lifecycle awaits `connConnect` first) — a new conversation's first
+      // send included, which that gate alone dropped in silence.
+      if (!sendMayProceed(connectionReady, connStatus)) return
 
       // While an edited message is on its way nothing else is sent or queued:
       // if the edit does not go through, a follow-up typed meanwhile must not
@@ -1856,6 +1943,7 @@ const ConversationTabView = memo(function ConversationTabView({
       bindConversationTab,
       canAutoConnect,
       connectionReady,
+      connStatus,
       effectiveConversationId,
       folderId,
       hasPersistedConversation,
@@ -3193,6 +3281,8 @@ const ConversationTabView = memo(function ConversationTabView({
       // The previous agent's prediction is no use to the one just picked.
       promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
       attachmentTabId={tabId}
+      onCompact={handleCompactNow}
+      compactAvailable={canCompactNow}
       draftStorageKey={draftStorageKey}
       hideInput={isWelcomeMode || Boolean(acpLoadError)}
       injectContent={composerInject}
@@ -3316,6 +3406,11 @@ const ConversationTabView = memo(function ConversationTabView({
                 // reads "connecting" until the connection's cwd matches, so the
                 // send affordance stays disabled until handleSend would accept it.
                 status={composerConnStatus}
+                // Editable before the agent is connected: a new draft, or a
+                // persisted tab whose idle agent slept. The first send/focus
+                // connects (`handleSend`/`handleFocus`) and never parks the
+                // prompt in a flush-on-connect queue.
+                allowOfflineCompose
                 promptCapabilities={conn.promptCapabilities}
                 defaultPath={workingDirForConnection}
                 agentName={getAgentLabel(selectedAgent)}
@@ -3849,6 +3944,15 @@ export function ConversationDetailPanel() {
     // Visible = tiled (all group members shown) or the group's selected tab.
     const visible = inScope && (canTileG || tab.id === groupSelection[groupId])
     const folderPath = allFolders.find((f) => f.id === tab.folderId)?.path
+    // Tiered hydration: only a tab that is actually on screen owns a full
+    // view (composer, transcript, advisors, subscriptions). Every hidden tab
+    // used to stay mounted behind `visibility:hidden`, so ten open sessions
+    // kept ten Tiptap composers and ten loaded transcripts alive. The runtime
+    // session and the ACP connection live outside this component, and the
+    // first-show path already claims/rehydrates them, so unmounting a hidden
+    // tab costs only its DOM (and its scroll offset). The active/visible tab
+    // keeps everything, including a live stream.
+    const hydrated = visible
     const view = (
       <ConversationTabView
         tabId={tab.id}
@@ -3905,7 +4009,7 @@ export function ConversationDetailPanel() {
             user switched to. The flag is additive, so a visible tab inside a
             covered workspace stays hidden. */}
         <OverlayHostHiddenProvider hidden={!visible}>
-          {view}
+          {hydrated ? view : null}
         </OverlayHostHiddenProvider>
       </div>
     )

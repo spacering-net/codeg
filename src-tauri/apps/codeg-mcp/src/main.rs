@@ -200,6 +200,7 @@ async fn main() -> ExitCode {
         custom_agents: parse_csv(args.custom_agents.as_deref()),
         disabled_agents: parse_csv(args.disabled_agents.as_deref()),
         assistant_support: Default::default(),
+        assistant_roster: Default::default(),
         result_schema: Default::default(),
     };
 

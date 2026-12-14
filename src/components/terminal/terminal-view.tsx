@@ -265,6 +265,11 @@ export function TerminalView({
   useEffect(() => {
     isActiveRef.current = isActive
     isVisibleRef.current = isVisible
+    // Keep the caret from blinking while the terminal is hidden or is not the
+    // active tab; the terminal stays alive so its PTY output is not lost.
+    if (termRef.current) {
+      termRef.current.options.cursorBlink = isActive && isVisible
+    }
   }, [isActive, isVisible])
 
   useEffect(() => {
@@ -304,7 +309,11 @@ export function TerminalView({
       })
 
       const term = new Terminal({
-        cursorBlink: true,
+        // Only the focused, visible terminal blinks. Every terminal tab stays
+        // mounted (so its PTY can keep streaming); a blinking caret in each
+        // one is a ~2 Hz wakeup per terminal on the compositor/Skia even when
+        // the panel is closed. Updated by the effect below on visibility.
+        cursorBlink: isActiveRef.current && isVisibleRef.current,
         fontSize: computeTerminalFontSize(
           terminalSizeRef.current,
           zoomLevelRef.current

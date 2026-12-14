@@ -183,6 +183,7 @@ mod tests {
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
+            assistant_roster: Default::default(),
             result_schema: Default::default(),
         }
     }

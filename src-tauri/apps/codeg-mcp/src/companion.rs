@@ -420,6 +420,9 @@ pub struct CompanionContext {
     /// by probing it (see [`AssistantSupportProbe`]). Shared by every clone of
     /// the context, so the answer is learned once per companion.
     pub assistant_support: AssistantSupportProbe,
+    /// The roster the last `tools/list` served, for the calls whose lookup
+    /// runs out of time (see [`AssistantRosterProbe`]).
+    pub assistant_roster: AssistantRosterProbe,
     /// The schema `submit_result` takes, asked of the parent once (see
     /// [`ResultSchemaProbe`]).
     pub result_schema: ResultSchemaProbe,
@@ -517,6 +520,20 @@ pub struct AssistantSupportProbe {
     /// whether it takes `bot` (the owner's assistants by uid).
     known: Arc<Mutex<Option<(bool, bool)>>>,
 }
+
+/// The last roster a `tools/list` served — sorted, with the `bot` answer it
+/// was described under. Kept so a later call whose roster lookup runs out of
+/// time serves the same bytes: a tools block that changes between calls is a
+/// different schema, and that invalidates the model's cached prefix. A roster
+/// that is fetched is still served fresh; this is the fallback, not the cache
+/// the normal path reads.
+#[derive(Debug, Clone, Default)]
+pub struct AssistantRosterProbe {
+    known: Arc<Mutex<KeptRoster>>,
+}
+
+/// `(the roster, the bot answer it was described under)`.
+type KeptRoster = Option<(Vec<AssistantRosterEntry>, bool)>;
 
 fn support_of(supported: bool) -> AssistantSupport {
     if supported {
@@ -876,6 +893,27 @@ async fn offer_assistants_in_delegate_schema(ctx: &CompanionContext, tools: &mut
         // Out of time: offer the parameters without a roster — calls by uid
         // do not depend on it.
         Err(_) => (None, true),
+    };
+    // Deterministic bytes for an unchanged roster: the DB returns rows in
+    // whatever order it likes, and a reordered roster makes `tools/list` a
+    // different schema, which invalidates the model's cached tools block.
+    let roster = roster.map(|mut entries| {
+        entries.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.uid.cmp(&b.uid)));
+        entries
+    });
+    // Served and kept in one step. A lookup out of time (or one the parent
+    // did not answer yet) is not a changed roster: the last one it gave is
+    // still the truth for this launch, and serving it keeps the tools block —
+    // and so the model's cached prefix — byte-identical.
+    let (roster, bots) = match roster {
+        Some(entries) => {
+            *ctx.assistant_roster.known.lock().await = Some((entries.clone(), bots));
+            (Some(entries), bots)
+        }
+        None => match ctx.assistant_roster.known.lock().await.as_ref() {
+            Some((entries, known_bots)) => (Some(entries.clone()), *known_bots),
+            None => (None, bots),
+        },
     };
     describe_assistants_in_delegate_schema(tools, roster.as_deref(), bots);
 }
@@ -4906,6 +4944,7 @@ mod tests {
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
+            assistant_roster: Default::default(),
             result_schema: Default::default(),
         }
     }
@@ -7064,6 +7103,7 @@ mod tests {
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
+            assistant_roster: Default::default(),
             result_schema: Default::default(),
         };
         let inflight = Arc::new(InflightCalls::new());
@@ -7151,6 +7191,7 @@ mod tests {
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
+            assistant_roster: Default::default(),
             result_schema: Default::default(),
         };
         let inflight = Arc::new(InflightCalls::new());
@@ -9008,6 +9049,41 @@ mod tests {
             "the dropped probe was not cached as a verdict"
         );
         assert_eq!(*seen.lock().await, vec!["ping", "ping"]);
+    }
+
+    /// A second `tools/list` whose roster lookup is dropped — the busy parent
+    /// the budget exists for — serves the roster the first one did: the tools
+    /// block stays byte-identical, so the model's cached prefix survives.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_roster_that_cannot_be_fetched_again_is_not_a_schema_change() {
+        use codeg_protocol::acp::delegation::transport::BrokerMessage;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked_by_server = asked.clone();
+        let (sock, _seen) = fake_listener(&dir, move |msg| match msg {
+            BrokerMessage::Ping => Some(json!({"ok": true, "assistants": true})),
+            BrokerMessage::ListAssistants(_) => {
+                if asked_by_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    Some(json!({"assistants": [
+                        {"id": 3, "uid": "b3", "name": "Reviewer",
+                         "description": "Reviews diffs", "agent_type": "codex"}
+                    ]}))
+                } else {
+                    // Dropped: the caller sees no answer.
+                    None
+                }
+            }
+            _ => None,
+        });
+        let ctx = ctx_on(&sock);
+        let first = delegate_schema(&ctx).await;
+        assert!(first["inputSchema"]["properties"]["assistant_id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Reviewer"));
+        let second = delegate_schema(&ctx).await;
+        assert_eq!(first, second);
     }
 
     fn assistant_call(args: Value) -> String {

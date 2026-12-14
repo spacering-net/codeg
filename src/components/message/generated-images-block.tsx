@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl"
 import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
 import type { ToolCallStatus } from "@/lib/types"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { useImageDataUrl } from "@/lib/use-image-data-url"
 import { ImageActions, useImageActions } from "./image-actions"
 import { cn } from "@/lib/utils"
 
@@ -76,6 +77,7 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
   className,
 }: GeneratedImagesBlockProps) {
   const t = useTranslations("Folder.chat.messageList")
+  const imageSrc = useImageDataUrl(image)
   const [previewOpen, setPreviewOpen] = useState(false)
   // Treat `failed` (and the unusual `completed`-without-image case) as
   // failure so the user gets a clear error indicator instead of a
@@ -132,7 +134,7 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
               className="block cursor-pointer transition-opacity hover:opacity-80"
             >
               <Image
-                src={`data:${image.mime_type};base64,${image.data}`}
+                src={imageSrc}
                 alt={image.name}
                 width={256}
                 height={256}
@@ -188,7 +190,7 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
       ) : null}
 
       <ImagePreviewDialog
-        src={image ? `data:${image.mime_type};base64,${image.data}` : ""}
+        src={imageSrc}
         alt={image?.name ?? ""}
         open={previewOpen && image !== null}
         onOpenChange={(open) => setPreviewOpen(open)}

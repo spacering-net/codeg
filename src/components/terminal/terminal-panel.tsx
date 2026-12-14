@@ -27,6 +27,7 @@ export function TerminalPanel() {
     markTerminalStarted,
   } = useTerminalContext()
   const isMobile = useIsMobile()
+  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
 
   const [keybarCollapsed, setKeybarCollapsed] = useState(() => {
     if (typeof window === "undefined") return false
@@ -69,24 +70,28 @@ export function TerminalPanel() {
         onToggleKeybar={toggleKeybar}
       />
       <div className="relative flex-1 min-h-0 overflow-hidden">
-        {tabs.map((tab) => (
+        {/* Tiered hydration, as the conversation tabs: only the terminal that
+            is on screen owns an xterm renderer and its scrollback/DOM. The PTY
+            stays in the backend; switching back attaches and replays it. Every
+            terminal tab used to stay mounted (and blink) behind the panel. */}
+        {isOpen && activeTab ? (
           <TerminalView
-            key={tab.id}
-            terminalId={tab.id}
-            workingDir={tab.workingDir}
-            shell={tab.shell}
-            initialCommand={tab.initialCommand}
+            key={activeTab.id}
+            terminalId={activeTab.id}
+            workingDir={activeTab.workingDir}
+            shell={activeTab.shell}
+            initialCommand={activeTab.initialCommand}
             attach
-            spawnOnMissing={!tab.restored}
+            spawnOnMissing={!activeTab.restored}
             reuseCompleted
             onSpawned={markTerminalStarted}
             onProcessRestored={markTerminalRunning}
-            isActive={tab.id === activeTabId}
-            isVisible={isOpen}
+            isActive
+            isVisible
             keybarVisible={keybarVisible}
             onProcessExited={markTerminalExited}
           />
-        ))}
+        ) : null}
       </div>
     </section>
   )

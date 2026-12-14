@@ -455,11 +455,17 @@ describe("ConversationDetailPanel chat-mode send path", () => {
     expect(block).not.toContain("mqEnqueue")
   })
 
-  it("gates the chat-draft composer on a live connection (no offline compose)", () => {
-    // allowOfflineCompose let the user send before connecting, which is what
-    // parked the first prompt in the never-flushed queue. The composer now
-    // waits for `connected` like a normal conversation.
-    expect(source).not.toContain("allowOfflineCompose")
+  it("keeps a new draft off the agent until its first send", () => {
+    // Every new conversation is a draft until its first send. Spawning an
+    // agent for an opened draft cost ~200 MiB before the user did anything
+    // (the empty workspace's folderless chat draft included), so a draft
+    // composes offline and `handleSend` connects before the prompt reaches the
+    // store. Unlike the old offline-compose path, the send awaits the
+    // connection and rolls back the optimistic turn on failure — it never
+    // parks the first prompt in the flush-on-connect queue.
+    expect(source).toContain("allowOfflineCompose")
+    expect(source).not.toContain("allowOfflineCompose={")
+    expect(source).toContain("autoConnect: hasPersistedConversation")
   })
 
   it("surfaces a non-silent error when the eager scratch-dir prepare fails", () => {

@@ -192,7 +192,10 @@ pub const OWNER_EXCERPT_CHARS: usize = 300;
 /// along with what it reads besides the owner's messages (a handed-on
 /// message's inputs, the bundle a result was made on), and never more than
 /// what one prompt's limit leaves after the owner's own (`budget_after`).
-pub const READ_ALONG_BYTES: u64 = 24 * 1024 * 1024;
+/// Four, not twenty-four: every resumed assistant turn carries this material
+/// into the model's context, so the old 24 MiB allowance could add ~6M tokens
+/// per delivery on its own. Large files should travel as references/links.
+pub const READ_ALONG_BYTES: u64 = 4 * 1024 * 1024;
 
 /// What a turn already carrying `blocks` can take along of the rest: within
 /// [`READ_ALONG_BYTES`] and what one prompt's limit leaves.

@@ -9,8 +9,11 @@
  * having to drive a scroll container in jsdom.
  */
 import { act, render, screen } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
+
+import enMessages from "@/i18n/messages/en.json"
 
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { SessionViewerHost, useSessionViewerHost } from "./session-viewer-host"
@@ -81,6 +84,25 @@ vi.mock("@/components/files/file-viewer-drawer", () => ({
   ),
 }))
 
+vi.mock("@/components/browser/browser-viewer-drawer", () => ({
+  BrowserViewerDrawer: ({
+    open,
+    url,
+    onMinimize,
+  }: {
+    open: boolean
+    url: string
+    onMinimize?: () => void
+  }) =>
+    open ? (
+      <div data-testid="browser-viewer" data-url={url}>
+        <button type="button" onClick={onMinimize}>
+          minimize browser
+        </button>
+      </div>
+    ) : null,
+}))
+
 // The delegation branch re-derives its model from the raw source; drive that
 // resolution directly rather than booting the connection/binding stores.
 vi.mock("@/hooks/use-delegation-card-model", () => ({
@@ -122,6 +144,24 @@ function OpenerCard({ toolUseId }: { toolUseId: string }) {
   )
 }
 
+/** A stand-in for a link that opens the built-in browser in the drawer. */
+function BrowserOpener() {
+  const host = useSessionViewerHost()
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        host?.open({
+          kind: "browser",
+          url: "http://127.0.0.1:5175/",
+        })
+      }
+    >
+      open browser
+    </button>
+  )
+}
+
 /** A stand-in for a file badge in a tool card. */
 function FileOpener() {
   const host = useSessionViewerHost()
@@ -140,12 +180,14 @@ function FileOpener() {
 function Harness({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(true)
   return (
-    <SessionViewerHost>
-      <button type="button" onClick={() => setMounted(false)}>
-        scroll away
-      </button>
-      {mounted ? children : null}
-    </SessionViewerHost>
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <SessionViewerHost>
+        <button type="button" onClick={() => setMounted(false)}>
+          scroll away
+        </button>
+        {mounted ? children : null}
+      </SessionViewerHost>
+    </NextIntlClientProvider>
   )
 }
 
@@ -291,6 +333,33 @@ describe("SessionViewerHost", () => {
     })
     expect(screen.queryByTestId("delegation-viewer")).not.toBeInTheDocument()
     expect(screen.getByTestId("file-viewer")).toBeInTheDocument()
+  })
+
+  it("minimizes the browser to a restore chip and reopens it", () => {
+    render(
+      <Harness>
+        <BrowserOpener />
+      </Harness>
+    )
+
+    act(() => {
+      screen.getByText("open browser").click()
+    })
+    expect(screen.getByTestId("browser-viewer")).toHaveAttribute(
+      "data-url",
+      "http://127.0.0.1:5175/"
+    )
+
+    act(() => {
+      screen.getByText("minimize browser").click()
+    })
+    expect(screen.queryByTestId("browser-viewer")).not.toBeInTheDocument()
+
+    const chip = screen.getByRole("button", { name: "127.0.0.1:5175" })
+    act(() => {
+      chip.click()
+    })
+    expect(screen.getByTestId("browser-viewer")).toBeInTheDocument()
   })
 
   it("reports no host outside a provider, so cards keep their own drawer", () => {

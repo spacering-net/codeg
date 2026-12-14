@@ -9090,6 +9090,37 @@ async fn compose_prompt(
         }
     }
 
+    // How to spend steps, said before the guard's licence so the licence stays
+    // the last built-in thing read. A merge is a short, fixed git sequence, so
+    // it is the one mode that gains nothing from it.
+    //
+    // Measured reason: a work task's cost is steps × context. The browser-side
+    // task in the 2026-12-13 window ran 415 steps at a ~257k average context —
+    // 106.9M tokens of cache read for one task, 62% of its bill — because it
+    // edited one file, ran the build, and edited the next, each edit and each
+    // build its own turn that re-sent everything before it. Independent reads
+    // and independent edits can go in one turn, and a check that just passed
+    // on unchanged code does not need to run again. This is the one place
+    // Codeg owns the prompt, so it is the only place the guidance can be given
+    // to a work task at all.
+    if !matches!(mode, LaunchMode::Merge { .. }) {
+        blocks.push(PromptInputBlock::Text {
+            text: "—— Working efficiently ——\n\
+                   Every tool call is its own turn, and every turn sends this whole \
+                   conversation again: the fewer turns, the faster the task and the less the \
+                   instructions above get buried. So work in batches. Read what a change needs \
+                   in one step — several reads at once when they are independent. Finish the \
+                   whole change set before running anything: several edits in one step when \
+                   they are in different places, then the build, tests or lint once for that \
+                   set, not after each edit. Do not run a check again on code you have not \
+                   changed since it passed, and when a command fails, read its error and fix \
+                   the cause instead of re-running it unchanged. Batching never replaces \
+                   verification: the final state still has to be built and tested for real \
+                   before you finish."
+                .to_string(),
+        });
+    }
+
     // The standing worktree guard — a merge generation replaces it with its
     // own instructions (it exists to forbid exactly what a merge must do).
     //
@@ -11921,6 +11952,65 @@ mod tests {
         // The round marker still keys off the task's own opening line, so the
         // transcript's phase dividers are unaffected.
         assert_eq!(prompt_head(&blocks), "Fix the login flow and add tests.");
+    }
+
+    /// A work task pays for every step twice — once in the model's output and
+    /// once in the whole conversation it re-sends — so the prompt asks for
+    /// batches, and the licence block stays the last built-in thing the agent
+    /// reads.
+    #[tokio::test]
+    async fn every_run_asks_for_batched_work_before_the_guard() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let settings = settings_with(&[("all", "Reply in Chinese.")]);
+        for (label, mode) in [
+            ("fresh", LaunchMode::Fresh),
+            ("retry", LaunchMode::Retry),
+            ("return", return_mode(FollowUpIntent::Revise)),
+        ] {
+            let blocks = compose_prompt(
+                &task_config(),
+                &task_row(),
+                &mode,
+                &settings,
+                false,
+                &db.conn,
+            )
+            .await
+            .expect("compose");
+            let texts = texts(&blocks);
+            let at = texts
+                .iter()
+                .position(|t| t.starts_with("—— Working efficiently ——"))
+                .unwrap_or_else(|| panic!("no batching guidance in {label}"));
+            let joined = &texts[at];
+            assert!(joined.contains("several reads at once"), "{label}");
+            assert!(joined.contains("several edits in one step"), "{label}");
+            assert!(
+                joined.contains("still has to be built and tested for real"),
+                "{label}: batching must not read as permission to skip verification"
+            );
+            // The guard's licence is still the last built-in block before the
+            // user's own instructions.
+            assert!(
+                texts[texts.len() - 2].starts_with("—— Work task context ——"),
+                "{label}: the licence must stay last"
+            );
+        }
+
+        // A merge is a fixed git sequence; extra step advice there is noise.
+        let blocks = compose_prompt(
+            &task_config(),
+            &task_row(),
+            &merge_mode(),
+            &settings,
+            false,
+            &db.conn,
+        )
+        .await
+        .expect("compose");
+        assert!(!texts(&blocks)
+            .iter()
+            .any(|t| t.starts_with("—— Working efficiently ——")));
     }
 
     #[tokio::test]

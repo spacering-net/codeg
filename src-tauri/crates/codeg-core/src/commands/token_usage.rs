@@ -79,8 +79,12 @@ const MAX_DENSE_BUCKETS: usize = 3_000;
 
 /// How many transcripts are parsed concurrently during a sync. Parsing is
 /// CPU+IO on the blocking pool; the DB writes stay sequential behind it, since
-/// SQLite serializes writers anyway.
-const PARSE_CONCURRENCY: usize = 4;
+/// SQLite serializes writers anyway. Two, not four: each parse holds a whole
+/// transcript (and its tool bodies/images) in memory, so the peak is the
+/// largest transcript times this number. The pass is background work; the
+/// lower concurrency costs a little wall-clock and saves hundreds of MB on a
+/// schema-version rebuild.
+const PARSE_CONCURRENCY: usize = 2;
 
 /// Minimum gap between progress events, so a 5 000-conversation sync doesn't
 /// push 5 000 messages through the event bus.

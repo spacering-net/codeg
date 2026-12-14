@@ -996,8 +996,9 @@ fn prompt_suggestions_env_key(agent_type: AgentType) -> Option<&'static str> {
 /// ([`prompt_suggestions_env_key`]), so it is set for their whole process. It
 /// is forced after the user's environment, like
 /// `DISABLE_MCP_CONFIG_FILTERING`, so a user's `true` cannot bring back a call
-/// whose answer nothing shows. A connection that composes leaves the variable
-/// as the user set it, and a user's `false` keeps the prediction off
+/// whose answer nothing shows. Prediction is now opt-in for every adapter
+/// (`CODEG_PROMPT_SUGGESTIONS`), so a connection that composes also forces the
+/// variable off unless the owner opted in; a user's `false` keeps it off
 /// everywhere.
 fn apply_prompt_suggestion_env_policy(
     agent_type: AgentType,

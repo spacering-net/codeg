@@ -32,6 +32,22 @@ interface UseConnectionLifecycleOptions {
   contextKey: string
   agentType: AgentType
   isActive: boolean
+  /**
+   * Whether merely activating this view may spawn the agent. Defaults to true.
+   * A folderless chat draft passes false so the idle workspace does not pay a
+   * ~200 MiB agent process tree before the user sends anything; `handleSend`
+   * connects on the first send, and a failed connect rolls the optimistic turn
+   * back like any other send failure. `isActive` stays true, so visibility,
+   * focus and observers behave normally.
+   */
+  autoConnect?: boolean
+  /**
+   * Whether the view is on screen. A background tab's idle connection may
+   * have been reclaimed by the warm-tab LRU; showing the tab is the moment to
+   * resume it. Defaults to `isActive`, so callers that do not split visibility
+   * from activity keep the old behavior.
+   */
+  visible?: boolean
   workingDir?: string
   sessionId?: string
   /**
@@ -189,6 +205,8 @@ export function useConnectionLifecycle({
   contextKey,
   agentType,
   isActive,
+  autoConnect = true,
+  visible = isActive,
   workingDir,
   sessionId,
   conversationId,
@@ -313,7 +331,11 @@ export function useConnectionLifecycle({
   // agentType differs. Status changes must NOT re-trigger this to avoid
   // infinite reconnect loops on transient errors.
   useEffect(() => {
-    if (!isActive) return
+    // Visible-but-not-focused split panes are shown too, and a slept tab must
+    // resume when it comes back on screen. `isActive` alone would leave a
+    // visible background pane disconnected until it is clicked.
+    if (!isActive && !visible) return
+    if (!autoConnect) return
     if (!workingDir) return
     let cancelled = false
     connConnectRef
@@ -343,7 +365,7 @@ export function useConnectionLifecycle({
     return () => {
       cancelled = true
     }
-  }, [isActive, workingDir, agentType])
+  }, [isActive, visible, autoConnect, workingDir, agentType])
 
   // Status-bar task for the two legs that precede a usable session:
   //   "preparing"  — the caller is resolving what to connect to (see `preparing`)
@@ -518,6 +540,9 @@ export function useConnectionLifecycle({
     // avoid connecting with sessionId=undefined and orphaning context.
     if (!isActive) return
     touchActivity(contextKey)
+    // A lazy draft connects on send, not on focus: the composer autofocuses,
+    // and a focus-triggered spawn would defeat the point of staying empty.
+    if (!autoConnect) return
     if (!status || status === "disconnected" || status === "error") {
       setLastAutoConnectError(null)
       connConnect(agentType, workingDir, sessionId, conversationId).catch(
@@ -530,6 +555,7 @@ export function useConnectionLifecycle({
     }
   }, [
     isActive,
+    autoConnect,
     agentType,
     workingDir,
     sessionId,
@@ -600,6 +626,21 @@ export function useConnectionLifecycle({
       // its selector lock until the prompt was acknowledged or failed.
       return (async () => {
         try {
+          // A draft can compose before it connects (a lazy chat draft), and a
+          // background tab's idle connection may have been reclaimed. Send is
+          // the moment the agent is needed, so connect here before the prompt
+          // reaches the store; `connect()` dedups same-parameter calls, so a
+          // warm connection costs nothing. A failed connect falls through to
+          // the catch below, which notifies and rolls the optimistic turn back.
+          const status = statusRef.current
+          if (!preparing && status !== "connected" && status !== "prompting") {
+            await connConnectRef.current(
+              agentType,
+              workingDir,
+              sessionIdRef.current,
+              conversationIdRef.current
+            )
+          }
           const currentModeId = modeIdRef.current
           if (modeId && modeId !== currentModeId) {
             await connSetMode(modeId)
@@ -682,7 +723,16 @@ export function useConnectionLifecycle({
         onSendFailed?.(e)
       })
     },
-    [connSetMode, sendPrompt, contextKey, touchActivity, t]
+    [
+      agentType,
+      connSetMode,
+      sendPrompt,
+      contextKey,
+      preparing,
+      touchActivity,
+      t,
+      workingDir,
+    ]
   )
 
   const handleCancel = useCallback(() => {

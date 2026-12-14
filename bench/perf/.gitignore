@@ -1,0 +1,3 @@
+# Timestamped runs are working data; baselines are committed deliberately.
+results/
+__pycache__/

@@ -3,6 +3,7 @@ import {
   flushRetryDelayMs,
   isConnectionReady,
   QUEUE_FLUSH_RETRY_BACKOFF_MS,
+  sendMayProceed,
   shouldQueueDirectSend,
   shouldRejectDuplicateCreate,
 } from "./queue-flush"
@@ -122,5 +123,28 @@ describe("shouldRejectDuplicateCreate", () => {
   it("never single-flights a persisted conversation (it allows concurrent queued sends)", () => {
     expect(shouldRejectDuplicateCreate(true, true)).toBe(false)
     expect(shouldRejectDuplicateCreate(true, false)).toBe(false)
+  })
+})
+
+describe("sendMayProceed", () => {
+  it("sends on a ready connection", () => {
+    expect(sendMayProceed(true, "connected")).toBe(true)
+  })
+
+  it("lets a send connect for a conversation with no live connection left", () => {
+    for (const status of [
+      null,
+      undefined,
+      "connecting",
+      "disconnected",
+      "error",
+    ]) {
+      expect(sendMayProceed(false, status)).toBe(true)
+    }
+  })
+
+  it("holds a send on a live connection that does not match the tab", () => {
+    expect(sendMayProceed(false, "connected")).toBe(false)
+    expect(sendMayProceed(false, "prompting")).toBe(false)
   })
 })
