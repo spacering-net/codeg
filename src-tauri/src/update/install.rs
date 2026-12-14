@@ -342,6 +342,7 @@ pub async fn perform_update(
 
     let targets = resolve_targets()?;
     preflight_writable(&targets)?;
+    discard_aside_files(&targets);
 
     let manifest = version::fetch_latest_manifest().await?;
     let new_version = version::trim_v_prefix(&manifest.version).to_string();
@@ -764,8 +765,8 @@ fn bak_path(target: &Path) -> PathBuf {
 
 /// fsync a directory so a `rename`/`create` inside it is durable across host
 /// power loss — fsyncing a file flushes its data but not the parent's updated
-/// directory entry. No-op on platforms without directory fsync (Windows, where
-/// server self-update is disabled anyway).
+/// directory entry. No-op on platforms without directory fsync (Windows, whose
+/// renames are journaled by NTFS).
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -780,9 +781,9 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 
 /// fsync a file's contents so a following `rename` commits durable *bytes*, not
 /// just a durable name. Opens read-only on unix, where `fsync(2)` accepts a
-/// read-only descriptor. No-op on Windows: `FlushFileBuffers` rejects a
-/// read-only handle with `ERROR_ACCESS_DENIED`, and server self-update is
-/// disabled there anyway (matching `sync_dir`).
+/// read-only descriptor; for writing elsewhere, as `FlushFileBuffers` on
+/// Windows rejects a read-only handle with `ERROR_ACCESS_DENIED`. Only ever
+/// called on files this update wrote itself, never on a live executable.
 fn sync_file(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -790,8 +791,10 @@ fn sync_file(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
-        Ok(())
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .sync_all()
     }
 }
 
@@ -858,13 +861,12 @@ fn commit_file(target: &Path, staged: &Path, bak: &Path) -> Result<(), AppComman
             let _ = sync_dir(dir);
         }
     }
-    // Windows cannot rename over an existing file, so move the live file aside
-    // first. (Server self-update is gated off on Windows; this keeps the helper
-    // correct regardless.)
+    // Windows cannot rename over a running executable, but it can rename one:
+    // the live file moves aside to `.bak` first.
     #[cfg(not(unix))]
     {
         if target.exists() {
-            std::fs::rename(target, bak).map_err(AppCommandError::io)?;
+            rename_replacing(target, bak).map_err(AppCommandError::io)?;
         }
         if let Err(e) = std::fs::rename(staged, target) {
             let _ = std::fs::rename(bak, target);
@@ -1045,21 +1047,150 @@ fn swap_dir_via_copy(target: &Path, staged: &Path, bak: &Path) -> Result<(), App
 
 /// `target` back from its `.bak`. On unix in one rename over the live file,
 /// so `target` is never missing, and a backup that is not a file fails
-/// without touching it; Windows, which cannot rename over a file in use,
-/// removes it first. The backup goes for sure after: were the two names one
-/// file (hard links), the rename would succeed and leave both.
+/// without touching it; Windows, which can neither remove nor rename over a
+/// running executable (the server rolling itself back, an agent's
+/// `codeg-mcp`), moves it aside first (see [`rename_replacing`]). The backup
+/// goes for sure after: were the two names one file (hard links), the rename
+/// would succeed and leave both.
 fn restore_from_bak(target: &Path) -> Result<bool, AppCommandError> {
     let bak = bak_path(target);
     if !bak.exists() {
         return Ok(false);
     }
-    #[cfg(not(unix))]
-    {
-        let _ = std::fs::remove_file(target);
-    }
-    std::fs::rename(&bak, target).map_err(AppCommandError::io)?;
+    rename_replacing(&bak, target).map_err(AppCommandError::io)?;
     remove_if_there(&bak)?;
     Ok(true)
+}
+
+/// `from` renamed over `to`. On unix one `rename(2)`. Windows refuses to
+/// remove or rename over a running executable — the server rolling itself
+/// back, the supervisor's own image kept as `.bak`, an agent's `codeg-mcp`, a
+/// user's `codeg-cli` — but lets it be renamed: a regular file at `to` is
+/// moved aside first (see [`aside_path`]), back again should `from` not
+/// follow, and removed after if nothing runs it any more (else by the next
+/// update, [`discard_aside_files`]). Only when `from` is a regular file: a
+/// missing one fails as the plain rename would, and what is not a file —
+/// nor anything but a regular file at `to` — is left for the rename to fail
+/// on, touching nothing.
+fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(not(unix))]
+    {
+        let is_file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+        let aside = if is_file(from) && is_file(to) {
+            let aside = aside_path(to);
+            std::fs::rename(to, &aside)?;
+            Some(aside)
+        } else {
+            None
+        };
+        match std::fs::rename(from, to) {
+            Ok(()) => {
+                if let Some(aside) = aside {
+                    let _ = std::fs::remove_file(aside);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(aside) = aside {
+                    if std::fs::symlink_metadata(to).is_err() {
+                        let _ = std::fs::rename(aside, to);
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+    #[cfg(unix)]
+    std::fs::rename(from, to)
+}
+
+/// The infix of the names Windows moves running files aside to
+/// (`<file>.codeg-old-<pid>-<n>`): only the updater makes them, so only
+/// they are swept.
+#[cfg(not(unix))]
+const ASIDE_INFIX: &str = ".codeg-old-";
+
+/// A name for `target` moved aside that nothing has: a file moved aside
+/// earlier may still be running (the supervisor's own image, through every
+/// later update — perhaps under a name a process since gone made with this
+/// process's pid), and could be neither removed nor renamed over.
+#[cfg(not(unix))]
+fn aside_path(target: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let mut s = target.as_os_str().to_os_string();
+        s.push(format!(
+            "{ASIDE_INFIX}{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let aside = PathBuf::from(s);
+        if std::fs::symlink_metadata(&aside).is_err() {
+            return aside;
+        }
+    }
+}
+
+/// Whether `name` is one [`aside_path`] gives a file named in `managed` or
+/// its `.bak`: `<file>[.bak].codeg-old-<pid>-<n>`, exactly.
+#[cfg(not(unix))]
+fn is_aside_of(name: &str, managed: &[String]) -> bool {
+    let Some((base, suffix)) = name.rsplit_once(ASIDE_INFIX) else {
+        return false;
+    };
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let base = base.strip_suffix(".bak").unwrap_or(base);
+    suffix
+        .split_once('-')
+        .is_some_and(|(pid, n)| number(pid) && number(n))
+        && managed.iter().any(|m| m == base)
+}
+
+/// `target` gone, where it may be running: on Windows moved aside (see
+/// [`rename_replacing`]), then removed if nothing runs it.
+fn remove_live_file(target: &Path) -> Result<(), AppCommandError> {
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
+        let aside = aside_path(target);
+        std::fs::rename(target, &aside).map_err(AppCommandError::io)?;
+        let _ = std::fs::remove_file(aside);
+        return Ok(());
+    }
+    remove_if_there(target)
+}
+
+/// The files Windows moved aside while they ran (see [`rename_replacing`]),
+/// removed where nothing runs them any more. Best effort: one still running
+/// stays for the next time.
+fn discard_aside_files(targets: &Targets) {
+    #[cfg(not(unix))]
+    {
+        let names: Vec<_> = [
+            &targets.server_bin,
+            &targets.mcp_bin,
+            &targets.helper_bin,
+            &targets.cli_bin,
+        ]
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_owned))
+        .collect();
+        let Some(dir) = targets.server_bin.parent() else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if is_aside_of(name, &names) && entry.file_type().is_ok_and(|t| t.is_file()) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    #[cfg(unix)]
+    let _ = targets;
 }
 
 /// The new bundle's files, as extracted.
@@ -1374,7 +1505,7 @@ fn back_up_live(target: &Path, bak: &Path) -> Result<(), AppCommandError> {
     }
     #[cfg(not(unix))]
     {
-        std::fs::rename(target, bak).map_err(AppCommandError::io)
+        rename_replacing(target, bak).map_err(AppCommandError::io)
     }
 }
 
@@ -1417,7 +1548,7 @@ fn finish_swap(targets: &Targets, record: &SwapRecord) -> Result<(), AppCommandE
 /// after: were the two names one file (hard links), the rename would succeed
 /// and leave both.
 fn promote(pending: &Path, record: &Path) -> Result<(), AppCommandError> {
-    match std::fs::rename(pending, record) {
+    match rename_replacing(pending, record) {
         Ok(()) => remove_if_there(pending),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(AppCommandError::io(e)),
@@ -1646,7 +1777,7 @@ fn recover_pending_cli(
         std::fs::remove_file(next_absent).map_err(AppCommandError::io)?;
     } else if next_bak.exists() {
         if ours {
-            std::fs::rename(next_bak, cli).map_err(AppCommandError::io)?;
+            rename_replacing(next_bak, cli).map_err(AppCommandError::io)?;
         }
         // Also after the rename: an attempt that died right after making the
         // pending backup left it a hard link to the live CLI, and a rename
@@ -1699,7 +1830,7 @@ fn restore_cli_from_bak(target: &Path) -> Result<bool, AppCommandError> {
     let absent = absent_path(target);
     if absent.exists() {
         if !linked {
-            remove_if_there(target)?;
+            remove_live_file(target)?;
         }
         remove_if_there(&absent)?;
         return Ok(true);
@@ -1831,6 +1962,143 @@ mod tests {
         // Rollback restores the previous bytes.
         assert!(restore_from_bak(&target).unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
+    }
+
+    /// A copy of `cmd.exe` at `at`, running — waiting on its stdin, held
+    /// open by the child handle — until killed.
+    #[cfg(windows)]
+    fn running_copy(at: &Path) -> std::process::Child {
+        let system = std::env::var_os("SystemRoot").expect("SystemRoot");
+        std::fs::copy(Path::new(&system).join("System32").join("cmd.exe"), at).unwrap();
+        let mut running = std::process::Command::new(at)
+            .args(["/d", "/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(running.try_wait().unwrap().is_none(), "the copy runs");
+        assert!(
+            std::fs::remove_file(at).is_err(),
+            "a running executable cannot be removed"
+        );
+        running
+    }
+
+    /// How many files in `dir` were moved aside.
+    #[cfg(windows)]
+    fn asides(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(ASIDE_INFIX))
+            .count()
+    }
+
+    #[cfg(windows)]
+    fn targets_in(dir: &Path) -> Targets {
+        Targets {
+            server_bin: dir.join("codeg-server.exe"),
+            mcp_bin: dir.join("codeg-mcp.exe"),
+            helper_bin: dir.join("codeg-computer-helper.exe"),
+            cli_bin: dir.join("codeg-cli.exe"),
+            web_dir: dir.join("web"),
+        }
+    }
+
+    /// Ends `running`, then sweeps until what it ran from is let go of — a
+    /// moment after the process is reported gone — for at most 10 s.
+    #[cfg(windows)]
+    fn end_and_discard(mut running: std::process::Child, targets: &Targets) {
+        let _ = running.kill();
+        let _ = running.wait();
+        let dir = targets.server_bin.parent().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            discard_aside_files(targets);
+            if asides(dir) == 0 || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(asides(dir), 0);
+    }
+
+    /// A rollback restores the server while it runs, an agent's `codeg-mcp`
+    /// while it runs: Windows can neither remove nor rename over a running
+    /// executable, only rename it. The restore moves it aside, and the next
+    /// update removes what is left there once nothing runs it.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_executable_is_restored_from_its_backup_and_removed_when_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let targets = targets_in(dir.path());
+        let target = &targets.server_bin;
+        let running = running_copy(target);
+        std::fs::write(bak_path(target), b"previous").unwrap();
+
+        let restored = restore_from_bak(target);
+        let aside_left = asides(dir.path());
+        end_and_discard(running, &targets);
+        assert!(restored.unwrap());
+        assert_eq!(std::fs::read(target).unwrap(), b"previous");
+        assert!(!bak_path(target).exists());
+        assert_eq!(aside_left, 1, "still running, so it stayed aside");
+    }
+
+    /// Under the supervisor, the server's `.bak` is the image the supervisor
+    /// itself runs from after an update: the next update's backup still
+    /// replaces it, and a directory in the way is still not moved.
+    #[cfg(windows)]
+    #[test]
+    fn a_backup_still_running_is_replaced_by_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let targets = targets_in(dir.path());
+        let bak = bak_path(&targets.server_bin);
+        let running = running_copy(&bak);
+        let pending = next_path(&bak);
+        std::fs::write(&pending, b"B").unwrap();
+
+        let promoted = promote(&pending, &bak);
+        end_and_discard(running, &targets);
+        promoted.unwrap();
+        assert_eq!(std::fs::read(&bak).unwrap(), b"B");
+        assert!(!pending.exists());
+        // Nothing pending: nothing moves.
+        promote(&pending, &bak).unwrap();
+        assert_eq!(std::fs::read(&bak).unwrap(), b"B");
+
+        let in_the_way = next_path(&targets.mcp_bin);
+        std::fs::create_dir_all(in_the_way.join("in-the-way")).unwrap();
+        std::fs::write(&targets.mcp_bin, b"live").unwrap();
+        assert!(rename_replacing(&targets.mcp_bin, &in_the_way).is_err());
+        assert_eq!(std::fs::read(&targets.mcp_bin).unwrap(), b"live");
+        assert_eq!(asides(dir.path()), 0);
+    }
+
+    /// Only the names the updater gives what it moves aside are swept.
+    #[cfg(windows)]
+    #[test]
+    fn only_files_moved_aside_by_the_updater_are_swept() {
+        let managed = ["codeg-server.exe".to_string(), "codeg-cli.exe".to_string()];
+        for ours in [
+            "codeg-server.exe.codeg-old-12-0",
+            "codeg-server.exe.bak.codeg-old-12-3",
+            "codeg-cli.exe.bak.codeg-old-4-10",
+        ] {
+            assert!(is_aside_of(ours, &managed), "{ours}");
+        }
+        for theirs in [
+            "codeg-server.exe.bak.codeg-old-123-0.saved",
+            "codeg-server.exe.codeg-old-12",
+            "codeg-server.exe.codeg-old-x-1",
+            "codeg-server.exe.old.codeg-old-1-1",
+            "other.exe.codeg-old-1-1",
+            "codeg-server.exe.bak",
+        ] {
+            assert!(!is_aside_of(theirs, &managed), "{theirs}");
+        }
     }
 
     #[test]

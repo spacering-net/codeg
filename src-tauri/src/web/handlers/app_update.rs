@@ -97,9 +97,6 @@ fn busy() -> AppCommandError {
     AppCommandError::already_exists("An update operation is already in progress")
 }
 
-/// Refuse on platforms where in-place self-update is not validated. Windows
-/// server self-update is disabled (running-.exe swap + re-exec rebind are
-/// untested there); the desktop Windows app updates via tauri-plugin-updater.
 /// The probation window the frontend should wait out before declaring success,
 /// in seconds — only meaningful under the supervisor (which performs the
 /// auto-rollback). Re-exec mode has no supervisor, hence no trial.
@@ -112,21 +109,9 @@ fn trial_seconds_value() -> u64 {
 }
 
 #[cfg(not(feature = "tauri-runtime"))]
-fn ensure_supported() -> Result<(), AppCommandError> {
-    if cfg!(target_os = "windows") {
-        return Err(AppCommandError::invalid_input(
-            "In-place server self-update is not supported on Windows yet",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(feature = "tauri-runtime"))]
 async fn perform_impl(state: Arc<AppState>) -> Result<AppUpdateState, AppCommandError> {
     use crate::update::install::UpdatePhase;
     use crate::update::state as update_state;
-
-    ensure_supported()?;
 
     // Perform-vs-perform mutual exclusion is the atomic `update_state` claim:
     // a second click or another client that finds a download already in flight
@@ -211,7 +196,6 @@ fn publish_after_releasing<F: FnOnce()>(
 
 #[cfg(not(feature = "tauri-runtime"))]
 fn restart_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCommandError> {
-    ensure_supported()?;
     // Atomically claim the relaunch (flips the shared snapshot to `Restarting`)
     // — rejects a stale status-bar / second-window click unless an update is
     // genuinely staged, and serializes against a racing rollback/perform in the
@@ -251,7 +235,6 @@ fn restart_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCommandEr
 
 #[cfg(not(feature = "tauri-runtime"))]
 async fn rollback_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCommandError> {
-    ensure_supported()?;
     // Atomically claim the rollback (flips to `Restarting`) only from a settled
     // state — rejects a stale rollback during a staged/in-flight upgrade, and
     // serializes against a racing `perform` in the single `update_state`
@@ -300,10 +283,10 @@ async fn rollback_impl(state: Arc<AppState>) -> Result<UpdateActionResult, AppCo
     })
 }
 
-// `ensure_supported` rejects Windows, and the desktop build's `perform_impl` is
-// the not-supported stub — so this concurrency test only applies to a server
-// build on a supported platform.
-#[cfg(all(test, not(feature = "tauri-runtime"), not(target_os = "windows")))]
+// The desktop build's `perform_impl` is the not-supported stub, so this only
+// applies to server builds. None of these tests reach the platform-specific
+// swap, so they run on Windows too.
+#[cfg(all(test, not(feature = "tauri-runtime")))]
 mod tests {
     use super::*;
     use crate::update::state as update_state;
