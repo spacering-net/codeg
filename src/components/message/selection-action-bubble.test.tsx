@@ -299,6 +299,69 @@ describe("SelectionActionBubble", () => {
     }
   })
 
+  it("goes idle once settled instead of polling layout every frame, and wakes on scroll or layout transition", () => {
+    vi.useFakeTimers()
+    try {
+      const requestFrame = vi.spyOn(window, "requestAnimationFrame")
+      const { container } = render(<Harness />)
+      const readRect = mockSelection(
+        container.querySelector("[data-testid=para]"),
+        "hello"
+      )
+      selectionChanged()
+      // Let the post-mount clamp frame settle.
+      act(() => vi.advanceTimersByTime(80))
+      requestFrame.mockClear()
+      readRect.mockClear()
+
+      // Staying idle with a selection must not schedule further frames.
+      act(() => vi.advanceTimersByTime(500))
+      expect(requestFrame).not.toHaveBeenCalled()
+      expect(readRect).not.toHaveBeenCalled()
+
+      // A scroll wakes the coalescer, repositions the bubble, then settles idle.
+      readRect.mockReturnValue({ ...SELECTION_RECT, top: 250, bottom: 270 })
+      act(() => {
+        fireEvent(document, new Event("scroll"))
+        vi.advanceTimersByTime(80)
+      })
+      expect(screen.getByRole("toolbar").style.top).toBe("142px")
+      requestFrame.mockClear()
+      act(() => vi.advanceTimersByTime(500))
+      expect(requestFrame).not.toHaveBeenCalled()
+
+      // Paint-only transitions (such as button hover color) must not wake rAF.
+      const paintTransition = new Event("transitionrun", { bubbles: true })
+      Object.defineProperty(paintTransition, "propertyName", { value: "color" })
+      act(() => {
+        document.body.dispatchEvent(paintTransition)
+        vi.advanceTimersByTime(80)
+      })
+      expect(requestFrame).not.toHaveBeenCalled()
+
+      // Layout transitions (such as a sliding sidebar) track per frame until end.
+      const layoutStart = new Event("transitionrun", { bubbles: true })
+      Object.defineProperty(layoutStart, "propertyName", { value: "width" })
+      const layoutEnd = new Event("transitionend", { bubbles: true })
+      Object.defineProperty(layoutEnd, "propertyName", { value: "width" })
+      readRect.mockReturnValue({ ...SELECTION_RECT, top: 280, bottom: 300 })
+      act(() => {
+        document.body.dispatchEvent(layoutStart)
+        vi.advanceTimersByTime(40)
+      })
+      expect(screen.getByRole("toolbar").style.top).toBe("172px")
+      act(() => {
+        document.body.dispatchEvent(layoutEnd)
+        vi.advanceTimersByTime(80)
+      })
+      requestFrame.mockClear()
+      act(() => vi.advanceTimersByTime(500))
+      expect(requestFrame).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("stops scheduling frames while the ask composer owns the selection", () => {
     vi.useFakeTimers()
     try {
@@ -850,6 +913,62 @@ describe("checking a selected sentence (10.3)", () => {
     // The bubble is gone and the selection dropped, as for every action.
     expect(screen.queryByRole("toolbar")).toBeNull()
     expect(removeAllRanges).toHaveBeenCalled()
+  })
+
+  it("re-clamps against the edge when the Check action widens the row", async () => {
+    // Moving the selection without a press (Shift+arrow) re-measures with the
+    // row as it was; the Check button that then appears widens it, and nothing
+    // but the row's own content changing says so.
+    vi.useFakeTimers()
+    const original = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetWidth"
+    )
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.querySelectorAll("button").length * 60
+      },
+    })
+    try {
+      render(<CheckHarness onCheck={vi.fn()} />)
+      const nearRight = {
+        ...SELECTION_RECT,
+        left: 360,
+        right: 400,
+        width: 40,
+        x: 360,
+      } as DOMRect
+      const pick = (start: string, end: string) =>
+        mockSelection(screen.getByTestId("box"), "text", nearRight, {
+          start: screen.getByTestId(start).firstChild as Node,
+          end: screen.getByTestId(end).firstChild as Node,
+        })
+      // Across two replies: Copy alone (60px wide, half = 30).
+      pick("two", "three")
+      selectionChanged()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(80)
+      })
+      expect(screen.getByRole("toolbar").style.left).toBe("362px")
+
+      // Within one reply: Copy + Check (120px wide, half = 60).
+      pick("one", "two")
+      selectionChanged()
+      expect(screen.getByRole("button", { name: "Check" })).toBeTruthy()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(80)
+      })
+      expect(screen.getByRole("toolbar").style.left).toBe("332px")
+    } finally {
+      vi.useRealTimers()
+      if (original) {
+        Object.defineProperty(HTMLElement.prototype, "offsetWidth", original)
+      } else {
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>)
+          .offsetWidth
+      }
+    }
   })
 
   it("is not offered across two replies, outside one, or where it is not wanted", () => {

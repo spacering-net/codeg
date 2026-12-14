@@ -15,7 +15,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -25,6 +24,7 @@ import { useTranslations } from "next-intl"
 import { Activity, Bot } from "lucide-react"
 
 import { AsyncTaskRow, RUN_ROW_BOX } from "@/components/chat/async-task-row"
+import { useSharedNow } from "@/components/message/activity/use-live-elapsed"
 import {
   Popover,
   PopoverContent,
@@ -447,14 +447,10 @@ function useDelegationsAwaitingUser(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
-/** "3m 5s" since `startedAt`, ticking every second; `null` without one. */
+/** "3m 5s" since `startedAt`, driven by the shared 1s clock (paused while hidden). */
 function useElapsedSince(startedAt: number | null): string | null {
   const t = useTranslations("Folder.chat.liveTurnStats")
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (startedAt == null) return
-    const timer = setInterval(() => setNow(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [startedAt])
-  return startedAt == null ? null : formatElapsedLabel(now - startedAt, t)
+  const now = useSharedNow(startedAt != null)
+  if (startedAt == null) return null
+  return formatElapsedLabel(now > 0 ? now - startedAt : 0, t)
 }

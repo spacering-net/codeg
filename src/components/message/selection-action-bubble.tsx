@@ -34,6 +34,26 @@ const FLIP_BELOW_WITHIN = 40
 const OUT_OF_VIEW_SLACK = 4
 /** Width of the ask composer card, before the container caps it. */
 const ASK_WIDTH_REM = 32
+/** Paint-only CSS transitions that never move the selection rect. */
+const PAINT_ONLY_TRANSITIONS = new Set([
+  "color",
+  "background-color",
+  "border-color",
+  "border-top-color",
+  "border-right-color",
+  "border-bottom-color",
+  "border-left-color",
+  "outline-color",
+  "text-decoration-color",
+  "fill",
+  "stroke",
+  "opacity",
+  "box-shadow",
+])
+/** Upper bound on per-transition frame tracking if transitionend never fires. */
+const MAX_TRANSITION_TRACK_MS = 1000
+/** Quiet frames after a detected move before the frame loop goes idle. */
+const IDLE_SETTLE_FRAMES = 2
 
 /**
  * The element directly under `<body>` that holds `node` — the app shell for
@@ -140,6 +160,24 @@ interface SelectionActionBubbleProps {
 }
 
 /**
+ * Calls the host's `renderAskComposer` from its own component, so `close` goes
+ * in as a prop rather than as an argument of a call made while the bubble
+ * renders (`react-hooks/refs` reads `dismiss`, which touches refs, as a ref
+ * read during render there).
+ */
+function AskComposerSlot({
+  renderAskComposer,
+  selection,
+  onClose,
+}: {
+  renderAskComposer: (selection: string, close: () => void) => ReactNode
+  selection: string
+  onClose: () => void
+}) {
+  return <>{renderAskComposer(selection, onClose)}</>
+}
+
+/**
  * Floating quick-action toolbar for a text selection inside a message
  * transcript: copy the selected text, quote it into the composer, or ask a
  * question about it in an ask conversation — written in a composer the bubble
@@ -236,7 +274,8 @@ export function SelectionActionBubble({
     // still lets half the toolbar hang past the edge — where the panel's
     // `overflow-hidden` shears it off (measured: 35px of a button gone in a
     // 300px-wide tiled column). `offsetWidth` is 0 on the very first measure,
-    // before the toolbar has rendered; the frame loop below re-measures with the
+    // before the toolbar has rendered (or holds a different set of buttons);
+    // rendering it wakes the position tracker below, which re-measures with the
     // real width on the next frame, and since the width doesn't depend on `x`
     // that settles in one step. A toolbar wider than its container can't fit
     // either way, so it just centres.
@@ -353,16 +392,27 @@ export function SelectionActionBubble({
   }, [apply, closeAsk, containerRef, measure])
 
   // Keep the bubble glued to the selection while anything moves it: thread
-  // scrolling, the window resizing, a sidebar animating, or new streamed content
-  // reflowing the transcript above it. None of those fire `selectionchange`, and
-  // a scroll listener alone misses the reflow cases — a frame loop covers them
-  // all while the transcript and its selection can be moved. Hidden tabs and
-  // the frozen Ask composer have no position to track.
+  // scrolling, the window resizing, a sidebar animating, font loading, or new
+  // streamed content reflowing the transcript above it. Wake an rAF coalescer
+  // only when a real layout/scroll/transition signal fires and settle back to
+  // idle once the rect stops moving, instead of polling layout at display vsync
+  // (up to 240 Hz) whenever text stays highlighted.
   const live = state.kind !== "none"
   useEffect(() => {
     if (!live || !isVisible || asking) return
-    let frame = requestAnimationFrame(function tick() {
+    const container = containerRef.current
+    let frame = 0
+    let settleRemaining = 0
+    let activeTransitions = 0
+    let transitionDeadline = 0
+
+    const scheduleFrame = () => {
+      if (frame !== 0) return
       frame = requestAnimationFrame(tick)
+    }
+
+    const tick = () => {
+      frame = 0
       if (
         draggingRef.current ||
         pressedInsideRef.current ||
@@ -370,10 +420,120 @@ export function SelectionActionBubble({
       ) {
         return
       }
-      apply(measure())
+      const prev = stateRef.current
+      const next = measure()
+      const moved = !sameState(prev, next)
+      if (moved) {
+        apply(next)
+        settleRemaining = IDLE_SETTLE_FRAMES
+      } else if (settleRemaining > 0) {
+        settleRemaining -= 1
+      }
+      if (activeTransitions > 0 && performance.now() >= transitionDeadline) {
+        activeTransitions = 0
+      }
+      if (settleRemaining > 0 || activeTransitions > 0) {
+        scheduleFrame()
+      }
+    }
+
+    const wake = () => {
+      settleRemaining = Math.max(settleRemaining, 1)
+      scheduleFrame()
+    }
+
+    const isLayoutTransition = (event: Event): boolean => {
+      const target = event.target
+      if (target instanceof Node && bubbleRef.current?.contains(target)) {
+        return false
+      }
+      const property = (event as TransitionEvent).propertyName
+      return !property || !PAINT_ONLY_TRANSITIONS.has(property)
+    }
+
+    const onTransitionRun = (event: Event) => {
+      if (!isLayoutTransition(event)) return
+      activeTransitions += 1
+      transitionDeadline = performance.now() + MAX_TRANSITION_TRACK_MS
+      scheduleFrame()
+    }
+
+    const onTransitionDone = (event: Event) => {
+      if (!isLayoutTransition(event)) return
+      if (activeTransitions > 0) activeTransitions -= 1
+      wake()
+    }
+
+    // One initial frame handles both post-mount `offsetWidth` clamping and
+    // hidden-tab reveal (`isVisible: false -> true`) before going idle.
+    scheduleFrame()
+
+    document.addEventListener("scroll", wake, { capture: true, passive: true })
+    window.addEventListener("resize", wake, { passive: true })
+    const visual = window.visualViewport
+    visual?.addEventListener("scroll", wake, { passive: true })
+    visual?.addEventListener("resize", wake, { passive: true })
+    document.addEventListener("transitionrun", onTransitionRun, {
+      capture: true,
+      passive: true,
     })
-    return () => cancelAnimationFrame(frame)
-  }, [live, isVisible, asking, apply, measure])
+    document.addEventListener("transitionend", onTransitionDone, {
+      capture: true,
+      passive: true,
+    })
+    document.addEventListener("transitioncancel", onTransitionDone, {
+      capture: true,
+      passive: true,
+    })
+    const fonts = document.fonts
+    fonts?.addEventListener?.("loadingdone", wake)
+
+    let resizeObserver: ResizeObserver | null = null
+    if (container && typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(wake)
+      resizeObserver.observe(container)
+    }
+
+    let mutationObserver: MutationObserver | null = null
+    if (container && typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          // The bubble's own restyling (each reposition rewrites its `style`)
+          // moves nothing it measures. Its content changing does: the Check
+          // action appearing or going changes the row's width, which the edge
+          // clamp has to be redone for.
+          if (
+            record.type === "attributes" &&
+            bubbleRef.current?.contains(record.target)
+          ) {
+            continue
+          }
+          wake()
+          return
+        }
+      })
+      mutationObserver.observe(container, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      })
+    }
+
+    return () => {
+      if (frame !== 0) cancelAnimationFrame(frame)
+      document.removeEventListener("scroll", wake, true)
+      window.removeEventListener("resize", wake)
+      visual?.removeEventListener("scroll", wake)
+      visual?.removeEventListener("resize", wake)
+      document.removeEventListener("transitionrun", onTransitionRun, true)
+      document.removeEventListener("transitionend", onTransitionDone, true)
+      document.removeEventListener("transitioncancel", onTransitionDone, true)
+      fonts?.removeEventListener?.("loadingdone", wake)
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+    }
+  }, [live, isVisible, asking, apply, containerRef, measure])
 
   // The action handlers read the selection through `stateRef` rather than
   // `state`, so they stay referentially stable while the frame loop repositions
@@ -383,8 +543,9 @@ export function SelectionActionBubble({
    * Drop the selection and take the bubble down. Every action ends this way:
    * the work is done, so the toolbar gets out of the way instead of hovering
    * over text the user is finished with. Clearing the selection (rather than
-   * only hiding) is what makes the dismissal stick — the frame loop re-measures
-   * every frame and would put the bubble straight back otherwise.
+   * only hiding) is what makes the dismissal stick — the position tracker
+   * re-measures on the next scroll or reflow and would put the bubble straight
+   * back otherwise.
    */
   const dismiss = useCallback(() => {
     pressedInsideRef.current = false
@@ -518,7 +679,11 @@ export function SelectionActionBubble({
       onContextMenu={(event) => event.stopPropagation()}
     >
       {asking && renderAskComposer ? (
-        renderAskComposer(state.text, dismiss)
+        <AskComposerSlot
+          renderAskComposer={renderAskComposer}
+          selection={state.text}
+          onClose={dismiss}
+        />
       ) : (
         <>
           <Button
