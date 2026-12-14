@@ -15,6 +15,7 @@ import { LIVE_REMEND, normalizeMathDelimiters } from "./message"
 import { rehypePluginsAllowingCodeg } from "./rehype-allow-codeg"
 import { rehypeListDirection } from "./rehype-list-direction"
 import { remarkTrimCjkAutolinkTail } from "./remark-cjk-autolink-tail"
+import { remarkInlineCodeHttpLinks } from "./remark-inline-code-http-links"
 import { withRelativeFileLinks } from "./rehype-relative-file-links"
 import { remarkRewriteFileUriLinks } from "./remark-file-uri-links"
 import { remarkRestoreWindowsPaths } from "./remark-windows-paths"
@@ -39,6 +40,9 @@ const remarkPlugins = [
   remarkRestoreWindowsPaths,
   remarkRewriteFileUriLinks,
   remarkTrimCjkAutolinkTail,
+  // After remarkTrimCjkAutolinkTail: a url the backticks delimit is never
+  // trimmed like a bare autolink literal.
+  remarkInlineCodeHttpLinks,
   remarkReasoningBreaks,
 ]
 

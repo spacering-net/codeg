@@ -37,6 +37,7 @@ import { maskLiteralSpans } from "./markdown-mask"
 import { normalizeInlineDollarMath } from "./inline-dollar-math"
 import { rehypePluginsAllowingCodeg } from "./rehype-allow-codeg"
 import { remarkTrimCjkAutolinkTail } from "./remark-cjk-autolink-tail"
+import { remarkInlineCodeHttpLinks } from "./remark-inline-code-http-links"
 import { withRelativeFileLinks } from "./rehype-relative-file-links"
 import { remarkRewriteFileUriLinks } from "./remark-file-uri-links"
 import { remarkRestoreWindowsPaths } from "./remark-windows-paths"
@@ -487,6 +488,9 @@ const remarkPlugins = [
   remarkLocalImages,
   remarkRewriteFileUriLinks,
   remarkTrimCjkAutolinkTail,
+  // After remarkTrimCjkAutolinkTail: a url the backticks delimit is never
+  // trimmed like a bare autolink literal.
+  remarkInlineCodeHttpLinks,
 ]
 
 // Streamdown's default rehype pipeline strips `codeg://` reference hrefs in

@@ -93,6 +93,18 @@ export function MarkdownLink({
     [href, linkSafety]
   )
 
+  const handleAuxClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      if (event.button !== 1 || !href) return
+      event.preventDefault()
+      openLinkWithSafety(href, linkSafety, () => setModalOpen(true), {
+        metaKey: true,
+        ctrlKey: true,
+      })
+    },
+    [href, linkSafety]
+  )
+
   // No usable href: render an inert anchor, matching Streamdown's fallback.
   if (!href) {
     return (
@@ -221,8 +233,18 @@ export function MarkdownLink({
       data-resource-kind={kind ?? undefined}
       title={href}
       onClick={handleClick}
+      onAuxClick={kind === "web" ? handleAuxClick : undefined}
+      // A middle press over a button would start autoscroll (Windows/Linux
+      // Chromium); the link opens on the release instead.
+      onMouseDown={
+        kind === "web"
+          ? (event) => {
+              if (event.button === 1) event.preventDefault()
+            }
+          : undefined
+      }
       className={cn(
-        "wrap-anywhere appearance-none text-left font-medium text-primary underline",
+        "wrap-anywhere cursor-pointer appearance-none text-left font-medium text-primary underline",
         className
       )}
     >
