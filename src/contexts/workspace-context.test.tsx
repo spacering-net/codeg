@@ -3559,7 +3559,7 @@ describe("unified absolute-path file tabs (outside-workspace opens)", () => {
       await result.current.openFilePreview(spacedFile)
     })
     expect(mockedApi.readFileForEdit).toHaveBeenCalledTimes(1)
-    expect(result.current.allFileTabs.map((tab) => tab.id)).toEqual([
+    expect(result.current.allFileTabs?.map((tab) => tab.id)).toEqual([
       fileTabId(spacedFile),
     ])
 
@@ -3572,7 +3572,7 @@ describe("unified absolute-path file tabs (outside-workspace opens)", () => {
       [plainRoot, name],
     ])
     expect(result.current.activeFileTabId).toBe(fileTabId(plainFile))
-    expect(result.current.allFileTabs.map((tab) => tab.id)).toEqual([
+    expect(result.current.allFileTabs?.map((tab) => tab.id)).toEqual([
       fileTabId(spacedFile),
       fileTabId(plainFile),
     ])
