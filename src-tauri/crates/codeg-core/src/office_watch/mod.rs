@@ -1397,11 +1397,16 @@ mod tests {
 
     #[test]
     fn allocate_free_port_is_actually_free() {
-        let port = allocate_free_port().expect("should allocate");
-        assert!(port > 0);
-        // We released it, so we can immediately bind it again.
-        let again = std::net::TcpListener::bind(("127.0.0.1", port));
-        assert!(again.is_ok(), "allocated port should be re-bindable");
+        // We released it, so we can bind it again. Other tests in this process
+        // open listeners and connections concurrently and may take the freed
+        // port before we rebind it, so one success in a few tries proves the
+        // release; a port still held by us would fail every time.
+        let rebound = (0..20).any(|_| {
+            let port = allocate_free_port().expect("should allocate");
+            assert!(port > 0);
+            std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+        });
+        assert!(rebound, "allocated port should be re-bindable");
     }
 
     #[test]
