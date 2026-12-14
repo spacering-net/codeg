@@ -10,6 +10,7 @@ pub mod codex_code_mode;
 mod codex_desktop_attachments;
 mod codex_async_questions;
 mod codex_file_citations;
+mod codex_heartbeat;
 pub mod cursor;
 pub mod deepseek;
 pub mod gemini;
@@ -1506,7 +1507,8 @@ pub fn infer_context_window_max_tokens(model: Option<&str>) -> Option<u64> {
             // leaving those sessions with no context meter at all. The
             // exceptions are the 500K models at the same 95%: GPT-6.1 Terra
             // (codex 0.165), and from codex 0.170 GPT-6.2 Sol and GPT-6.1 Sol
-            // (272K up to 0.166). GPT-6.2 Astra stays on 272K.
+            // (272K up to 0.166). GPT-6.2 Astra, and GPT-6.3 Astra (codex
+            // 0.177), stay on 272K.
             if normalized.starts_with("gpt-6.1-terra")
                 || normalized.starts_with("gpt-6.1-sol")
                 || normalized.starts_with("gpt-6.2-sol")
@@ -3233,6 +3235,10 @@ mod tests {
         );
         assert_eq!(
             infer_context_window_max_tokens(Some("gpt-6.2-astra")),
+            Some(258_000)
+        );
+        assert_eq!(
+            infer_context_window_max_tokens(Some("gpt-6.3-astra")),
             Some(258_000)
         );
         // Kimi's k3 family is the 1M lane; k2.x stays on 256K. The provider

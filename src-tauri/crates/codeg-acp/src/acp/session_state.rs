@@ -494,10 +494,11 @@ pub struct SessionState {
     ///
     /// 仅后端内部使用，不序列化。
     pub antigravity_auth_method: Option<&'static str>,
-    /// The usage-limits report this Claude session's own rate-limit figures
-    /// go to, and the login it started on (`usage_limits::claude_binding`).
-    /// Set shortly after launch; `None` for any other agent, or a Claude
-    /// that runs on a key or gateway.
+    /// The usage-limits report this Claude or Codex session's own rate-limit
+    /// figures go to, and the login it started on
+    /// (`usage_limits::claude_binding` / `codex_binding`). Set shortly after
+    /// launch; `None` for any other agent, or one that runs on a key, a
+    /// gateway or another provider.
     pub usage_limits_binding: Option<crate::usage_limits::PassiveBinding>,
     /// Pi's native `enabledModels` scope for this launch. The ACP adapter
     /// advertises every authenticated model, so the connection layer applies

@@ -503,7 +503,7 @@ pub const PI_MIN_RUNTIME_VERSION: &str = "0.81.0";
 /// for when the installed copy's own package.json cannot be read. A runtime
 /// resolved to this value is marked unconfirmed (`codex_runtime`), so it never
 /// counts as the version a catalog was checked against. Move it with the pin.
-pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.172.0";
+pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.177.3";
 
 /// The npm package the built-in Claude Code entry runs — and the name the
 /// adapter reports as `agentInfo.name` at `initialize`, which is its
@@ -5922,13 +5922,88 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // MCP request; codeg declares none. The spend-limit codes still have
             // no entry in the adapter's table, so
             // `connection::reclassify_codex_spend_limit` stays (see (ooo)).
+            //
+            // 2.14.1 (2026-12-12; 2.14.0 the day before) moves `@openai/codex`
+            // ^0.172.0 → ^0.177.3 (0.177.4 installs; the fallback above names
+            // the floor) and the ACP SDK ~2.12.0 → ~2.14.0. Under codeg's exact
+            // `clientCapabilities` the forty-two live scenarios replay as on
+            // 2.13.0 bar `initialize` (`agentCapabilities.quota`, AIR
+            // `modelList` / `knownModels`), the model list, and what
+            // (www)–(bbbb) say.
+            //
+            // (www) **Node 22.15.0 is the floor** (was 20.3.0). The bundle
+            // imports `createZstdDecompress` from `node:zlib` (the transcript
+            // search reads compressed rollouts), which Node gained in 22.15.0
+            // (and 23.8.0): on 20.3.0, 20.19.0 and 22.14.0 the ES module fails
+            // to link with "does not provide an export named
+            // 'createZstdDecompress'" and the adapter never answers
+            // `initialize`; on 22.15.0 a session runs a plain turn, an MCP call,
+            // a declined async question, a `/review`, the spend-limit failures
+            // and the provider refusal as on 24 (measured). `engines` is still
+            // absent. A 23.0–23.7 passes the comparison without the export, an
+            // odd line nobody should still run.
+            //
+            // (xxx) **GPT-6.3 Astra is codex's new default** (0.177, priority
+            // 1, 272K, the first model with the `persistent` effort and `audio`
+            // input). The snapshot is regenerated (15 slugs), the model
+            // placeholders move to it, and `codex_model_catalog` checks the
+            // text of the new `model_messages.persistent_turn_budget`. A model's
+            // `persistent` effort reaches the composer like any other level,
+            // named by the adapter's option.
+            //
+            // (yyy) **A usage or spend limit rejects the prompt** (#865):
+            // `-32003` with the message, the AIR terminal record moved from the
+            // response `_meta` (under a disguised `end_turn`) to
+            // `error.data._meta`, and the spend limits now filed `limit` with no
+            // Retry by the adapter itself. `connection` reads the record off the
+            // rejection as it did off the response, so the failure line and its
+            // category stay, and keeps `reclassify_codex_spend_limit` for an
+            // older adapter found on PATH (a no-op on 2.14).
+            //
+            // (zzz) **A provider refusal is typed** (#859): `session/load` and
+            // `session/resume` answer `-32600` with `data.reason`
+            // (`model_provider_mismatch` / `model_provider_not_configured` /
+            // `model_provider_policy_conflict`), a message naming the chat's
+            // provider, and codex's own text, now without the config.toml hint,
+            // in `data.details`. `classify_session_load_error` reads the reason
+            // first and the text stays the fallback for older adapters.
+            //
+            // (aaaa) **The account's quota is pushed** (#865):
+            // `quota/status_update` on the connection whenever codex reports
+            // new rate limits (after a turn, for a ChatGPT login; a provider
+            // that has none pushes one empty `codex` pool), the shape
+            // claude-agent-acp 0.117.0 sends. Codex's pool and spend cap are
+            // folded into the usage page's figures for the login the session
+            // runs on (`usage_limits::observe_codex_quota`). codeg never asks
+            // `quota/status`: its own read already answers that.
+            //
+            // (bbbb) Inert or not adopted. The heartbeat block a Codex App
+            // automation ends its answer with (#858) is dropped live; the
+            // history parser drops it the same way (`parsers::codex`). The new
+            // `after:` cursors (#856) go only to a client that declares
+            // `session.cursors`, which codeg does not (it rewinds by
+            // `before:<turnId>`, unchanged). `_providers/models` (#828), Ultrafast
+            // (#861, offered only where a catalog lists the tier, which the
+            // bundled one does not), a pending login replaced by a new one
+            // (#869), saved project trust (#870), AuthRequired on a failed
+            // account read (#753), the question text as an async form's
+            // `message` (#873: codeg reads the questions from the fields), v2
+            // background work (#872), session deletion and fork errors
+            // (#868, #871), and `_auth/status_update` reporting `not_required`
+            // for a custom provider (no consumer) change nothing codeg reads.
+            // codex 0.177 moves the goal tools and `request_user_input` out of
+            // the default tool list (deferred namespaces / Plan mode) and stops
+            // writing `collaboration_mode` into a turn context whose mode was
+            // never set; a set mode is still written, so the plan-approval
+            // filter in `parsers::codex` keeps its signal (measured on
+            // gpt-5.5, gpt-6.1-sol and gpt-6.3-astra).
             distribution: AgentDistribution::Npx {
-                version: "2.13.0",
-                package: "@agentclientprotocol/codex-acp@2.13.0",
+                version: "2.14.1",
+                package: "@agentclientprotocol/codex-acp@2.14.1",
                 cmd: "codex-acp",
                 args: &[],
                 env: &[],
-                node_required: Some("20.3.0"),
+                node_required: Some("22.15.0"),
             },
         },
         AgentType::Gemini => AcpAgentMeta {
@@ -12673,9 +12748,9 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Codex,
-            "2.13.0",
-            "@agentclientprotocol/codex-acp@2.13.0",
-            Some("20.3.0"),
+            "2.14.1",
+            "@agentclientprotocol/codex-acp@2.14.1",
+            Some("22.15.0"),
         );
         assert_npx_version(AgentType::Pi, "0.0.35", "pi-acp@0.0.35", Some("22.0.0"));
         assert_npx_version(
