@@ -3090,24 +3090,29 @@ pub async fn spawn_agent_connection(
         }
     };
     session_state.write().await.prompt_usage_mode = prompt_usage_mode;
-    // Claude Code, and a custom agent that is the official claude-agent-acp,
-    // report their account's rate limits as they go: note which usage report
-    // they belong to and the login they start on. Off the launch path — it
-    // reads the keychain.
+    // Claude Code, a custom agent that is the official claude-agent-acp, and
+    // Codex (codex-acp 2.14.0+ pushes `quota/status_update`) report their
+    // account's rate limits as they go: note which usage report they belong
+    // to and the login they start on. Off the launch path — it reads the
+    // keychain / the auth file.
     // An extension's agent is left out: its declaration's own env (which can
-    // name another Claude login) is applied inside `ext_agent`, out of sight
-    // here, and the usage page lists no extension agents anyway.
-    if !agent_type.is_extension_agent()
-        && (agent_type == AgentType::ClaudeCode
-            || prompt_usage_mode != crate::acp::reported_usage::PromptUsageMode::Unsupported)
-    {
+    // name another login) is applied inside `ext_agent`, out of sight here,
+    // and the usage page lists no extension agents anyway.
+    let reports_rate_limits = agent_type == AgentType::ClaudeCode
+        || agent_type == AgentType::Codex
+        || prompt_usage_mode != crate::acp::reported_usage::PromptUsageMode::Unsupported;
+    if !agent_type.is_extension_agent() && reports_rate_limits {
         let state = Arc::clone(&session_state);
         // The env the process actually got (extension env on top), so the
         // binding reads the login the agent itself uses.
         let env = crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch).into_owned();
         let emitter = emitter.clone();
         tokio::spawn(async move {
-            let binding = crate::usage_limits::claude_binding(agent_type, &env).await;
+            let binding = if agent_type == AgentType::Codex {
+                crate::usage_limits::codex_binding(agent_type, &env).await
+            } else {
+                crate::usage_limits::claude_binding(agent_type, &env).await
+            };
             // Kept and told in one step, so a snapshot taken meanwhile and
             // the event agree: the composer shows the limits of the login
             // this session actually runs on.
@@ -16232,6 +16237,20 @@ fn classify_session_load_error(e: &agent_client_protocol::Error) -> Option<&'sta
     if reason == Some("thread_active_writer") {
         return Some("session_busy");
     }
+    // codex-acp 2.14.0 (#859) types codex's refusal to open a thread on another
+    // model provider: -32600, `data.reason` one of these three, the chat's
+    // provider in `data.modelProvider`, and codex's own text, still matched by
+    // [`codex_thread_provider_refused`] for older adapters, in `data.details`.
+    if matches!(
+        reason,
+        Some(
+            "model_provider_mismatch"
+                | "model_provider_not_configured"
+                | "model_provider_policy_conflict"
+        )
+    ) {
+        return Some("provider_mismatch");
+    }
     // claude-agent-acp 0.100.0 (#1508): two of the reasons Claude Code gives
     // for not starting belong to the session, not to the machine, so a
     // `session/new` would open and leave the history behind.
@@ -18331,6 +18350,24 @@ async fn run_conversation_loop(
                                         )
                                         .await;
                                     }
+                                    // A rejection can carry the turn's terminal
+                                    // AIR record, as a response does (see
+                                    // `rejection_session_failure`). It is the
+                                    // report then, in its own words and
+                                    // category, and the generic Error would only
+                                    // tell the same failure twice.
+                                    let terminal_failure = rejection_session_failure(&e);
+                                    if let Some(record) = &terminal_failure {
+                                        emit_with_state(
+                                            state,
+                                            emitter,
+                                            AcpEvent::SessionFailure { record: record.clone() },
+                                        )
+                                        .await;
+                                    }
+                                    let reported_by_record = terminal_failure
+                                        .as_ref()
+                                        .is_some_and(|record| record.severity == "error");
                                     // AIR-capable agents ALSO publish an `access`
                                     // failure record with a `login` action. The
                                     // frontend tells the two as ONE notification,
@@ -18343,6 +18380,8 @@ async fn run_conversation_loop(
                                             agent_type,
                                             None,
                                         )
+                                    } else if reported_by_record {
+                                        None
                                     } else {
                                         Some(AcpEvent::Error {
                                             // Through `AcpError::protocol` for
@@ -23140,7 +23179,9 @@ const CODEX_SPEND_LIMIT_TITLES: [&str; 3] = [
 /// itself treats the error as final and does not retry it. The record carries
 /// only the title, not the code, so the title is what identifies it; once
 /// codex-acp maps the codes itself the record arrives as `limit` and this is
-/// a no-op.
+/// a no-op. 2.14.0 (#865) does, on the prompt rejection that now carries the
+/// record (measured: `limit`, no actions); this stays for an older adapter
+/// found on PATH.
 fn reclassify_codex_spend_limit(record: &mut SessionFailureRecord) {
     if record.category == "service" && CODEX_SPEND_LIMIT_TITLES.contains(&record.title.as_str()) {
         record.category = "limit".to_string();
@@ -23244,6 +23285,19 @@ fn antigravity_compaction_card(session_id: &str, position: usize) -> AcpEvent {
         meta: Some(serde_json::json!({ "contextCompaction": { "version": 1 } })),
         images: None,
     }
+}
+
+/// The terminal AIR failure riding on a prompt REJECTION's `error.data._meta`.
+///
+/// codex-acp 2.14.0 (#865) rejects a prompt that runs out of account usage
+/// or hits an API-key, project or organization spend limit with `-32003`
+/// instead of settling it as a disguised `end_turn`, and moves the record the
+/// response `_meta` carried to the error's `data._meta` (measured live: the
+/// same `{id, revision, category: "limit", …}` envelope, nothing on the
+/// update channel). Read the same way as [`response_session_failure`].
+fn rejection_session_failure(e: &agent_client_protocol::Error) -> Option<SessionFailureRecord> {
+    let meta = e.data.as_ref()?.get("_meta")?.as_object()?;
+    response_session_failure(Some(meta))
 }
 
 fn response_session_failure(
@@ -25844,8 +25898,10 @@ struct QuotaStatusUpdateNotification {
 }
 
 /// Fold a [`QuotaStatusUpdateNotification`] into the usage page's figures for
-/// the login this connection's session runs on. Only Claude Code's: its pool
-/// and meter ids are the ones the mapping knows, and another agent that adopts
+/// the login this connection's session runs on. Only Claude Code's and
+/// Codex's (codex-acp 2.14.0+, its pools mapped by
+/// [`crate::usage_limits::sources::codex::quota_windows`]): their pool and
+/// meter ids are the ones the mappings know, and another agent that adopts
 /// the extension reports another account. A session with no binding (a key, a
 /// gateway, the page switched off, or a push before the binding settled) takes
 /// nothing; the next push carries the whole snapshot again.
@@ -25855,16 +25911,17 @@ async fn handle_quota_status_update(
     emitter: &EventEmitter,
     notif: QuotaStatusUpdateNotification,
 ) {
-    if agent_type != AgentType::ClaudeCode {
+    if !matches!(agent_type, AgentType::ClaudeCode | AgentType::Codex) {
         return;
     }
-    let binding = state.read().await.usage_limits_binding.clone();
-    if let Some(binding) = binding {
-        crate::usage_limits::observe_claude_quota(
-            &binding,
-            &serde_json::Value::Object(notif.status),
-            emitter,
-        );
+    let Some(binding) = state.read().await.usage_limits_binding.clone() else {
+        return;
+    };
+    let status = serde_json::Value::Object(notif.status);
+    if agent_type == AgentType::Codex {
+        crate::usage_limits::observe_codex_quota(&binding, &status, emitter).await;
+    } else {
+        crate::usage_limits::observe_claude_quota(&binding, &status, emitter);
     }
 }
 
@@ -37516,6 +37573,53 @@ mod tests {
         ));
     }
 
+    /// codex-acp 2.14.0 (#859) types the refusal: -32600 and `data.reason`,
+    /// whatever the message says. The body is the one measured live; the
+    /// banner still quotes codex's sentence from `details`.
+    #[test]
+    fn classify_load_error_reads_codex_typed_provider_refusals() {
+        let error = |reason: &str, details: &str| -> agent_client_protocol::Error {
+            serde_json::from_value(serde_json::json!({
+                "code": -32600,
+                "message": "Invalid request: This chat uses model provider \"fake\" and cannot \
+                    continue on \"fake2\". Continue it on \"fake\", or start a new session.",
+                "data": {
+                    "reason": reason,
+                    "sessionId": "01a2749e-0000-7000-8000-000000000000",
+                    "modelProvider": "fake",
+                    "currentModelProvider": "fake2",
+                    "details": details
+                }
+            }))
+            .expect("an ACP error body")
+        };
+        let mismatch = error(
+            "model_provider_mismatch",
+            "failed to load configuration: Cannot change this thread's model provider from \
+             `fake` to `fake2` on resume.",
+        );
+        assert_eq!(
+            classify_session_load_error(&mismatch),
+            Some("provider_mismatch")
+        );
+        assert_eq!(
+            codex_provider_refusal_text(&error_details_text(&mismatch).unwrap()),
+            "Cannot change this thread's model provider from `fake` to `fake2` on resume."
+        );
+        // The reason decides, not the wording.
+        for reason in [
+            "model_provider_not_configured",
+            "model_provider_policy_conflict",
+        ] {
+            assert_eq!(
+                classify_session_load_error(&error(reason, "something else")),
+                Some("provider_mismatch"),
+                "{reason}"
+            );
+        }
+        assert_eq!(classify_session_load_error(&error("other", "boom")), None);
+    }
+
     #[test]
     fn classify_load_error_reads_codex_thread_active_writer_reason() {
         let error = |body: serde_json::Value| -> agent_client_protocol::Error {
@@ -43029,6 +43133,8 @@ mod tests {
         load_error: Option<serde_json::Value>,
         /// Advertise `session/resume` and answer it with this ACP error body.
         resume_error: Option<serde_json::Value>,
+        /// Reject every prompt with this ACP error body.
+        prompt_error: Option<serde_json::Value>,
     }
 
     /// An in-process agent for `run_connection`'s handshake. It reports each
@@ -43053,6 +43159,7 @@ mod tests {
                 fail_session_new,
                 load_error,
                 resume_error,
+                prompt_error,
             } = script;
             let advertises_load = load_error.is_some();
             let advertises_resume = resume_error.is_some();
@@ -43173,7 +43280,12 @@ mod tests {
                                 })
                                 .collect();
                             let _ = prompt_seen.send(format!("session/prompt: {text}"));
-                            responder.respond(PromptResponse::new(StopReason::EndTurn))
+                            match prompt_error.clone() {
+                                Some(body) => responder.respond_with_error(
+                                    serde_json::from_value(body).expect("an ACP error body"),
+                                ),
+                                None => responder.respond(PromptResponse::new(StopReason::EndTurn)),
+                            }
                         },
                         on_receive_request!(),
                     )
@@ -43345,6 +43457,23 @@ mod tests {
                         .expect("event stream");
                 if let AcpEvent::TurnComplete { stop_reason, .. } = &envelope.payload {
                     return stop_reason.clone();
+                }
+            }
+        }
+
+        /// Everything emitted up to and including the turn's `TurnComplete`.
+        async fn events_until_turn_end(&mut self) -> Vec<AcpEvent> {
+            let mut seen = Vec::new();
+            loop {
+                let envelope =
+                    tokio::time::timeout(std::time::Duration::from_secs(10), self.events.recv())
+                        .await
+                        .expect("the turn ends")
+                        .expect("event stream");
+                let done = matches!(envelope.payload, AcpEvent::TurnComplete { .. });
+                seen.push(envelope.payload.clone());
+                if done {
+                    return seen;
                 }
             }
         }
@@ -43524,6 +43653,114 @@ mod tests {
                 "attempted pa-op-1".to_string(),
                 "received pa-op-1 prompt_response".to_string()
             ]
+        );
+        run.cmd_tx
+            .send(ConnectionCommand::Disconnect)
+            .await
+            .expect("the connection is running");
+        let (ended, _) = run.ended().await;
+        assert!(ended.is_ok(), "{ended:?}");
+        agent.closed().await;
+    }
+
+    /// codex-acp 2.14.0 rejects a prompt that hit a usage or spend limit with
+    /// `-32003` and the turn's AIR record in `error.data._meta` (the body below
+    /// is the one measured live). The record is the report — the failure line
+    /// keeps its words and `limit` category — and no generic Error repeats it;
+    /// the turn ends as rejected and the session stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rejection_carrying_an_air_record_reports_the_record() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(
+            agent_end,
+            HandshakeScript {
+                prompt_error: Some(serde_json::json!({
+                    "code": -32003,
+                    "message": "Your API project has reached its spend limit.",
+                    "data": {"_meta": {"jetbrains": {"air": {"version": 1, "sessionFailure": {
+                        "id": "01a2749e-e091-73a2-9637-2cffb5ce45ad:error",
+                        "revision": 1, "category": "limit", "severity": "error",
+                        "title": "Your API project has reached its spend limit.",
+                        "actions": []
+                    }}}}}
+                })),
+                ..Default::default()
+            },
+        );
+        let mut run = HandshakeRun::start(client_end).await;
+        assert_eq!(agent.next_request().await, "initialize");
+        assert_eq!(agent.next_request().await, "session/new");
+        agent.open_session.notify_one();
+        run.prompt("hello").await;
+        assert_eq!(agent.next_request().await, "session/prompt: hello");
+        let events = run.events_until_turn_end().await;
+        let records: Vec<&SessionFailureRecord> = events
+            .iter()
+            .filter_map(|event| match event {
+                AcpEvent::SessionFailure { record } => Some(record),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(records.len(), 1, "{events:?}");
+        assert_eq!(records[0].category, "limit");
+        assert_eq!(
+            records[0].title,
+            "Your API project has reached its spend limit."
+        );
+        assert!(records[0].actions.is_empty());
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AcpEvent::Error { .. })),
+            "{events:?}"
+        );
+        assert!(matches!(
+            events.last(),
+            Some(AcpEvent::TurnComplete { stop_reason, .. }) if stop_reason == "rejected"
+        ));
+        run.cmd_tx
+            .send(ConnectionCommand::Disconnect)
+            .await
+            .expect("the connection is running");
+        let (ended, _) = run.ended().await;
+        assert!(ended.is_ok(), "{ended:?}");
+        agent.closed().await;
+    }
+
+    /// A rejection without a record still reports the agent's own words.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_rejection_without_a_record_reports_the_agents_words() {
+        let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+        let mut agent = HandshakeAgent::start(
+            agent_end,
+            HandshakeScript {
+                prompt_error: Some(serde_json::json!({
+                    "code": -32003,
+                    "message": "Quota exceeded.",
+                    "data": {"_meta": {"quota": {"total_credits": 1.5}}}
+                })),
+                ..Default::default()
+            },
+        );
+        let mut run = HandshakeRun::start(client_end).await;
+        assert_eq!(agent.next_request().await, "initialize");
+        assert_eq!(agent.next_request().await, "session/new");
+        agent.open_session.notify_one();
+        run.prompt("hello").await;
+        assert_eq!(agent.next_request().await, "session/prompt: hello");
+        let events = run.events_until_turn_end().await;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, AcpEvent::SessionFailure { .. })),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                AcpEvent::Error { message, .. } if message.contains("Quota exceeded.")
+            )),
+            "{events:?}"
         );
         run.cmd_tx
             .send(ConnectionCommand::Disconnect)

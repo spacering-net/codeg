@@ -1078,6 +1078,37 @@ pub async fn claude_binding(
     })
 }
 
+/// The report a Codex session's own figures go to, or `None` when they do not
+/// belong to the ChatGPT plan codeg reads (an API key, another provider, a
+/// login kept in the keyring, switched off). Decided as discovery decides the
+/// configured account, on the env the process actually got, so a model
+/// provider (`MODEL_PROVIDER` / `CODEX_CONFIG`) or a moved `CODEX_HOME` is
+/// seen for what it is.
+pub async fn codex_binding(
+    agent: AgentType,
+    runtime_env: &BTreeMap<String, String>,
+) -> Option<PassiveBinding> {
+    {
+        let state = lock();
+        match &state.settings {
+            Some(settings) if settings.enabled && !settings.disabled_agents.contains(&agent) => {}
+            _ => return None,
+        }
+    }
+    let env = EffectiveEnv::new(runtime_env.clone());
+    let facts = disk_facts(AgentType::Codex, &env).await;
+    let decided = ownership::decide(AgentType::Codex, &env, None, &facts);
+    if decided != Ownership::Subscription(UsageSource::Codex) {
+        return None;
+    }
+    let location = CodexLocation::from_env(&env)?;
+    Some(PassiveBinding {
+        agent,
+        report_id: location.report_id(),
+        fingerprint: sources::codex::current_fingerprint(&location).await,
+    })
+}
+
 /// A session's `SDKRateLimitInfo`, from a `usage_update` or a failed prompt.
 pub fn observe_claude(
     binding: &PassiveBinding,
@@ -1114,7 +1145,45 @@ pub fn observe_claude(
 /// spent window there is a state, not a turn that was turned away, which the
 /// failed prompt reports on its own.
 pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &EventEmitter) {
-    let windows = sources::claude::quota_windows(status);
+    observe_quota(binding, sources::claude::quota_windows(status), emitter);
+}
+
+/// A Codex session's `quota/status_update` (codex-acp 2.14.0+, #865): the
+/// `codex` bucket's windows and the monthly spend cap from codex's own
+/// rate-limit snapshots, pushed whenever they change (each turn's
+/// `account/rateLimits/updated`), folded in like Claude's. A session on
+/// another provider has no binding, so its pools never reach here.
+///
+/// The snapshot is the account the adapter runs on *now*: a login or logout
+/// while the connection is open (which rewrites `auth.json`) switches it, the
+/// adapter clears its snapshot (`{pools: []}`, which changes nothing) and the
+/// next push is the new account's. So the login is read again for each push
+/// and must still be the one the session started on — else another account's
+/// figures would land on the card of the first until its next read.
+pub async fn observe_codex_quota(binding: &PassiveBinding, status: &Value, emitter: &EventEmitter) {
+    let windows = sources::codex::quota_windows(status);
+    if windows.is_empty() {
+        return;
+    }
+    let location = {
+        let state = lock();
+        match state.entries.get(&binding.report_id).map(|e| &e.target) {
+            Some(Target::Codex(location)) => location.clone(),
+            // Not listed: nothing would take the figures anyway.
+            _ => return,
+        }
+    };
+    if sources::codex::current_fingerprint(&location).await != binding.fingerprint {
+        return;
+    }
+    observe_quota(binding, windows, emitter);
+}
+
+fn observe_quota(
+    binding: &PassiveBinding,
+    windows: Vec<super::model::UsageWindow>,
+    emitter: &EventEmitter,
+) {
     if windows.is_empty() {
         return;
     }
@@ -1652,6 +1721,70 @@ mod tests {
         assert_eq!(fable[0].used_percent, 35.5);
         // A model the report had no window for is added under its own id.
         assert!(windows.iter().any(|w| w.id == "weekly_model:haiku"));
+    }
+
+    /// A Codex session's `quota/status_update` (codex-acp 2.14.0+) moves the
+    /// windows its login's read put on the card and adds the spend cap; a
+    /// session of another ChatGPT login changes nothing.
+    #[test]
+    fn a_codex_quota_push_updates_its_logins_card() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = codex_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        state.entries.insert("codex:1".into(), entry);
+        let push = serde_json::json!({"pools": [
+            {"poolId": "codex", "state": "available", "meters": [
+                {"meterId": "primary", "usedPercent": 55, "window": "PT5H",
+                 "resetsAt": at(3600).to_rfc3339()},
+                {"meterId": "secondary", "usedPercent": 12, "window": "P7D",
+                 "resetsAt": at(86_400).to_rfc3339()}
+            ]},
+            {"poolId": "credits", "label": "Credits", "meters": [
+                {"meterId": "spend_cap", "window": "P1M", "unit": "USD",
+                 "used": 30, "limit": 120}
+            ]}
+        ]});
+        let fold = |state: &mut State, binding: &PassiveBinding| {
+            let mut changed = false;
+            for window in sources::codex::quota_windows(&push) {
+                if let Some(window) = quota_window_for_report(state, binding, window, at(100)) {
+                    changed |= apply_passive(state, binding, window, None, at(100));
+                }
+            }
+            changed
+        };
+        let other = PassiveBinding {
+            agent: AgentType::Codex,
+            report_id: "codex:1".into(),
+            fingerprint: Some("someone-else".into()),
+        };
+        assert!(!fold(&mut state, &other));
+        let binding = PassiveBinding {
+            fingerprint: Some("acc".into()),
+            ..other
+        };
+        assert!(fold(&mut state, &binding));
+        let entry = &state.entries["codex:1"];
+        assert!(entry.report.rejections.is_empty());
+        let mut seen: Vec<(String, f64)> = entry
+            .report
+            .state
+            .figures()
+            .unwrap()
+            .windows
+            .iter()
+            .map(|w| (w.id.clone(), w.used_percent))
+            .collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            seen,
+            [
+                ("five_hour".to_string(), 55.0),
+                ("monthly_spend".to_string(), 25.0),
+                ("weekly".to_string(), 12.0)
+            ]
+        );
     }
 
     /// The adapter re-sends its last good usage read with every changed

@@ -580,7 +580,8 @@ pub enum AcpEvent {
     /// user message; see `crate::acp::rewind`).
     RewindSupported { supported: bool },
     /// The usage-limits report this session's own login draws on (the
-    /// session's passive binding, `usage_limits::claude_binding`): the
+    /// session's passive binding, `usage_limits::claude_binding` /
+    /// `codex_binding`): the
     /// composer shows that report's limits rather than the agent's configured
     /// account's — they differ when an extension's `session.open.before`
     /// moved the agent to another login. Sent once, shortly after launch, and

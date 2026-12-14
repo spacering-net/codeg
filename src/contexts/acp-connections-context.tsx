@@ -6746,18 +6746,24 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // error is raised just before this event), and "finished
           // responding" right behind it was only ever kept off screen by the
           // notifier's 400ms global gap; a cancelled turn is one the user
-          // stopped, from this window. The one failure with no `error` event
-          // is the adapters' disguised `end_turn` carrying a typed terminal
-          // failure (landed just before this event) — that turn failed too.
+          // stopped, from this window. The failures with no `error` event
+          // are the ones a typed terminal failure record (landed just before
+          // this event) reports instead: the adapters' disguised `end_turn`,
+          // and a prompt rejection carrying the record (codex-acp 2.14's
+          // -32003 spend / usage limit, which ends `rejected`; a rejection
+          // without one raised its `error`).
           {
+            const rejected = e.stop_reason === "rejected"
             const nc =
-              quiet || e.stop_reason !== "end_turn"
+              quiet || (e.stop_reason !== "end_turn" && !rejected)
                 ? null
                 : storeRef.current.connections.get(contextKey)
             if (nc) {
               const agentLabel = getAgentLabel(nc.agentType)
               const failure = latestActiveTerminalFailure(nc.sessionFailures)
-              if (failure) {
+              if (rejected && !failure) {
+                // Notified by its own `error` event.
+              } else if (failure) {
                 void notifyDesktop(
                   "error",
                   sessionNotification(contextKey, {

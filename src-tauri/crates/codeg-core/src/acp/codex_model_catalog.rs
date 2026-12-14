@@ -189,6 +189,16 @@ fn enum_spec_for(key: &str) -> Option<EnumSpec> {
 /// which no bundled model sets and the editor does not offer. Re-probed
 /// against the 0.172.0 binary: the snapshot loads whole, and `"yes"` in a
 /// boolean or an optional boolean still takes the catalog down.
+///
+/// 0.177 (codex-acp 2.14.0 moves `@openai/codex` ^0.172.0 → ^0.176.0, 2.14.1
+/// to ^0.177.3) adds GPT-6.3 Astra as the new default (priority 1, 272K, the
+/// rest renumbered one down; 15 slugs). It is the first model with the
+/// `persistent` reasoning effort and `audio` input, both of which 0.172.0
+/// already loads, and adds no top-level `ModelInfo` field. Re-probed against
+/// the 0.177.4 binary: every field here and every enum set above behaves as
+/// on 0.172.0, bar `web_search_provider`, which now loads an unknown value
+/// (kept in [`enum_spec_for`]: 0.170 to 0.176 still refuse one). Its new
+/// nested keys are in [`model_messages_override_is_safe`].
 const BOOL_FIELDS: &[&str] = &[
     "use_responses_lite",
     "supported_in_api",
@@ -317,6 +327,13 @@ const MODEL_MESSAGES_TEXT_FIELDS: &[&str] = &[
 /// under 0.166, which loaded it whatever they held, is rebuilt for 0.170 from
 /// the same overrides, and a mistyped one would fail that rebuild and leave
 /// codex 0.170 pointed at a catalog it rejects.
+///
+/// 0.177 adds `persistent_turn_budget`, the instructions of the `persistent`
+/// effort, checked for the same reason: 0.172.0 loads any value there, and
+/// 0.177.4 refuses a table that is not one and a number in its `instructions`
+/// or `deadline_template` (probed). Its `budget_seconds` /
+/// `refresh_interval_seconds` are numbers, which pass through like the other
+/// nested non-text members.
 fn model_messages_override_is_safe(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -333,10 +350,10 @@ fn model_messages_override_is_safe(value: &Value) -> bool {
     }
 }
 
-/// The `model_messages` tables codex 0.170 added (or added text to), each
-/// with its plain-text members. Every table on the path is an optional struct
-/// (`null` or an object) and every member an optional string; a value of
-/// another type rejects the whole catalog on 0.170.0 (probed).
+/// The `model_messages` tables codex 0.170 and 0.177 added (or added text to),
+/// each with its plain-text members. Every table on the path is an optional
+/// struct (`null` or an object) and every member an optional string; a value
+/// of another type rejects the whole catalog on 0.170.0 / 0.177.4 (probed).
 const MODEL_MESSAGES_NESTED_TEXT_FIELDS: &[(&[&str], &[&str])] = &[
     (&["apps"], &["usage_instructions"]),
     (&["plugins", "generic"], &["intro", "usage_instructions"]),
@@ -359,6 +376,10 @@ const MODEL_MESSAGES_NESTED_TEXT_FIELDS: &[(&[&str], &[&str])] = &[
             "exec_tools_update_hint",
             "exec_tools_removed_definitions_header",
         ],
+    ),
+    (
+        &["persistent_turn_budget"],
+        &["instructions", "deadline_template"],
     ),
 ];
 
@@ -950,15 +971,16 @@ mod tests {
         let models = snap();
         assert_eq!(
             models.len(),
-            14,
-            "snapshot should carry the catalog codex 0.172.0 ships (0.170.0's)"
+            15,
+            "snapshot should carry the catalog codex 0.177 ships"
         );
         // 0.158.0 deleted gpt-5.4 outright (it had shipped hidden, as a
         // retirement stub) rather than hiding it any further.
         assert!(models.iter().all(|m| slug_of(m) != Some("gpt-5.4")));
         assert!(models.iter().any(|m| slug_of(m) == Some("gpt-6-astra")));
         // 0.156.1 adds GPT-6 Sol and Luna, 0.159.1 GPT-6.1 Sol, 0.165.0
-        // GPT-6.1 Terra, 0.170.0 GPT-6.2 Sol and Astra; all listed.
+        // GPT-6.1 Terra, 0.170.0 GPT-6.2 Sol and Astra, 0.177 GPT-6.3 Astra;
+        // all listed.
         for added in [
             "gpt-6-sol",
             "gpt-6-luna",
@@ -966,6 +988,7 @@ mod tests {
             "gpt-6.1-terra",
             "gpt-6.2-sol",
             "gpt-6.2-astra",
+            "gpt-6.3-astra",
         ] {
             let m = models
                 .iter()
@@ -1013,11 +1036,14 @@ mod tests {
                 "codex dropped {gone} — regenerate the snapshot"
             );
         }
-        // 0.170.0 makes GPT-6.2 Sol codex's default (priority 1; GPT-6.1 Sol
-        // had it from 0.159.1), and the loader hands the catalog out in that
-        // order.
-        assert_eq!(fallback_base_slug(&models).as_deref(), Some("gpt-6.2-sol"));
-        assert_eq!(slug_of(&models[0]), Some("gpt-6.2-sol"));
+        // 0.177 makes GPT-6.3 Astra codex's default (priority 1; GPT-6.2 Sol
+        // had it from 0.170.0, GPT-6.1 Sol from 0.159.1), and the loader hands
+        // the catalog out in that order.
+        assert_eq!(
+            fallback_base_slug(&models).as_deref(),
+            Some("gpt-6.3-astra")
+        );
+        assert_eq!(slug_of(&models[0]), Some("gpt-6.3-astra"));
     }
 
     /// The snapshot file is `codex debug models --bundled` verbatim, so it is in
@@ -1032,26 +1058,28 @@ mod tests {
             .as_array()
             .expect("models array")
             .clone();
-        // The precondition this test exists for: in the 0.170.0 file GPT-6
-        // Astra (priority 5) is listed ahead of GPT-6.1 Sol (4), and that ahead
-        // of GPT-6.1 Terra (3).
+        // The precondition this test exists for: in the 0.177 file GPT-6
+        // Astra (priority 6) is listed ahead of GPT-6.1 Sol (5), and that ahead
+        // of GPT-6.1 Terra (4).
         let at = |i: usize| (slug_of(&raw[i]), priority_of(&raw[i]));
-        assert_eq!(at(2), (Some("gpt-6-astra"), 5));
-        assert_eq!(at(3), (Some("gpt-6.1-sol"), 4));
-        assert_eq!(at(4), (Some("gpt-6.1-terra"), 3));
+        assert_eq!(at(3), (Some("gpt-6-astra"), 6));
+        assert_eq!(at(4), (Some("gpt-6.1-sol"), 5));
+        assert_eq!(at(5), (Some("gpt-6.1-terra"), 4));
 
         // The loader sorts.
         let loaded: Vec<i64> = snap().iter().map(priority_of).collect();
         assert!(loaded.windows(2).all(|w| w[0] <= w[1]), "{loaded:?}");
 
         // Handed the raw file order, expansion still lists the officials in
-        // codex's order: 6.2 Sol, 6.2 Astra, 6.1 Terra, 6.1 Sol, 6 Astra, ….
+        // codex's order: 6.3 Astra, 6.2 Sol, 6.2 Astra, 6.1 Terra, 6.1 Sol,
+        // 6 Astra, ….
         let removal = excluding(&["gpt-5.5"]);
         let cat = expand_to_catalog(&removal, &raw);
         let out = slugs(&cat);
         assert_eq!(
-            out[..5],
+            out[..6],
             [
+                "gpt-6.3-astra",
                 "gpt-6.2-sol",
                 "gpt-6.2-astra",
                 "gpt-6.1-terra",
@@ -1059,16 +1087,19 @@ mod tests {
                 "gpt-6-astra"
             ]
         );
-        // …and renumbering keeps it that way, so codex marks 6.2 Sol default.
+        // …and renumbering keeps it that way, so codex marks 6.3 Astra default.
         let min = cat["models"]
             .as_array()
             .unwrap()
             .iter()
             .min_by_key(|m| priority_of(m))
             .unwrap();
-        assert_eq!(slug_of(min), Some("gpt-6.2-sol"));
+        assert_eq!(slug_of(min), Some("gpt-6.3-astra"));
         // The root `model` codeg writes for that config agrees.
-        assert_eq!(default_slug(&removal, &raw).as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(
+            default_slug(&removal, &raw).as_deref(),
+            Some("gpt-6.3-astra")
+        );
 
         // A custom still leads, ahead of every official.
         let with_custom = CodexModelConfig {
@@ -1082,7 +1113,7 @@ mod tests {
             ..Default::default()
         };
         let out = slugs(&expand_to_catalog(&with_custom, &raw));
-        assert_eq!(out[..3], ["gw/x", "gpt-6.2-sol", "gpt-6.2-astra"]);
+        assert_eq!(out[..3], ["gw/x", "gpt-6.3-astra", "gpt-6.2-sol"]);
     }
 
     #[test]
@@ -1100,8 +1131,8 @@ mod tests {
             catalog: None,
         };
         let cat = expand_to_catalog(&config, &snap());
-        // All 14 officials auto-included + 1 custom = 15.
-        assert_eq!(slugs(&cat).len(), 15);
+        // All 15 officials auto-included + 1 custom = 16.
+        assert_eq!(slugs(&cat).len(), 16);
         // Custom is first (top of picker) and forced list + api.
         let c = find(&cat, "gw/opus").expect("custom present");
         assert_eq!(c.get("visibility").unwrap(), "list");
@@ -1560,6 +1591,36 @@ mod tests {
         }
     }
 
+    /// codex 0.177's `persistent_turn_budget` (the `persistent` effort's
+    /// instructions) is strict there and ignored by 0.172: a table that is not
+    /// one, or a number in its text, rejects the whole catalog (probed).
+    #[test]
+    fn expand_checks_the_persistent_turn_budget_text_codex_0_177_added() {
+        for value in [
+            serde_json::json!({ "persistent_turn_budget": "x" }),
+            serde_json::json!({ "persistent_turn_budget": { "instructions": 42 } }),
+            serde_json::json!({ "persistent_turn_budget": { "deadline_template": [] } }),
+        ] {
+            assert!(
+                !sanitized_override("model_messages", &value, None),
+                "{value} must be dropped"
+            );
+        }
+        // The bundled GPT-6.3 Astra's own messages pass as they are.
+        let astra = snap()
+            .into_iter()
+            .find(|m| slug_of(m) == Some("gpt-6.3-astra"))
+            .expect("present");
+        let messages = &astra["model_messages"];
+        assert!(messages["persistent_turn_budget"]["instructions"].is_string());
+        assert!(sanitized_override("model_messages", messages, None));
+        assert!(sanitized_override(
+            "model_messages",
+            &serde_json::json!({ "persistent_turn_budget": null }),
+            None
+        ));
+    }
+
     #[test]
     fn default_slug_prefers_explicit_then_custom_then_official() {
         let s = snap();
@@ -1583,9 +1644,9 @@ mod tests {
         };
         assert_eq!(default_slug(&cfg2, &s).as_deref(), Some("mine"));
         // No custom, no default → codex's own first listable official (not
-        // hidden): GPT-6.2 Sol since 0.170.0.
+        // hidden): GPT-6.3 Astra since 0.177.
         let cfg3 = CodexModelConfig::default();
-        assert_eq!(default_slug(&cfg3, &s).as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(default_slug(&cfg3, &s).as_deref(), Some("gpt-6.3-astra"));
     }
 
     #[test]
