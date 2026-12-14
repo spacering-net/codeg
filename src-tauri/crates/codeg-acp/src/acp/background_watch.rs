@@ -332,6 +332,12 @@ pub struct PromptLedger {
     clear_sent_at: Mutex<Option<(Instant, std::time::SystemTime)>>,
 }
 
+/// The `/clear` expectation one sent prompt armed
+/// ([`PromptLedger::record_prompt_blocks`]), handed back to
+/// [`PromptLedger::withdraw_clear_request`] when the agent refuses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearRequest((Instant, std::time::SystemTime));
+
 struct LedgerEntry {
     /// What the prompt's initiating text starts with, one per adapter
     /// generation that writes it differently ([`first_transcript_texts`]).
@@ -442,24 +448,34 @@ impl PromptLedger {
     /// The adapter generations disagree on one shape, a prompt that opens with
     /// a blob resource (see [`first_transcript_texts`]); its entry then holds
     /// both readings and is consumed by whichever the transcript shows.
-    pub fn record_prompt_blocks(&self, blocks: &[crate::acp::types::PromptInputBlock]) {
+    ///
+    /// Returns the `/clear` expectation the prompt armed, if it armed one, for
+    /// [`Self::withdraw_clear_request`] should the agent refuse the prompt.
+    pub fn record_prompt_blocks(
+        &self,
+        blocks: &[crate::acp::types::PromptInputBlock],
+    ) -> Option<ClearRequest> {
         let fingerprints = first_transcript_texts(blocks);
         if fingerprints.is_empty() {
             // Nothing the adapter writes as text (an image-only prompt): its
             // record carries no initiating text, so it cannot start a turn of
             // its own here either.
             tracing::debug!(target: "codeg_lib::acp::background_watch", "[bg-watch] prompt without text — no fingerprint recorded");
-            return;
+            return None;
         }
-        // `/clear` is a CLI-local command: the adapter forwards it like any
-        // other prompt and Claude answers it by starting a new session on a
-        // new transcript file. This is the only notice codeg gets.
+        // `/clear` is a CLI-local command: through claude-agent-acp 0.117.0
+        // the adapter forwards it like any other prompt and Claude answers it
+        // by starting a new session on a new transcript file. This is the
+        // only notice codeg gets. 0.117.1 (#1824) refuses it instead, which
+        // `withdraw_clear_request` takes back.
+        let mut armed = None;
         if fingerprints
             .iter()
             .any(|fingerprint| fingerprint == "/clear" || fingerprint.starts_with("/clear "))
         {
-            *self.clear_sent_at.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some((Instant::now(), std::time::SystemTime::now()));
+            let stamp = (Instant::now(), std::time::SystemTime::now());
+            *self.clear_sent_at.lock().unwrap_or_else(|p| p.into_inner()) = Some(stamp);
+            armed = Some(ClearRequest(stamp));
         }
         let recorded_command = blocks
             .iter()
@@ -476,6 +492,25 @@ impl PromptLedger {
         });
         while entries.len() > LEDGER_CAP {
             entries.pop_front();
+        }
+        armed
+    }
+
+    /// Take back the `/clear` expectation `request` armed: the agent refused
+    /// that prompt, so Claude Code never ran it and no successor transcript
+    /// is coming. claude-agent-acp 0.117.1 (#1824) refuses every typed
+    /// `/clear` with `-32600`; left armed, the hunt would stay open for its
+    /// whole window, where another conversation's `/clear` in the same folder
+    /// (a terminal, Remote Control) would be adopted as this session's.
+    /// Only that same expectation is dropped — a later `/clear` re-stamps the
+    /// slot and stays.
+    pub fn withdraw_clear_request(&self, request: Option<ClearRequest>) {
+        let Some(ClearRequest(stamp)) = request else {
+            return;
+        };
+        let mut slot = self.clear_sent_at.lock().unwrap_or_else(|p| p.into_inner());
+        if *slot == Some(stamp) {
+            *slot = None;
         }
     }
 
@@ -2906,6 +2941,71 @@ mod tests {
             event.is_none(),
             "and none of the stranger's records may surface as our activity"
         );
+    }
+
+    /// claude-agent-acp 0.117.1 (#1824) refuses a typed `/clear` with
+    /// `-32600` (measured: no transcript is started). The refused prompt
+    /// still armed the hunt when it went out; once taken back, a neighbour's
+    /// `/clear` inside the window is a stranger's again, as with no `/clear`
+    /// sent at all.
+    #[test]
+    fn a_refused_clear_withdraws_its_rollover_hunt() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old-sess.jsonl");
+        write_lines(
+            &old,
+            &[
+                &dated_user("old-sess", "u1", "2026-09-01T10:00:00Z", "hello before"),
+                &dated_assistant("old-sess", "a1", "2026-09-01T10:00:05Z", "hi before"),
+            ],
+        );
+        let ledger = PromptLedger::shared();
+        let mut ws = WatchState::with_file_for_test("old-sess", old.clone());
+        let _ = tick_now(&mut ws, &ledger);
+
+        let request = ledger.record_prompt_blocks(&[crate::acp::types::PromptInputBlock::Text {
+            text: "/clear".to_string(),
+        }]);
+        assert!(request.is_some(), "a /clear arms the hunt when it goes out");
+        assert!(ledger.clear_rollover_expected());
+        ledger.withdraw_clear_request(request);
+        assert!(
+            !ledger.clear_rollover_expected(),
+            "the refusal takes it back"
+        );
+
+        write_lines(
+            &dir.path().join("other-sess.jsonl"),
+            &[
+                &clear_command("other-sess", "2026-09-01T10:00:06Z"),
+                &dated_user("other-sess", "u2", "2026-09-01T10:01:00Z", "not ours"),
+            ],
+        );
+        let event = tick_now(&mut ws, &ledger);
+        assert_eq!(
+            ws.file.as_ref(),
+            Some(&old),
+            "the stranger's rollover is not adopted"
+        );
+        assert!(ws.pending_transcript_id.is_none());
+        assert!(event.is_none());
+
+        // Only the refused prompt's own expectation goes: a /clear sent after
+        // it re-stamps the slot, and the late refusal leaves that one armed.
+        let refused = ledger.record_prompt_blocks(&[crate::acp::types::PromptInputBlock::Text {
+            text: "/clear now".to_string(),
+        }]);
+        std::thread::sleep(Duration::from_millis(2));
+        ledger.note_clear_for_test();
+        ledger.withdraw_clear_request(refused);
+        assert!(ledger.clear_rollover_expected());
+
+        // A prompt that is no /clear arms nothing, and has nothing to withdraw.
+        assert!(ledger
+            .record_prompt_blocks(&[crate::acp::types::PromptInputBlock::Text {
+                text: "hello".to_string(),
+            }])
+            .is_none());
     }
 
     /// One connection outlives a fork, and the watcher learns of the session

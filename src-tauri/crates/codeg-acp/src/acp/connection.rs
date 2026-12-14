@@ -4759,6 +4759,8 @@ async fn clear_context_restarted(state: &Arc<RwLock<SessionState>>, emitter: &Ev
 /// Whether `option_id` approves a Claude plan with a fresh context, which
 /// replaces the session's Claude Code query: claude-agent-acp's
 /// `exit-plan-clear-{auto,bypass,accept-edits}` (`PERMISSION_OPTION_ID`).
+/// 0.117.1 (#1825) no longer offers them; kept for an older adapter that
+/// launch resolves from PATH.
 fn clear_context_plan_option(agent_type: AgentType, option_id: &str) -> bool {
     agent_type == AgentType::ClaudeCode
         && matches!(
@@ -17524,8 +17526,10 @@ async fn run_conversation_loop(
                 // Fingerprint the outgoing prompt for the background watcher's
                 // foreground/out-of-turn classifier BEFORE the blocks are
                 // consumed: the transcript record this prompt becomes must
-                // classify as wire-rendered foreground, not overlay.
-                prompt_ledger.record_prompt_blocks(&blocks);
+                // classify as wire-rendered foreground, not overlay. A `/clear`
+                // also arms the watcher's rollover hunt, taken back below if
+                // the agent refuses the prompt.
+                let clear_request = prompt_ledger.record_prompt_blocks(&blocks);
                 // Establishment is over the moment the user speaks: from here a
                 // config push is attributable to the prompt (`/model` typed in
                 // chat is one), so codeg stops arbitrating and the agent owns
@@ -18227,6 +18231,13 @@ async fn run_conversation_loop(
                                 }
                                 // Answered: no other Kimi turn is left running.
                                 kimi_turn_tail = false;
+                            }
+                            // The agent refused the prompt itself, so a
+                            // `/clear` in it never ran and starts no
+                            // successor transcript (claude-agent-acp 0.117.1
+                            // refuses every typed `/clear`, #1824).
+                            if prompt_result.as_ref().is_err_and(|e| !lost_the_connection(e)) {
+                                prompt_ledger.withdraw_clear_request(clear_request);
                             }
                             let prompt_result = mid_turn.turn_result(prompt_result);
                             // A rejected prompt is a TURN failure, not a dead
