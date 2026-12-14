@@ -39,9 +39,50 @@ export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom))
 }
 
-/** One zoom click: `direction` 1 zooms in, -1 zooms out. */
-export function stepZoom(zoom: number, direction: 1 | -1): number {
-  return clampZoom(direction > 0 ? zoom * ZOOM_FACTOR : zoom / ZOOM_FACTOR)
+/**
+ * A wheel event arriving this long after the previous one starts a new
+ * gesture (see `wheelZoomFactor`). Trackpad and momentum events stream a few
+ * milliseconds apart; a mouse notch turned on its own is well past this.
+ */
+export const WHEEL_GESTURE_GAP_MS = 200
+
+/** Least zoom the first event of a wheel gesture applies. */
+export const WHEEL_MIN_STEP = 1.1
+
+/**
+ * Zoom multiplier for one `wheel` event, proportional to how far the wheel
+ * actually moved.
+ *
+ * A trackpad reports a two-finger swipe (or a pinch, which arrives as a wheel
+ * event with `ctrlKey` set) as dozens of events with a delta of a few pixels
+ * each, while a mouse notch is one event of ~100px. Stepping a whole
+ * `ZOOM_FACTOR` per event, whatever its size, therefore flung a trackpad
+ * gesture from one end of the zoom range to the other.
+ *
+ * The rates are d3-zoom's `defaultWheelDelta`: 2^(-deltaY * 0.002) per pixel,
+ * 20x that per line (Firefox's line mode), a full doubling per page, and 10x
+ * for a pinch, whose deltas are an order of magnitude smaller than a scroll's.
+ * One event is capped at a toolbar click, so a coarse or accelerated wheel
+ * notch never jumps further than the buttons do.
+ *
+ * `startsGesture` floors the first event of a gesture at `WHEEL_MIN_STEP`.
+ * WebKit on macOS reports a slow mouse notch as ~4px (0.1 line x 40px), which
+ * the pixel rate alone would turn into half a percent; the floor keeps a
+ * notch a visible step while a trackpad's stream still zooms by distance.
+ */
+export function wheelZoomFactor(
+  event: { deltaY: number; deltaMode: number; ctrlKey: boolean },
+  startsGesture = false
+): number {
+  if (event.deltaY === 0 || !Number.isFinite(event.deltaY)) return 1
+  const perUnit =
+    event.deltaMode === 1 ? 0.05 : event.deltaMode === 2 ? 1 : 0.002
+  let exponent = -event.deltaY * perUnit * (event.ctrlKey ? 10 : 1)
+  if (startsGesture) {
+    const floor = Math.log2(WHEEL_MIN_STEP)
+    if (Math.abs(exponent) < floor) exponent = Math.sign(exponent) * floor
+  }
+  return Math.min(ZOOM_FACTOR, Math.max(1 / ZOOM_FACTOR, 2 ** exponent))
 }
 
 /**

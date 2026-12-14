@@ -11,8 +11,9 @@ import {
   mermaidSourceFromPre,
   parseSvgSize,
   plantUmlSourceFromPre,
-  stepZoom,
   stripSvgMaxWidth,
+  WHEEL_MIN_STEP,
+  wheelZoomFactor,
   zoomAroundPoint,
   ZOOM_FACTOR,
 } from "./mermaid-view"
@@ -25,7 +26,7 @@ const MERMAID_SVG =
   'width="100%" id="mermaid-1" xmlns="http://www.w3.org/2000/svg">' +
   "<g></g></svg>"
 
-describe("clampZoom / stepZoom", () => {
+describe("clampZoom", () => {
   it("holds the zoom inside the bounds", () => {
     expect(clampZoom(0)).toBe(MIN_ZOOM)
     expect(clampZoom(1000)).toBe(MAX_ZOOM)
@@ -36,17 +37,75 @@ describe("clampZoom / stepZoom", () => {
     expect(clampZoom(Number.NaN)).toBe(1)
     expect(clampZoom(Number.POSITIVE_INFINITY)).toBe(1)
   })
+})
 
-  it("steps multiplicatively so every click feels the same", () => {
-    expect(stepZoom(1, 1)).toBeCloseTo(ZOOM_FACTOR)
-    expect(stepZoom(1, -1)).toBeCloseTo(1 / ZOOM_FACTOR)
-    // Round-tripping returns to where it started — the button pair is stable.
-    expect(stepZoom(stepZoom(2, 1), -1)).toBeCloseTo(2)
+describe("wheelZoomFactor", () => {
+  const wheel = (deltaY: number, deltaMode = 0, ctrlKey = false) =>
+    wheelZoomFactor({ deltaY, deltaMode, ctrlKey })
+
+  it("zooms in on a wheel up and out on a wheel down, symmetrically", () => {
+    expect(wheel(-100)).toBeGreaterThan(1)
+    expect(wheel(100)).toBeLessThan(1)
+    expect(wheel(-100) * wheel(100)).toBeCloseTo(1)
+    expect(wheel(0)).toBe(1)
   })
 
-  it("saturates at the bounds instead of overshooting", () => {
-    expect(stepZoom(MAX_ZOOM, 1)).toBe(MAX_ZOOM)
-    expect(stepZoom(MIN_ZOOM, -1)).toBe(MIN_ZOOM)
+  it("scales with how far the wheel moved", () => {
+    // Small trackpad deltas zoom a little; a bigger delta zooms more.
+    expect(wheel(-2)).toBeLessThan(wheel(-20))
+    expect(wheel(-20)).toBeLessThan(wheel(-100))
+    // Splitting one movement into many events lands on the same zoom.
+    expect(wheel(-5) ** 20).toBeCloseTo(wheel(-100))
+  })
+
+  it("keeps a trackpad swipe inside the zoom range (#1479)", () => {
+    // ~40 events of a few pixels each is one ordinary two-finger swipe. It
+    // used to be 40 full steps, i.e. 1.25^40 — min to max several times over.
+    let zoom = 1
+    for (let i = 0; i < 40; i++) zoom = clampZoom(zoom * wheel(-4))
+    expect(zoom).toBeGreaterThan(1.1)
+    expect(zoom).toBeLessThan(2)
+  })
+
+  it("never jumps further than a toolbar click in one event", () => {
+    expect(wheel(-10_000)).toBeCloseTo(ZOOM_FACTOR)
+    expect(wheel(10_000)).toBeCloseTo(1 / ZOOM_FACTOR)
+    expect(wheel(-100)).toBeLessThanOrEqual(ZOOM_FACTOR)
+  })
+
+  it("normalises line and page delta modes", () => {
+    // Three lines (Firefox's notch) is in the same league as a 100px notch.
+    expect(wheel(-3, 1)).toBeGreaterThan(1.05)
+    expect(wheel(-3, 1)).toBeLessThanOrEqual(ZOOM_FACTOR)
+    expect(wheel(-1, 2)).toBeCloseTo(ZOOM_FACTOR)
+  })
+
+  it("amplifies a pinch, whose deltas are much smaller than a scroll's", () => {
+    expect(wheel(-3, 0, true)).toBeGreaterThan(wheel(-3))
+    expect(wheel(-3, 0, true)).toBeLessThan(ZOOM_FACTOR)
+  })
+
+  it("ignores a zero or non-finite delta", () => {
+    expect(wheel(0)).toBe(1)
+    expect(wheel(Number.NaN)).toBe(1)
+    expect(
+      wheelZoomFactor({ deltaY: 0, deltaMode: 0, ctrlKey: false }, true)
+    ).toBe(1)
+  })
+
+  it("floors the first event of a gesture so a slow mouse notch still zooms", () => {
+    // WebKit reports a slow mouse notch on macOS as ~4px.
+    const notch = { deltaY: -4, deltaMode: 0, ctrlKey: false }
+    expect(wheelZoomFactor(notch, true)).toBeCloseTo(WHEEL_MIN_STEP)
+    expect(wheelZoomFactor({ ...notch, deltaY: 4 }, true)).toBeCloseTo(
+      1 / WHEEL_MIN_STEP
+    )
+    // The rest of the gesture zooms by distance only.
+    expect(wheelZoomFactor(notch, false)).toBeLessThan(1.01)
+    // A big first event is not held back by the floor.
+    expect(wheelZoomFactor({ ...notch, deltaY: -300 }, true)).toBeCloseTo(
+      ZOOM_FACTOR
+    )
   })
 })
 

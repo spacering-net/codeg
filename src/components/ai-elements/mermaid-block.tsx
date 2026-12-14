@@ -52,6 +52,7 @@ import { cn, copyTextToClipboard } from "@/lib/utils"
 import { overlayScrollportRef } from "./markdown-scrollport"
 import {
   clampOffset,
+  clampZoom,
   containZoom,
   fitZoom,
   MAX_ZOOM,
@@ -59,8 +60,10 @@ import {
   mermaidSourceFromPre,
   parseSvgSize,
   plantUmlSourceFromPre,
-  stepZoom,
   stripSvgMaxWidth,
+  WHEEL_GESTURE_GAP_MS,
+  wheelZoomFactor,
+  ZOOM_FACTOR,
   zoomAroundPoint,
   type Point,
   type Size,
@@ -328,12 +331,12 @@ function useViewportController(
     geometryRef.current = { natural, viewport, fit }
   }, [natural, viewport, fit])
 
-  const applyZoom = useCallback((direction: 1 | -1, anchor: Point | null) => {
+  const applyZoom = useCallback((factor: number, anchor: Point | null) => {
     setView((prev) => {
       const { natural: nat, viewport: box, fit: fitNow } = geometryRef.current
       if (!nat) return prev
       const current = prev.zoom ?? fitNow
-      const next = stepZoom(current, direction)
+      const next = clampZoom(current * factor)
       if (next === current) return prev
       const point = anchor ?? { x: box.width / 2, y: box.height / 2 }
       const from = clampOffset(
@@ -355,13 +358,16 @@ function useViewportController(
 
   useEffect(() => {
     if (!element) return
+    let lastWheelAt = Number.NEGATIVE_INFINITY
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY === 0) return
       // Non-passive listener: React's `onWheel` cannot preventDefault, and
       // without that the transcript scrolls out from under the zoom.
       event.preventDefault()
+      const startsGesture = event.timeStamp - lastWheelAt > WHEEL_GESTURE_GAP_MS
+      lastWheelAt = event.timeStamp
       const rect = element.getBoundingClientRect()
-      applyZoom(event.deltaY > 0 ? -1 : 1, {
+      applyZoom(wheelZoomFactor(event, startsGesture), {
         x: event.clientX - rect.left,
         y: event.clientY - rect.top,
       })
@@ -427,8 +433,8 @@ function useViewportController(
       width: natural ? natural.width * zoom : "100%",
       transform: `translate(${Math.round(offset.x)}px, ${Math.round(offset.y)}px)`,
     },
-    zoomIn: useCallback(() => applyZoom(1, null), [applyZoom]),
-    zoomOut: useCallback(() => applyZoom(-1, null), [applyZoom]),
+    zoomIn: useCallback(() => applyZoom(ZOOM_FACTOR, null), [applyZoom]),
+    zoomOut: useCallback(() => applyZoom(1 / ZOOM_FACTOR, null), [applyZoom]),
     reset: useCallback(() => setView(INITIAL_VIEW), []),
     onPointerDown,
     onPointerMove,
