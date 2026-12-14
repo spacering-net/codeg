@@ -209,7 +209,7 @@ function stripModifiers(key: string): string {
         }
       }
     }
-    if (next === cur || !next) return cur
+    if (next === cur || !next) return normalizeDateSep(cur)
     cur = next
   }
 }
@@ -433,16 +433,8 @@ function resolveUnscopedKey(
         matched: true,
       }
     }
-    if (versionHits.length > 0) {
-      const versionRate = pickRate(versionHits)
-      if (versionRate) {
-        return {
-          rate: versionRate,
-          authoritative: hasRankedProvider(versionHits),
-          matched: true,
-        }
-      }
-    }
+    // Resellers disagree on the id as spelled: a respelling decides only when
+    // it reaches the maker (above), never a host or another reseller.
   } else if (
     versionHits.length > 0 &&
     // A key the catalog already lists as spelled (`x-ai/grok-4.20` reached as
@@ -472,17 +464,23 @@ function resolveUnscopedKey(
     if (hasMaker(vHits)) {
       return { rate: pickRate(vHits), authoritative: true, matched: true }
     }
-    const picked = pickRate(hits) ?? pickRate(vHits)
+    // Hits on the key as spelled decide; its respelling only stands in when
+    // nothing lists that spelling.
+    const decisive = hits.length > 0 ? hits : vHits
+    const picked = pickRate(decisive)
     if (picked) {
       return {
         rate: picked,
-        authoritative: hasRankedProvider(hits) || hasRankedProvider(vHits),
+        authoritative: hasRankedProvider(decisive),
         matched: true,
       }
     }
     if (candidate !== key) {
       return { rate: null, authoritative: false, matched: true }
     }
+    // Listings that disagree on a dated key never fall back to the undated
+    // alias's price; only a maker's preview listing may still decide.
+    if (hits.length > 0) break
   }
 
   if (allowPreview && !key.endsWith("-preview")) {
@@ -596,7 +594,16 @@ export function resolveRate(
     index.exact.has(normalized) ||
     lookupKeys(normalized).some((key) => index.byKey.has(key))
   const settle = (rate: ModelApiRate | null): ModelApiRate | null => {
-    if (literal || (rate && isMakerListing(rate))) return rate
+    if (rate && (literal || isMakerListing(rate))) return rate
+    // An id whose own listings disagree still takes a maker's display name
+    // that equals it outright (no date strip: `gpt-4o-2024-05-13` is not
+    // `GPT-4o`).
+    if (literal) {
+      const maker = pickMakerOnly(
+        index.byName.get(normalizeModelKey(trimmed)) ?? []
+      )
+      return maker ?? rate
+    }
     return exactNameRate(index, trimmed) ?? rate
   }
 

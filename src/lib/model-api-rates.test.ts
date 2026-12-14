@@ -1067,6 +1067,55 @@ describe("harness modifiers, version punctuation, and preview fallbacks", () => 
     expect(resolveRate(named, "grok-9.20")?.providerId).toBe("router")
   })
 
+  it("keeps ambiguous ids ambiguous instead of borrowing a looser listing", () => {
+    const loose = buildRateIndex([
+      provider("openai", [
+        model({ id: "gpt-9o", name: "GPT-9o", cost_in: 2.5, cost_out: 10 }),
+      ]),
+      provider("deepseek", [
+        model({
+          id: "deepseek-flash",
+          name: "DeepSeek V9.1 Flash 1017",
+          cost_in: 0.15,
+          cost_out: 0.6,
+        }),
+      ]),
+      // Mistral hosts the hyphen respelling; it is not Mistral's model.
+      provider("mistral", [
+        model({ id: "deepseek-v9-1-flash-1017", cost_in: 0.3, cost_out: 1.2 }),
+        model({ id: "acme-v2-1", cost_in: 0.3, cost_out: 1.2 }),
+      ]),
+      provider("router-1", [
+        model({ id: "openai/gpt-9o-2099-05-13", cost_in: 5, cost_out: 15 }),
+        model({ id: "deepseek-v9.1-flash-1017", cost_in: 0.2, cost_out: 1 }),
+        model({ id: "acme-v2.1", cost_in: 0.2, cost_out: 1 }),
+      ]),
+      provider("router-2", [
+        model({ id: "openai/gpt-9o-2099-05-13", cost_in: 5.3, cost_out: 16 }),
+        model({ id: "deepseek-v9.1-flash-1017", cost_in: 0.4, cost_out: 2 }),
+        model({ id: "acme-v2.1", cost_in: 0.4, cost_out: 2 }),
+      ]),
+    ])
+    // Disagreeing dated listings never fall back to the undated maker price.
+    expect(resolveRate(loose, "gpt-9o-2099-05-13")).toBeNull()
+    // A host's respelling never settles disagreeing exact listings...
+    expect(resolveRate(loose, "acme-v2.1")).toBeNull()
+    // ...but the maker's own display name equal to the id does.
+    expect(resolveRate(loose, "deepseek-v9.1-flash-1017")?.providerId).toBe(
+      "deepseek"
+    )
+  })
+
+  it("reaches an exact Vertex @date snapshot behind a context-window tag", () => {
+    const vertex = buildRateIndex([
+      provider("anthropic", [
+        model({ id: "claude-x-5", cost_in: 3 }),
+        model({ id: "claude-x-5-20990101", cost_in: 3.5 }),
+      ]),
+    ])
+    expect(resolveRate(vertex, "claude-x-5@20990101[1m]")?.input).toBe(3.5)
+  })
+
   it("matches open-mistral models and mixed-case maker provider ids", () => {
     const mixed = buildRateIndex([
       provider("azure", [
