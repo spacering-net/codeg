@@ -260,7 +260,7 @@ async fn read_codex(entry: &PiOauth, now: DateTime<Utc>) -> Result<Fetched, Fail
     if let Some(failure) = expired(entry, now) {
         return Err(failure);
     }
-    let fetched = super::codex::wham(&entry.access, entry.account_id.as_deref(), now)
+    let fetched = super::codex::wham(None, &entry.access, entry.account_id.as_deref(), now)
         .await
         .map_err(|failure| failure.redacted(&entry.access))?;
     Ok(Fetched {

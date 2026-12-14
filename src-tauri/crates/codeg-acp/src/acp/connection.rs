@@ -1343,8 +1343,15 @@ pub enum ConnectionCommand {
     Disconnect,
 }
 
-/// ACP terminal commands share the connection's Git helper, caller ID, and
-/// proxy. The local relay adds the upstream SOCKS5 credentials.
+/// The part of a connection's `runtime_env` its ACP `terminal/create`
+/// commands get. Only the codeg git credential helper keys — not the agent's
+/// API tokens or model provider credentials: `git fetch`/`git push` run
+/// through a terminal authenticate via the same helper path the agent process
+/// uses, while unrelated secrets stay scoped to the agent and out of arbitrary
+/// shell commands it runs. The connection's id travels too, so a `codeg-cli`
+/// run from such a command names the same caller as one the agent process
+/// starts itself. So does the agent's own proxy (`network::agent_proxy`), as
+/// the local relay's address: the SOCKS5 credentials stay in codeg.
 fn terminal_env_from_runtime(runtime_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut env = runtime_env
         .iter()

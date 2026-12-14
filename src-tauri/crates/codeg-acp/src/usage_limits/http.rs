@@ -51,16 +51,23 @@ pub fn check_url(url: &str, allowed_hosts: &[&str]) -> Result<url::Url, Refusal>
     Ok(parsed)
 }
 
-fn client(timeout: Duration) -> Result<reqwest::Client, UsageProblem> {
-    // The proxy comes from the process env, which codeg's proxy settings
-    // write (`network::proxy`), the same way every other request here gets it.
-    reqwest::Client::builder()
+fn client(timeout: Duration, proxy: Option<&str>) -> Result<reqwest::Client, UsageProblem> {
+    let failed = |error: reqwest::Error| UsageProblem::Failed {
+        message: error.to_string(),
+    };
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .build()
-        .map_err(|error| UsageProblem::Failed {
-            message: error.to_string(),
-        })
+        .timeout(timeout);
+    // Without one, the proxy comes from the process env, which codeg's proxy
+    // settings write (`network::proxy`), the same way every other request here
+    // gets it. With one — the agent's own proxy
+    // (`network::agent_proxy::launch_proxy`) — only that.
+    if let Some(proxy) = proxy {
+        builder = builder
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(proxy).map_err(|error| failed(error.without_url()))?);
+    }
+    builder.build().map_err(failed)
 }
 
 /// GET `url` with `headers`, after [`check_url`]. `secret` is scrubbed from
@@ -84,7 +91,55 @@ pub async fn get(
     .await
 }
 
+/// [`get`] through `proxy` (the agent's own, see [`client`]) when there is one.
+pub async fn get_via(
+    proxy: Option<&str>,
+    url: &str,
+    allowed_hosts: &[&str],
+    headers: &[(&str, String)],
+    secret: &str,
+    timeout: Duration,
+) -> Result<HttpAnswer, UsageProblem> {
+    send_via(
+        proxy,
+        reqwest::Method::GET,
+        url,
+        allowed_hosts,
+        headers,
+        None,
+        secret,
+        timeout,
+    )
+    .await
+}
+
 pub async fn send(
+    method: reqwest::Method,
+    url: &str,
+    allowed_hosts: &[&str],
+    headers: &[(&str, String)],
+    body: Option<String>,
+    secret: &str,
+    timeout: Duration,
+) -> Result<HttpAnswer, UsageProblem> {
+    send_via(
+        None,
+        method,
+        url,
+        allowed_hosts,
+        headers,
+        body,
+        secret,
+        timeout,
+    )
+    .await
+}
+
+/// [`send`] through `proxy` (the agent's own, see [`client`]) when there is
+/// one.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_via(
+    proxy: Option<&str>,
     method: reqwest::Method,
     url: &str,
     allowed_hosts: &[&str],
@@ -96,7 +151,7 @@ pub async fn send(
     let parsed = check_url(url, allowed_hosts).map_err(|refusal| UsageProblem::Failed {
         message: format!("refused to send credentials: {refusal:?}"),
     })?;
-    let mut request = client(timeout)?.request(method, parsed);
+    let mut request = client(timeout, proxy)?.request(method, parsed);
     for (name, value) in headers {
         request = request.header(*name, value);
     }

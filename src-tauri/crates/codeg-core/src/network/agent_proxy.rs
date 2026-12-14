@@ -83,15 +83,21 @@ pub async fn save(
         upstream_for(&settings)?;
     }
 
-    // Serialize settings writes with relay creation. A launch that reads the
-    // old settings must never install an old relay after the save has finished.
+    // Serialize settings writes with relay creation, so a launch that read the
+    // old settings cannot point the relay back at the old upstream after the
+    // save has finished.
     let mut relays = RELAYS.lock().await;
     let value = serde_json::to_string(&settings)
         .map_err(|_| AppCommandError::configuration_invalid("Invalid agent proxy settings"))?;
     app_metadata_service::upsert_value(db, key, &value).await?;
-    if let Some(relay) = relays.get(&agent) {
-        if !settings.enabled || settings.proxy_url.as_deref() != Some(&relay.upstream_url) {
-            relays.remove(&agent);
+    // A new address takes effect at once, for running sessions too: they keep
+    // the relay's address and its next connections dial the new upstream.
+    // Turning the proxy off leaves the relay up — sessions started with it
+    // keep working (and read as needing a restart) instead of losing the
+    // network mid-turn; new launches just stop getting it.
+    if settings.enabled {
+        if let Some(relay) = relays.get_mut(&agent) {
+            relay.point_at(&settings)?;
         }
     }
     Ok(settings)
@@ -171,9 +177,26 @@ impl Upstream {
 
 struct Relay {
     upstream_url: String,
+    /// Read per proxied connection, so a retarget reaches running sessions.
+    upstream: SharedUpstream,
     address: String,
     stop: CancellationToken,
     task: JoinHandle<()>,
+}
+
+impl Relay {
+    fn point_at(&mut self, settings: &AgentProxySettings) -> Result<(), AppCommandError> {
+        if settings.proxy_url.as_deref() == Some(self.upstream_url.as_str()) {
+            return Ok(());
+        }
+        let upstream = Arc::new(upstream_for(settings)?);
+        *self
+            .upstream
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = upstream;
+        self.upstream_url = settings.proxy_url.clone().ok_or_else(invalid_url)?;
+        Ok(())
+    }
 }
 
 impl Drop for Relay {
@@ -194,18 +217,19 @@ async fn relay_address(
         return Ok(None);
     }
     let mut relays = RELAYS.lock().await;
+    // A disabled proxy keeps its relay: see `save`.
     let Some(settings) = load(db, agent).await?.filter(|settings| settings.enabled) else {
-        relays.remove(&agent);
         return Ok(None);
     };
-    if let Some(relay) = relays.get(&agent) {
-        if Some(relay.upstream_url.as_str()) == settings.proxy_url.as_deref()
-            && !relay.task.is_finished()
-        {
+    if let Some(relay) = relays.get_mut(&agent) {
+        if !relay.task.is_finished() {
+            relay.point_at(&settings)?;
             return Ok(Some(relay.address.clone()));
         }
     }
-    let upstream = Arc::new(upstream_for(&settings)?);
+    let upstream_url = settings.proxy_url.clone().ok_or_else(invalid_url)?;
+    let upstream: SharedUpstream =
+        Arc::new(std::sync::RwLock::new(Arc::new(upstream_for(&settings)?)));
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| AppCommandError::task_execution_failed("Could not start the agent proxy"))?;
@@ -220,14 +244,15 @@ async fn relay_address(
     let stop = CancellationToken::new();
     let task = tokio::spawn(listen(
         listener,
-        upstream,
+        upstream.clone(),
         authorization.into(),
         stop.clone(),
     ));
     relays.insert(
         agent,
         Relay {
-            upstream_url: settings.proxy_url.ok_or_else(invalid_url)?,
+            upstream_url,
+            upstream,
             address: address.clone(),
             stop,
             task,
@@ -266,6 +291,13 @@ pub fn apply_launch_proxy(
     true
 }
 
+/// The proxy a launch env routes the agent through, if it has its own: for
+/// requests codeg makes on the agent's behalf with that env (its usage
+/// figures), so they take the agent's route rather than the global proxy.
+pub fn launch_proxy(runtime_env: &BTreeMap<String, String>) -> Option<&str> {
+    runtime_env.get(LAUNCH_KEY).map(String::as_str)
+}
+
 pub async fn http_client(
     db: &DatabaseConnection,
     agent: AgentType,
@@ -282,24 +314,34 @@ pub async fn http_client(
         })
 }
 
+type SharedUpstream = Arc<std::sync::RwLock<Arc<Upstream>>>;
+
 async fn listen(
     listener: TcpListener,
-    upstream: Arc<Upstream>,
+    upstream: SharedUpstream,
     authorization: Arc<str>,
     stop: CancellationToken,
 ) {
-    while let Ok((stream, _)) = listener.accept().await {
+    loop {
+        // Running sessions hold this address, so a failed accept (out of file
+        // descriptors, say) must not end the listener for good.
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let upstream = upstream.clone();
         let authorization = authorization.clone();
         let stop = stop.clone();
         tokio::spawn(async move {
             let service = service_fn(|request| {
-                forward(
-                    request,
-                    upstream.clone(),
-                    authorization.clone(),
-                    stop.clone(),
-                )
+                let upstream = upstream
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                forward(request, upstream, authorization.clone(), stop.clone())
             });
             let connection = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -605,6 +647,40 @@ mod tests {
                 assert!(!apply_launch_proxy(&runtime_env, &mut baseline));
                 assert!(baseline.is_empty());
             }
+
+            // Sessions started with a relay keep it after the proxy is turned
+            // off: it still answers (its upstream is gone here, hence 502)
+            // rather than refusing the connection mid-turn.
+            let mut tunnel = TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+            tunnel.write_all(request.as_bytes()).await.unwrap();
+            assert!(read_headers(&mut tunnel).await.starts_with("HTTP/1.1 502"));
+
+            // A new address retargets the same relay: new launches get the
+            // same address, and a running session's next request takes the
+            // new upstream.
+            let socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let moved = enabled(format!("socks5://user:pass%40key@{}", socks.local_addr().unwrap()));
+            save(&db.conn, AgentType::Gemini, moved).await.unwrap();
+            let fixture = tokio::spawn(async move {
+                let mut socket = socks_connection(socks, "moved.invalid", true, 80).await;
+                read_headers(&mut socket).await;
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nmoved")
+                    .await
+                    .unwrap();
+            });
+            let running = reqwest::Client::builder()
+                .no_proxy()
+                .proxy(reqwest::Proxy::all(&addresses[1]).unwrap())
+                .build()
+                .unwrap();
+            let body = running.get("http://moved.invalid?fixture=1").send().await.unwrap()
+                .text().await.unwrap();
+            assert_eq!(body, "moved");
+            fixture.await.unwrap();
+            let mut runtime_env = BTreeMap::new();
+            configure_launch(&db.conn, AgentType::Gemini, &mut runtime_env).await.unwrap();
+            assert_eq!(runtime_env[LAUNCH_KEY], addresses[1]);
         }).await.unwrap();
     }
 }
