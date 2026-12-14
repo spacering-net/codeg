@@ -90,7 +90,8 @@ fn reexec() -> ! {
             runtime::ENV_REEXEC_PREDECESSOR_PID,
             std::process::id().to_string(),
         )
-        .spawn() {
+        .spawn()
+    {
         Ok(_) => std::process::exit(0),
         Err(e) => {
             tracing::error!("[update] re-spawn failed: {e}");

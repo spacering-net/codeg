@@ -76,7 +76,8 @@ pub fn wait_for_predecessor_exit(budget: std::time::Duration) {
         if handle.is_null() {
             return;
         }
-        let ms = budget.as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+        // `u32::MAX` would be `INFINITE`: the wait stays bounded.
+        let ms = budget.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u32;
         // SAFETY: `handle` is a live handle owned here; one blocking wait.
         unsafe { WaitForSingleObject(handle, ms) };
         unsafe { CloseHandle(handle) };

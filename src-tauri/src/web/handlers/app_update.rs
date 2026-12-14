@@ -97,9 +97,6 @@ fn busy() -> AppCommandError {
     AppCommandError::already_exists("An update operation is already in progress")
 }
 
-/// Refuse on platforms where in-place self-update is not validated. Windows
-/// server self-update is disabled (running-.exe swap + re-exec rebind are
-/// untested there); the desktop Windows app updates via tauri-plugin-updater.
 /// The probation window the frontend should wait out before declaring success,
 /// in seconds — only meaningful under the supervisor (which performs the
 /// auto-rollback). Re-exec mode has no supervisor, hence no trial.
@@ -115,7 +112,6 @@ fn trial_seconds_value() -> u64 {
 async fn perform_impl(state: Arc<AppState>) -> Result<AppUpdateState, AppCommandError> {
     use crate::update::install::UpdatePhase;
     use crate::update::state as update_state;
-
 
     // Perform-vs-perform mutual exclusion is the atomic `update_state` claim:
     // a second click or another client that finds a download already in flight

@@ -60,6 +60,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
+    // A Windows self-update relaunch starts while the server it replaces is
+    // still exiting — with the port, the data directory's lock and the
+    // database still its own. Wait it out before touching any of them. The
+    // marker goes either way so nothing this server starts inherits it; like
+    // the `set_var`s below, before any thread exists.
+    codeg_lib::update::runtime::wait_for_predecessor_exit(std::time::Duration::from_secs(30));
+    std::env::remove_var(codeg_lib::update::runtime::ENV_REEXEC_PREDECESSOR_PID);
+
     // PATH initialisation MUST happen before the tokio runtime is created.
     // std::env::set_var is not thread-safe (unsafe in Rust edition 2024);
     // #[tokio::main] would spawn worker threads before we reach this point.
@@ -861,11 +869,7 @@ async fn async_main(
         shutdown_signal,
     );
 
-    // Bind. A re-exec replacement (Windows) starts while the replaced
-    // process still holds the port; wait it out rather than lose the bind.
-    // The marker is dropped either way so agent children never inherit it.
-    codeg_lib::update::runtime::wait_for_predecessor_exit(std::time::Duration::from_secs(30));
-    std::env::remove_var(codeg_lib::update::runtime::ENV_REEXEC_PREDECESSOR_PID);
+    // Bind
     let addr = format!("{}:{}", host, port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
