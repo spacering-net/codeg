@@ -54,7 +54,6 @@ describe("extractInlineCodeHttpUrl", () => {
     ["  https://example.com/docs  ", "https://example.com/docs"],
     ["http://localhost:3080/chat", "http://localhost:3080/chat"],
     ["http://127.0.0.1:8080/api?a=1&b=2", "http://127.0.0.1:8080/api?a=1&b=2"],
-    ["http://[::1]:3000/status", "http://[::1]:3000/status"],
     ["http://internal-api:8080/health", "http://internal-api:8080/health"],
   ])("extracts concrete HTTP(S) URL: %s", (input, expected) => {
     expect(extractInlineCodeHttpUrl(input)).toBe(expected)
@@ -70,6 +69,9 @@ describe("extractInlineCodeHttpUrl", () => {
     "https://example.com/{id}",
     "https://example.com/*",
     "https://*.example.com",
+    "https://example.com/assets/*.js",
+    "https://example.com/users/*/avatar",
+    "http://[::1]:3000/status",
     "https://host",
     "file:///tmp/a.png",
     "socks5h://127.0.0.1:1080",
@@ -211,6 +213,20 @@ describe("MessageResponse — inline-code HTTP(S) links (real Streamdown)", () =
     ])
   })
 
+  it("opens an upper-case scheme instead of blocking it", () => {
+    const { container } = render(
+      <MessageResponse>{"`HTTPS://Example.com/docs`"}</MessageResponse>
+    )
+
+    const link = container.querySelector<HTMLButtonElement>(
+      'button[data-streamdown="link"][data-resource-kind="web"]'
+    )
+    expect(link).not.toBeNull()
+    expect(link).toHaveTextContent("HTTPS://Example.com/docs")
+    expect(link).toHaveAttribute("title", "https://example.com/docs")
+    expect(container.textContent).not.toContain("[blocked]")
+  })
+
   it("keeps the middle-button press from starting autoscroll", () => {
     const { container } = render(
       <MessageResponse>{"`https://example.com/a`"}</MessageResponse>
@@ -224,7 +240,7 @@ describe("MessageResponse — inline-code HTTP(S) links (real Streamdown)", () =
 
   it("also promotes inline-code HTTP(S) links inside ReasoningMarkdown", () => {
     const { container } = render(
-      <ReasoningMarkdown>
+      <ReasoningMarkdown isStreaming={false}>
         {"checked `https://example.com/trace`"}
       </ReasoningMarkdown>
     )

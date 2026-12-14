@@ -19,14 +19,17 @@ type MdastNodeLike = {
 }
 
 const HTTP_PROTOCOL = /^https?:\/\//i
-const DISALLOWED_CHARS = /[\s<>"{}|\\^`\u2026]/
+// `*` anywhere is a wildcard (`https://*.example.com`, `…/assets/*.js`).
+const DISALLOWED_CHARS = /[\s<>"{}|\\^`*\u2026]/
 const ELLIPSIS_SEGMENT = /\.{3}(?:$|[/\\?#])/
 
 function isConcreteHostname(parsed: URL): boolean {
   const host = parsed.hostname
-  if (!host || host.includes("*")) return false
+  if (!host) return false
   if (host === "localhost") return true
-  if (host.startsWith("[") && host.endsWith("]")) return true
+  // An IPv6 literal stays inline code: remark-rehype percent-encodes its
+  // brackets and harden then renders the link as "[blocked]".
+  if (host.startsWith("[")) return false
   // Explicit port lets internal service hosts like `http://api:8080/health` pass.
   if (parsed.port !== "") return true
   // Require a dotted host (domain or IPv4) with no leading/trailing dot so
@@ -42,7 +45,7 @@ export function extractInlineCodeHttpUrl(raw: string): string | null {
   const trimmed = raw.trim()
   if (!trimmed || !HTTP_PROTOCOL.test(trimmed)) return null
   if (DISALLOWED_CHARS.test(trimmed)) return null
-  if (ELLIPSIS_SEGMENT.test(trimmed) || trimmed.endsWith("/*")) return null
+  if (ELLIPSIS_SEGMENT.test(trimmed)) return null
 
   let parsed: URL
   try {
@@ -53,6 +56,13 @@ export function extractInlineCodeHttpUrl(raw: string): string | null {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
   if (!isConcreteHostname(parsed)) return null
   return trimmed
+}
+
+// Harden matches the scheme case-sensitively, so `HTTPS://…` would render as
+// "[blocked]"; the link's target gets a lower-case scheme, its text stays as
+// written.
+function linkTarget(url: string): string {
+  return url.replace(HTTP_PROTOCOL, (scheme) => scheme.toLowerCase())
 }
 
 function walk(node: MdastNodeLike): void {
@@ -74,7 +84,7 @@ function walk(node: MdastNodeLike): void {
         // never be. Without the position it would cut `…/北京（城市）` short.
         children[i] = {
           type: "link",
-          url,
+          url: linkTarget(url),
           children: [{ type: "text", value: url }],
           position: child.position,
         }
