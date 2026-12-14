@@ -443,7 +443,14 @@ function resolveUnscopedKey(
         }
       }
     }
-  } else if (versionHits.length > 0) {
+  } else if (
+    versionHits.length > 0 &&
+    // A key the catalog already lists as spelled (`x-ai/grok-4.20` reached as
+    // `grok-4.20`) is decided by those hits below, unless the respelling
+    // reaches the maker.
+    (hasMaker(versionHits) ||
+      !uniqueKeys([key, stripDate(key)]).some((k) => index.byKey.has(k)))
+  ) {
     const versionRate = pickRate(versionHits)
     if (versionRate || hasMaker(versionHits)) {
       return {
@@ -499,10 +506,14 @@ function resolveScoped(
   const bothStripped = stripModifiers(stripDate(modStripped))
 
   // 1. Exact `provider/model` on that provider wins outright; a reseller whose
-  //    raw id is the same string does not get a vote.
+  //    raw id is the same string does not get a vote. Neither does it against
+  //    the provider's own snapshots reached by stripping a date, and those
+  //    snapshots that disagree stay ambiguous.
   const exactOwn =
     index.own.get(normalized) ??
-    index.ownByVersion.get(canonicalVersionKey(normalized))
+    index.ownByVersion.get(canonicalVersionKey(normalized)) ??
+    index.ownByKey.get(dateStripped) ??
+    index.ownByKeyVersion.get(canonicalVersionKey(dateStripped))
   if (exactOwn) return agreed(exactOwn)
 
   // 2. If the exact unstripped string is a literal catalog model id (e.g. a
@@ -511,19 +522,19 @@ function resolveScoped(
   const exactLiteral = index.exact.get(normalized)
   if (exactLiteral) return pickRate(exactLiteral)
 
-  // 3. Same provider after stripping runtime modifiers (keeping dates) or
-  //    stripping dates (so disagreeing snapshots stay ambiguous).
+  // 3. Same provider after stripping runtime modifiers (keeping dates), then
+  //    modifiers and dates both (so disagreeing snapshots stay ambiguous).
   if (modStripped !== normalized) {
     const ownMod =
       index.own.get(modStripped) ??
       index.ownByVersion.get(canonicalVersionKey(modStripped))
     if (ownMod) return agreed(ownMod)
   }
-  for (const candidate of uniqueKeys([dateStripped, bothStripped])) {
-    const own =
-      index.ownByKey.get(candidate) ??
-      index.ownByKeyVersion.get(canonicalVersionKey(candidate))
-    if (own) return agreed(own)
+  if (bothStripped !== dateStripped) {
+    const ownBoth =
+      index.ownByKey.get(bothStripped) ??
+      index.ownByKeyVersion.get(canonicalVersionKey(bothStripped))
+    if (ownBoth) return agreed(ownBoth)
   }
   for (const candidate of uniqueKeys([normalized, modStripped])) {
     if (candidate.endsWith("-preview")) continue
@@ -550,6 +561,15 @@ function resolveScoped(
   return null
 }
 
+/** A catalog display name equal to the raw key, as spelled. */
+function exactNameRate(index: RateIndex, raw: string): ModelApiRate | null {
+  for (const key of lookupKeys(raw)) {
+    const hit = pickRate(index.byName.get(key) ?? [])
+    if (hit) return hit
+  }
+  return null
+}
+
 export function resolveRate(
   index: RateIndex,
   raw: string | null | undefined
@@ -567,13 +587,23 @@ export function resolveRate(
     return resolveScoped(index, normalized)
   }
 
+  // When the raw key is itself a catalog id, its own hits decide, ambiguous
+  // or not. Otherwise every id hit below came from a looser spelling (version
+  // punctuation, a stripped modifier): only a maker's listing may outrank a
+  // catalog display name that matches the raw key as spelled, and an
+  // ambiguous loose hit must not hide one.
+  const literal =
+    index.exact.has(normalized) ||
+    lookupKeys(normalized).some((key) => index.byKey.has(key))
+  const settle = (rate: ModelApiRate | null): ModelApiRate | null => {
+    if (literal || (rate && isMakerListing(rate))) return rate
+    return exactNameRate(index, trimmed) ?? rate
+  }
+
   const stripped = stripModifiers(normalized)
   const direct = resolveUnscopedKey(index, normalized, false)
-  if (direct.rate && direct.authoritative) {
-    return direct.rate
-  }
   if (direct.authoritative) {
-    return null
+    return settle(direct.rate)
   }
   if (direct.matched) {
     // The catalog already knows this exact id (via unranked resellers). Never
@@ -594,20 +624,22 @@ export function resolveRate(
       )
       if (preview) return preview
     }
-    return direct.rate
+    return settle(direct.rate)
   }
 
   if (stripped !== normalized) {
     const base = resolveUnscopedKey(index, stripped, true)
-    if (base.rate) return base.rate
-    if (base.authoritative || base.matched) return null
+    if (base.rate || base.authoritative || base.matched) {
+      return settle(base.rate)
+    }
   }
 
   const dateThenMod = stripModifiers(stripDate(stripped))
   if (dateThenMod !== normalized && dateThenMod !== stripped) {
     const base = resolveUnscopedKey(index, dateThenMod, true)
-    if (base.rate) return base.rate
-    if (base.authoritative || base.matched) return null
+    if (base.rate || base.authoritative || base.matched) {
+      return settle(base.rate)
+    }
   }
 
   if (!normalized.endsWith("-preview")) {

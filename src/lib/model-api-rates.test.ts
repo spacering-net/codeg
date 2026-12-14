@@ -1013,6 +1013,60 @@ describe("harness modifiers, version punctuation, and preview fallbacks", () => 
     ).toBe(3.5)
   })
 
+  it("keeps a provider's own date-stripped listing over a reseller's literal dated id", () => {
+    const dated = buildRateIndex([
+      provider("deepseek", [
+        model({ id: "deepseek-v9-pro", cost_in: 0.66, cost_out: 1.98 }),
+      ]),
+      provider("router", [
+        model({
+          id: "deepseek/deepseek-v9-pro-20990101",
+          cost_in: 0.87,
+          cost_out: 1.78,
+        }),
+      ]),
+    ])
+    const rate = resolveRate(dated, "deepseek/deepseek-v9-pro-20990101")
+    expect(rate?.providerId).toBe("deepseek")
+    expect(rate?.input).toBe(0.66)
+  })
+
+  it("never lets a looser spelling hide a display name matched as spelled", () => {
+    const named = buildRateIndex([
+      // Resellers disagree on the hyphen respelling of the name below.
+      provider("reseller-1", [
+        model({ id: "acme-llama-3-3-70b", cost_in: 0.1, cost_out: 0.3 }),
+        model({ id: "acme-coder", cost_in: 1.1, cost_out: 2.2 }),
+      ]),
+      provider("reseller-2", [
+        model({ id: "acme-llama-3-3-70b", cost_in: 0.2, cost_out: 0.6 }),
+      ]),
+      provider("router", [
+        model({
+          id: "acme/llama-3.3-70b-instruct-x",
+          name: "Acme Llama 3.3 70B",
+          cost_in: 0.13,
+          cost_out: 0.39,
+        }),
+        // A distinct, cheaper product, not an effort setting of `acme-coder`.
+        model({
+          id: "acme/coder:low",
+          name: "Acme Coder Low",
+          cost_in: 0.14,
+          cost_out: 0.28,
+        }),
+        model({ id: "x-ai/grok-9.20", cost_in: 1.25, cost_out: 2.5 }),
+      ]),
+      provider("reseller-3", [
+        model({ id: "grok-9-20", cost_in: 1.42, cost_out: 2.83 }),
+      ]),
+    ])
+    expect(resolveRate(named, "Acme Llama 3.3 70B")?.input).toBe(0.13)
+    expect(resolveRate(named, "Acme Coder Low")?.input).toBe(0.14)
+    // `x-ai/grok-9.20` already lists `grok-9.20` as spelled.
+    expect(resolveRate(named, "grok-9.20")?.providerId).toBe("router")
+  })
+
   it("matches open-mistral models and mixed-case maker provider ids", () => {
     const mixed = buildRateIndex([
       provider("azure", [
