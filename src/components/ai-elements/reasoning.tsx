@@ -39,8 +39,10 @@ const remarkPlugins = [
   // Before remarkRewriteFileUriLinks, which reshapes a drive path's url.
   remarkRestoreWindowsPaths,
   remarkRewriteFileUriLinks,
-  remarkInlineCodeHttpLinks,
   remarkTrimCjkAutolinkTail,
+  // After remarkTrimCjkAutolinkTail: a url the backticks delimit is never
+  // trimmed like a bare autolink literal.
+  remarkInlineCodeHttpLinks,
   remarkReasoningBreaks,
 ]
 

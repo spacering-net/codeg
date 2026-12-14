@@ -234,6 +234,15 @@ export function MarkdownLink({
       title={href}
       onClick={handleClick}
       onAuxClick={kind === "web" ? handleAuxClick : undefined}
+      // A middle press over a button would start autoscroll (Windows/Linux
+      // Chromium); the link opens on the release instead.
+      onMouseDown={
+        kind === "web"
+          ? (event) => {
+              if (event.button === 1) event.preventDefault()
+            }
+          : undefined
+      }
       className={cn(
         "wrap-anywhere cursor-pointer appearance-none text-left font-medium text-primary underline",
         className

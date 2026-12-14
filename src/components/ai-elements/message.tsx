@@ -487,8 +487,10 @@ const remarkPlugins = [
   remarkRestoreWindowsPaths,
   remarkLocalImages,
   remarkRewriteFileUriLinks,
-  remarkInlineCodeHttpLinks,
   remarkTrimCjkAutolinkTail,
+  // After remarkTrimCjkAutolinkTail: a url the backticks delimit is never
+  // trimmed like a bare autolink literal.
+  remarkInlineCodeHttpLinks,
 ]
 
 // Streamdown's default rehype pipeline strips `codeg://` reference hrefs in

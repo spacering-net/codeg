@@ -176,6 +176,52 @@ describe("MessageResponse — inline-code HTTP(S) links (real Streamdown)", () =
     expect(container.querySelector('button[data-streamdown="link"]')).toBeNull()
   })
 
+  it("keeps a backtick-delimited URL whole across CJK punctuation", () => {
+    const wiki = "https://zh.wikipedia.org/wiki/北京（城市）"
+    const tail = "https://a.com/x）。y"
+    const { container } = render(
+      <MessageResponse>{`见 \`${wiki}\` 和 \`${tail}\``}</MessageResponse>
+    )
+
+    const links = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        'button[data-streamdown="link"][data-resource-kind="web"]'
+      )
+    )
+    expect(links.map((link) => link.textContent)).toEqual([wiki, tail])
+    expect(links[0]).toHaveAttribute("title", new URL(wiki).href)
+    expect(links[1]).toHaveAttribute("title", new URL(tail).href)
+  })
+
+  it("keeps a bare CJK-tailed autolink trimmed as before", () => {
+    const { container } = render(
+      <MessageResponse>
+        {"见 https://github.com/o/hap_api)。 和 `https://a.com/x`"}
+      </MessageResponse>
+    )
+
+    const links = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        'button[data-streamdown="link"][data-resource-kind="web"]'
+      )
+    )
+    expect(links.map((link) => link.textContent)).toEqual([
+      "https://github.com/o/hap_api",
+      "https://a.com/x",
+    ])
+  })
+
+  it("keeps the middle-button press from starting autoscroll", () => {
+    const { container } = render(
+      <MessageResponse>{"`https://example.com/a`"}</MessageResponse>
+    )
+    const link = container.querySelector<HTMLButtonElement>(
+      'button[data-streamdown="link"]'
+    )!
+    expect(fireEvent.mouseDown(link, { button: 1 })).toBe(false)
+    expect(fireEvent.mouseDown(link, { button: 0 })).toBe(true)
+  })
+
   it("also promotes inline-code HTTP(S) links inside ReasoningMarkdown", () => {
     const { container } = render(
       <ReasoningMarkdown>

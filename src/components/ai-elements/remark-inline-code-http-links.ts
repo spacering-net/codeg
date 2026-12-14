@@ -15,6 +15,7 @@ type MdastNodeLike = {
   url?: unknown
   value?: unknown
   children?: unknown
+  position?: unknown
 }
 
 const HTTP_PROTOCOL = /^https?:\/\//i
@@ -65,10 +66,17 @@ function walk(node: MdastNodeLike): void {
     if (child.type === "inlineCode" && typeof child.value === "string") {
       const url = extractInlineCodeHttpUrl(child.value)
       if (url !== null) {
+        // The link keeps the code span's source position. The backticks
+        // already delimit the url, so it must not be trimmed like a bare GFM
+        // autolink literal: `@streamdown/cjk` (run after every plugin on
+        // `remarkPlugins`) only cuts a link at CJK punctuation when its source
+        // span is exactly as long as its text, which the backticks make it
+        // never be. Without the position it would cut `…/北京（城市）` short.
         children[i] = {
           type: "link",
           url,
           children: [{ type: "text", value: url }],
+          position: child.position,
         }
         continue
       }
