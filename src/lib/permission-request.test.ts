@@ -544,3 +544,52 @@ describe("parsePermissionToolCall — several diff blocks for one file", () => {
     expect(parsed.deletions).toBe(2)
   })
 })
+
+describe("parsePermissionToolCall — pi select overflow fallback", () => {
+  // The Rust layer lifts pi's ctx.ui.select into the interactive question card
+  // whenever it can; one on the approval card means the ask overflowed
+  // (PI_SELECT_MAX_OPTIONS). The card must know to suppress the raw-JSON dump:
+  // the choices already render as buttons, and the dump above them is noise
+  // (observed live 2026-12-15: a 4-choice question + pi-ask's injected
+  // "Other" row arrived as 5 options).
+  const piSelectToolCall = {
+    toolCallId: "pi-ui-3ec4da0d-8e60-44da-beec-870b2044646a",
+    kind: "other",
+    status: "pending",
+    title: "落地路线：调研结论已出：推荐「BrowserSkill + DSH cua-mcp」",
+    rawInput: {
+      method: "select",
+      title: "落地路线：调研结论已出：推荐「BrowserSkill + DSH cua-mcp」",
+      options: [
+        "★ 两件套一次到位（推荐）",
+        "只装 BrowserSkill",
+        "先试 DSH CUA",
+        "暂不动手",
+        "✍️ 其他（提交后在对话里补充自定义答案）",
+      ],
+    },
+  }
+
+  it("flags the synthetic pi select tool call", () => {
+    const parsed = parsePermissionToolCall(piSelectToolCall)
+    expect(parsed.isPiSelect).toBe(true)
+  })
+
+  it("does not flag ordinary approval requests", () => {
+    const parsed = parsePermissionToolCall({
+      toolCallId: "tool-1",
+      kind: "execute",
+      title: "rm -rf /tmp/build",
+      rawInput: { command: "rm -rf /tmp/build" },
+    })
+    expect(parsed.isPiSelect).toBe(false)
+  })
+
+  it("does not flag a pi-ui tool call that is not a select", () => {
+    const parsed = parsePermissionToolCall({
+      ...piSelectToolCall,
+      rawInput: { method: "input", title: "api key" },
+    })
+    expect(parsed.isPiSelect).toBe(false)
+  })
+})

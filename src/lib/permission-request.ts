@@ -81,6 +81,20 @@ export interface ParsedPermissionToolCall {
    * `host` is someone else's. Null for every other request.
    */
   networkHost: string | null
+  /**
+   * pi's `ctx.ui.select` riding the generic permission path. The Rust layer
+   * lifts these into the interactive question card whenever it can, so one on
+   * the approval card means the ask exceeded what the card can render
+   * faithfully (option overflow past `PI_SELECT_MAX_OPTIONS`). The choices
+   * already render as buttons below; dumping the synthetic tool-call JSON
+   * (`toolCallId: "pi-ui-…", rawInput: {method: "select", …}`) above them is
+   * noise, so the card suppresses it (observed live 2026-12-15: a 4-choice
+   * question + pi-ask's injected "Other" row arrived here as 5 options).
+   *
+   * `pi-ui-` mirrors the Rust `PI_EXTENSION_UI_ID_PREFIX` (question.rs); keep
+   * the two in sync.
+   */
+  isPiSelect: boolean
   normalizedKind: string
   command: string | null
   cwd: string | null
@@ -1043,12 +1057,18 @@ export function parsePermissionToolCall(
       ? pickString(rawInputObj, ["host"])
       : null
 
+  const isPiSelect =
+    (pickString(toolCallObj, ["toolCallId", "tool_call_id"]) ?? "").startsWith(
+      "pi-ui-"
+    ) && pickString(rawInputObj, ["method"]) === "select"
+
   return {
     title,
     description,
     reason,
     defaultToNo,
     networkHost,
+    isPiSelect,
     normalizedKind,
     command,
     cwd,

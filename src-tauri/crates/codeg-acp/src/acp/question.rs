@@ -448,6 +448,17 @@ pub const PI_EXTENSION_UI_ID_PREFIX: &str = "pi-ui-";
 /// extension.
 const PI_CHOICE_OPTION_PREFIX: &str = "choice-";
 
+/// pi's `ctx.ui.select` carries no option-count limit of its own, and the
+/// pi-ask bridge injects one extra "✍️ Other" row on top of the model's
+/// choices — so an ordinary 4-choice question arrives as 5 and would trip the
+/// mcp-ask bounds below, degrading to the JSON-dumping approval card
+/// (observed live 2026-12-15). Use dedicated, wider bounds for the pi path:
+/// anything up to [`PI_SELECT_MAX_OPTIONS`] renders as the interactive card
+/// (the card scrolls), a single-choice select included; more than that keeps
+/// today's approval-card fallback, which lists every option as a button.
+const PI_SELECT_MIN_OPTIONS: usize = 1;
+const PI_SELECT_MAX_OPTIONS: usize = 8;
+
 /// pi's extension-UI `select` ask, lifted off a `session/request_permission`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiSelectAsk {
@@ -474,11 +485,12 @@ pub struct PiSelectAsk {
 ///
 /// Returns `None` — leaving the caller on the untouched permission path — for
 /// anything that does not fingerprint as pi's select, and for a select the card
-/// could not represent FAITHFULLY: more than [`MAX_OPTIONS`] choices (truncating
-/// would hide choices the user must be able to pick), fewer than
-/// [`MIN_OPTIONS`], or duplicate/blank labels (the label is the card's selection
-/// identity, so a duplicate would answer pi with the wrong index). Those keep
-/// today's approval card, which lists every option as its own button.
+/// could not represent FAITHFULLY: more than [`PI_SELECT_MAX_OPTIONS`] choices
+/// (truncating would hide choices the user must be able to pick), fewer than
+/// [`PI_SELECT_MIN_OPTIONS`], or duplicate/blank labels (the label is the
+/// card's selection identity, so a duplicate would answer pi with the wrong
+/// index). Those keep today's approval card, which lists every option as its
+/// own button.
 ///
 /// `options` is `(optionId, name)` in wire order.
 pub fn parse_pi_select_ask(tool_call: &Value, options: &[(String, String)]) -> Option<PiSelectAsk> {
@@ -503,7 +515,7 @@ pub fn parse_pi_select_ask(tool_call: &Value, options: &[(String, String)]) -> O
         .or_else(|| tool_call.get("title").and_then(|v| v.as_str()))
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&options.len()) {
+    if !(PI_SELECT_MIN_OPTIONS..=PI_SELECT_MAX_OPTIONS).contains(&options.len()) {
         return None;
     }
     let mut choices = Vec::with_capacity(options.len());
@@ -4100,8 +4112,17 @@ mod tests {
         };
         // More options than the card can show: truncating would HIDE choices the
         // user must be able to pick, so keep the approval card (which lists all).
-        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(MAX_OPTIONS + 1)).is_none());
-        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(MIN_OPTIONS - 1)).is_none());
+        // pi's own bounds are wider than the mcp-ask ones: the pi-ask bridge
+        // injects an "Other" row, so a 4-choice question arrives as 5 and must
+        // still render as the interactive card.
+        assert!(
+            parse_pi_select_ask(&pi_select_tool_call(), &opts(MAX_OPTIONS + 1)).is_some(),
+            "4 model choices + injected Other row = 5 must render as the card"
+        );
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MAX_OPTIONS)).is_some());
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MAX_OPTIONS + 1)).is_none());
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MIN_OPTIONS)).is_some());
+        assert!(parse_pi_select_ask(&pi_select_tool_call(), &opts(PI_SELECT_MIN_OPTIONS - 1)).is_none());
         // Duplicate labels: the label is the card's selection identity, so a
         // duplicate could answer pi with the wrong index.
         let dup = vec![
