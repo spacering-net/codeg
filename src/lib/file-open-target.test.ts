@@ -147,6 +147,19 @@ describe("findOwningFolder", () => {
     expect(findOwningFolder("/repo-sibling/a.ts", folders)).toBeNull()
   })
 
+  it("distinguishes folder roots that differ by a trailing space", () => {
+    const roots = [
+      { id: 1, path: "/repo" },
+      { id: 2, path: "/repo " },
+    ]
+    expect(findOwningFolder("/repo /src/a.ts", roots)).toEqual({
+      folderId: 2,
+      rootPath: "/repo ",
+      relPath: "src/a.ts",
+    })
+    expect(findOwningFolder("/repo/src/a.ts", roots)?.folderId).toBe(1)
+  })
+
   it("prefers the deepest containing root", () => {
     expect(
       findOwningFolder("/repo/packages/core/src/i.ts", folders)
@@ -225,6 +238,12 @@ describe("expandHomePath", () => {
     await expect(expandHomePath("~/.claude/plans/x.md")).resolves.toBe(
       "/Users/me/.claude/plans/x.md"
     )
+  })
+
+  it("preserves spaces in path components during home expansion", async () => {
+    getHomeDirectoryMock.mockResolvedValue("/Users/me")
+    await expect(expandHomePath("~/repo ")).resolves.toBe("/Users/me/repo ")
+    expect(isHomeRelativePath("~ ")).toBe(false)
   })
 
   it("is lazy for non-home paths", async () => {
