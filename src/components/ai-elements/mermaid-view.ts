@@ -39,9 +39,54 @@ export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom))
 }
 
-/** One zoom click: `direction` 1 zooms in, -1 zooms out. */
-export function stepZoom(zoom: number, direction: 1 | -1): number {
-  return clampZoom(direction > 0 ? zoom * ZOOM_FACTOR : zoom / ZOOM_FACTOR)
+/**
+ * Gaps between wheel events, in ms. Trackpad and momentum events stream one
+ * per frame (under `WHEEL_STREAM_GAP_MS` even with a dropped frame); a mouse
+ * notch turned on its own arrives `WHEEL_NOTCH_GAP_MS` or more after the last.
+ */
+export const WHEEL_STREAM_GAP_MS = 33
+export const WHEEL_NOTCH_GAP_MS = 150
+
+/** Least zoom an event arriving a full notch gap after the last applies. */
+export const WHEEL_MIN_STEP = 1.1
+
+/**
+ * Zoom multiplier for one `wheel` event, proportional to how far the wheel
+ * actually moved.
+ *
+ * A trackpad reports a two-finger swipe (or a pinch, which arrives as a wheel
+ * event with `ctrlKey` set) as dozens of events with a delta of a few pixels
+ * each, while a mouse notch is one event of ~100px. Stepping a whole
+ * `ZOOM_FACTOR` per event, whatever its size, therefore flung a trackpad
+ * gesture from one end of the zoom range to the other.
+ *
+ * The rates are d3-zoom's `defaultWheelDelta`: 2^(-deltaY * 0.002) per pixel,
+ * 20x that per line (Firefox's line mode), a full doubling per page, and 10x
+ * for a pinch, whose deltas are an order of magnitude smaller than a scroll's.
+ * One event is capped at a toolbar click, so a coarse or accelerated wheel
+ * notch never jumps further than the buttons do.
+ *
+ * `sinceLastMs` (time since the previous wheel event) sets a floor. WebKit on
+ * macOS reports a slow mouse notch as ~4px (0.1 line x 40px), which the pixel
+ * rate alone would turn into half a percent. Events in a per-frame stream get
+ * no floor, so a trackpad still zooms by distance; from there the floor grows
+ * with the gap up to `WHEEL_MIN_STEP`, so separate notches each zoom a visible
+ * step, with no cutoff at which a slightly faster hand suddenly stalls.
+ */
+export function wheelZoomFactor(
+  event: { deltaY: number; deltaMode: number; ctrlKey: boolean },
+  sinceLastMs = 0
+): number {
+  if (event.deltaY === 0 || !Number.isFinite(event.deltaY)) return 1
+  const perUnit =
+    event.deltaMode === 1 ? 0.05 : event.deltaMode === 2 ? 1 : 0.002
+  let exponent = -event.deltaY * perUnit * (event.ctrlKey ? 10 : 1)
+  const ramp =
+    (sinceLastMs - WHEEL_STREAM_GAP_MS) /
+    (WHEEL_NOTCH_GAP_MS - WHEEL_STREAM_GAP_MS)
+  const floor = Math.log2(WHEEL_MIN_STEP) * Math.min(1, Math.max(0, ramp))
+  if (Math.abs(exponent) < floor) exponent = Math.sign(exponent) * floor
+  return Math.min(ZOOM_FACTOR, Math.max(1 / ZOOM_FACTOR, 2 ** exponent))
 }
 
 /**
