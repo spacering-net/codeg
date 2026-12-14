@@ -805,6 +805,14 @@
     "selectLeftMcp": "Select an MCP on the left."
   },
   "AcpAgentSettings": {
+    "agentProxy": {
+      "enable": "Use an agent proxy",
+      "description": "Use this SOCKS5 proxy when enabled. Otherwise, use the global proxy.",
+      "showAddress": "Show proxy address",
+      "hideAddress": "Hide proxy address",
+      "loadError": "Could not load the agent proxy settings.",
+      "retry": "Retry"
+    },
     "title": "Agent SDK Management",
     "description": "Manage each agent's SDK connection, status, env vars, config and version checks.",
     "loadingAgents": "Loading agent list...",

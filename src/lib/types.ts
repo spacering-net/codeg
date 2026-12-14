@@ -7098,6 +7098,7 @@ export interface ConversationConnectionInfo {
 // ACP agent info returned by acp_list_agents
 export interface AcpAgentInfo {
   agent_type: AgentType
+  agent_proxy_capable?: boolean
   /**
    * Whether this agent has a codeg-known skill store — every built-in, and
    * custom agents that declared the shared `.agents/skills` store. Gates the
@@ -7694,6 +7695,11 @@ export interface SystemProxySettings {
   // that predates the setting (a remote workspace) never sends it.
   no_proxy?: string | null
 }
+
+export type AgentProxySettings = Pick<
+  SystemProxySettings,
+  "enabled" | "proxy_url"
+>
 
 export type AppLocale =
   | "en"

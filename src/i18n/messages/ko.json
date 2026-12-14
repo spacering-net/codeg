@@ -805,6 +805,14 @@
     "selectLeftMcp": "왼쪽에서 MCP를 선택하세요."
   },
   "AcpAgentSettings": {
+    "agentProxy": {
+      "enable": "에이전트 전용 프록시 사용",
+      "description": "켜면 이 SOCKS5 프록시를 사용하고, 끄면 전역 프록시를 사용합니다.",
+      "showAddress": "프록시 주소 표시",
+      "hideAddress": "프록시 주소 숨기기",
+      "loadError": "에이전트 프록시 설정을 불러오지 못했습니다.",
+      "retry": "다시 시도"
+    },
     "title": "Agent SDK 관리",
     "description": "각 Agent의 SDK 연결, 활성화 상태, 환경 변수, 구성, 버전 사전 점검을 관리합니다.",
     "loadingAgents": "에이전트 목록 불러오는 중...",

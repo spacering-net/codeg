@@ -102,6 +102,7 @@ flate2 = { version = "1" }
 futures = { version = "0.3" }
 http = { version = "1" }
 hyper = { version = "1" }
+hyper-util = { version = "0.1" }
 ignore = { version = "0.4" }
 include_dir = { version = "0.7" }
 junction = { version = "1" }
@@ -115,6 +116,7 @@ tauri = { version = "2.12", features = ["tray-icon", "devtools"] }
 tauri-plugin-global-shortcut = { version = "2" }
 tauri-plugin-notification = { version = "2" }
 tauri-plugin-opener = { version = "2" }
+tokio-socks = { version = "0.5" }
 tokio-util = { version = "0.7", features = ["io", "rt", "compat"] }
 toml = { version = "0.8" }
 zip = { version = "9" }

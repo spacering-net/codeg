@@ -805,6 +805,14 @@
     "selectLeftMcp": "左側でMCPを選択してください。"
   },
   "AcpAgentSettings": {
+    "agentProxy": {
+      "enable": "エージェント専用プロキシを使用",
+      "description": "有効時はこの SOCKS5 プロキシを使用し、無効時はグローバルプロキシを使用します。",
+      "showAddress": "プロキシアドレスを表示",
+      "hideAddress": "プロキシアドレスを非表示",
+      "loadError": "エージェントのプロキシ設定を読み込めませんでした。",
+      "retry": "再試行"
+    },
     "title": "Agent SDK 管理",
     "description": "各 Agent の SDK 接続、有効化状態、環境変数、設定、バージョン事前チェックを管理します。",
     "loadingAgents": "エージェント一覧を読み込み中...",

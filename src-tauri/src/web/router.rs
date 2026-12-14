@@ -1565,6 +1565,14 @@ pub fn build_router_with_srn(
             post(handlers::acp::acp_update_agent_env),
         )
         .route(
+            "/acp_get_agent_proxy",
+            post(handlers::acp::acp_get_agent_proxy),
+        )
+        .route(
+            "/acp_update_agent_proxy",
+            post(handlers::acp::acp_update_agent_proxy),
+        )
+        .route(
             "/acp_update_agent_config",
             post(handlers::acp::acp_update_agent_config),
         )

@@ -649,6 +649,7 @@ pub(crate) fn merge_from(
         let index = i32::try_from(index).unwrap_or(i32::MAX);
         agents.push(AcpAgentInfo {
             agent_type,
+            agent_proxy_capable: false,
             skills_capable: false,
             registry_id: id,
             registry_version: declared.version.clone(),
