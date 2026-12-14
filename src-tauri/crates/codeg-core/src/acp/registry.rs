@@ -4195,11 +4195,11 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     files); 0.117.1 refuses all four and keeps one. codeg ends
             //     such a turn as any rejected prompt, with the adapter's words.
             //     The transcript watcher armed its `/clear` rollover hunt when
-            //     the prompt went out (`PromptLedger::record_prompt_blocks`);
-            //     a refused prompt now takes it back
-            //     (`withdraw_clear_request`), which would otherwise stay open
-            //     for its whole window and adopt another conversation's
-            //     `/clear` in the same folder as this session's.
+            //     the prompt went out; it now arms once the agent has taken
+            //     the prompt (`PromptLedger::record_prompt`,
+            //     `arm_clear_request`), so a refused `/clear` leaves no hunt
+            //     open for its window to adopt another conversation's `/clear`
+            //     in the same folder as this session's.
             //   * #1825 drops the plan approval's clear-context rows
             //     (`exit-plan-clear-*`) even with `showClearContextOnPlanAccept`
             //     on, for the same reason (the (dd) truncation). Measured with
@@ -4220,7 +4220,12 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     authenticate. API Error: 403 Attention Required! |
             //     Cloudflare"} on the prompt's response, which codeg's failure
             //     table, banner and retry action already read. A revoked
-            //     OAuth token's 403 stays a sign-out.
+            //     OAuth token's 403 stays a sign-out. A delegation child whose
+            //     turn ends like this (as a used-up window or an overloaded API
+            //     already did) used to resolve as an empty success; it now
+            //     fails with the record's title (`SessionState::last_turn_error`
+            //     → `lifecycle::child_turn_outcome`), where 0.117.0's 403 gave
+            //     `child_auth_required`.
             //   * #1821 names, in a `-32003`, the full window of the rejected
             //     pool that resets last. codeg declares AIR session failures,
             //     so its turn ends `end_turn` with the `sessionFailure` instead

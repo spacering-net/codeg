@@ -17527,9 +17527,9 @@ async fn run_conversation_loop(
                 // foreground/out-of-turn classifier BEFORE the blocks are
                 // consumed: the transcript record this prompt becomes must
                 // classify as wire-rendered foreground, not overlay. A `/clear`
-                // also arms the watcher's rollover hunt, taken back below if
-                // the agent refuses the prompt.
-                let clear_request = prompt_ledger.record_prompt_blocks(&blocks);
+                // arms the watcher's rollover hunt only once the agent has
+                // taken the prompt (below).
+                let clear_request = prompt_ledger.record_prompt(&blocks);
                 // Establishment is over the moment the user speaks: from here a
                 // config push is attributable to the prompt (`/model` typed in
                 // chat is one), so codeg stops arbitrating and the agent owns
@@ -18232,12 +18232,12 @@ async fn run_conversation_loop(
                                 // Answered: no other Kimi turn is left running.
                                 kimi_turn_tail = false;
                             }
-                            // The agent refused the prompt itself, so a
-                            // `/clear` in it never ran and starts no
-                            // successor transcript (claude-agent-acp 0.117.1
-                            // refuses every typed `/clear`, #1824).
-                            if prompt_result.as_ref().is_err_and(|e| !lost_the_connection(e)) {
-                                prompt_ledger.withdraw_clear_request(clear_request);
+                            // Only a prompt the agent took can have run a
+                            // `/clear` and started a successor transcript;
+                            // claude-agent-acp 0.117.1 refuses a typed one
+                            // (#1824).
+                            if prompt_result.is_ok() {
+                                prompt_ledger.arm_clear_request(clear_request);
                             }
                             let prompt_result = mid_turn.turn_result(prompt_result);
                             // A rejected prompt is a TURN failure, not a dead
