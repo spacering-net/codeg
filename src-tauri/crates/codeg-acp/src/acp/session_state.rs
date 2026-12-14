@@ -837,6 +837,16 @@ pub struct SessionState {
     /// `last_assistant_text`.
     pub last_turn_progress: Option<DelegationProgress>,
 
+    /// The just-completed turn's failure, in the agent's words: the
+    /// `LiveMessage::turn_error` a terminal `SessionFailure` set while it ran,
+    /// captured at TurnComplete beside `last_assistant_text`. An adapter that
+    /// reports a failed turn this way still ends it `end_turn` (claude-agent-acp
+    /// for a used-up window, an overloaded API, and from 0.117.1 a 403), so the
+    /// lifecycle subscriber reads this to resolve a delegation child as failed
+    /// rather than as an empty success. Backend-internal, like
+    /// `last_assistant_text`.
+    pub last_turn_error: Option<String>,
+
     /// The in-flight user prompt for the current turn, captured from
     /// `AcpEvent::UserMessage` and cleared on `TurnComplete` (alongside
     /// `live_message`). Carried on `to_snapshot()` so a client attaching
@@ -1145,6 +1155,7 @@ impl SessionState {
             last_assistant_text: None,
             last_turn_completed_at: None,
             last_turn_progress: None,
+            last_turn_error: None,
             pending_user_message: None,
             pending_user_message_started_at: None,
             turn_in_flight: false,
@@ -1799,6 +1810,8 @@ impl SessionState {
                 if self.turn_in_flight || self.live_message.is_some() {
                     self.last_assistant_text = None;
                     self.last_turn_progress = self.turn_progress();
+                    self.last_turn_error =
+                        self.live_message.as_ref().and_then(|live| live.turn_error.clone());
                     self.last_turn_completed_at = Some(Utc::now());
                 }
                 if let Some(live) = self.live_message.as_ref() {
@@ -4034,6 +4047,52 @@ mod tests {
         s.apply_event(&text("Let me look.Not eligible.\n\nSources: x"));
         s.apply_event(&failure("a:3", true));
         assert_eq!(texts(&s), vec!["Let me look.\n\nSources: x".to_string()]);
+    }
+
+    /// The failure a terminal record told during the turn outlives its
+    /// `TurnComplete` beside the turn's answer, for the lifecycle subscriber
+    /// to resolve a delegation child as failed (claude-agent-acp ends such a
+    /// turn `end_turn`). The next turn that ends cleanly drops it.
+    #[test]
+    fn a_turns_terminal_failure_is_kept_at_turn_complete() {
+        let failure = |id: &str, severity: &str| AcpEvent::SessionFailure {
+            record: SessionFailureRecord {
+                id: id.into(),
+                revision: 1,
+                category: "service".into(),
+                severity: severity.into(),
+                title: "Failed to authenticate. API Error: 403".into(),
+                details: None,
+                actions: vec!["retry".into()],
+                resolved: false,
+                echoed_in_reply: false,
+            },
+        };
+        let turn_complete = || AcpEvent::TurnComplete {
+            origin: Default::default(),
+            session_id: "s".into(),
+            stop_reason: "end_turn".into(),
+            agent_type: "claude_code".into(),
+        };
+        let mut s = fresh_state();
+        s.turn_in_flight = true;
+        s.apply_event(&failure("t1:error", "error"));
+        s.apply_event(&turn_complete());
+        assert_eq!(
+            s.last_turn_error.as_deref(),
+            Some("Failed to authenticate. API Error: 403")
+        );
+
+        // A retry warning is no failure of the turn.
+        s.turn_in_flight = true;
+        s.apply_event(&AcpEvent::ContentDelta {
+            text: "fine".into(),
+            parent_tool_use_id: None,
+        });
+        s.apply_event(&failure("t2:retry", "warning"));
+        s.apply_event(&turn_complete());
+        assert_eq!(s.last_turn_error, None);
+        assert_eq!(s.last_assistant_text.as_deref(), Some("fine"));
     }
 
     /// A transient failure Antigravity is about to be asked to continue past

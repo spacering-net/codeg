@@ -4176,9 +4176,78 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             //     #1807 and #1788 settle the auth status codeg only logs; the
             //     `v1` fixes (#1773–#1776) are the adapter's own command and
             //     tool bookkeeping.
+            //
+            // 0.117.1 (2026-12-11) keeps the Claude Agent SDK 0.3.341 (Claude
+            // Code 2.1.341), ACP SDK 2.14.0 and `engines.node` ">=22"; only the
+            // adapter's own code moves. Measured over stdio with codeg's client
+            // capabilities against a local fake Anthropic API, 0.117.0 and
+            // 0.117.1 side by side:
+            //   * #1824 refuses a typed `/clear` (and its aliases `/reset` and
+            //     `/new`) with `-32600` ("/clear would start a new conversation
+            //     that this session can't follow. Start a new session to clear
+            //     the context."), as the prompt's answer, with nothing sent to
+            //     Claude Code: Claude Code starts the new conversation in a new
+            //     transcript that a `session/load` of the ACP id never finds.
+            //     Only the message's last block counts, case-sensitive, no
+            //     leading space; a user's own `clear`/`new` command still runs.
+            //     Measured: 0.117.0 started a new transcript for each of
+            //     `/clear`, `/reset`, `/new later` and `[hi, /clear]` (five
+            //     files); 0.117.1 refuses all four and keeps one. codeg ends
+            //     such a turn as any rejected prompt, with the adapter's words.
+            //     The transcript watcher armed its `/clear` rollover hunt when
+            //     the prompt went out; it now arms once the agent has taken
+            //     the prompt (`PromptLedger::record_prompt`,
+            //     `arm_clear_request`), so a refused `/clear` leaves no hunt
+            //     open for its window to adopt another conversation's `/clear`
+            //     in the same folder as this session's.
+            //   * #1825 drops the plan approval's clear-context rows
+            //     (`exit-plan-clear-*`) even with `showClearContextOnPlanAccept`
+            //     on, for the same reason (the (dd) truncation). Measured with
+            //     the setting on: 0.117.0 offers `exit-plan-default`,
+            //     `exit-plan-clear-auto`, `exit-plan-auto`, `exit-plan-bypass`,
+            //     `reject`; 0.117.1 the same without `exit-plan-clear-auto`.
+            //     The `_session/rewind` refusal `clearedContext` goes with it.
+            //     codeg keeps `connection::clear_context_plan_option` and the
+            //     Remote Control handling behind it for an older adapter on
+            //     PATH; with 0.117.1 it never fires.
+            //   * #1818 reads a 403 as a refused request, not a sign-out.
+            //     Measured with every request answered by a Cloudflare 403
+            //     page: 0.117.0 rejected the prompt `authRequired` (codeg's
+            //     "sign in again" turn and its sign-in action), and the next
+            //     prompt the same; 0.117.1 ends the turn `end_turn` with a
+            //     `sessionFailure` {category `service`, severity `error`,
+            //     reason `forbidden`, actions [`retry`], title "Failed to
+            //     authenticate. API Error: 403 Attention Required! |
+            //     Cloudflare"} on the prompt's response, which codeg's failure
+            //     table, banner and retry action already read. A revoked
+            //     OAuth token's 403 stays a sign-out. A delegation child whose
+            //     turn ends like this (as a used-up window or an overloaded API
+            //     already did) used to resolve as an empty success; it now
+            //     fails with the record's title (`SessionState::last_turn_error`
+            //     → `lifecycle::child_turn_outcome`), where 0.117.0's 403 gave
+            //     `child_auth_required`.
+            //   * #1821 names, in a `-32003`, the full window of the rejected
+            //     pool that resets last. codeg declares AIR session failures,
+            //     so its turn ends `end_turn` with the `sessionFailure` instead
+            //     and the `-32003` never reaches it. What does: the usage read
+            //     a rejected `rate_limit_event` starts is now awaited before the
+            //     turn's result, so the `quota/status_update` it brings arrives
+            //     before the turn ends (it raced the end before);
+            //     `usage_limits::observe_claude_quota` takes it either way.
+            //   * #1816 shows the effort level Claude Code applies
+            //     (`get_settings` `applied.effort`) where the settings files
+            //     name one it ignores (a user-settings top-level
+            //     `effortLevel`). Through the gateway with `{"effortLevel":
+            //     "high"}` both versions show `high`; codeg lists the value the
+            //     adapter sends and replays a saved pick, so nothing changes.
+            //   * #1755 starts a fork of a live session in the source's current
+            //     mode instead of the transcript's (the last prompt's). codeg
+            //     already restores the parent's mode on the fork
+            //     (`ForkExitInfo::inherited_mode_id`), now a no-op where it
+            //     matches.
             distribution: AgentDistribution::Npx {
-                version: "0.117.0",
-                package: "@agentclientprotocol/claude-agent-acp@0.117.0",
+                version: "0.117.1",
+                package: "@agentclientprotocol/claude-agent-acp@0.117.1",
                 cmd: "claude-agent-acp",
                 args: &[],
                 env: &[],
@@ -12706,8 +12775,8 @@ mod tests {
     fn registry_pins_current_acp_agent_versions() {
         assert_npx_version(
             AgentType::ClaudeCode,
-            "0.117.0",
-            "@agentclientprotocol/claude-agent-acp@0.117.0",
+            "0.117.1",
+            "@agentclientprotocol/claude-agent-acp@0.117.1",
             Some("22.0.0"),
         );
         assert_npx_version(
