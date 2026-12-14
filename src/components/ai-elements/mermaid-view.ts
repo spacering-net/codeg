@@ -40,13 +40,14 @@ export function clampZoom(zoom: number): number {
 }
 
 /**
- * A wheel event arriving this long after the previous one starts a new
- * gesture (see `wheelZoomFactor`). Trackpad and momentum events stream a few
- * milliseconds apart; a mouse notch turned on its own is well past this.
+ * Gaps between wheel events, in ms. Trackpad and momentum events stream one
+ * per frame (under `WHEEL_STREAM_GAP_MS` even with a dropped frame); a mouse
+ * notch turned on its own arrives `WHEEL_NOTCH_GAP_MS` or more after the last.
  */
-export const WHEEL_GESTURE_GAP_MS = 200
+export const WHEEL_STREAM_GAP_MS = 33
+export const WHEEL_NOTCH_GAP_MS = 150
 
-/** Least zoom the first event of a wheel gesture applies. */
+/** Least zoom an event arriving a full notch gap after the last applies. */
 export const WHEEL_MIN_STEP = 1.1
 
 /**
@@ -65,23 +66,26 @@ export const WHEEL_MIN_STEP = 1.1
  * One event is capped at a toolbar click, so a coarse or accelerated wheel
  * notch never jumps further than the buttons do.
  *
- * `startsGesture` floors the first event of a gesture at `WHEEL_MIN_STEP`.
- * WebKit on macOS reports a slow mouse notch as ~4px (0.1 line x 40px), which
- * the pixel rate alone would turn into half a percent; the floor keeps a
- * notch a visible step while a trackpad's stream still zooms by distance.
+ * `sinceLastMs` (time since the previous wheel event) sets a floor. WebKit on
+ * macOS reports a slow mouse notch as ~4px (0.1 line x 40px), which the pixel
+ * rate alone would turn into half a percent. Events in a per-frame stream get
+ * no floor, so a trackpad still zooms by distance; from there the floor grows
+ * with the gap up to `WHEEL_MIN_STEP`, so separate notches each zoom a visible
+ * step, with no cutoff at which a slightly faster hand suddenly stalls.
  */
 export function wheelZoomFactor(
   event: { deltaY: number; deltaMode: number; ctrlKey: boolean },
-  startsGesture = false
+  sinceLastMs = 0
 ): number {
   if (event.deltaY === 0 || !Number.isFinite(event.deltaY)) return 1
   const perUnit =
     event.deltaMode === 1 ? 0.05 : event.deltaMode === 2 ? 1 : 0.002
   let exponent = -event.deltaY * perUnit * (event.ctrlKey ? 10 : 1)
-  if (startsGesture) {
-    const floor = Math.log2(WHEEL_MIN_STEP)
-    if (Math.abs(exponent) < floor) exponent = Math.sign(exponent) * floor
-  }
+  const ramp =
+    (sinceLastMs - WHEEL_STREAM_GAP_MS) /
+    (WHEEL_NOTCH_GAP_MS - WHEEL_STREAM_GAP_MS)
+  const floor = Math.log2(WHEEL_MIN_STEP) * Math.min(1, Math.max(0, ramp))
+  if (Math.abs(exponent) < floor) exponent = Math.sign(exponent) * floor
   return Math.min(ZOOM_FACTOR, Math.max(1 / ZOOM_FACTOR, 2 ** exponent))
 }
 

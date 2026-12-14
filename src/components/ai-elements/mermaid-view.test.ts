@@ -40,8 +40,12 @@ describe("clampZoom", () => {
 })
 
 describe("wheelZoomFactor", () => {
-  const wheel = (deltaY: number, deltaMode = 0, ctrlKey = false) =>
-    wheelZoomFactor({ deltaY, deltaMode, ctrlKey })
+  const wheel = (
+    deltaY: number,
+    deltaMode = 0,
+    ctrlKey = false,
+    sinceLastMs = 0
+  ) => wheelZoomFactor({ deltaY, deltaMode, ctrlKey }, sinceLastMs)
 
   it("zooms in on a wheel up and out on a wheel down, symmetrically", () => {
     expect(wheel(-100)).toBeGreaterThan(1)
@@ -59,12 +63,16 @@ describe("wheelZoomFactor", () => {
   })
 
   it("keeps a trackpad swipe inside the zoom range (#1479)", () => {
-    // ~40 events of a few pixels each is one ordinary two-finger swipe. It
-    // used to be 40 full steps, i.e. 1.25^40 — min to max several times over.
+    // ~40 events of a few pixels, one per frame, is one ordinary two-finger
+    // swipe. It used to be 40 full steps: 1.25^40, min to max several times.
     let zoom = 1
-    for (let i = 0; i < 40; i++) zoom = clampZoom(zoom * wheel(-4))
+    let gap = Number.POSITIVE_INFINITY
+    for (let i = 0; i < 40; i++) {
+      zoom = clampZoom(zoom * wheel(-4, 0, false, gap))
+      gap = 16
+    }
     expect(zoom).toBeGreaterThan(1.1)
-    expect(zoom).toBeLessThan(2)
+    expect(zoom).toBeLessThan(1.5)
   })
 
   it("never jumps further than a toolbar click in one event", () => {
@@ -88,24 +96,31 @@ describe("wheelZoomFactor", () => {
   it("ignores a zero or non-finite delta", () => {
     expect(wheel(0)).toBe(1)
     expect(wheel(Number.NaN)).toBe(1)
-    expect(
-      wheelZoomFactor({ deltaY: 0, deltaMode: 0, ctrlKey: false }, true)
-    ).toBe(1)
+    expect(wheel(0, 0, false, Number.POSITIVE_INFINITY)).toBe(1)
   })
 
-  it("floors the first event of a gesture so a slow mouse notch still zooms", () => {
+  it("gives separate mouse notches a visible step", () => {
     // WebKit reports a slow mouse notch on macOS as ~4px.
-    const notch = { deltaY: -4, deltaMode: 0, ctrlKey: false }
-    expect(wheelZoomFactor(notch, true)).toBeCloseTo(WHEEL_MIN_STEP)
-    expect(wheelZoomFactor({ ...notch, deltaY: 4 }, true)).toBeCloseTo(
-      1 / WHEEL_MIN_STEP
+    const notches = (gapMs: number) => {
+      let zoom = 1
+      for (let i = 0; i < 10; i++)
+        zoom = clampZoom(zoom * wheel(-4, 0, false, gapMs))
+      return zoom
+    }
+    expect(wheel(-4, 0, false, Number.POSITIVE_INFINITY)).toBeCloseTo(
+      WHEEL_MIN_STEP
     )
-    // The rest of the gesture zooms by distance only.
-    expect(wheelZoomFactor(notch, false)).toBeLessThan(1.01)
-    // A big first event is not held back by the floor.
-    expect(wheelZoomFactor({ ...notch, deltaY: -300 }, true)).toBeCloseTo(
-      ZOOM_FACTOR
-    )
+    expect(wheel(4, 0, false, 1000)).toBeCloseTo(1 / WHEEL_MIN_STEP)
+    expect(notches(150)).toBeCloseTo(WHEEL_MIN_STEP ** 10)
+    expect(notches(250)).toBeCloseTo(WHEEL_MIN_STEP ** 10)
+    // Faster notches still zoom, with no cutoff where they suddenly stall.
+    expect(notches(100)).toBeGreaterThan(1.5)
+    expect(notches(149)).toBeCloseTo(notches(150), 1)
+    // A per-frame stream gets no floor and zooms by distance only.
+    expect(wheel(-4, 0, false, 16)).toBeCloseTo(wheel(-4))
+    expect(wheel(-4, 0, false, 16)).toBeLessThan(1.01)
+    // A big event is not held back by the floor.
+    expect(wheel(-300, 0, false, 1000)).toBeCloseTo(ZOOM_FACTOR)
   })
 })
 

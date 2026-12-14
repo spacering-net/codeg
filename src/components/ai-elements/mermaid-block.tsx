@@ -61,7 +61,6 @@ import {
   parseSvgSize,
   plantUmlSourceFromPre,
   stripSvgMaxWidth,
-  WHEEL_GESTURE_GAP_MS,
   wheelZoomFactor,
   ZOOM_FACTOR,
   zoomAroundPoint,
@@ -360,14 +359,16 @@ function useViewportController(
     if (!element) return
     let lastWheelAt = Number.NEGATIVE_INFINITY
     const onWheel = (event: WheelEvent) => {
+      // Before the early return: a sideways event still belongs to the
+      // stream, and must not make the next vertical one look like a notch.
+      const sinceLastMs = event.timeStamp - lastWheelAt
+      lastWheelAt = event.timeStamp
       if (event.deltaY === 0) return
       // Non-passive listener: React's `onWheel` cannot preventDefault, and
       // without that the transcript scrolls out from under the zoom.
       event.preventDefault()
-      const startsGesture = event.timeStamp - lastWheelAt > WHEEL_GESTURE_GAP_MS
-      lastWheelAt = event.timeStamp
       const rect = element.getBoundingClientRect()
-      applyZoom(wheelZoomFactor(event, startsGesture), {
+      applyZoom(wheelZoomFactor(event, sinceLastMs), {
         x: event.clientX - rect.left,
         y: event.clientY - rect.top,
       })
