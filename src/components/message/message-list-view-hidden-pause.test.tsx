@@ -471,12 +471,23 @@ describe("hidden transcript pause", () => {
     // Spinners are stopped with `animation-name: none` (not `paused`) so
     // hidden tabs drop Chromium's visibility:hidden main-thread fallback AND
     // restart cleanly on the shared phase when re-stamped on reveal.
-    const spinStart = css.indexOf(
-      ".conversation-tab-hidden :is(.animate-spin, .motion-spin, .motion-spin-small)"
-    )
-    expect(spinStart).toBeGreaterThan(-1)
-    const spinRule = css.slice(spinStart, css.indexOf("}", spinStart) + 1)
-    expect(spinRule).toContain("animation-name: none !important;")
+    const stopDecl = css.indexOf("animation-name: none !important;")
+    expect(stopDecl).toBeGreaterThan(-1)
+    const spinSelector = css
+      .slice(css.lastIndexOf("}", stopDecl) + 1, stopDecl)
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+    expect(spinSelector).toContain(".conversation-tab-hidden")
+    // Every class a phase-stamped spinner turns with (SyncedSpinner,
+    // RailIcon / TurningRing, WorkPill): one left running while hidden would
+    // be shifted off its turn by the reveal re-stamp.
+    for (const cls of [
+      ".animate-spin",
+      ".motion-safe\\:animate-spin",
+      ".motion-spin",
+      ".motion-spin-small",
+    ]) {
+      expect(spinSelector).toContain(cls)
+    }
     // A hidden window renders nothing anyway: nothing app-wide is paused.
     expect(css).not.toContain("data-window-hidden")
     // Must never blanket-pause or blanket-stop every element under

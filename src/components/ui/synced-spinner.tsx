@@ -14,7 +14,9 @@ import {
 } from "@/lib/motion/synced-spin"
 import { cn } from "@/lib/utils"
 
-const EXPLICIT_SIZE_RE = /\b(?:size|w|h)-/
+// A size utility of its own (`size-3.5`, `sm:h-4`), not `max-w-*` / `min-h-*`
+// or one aimed at a descendant (`[&_svg]:size-4`).
+const EXPLICIT_SIZE_RE = /(?:^|\s)(?:[\w-]+:)*(?:size|w|h)-/
 
 export function SyncedSpinner({
   small,

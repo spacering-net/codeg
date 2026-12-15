@@ -3168,8 +3168,17 @@
    and ensures the browser creates a fresh CSSAnimation on tab reveal, where
    `useSyncedSpinRef`, `RailIcon`, and `TurningRing` re-stamp `animationDelay`
    on the `OverlayHostHiddenProvider` `hidden: true -> false` edge so revealed
-   spinners stay locked to the shared screen phase. */
-.conversation-tab-hidden :is(.animate-spin, .motion-spin, .motion-spin-small) {
+   spinners stay locked to the shared screen phase.
+   Every element those hooks stamp must match a class listed here: one left
+   running while hidden would have its live turn shifted by the reveal
+   re-stamp (`WorkPill` turns with `motion-safe:animate-spin`). */
+.conversation-tab-hidden
+  :is(
+    .animate-spin,
+    .motion-safe\:animate-spin,
+    .motion-spin,
+    .motion-spin-small
+  ) {
   animation-name: none !important;
 }
 
@@ -5750,7 +5759,7 @@ button.pa-choice:enabled:not(.pa-choice-chosen):hover {
 }
 
 /* Spinners on one phase across the screen: each mounts with
-   `animation-delay: -(now mod period)` (`useSyncedSpin`, `SyncedSpinner`),
+   `animation-delay: -(now mod period)` (`useSyncedSpinRef`, `SyncedSpinner`),
    so every one is at the same angle. */
 .motion-spin {
   animation: motion-spin var(--motion-spin) linear infinite;

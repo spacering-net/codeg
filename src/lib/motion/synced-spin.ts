@@ -7,13 +7,7 @@
  * clock then keeps them together.
  */
 
-import {
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react"
+import { useCallback, useLayoutEffect, useRef } from "react"
 
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 
@@ -30,15 +24,6 @@ export function syncedDelay(
 ): string {
   const period = Math.max(1, Math.round(periodMs))
   return `-${((now % period) + period) % period}ms`
-}
-
-/** The style that puts a loop of `periodMs` on the shared phase, fixed at
- *  mount. */
-export function useSyncedSpin(periodMs: number = SPIN_MS): CSSProperties {
-  const [style] = useState<CSSProperties>(() => ({
-    animationDelay: syncedDelay(periodMs),
-  }))
-  return style
 }
 
 /**
