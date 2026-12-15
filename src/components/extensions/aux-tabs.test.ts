@@ -209,11 +209,15 @@ describe("useExtensionAuxTabs", () => {
     const present = new Set([BOARD])
     expect(resolveAuxTabView(BOARD, 1, false, present)).toEqual({
       showFolderTabs: true,
+      showChatTabs: false,
+      filesDisabled: false,
       effectiveTab: BOARD,
     })
     // Its extension went away (disabled, reloading, uninstalled).
     expect(resolveAuxTabView(BOARD, 1, false, new Set())).toEqual({
       showFolderTabs: true,
+      showChatTabs: false,
+      filesDisabled: false,
       effectiveTab: "session_details",
     })
     // Built-in tabs are not affected by which extensions are present.
@@ -231,7 +235,7 @@ describe("useExtensionAuxTabs", () => {
       const builtIn = resolveAuxTabView("issues", folderId, chatMode, present)
       const own = resolveAuxTabView(BOARD, folderId, chatMode, present)
       expect(own).toEqual(builtIn)
-      expect(own).toEqual({
+      expect(own).toMatchObject({
         showFolderTabs: false,
         effectiveTab: "session_details",
       })

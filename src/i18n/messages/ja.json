@@ -2755,7 +2755,8 @@
       "noFolderHint": "フォルダを開くとここに表示されます",
       "openFullPage": "フルページで開く",
       "back": "戻る",
-      "noAutomations": "このプロジェクトにはまだオートメーションがありません"
+      "noAutomations": "このプロジェクトにはまだオートメーションがありません",
+      "chatFilesUnavailable": "最初のメッセージを送信するとファイルを表示できます"
     },
     "windowControls": {
       "minimizeWindow": "ウィンドウを最小化",

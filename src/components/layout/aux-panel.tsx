@@ -118,44 +118,76 @@ const AUX_PANEL_TAB_COUNT = AUX_PANEL_TABS.length
 /** What the tab switchers list while the folder tabs are hidden. */
 const SESSION_DETAILS_ONLY: AuxTabOrder = ["session_details"]
 
+/** The tabs a chat conversation offers: its details, and the files of its
+ *  own (hidden) folder. */
+const CHAT_TABS: ReadonlySet<AuxTabKey> = new Set<AuxTabKey>([
+  "session_details",
+  "file_tree",
+])
+
 const NO_EXTENSION_TABS: ReadonlySet<string> = new Set()
+
+const NO_DISABLED_TABS: ReadonlyMap<AuxTabKey, string> = new Map()
 
 /**
  * Decide which aux-panel tabs are available and which to actually show.
  *
  * The folder-scoped tabs (files/changes/commits, and the project's automations,
  * tasks, issues and pull requests) only make sense with a real folder
- * workspace open, so chat sessions and the folderless state collapse to just
- * the Session Details tab. The extensions' tabs follow the same rule (plan
- * deltas D53). `effectiveTab` keeps the rendered selection valid even when the
- * stored `activeTab` is a now-hidden folder tab, or an extension tab whose
- * extension is gone (`extensionTabs` lists the ones contributed now),
- * avoiding a one-frame flash before the reconciling effect corrects the
- * stored value.
+ * workspace open. A chat conversation offers Session Details and the Files
+ * tab over its hidden chat folder (`activeFolderId`); an unsent chat draft
+ * has no folder yet, so its Files tab is listed but disabled. The folderless
+ * state has only Session Details. The extensions' tabs follow the folder tabs (plan deltas D53).
+ * `effectiveTab` keeps the rendered selection valid even when the stored
+ * `activeTab` is a now-hidden tab, or an extension tab whose extension is
+ * gone (`extensionTabs` lists the ones contributed now), avoiding a
+ * one-frame flash before the reconciling effect corrects the stored value.
  */
 export function resolveAuxTabView(
   activeTab: AuxTabKey,
   activeFolderId: number | null,
   isChatMode: boolean,
   extensionTabs: ReadonlySet<string> = NO_EXTENSION_TABS
-): { showFolderTabs: boolean; effectiveTab: AuxTabKey } {
+): {
+  showFolderTabs: boolean
+  showChatTabs: boolean
+  filesDisabled: boolean
+  effectiveTab: AuxTabKey
+} {
   const showFolderTabs = activeFolderId != null && !isChatMode
-  const available = isAuxPanelTab(activeTab) || extensionTabs.has(activeTab)
+  const showChatTabs = isChatMode
+  const filesDisabled = isChatMode && activeFolderId == null
+  const available = showFolderTabs
+    ? isAuxPanelTab(activeTab) || extensionTabs.has(activeTab)
+    : showChatTabs &&
+      CHAT_TABS.has(activeTab) &&
+      !(filesDisabled && activeTab === "file_tree")
   return {
     showFolderTabs,
-    effectiveTab: showFolderTabs && available ? activeTab : "session_details",
+    showChatTabs,
+    filesDisabled,
+    effectiveTab: available ? activeTab : "session_details",
   }
 }
 
 export function AuxPanel() {
   const t = useTranslations("Folder.auxPanel.tabs")
   const tDetails = useTranslations("Folder.sessionDetails")
+  const tAux = useTranslations("Folder.auxPanel")
   const tAutomations = useTranslations("Automations")
   const tTasks = useTranslations("Tasks")
   const tForge = useTranslations("Forge")
   const { isOpen, activeTab, setActiveTab, setOpen } = useAuxPanelContext()
-  const { activeFolderId } = useActiveFolder()
+  const { activeFolderId, activeFolder } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
+  // In chat mode only the conversation's own hidden chat folder counts: an
+  // unsent chat draft has none yet (its tab's folder id is 0, a folder that
+  // doesn't exist), so its Files tab stays disabled.
+  const viewFolderId = isChatMode
+    ? activeFolder?.kind === "chat"
+      ? activeFolder.id
+      : null
+    : activeFolderId
   const isMobile = useIsMobile()
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
@@ -179,12 +211,8 @@ export function AuxPanel() {
     () => new Set<string>(isLazyTab(activeTab) ? [activeTab] : [])
   )
 
-  const { showFolderTabs, effectiveTab } = resolveAuxTabView(
-    activeTab,
-    activeFolderId,
-    isChatMode,
-    extensionTabSet
-  )
+  const { showFolderTabs, showChatTabs, filesDisabled, effectiveTab } =
+    resolveAuxTabView(activeTab, viewFolderId, isChatMode, extensionTabSet)
   // GitLab calls them merge requests, GitHub and Gitea pull requests: the tab
   // is named for the forge the project's remote is on, as the repository
   // panel's own switcher is. Looked up only while the tab is on the rail.
@@ -198,8 +226,8 @@ export function AuxPanel() {
     setMountedTabs((prev) => new Set(prev).add(effectiveTab))
   }
 
-  // Reconcile the stored selection when folder tabs disappear (e.g. entering a
-  // chat session) or the extension tab it names is no longer contributed, so
+  // Reconcile the stored selection when its tab disappears (e.g. a folder-only
+  // tab on entering a chat session) or the extension tab it names is no longer contributed, so
   // other consumers of `activeTab` stay in sync with what's shown. Done in an
   // effect — never a render-time setState on the provider.
   useEffect(() => {
@@ -290,12 +318,24 @@ export function AuxPanel() {
   // Extension tabs show only while their extension contributes them; one
   // that is away keeps its slot in the stored order (see
   // `aux-panel-tab-order.ts`).
+  // A chat conversation's two tabs keep the stored order between them.
   const shownTabs = useMemo(
     () =>
       showFolderTabs
         ? visibleAuxTabOrder(tabOrder, extensionTabKeys)
-        : SESSION_DETAILS_ONLY,
-    [showFolderTabs, tabOrder, extensionTabKeys]
+        : showChatTabs
+          ? tabOrder.filter((tab) => CHAT_TABS.has(tab))
+          : SESSION_DETAILS_ONLY,
+    [showFolderTabs, showChatTabs, tabOrder, extensionTabKeys]
+  )
+
+  // Tabs listed but not usable yet, each with the reason its hover shows.
+  const disabledTabs = useMemo<ReadonlyMap<AuxTabKey, string>>(
+    () =>
+      filesDisabled
+        ? new Map([["file_tree", tAux("chatFilesUnavailable")]])
+        : NO_DISABLED_TABS,
+    [filesDisabled, tAux]
   )
 
   // The mobile tab row scrolls once extensions add tabs to it.
@@ -424,6 +464,7 @@ export function AuxPanel() {
                   label={tabLabel(tab)}
                   icon={tabIcon(tab, "h-3.5 w-3.5")}
                   selected={tab === effectiveTab}
+                  disabledReason={disabledTabs.get(tab)}
                   onReselect={closePanel}
                   inScrollingRow={rowScrolls}
                 />
@@ -464,10 +505,11 @@ export function AuxPanel() {
               <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
               <AuxPanelTabRail
                 tabs={shownTabs}
-                visible={showFolderTabs}
+                visible={showFolderTabs || showChatTabs}
                 iconOf={tabIcon}
                 labelOf={tabLabel}
                 activeTab={effectiveTab}
+                disabledTabs={disabledTabs}
                 onReselect={closePanel}
               />
             </div>
@@ -485,6 +527,7 @@ function MobileAuxTabTrigger({
   label,
   icon,
   selected,
+  disabledReason,
   onReselect,
   inScrollingRow,
 }: {
@@ -492,6 +535,8 @@ function MobileAuxTabTrigger({
   label: string
   icon: ReactNode
   selected: boolean
+  /** Set while the tab is listed but can't be opened yet: why. */
+  disabledReason?: string
   onReselect: () => void
   /** The row scrolls (extension tabs): keep the tab's width, and lift the
    *  selected underline inside the row, which now clips what hangs below. */
@@ -501,8 +546,9 @@ function MobileAuxTabTrigger({
   return (
     <TabsTrigger
       value={tab}
-      title={label}
+      title={disabledReason ?? label}
       aria-label={label}
+      disabled={disabledReason != null}
       className={cn(
         inScrollingRow &&
           "shrink-0 group-data-horizontal/tabs:after:bottom-[-3px]"

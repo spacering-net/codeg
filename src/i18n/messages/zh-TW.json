@@ -2755,7 +2755,8 @@
       "noFolderHint": "開啟一個資料夾後可在此查看",
       "openFullPage": "在完整頁面中開啟",
       "back": "返回",
-      "noAutomations": "此專案還沒有自動化"
+      "noAutomations": "此專案還沒有自動化",
+      "chatFilesUnavailable": "傳送第一則訊息後即可查看檔案"
     },
     "windowControls": {
       "minimizeWindow": "最小化視窗",

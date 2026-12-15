@@ -43,6 +43,10 @@ const AUX_RAIL_TRIGGER_CLASS = cn(
   // `data-*` rules come after `hover:` in the generated CSS, so the selected
   // tab keeps its tint under the pointer.
   "data-[state=active]:bg-primary/10 data-[state=active]:text-primary",
+  // A tab listed before it can be used (a chat's Files before its first
+  // message): dimmed, and no hover tint. Pointer events stay on so its
+  // title can say why.
+  "disabled:cursor-not-allowed disabled:bg-transparent disabled:text-muted-foreground disabled:opacity-40",
   "[&_svg]:pointer-events-none [&_svg]:shrink-0"
 )
 
@@ -68,7 +72,7 @@ interface AuxPanelTabRailProps {
   /** The tabs to list, top to bottom. */
   tabs: AuxTabOrder
   /**
-   * Off while only Session Details is shown (chat mode, no folder): the rail
+   * Off while only Session Details is shown (no folder open): the rail
    * is `hidden` then — display:none takes its lone trigger out of the tab
    * order, while the trigger stays in the DOM so the panel's
    * `aria-labelledby` still resolves to a name.
@@ -80,17 +84,25 @@ interface AuxPanelTabRailProps {
   labelOf: (tab: AuxTabKey) => string
   /** The tab the panel shows: the one whose click closes it. */
   activeTab: AuxTabKey
+  /** Tabs listed but not usable yet, each with the reason its hover shows. */
+  disabledTabs?: ReadonlyMap<AuxTabKey, string>
   /** A click on the tab that was already selected. */
   onReselect: () => void
 }
 
 /**
- * The stored order as this rail shows it right now: `tabs` names the
- * extension tabs present, so an absent one (kept in the stored order) is
- * left out of what a drag or a nudge moves around.
+ * The stored order as this rail shows it right now: only the tabs in `tabs`,
+ * so an absent extension tab (kept in the stored order), or a built-in tab a
+ * chat conversation doesn't offer, is left out of what a drag or a nudge
+ * moves around.
  */
 function currentShownOrder(tabs: AuxTabOrder): AuxTabOrder {
-  return visibleAuxTabOrder(getAuxTabOrder(), tabs.filter(isExtensionAuxTab))
+  const order = visibleAuxTabOrder(
+    getAuxTabOrder(),
+    tabs.filter(isExtensionAuxTab)
+  )
+  const shown = new Set<AuxTabKey>(tabs)
+  return order.filter((tab) => shown.has(tab))
 }
 
 /** Store a reordered view, keeping the absent extension tabs' slots. */
@@ -121,6 +133,7 @@ export function AuxPanelTabRail({
   iconOf,
   labelOf,
   activeTab,
+  disabledTabs,
   onReselect,
 }: AuxPanelTabRailProps) {
   const [dragOrder, setDragOrder] = useState<AuxTabKey[] | null>(null)
@@ -206,6 +219,7 @@ export function AuxPanelTabRail({
               isFirst={tab === shown[0]}
               isLast={tab === shown[shown.length - 1]}
               selected={tab === activeTab}
+              disabledReason={disabledTabs?.get(tab)}
               onReselect={onReselect}
               onMove={move}
               onDragEnd={handleDragEnd}
@@ -242,6 +256,7 @@ interface AuxTabRailItemProps {
   isFirst: boolean
   isLast: boolean
   selected: boolean
+  disabledReason?: string
   onReselect: () => void
   onMove: (tab: AuxTabKey, delta: -1 | 1) => void
   onDragEnd: () => void
@@ -255,6 +270,7 @@ function AuxTabRailItem({
   isFirst,
   isLast,
   selected,
+  disabledReason,
   onReselect,
   onMove,
   onDragEnd,
@@ -296,7 +312,8 @@ function AuxTabRailItem({
     <Reorder.Item
       as="div"
       value={tab}
-      drag="y"
+      // A disabled tab stays put; the others can still move past it.
+      drag={disabledReason == null ? "y" : false}
       layout="position"
       whileDrag={WHILE_DRAG}
       onDragStart={() => {
@@ -327,8 +344,9 @@ function AuxTabRailItem({
       <TabsPrimitive.Trigger
         ref={triggerRef}
         value={tab}
-        title={label}
+        title={disabledReason ?? label}
         aria-label={label}
+        disabled={disabledReason != null}
         aria-keyshortcuts={MOVE_KEYS}
         onKeyDown={onKeyDown}
         {...reselect.triggerProps}

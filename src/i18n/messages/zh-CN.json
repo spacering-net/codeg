@@ -2755,7 +2755,8 @@
       "noFolderHint": "打开一个文件夹后在这里查看",
       "openFullPage": "在完整页面中打开",
       "back": "返回",
-      "noAutomations": "此项目还没有自动化"
+      "noAutomations": "此项目还没有自动化",
+      "chatFilesUnavailable": "发送第一条消息后可查看文件"
     },
     "windowControls": {
       "minimizeWindow": "最小化窗口",

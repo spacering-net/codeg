@@ -2755,7 +2755,8 @@
       "noFolderHint": "Ouvrez un dossier pour voir son contenu ici",
       "openFullPage": "Ouvrir en pleine page",
       "back": "Retour",
-      "noAutomations": "Aucune automatisation pour ce projet pour l’instant"
+      "noAutomations": "Aucune automatisation pour ce projet pour l’instant",
+      "chatFilesUnavailable": "Les fichiers apparaîtront ici après l'envoi du premier message"
     },
     "windowControls": {
       "minimizeWindow": "Minimiser la fenêtre",

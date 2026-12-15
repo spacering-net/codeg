@@ -2755,7 +2755,8 @@
       "noFolderHint": "Abra uma pasta para ver seu conteúdo aqui",
       "openFullPage": "Abrir em página inteira",
       "back": "Voltar",
-      "noAutomations": "Este projeto ainda não tem automações"
+      "noAutomations": "Este projeto ainda não tem automações",
+      "chatFilesUnavailable": "Os arquivos aparecerão aqui depois que a primeira mensagem for enviada"
     },
     "windowControls": {
       "minimizeWindow": "Minimizar janela",

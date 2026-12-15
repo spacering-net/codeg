@@ -2755,7 +2755,8 @@
       "noFolderHint": "افتح مجلدا لعرض محتواه هنا",
       "openFullPage": "فتح في صفحة كاملة",
       "back": "رجوع",
-      "noAutomations": "لا توجد أتمتة لهذا المشروع بعد"
+      "noAutomations": "لا توجد أتمتة لهذا المشروع بعد",
+      "chatFilesUnavailable": "تظهر الملفات هنا بعد إرسال الرسالة الأولى"
     },
     "windowControls": {
       "minimizeWindow": "تصغير النافذة",

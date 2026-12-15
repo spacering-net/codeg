@@ -163,8 +163,15 @@ vi.mock("@/contexts/aux-panel-context", async () => {
     useOptionalAuxPanelTabs: () => null,
   }
 })
+// Folder 0 is an unsent chat draft's: no such folder. Otherwise the folder
+// is a chat's hidden one exactly in chat mode.
 vi.mock("@/contexts/active-folder-context", () => ({
-  useActiveFolder: () => ({ activeFolderId: scene.folderId }),
+  useActiveFolder: () => ({
+    activeFolderId: scene.folderId,
+    activeFolder: scene.folderId
+      ? { id: scene.folderId, kind: scene.chatMode ? "chat" : "regular" }
+      : null,
+  }),
 }))
 vi.mock("@/hooks/use-is-active-chat-mode", () => ({
   useIsActiveChatMode: () => scene.chatMode,
@@ -273,18 +280,39 @@ describe("resolveAuxTabView", () => {
   it("shows all tabs and keeps the selection in a folder workspace", () => {
     expect(resolveAuxTabView("file_tree", 1, false)).toEqual({
       showFolderTabs: true,
+      showChatTabs: false,
+      filesDisabled: false,
       effectiveTab: "file_tree",
     })
     expect(resolveAuxTabView("session_details", 1, false)).toEqual({
       showFolderTabs: true,
+      showChatTabs: false,
+      filesDisabled: false,
       effectiveTab: "session_details",
     })
   })
 
-  it("collapses to Session Details in chat mode, even with a bound folder", () => {
-    // A bound chat conversation has a (hidden) folder id but is chat mode.
+  it("offers Session Details and Files in a chat with its hidden folder", () => {
+    expect(resolveAuxTabView("file_tree", 1, true)).toEqual({
+      showFolderTabs: false,
+      showChatTabs: true,
+      filesDisabled: false,
+      effectiveTab: "file_tree",
+    })
+    // The other folder tabs are not a chat's.
     expect(resolveAuxTabView("git_log", 1, true)).toEqual({
       showFolderTabs: false,
+      showChatTabs: true,
+      filesDisabled: false,
+      effectiveTab: "session_details",
+    })
+  })
+
+  it("lists a chat draft's Files tab disabled until it has a folder", () => {
+    expect(resolveAuxTabView("file_tree", null, true)).toEqual({
+      showFolderTabs: false,
+      showChatTabs: true,
+      filesDisabled: true,
       effectiveTab: "session_details",
     })
   })
@@ -292,6 +320,8 @@ describe("resolveAuxTabView", () => {
   it("collapses to Session Details when no folder is open", () => {
     expect(resolveAuxTabView("changes", null, false)).toEqual({
       showFolderTabs: false,
+      showChatTabs: false,
+      filesDisabled: false,
       effectiveTab: "session_details",
     })
   })
@@ -597,7 +627,7 @@ describe("AuxPanel", () => {
       KEY,
       JSON.stringify(["git_log", "changes", "file_tree", "session_details"])
     )
-    scene.chatMode = true
+    scene.folderId = null
     scene.initialTab = "git_log"
     renderPanel()
 
@@ -611,6 +641,114 @@ describe("AuxPanel", () => {
     expect(
       screen.getByRole("tabpanel", { name: "Session Details" })
     ).toBeInTheDocument()
+  })
+
+  it("shows Session Details and Files in a chat with its folder, in the stored order", () => {
+    localStorage.setItem(
+      KEY,
+      JSON.stringify(["git_log", "file_tree", "changes", "session_details"])
+    )
+    scene.chatMode = true
+    scene.initialTab = "git_log"
+    renderPanel()
+
+    expect(rail()).not.toHaveClass("hidden")
+    expect(railTabs()).toEqual(["Files", "Session Details"])
+    // A folder-only selection falls back to Session Details.
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+      "Session Details"
+    )
+
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Files" }), {
+      button: 0,
+    })
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Files")
+    expect(screen.getByTestId("body-file_tree")).toBeInTheDocument()
+  })
+
+  it("shows a chat draft's rail with Files disabled until the first message", () => {
+    // An unsent chat draft: chat mode, no folder yet (its tab's folder 0).
+    Object.assign(scene, { chatMode: true, folderId: 0 })
+    scene.initialTab = "file_tree"
+    renderPanel()
+
+    expect(rail()).not.toHaveClass("hidden")
+    expect(railTabs()).toEqual(["Session Details", "Files"])
+    const files = screen.getByRole("tab", { name: "Files" })
+    expect(files).toBeDisabled()
+    expect(files).toHaveAttribute(
+      "title",
+      "Files appear here after the first message is sent"
+    )
+    // A stored Files selection falls back, and a press doesn't open it.
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+      "Session Details"
+    )
+    fireEvent.mouseDown(files, { button: 0 })
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
+      "Session Details"
+    )
+    expect(
+      screen.getByRole("tabpanel", { name: "Session Details" })
+    ).toHaveAttribute("data-state", "active")
+  })
+
+  it("disables a chat draft's Files tab in the mobile row too", () => {
+    Object.assign(scene, { chatMode: true, folderId: 0, mobile: true })
+    renderPanel()
+    expect(screen.getByRole("tab", { name: "Files" })).toBeDisabled()
+    expect(screen.getByRole("tab", { name: "Session Details" })).toBeEnabled()
+  })
+
+  it("keeps a Files selection when a chat with its folder is shown", () => {
+    scene.chatMode = true
+    scene.initialTab = "file_tree"
+    renderPanel()
+    expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Files")
+  })
+
+  it("moves a chat's tabs past each other with Alt+↑/↓, keeping the rest in place", () => {
+    // A hidden tab between the two: the nudge still swaps the shown ones.
+    localStorage.setItem(
+      KEY,
+      JSON.stringify([
+        "session_details",
+        "changes",
+        "file_tree",
+        "git_log",
+        "automations",
+        "tasks",
+        "issues",
+        "pull_requests",
+      ])
+    )
+    scene.chatMode = true
+    renderPanel()
+    expect(railTabs()).toEqual(["Session Details", "Files"])
+    const files = screen.getByRole("tab", { name: "Files" })
+    act(() => files.focus())
+
+    fireEvent.keyDown(files, { key: "ArrowUp", altKey: true })
+    expect(railTabs()).toEqual(["Files", "Session Details"])
+    expect(storedOrder()).toEqual([
+      "file_tree",
+      "changes",
+      "session_details",
+      "git_log",
+      "automations",
+      "tasks",
+      "issues",
+      "pull_requests",
+    ])
+    expect(screen.getByRole("tab", { name: "Files" })).toHaveFocus()
+
+    // Already on top among the shown tabs: nothing moves.
+    const before = localStorage.getItem(KEY)
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Files" }), {
+      key: "ArrowUp",
+      altKey: true,
+    })
+    expect(localStorage.getItem(KEY)).toBe(before)
   })
 
   it("lists the tabs in the stored order on mobile, without the title strip or the rail", () => {
