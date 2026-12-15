@@ -127,8 +127,8 @@ export function formatRelative(iso: string, now: number): string {
  *   parent whatever the sidebar's `sortMode` says (see
  *   {@link mergeChildrenById}), so the copies under a Recent parent also read
  *   the same as their twins under the folder. Told apart by `parent_id`, the
- *   card's own test, not by depth: a folder's own rows sit at depth 1 too
- *   inside a folder group, and under Show worktrees.
+ *   card's own test, not by depth: a folder's own rows sit at depth ≥ 1 too,
+ *   one level under their folder header.
  * - Recent's and Chat's own rows read `updated_at`. Both sections order by
  *   last activity whatever `sortMode` says (see
  *   {@link selectRecentConversationsWithReuse} and
@@ -993,9 +993,11 @@ export interface ConversationRow {
    */
   conversation: DbConversationSummary
   /**
-   * Nesting depth in the delegation tree: 0 for a root / pinned / chat
-   * conversation, 1 for its direct delegation children, 2 for grandchildren,
-   * etc. Drives the card's per-level indent (a pure function of this number).
+   * Visual nesting depth: 0 for a pinned / chat / recent root, one below its
+   * folder header for a folder's own root (1 for a top-level folder, more
+   * inside a group or a worktree sub-group), then +1 per delegation level
+   * beneath that root. Drives the card's per-level indent (a pure function of
+   * this number).
    */
   depth: number
   /**
@@ -1397,9 +1399,10 @@ export function buildRows(args: {
   /** "Show worktrees" container map: `repoId → [worktreeChildId, ...]`. A repo
    *  present here renders as a CONTAINER — its header is followed (when the
    *  container is expanded via `folderExpanded[repoId]`) by a `root-group` header
-   *  + the repo's own sessions (depth 1), then each worktree's header + sessions
-   *  (depth 1). Absent/empty (the default) = the flat model: every folder renders
-   *  its header + its own bucket at depth 0, exactly as before. Optional. */
+   *  (depth 1) + the repo's own sessions (depth 2), then each worktree's header
+   *  (depth 1) + sessions (depth 2). Absent/empty (the default) = the flat
+   *  model: every folder renders its header (depth 0) + its own bucket one
+   *  level under it (depth 1). Optional. */
   containerChildren?: ReadonlyMap<number, readonly number[]>
   /** Repo ids whose `root-group` sub-group is collapsed (its own sessions
    *  hidden). Absent = expanded (the default). Only consulted for container
@@ -1504,9 +1507,10 @@ export function buildRows(args: {
   // bottom — the row logic inside each (headers always present, each with its
   // own empty hint) stays intact regardless of position.
   // Emit one folder's body (its conversation rows, or a single empty hint) at
-  // `baseDepth` — 0 for a plain top-level folder, 1 for a container's root
-  // sub-group or a worktree sub-group. The empty hint carries no depth; the
-  // renderer derives its indent from the folder id (worktree/container → 1).
+  // `baseDepth` — always one level below the header it sits under, the way a
+  // delegation child sits under its parent: 1 for a plain top-level folder, 2
+  // for a container's root sub-group or a worktree sub-group. The empty hint
+  // carries no depth; the renderer derives its indent from the folder id.
   const pushFolderBody = (folderId: number, baseDepth: number) => {
     const convs = byFolder.get(folderId)
     if (!convs || convs.length === 0) {
@@ -1529,18 +1533,21 @@ export function buildRows(args: {
     }
   }
 
-  // Emit one folder's header + (when expanded) its body, at `baseDepth`.
-  // `baseDepth` is 0 for a top-level folder and 1 for a folder inside a group —
+  // Emit one folder's header + (when expanded) its body. `baseDepth` is the
+  // HEADER's depth: 0 for a top-level folder and 1 for a folder inside a group —
   // a group member reuses the SAME depth machinery as a worktree sub-group, so
-  // its indent, connector rails and conversation rows all shift together.
+  // its indent, connector rails and conversation rows all shift together. The
+  // body sits one level below its header.
   const pushFolderEntry = (folderId: number, baseDepth: number) => {
     if (hideEmptyFolders && !entryHasRows(folderId)) return
     const worktrees = containerChildren.get(folderId)
     if (!worktrees || worktrees.length === 0) {
       // Plain folder (or, under Show worktrees, a repo with no open worktrees):
-      // header + its own bucket — the flat model.
+      // header + its own bucket, indented one level under it.
       rows.push({ kind: "folder", folderId })
-      if (folderExpanded[folderId] ?? true) pushFolderBody(folderId, baseDepth)
+      if (folderExpanded[folderId] ?? true) {
+        pushFolderBody(folderId, baseDepth + 1)
+      }
       return
     }
     // Container repo: its header gates the WHOLE subtree (root sub-group +
@@ -1549,17 +1556,18 @@ export function buildRows(args: {
     rows.push({ kind: "folder", folderId })
     if (!(folderExpanded[folderId] ?? true)) return
     // The repo's OWN sessions move into an indented "root" sub-group, first.
+    // Sub-group headers sit at `baseDepth + 1`, their sessions one below that.
     if (!hideEmptyFolders || bucketHasRows(folderId)) {
       rows.push({ kind: "root-group", folderId })
       if (!rootGroupCollapsed.has(folderId))
-        pushFolderBody(folderId, baseDepth + 1)
+        pushFolderBody(folderId, baseDepth + 2)
     }
     // Then each worktree as its own indented sub-group.
     for (const worktreeId of worktrees) {
       if (hideEmptyFolders && !bucketHasRows(worktreeId)) continue
       rows.push({ kind: "folder", folderId: worktreeId })
       if (folderExpanded[worktreeId] ?? true) {
-        pushFolderBody(worktreeId, baseDepth + 1)
+        pushFolderBody(worktreeId, baseDepth + 2)
       }
     }
   }

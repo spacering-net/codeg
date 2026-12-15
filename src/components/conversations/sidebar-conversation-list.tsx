@@ -3430,20 +3430,18 @@ export function SidebarConversationList({
       })
     }
     if (row.kind === "empty") {
-      // A worktree / root sub-group's empty hint is indented one level so its
-      // text lines up under the (depth-1) sub-group's sessions, matching the
-      // header. A plain folder's hint stays at depth 0. Group membership adds
+      // The empty hint stands where the folder's sessions would: one level
+      // under its header, so its text lines up with theirs. A worktree / root
+      // sub-group's header is itself one level in, and group membership adds
       // another level on top, exactly as it does for the header.
       const nested =
         showWorktrees &&
         (childToParent.has(row.folderId) || containerRepoIds.has(row.folderId))
-      const depth = (nested ? 1 : 0) + groupDepth(row.folderId)
+      const depth = (nested ? 1 : 0) + groupDepth(row.folderId) + 1
       return (
-        // Full row height (h-[2rem], the fixed virtua item size) so the container
-        // connector spine stays continuous THROUGH an empty sub-group ("no
-        // conversations") instead of breaking at a shorter box. The ancestor rail
-        // spans this row; it renders nothing at depth 0 (a plain folder has no
-        // spine).
+        // Full row height (h-[2rem], the fixed virtua item size) so the folder's
+        // connector spine stays continuous THROUGH an empty folder / sub-group
+        // ("no conversations") instead of breaking at a shorter box.
         <div
           className="relative flex h-[2rem] items-center text-[0.75rem] text-muted-foreground/70"
           style={{

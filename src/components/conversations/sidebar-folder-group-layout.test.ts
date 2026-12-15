@@ -497,8 +497,9 @@ describe("buildRows with folder groups", () => {
     const depths = rows
       .filter((r) => r.kind === "conversation")
       .map((r) => (r.kind === "conversation" ? r.depth : -1))
-    // Top-level folder's conversation at 0, the grouped folder's at 1.
-    expect(depths).toEqual([0, 1])
+    // Each sits one level under its folder header: the top-level folder's at
+    // 1, the grouped folder's (header at 1) at 2.
+    expect(depths).toEqual([1, 2])
   })
 
   it("emits a group-empty hint for an expanded empty group", () => {
