@@ -81,6 +81,7 @@ import {
 } from "@/components/extensions/frame/launch"
 import { MountFrameCallsProvider } from "@/components/extensions/mounts/frame-calls"
 import { useExtensionPanelContext } from "@/components/extensions/panel-context"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import {
   resetTabStore,
   useTabStore,
@@ -196,23 +197,28 @@ function Panel({
   locale = "en",
   placement = "page",
   launchTarget = true,
+  hidden = false,
 }: {
   locale?: Locale
   placement?: PanelPlacement
   launchTarget?: boolean
+  /** Kept mounted but hidden (`OverlayHostHiddenProvider`). */
+  hidden?: boolean
 }) {
   return (
     <NextIntlClientProvider
       locale={locale}
       messages={{ extensions: { FR: fragment[locale] } }}
     >
-      <ExtensionFramePanel
-        view={boardView}
-        extension={jira}
-        placement={placement}
-        context={PANEL_CONTEXT}
-        launchTarget={launchTarget}
-      />
+      <OverlayHostHiddenProvider hidden={hidden}>
+        <ExtensionFramePanel
+          view={boardView}
+          extension={jira}
+          placement={placement}
+          context={PANEL_CONTEXT}
+          launchTarget={launchTarget}
+        />
+      </OverlayHostHiddenProvider>
     </NextIntlClientProvider>
   )
 }
@@ -1121,6 +1127,32 @@ describe("iframe panel window calls", () => {
     // Not ticked: nothing is remembered.
     expect(backend.callsTo("extensions_set_open_url_origin")).toHaveLength(0)
     expect(screen.queryByRole("alertdialog")).toBeNull()
+  })
+
+  it("draws the question closed, unanswered, while the panel is hidden", async () => {
+    const { rerender } = render(<Panel />)
+    await screen.findByTitle("Board")
+    const port = connect()
+    windowCall(port, 1, "ui/openUrl", { url: JIRA_URL })
+    await screen.findByRole("alertdialog")
+
+    // Kept mounted behind another page: no dialog over it, no answer.
+    rerender(<Panel hidden />)
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    await flush()
+    expect(answerTo(port, 1)).toBeUndefined()
+
+    // Shown again: the same question, still open.
+    rerender(<Panel />)
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(JIRA_URL)
+    fireEvent.click(screen.getByRole("button", { name: m.open }))
+    await waitFor(() =>
+      expect(answerTo(port, 1)).toEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { opened: true },
+      })
+    )
   })
 
   it("answers opened: false on Cancel", async () => {

@@ -226,7 +226,9 @@ export default function DeclarativePanelRenderer({
 
   const tabActive = useAuxTabActive(view.key)
   const shownByMount = useExtensionPanelShown()
-  const onScreen = placement === "page" || (shownByMount ?? tabActive)
+  // A page kept mounted behind another (the extension page's keep-alive)
+  // is told so by its mount point; any other page is on screen.
+  const onScreen = shownByMount ?? (placement === "page" || tabActive)
   const actions = usePanelActions({
     store,
     panelKey: view.key,

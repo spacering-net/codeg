@@ -8,6 +8,8 @@ import {
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it } from "vitest"
 
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+
 import JsonRenderBlock from "./json-render-block"
 
 const line = (patch: object) => JSON.stringify(patch)
@@ -22,7 +24,7 @@ const set = (path: string, value: unknown) => ({
 /** A card's spec: the element under test (with the `more` elements it
  *  holds), then a line of text — the `echo` template over the state — that
  *  shows what the element wrote. */
-function draw(
+function source(
   element: object,
   {
     more = {},
@@ -33,7 +35,7 @@ function draw(
     state?: Record<string, unknown>
     echo?: string
   } = {}
-) {
+): string {
   const elements: Record<string, object> = {
     main: {
       type: "Stack",
@@ -46,7 +48,7 @@ function draw(
   if (echo) {
     elements.echo = { type: "Text", props: { text: { $template: echo } } }
   }
-  const source = [
+  return [
     line({ op: "add", path: "/root", value: "main" }),
     ...Object.entries(elements).map(([key, value]) =>
       line({ op: "add", path: `/elements/${key}`, value })
@@ -55,8 +57,14 @@ function draw(
       line({ op: "add", path: `/state/${key}`, value })
     ),
   ].join("\n")
+}
+
+function draw(element: object, options?: Parameters<typeof source>[1]) {
   return render(
-    <JsonRenderBlock source={source} fallback={<pre>not a spec</pre>} />
+    <JsonRenderBlock
+      source={source(element, options)}
+      fallback={<pre>not a spec</pre>}
+    />
   )
 }
 
@@ -376,6 +384,33 @@ describe("json-render's catalog drawn with Codeg's components", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }))
     expect(await screen.findByText("open=false")).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
+  it("Dialog: drawn closed while its host is hidden, back when shown", async () => {
+    const element = {
+      type: "Dialog",
+      props: { title: "Confirm", openPath: "/open" },
+      children: [],
+    }
+    const spec = source(element, {
+      state: { open: true },
+      echo: "open=${/open}",
+    })
+    const block = (hidden: boolean) => (
+      <OverlayHostHiddenProvider hidden={hidden}>
+        <JsonRenderBlock source={spec} fallback={<pre>not a spec</pre>} />
+      </OverlayHostHiddenProvider>
+    )
+    const { rerender } = render(block(false))
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+
+    rerender(block(true))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    // Its state is left open.
+    expect(screen.getByText("open=true")).toBeInTheDocument()
+
+    rerender(block(false))
+    expect(await screen.findByRole("dialog")).toBeInTheDocument()
   })
 
   it("Drawer: Codeg's drawer, open by its state path, closed into it", async () => {

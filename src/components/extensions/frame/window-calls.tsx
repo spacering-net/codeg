@@ -54,6 +54,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useOptionalAuxPanelTabs } from "@/contexts/aux-panel-context"
@@ -350,9 +351,12 @@ function OpenUrlDialog({
     setShown(prompt)
     setAlways(false)
   }
+  // The frame kept mounted but hidden (an extension page behind another):
+  // the question is drawn closed, still unanswered, until it is shown.
+  const hostHidden = useOverlayHostHidden()
   return (
     <AlertDialog
-      open={prompt !== null}
+      open={prompt !== null && !hostHidden}
       onOpenChange={(open) => {
         if (!open && prompt) onAnswer(prompt, false, false)
       }}

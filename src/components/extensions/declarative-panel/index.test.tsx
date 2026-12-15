@@ -1204,16 +1204,18 @@ describe("/codeg/context", () => {
     view,
     at,
     shown,
+    placement = "workspace",
   }: {
     view: PanelView
     at: PanelContext | null
     shown?: boolean
+    placement?: "workspace" | "page"
   }) {
     const panel = (
       <ExtensionPanel
         view={view}
         extension={extension}
-        placement="workspace"
+        placement={placement}
         context={at}
       />
     )
@@ -1363,6 +1365,29 @@ describe("/codeg/context", () => {
     expect(await screen.findByText("conversation 50")).toBeInTheDocument()
     await waitFor(() => expect(loads()).toHaveLength(2))
     expect(loads()[1]).toMatchObject({ input: third })
+  })
+
+  it("runs on a page unless its mount point keeps it hidden", async () => {
+    const view = panelView(followSpec)
+    const at = { folderId: "3", conversationId: "42" }
+    // A page kept mounted behind another extension page: nothing runs.
+    const { rerender } = render(
+      <Following view={view} at={at} placement="page" shown={false} />
+    )
+    expect(await screen.findByText("folder")).toBeInTheDocument()
+    await settled()
+    expect(loads()).toHaveLength(0)
+
+    // Shown again: it runs.
+    rerender(<Following view={view} at={at} placement="page" shown />)
+    await waitFor(() => expect(loads()).toHaveLength(1))
+  })
+
+  it("runs on a page with no mount point saying otherwise", async () => {
+    const view = panelView(followSpec)
+    const at = { folderId: "3", conversationId: "42" }
+    render(<Following view={view} at={at} placement="page" />)
+    await waitFor(() => expect(loads()).toHaveLength(1))
   })
 
   it("cancels an open confirmation when the panel leaves the screen", async () => {

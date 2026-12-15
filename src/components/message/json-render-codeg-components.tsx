@@ -56,6 +56,7 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer"
+import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import {
   DropdownMenu as UiDropdownMenu,
   DropdownMenuContent,
@@ -256,8 +257,15 @@ function Dialog({
   children,
 }: BaseComponentProps<ShadcnProps<"Dialog">>) {
   const [open, setOpen] = useStateBinding<boolean>(props.openPath ?? "")
+  // Its host kept mounted but hidden (`overlay-host-hidden`, such as an
+  // extension page behind another): drawn closed, its state left open, so
+  // it is back when the host is. A dialog has no hidden mode of its own.
+  const hostHidden = useOverlayHostHidden()
   return (
-    <UiDialog open={open ?? false} onOpenChange={(v) => setOpen(v)}>
+    <UiDialog
+      open={(open ?? false) && !hostHidden}
+      onOpenChange={(v) => setOpen(v)}
+    >
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{props.title}</DialogTitle>
@@ -276,6 +284,7 @@ function Drawer({
   children,
 }: BaseComponentProps<ShadcnProps<"Drawer">>) {
   const [open, setOpen] = useStateBinding<boolean>(props.openPath ?? "")
+  // A hidden host hides it itself (`overlay-host-hidden`), left open.
   return (
     <UiDrawer open={open ?? false} onOpenChange={(v) => setOpen(v)}>
       <DrawerContent>
