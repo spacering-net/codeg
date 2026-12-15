@@ -1,0 +1,34 @@
+{
+  "//": [
+    "Separate from the repo's tsconfig.json, which excludes this directory.",
+    "The Shell runs on the relay's origin (a page and a service worker), not",
+    "inside Next, so it gets the DOM and WebWorker libs together and none of the",
+    "app's paths or JSX. Only erasable TypeScript and explicit `.ts` import",
+    "extensions are allowed, so Node can run scripts/ (and the protocol code",
+    "they import) directly with its built-in type stripping. esbuild does not",
+    "typecheck: `pnpm relay:shell:types` runs this in CI.",
+    "skipLibCheck is required: lib.dom and lib.webworker declare some of the",
+    "same globals differently. A service worker module declares its own",
+    "`self: ServiceWorkerGlobalScope`."
+  ],
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "WebWorker"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "types": ["node", "vitest/globals"]
+  },
+  "include": ["src/**/*.ts", "scripts/**/*.ts"]
+}

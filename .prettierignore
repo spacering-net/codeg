@@ -9,3 +9,5 @@ docs/
 pnpm-lock.yaml
 browser-agent/vendor/
 src-tauri/crates/codeg-protocol/src/browser/js/
+src-tauri/apps/codeg-relay/shell/
+relay-shell/test-vectors/
