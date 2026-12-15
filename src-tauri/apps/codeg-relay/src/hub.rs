@@ -1,0 +1,733 @@
+//! In-memory routing state: one slot per online Host (its control
+//! connection, pairing gate, device list and connections) and the pending
+//! Device connections waiting for the Host's data connection.
+//!
+//! Nothing here survives a restart, and nothing outlives the control
+//! connection it belongs to (protocol §3.2): ending a session drops its
+//! gate, device list and tickets and closes its Device connections, except
+//! that spliced connections stay until the end of a drain.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use axum::extract::ws::WebSocket;
+use codeg_relay_proto::{
+    close, ct_eq, gate_matches, token_matches, ConnKind, DeviceEntry, DeviceHello, Limits,
+    RelayToHost,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use crate::limits::TokenBucket;
+use crate::metrics::{host_tag, Gauges};
+use crate::random_b64u;
+
+/// A command for a control connection's task.
+#[derive(Debug)]
+pub(crate) enum CtlCmd {
+    Send(RelayToHost),
+    /// Send `error{code, message}` (when given), then close with `code`.
+    Close {
+        code: u16,
+        error: Option<(&'static str, String)>,
+    },
+}
+
+/// Fires (with the close code) when a session's Device connections must
+/// close; the sender being dropped means the same with 1001.
+pub(crate) type KillRx = watch::Receiver<Option<u16>>;
+
+/// Resolves to the close code once `kill` fires.
+pub(crate) async fn killed(kill: &mut KillRx) -> u16 {
+    match kill.wait_for(Option::is_some).await {
+        Ok(code) => {
+            let code: Option<u16> = *code;
+            code.unwrap_or(close::GOING_AWAY)
+        }
+        Err(_) => close::GOING_AWAY,
+    }
+}
+
+struct ArmedGate {
+    /// b64u SHA-256 of the gate, validated as 32 bytes when armed.
+    hash: String,
+    exp: i64,
+}
+
+struct HostSlot {
+    session: u64,
+    ctl: mpsc::UnboundedSender<CtlCmd>,
+    kill: watch::Sender<Option<u16>>,
+    limits: Limits,
+    sub: Option<String>,
+    gate: Option<ArmedGate>,
+    /// tag → b64u tokenHash.
+    devices: HashMap<String, String>,
+    pending: HashSet<String>,
+    active: HashSet<String>,
+    bucket: Arc<TokenBucket>,
+}
+
+struct PendingConn {
+    host_id: String,
+    session: u64,
+    ticket: String,
+    expires_at: Instant,
+    deliver: oneshot::Sender<WebSocket>,
+}
+
+#[derive(Default)]
+struct HubInner {
+    hosts: HashMap<String, HostSlot>,
+    pending: HashMap<String, PendingConn>,
+    /// Every spliced connection, including those whose session ended
+    /// during a drain.
+    spliced: HashSet<String>,
+    next_session: u64,
+    /// Kill switches of sessions that ended while draining with spliced
+    /// connections still running; fired when the drain finishes.
+    lingering: Vec<watch::Sender<Option<u16>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Hub {
+    inner: Mutex<HubInner>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RegisterError {
+    HostLimit,
+    Draining,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AdmitError {
+    Offline,
+    BadGate,
+    UnknownDevice,
+    OverLimit,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SyncOutcome {
+    Synced,
+    Rejected {
+        max: u32,
+    },
+    /// The session is gone (replaced in the meantime).
+    Stale,
+}
+
+/// A Device admitted at the gate: its connection id, the channel the Host's
+/// data socket arrives on, and what the splice needs.
+pub(crate) struct Admitted {
+    pub conn_id: String,
+    pub session: u64,
+    pub data_rx: oneshot::Receiver<WebSocket>,
+    pub kill: KillRx,
+    pub ctl: mpsc::UnboundedSender<CtlCmd>,
+    pub bucket: Arc<TokenBucket>,
+}
+
+impl HubInner {
+    /// Drops a slot's tickets and closes its Device connections (spliced
+    /// ones only when not draining).
+    fn retire(&mut self, slot: HostSlot, keep_spliced: bool) {
+        for conn_id in &slot.pending {
+            // Dropping the sender wakes the waiting Device, which closes.
+            self.pending.remove(conn_id);
+        }
+        if keep_spliced && !slot.active.is_empty() {
+            self.lingering.push(slot.kill);
+        } else {
+            slot.kill.send_replace(Some(close::GOING_AWAY));
+        }
+    }
+}
+
+impl Hub {
+    fn lock(&self) -> MutexGuard<'_, HubInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Installs a freshly authenticated control connection, replacing (4409)
+    /// any previous one of the same Host. Returns the session id and whether
+    /// a connection was replaced.
+    pub fn register(
+        &self,
+        host_id: &str,
+        limits: Limits,
+        sub: Option<String>,
+        ctl: mpsc::UnboundedSender<CtlCmd>,
+        draining: bool,
+    ) -> Result<(u64, bool), RegisterError> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        if draining {
+            return Err(RegisterError::Draining);
+        }
+        // SRN: at most `limits.hosts` Hosts of one account at a time (the
+        // same Host replacing itself does not count).
+        if let Some(sub) = sub.as_deref().filter(|_| limits.hosts > 0) {
+            let others = inner
+                .hosts
+                .iter()
+                .filter(|(id, slot)| id.as_str() != host_id && slot.sub.as_deref() == Some(sub))
+                .count();
+            if others >= limits.hosts as usize {
+                return Err(RegisterError::HostLimit);
+            }
+        }
+        inner.next_session += 1;
+        let session = inner.next_session;
+        let replaced = match inner.hosts.remove(host_id) {
+            Some(old) => {
+                let _ = old.ctl.send(CtlCmd::Close {
+                    code: close::REPLACED,
+                    error: Some((
+                        codeg_relay_proto::code::REPLACED,
+                        "replaced by a newer connection of the same host".into(),
+                    )),
+                });
+                inner.retire(old, false);
+                true
+            }
+            None => false,
+        };
+        let (kill, _) = watch::channel(None);
+        inner.hosts.insert(
+            host_id.to_owned(),
+            HostSlot {
+                session,
+                ctl,
+                kill,
+                limits,
+                sub,
+                gate: None,
+                devices: HashMap::new(),
+                pending: HashSet::new(),
+                active: HashSet::new(),
+                bucket: Arc::new(TokenBucket::new(limits.bps, Instant::now())),
+            },
+        );
+        Ok((session, replaced))
+    }
+
+    /// The control connection of `session` ended.
+    pub fn end_session(&self, host_id: &str, session: u64, draining: bool) {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        if inner
+            .hosts
+            .get(host_id)
+            .is_some_and(|slot| slot.session == session)
+        {
+            if let Some(slot) = inner.hosts.remove(host_id) {
+                inner.retire(slot, draining);
+            }
+        }
+    }
+
+    fn with_slot<R>(
+        &self,
+        host_id: &str,
+        session: u64,
+        f: impl FnOnce(&mut HostSlot) -> R,
+    ) -> Option<R> {
+        let mut guard = self.lock();
+        guard
+            .hosts
+            .get_mut(host_id)
+            .filter(|slot| slot.session == session)
+            .map(f)
+    }
+
+    /// `pair.arm`: one gate per Host, replacing any previous one. `exp` is
+    /// already clamped by the caller.
+    pub fn arm(&self, host_id: &str, session: u64, gate_hash: String, exp: i64) {
+        self.with_slot(host_id, session, |slot| {
+            slot.gate = Some(ArmedGate {
+                hash: gate_hash,
+                exp,
+            });
+        });
+    }
+
+    pub fn disarm(&self, host_id: &str, session: u64) {
+        self.with_slot(host_id, session, |slot| slot.gate = None);
+    }
+
+    /// `devices.sync`: full replacement unless the list is longer than
+    /// `limits.devices`, in which case the previous list stays.
+    pub fn sync_devices(
+        &self,
+        host_id: &str,
+        session: u64,
+        devices: Vec<DeviceEntry>,
+    ) -> SyncOutcome {
+        self.with_slot(host_id, session, |slot| {
+            if devices.len() > slot.limits.devices as usize {
+                return SyncOutcome::Rejected {
+                    max: slot.limits.devices,
+                };
+            }
+            slot.devices = devices
+                .into_iter()
+                .map(|entry| (entry.tag, entry.token_hash))
+                .collect();
+            SyncOutcome::Synced
+        })
+        .unwrap_or(SyncOutcome::Stale)
+    }
+
+    /// New limits after `auth.refresh`.
+    pub fn update_limits(&self, host_id: &str, session: u64, limits: Limits) {
+        self.with_slot(host_id, session, |slot| {
+            slot.limits = limits;
+            slot.bucket.set_rate(limits.bps);
+        });
+    }
+
+    /// Checks a Device's first frame against the Host's gate or device list
+    /// and the connection limit; on success consumes the gate (pairing),
+    /// registers a pending connection and sends the Host `conn.open`.
+    pub fn admit(
+        &self,
+        host_id: &str,
+        hello: &DeviceHello,
+        now_unix: i64,
+        ticket_ttl: Duration,
+    ) -> Result<Admitted, AdmitError> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let slot = inner.hosts.get_mut(host_id).ok_or(AdmitError::Offline)?;
+        let (kind, tag) = match hello {
+            DeviceHello::Pair { gate, .. } => {
+                let valid = slot
+                    .gate
+                    .as_ref()
+                    .is_some_and(|armed| now_unix < armed.exp && gate_matches(gate, &armed.hash));
+                if !valid {
+                    return Err(AdmitError::BadGate);
+                }
+                (ConnKind::Pair, None)
+            }
+            DeviceHello::Resume { tag, token, .. } => {
+                let valid = slot
+                    .devices
+                    .get(tag)
+                    .is_some_and(|hash| token_matches(token, hash));
+                if !valid {
+                    return Err(AdmitError::UnknownDevice);
+                }
+                (ConnKind::Resume, Some(tag.clone()))
+            }
+        };
+        if slot.pending.len() + slot.active.len() >= slot.limits.conns as usize {
+            return Err(AdmitError::OverLimit);
+        }
+        let conn_id = random_b64u(16);
+        let ticket = random_b64u(32);
+        let open = RelayToHost::ConnOpen {
+            conn_id: conn_id.clone(),
+            ticket: ticket.clone(),
+            kind,
+            tag,
+        };
+        if slot.ctl.send(CtlCmd::Send(open)).is_err() {
+            return Err(AdmitError::Offline);
+        }
+        if kind == ConnKind::Pair {
+            // A match consumes the gate on this relay.
+            slot.gate = None;
+        }
+        let (deliver, data_rx) = oneshot::channel();
+        slot.pending.insert(conn_id.clone());
+        let admitted = Admitted {
+            conn_id: conn_id.clone(),
+            session: slot.session,
+            data_rx,
+            kill: slot.kill.subscribe(),
+            ctl: slot.ctl.clone(),
+            bucket: Arc::clone(&slot.bucket),
+        };
+        inner.pending.insert(
+            conn_id,
+            PendingConn {
+                host_id: host_id.to_owned(),
+                session: slot.session,
+                ticket,
+                expires_at: Instant::now() + ticket_ttl,
+                deliver,
+            },
+        );
+        Ok(admitted)
+    }
+
+    /// A Host data connection presented `ticket` for `conn_id`. Single use:
+    /// on success the pending entry is consumed and the connection counts as
+    /// spliced. The ticket must belong to the Host's current session and be
+    /// unexpired.
+    pub fn claim(
+        &self,
+        conn_id: &str,
+        ticket: &str,
+        now: Instant,
+    ) -> Option<oneshot::Sender<WebSocket>> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let (host_id, session) = {
+            let pending = inner.pending.get(conn_id)?;
+            if !ct_eq(pending.ticket.as_bytes(), ticket.as_bytes()) || now >= pending.expires_at {
+                return None;
+            }
+            (pending.host_id.clone(), pending.session)
+        };
+        let slot = inner
+            .hosts
+            .get_mut(&host_id)
+            .filter(|slot| slot.session == session)?;
+        slot.pending.remove(conn_id);
+        slot.active.insert(conn_id.to_owned());
+        inner.spliced.insert(conn_id.to_owned());
+        inner.pending.remove(conn_id).map(|pending| pending.deliver)
+    }
+
+    /// The Device gave up waiting. `true` when the connection was still
+    /// pending (and is now gone); `false` when a data connection claimed it
+    /// in the meantime.
+    pub fn cancel_pending(&self, host_id: &str, session: u64, conn_id: &str) -> bool {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        if inner.pending.remove(conn_id).is_none() {
+            return false;
+        }
+        if let Some(slot) = inner
+            .hosts
+            .get_mut(host_id)
+            .filter(|slot| slot.session == session)
+        {
+            slot.pending.remove(conn_id);
+        }
+        true
+    }
+
+    /// A Device connection ended (at any stage).
+    pub fn conn_finished(&self, host_id: &str, session: u64, conn_id: &str) {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        inner.pending.remove(conn_id);
+        inner.spliced.remove(conn_id);
+        if let Some(slot) = inner
+            .hosts
+            .get_mut(host_id)
+            .filter(|slot| slot.session == session)
+        {
+            slot.pending.remove(conn_id);
+            slot.active.remove(conn_id);
+        }
+    }
+
+    /// Pending plus spliced connections.
+    pub fn conn_count(&self) -> usize {
+        let inner = self.lock();
+        inner.pending.len() + inner.spliced.len()
+    }
+
+    /// Sends `drain` to every Host.
+    pub fn begin_drain(&self, grace_ms: u32) {
+        let inner = self.lock();
+        for slot in inner.hosts.values() {
+            let _ = slot.ctl.send(CtlCmd::Send(RelayToHost::Drain { grace_ms }));
+        }
+    }
+
+    /// The drain is over: close every control and Device connection (4503).
+    pub fn finish_drain(&self) {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        for slot in inner.hosts.values() {
+            let _ = slot.ctl.send(CtlCmd::Close {
+                code: close::DRAINING,
+                error: Some((
+                    codeg_relay_proto::code::DRAINING,
+                    "the relay is shutting down".into(),
+                )),
+            });
+            slot.kill.send_replace(Some(close::DRAINING));
+        }
+        for kill in inner.lingering.drain(..) {
+            kill.send_replace(Some(close::DRAINING));
+        }
+    }
+
+    /// Closes every control connection (their sessions then end normally).
+    pub fn close_all_hosts(&self, code: u16, error: (&'static str, &str)) {
+        let inner = self.lock();
+        for slot in inner.hosts.values() {
+            let _ = slot.ctl.send(CtlCmd::Close {
+                code,
+                error: Some((error.0, error.1.to_owned())),
+            });
+        }
+    }
+
+    pub fn gauges(&self) -> Gauges {
+        let inner = self.lock();
+        let mut per_host: Vec<(String, usize)> = inner
+            .hosts
+            .iter()
+            .map(|(host_id, slot)| (host_tag(host_id), slot.pending.len() + slot.active.len()))
+            .collect();
+        per_host.sort();
+        Gauges {
+            hosts_online: inner.hosts.len(),
+            conns_pending: inner.pending.len(),
+            conns_spliced: inner.spliced.len(),
+            per_host,
+            ..Gauges::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codeg_relay_proto::{b64u_encode, token_hash, PairingSecret};
+
+    const HOST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const TTL: Duration = Duration::from_secs(10);
+
+    fn limits(conns: u32, devices: u32) -> Limits {
+        Limits {
+            hosts: 0,
+            devices,
+            conns,
+            bps: 0,
+        }
+    }
+
+    fn register(hub: &Hub, limits: Limits) -> (u64, mpsc::UnboundedReceiver<CtlCmd>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (session, _) = hub.register(HOST, limits, None, tx, false).unwrap();
+        (session, rx)
+    }
+
+    fn pair_hello(secret: &PairingSecret) -> DeviceHello {
+        DeviceHello::Pair {
+            v: 1,
+            gate: b64u_encode(secret.gate()),
+        }
+    }
+
+    #[test]
+    fn gate_is_single_use_and_expires() {
+        let hub = Hub::default();
+        let (session, mut rx) = register(&hub, limits(4, 4));
+        let secret = PairingSecret::generate();
+        hub.arm(HOST, session, secret.gate_hash_b64u(), 1000);
+        assert_eq!(
+            hub.admit(HOST, &pair_hello(&PairingSecret::generate()), 10, TTL)
+                .err(),
+            Some(AdmitError::BadGate)
+        );
+        let admitted = hub.admit(HOST, &pair_hello(&secret), 10, TTL).unwrap();
+        match rx.try_recv().unwrap() {
+            CtlCmd::Send(RelayToHost::ConnOpen {
+                conn_id, kind, tag, ..
+            }) => {
+                assert_eq!(conn_id, admitted.conn_id);
+                assert_eq!(kind, ConnKind::Pair);
+                assert_eq!(tag, None);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            hub.admit(HOST, &pair_hello(&secret), 10, TTL).err(),
+            Some(AdmitError::BadGate)
+        );
+        hub.arm(HOST, session, secret.gate_hash_b64u(), 1000);
+        assert_eq!(
+            hub.admit(HOST, &pair_hello(&secret), 1000, TTL).err(),
+            Some(AdmitError::BadGate)
+        );
+        assert_eq!(
+            hub.admit("bbbbbbbbbbbbbbbbbbbbbbbbbb", &pair_hello(&secret), 10, TTL)
+                .err(),
+            Some(AdmitError::Offline)
+        );
+    }
+
+    #[test]
+    fn resume_checks_the_synced_token() {
+        let hub = Hub::default();
+        let (session, _rx) = register(&hub, limits(4, 2));
+        let token = [7u8; 32];
+        let outcome = hub.sync_devices(
+            HOST,
+            session,
+            vec![DeviceEntry {
+                tag: "t1".into(),
+                token_hash: token_hash(&token),
+            }],
+        );
+        assert_eq!(outcome, SyncOutcome::Synced);
+        let good = DeviceHello::Resume {
+            v: 1,
+            tag: "t1".into(),
+            token: b64u_encode(token),
+        };
+        assert!(hub.admit(HOST, &good, 0, TTL).is_ok());
+        let bad = DeviceHello::Resume {
+            v: 1,
+            tag: "t1".into(),
+            token: b64u_encode([8u8; 32]),
+        };
+        assert_eq!(
+            hub.admit(HOST, &bad, 0, TTL).err(),
+            Some(AdmitError::UnknownDevice)
+        );
+        let unknown = DeviceHello::Resume {
+            v: 1,
+            tag: "t2".into(),
+            token: b64u_encode(token),
+        };
+        assert_eq!(
+            hub.admit(HOST, &unknown, 0, TTL).err(),
+            Some(AdmitError::UnknownDevice)
+        );
+        let three = (0..3)
+            .map(|n| DeviceEntry {
+                tag: format!("t{n}"),
+                token_hash: token_hash(&token),
+            })
+            .collect();
+        assert_eq!(
+            hub.sync_devices(HOST, session, three),
+            SyncOutcome::Rejected { max: 2 }
+        );
+        // The previous list is kept.
+        assert!(hub.admit(HOST, &good, 0, TTL).is_ok());
+    }
+
+    #[test]
+    fn tickets_are_single_use_and_bound_to_the_session() {
+        let hub = Hub::default();
+        let (session, mut rx) = register(&hub, limits(4, 4));
+        let secret = PairingSecret::generate();
+        hub.arm(HOST, session, secret.gate_hash_b64u(), i64::MAX);
+        let admitted = hub.admit(HOST, &pair_hello(&secret), 0, TTL).unwrap();
+        let ticket = match rx.try_recv().unwrap() {
+            CtlCmd::Send(RelayToHost::ConnOpen { ticket, .. }) => ticket,
+            other => panic!("unexpected {other:?}"),
+        };
+        let now = Instant::now();
+        assert!(hub.claim(&admitted.conn_id, "wrong", now).is_none());
+        assert!(hub.claim(&admitted.conn_id, &ticket, now + TTL).is_none());
+        assert!(hub.claim(&admitted.conn_id, &ticket, now).is_some());
+        assert!(hub.claim(&admitted.conn_id, &ticket, now).is_none());
+        assert_eq!(hub.conn_count(), 1);
+        hub.conn_finished(HOST, session, &admitted.conn_id);
+        assert_eq!(hub.conn_count(), 0);
+
+        // A ticket of a replaced session is void.
+        hub.arm(HOST, session, secret.gate_hash_b64u(), i64::MAX);
+        let admitted = hub.admit(HOST, &pair_hello(&secret), 0, TTL).unwrap();
+        let ticket = match rx.try_recv().unwrap() {
+            CtlCmd::Send(RelayToHost::ConnOpen { ticket, .. }) => ticket,
+            other => panic!("unexpected {other:?}"),
+        };
+        let (_session2, _rx2) = register(&hub, limits(4, 4));
+        assert!(hub
+            .claim(&admitted.conn_id, &ticket, Instant::now())
+            .is_none());
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            CtlCmd::Close {
+                code: close::REPLACED,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn conn_limit_counts_pending_and_spliced() {
+        let hub = Hub::default();
+        let (session, _rx) = register(&hub, limits(1, 4));
+        let token = [1u8; 32];
+        hub.sync_devices(
+            HOST,
+            session,
+            vec![DeviceEntry {
+                tag: "t".into(),
+                token_hash: token_hash(&token),
+            }],
+        );
+        let hello = DeviceHello::Resume {
+            v: 1,
+            tag: "t".into(),
+            token: b64u_encode(token),
+        };
+        let first = hub.admit(HOST, &hello, 0, TTL).unwrap();
+        assert_eq!(
+            hub.admit(HOST, &hello, 0, TTL).err(),
+            Some(AdmitError::OverLimit)
+        );
+        assert!(hub.cancel_pending(HOST, session, &first.conn_id));
+        assert!(!hub.cancel_pending(HOST, session, &first.conn_id));
+        assert!(hub.admit(HOST, &hello, 0, TTL).is_ok());
+    }
+
+    #[test]
+    fn host_limit_per_sub() {
+        let hub = Hub::default();
+        let lim = Limits {
+            hosts: 1,
+            devices: 4,
+            conns: 4,
+            bps: 0,
+        };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        hub.register(HOST, lim, Some("7".into()), tx, false)
+            .unwrap();
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        assert_eq!(
+            hub.register(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+                lim,
+                Some("7".into()),
+                tx,
+                false
+            ),
+            Err(RegisterError::HostLimit)
+        );
+        // The same host may replace itself.
+        let (tx, _rx3) = mpsc::unbounded_channel();
+        assert!(hub.register(HOST, lim, Some("7".into()), tx, false).is_ok());
+        let (tx, _rx4) = mpsc::unbounded_channel();
+        assert!(hub
+            .register(
+                "cccccccccccccccccccccccccc",
+                lim,
+                Some("8".into()),
+                tx,
+                false
+            )
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn ending_a_session_kills_its_connections() {
+        let hub = Hub::default();
+        let (session, _rx) = register(&hub, limits(4, 4));
+        let secret = PairingSecret::generate();
+        hub.arm(HOST, session, secret.gate_hash_b64u(), i64::MAX);
+        let mut admitted = hub.admit(HOST, &pair_hello(&secret), 0, TTL).unwrap();
+        hub.end_session(HOST, session, false);
+        assert_eq!(killed(&mut admitted.kill).await, close::GOING_AWAY);
+        assert!((&mut admitted.data_rx).await.is_err());
+        assert_eq!(hub.gauges().hosts_online, 0);
+        assert_eq!(hub.conn_count(), 0);
+    }
+}

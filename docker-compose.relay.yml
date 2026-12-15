@@ -1,0 +1,85 @@
+# A self-hosted Codeg relay behind Caddy, which gets and renews a
+# browser-trusted certificate for ${DOMAIN} automatically (Let's Encrypt /
+# ZeroSSL). Point the domain's DNS at this machine and open ports 80 and 443
+# first. Guide: docs/relay-hosting.md.
+#
+#   DOMAIN=relay.example.com docker compose -f docker-compose.relay.yml up -d
+#
+# The first start prints the link Codeg needs, once:
+#
+#   docker compose -f docker-compose.relay.yml logs codeg-relay | grep '#key='
+#
+# (or put DOMAIN=relay.example.com in a .env file next to this one).
+
+services:
+  codeg-relay:
+    image: ghcr.io/spacering-net/codeg-relay:latest
+    # Or build it from this repository:
+    # build:
+    #   context: .
+    #   target: relay
+    command:
+      - serve
+      - --listen
+      - 0.0.0.0:8080
+      - --public-url
+      - https://${DOMAIN:?set DOMAIN to the relay's host name, e.g. relay.example.com}
+      - --data-dir
+      - /data
+      # Caddy is the only way in (port 8080 is not published), so the client
+      # address it puts in X-Forwarded-For can be trusted. Without this every
+      # device would share Caddy's address for the per-IP limits.
+      - --trust-proxy
+      # SpaceRing-hosted mode (what relay.spacering.net runs): hosts sign in
+      # with short-lived SpaceRing tokens instead of the access key. Not for
+      # self-hosting.
+      # - --auth
+      # - srn
+      # - --jwks-url
+      # - https://spacering.net/.well-known/codeg-relay/jwks.json
+      # - --issuer
+      # - https://spacering.net
+    # environment:
+    #   # Use this access key instead of generating one (`crk_` + 43 base64url
+    #   # characters); it then overrides the one in /data/relay.json.
+    #   - CODEG_RELAY_ACCESS_KEY=crk_...
+    volumes:
+      # relay.json: the hashed access key. Losing it means a new key, and
+      # every Codeg using this relay has to be given the new link.
+      - relay-data:/data
+    # SIGTERM drains: Hosts are told to move to their other relays and
+    # connected devices keep their tunnels for 30 s. Docker's default 10 s
+    # would cut that short.
+    stop_grace_period: 40s
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    # A plain reverse proxy is all the relay needs: Caddy passes WebSocket
+    # upgrades through and keeps them open, and the relay's own responses carry
+    # their cache and security headers. No access log: request paths name
+    # host ids.
+    command:
+      - caddy
+      - reverse-proxy
+      - --from
+      - ${DOMAIN:?set DOMAIN to the relay's host name, e.g. relay.example.com}
+      - --to
+      - codeg-relay:8080
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      # The certificates and the ACME account: keep them, or every restart
+      # requests a new certificate and runs into the CA's rate limits.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - codeg-relay
+    restart: unless-stopped
+
+volumes:
+  relay-data:
+  caddy-data:
+  caddy-config:
