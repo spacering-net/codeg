@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "This server could not read your saved sign-in. Sign in again.",
       "keyUnavailable": "The server could not open its sign-in key.",
       "storage": "The server's database did not answer.",
-      "signInOnComputer": "Sign in to SpaceRing on the computer this Codeg runs on."
+      "signInOnComputer": "Sign in to SRN on the computer this Codeg runs on."
     },
     "errorsPlain": {
       "rateLimited": "SRN asked Codeg to wait before trying again.",

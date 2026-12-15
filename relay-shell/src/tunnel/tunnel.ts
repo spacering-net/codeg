@@ -511,6 +511,8 @@ export class Tunnel {
   private readonly hostId: string
   private info: { hostVersion: string; buildId: string; hostName: string }
   private state: "pending" | "ready" | "closed" = "pending"
+  /** The link's close, held until the messages before it are read. */
+  private linkClose: { code: number; reason: string } | null = null
   private closeInfo: { code: number; reason: string } | null = null
 
   private readonly pingIntervalMs: number
@@ -574,7 +576,7 @@ export class Tunnel {
     this.armIdle()
     link.attach(
       (bytes) => this.onWire(bytes),
-      (code, reason) => this.teardown(code, reason, false)
+      (code, reason) => this.onLinkClose(code, reason)
     )
   }
 
@@ -1281,6 +1283,17 @@ export class Tunnel {
     if (!this.reading) void this.readLoop()
   }
 
+  /** The link closed. Messages it delivered before closing are still read
+   *  first (decryption is asynchronous): a Host's last word, such as
+   *  `auth.fail` right before it hangs up, must not be lost. */
+  private onLinkClose(code: number, reason: string): void {
+    if (this.reading || this.inbox.length > 0) {
+      this.linkClose = { code, reason }
+      return
+    }
+    this.teardown(code, reason, false)
+  }
+
   private async readLoop(): Promise<void> {
     this.reading = true
     try {
@@ -1299,6 +1312,11 @@ export class Tunnel {
       this.teardown(code, e instanceof Error ? e.message : "bad frame", true)
     } finally {
       this.reading = false
+      const closed = this.linkClose
+      if (closed && this.inbox.length === 0) {
+        this.linkClose = null
+        this.teardown(closed.code, closed.reason, false)
+      }
     }
   }
 

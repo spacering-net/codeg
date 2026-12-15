@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "Este servidor no pudo leer tu sesión guardada. Vuelve a entrar.",
       "keyUnavailable": "El servidor no pudo abrir su clave de inicio de sesión.",
       "storage": "La base de datos del servidor no respondió.",
-      "signInOnComputer": "Inicia sesión en SpaceRing en el ordenador donde se ejecuta este Codeg."
+      "signInOnComputer": "Inicia sesión en SRN en el ordenador donde se ejecuta este Codeg."
     },
     "errorsPlain": {
       "rateLimited": "SRN pidió a Codeg esperar antes de reintentar.",

@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "Der Server konnte deine Anmeldung nicht lesen. Melde dich neu an.",
       "keyUnavailable": "Der Server konnte seinen Anmeldeschlüssel nicht öffnen.",
       "storage": "Die Datenbank des Servers hat nicht geantwortet.",
-      "signInOnComputer": "Melde dich auf dem Computer, auf dem dieses Codeg läuft, bei SpaceRing an."
+      "signInOnComputer": "Melde dich auf dem Computer, auf dem dieses Codeg läuft, bei SRN an."
     },
     "errorsPlain": {
       "rateLimited": "SRN hat Codeg gebeten, vor einem neuen Versuch zu warten.",

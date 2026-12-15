@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "이 서버가 저장된 로그인을 읽을 수 없습니다. 다시 로그인하세요.",
       "keyUnavailable": "서버가 로그인 키를 열 수 없습니다.",
       "storage": "서버의 데이터베이스가 응답하지 않았습니다.",
-      "signInOnComputer": "이 Codeg가 실행 중인 컴퓨터에서 SpaceRing에 로그인하세요."
+      "signInOnComputer": "이 Codeg가 실행 중인 컴퓨터에서 SRN에 로그인하세요."
     },
     "errorsPlain": {
       "rateLimited": "SRN이 잠시 후 다시 시도하라고 요청했습니다.",

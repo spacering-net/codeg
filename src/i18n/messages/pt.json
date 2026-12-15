@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "Este servidor não conseguiu ler seu login salvo. Entre novamente.",
       "keyUnavailable": "O servidor não conseguiu abrir sua chave de login.",
       "storage": "O banco de dados do servidor não respondeu.",
-      "signInOnComputer": "Entre no SpaceRing no computador em que este Codeg está rodando."
+      "signInOnComputer": "Entre no SRN no computador em que este Codeg está rodando."
     },
     "errorsPlain": {
       "rateLimited": "O SRN pediu que o Codeg espere antes de tentar novamente.",

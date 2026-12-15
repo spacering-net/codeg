@@ -167,7 +167,13 @@ pub fn normalize_origin(input: &str) -> Result<String, OriginError> {
         } else {
             Some(tail.strip_prefix(':').ok_or(OriginError::Host)?)
         };
-        (format!("[{}]", format_ipv6(&addr)), port)
+        // Only literals already in the canonical form (up to case) are
+        // accepted: other spellings are not reproduced by every parser.
+        let canonical = format_ipv6(&addr);
+        if canonical != after[..end].to_ascii_lowercase() {
+            return Err(OriginError::Host);
+        }
+        (format!("[{canonical}]"), port)
     } else {
         let (host, port) = match authority.split_once(':') {
             Some((host, port)) => (host, Some(port)),
@@ -368,13 +374,7 @@ mod tests {
             ("https://bücher.example", "https://xn--bcher-kva.example"),
             ("https://127.0.0.1:8080", "https://127.0.0.1:8080"),
             ("http://[::1]:80", "http://[::1]"),
-            (
-                "https://[2001:DB8:0:0:1:0:0:1]:8443/",
-                "https://[2001:db8::1:0:0:1]:8443",
-            ),
-            ("https://[0:0:0:0:0:0:0:1]", "https://[::1]"),
-            ("https://[::ffff:1.2.3.4]", "https://[::ffff:102:304]"),
-            ("https://[1:0:0:2:0:0:0:3]", "https://[1:0:0:2::3]"),
+            ("https://[1:0:0:2::3]", "https://[1:0:0:2::3]"),
             ("https://localhost:3000", "https://localhost:3000"),
         ];
         for (input, expected) in ok {
@@ -400,6 +400,9 @@ mod tests {
             ("https://[::1", OriginError::Host),
             ("https://[::1]x", OriginError::Host),
             ("https://[fe80::1%25en0]", OriginError::Host),
+            ("https://[0:0:0:0:0:0:0:1]", OriginError::Host),
+            ("https://[2001:DB8:0:0:1:0:0:1]", OriginError::Host),
+            ("https://[::ffff:1.2.3.4]", OriginError::Host),
             ("https://relay.example.com:", OriginError::Port),
             ("https://relay.example.com:0", OriginError::Port),
             ("https://relay.example.com:65536", OriginError::Port),

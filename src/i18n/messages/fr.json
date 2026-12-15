@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "Ce serveur n'a pas pu lire votre connexion. Reconnectez-vous.",
       "keyUnavailable": "Le serveur n'a pas pu ouvrir sa clé de connexion.",
       "storage": "La base de données du serveur n'a pas répondu.",
-      "signInOnComputer": "Connectez-vous à SpaceRing sur l’ordinateur où tourne ce Codeg."
+      "signInOnComputer": "Connectez-vous à SRN sur l’ordinateur où tourne ce Codeg."
     },
     "errorsPlain": {
       "rateLimited": "SRN a demandé à Codeg d'attendre avant de réessayer.",

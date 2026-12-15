@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "サーバーがサインインを読み取れません。再度サインインしてください。",
       "keyUnavailable": "サーバーがサインイン用の鍵を開けませんでした。",
       "storage": "サーバーのデータベースが応答しませんでした。",
-      "signInOnComputer": "この Codeg が動いているコンピューターで SpaceRing にサインインしてください。"
+      "signInOnComputer": "この Codeg が動いているコンピューターで SRN にサインインしてください。"
     },
     "errorsPlain": {
       "rateLimited": "SRN から、しばらく待ってから再試行するよう求められました。",

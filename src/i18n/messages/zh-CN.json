@@ -13920,7 +13920,7 @@
       "sessionUnreadable": "这个服务读不出你保存的登录，请重新登录。",
       "keyUnavailable": "服务无法打开它的登录密钥。",
       "storage": "服务的数据库没有响应。",
-      "signInOnComputer": "请在运行这台 Codeg 的电脑上登录 SpaceRing。"
+      "signInOnComputer": "请在运行这台 Codeg 的电脑上登录 SRN。"
     },
     "errorsPlain": {
       "rateLimited": "SRN 要求 Codeg 稍后再试。",
