@@ -1202,7 +1202,7 @@ describe("syncTurnMetadata transcript-lag polling", () => {
     expect(session()?.localTurns[3]?.completed_at).toBe(ts(9))
   })
 
-  it("names EARLIER replies once the lagging tail lands", async () => {
+  it("names EARLIER replies as soon as the next prompt is on disk", async () => {
     vi.useFakeTimers()
     seedBatch()
     mockGet
@@ -1212,13 +1212,15 @@ describe("syncTurnMetadata transcript-lag polling", () => {
     actions().syncTurnMetadata(CID)
     await vi.advanceTimersByTimeAsync(1600)
     await vi.advanceTimersByTimeAsync(3100)
-    // One reply short, the parse can name nothing — including the FIRST
-    // reply, which is no longer the thread tail and therefore greys its
-    // "fork from here" out until it has a name the backend can resolve.
-    expect(session()?.localTurns[1]?.source_turn_id).toBeUndefined()
+    // One reply short, the parse already names the FIRST reply: the second
+    // prompt on disk closes its round. The newest reply is the thread's tail,
+    // which forks where it should unnamed, and stays so once it lands.
+    expect(session()?.localTurns[1]?.source_turn_id).toBe("turn-7")
+    expect(session()?.localTurns[3]?.source_turn_id).toBeUndefined()
     await vi.advanceTimersByTimeAsync(5100)
     expect(session()?.localTurns[1]?.source_turn_id).toBe("turn-7")
-    expect(session()?.localTurns[3]?.source_turn_id).toBe("turn-9")
+    expect(session()?.localTurns[3]?.usage?.input_tokens).toBe(10)
+    expect(session()?.localTurns[3]?.source_turn_id).toBeUndefined()
   })
 
   it("stops as soon as the newest reply is covered", async () => {

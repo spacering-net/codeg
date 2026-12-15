@@ -4001,7 +4001,7 @@
         "editMessageSend": "Enviar",
         "forkFromHere": "Bifurcar a partir daqui",
         "forkBusy": "Não é possível bifurcar enquanto há um turno em andamento",
-        "forkNotReady": "Ainda não é possível bifurcar a partir desta resposta; tente novamente em instantes",
+        "forkNotReady": "Esta resposta ainda não foi associada à conversa salva pelo agente, então bifurcar aqui poderia cortar no ponto errado. Reabra a conversa para bifurcar a partir dela.",
         "copied": "Copiado",
         "selectionActions": "Ações de seleção",
         "selectionCopy": "Copiar texto",

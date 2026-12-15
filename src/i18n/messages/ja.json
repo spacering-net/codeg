@@ -4001,7 +4001,7 @@
         "editMessageSend": "送信",
         "forkFromHere": "ここから分岐",
         "forkBusy": "ターンの実行中は分岐できません",
-        "forkNotReady": "この返信からはまだ分岐できません。少し待ってからお試しください",
+        "forkNotReady": "この返信はまだエージェントが保存した会話記録と照合できていないため、ここで分岐すると位置がずれる可能性があります。会話を開き直すと分岐できます。",
         "copied": "コピー済み",
         "selectionActions": "選択範囲の操作",
         "selectionCopy": "テキストをコピー",
