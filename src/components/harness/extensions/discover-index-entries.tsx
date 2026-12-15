@@ -21,13 +21,19 @@ import { DiscoverMark } from "@/components/harness/discover/discover-card"
 import { FailureNote } from "@/components/harness/skills/skill-bits"
 import { useHarnessSlot, useHarnessView } from "@/contexts/harness-view-context"
 import { useExtensionText } from "@/lib/extensions/text"
-import type { IndexListingEntry, SourceSpec } from "@/lib/extensions/types.gen"
+import type {
+  ExtensionListItem,
+  IndexListingEntry,
+  SourceSpec,
+} from "@/lib/extensions/types.gen"
 import {
   DISCOVER_INDEX_ENTRIES,
   DISCOVER_INDEX_QUERY,
+  EXTENSIONS_LIST,
   extMessageOf,
   loadIndexEntries,
   openPreviewDialog,
+  reloadExtensions,
   stagePreview,
 } from "./extensions-state"
 
@@ -41,13 +47,32 @@ function latestVersion(entry: IndexListingEntry): string | null {
   return entry.entry.versions?.[0]?.version ?? null
 }
 
+/** The version installed under the entry's id now. From the installed
+ *  list, which is read again after every install and uninstall (the
+ *  listing is read once per index, so what it said goes stale); only
+ *  before that list is first read, from the listing. The installed copy's
+ *  instance is the id itself (a development link's is `dev:`-prefixed). */
+function installedVersionOf(
+  entry: IndexListingEntry,
+  installedList: readonly ExtensionListItem[] | null
+): string | null {
+  if (installedList === null) return entry.installedVersion ?? null
+  return (
+    installedList.find((item) => item.instance === entry.entry.id)?.version ??
+    null
+  )
+}
+
 function EntryCard({
   entry,
+  installed,
   indexName,
   installing,
   onInstall,
 }: {
   entry: IndexListingEntry
+  /** The version installed under its id, if any. */
+  installed: string | null
   indexName: string
   installing: boolean
   onInstall: (spec: SourceSpec) => void
@@ -57,7 +82,6 @@ function EntryCard({
   const title = text(entry.entry.title) || entry.entry.id
   const description = text(entry.entry.description)
   const version = latestVersion(entry)
-  const installed = entry.installedVersion ?? null
   const latest = entry.latest ?? null
   // Installed at this version: offered again all the same — the preview
   // says whether that is a reinstall or a source replacement.
@@ -130,11 +154,18 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
   const { slots } = useHarnessView()
   const [state] = useHarnessSlot(DISCOVER_INDEX_ENTRIES)
   const [query] = useHarnessSlot(DISCOVER_INDEX_QUERY)
+  const [installedList] = useHarnessSlot(EXTENSIONS_LIST)
   const [installing, setInstalling] = useState<string | null>(null)
 
   useEffect(() => {
     void loadIndexEntries(slots, url)
   }, [slots, url])
+
+  // The installed list is the Extensions section's; Discover may be the
+  // first page that needs it.
+  useEffect(() => {
+    if (installedList.phase === "idle") void reloadExtensions(slots)
+  }, [installedList.phase, slots])
 
   const shown = state.url === url ? state : null
   const listing = shown?.value ?? null
@@ -233,6 +264,7 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
           <EntryCard
             key={entry.entry.id}
             entry={entry}
+            installed={installedVersionOf(entry, installedList.value)}
             indexName={indexName}
             installing={installing === entry.entry.id}
             onInstall={(spec) => void install(entry.entry.id, spec)}

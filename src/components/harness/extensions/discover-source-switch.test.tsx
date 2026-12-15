@@ -14,6 +14,8 @@ const toasts = vi.hoisted(() => ({
 }))
 vi.mock("sonner", () => ({ toast: Object.assign(vi.fn(), toasts) }))
 
+import { useHarnessView } from "@/contexts/harness-view-context"
+import type { HarnessSlotStore } from "@/lib/harness-slots"
 import { resetExtensionsEnabled } from "@/lib/extensions/experimental"
 import { useExtensionsStore } from "@/stores/extensions-store"
 import {
@@ -29,9 +31,11 @@ import {
   type DiscoverSource,
 } from "./discover-source-switch"
 import { ExtensionDialogs } from "./extension-dialogs"
+import { reloadExtensions } from "./extensions-state"
 import {
   fill,
   indexStatus,
+  listItem,
   m,
   Providers,
   sourcesView,
@@ -97,6 +101,12 @@ afterEach(() => {
   resetExtensionsEnabled()
   useExtensionsStore.setState(useExtensionsStore.getInitialState(), true)
 })
+
+/** Hands the view's slot store out, to do what another page would. */
+function Slots({ onSlots }: { onSlots: (slots: HarnessSlotStore) => void }) {
+  onSlots(useHarnessView().slots)
+  return null
+}
 
 function Switch({ onChange }: { onChange: (next: DiscoverSource) => void }) {
   const [value, setValue] = useState<DiscoverSource>("official")
@@ -246,5 +256,64 @@ describe("harness discover sources", () => {
         fill(m.preview.title.install, { title: "Linear board" })
       )
     ).toBeInTheDocument()
+  })
+
+  it("follows installs and uninstalls made after the listing was read", async () => {
+    // The listing was read while the entry was installed; it is not read
+    // again (#1486).
+    backend.answer("extensions_index_entries", {
+      ...listing,
+      entries: [{ ...listing.entries[0], installedVersion: "1.2.0" }],
+    })
+    const installed = listItem({
+      instance: "acme.linear-board",
+      version: "1.2.0",
+      title: { en: "Linear board" },
+    })
+    backend.answer("extensions_list", [installed])
+    let slots: HarnessSlotStore | null = null
+    render(
+      <Providers>
+        <Slots onSlots={(store) => (slots = store)} />
+        <DiscoverIndexEntries url={ACME} />
+      </Providers>
+    )
+
+    const card = await screen.findByRole("listitem", { name: "Linear board" })
+    await waitFor(() =>
+      expect(card).toHaveTextContent(
+        fill(m.discover.installed, { version: "1.2.0" })
+      )
+    )
+    expect(
+      within(card).getByRole("button", { name: m.rowActions.reinstall })
+    ).toBeInTheDocument()
+    // The page read the installed list itself (nobody had yet).
+    expect(backend.commands()).toContain("extensions_list")
+
+    // Uninstalled in the Extensions section: its list is read again.
+    backend.answer("extensions_list", [])
+    await reloadExtensions(slots!)
+    await waitFor(() =>
+      expect(
+        within(card).getByRole("button", { name: m.discover.install })
+      ).toBeInTheDocument()
+    )
+    expect(card).not.toHaveTextContent(
+      fill(m.discover.installed, { version: "1.2.0" })
+    )
+
+    // Installed again (from this card or anywhere else).
+    backend.answer("extensions_list", [installed])
+    await reloadExtensions(slots!)
+    await waitFor(() =>
+      expect(
+        within(card).getByRole("button", { name: m.rowActions.reinstall })
+      ).toBeInTheDocument()
+    )
+    // The listing itself was read once.
+    expect(
+      backend.commands().filter((c) => c === "extensions_index_entries")
+    ).toHaveLength(1)
   })
 })
