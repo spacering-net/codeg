@@ -32,13 +32,14 @@ export function ConversationSearchSettingsSection() {
 
   useEffect(() => {
     let cancelled = false
-    void getConversationSearchIndexStatus()
-      .then((next) => {
+    void (async () => {
+      try {
+        const next = await getConversationSearchIndexStatus()
         if (!cancelled) setStatus(next)
-      })
-      .catch(() => {
+      } catch {
         // Non-fatal: keep last known status
-      })
+      }
+    })()
     return () => {
       cancelled = true
     }
