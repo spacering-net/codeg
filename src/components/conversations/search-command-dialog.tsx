@@ -284,8 +284,8 @@ export function SearchCommandDialog({
         inputRef.current?.focus()
       }}
     >
-      {/* Tabs + Search Scope selector */}
-      <div className="flex items-center justify-between gap-2 border-b px-3">
+      {/* Tabs + Search Scope selector (pe-11 reserves space for the dialog's top-right close button) */}
+      <div className="flex items-center justify-between gap-2 border-b ps-3 pe-11">
         <div className="flex items-center gap-0">
           <button
             onMouseDown={(e) => e.preventDefault()}
