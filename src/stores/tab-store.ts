@@ -929,8 +929,8 @@ function persistGroupState() {
       index,
       folderId: tab.folderId,
       ...(tab.isChat === true ? { isChat: true } : {}),
-      // Chat drafts get a fresh scratch dir on focus; persisting the old one
-      // would point the connection at a directory the GC may have removed.
+      // Chat drafts get a fresh scratch dir on focus, so the old one is not
+      // persisted.
       ...(tab.isChat !== true && tab.workingDir
         ? { workingDir: tab.workingDir }
         : {}),

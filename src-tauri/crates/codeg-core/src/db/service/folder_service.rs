@@ -771,22 +771,6 @@ pub async fn list_all_folder_details(
     Ok(rows.into_iter().map(to_detail).collect())
 }
 
-/// Paths of all *live* (non-deleted) chat scratch folders. Consumed by the
-/// startup orphan-scratch-dir GC to spare directories still bound to a chat
-/// conversation, while reclaiming pre-send drafts (no row at all) and
-/// post-delete dirs (soft-deleted row → `DeletedAt` set → excluded here).
-pub async fn list_live_chat_folder_paths(
-    conn: &DatabaseConnection,
-) -> Result<Vec<String>, DbError> {
-    let rows = folder::Entity::find()
-        .filter(folder::Column::DeletedAt.is_null())
-        .filter(folder::Column::Kind.eq(FolderKind::Chat))
-        .all(conn)
-        .await?;
-
-    Ok(rows.into_iter().map(|m| m.path).collect())
-}
-
 /// Bulk-assign `sort_order` (and `group_id`) to the named folders in one
 /// statement. `assignments` is `(id, sort_order, group_id)`; a folder absent
 /// from it keeps whatever it had, which is how a closed folder's position

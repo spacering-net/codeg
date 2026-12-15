@@ -4262,11 +4262,8 @@ impl ConnectionManager {
                     // ...and was recorded in the directory the original
                     // remembers as its origin (a worktree it was re-parented
                     // out of, the scratch dir of a chat it was moved out of).
-                    // The stale-id history fallback matches on it, and the chat
-                    // scratch-dir GC keeps the directory alive while some row
-                    // remembers it — so the sibling must carry it too, or
-                    // deleting the original would leave the sibling's history
-                    // (and the files the agent wrote) to be reclaimed.
+                    // The stale-id history fallback matches on it, so the
+                    // sibling must carry it too.
                     let origin_cwd = current.origin_cwd.clone();
 
                     // UPDATE current row → S2. Writing external_id explicitly

@@ -1,6 +1,5 @@
 //! `acp::manager` tests that check their outcome through the conversation
-//! commands (`list_all_conversations_core`, `move_conversations_core`,
-//! `gc_orphan_chat_dirs_core_with_threshold`, …).
+//! commands (`list_all_conversations_core`, `move_conversations_core`, …).
 //!
 //! Moved out of `acp::manager::tests` for the crate layering: the connection
 //! manager goes to a lower crate than `commands::conversations`. They drive the
@@ -8,7 +7,6 @@
 //! opened to this package by codeg-acp's `test-utils`).
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use crate::acp::manager::test_support::{insert_live_connection, manager_with_fake_fork};
 use crate::acp::manager::ConnectionManager;
@@ -182,9 +180,8 @@ async fn send_prompt_linked_drops_the_row_it_minted_when_the_bind_is_refused() {
 }
 
 /// The sibling holds the pre-fork history, which was recorded where the
-/// original remembers: a chat moved into a project, forked, and then the
-/// moved row deleted must still leave the sibling's history (and the chat's
-/// scratch dir, which the GC keeps for any row remembering it) intact.
+/// original remembers: a chat moved into a project and then forked gives the
+/// sibling the chat's scratch dir as its `origin_cwd`.
 #[tokio::test]
 async fn fork_session_sibling_remembers_where_the_history_was_recorded() {
     use crate::db::test_helpers;
@@ -234,19 +231,6 @@ async fn fork_session_sibling_remembers_where_the_history_was_recorded() {
         Some(chat.folder.path.as_str())
     );
     assert_eq!(sibling.folder_id, project);
-
-    conversation_service::soft_delete(&db.conn, chat.conversation_id)
-        .await
-        .unwrap();
-    let removed = crate::commands::conversations::gc_orphan_chat_dirs_core_with_threshold(
-        &db.conn,
-        data_dir.path(),
-        Duration::ZERO,
-    )
-    .await
-    .unwrap();
-    assert_eq!(removed, 0);
-    assert!(std::path::Path::new(&chat.folder.path).is_dir());
 }
 
 #[tokio::test]

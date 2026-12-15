@@ -94,8 +94,7 @@ pub struct Model {
     /// when the user moves a conversation to another project (see
     /// `conversation_service::effective_origin_after_move`). The
     /// Gemini/Cline/OpenClaw stale-external-id fallback matches on
-    /// `origin_cwd ?? folder.path`, and the chat scratch-dir GC keeps a dir a
-    /// live row remembers. NULL for conversations that never moved.
+    /// `origin_cwd ?? folder.path`. NULL for conversations that never moved.
     pub origin_cwd: Option<String>,
     /// The assistant a delegation child ran as; `None` for every other row.
     /// Written once with the child, never updated, and deliberately not a

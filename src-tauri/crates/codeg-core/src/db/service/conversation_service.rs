@@ -1577,26 +1577,6 @@ async fn collect_same_folder_subtree<C: sea_orm::ConnectionTrait>(
     Ok(out)
 }
 
-/// Every non-empty `origin_cwd` a live conversation remembers. The chat
-/// scratch-dir GC keeps these: a chat conversation moved into a project still
-/// has its session — and whatever the agent wrote — in its old scratch dir.
-#[codeg_macros::boxed_async]
-pub async fn list_live_origin_cwds(conn: &DatabaseConnection) -> Result<Vec<String>, DbError> {
-    let rows: Vec<Option<String>> = conversation::Entity::find()
-        .select_only()
-        .column(conversation::Column::OriginCwd)
-        .filter(conversation::Column::DeletedAt.is_null())
-        .filter(conversation::Column::OriginCwd.is_not_null())
-        .into_tuple()
-        .all(conn)
-        .await?;
-    Ok(rows
-        .into_iter()
-        .flatten()
-        .filter(|p| !p.is_empty())
-        .collect())
-}
-
 pub async fn soft_delete(conn: &DatabaseConnection, conversation_id: i32) -> Result<(), DbError> {
     let conv = conversation::Entity::find_by_id(conversation_id)
         .filter(conversation::Column::DeletedAt.is_null())
@@ -5024,32 +5004,6 @@ mod tests {
         assert!(
             w_row.updated_at >= before,
             "the worktree re-parent keeps bumping updated_at"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_origin_cwds_skip_deleted_rows() {
-        let db = fresh_in_memory_db().await;
-        let x = seed_folder(&db, "/tmp/codeg-origins-x").await;
-        let y = seed_folder(&db, "/tmp/codeg-origins-y").await;
-        let kept = create(&db.conn, x, AgentType::ClaudeCode, None, None)
-            .await
-            .unwrap()
-            .id;
-        let gone = create(&db.conn, x, AgentType::Codex, None, None)
-            .await
-            .unwrap()
-            .id;
-        create(&db.conn, x, AgentType::Gemini, None, None)
-            .await
-            .unwrap();
-        tree_move(&db.conn, kept, y, "/tmp/codeg-origins-y").await;
-        tree_move(&db.conn, gone, y, "/tmp/codeg-origins-y").await;
-        soft_delete(&db.conn, gone).await.unwrap();
-
-        assert_eq!(
-            list_live_origin_cwds(&db.conn).await.unwrap(),
-            vec!["/tmp/codeg-origins-x".to_string()]
         );
     }
 

@@ -1041,31 +1041,6 @@ mod tauri_app {
                     tauri::async_runtime::spawn(crate::skills::startup::run(emitter));
                 }
 
-                // Reclaim orphaned chat scratch dirs (pre-send drafts that never
-                // bound to a conversation, plus dirs left behind by deleted chat
-                // conversations). Background, non-blocking; failures are logged
-                // but non-fatal — anything still in use is left for next startup.
-                {
-                    let gc_conn = app.state::<db::AppDatabase>().conn.clone();
-                    let gc_data_dir = effective_data_dir.clone();
-                    tauri::async_runtime::spawn(async move {
-                        match crate::commands::conversations::gc_orphan_chat_dirs_core(
-                            &gc_conn,
-                            &gc_data_dir,
-                        )
-                        .await
-                        {
-                            Ok(n) if n > 0 => tracing::info!(
-                                "[conversations] chat-dir GC: reclaimed {n} orphan scratch dir(s)"
-                            ),
-                            Ok(_) => {}
-                            Err(err) => {
-                                tracing::error!("[conversations] chat-dir GC failed: {err}")
-                            }
-                        }
-                    });
-                }
-
                 // Push the persisted terminal settings into their live
                 // runtimes BEFORE any background task that can spawn an agent
                 // (the chat-channel dispatcher below is one). For the shell
