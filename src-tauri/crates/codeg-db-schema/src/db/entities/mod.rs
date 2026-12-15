@@ -52,6 +52,8 @@ pub mod personal_agent_signal;
 pub mod prelude;
 pub mod prompt_rewrites;
 pub mod quick_message;
+pub mod relay_device;
+pub mod relay_endpoint;
 pub mod remote_workspace_connection;
 pub mod srn_web_login;
 pub mod srn_web_session;

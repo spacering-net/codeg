@@ -33,6 +33,8 @@ pub use super::personal_agent_segment::Entity as PersonalAgentSegment;
 pub use super::personal_agent_timeline::Entity as PersonalAgentTimeline;
 pub use super::prompt_rewrites::Entity as PromptRewrites;
 pub use super::quick_message::Entity as QuickMessage;
+pub use super::relay_device::Entity as RelayDevice;
+pub use super::relay_endpoint::Entity as RelayEndpoint;
 pub use super::token_usage_sync::Entity as TokenUsageSync;
 pub use super::token_usage_turn::Entity as TokenUsageTurn;
 pub use super::tool_approval::Entity as ToolApproval;

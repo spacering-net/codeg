@@ -1,18 +1,83 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::{
     extract::{Extension, WebSocketUpgrade},
     response::IntoResponse,
 };
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::event_bridge::{emit_event, EventEmitter};
+use super::relay_guard::RequestChannel;
 use super::shutdown::ShutdownSignal;
 use super::ws_attach::{self, ClientMsg, DetachReason, ServerMsg, OUTBOUND_CAPACITY};
 use crate::app_state::AppState;
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
+
+/// Announces a change in the number of direct-access browsers (live event
+/// sockets on the web service, relay tunnels not counted). Payload:
+/// [`DirectClients`]. A count and nothing else, so it is fine on the web
+/// broadcaster too.
+pub const WEB_SERVICE_CLIENTS_CHANGED_EVENT: &str = "web-service://clients-changed";
+
+/// How many browsers are connected through direct access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DirectClients {
+    pub online: usize,
+}
+
+/// Live direct-access event sockets, process-wide: on the desktop the web
+/// service may stop and start again, and codeg-server has just the one.
+/// A mutex rather than an atomic so the announcements go out in the order
+/// the count changed.
+static DIRECT_CLIENTS: Mutex<usize> = Mutex::new(0);
+
+fn direct_client_count() -> MutexGuard<'static, usize> {
+    DIRECT_CLIENTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The number of direct-access browsers connected right now.
+pub fn direct_clients() -> DirectClients {
+    DirectClients {
+        online: *direct_client_count(),
+    }
+}
+
+/// Counts one direct-access event socket for as long as it lives.
+struct DirectClientGuard {
+    emitter: EventEmitter,
+}
+
+impl DirectClientGuard {
+    fn new(emitter: EventEmitter) -> Self {
+        let mut count = direct_client_count();
+        *count += 1;
+        announce_direct_clients(&emitter, *count);
+        drop(count);
+        Self { emitter }
+    }
+}
+
+impl Drop for DirectClientGuard {
+    fn drop(&mut self) {
+        let mut count = direct_client_count();
+        *count = count.saturating_sub(1);
+        announce_direct_clients(&self.emitter, *count);
+    }
+}
+
+fn announce_direct_clients(emitter: &EventEmitter, online: usize) {
+    emit_event(
+        emitter,
+        WEB_SERVICE_CLIENTS_CHANGED_EVENT,
+        DirectClients { online },
+    );
+}
 
 /// One entry per live attach subscription. The `epoch` is the per-WS-session
 /// monotonic counter assigned at spawn time; it threads through the cleanup
@@ -52,15 +117,19 @@ pub async fn ws_handler(
     ws: WebSocketUpgrade,
     Extension(state): Extension<Arc<AppState>>,
     Extension(shutdown_signal): Extension<Arc<ShutdownSignal>>,
+    channel: Option<Extension<RequestChannel>>,
 ) -> impl IntoResponse {
+    // Every router inserts the channel; a bare router (tests) is direct.
+    let channel = channel.map_or(RequestChannel::Direct, |Extension(channel)| channel);
     ws.protocols([super::auth::WS_EVENT_PROTOCOL])
-        .on_upgrade(|socket| handle_ws_connection(socket, state, shutdown_signal))
+        .on_upgrade(move |socket| handle_ws_connection(socket, state, shutdown_signal, channel))
 }
 
 async fn handle_ws_connection(
     mut socket: WebSocket,
     state: Arc<AppState>,
     shutdown_signal: Arc<ShutdownSignal>,
+    channel: RequestChannel,
 ) {
     // Late handshake guard: if shutdown already fired before this task
     // even started, exit before subscribing to anything else.
@@ -68,6 +137,10 @@ async fn handle_ws_connection(
         let _ = socket.send(Message::Close(None)).await;
         return;
     }
+
+    // Counted until this function returns, however it returns.
+    let _direct_client =
+        (channel == RequestChannel::Direct).then(|| DirectClientGuard::new(state.emitter.clone()));
 
     // Legacy global firehose subscriber. Removed in Phase 4 once all
     // transports use the attach protocol.
@@ -329,6 +402,35 @@ async fn handle_client_msg(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::event_bridge::WebEventBroadcaster;
+
+    /// Each socket's guard announces the count it leaves behind, on the
+    /// app's emitter. Other tests may hold sockets of their own (the count is
+    /// process-wide), so only what this one changes is checked.
+    #[tokio::test]
+    async fn a_direct_client_is_counted_while_it_lives() {
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+
+        let guard = DirectClientGuard::new(emitter);
+        let joined = rx.recv().await.unwrap();
+        assert_eq!(joined.channel, WEB_SERVICE_CLIENTS_CHANGED_EVENT);
+        let online = joined.payload["online"].as_u64().unwrap();
+        assert!(online >= 1);
+        assert!(direct_clients().online >= 1);
+
+        drop(guard);
+        let left = rx.recv().await.unwrap();
+        assert_eq!(left.channel, WEB_SERVICE_CLIENTS_CHANGED_EVENT);
+        assert!(left.payload["online"].is_u64());
+    }
+
+    #[test]
+    fn the_count_is_sent_as_online() {
+        let wire = serde_json::to_value(DirectClients { online: 2 }).unwrap();
+        assert_eq!(wire, serde_json::json!({ "online": 2 }));
+    }
 
     /// Build an ActiveSubscription wrapping a no-op spawned task. The
     /// JoinHandle is real so abort() in cleanup paths is realistic.

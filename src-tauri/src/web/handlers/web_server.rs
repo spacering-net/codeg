@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
+use crate::web::ws::{direct_clients, DirectClients};
 use crate::web::{
     do_get_web_server_status, do_probe_web_service_port, do_stop_web_server,
     load_web_service_config, update_web_service_config_core, WebServerInfo, WebServiceConfig,
@@ -79,6 +80,12 @@ pub async fn stop_web_server(
     }
     do_stop_web_server(&state.web_server_state).await;
     Ok(Json(()))
+}
+
+/// Browsers connected through direct access right now; see
+/// `web::ws::direct_clients`.
+pub async fn web_service_online_clients() -> Json<DirectClients> {
+    Json(direct_clients())
 }
 
 #[derive(Deserialize)]

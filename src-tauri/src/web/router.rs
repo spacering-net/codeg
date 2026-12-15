@@ -13,10 +13,48 @@ use crate::web::handlers::files::UPLOAD_MAX_BYTES;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
+use super::relay_guard::RequestChannel;
 use super::shutdown::ShutdownSignal;
 use super::{auth, handlers, ws};
 use crate::app_state::AppState;
 use tracing::Instrument;
+
+/// Body limit of `upload_attachment`. `UPLOAD_MAX_BYTES` is the *file
+/// payload* limit; the raw multipart body also carries boundary markers, the
+/// `Content-Disposition` headers, and the `session_id` field — ~256-512 bytes
+/// of overhead. Without a limit of its own, axum's default 2MiB body limit
+/// would reject anything bigger before the handler ever sees a chunk. Padded
+/// by 64KiB so the handler's own chunk-summing check (in `files.rs`) stays the
+/// authoritative size boundary.
+pub const UPLOAD_ATTACHMENT_BODY_LIMIT: usize = UPLOAD_MAX_BYTES as usize + 64 * 1024;
+
+/// Body limit of `background_set`. A 64MiB image becomes ~85.4MiB once
+/// base64-encoded and wrapped in the JSON envelope; axum's default 2MiB body
+/// limit would 413 any real photo before the handler runs. This covers the
+/// advertised ceiling; `backgrounds::validate_background` stays the
+/// authoritative size boundary on the decoded bytes.
+///
+/// Every limit here that is not a `shellUpload` route must stay within what
+/// the relay Shell's service worker forwards (`SW_MAX_REQUEST_BODY`); a test
+/// in `relay_guard` holds every route to that.
+pub const BACKGROUND_SET_BODY_LIMIT: usize = 96 * 1024 * 1024;
+
+/// What one instance of the app router is built from.
+pub struct AppRouterConfig {
+    pub state: Arc<AppState>,
+    /// The access check every protected route and WebSocket takes.
+    pub auth: auth::WebAuth,
+    pub static_dir: std::path::PathBuf,
+    /// Ends this router's live WebSockets. Each router has its own: stopping
+    /// the web service must not end the sockets a relay tunnel carries, nor
+    /// the other way round.
+    pub shutdown_signal: Arc<ShutdownSignal>,
+    /// Codeg Web's SRN sign-in; `None` answers "not enabled".
+    pub srn_web: Option<Arc<crate::srn::web::SrnWeb>>,
+    /// Inserted into every request, so handlers can tell a direct-access
+    /// browser from a device that came in through a relay.
+    pub channel: RequestChannel,
+}
 
 /// Token-only authentication: the desktop app's web service and the tests.
 pub fn build_router(
@@ -59,18 +97,40 @@ pub fn build_router_with_srn(
     shutdown_signal: Arc<ShutdownSignal>,
     srn_web: Option<Arc<crate::srn::web::SrnWeb>>,
 ) -> Router {
+    build_app_router(AppRouterConfig {
+        state,
+        auth: auth::WebAuth {
+            token,
+            proxy: proxy_auth,
+        },
+        static_dir,
+        shutdown_signal,
+        srn_web,
+        channel: RequestChannel::Direct,
+    })
+}
+
+/// The app router: the API, the event WebSocket, the static pages. The web
+/// service (direct access) and every relay tunnel each build their own from
+/// the same runtime; see `web::runtime::build_relay_router` for the relay's.
+pub fn build_app_router(config: AppRouterConfig) -> Router {
+    let AppRouterConfig {
+        state,
+        auth: web_auth,
+        static_dir,
+        shutdown_signal,
+        srn_web,
+        channel,
+    } = config;
+
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
 
-    let web_auth = auth::WebAuth {
-        token: token.clone(),
-        proxy: proxy_auth,
-    };
     let web_auth_for_ws = web_auth.clone();
     let web_auth_for_srn = web_auth.clone();
-    let token_for_cli_hello = token.clone();
+    let token_for_cli_hello = web_auth.token.clone();
 
     let api = Router::new()
         .route("/health", post(health_check))
@@ -1075,16 +1135,9 @@ pub fn build_router_with_srn(
         )
         .route(
             "/upload_attachment",
-            // `UPLOAD_MAX_BYTES` is the *file payload* limit; the raw
-            // multipart body also carries boundary markers, the
-            // `Content-Disposition` headers, and the `session_id` field —
-            // ~256-512 bytes of overhead. Without this layer, axum's default
-            // 2MiB `DefaultBodyLimit` would reject anything bigger before our
-            // handler ever sees a chunk. Pad by 64KiB so the handler's own
-            // chunk-summing check (in `files.rs`) stays the authoritative
-            // size boundary.
+            // See `UPLOAD_ATTACHMENT_BODY_LIMIT`.
             post(handlers::files::upload_attachment)
-                .layer(DefaultBodyLimit::max(UPLOAD_MAX_BYTES as usize + 64 * 1024)),
+                .layer(DefaultBodyLimit::max(UPLOAD_ATTACHMENT_BODY_LIMIT)),
         )
         // ─── Workspace files (web upload/download) ───
         //
@@ -1292,6 +1345,25 @@ pub fn build_router_with_srn(
         .route("/harness_prompt", post(handlers::harness::harness_prompt))
         .route("/harness_blob", post(handlers::harness::harness_blob))
         .route("/srn_asset", post(handlers::harness::srn_asset))
+        // ─── SpaceRing account (this Codeg's, both runtimes; refused through a relay) ───
+        .route("/srn_account", post(handlers::srn_account::srn_account))
+        .route(
+            "/srn_check_online",
+            post(handlers::srn_account::srn_check_online),
+        )
+        .route(
+            "/srn_cancel_sign_in",
+            post(handlers::srn_account::srn_cancel_sign_in),
+        )
+        .route("/srn_sign_out", post(handlers::srn_account::srn_sign_out))
+        .route(
+            "/srn_instance_begin_login",
+            post(handlers::srn_account::srn_instance_begin_login),
+        )
+        .route(
+            "/srn_instance_complete",
+            post(handlers::srn_account::srn_instance_complete),
+        )
         // ─── Harness MCP installs and the record of what was installed ───
         .route(
             "/harness_mcp_plan",
@@ -2004,6 +2076,57 @@ pub fn build_router_with_srn(
             post(handlers::web_server::probe_web_service_port),
         )
         .route(
+            "/web_service_online_clients",
+            post(handlers::web_server::web_service_online_clients),
+        )
+        // ─── Relay access ───
+        // Every one is refused when the request itself came in through a
+        // relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
+        .route("/relay_get_status", post(handlers::relay::relay_get_status))
+        .route(
+            "/relay_set_enabled",
+            post(handlers::relay::relay_set_enabled),
+        )
+        .route(
+            "/relay_set_srn_enabled",
+            post(handlers::relay::relay_set_srn_enabled),
+        )
+        .route("/relay_add_own", post(handlers::relay::relay_add_own))
+        .route("/relay_update_own", post(handlers::relay::relay_update_own))
+        .route("/relay_remove_own", post(handlers::relay::relay_remove_own))
+        .route(
+            "/relay_start_pairing",
+            post(handlers::relay::relay_start_pairing),
+        )
+        .route(
+            "/relay_cancel_pairing",
+            post(handlers::relay::relay_cancel_pairing),
+        )
+        .route(
+            "/relay_list_devices",
+            post(handlers::relay::relay_list_devices),
+        )
+        .route(
+            "/relay_rename_device",
+            post(handlers::relay::relay_rename_device),
+        )
+        .route(
+            "/relay_remove_device",
+            post(handlers::relay::relay_remove_device),
+        )
+        .route(
+            "/relay_list_approvals",
+            post(handlers::relay::relay_list_approvals),
+        )
+        .route(
+            "/relay_decide_approval",
+            post(handlers::relay::relay_decide_approval),
+        )
+        .route(
+            "/relay_reset_identity",
+            post(handlers::relay::relay_reset_identity),
+        )
+        .route(
             "/check_app_update",
             post(handlers::web_server::check_app_update),
         )
@@ -2469,13 +2592,9 @@ pub fn build_router_with_srn(
         )
         .route(
             "/background_set",
-            // A 64MiB image becomes ~85.4MiB once base64-encoded and wrapped in
-            // the JSON envelope; axum's default 2MiB `DefaultBodyLimit` would
-            // 413 any real photo before the handler runs. Raise it to cover the
-            // advertised ceiling; `backgrounds::validate_background` stays the
-            // authoritative size boundary on the decoded bytes.
+            // See `BACKGROUND_SET_BODY_LIMIT`.
             post(handlers::background::background_set)
-                .layer(DefaultBodyLimit::max(96 * 1024 * 1024)),
+                .layer(DefaultBodyLimit::max(BACKGROUND_SET_BODY_LIMIT)),
         )
         .route(
             "/background_clear",
@@ -2911,6 +3030,10 @@ pub fn build_router_with_srn(
         .layer(middleware::from_fn(
             crate::web::browser_bridge::route_by_host,
         ))
+        // Which way the request came in, for every handler (the event
+        // WebSocket counts only direct-access browsers). Outermost, so nothing
+        // inside can run without it.
+        .layer(Extension(channel))
 }
 
 /// Only `/_next/static/` is fingerprinted: a new build puts its scripts and

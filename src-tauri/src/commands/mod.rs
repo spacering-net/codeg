@@ -106,6 +106,9 @@ pub mod pet;
 pub mod project_boot;
 pub mod question;
 pub mod quick_messages;
+/// Relay access: relays, pairing, paired devices (both runtimes; every
+/// command is refused to a caller that itself came in through a relay).
+pub mod relay;
 #[cfg(feature = "tauri-runtime")]
 pub mod remote_proxy;
 #[cfg(feature = "tauri-runtime")]
