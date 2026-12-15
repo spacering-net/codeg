@@ -853,9 +853,15 @@ describe("syncTurnMetadata round anchoring", () => {
     mockGet.mockResolvedValue(
       windowedDetail(6, {
         turns: [
-          turn("turn-6", "user", 6),
+          {
+            ...turn("turn-6", "user", 6),
+            blocks: turn("live-a", "user", 6).blocks,
+          },
           reply("turn-7", 7, 100, 1),
-          turn("turn-8", "user", 8),
+          {
+            ...turn("turn-8", "user", 8),
+            blocks: turn("live-c", "user", 8).blocks,
+          },
           reply("turn-9", 9, 200, 2),
           // Another client's prompt and the start of its reply.
           turn("turn-10", "user", 10),
@@ -963,7 +969,11 @@ describe("syncTurnMetadata round anchoring", () => {
       legacy([
         turn("turn-0", "user", 0),
         reply("turn-1", 1, 1_000, 1),
-        turn("turn-2", "user", 4),
+        // p2 as recorded: the same words the tab sent.
+        {
+          ...turn("turn-2", "user", 4),
+          blocks: turn("opt-p2", "user", 4).blocks,
+        },
         reply("turn-3", 5, 600_000, 60),
         turn("turn-4", "user", 6),
         reply("turn-5", 7, 5_000, 5),
