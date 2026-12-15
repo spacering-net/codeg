@@ -260,8 +260,12 @@ export class FakeRelayEnd implements TunnelLink {
   }
 
   private deliver(data: string | ArrayBuffer): void {
+    // Like a real socket, messages sent before `close` still arrive before
+    // the close event (`finishClose` is queued after them); only the Device
+    // side having closed drops them.
+    if (this.closed) return
     setTimeout(() => {
-      if (this.closed || this.ws.readyState !== 1) return
+      if (this.ws.readyState !== 1) return
       const cb = this.ws.onmessage
       if (cb) cb({ data } as MessageEvent)
     }, 0)
