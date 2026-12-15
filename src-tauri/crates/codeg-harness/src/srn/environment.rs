@@ -21,6 +21,12 @@
 //! The record there names the origin and client it was issued for
 //! (`store::kept_for`), so a development build pointed somewhere else does
 //! not take it for its own sign-in or send its token there.
+//!
+//! codeg-server signs in as SpaceRing's public client [`SERVER_CLIENT_ID`],
+//! which needs no registration (its redirect is the page that started the
+//! sign-in, `<origin>/srn-callback/`), and keeps its token in its data
+//! directory's `tokens.json` under [`SERVER_RELEASE_SECRET_NAME`] — or, in a
+//! development build, the shared development entry.
 
 use crate::harness::origin::{self, Origin};
 
@@ -40,6 +46,12 @@ pub const RELEASE_SECRET_NAME: &str = "srn-token:codeg-desktop:https://spacering
 pub const DEVELOPMENT_SECRET_NAME: &str = "srn-token-dev";
 
 const DEVELOPMENT_PREFIX: &str = "codeg-desktop-";
+
+/// codeg-server's client, in every build.
+pub const SERVER_CLIENT_ID: &str = "codeg-server";
+
+/// A release codeg-server's entry in its token store.
+pub const SERVER_RELEASE_SECRET_NAME: &str = "srn-token:codeg-server:https://spacering.net";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Environment {
@@ -87,6 +99,31 @@ impl Environment {
             origin,
             client_id,
             secret_name: DEVELOPMENT_SECRET_NAME.to_string(),
+        }
+    }
+}
+
+impl Environment {
+    /// This codeg-server process's.
+    pub fn current_server() -> Self {
+        Self::resolve_server(
+            origin::is_release_build(),
+            std::env::var(origin::ORIGIN_ENV).ok().as_deref(),
+        )
+    }
+
+    /// [`Self::current_server`], for a build kind and the origin variable's
+    /// value.
+    pub fn resolve_server(release: bool, origin_value: Option<&str>) -> Self {
+        Self {
+            origin: origin::resolve(release, origin_value),
+            client_id: SERVER_CLIENT_ID.to_string(),
+            secret_name: if release {
+                SERVER_RELEASE_SECRET_NAME
+            } else {
+                DEVELOPMENT_SECRET_NAME
+            }
+            .to_string(),
         }
     }
 }
@@ -155,6 +192,21 @@ mod tests {
             assert_eq!(env.secret_name, DEVELOPMENT_SECRET_NAME);
             assert_ne!(env.secret_name, RELEASE_SECRET_NAME);
         }
+    }
+
+    #[test]
+    fn a_server_signs_in_as_the_server_client() {
+        let release = Environment::resolve_server(true, Some("http://127.0.0.1:4321"));
+        assert_eq!(release.origin.as_str(), "https://spacering.net");
+        assert_eq!(release.client_id, "codeg-server");
+        assert_eq!(
+            release.secret_name,
+            "srn-token:codeg-server:https://spacering.net"
+        );
+        let local = Environment::resolve_server(false, Some("http://127.0.0.1:4321"));
+        assert_eq!(local.origin.as_str(), "http://127.0.0.1:4321");
+        assert_eq!(local.client_id, "codeg-server");
+        assert_eq!(local.secret_name, DEVELOPMENT_SECRET_NAME);
     }
 
     #[test]

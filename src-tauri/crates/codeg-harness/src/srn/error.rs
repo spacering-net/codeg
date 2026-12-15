@@ -121,6 +121,16 @@ pub enum Problem {
     /// Something in Codeg itself failed (no random bytes, a task that did not
     /// run).
     Internal { detail: String },
+    /// A web page brought back a code that is not for the sign-in waiting:
+    /// another state, a sign-in already completed or replaced, or none
+    /// waiting at all.
+    InvalidCallback,
+    /// A web sign-in named a page address that is not an `http`/`https`
+    /// origin.
+    OriginRefused,
+    /// This Codeg signs in on the computer it runs on (the desktop app), not
+    /// from a web page.
+    SignInOnComputer,
 }
 
 impl Problem {
@@ -148,6 +158,9 @@ impl Problem {
             Self::OpenBrowser => "open_browser_failed",
             Self::Loopback { .. } => "loopback_failed",
             Self::Internal { .. } => "internal",
+            Self::InvalidCallback => "invalid_callback",
+            Self::OriginRefused => "origin_refused",
+            Self::SignInOnComputer => "sign_in_on_computer",
         }
     }
 
@@ -175,6 +188,9 @@ impl Problem {
             Self::OpenBrowser => "openBrowser",
             Self::Loopback { .. } => "loopback",
             Self::Internal { .. } => "internal",
+            Self::InvalidCallback => "invalidCallback",
+            Self::OriginRefused => "originRefused",
+            Self::SignInOnComputer => "signInOnComputer",
         }
     }
 
@@ -224,6 +240,9 @@ impl Problem {
             Self::OpenBrowser => "The browser could not be opened".into(),
             Self::Loopback { .. } => "Codeg could not listen for the browser's return".into(),
             Self::Internal { .. } => "The sign-in could not run".into(),
+            Self::InvalidCallback => "The sign-in came back incomplete; start it again".into(),
+            Self::OriginRefused => "Sign-in must start from this server's own address".into(),
+            Self::SignInOnComputer => "Sign in to SRN on the computer this Codeg runs on".into(),
         }
     }
 
@@ -238,7 +257,10 @@ impl Problem {
             Self::ExchangeFailed | Self::AccessDenied | Self::Revoked => {
                 AppErrorCode::PermissionDenied
             }
-            Self::Expired | Self::AccountChanged => AppErrorCode::InvalidInput,
+            Self::Expired | Self::AccountChanged | Self::InvalidCallback | Self::OriginRefused => {
+                AppErrorCode::InvalidInput
+            }
+            Self::SignInOnComputer => AppErrorCode::PermissionDenied,
             Self::KeychainRead { .. }
             | Self::KeychainWrite { .. }
             | Self::KeychainDelete { .. }
@@ -397,6 +419,9 @@ mod tests {
             Problem::Internal {
                 detail: "rng".into(),
             },
+            Problem::InvalidCallback,
+            Problem::OriginRefused,
+            Problem::SignInOnComputer,
         ]
     }
 

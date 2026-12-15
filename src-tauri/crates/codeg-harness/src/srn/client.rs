@@ -1,7 +1,9 @@
 //! The SRN account API (`/api/client/v1/*` on SpaceRing), as a client of it.
 //!
 //! Four requests: create a login request, exchange its code, read the account
-//! (`/me`), end the connection (`logout`). The rules, on top of those of the
+//! (`/me`), end the connection (`logout`) — and, for a signed-in Codeg, the
+//! two relay requests (`relay/hosts`, `relay/token`; `relay.rs` reads their
+//! failures). The rules, on top of those of the
 //! Harness client whose pieces this shares (`harness/client.rs`: the user's
 //! proxy, rebuilt when it changes; the `User-Agent`; the connect timeout):
 //!
@@ -40,11 +42,23 @@ use serde_json::json;
 
 use super::error::SrnError;
 use super::pkce::{AccessToken, AuthCode, FlowSecret, RequestId};
+use super::relay::{
+    RelayLimits, RelayRegisterRequest, RelayRegisterResponse, RelayRegisterStatus,
+    RelayTokenResponse, SrnRelay,
+};
 use crate::harness::client as http;
 use crate::harness::origin::Origin;
 
-/// `scope` of every request: all SpaceRing grants to Codeg.
+/// `scope` of a login request unless the API is told otherwise: what Codeg
+/// Web's per-browser sign-in asks for.
 pub const SCOPE: &str = "profile:read";
+
+/// The relay hosting grant: what the relay requests need.
+pub const RELAY_SCOPE: &str = "relay:host";
+
+/// `scope` of the app's own account (the desktop's, a codeg-server's): the
+/// profile, and hosting this Codeg on SpaceRing's relay.
+pub const ACCOUNT_SCOPE: &str = "profile:read relay:host";
 
 /// The longest answer read. The API's answers are a few hundred bytes.
 pub const MAX_ANSWER_BYTES: u64 = 64 * 1024;
@@ -58,6 +72,8 @@ const LOGIN_REQUESTS: &str = "/api/client/v1/login-requests";
 const TOKEN: &str = "/api/client/v1/token";
 const ME: &str = "/api/client/v1/me";
 const LOGOUT: &str = "/api/client/v1/logout";
+const RELAY_HOSTS: &str = "/api/client/v1/relay/hosts";
+const RELAY_TOKEN: &str = "/api/client/v1/relay/token";
 
 /// Where SpaceRing serves its account pictures.
 const AVATAR_PREFIX: &str = "/api/avatars/";
@@ -94,6 +110,9 @@ pub struct CreatedLogin {
 pub struct Grant {
     pub token: AccessToken,
     pub user: SrnUser,
+    /// The scope SpaceRing granted, as its answer named it (space-separated);
+    /// `None` when the answer did not name one.
+    pub scope: Option<String>,
 }
 
 /// A login request, as `POST /api/client/v1/login-requests` takes it.
@@ -129,6 +148,8 @@ pub struct SrnApi {
     /// A confidential (Web) client's credentials, for the requests that name
     /// the client. None for the desktop's public client.
     client_credentials: Option<ClientSecretBasic>,
+    /// What a login request asks for.
+    scope: &'static str,
 }
 
 /// A confidential client's `client_secret_basic` credentials (RFC 6749
@@ -182,7 +203,19 @@ impl SrnApi {
             origin,
             timeout,
             client_credentials: None,
+            scope: SCOPE,
         }
+    }
+
+    /// This API asking for `scope` in its login requests.
+    pub fn with_scope(mut self, scope: &'static str) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// What a login request asks for.
+    pub fn scope(&self) -> &'static str {
+        self.scope
     }
 
     /// This API as a confidential client: `credentials` go with the login
@@ -207,7 +240,7 @@ impl SrnApi {
             "client_id": request.client_id,
             "redirect_uri": request.redirect_uri,
             "response_type": "code",
-            "scope": SCOPE,
+            "scope": self.scope,
             "state": request.state.expose(),
             "code_challenge": request.code_challenge,
             "code_challenge_method": "S256",
@@ -270,6 +303,8 @@ impl SrnApi {
             user: UserWire,
             #[serde(default)]
             connection_id: serde_json::Value,
+            #[serde(default)]
+            scope: serde_json::Value,
         }
         let wire: Wire = success(answer, false)?;
         if !wire.token_type.eq_ignore_ascii_case("bearer") {
@@ -292,6 +327,7 @@ impl SrnApi {
             Grant {
                 token,
                 user: self.user(wire.user)?,
+                scope: granted_scope(&wire.scope),
             },
             connection_id,
         ))
@@ -302,13 +338,25 @@ impl SrnApi {
     /// most daily). A 401 is [`SrnError::Unauthorized`].
     #[codeg_macros::boxed_async]
     pub async fn me(&self, token: &AccessToken) -> Result<SrnUser, SrnError> {
+        Ok(self.me_scoped(token).await?.0)
+    }
+
+    /// [`Self::me`], with the scope the connection holds as the answer named
+    /// it — `None` when it named none, or nothing believable.
+    #[codeg_macros::boxed_async]
+    pub async fn me_scoped(
+        &self,
+        token: &AccessToken,
+    ) -> Result<(SrnUser, Option<String>), SrnError> {
         let answer = self.call(Method::GET, ME, Some(token), None).await?;
         #[derive(Deserialize)]
         struct Wire {
             user: UserWire,
+            #[serde(default)]
+            scope: serde_json::Value,
         }
         let wire: Wire = success(answer, true)?;
-        self.user(wire.user)
+        Ok((self.user(wire.user)?, granted_scope(&wire.scope)))
     }
 
     /// `POST /api/client/v1/logout`: ends the connection. Idempotent on
@@ -326,6 +374,87 @@ impl SrnApi {
         } else {
             Err(SrnError::InvalidResponse("the sign-out was not confirmed"))
         }
+    }
+
+    /// `POST /api/client/v1/relay/hosts`: registers this Codeg as a relay
+    /// host of the account `token` belongs to. Never repeated here.
+    #[codeg_macros::boxed_async]
+    pub async fn relay_register(
+        &self,
+        token: &AccessToken,
+        request: &RelayRegisterRequest,
+    ) -> Result<RelayRegisterResponse, SrnError> {
+        let body = json!({
+            "host_id": request.host_id,
+            "host_pk": request.host_pk,
+            "name": request.name,
+            "ts": request.ts,
+            "sig": request.sig,
+        });
+        let answer = self
+            .call(Method::POST, RELAY_HOSTS, Some(token), Some(&body))
+            .await?;
+        #[derive(Deserialize)]
+        struct Wire {
+            host_id: String,
+            status: RelayRegisterStatus,
+        }
+        let wire: Wire = success(answer, true)?;
+        if wire.host_id != request.host_id {
+            return Err(SrnError::InvalidResponse(
+                "the registration names another host",
+            ));
+        }
+        Ok(RelayRegisterResponse {
+            host_id: wire.host_id,
+            status: wire.status,
+        })
+    }
+
+    /// `POST /api/client/v1/relay/token`: a relay token for a host this
+    /// account registered. SpaceRing never registers one here.
+    #[codeg_macros::boxed_async]
+    pub async fn relay_token(
+        &self,
+        token: &AccessToken,
+        host_id: &str,
+    ) -> Result<RelayTokenResponse, SrnError> {
+        let body = json!({ "host_id": host_id });
+        let answer = self
+            .call(Method::POST, RELAY_TOKEN, Some(token), Some(&body))
+            .await?;
+        #[derive(Deserialize)]
+        struct Wire {
+            token: String,
+            expires_at: serde_json::Value,
+            tier: String,
+            limits: RelayLimits,
+            #[serde(default)]
+            relays: Vec<SrnRelay>,
+        }
+        let wire: Wire = success(answer, true)?;
+        if !is_compact_jws(&wire.token) {
+            return Err(SrnError::InvalidResponse("the relay token is not one"));
+        }
+        let expires_at = unix_seconds(&wire.expires_at).ok_or(SrnError::InvalidResponse(
+            "the relay token's expiry is not a time",
+        ))?;
+        Ok(RelayTokenResponse {
+            token: wire.token,
+            expires_at,
+            tier: clean_name(&wire.tier),
+            limits: wire.limits,
+            relays: wire
+                .relays
+                .into_iter()
+                .map(|relay| SrnRelay {
+                    id: relay.id,
+                    url: relay.url,
+                    name: clean_name(&relay.name),
+                    region: relay.region.map(|region| clean_name(&region)),
+                })
+                .collect(),
+        })
     }
 
     /// The authorization page SpaceRing named, if it is one Codeg opens: on
@@ -459,6 +588,47 @@ fn header_text(headers: &HeaderMap, name: reqwest::header::HeaderName) -> Option
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
+}
+
+/// A compact JWS as a relay token is one: three non-empty base64url parts
+/// joined by dots, of a sane length. The relay checks the rest.
+/// A scope as SpaceRing names one: space-separated tokens, each of the
+/// characters RFC 6749 §3.3 allows. Anything else is not believed (no scope
+/// named).
+fn granted_scope(value: &serde_json::Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|scope| {
+            (1..=256).contains(&scope.len())
+                && scope
+                    .bytes()
+                    .all(|b| b == b' ' || ((b'!'..=b'~').contains(&b) && b != b'"' && b != b'\\'))
+        })
+        .map(str::to_string)
+}
+
+fn is_compact_jws(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('.').collect();
+    token.len() <= 8 * 1024
+        && parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+/// A time SpaceRing named, as Unix seconds: a number of seconds, or an
+/// RFC 3339 string as its other answers write times.
+fn unix_seconds(value: &serde_json::Value) -> Option<i64> {
+    match value {
+        serde_json::Value::Number(number) => number.as_i64().filter(|s| *s > 0),
+        serde_json::Value::String(text) => chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|at| at.timestamp()),
+        _ => None,
+    }
 }
 
 /// `user` as both the exchange and `/me` answer it. Unknown fields are

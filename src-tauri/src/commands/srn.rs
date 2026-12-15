@@ -1,9 +1,13 @@
-//! The desktop's SRN account (`srn_*`): what the status bar's SRN entry
-//! calls. Desktop only, and Tauri only: the account belongs to this app, so
-//! neither codeg-server nor the embedded web service has a route for any of
-//! these, and a remote workspace window reaches them through the shell
-//! transport — never the remote Codeg. The interface reference is
-//! `/tmp/codeg-briefs/b1-api.md`.
+//! The desktop's SRN account (`srn_*`) as Tauri commands: what the status
+//! bar's SRN entry and the relay settings call from a desktop window. A
+//! remote workspace window reaches them through the shell transport — never
+//! the remote Codeg. A browser — on codeg-server, or on the desktop's
+//! embedded web service — reaches the same account through the web routes
+//! of `web::handlers::srn_account`, which also start and complete a sign-in
+//! that returns to a web page (codeg-server's way of signing in).
+//!
+//! Signing in while signed in is refused, except for a sign-in that lacks
+//! the relay's scope (`relay:host`): signing in again grants it.
 //!
 //! No command returns the token. Every failure is an `SrnAccount.errors.*`
 //! key with a stable `code` param (`srn/error.rs`).

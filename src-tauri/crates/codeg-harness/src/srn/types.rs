@@ -1,7 +1,6 @@
-//! The desktop account as the frontend sees it: the state the `srn_*`
-//! commands answer, the `srn://account-changed` event, and what a sign-out
-//! reports. `/tmp/codeg-briefs/b1-api.md` is the reference for the status-bar
-//! entry (B2).
+//! The app's account as the frontend sees it: the state the `srn_*`
+//! commands and routes answer, the `srn://account-changed` event, and what a
+//! sign-out reports.
 //!
 //! None of it holds a token, a code, a verifier or a state. The one secret-ish
 //! value is the pending sign-in's `authorizationUrl`, whose fragment holds the
@@ -32,8 +31,8 @@ pub enum CheckTrigger {
 }
 
 /// The `srn://account-changed` event: something about the account changed —
-/// the status, the identity, the online check, a problem. Desktop windows
-/// only. A window reads the rest with `srn_account`.
+/// the status, the identity, the online check, a problem. The app's windows
+/// and its web clients. A window reads the rest with `srn_account`.
 pub const ACCOUNT_CHANGED_EVENT: &str = "srn://account-changed";
 
 /// Who is signed in, as shown.
@@ -109,6 +108,9 @@ pub enum SrnAccountState {
     SignedIn {
         account: SrnIdentity,
         online: SrnOnline,
+        /// The sign-in includes SpaceRing's relay (`relay:host`). One from
+        /// before the relay does not: signing in again grants it.
+        relay_scope: bool,
     },
     /// The keychain holds a sign-in that could not be read. Not "signed
     /// out": `problem` says what failed (`keychainRead`, `credentialInvalid`,
