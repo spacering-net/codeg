@@ -14,7 +14,7 @@ use agent_client_protocol::schema::v1::{
     CloseSessionRequest, CompactionCapabilities, ContentBlock, ContentChunk,
     CreateTerminalRequest, CreateTerminalResponse, ElicitationCapabilities,
     ElicitationFormCapabilities,
-    FileSystemCapabilities, InitializeRequest,
+    FileSystemCapabilities, Implementation, InitializeRequest,
     KillTerminalRequest,
     KillTerminalResponse, LoadSessionRequest, NewSessionRequest,
     NewSessionResponse, NoticeCapabilities, PermissionOptionKind, Plan, PlanEntryPriority, PlanEntryStatus,
@@ -8335,6 +8335,21 @@ fn air_capabilities_for(agent_type: AgentType) -> Option<&'static [&'static str]
     }
 }
 
+/// The `initialize` request codeg opens every ACP connection with: the
+/// capabilities from [`build_client_capabilities`] plus `clientInfo`. Some
+/// agents (e.g. doubao-cli) refuse an `initialize` without a non-empty
+/// `clientInfo.name`, and codex-acp forwards it to the Codex app-server as the
+/// client identity, so it carries the same `codeg` / `Codeg` pair codeg's own
+/// app-server handshakes send (`usage_limits::sources::codex`).
+fn build_initialize_request(
+    agent_type: AgentType,
+    host_tools: HostToolsPolicy,
+) -> InitializeRequest {
+    InitializeRequest::new(ProtocolVersion::V1)
+        .client_capabilities(build_client_capabilities(agent_type, host_tools))
+        .client_info(Implementation::new("codeg", env!("CARGO_PKG_VERSION")).title("Codeg"))
+}
+
 /// The client capabilities codeg advertises on Initialize, with per-agent
 /// gates. Extracted for testability — each gate is a documented product
 /// decision:
@@ -10662,8 +10677,7 @@ async fn run_connection(
             let state = state_outer;
             let agent_name_for_log = registry::get_agent_meta(agent_type).name;
 
-            let init_request = InitializeRequest::new(ProtocolVersion::V1)
-                .client_capabilities(build_client_capabilities(agent_type, host_tools));
+            let init_request = build_initialize_request(agent_type, host_tools);
             // Bound the Initialize handshake so an outdated / incompatible
             // cached binary that never responds can't leave the frontend
             // stuck on "Connecting...". A healthy agent answers in <1s; we
@@ -35995,6 +36009,37 @@ mod tests {
             parse_session_failure_record(&with_reason).expect("record"),
             record
         );
+    }
+
+    #[test]
+    fn initialize_request_identifies_codeg_as_the_client() {
+        // Agents such as doubao-cli reject `initialize` without a non-empty
+        // `clientInfo.name`; every agent gets the same identity.
+        for agent in [AgentType::ClaudeCode, AgentType::Codex, AgentType::Gemini] {
+            let request =
+                serde_json::to_value(build_initialize_request(agent, HostToolsPolicy::Default))
+                    .unwrap();
+            assert_eq!(
+                request.get("clientInfo"),
+                Some(&serde_json::json!({
+                    "name": "codeg",
+                    "title": "Codeg",
+                    "version": env!("CARGO_PKG_VERSION"),
+                })),
+                "{agent:?}"
+            );
+            assert_eq!(
+                request.get("clientCapabilities"),
+                Some(
+                    &serde_json::to_value(build_client_capabilities(
+                        agent,
+                        HostToolsPolicy::Default
+                    ))
+                    .unwrap()
+                ),
+                "{agent:?}"
+            );
+        }
     }
 
     #[test]
