@@ -131,6 +131,9 @@ import type {
   ConversationSummary,
   ConversationDetail,
   ConversationOutline,
+  ConversationSearchIndexStatus,
+  ConversationSearchResponse,
+  ConversationSearchScopeKind,
   ConversationTurnsPage,
   DbConversationDetail,
   FolderInfo,
@@ -2460,6 +2463,30 @@ export async function listAllConversations(params?: {
     status: params?.status ?? null,
     includeChildren: params?.include_children ?? null,
   })
+}
+
+export async function searchConversations(params: {
+  query: string
+  scope?: ConversationSearchScopeKind | null
+  folder_id?: number | null
+  agent_type?: AgentType | null
+  limit?: number | null
+}): Promise<ConversationSearchResponse> {
+  return getTransport().call("search_conversations", {
+    query: params.query,
+    scope: params.scope ?? "all",
+    folderId: params.folder_id ?? null,
+    agentType: params.agent_type ?? null,
+    limit: params.limit ?? null,
+  })
+}
+
+export async function getConversationSearchIndexStatus(): Promise<ConversationSearchIndexStatus> {
+  return getTransport().call("get_conversation_search_index_status")
+}
+
+export async function rebuildConversationSearchIndex(): Promise<ConversationSearchIndexStatus> {
+  return getTransport().call("rebuild_conversation_search_index")
 }
 
 export async function listChildConversations(

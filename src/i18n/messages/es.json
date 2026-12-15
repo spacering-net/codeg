@@ -2036,7 +2036,15 @@
     "restartRequired": "Guardado. Reinicia la aplicación para aplicar el cambio.",
     "restartNow": "Reiniciar ahora",
     "restartFailed": "No se pudo reiniciar: {message}",
-    "loadFailed": "Error al cargar: {message}"
+    "loadFailed": "Error al cargar: {message}",
+    "searchIndexTitle": "Índice de búsqueda de conversaciones",
+    "searchIndexDescription": "Índice de texto completo de los mensajes de usuario y asistente usado por la búsqueda Cmd+K.",
+    "searchIndexRebuild": "Reconstruir índice",
+    "searchIndexLoading": "Comprobando estado del índice de búsqueda...",
+    "searchIndexIndexing": "Indexando conversaciones ({indexed} / {total})...",
+    "searchIndexReady": "{indexed} / {total} conversaciones indexadas ({turns} mensajes).",
+    "searchIndexRebuildStarted": "Reconstruyendo el índice de búsqueda en segundo plano.",
+    "searchIndexRebuildFailed": "No se pudo reconstruir el índice de búsqueda: {error}"
   },
   "MentionPanelSettings": {
     "title": "Panel de menciones",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "Escribe para buscar conversaciones",
       "typeToSearchFiles": "Escribe para buscar archivos o directorios",
       "noResults": "No se encontraron resultados.",
-      "untitledConversation": "Conversación sin título"
+      "untitledConversation": "Conversación sin título",
+      "scopeLabel": "Ámbito de búsqueda",
+      "scopeAll": "Todas las conversaciones",
+      "scopeChat": "Chat",
+      "roleUser": "Usuario",
+      "roleAssistant": "Asistente",
+      "indexingProgress": "Indexando contenido de conversaciones ({indexed} / {total})..."
     },
     "folderTitleBar": {
       "showSidebar": "Mostrar barra lateral",

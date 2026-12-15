@@ -47,6 +47,7 @@ import { DesktopNotificationSettingsSection } from "@/components/settings/deskto
 import { MentionPanelSettingsSection } from "@/components/settings/mention-panel-settings"
 import { NotificationSoundSettingsSection } from "@/components/settings/notification-sound-settings"
 import { WindowAttentionSettingsSection } from "@/components/settings/window-attention-settings"
+import { ConversationSearchSettingsSection } from "@/components/settings/conversation-search-settings"
 import { ExperimentalSettingsSection } from "@/components/extensions/experimental-settings-section"
 
 const TERMINAL_SHELL_OPTION_SYSTEM = "system"
@@ -529,6 +530,8 @@ export function GeneralSettings() {
         <WindowAttentionSettingsSection />
 
         <NotificationSoundSettingsSection />
+
+        <ConversationSearchSettingsSection />
 
         {/* Last on the page: features still settling. */}
         <ExperimentalSettingsSection />

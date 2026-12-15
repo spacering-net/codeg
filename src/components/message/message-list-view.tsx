@@ -146,6 +146,7 @@ import {
   type LoadedMessageSubAgents,
 } from "@/components/message/message-nav-entries"
 import { useMessageNavJump } from "@/components/message/use-message-nav-jump"
+import { useConversationSearchJumpStore } from "@/stores/conversation-search-jump-store"
 import { useConversationOutline } from "@/hooks/use-conversation-outline"
 import {
   publishTranscriptInsights,
@@ -1485,6 +1486,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   onEditUserTurn,
   editable = false,
   editDisabled = false,
+  searchExpanded = false,
 }: {
   group: ResolvedMessageGroup
   dimmed?: boolean
@@ -1512,6 +1514,8 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   editable?: boolean
   /** A turn is in flight: the edit button greys out. */
   editDisabled?: boolean
+  /** Keep collapsed user/assistant content expanded after jumping from Cmd+K search. */
+  searchExpanded?: boolean
 }) {
   // A message the user has just sent rises into the thread. Decided once, as
   // it mounts on its way (`dimmed`): the virtual list bringing a stored one
@@ -1585,7 +1589,10 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
             ) : null}
             <UserMessageCopyButton parts={group.parts} />
             <MessageContent>
-              <CollapsibleUserMessage parts={group.parts} />
+              <CollapsibleUserMessage
+                parts={group.parts}
+                forceExpanded={searchExpanded}
+              />
             </MessageContent>
           </div>
         ) : (
@@ -1598,6 +1605,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
               roundOpen={roundOpen}
               onRoundOpenChange={onRoundOpenChange}
               foldEpoch={foldEpoch}
+              forceExpanded={searchExpanded}
             />
           </MessageContent>
         )}
@@ -2190,6 +2198,13 @@ export function MessageListView({
     )
   }, [onEditUserTurn, detail, timelineTurns])
 
+  const [searchHighlightedItemKey, setSearchHighlightedItemKey] = useState<
+    string | null
+  >(null)
+  const [searchExpandedItemKeys, setSearchExpandedItemKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set())
+
   const renderThreadItem = useCallback(
     (item: ThreadRenderItem) => {
       switch (item.kind) {
@@ -2199,8 +2214,18 @@ export function MessageListView({
             item.group.role === "user" && userTurnHeader
               ? userTurnHeader(item.group)
               : null
+          const isSearchHighlighted = item.key === searchHighlightedItemKey
+          const isSearchExpanded = searchExpandedItemKeys.has(item.key)
           return (
-            <div style={pt > 0 ? { paddingTop: pt } : undefined}>
+            <div
+              style={pt > 0 ? { paddingTop: pt } : undefined}
+              className={cn(
+                "rounded-lg transition-colors duration-700",
+                isSearchHighlighted
+                  ? "bg-amber-100/50 ring-2 ring-amber-400/70 dark:bg-amber-500/15 dark:ring-amber-400/50"
+                  : "bg-transparent ring-0"
+              )}
+            >
               {phaseLabel ? (
                 <div className="flex items-center gap-2 px-1 pb-3 pt-1">
                   <span aria-hidden="true" className="h-px flex-1 bg-border" />
@@ -2232,6 +2257,7 @@ export function MessageListView({
                   isEditableUserTurn(item.sourceTurns?.[0], firstUserTurnId)
                 }
                 editDisabled={forkBusy}
+                searchExpanded={isSearchExpanded}
               />
               {item.group.role === "user" && userTurnFooter
                 ? userTurnFooter(item.group)
@@ -2275,6 +2301,8 @@ export function MessageListView({
       forkBusy,
       onEditUserTurn,
       firstUserTurnId,
+      searchHighlightedItemKey,
+      searchExpandedItemKeys,
     ]
   )
 
@@ -2501,6 +2529,101 @@ export function MessageListView({
     loadOlderTurnsThrough,
     held: !runtimeLive,
   })
+
+  // Cmd+K conversation search jump: locate any user or assistant turn (even
+  // inside merged consecutive assistant runs or above the current window),
+  // scroll to it, and apply a ~2s highlight ring + auto-expand.
+  const searchJumpTarget = useConversationSearchJumpStore((s) => s.target)
+  const clearSearchJump = useConversationSearchJumpStore((s) => s.clearJump)
+  const searchJumpPagedTokenRef = useRef<number | null>(null)
+  const searchHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  )
+
+  useEffect(() => {
+    return () => {
+      if (searchHighlightTimerRef.current != null) {
+        clearTimeout(searchHighlightTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (
+      !runtimeLive ||
+      !searchJumpTarget ||
+      searchJumpTarget.conversationId !== conversationId
+    ) {
+      return
+    }
+    const { token, turnId, turnIndex } = searchJumpTarget
+    let matchIndex = -1
+    let matchKey: string | null = null
+    for (let i = 0; i < threadItems.length; i++) {
+      const item = threadItems[i]
+      if (item.kind !== "turn") continue
+      if (
+        item.group.id === turnId ||
+        item.sourceTurns?.some(
+          (t) => t.id === turnId || t.source_turn_id === turnId
+        )
+      ) {
+        matchIndex = i
+        matchKey = item.key
+        break
+      }
+    }
+
+    if (matchIndex >= 0 && matchKey != null) {
+      const targetIdx = matchIndex
+      const targetKey = matchKey
+      const frame = requestAnimationFrame(() => {
+        scrollApiRef.current?.scrollToIndex(targetIdx, {
+          align: "center",
+          smooth: false,
+        })
+        setSearchHighlightedItemKey(targetKey)
+        setSearchExpandedItemKeys((prev) => {
+          if (prev.has(targetKey)) return prev
+          const next = new Set(prev)
+          next.add(targetKey)
+          return next
+        })
+        if (searchHighlightTimerRef.current != null) {
+          clearTimeout(searchHighlightTimerRef.current)
+        }
+        searchHighlightTimerRef.current = setTimeout(() => {
+          setSearchHighlightedItemKey((curr) =>
+            curr === targetKey ? null : curr
+          )
+        }, 2000)
+        clearSearchJump(token)
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+
+    if (
+      hasOlderTurns &&
+      turnIndex >= 0 &&
+      searchJumpPagedTokenRef.current !== token
+    ) {
+      searchJumpPagedTokenRef.current = token
+      void loadOlderTurnsThrough(conversationId, turnIndex).then((reached) => {
+        if (!reached) {
+          clearSearchJump(token)
+        }
+      })
+    }
+  }, [
+    runtimeLive,
+    searchJumpTarget,
+    conversationId,
+    threadItems,
+    hasOlderTurns,
+    loadOlderTurnsThrough,
+    scrollApiRef,
+    clearSearchJump,
+  ])
 
   // --- Session Details side panel ---------------------------------------------
   // The plan it shows: the live reply's latest plan block while it has one,

@@ -916,6 +916,14 @@ pub(crate) async fn do_start_web_server_tauri(
         db: crate::db::AppDatabase {
             conn: app.state::<crate::db::AppDatabase>().conn.clone(),
         },
+        conversation_search_indexer: app
+            .try_state::<crate::conversation_search_indexer::ConversationSearchIndexer>()
+            .map(|s| s.inner().clone())
+            .unwrap_or_else(|| {
+                crate::conversation_search_indexer::ConversationSearchIndexer::new(
+                    app.state::<crate::db::AppDatabase>().conn.clone(),
+                )
+            }),
         connection_manager: (*app.state::<crate::acp::manager::ConnectionManager>()).clone_ref(),
         terminal_manager: (*app.state::<crate::terminal::manager::TerminalManager>()).clone_ref(),
         event_broadcaster: app

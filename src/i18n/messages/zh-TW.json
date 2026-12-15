@@ -2036,7 +2036,15 @@
     "restartRequired": "已儲存，需重新啟動應用程式才會生效。",
     "restartNow": "立即重新啟動",
     "restartFailed": "重新啟動失敗：{message}",
-    "loadFailed": "載入失敗：{message}"
+    "loadFailed": "載入失敗：{message}",
+    "searchIndexTitle": "對話搜尋索引",
+    "searchIndexDescription": "用於 Cmd+K 全文搜尋的使用者與助手訊息本機索引。",
+    "searchIndexRebuild": "重建索引",
+    "searchIndexLoading": "正在讀取索引狀態…",
+    "searchIndexIndexing": "正在建立索引（{indexed} / {total} 個對話）…",
+    "searchIndexReady": "已索引 {indexed} / {total} 個對話（共 {turns} 則訊息）。",
+    "searchIndexRebuildStarted": "已在背景開始重建對話搜尋索引。",
+    "searchIndexRebuildFailed": "重建搜尋索引失敗：{error}"
   },
   "MentionPanelSettings": {
     "title": "提及面板",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "輸入關鍵字搜尋會話",
       "typeToSearchFiles": "輸入關鍵字搜尋檔案或目錄",
       "noResults": "找不到結果。",
-      "untitledConversation": "未命名會話"
+      "untitledConversation": "未命名會話",
+      "scopeLabel": "搜尋範圍",
+      "scopeAll": "全部對話",
+      "scopeChat": "Chat",
+      "roleUser": "使用者",
+      "roleAssistant": "助手",
+      "indexingProgress": "正在建立內文索引（{indexed} / {total}）…"
     },
     "folderTitleBar": {
       "showSidebar": "顯示側邊欄",

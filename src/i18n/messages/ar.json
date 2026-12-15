@@ -2036,7 +2036,15 @@
     "restartRequired": "تم الحفظ. أعد تشغيل التطبيق ليصبح التغيير نافذًا.",
     "restartNow": "إعادة التشغيل الآن",
     "restartFailed": "فشل إعادة التشغيل: {message}",
-    "loadFailed": "فشل التحميل: {message}"
+    "loadFailed": "فشل التحميل: {message}",
+    "searchIndexTitle": "فهرس بحث المحادثات",
+    "searchIndexDescription": "فهرس نص كامل لرسائل المستخدم والمساعد يُستخدم في بحث Cmd+K.",
+    "searchIndexRebuild": "إعادة بناء الفهرس",
+    "searchIndexLoading": "جارٍ التحقق من حالة فهرس البحث...",
+    "searchIndexIndexing": "جارٍ فهرسة المحادثات ({indexed} / {total})...",
+    "searchIndexReady": "تمت فهرسة {indexed} / {total} محادثة ({turns} رسالة).",
+    "searchIndexRebuildStarted": "بدأت إعادة بناء فهرس بحث المحادثات في الخلفية.",
+    "searchIndexRebuildFailed": "فشل إعادة بناء فهرس البحث: {error}"
   },
   "MentionPanelSettings": {
     "title": "لوحة الإشارات",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "اكتب للبحث في المحادثات",
       "typeToSearchFiles": "اكتب للبحث في الملفات أو المجلدات",
       "noResults": "لم يتم العثور على نتائج.",
-      "untitledConversation": "محادثة بدون عنوان"
+      "untitledConversation": "محادثة بدون عنوان",
+      "scopeLabel": "نطاق البحث",
+      "scopeAll": "كل المحادثات",
+      "scopeChat": "Chat",
+      "roleUser": "المستخدم",
+      "roleAssistant": "المساعد",
+      "indexingProgress": "جارٍ فهرسة محتوى المحادثات ({indexed} / {total})..."
     },
     "folderTitleBar": {
       "showSidebar": "إظهار الشريط الجانبي",

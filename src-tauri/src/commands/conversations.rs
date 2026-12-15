@@ -138,6 +138,93 @@ pub async fn list_all_conversations(
     .await
 }
 
+pub async fn search_conversations_core(
+    conn: &sea_orm::DatabaseConnection,
+    indexer: &crate::conversation_search_indexer::ConversationSearchIndexer,
+    query: String,
+    scope: Option<crate::db::service::conversation_search_service::ConversationSearchScopeKind>,
+    folder_id: Option<i32>,
+    agent_type: Option<AgentType>,
+    limit: Option<usize>,
+) -> Result<
+    crate::db::service::conversation_search_service::ConversationSearchResponse,
+    AppCommandError,
+> {
+    use crate::db::service::conversation_search_service::{self, ConversationSearchScope};
+    let resolved_scope = ConversationSearchScope::from_parts(scope, folder_id);
+    conversation_search_service::search(
+        conn,
+        &query,
+        resolved_scope,
+        agent_type,
+        limit,
+        indexer.is_indexing(),
+    )
+    .await
+    .map_err(AppCommandError::from)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn search_conversations(
+    db: tauri::State<'_, AppDatabase>,
+    indexer: tauri::State<'_, crate::conversation_search_indexer::ConversationSearchIndexer>,
+    query: String,
+    scope: Option<crate::db::service::conversation_search_service::ConversationSearchScopeKind>,
+    folder_id: Option<i32>,
+    agent_type: Option<AgentType>,
+    limit: Option<usize>,
+) -> Result<
+    crate::db::service::conversation_search_service::ConversationSearchResponse,
+    AppCommandError,
+> {
+    search_conversations_core(&db.conn, &indexer, query, scope, folder_id, agent_type, limit).await
+}
+
+pub async fn get_conversation_search_index_status_core(
+    conn: &sea_orm::DatabaseConnection,
+    indexer: &crate::conversation_search_indexer::ConversationSearchIndexer,
+) -> Result<
+    crate::db::service::conversation_search_service::ConversationSearchIndexStatus,
+    AppCommandError,
+> {
+    crate::db::service::conversation_search_service::index_status(conn, indexer.is_indexing())
+        .await
+        .map_err(AppCommandError::from)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn get_conversation_search_index_status(
+    db: tauri::State<'_, AppDatabase>,
+    indexer: tauri::State<'_, crate::conversation_search_indexer::ConversationSearchIndexer>,
+) -> Result<
+    crate::db::service::conversation_search_service::ConversationSearchIndexStatus,
+    AppCommandError,
+> {
+    get_conversation_search_index_status_core(&db.conn, &indexer).await
+}
+
+pub async fn rebuild_conversation_search_index_core(
+    indexer: &crate::conversation_search_indexer::ConversationSearchIndexer,
+) -> Result<
+    crate::db::service::conversation_search_service::ConversationSearchIndexStatus,
+    AppCommandError,
+> {
+    indexer.rebuild().await.map_err(AppCommandError::from)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn rebuild_conversation_search_index(
+    indexer: tauri::State<'_, crate::conversation_search_indexer::ConversationSearchIndexer>,
+) -> Result<
+    crate::db::service::conversation_search_service::ConversationSearchIndexStatus,
+    AppCommandError,
+> {
+    rebuild_conversation_search_index_core(&indexer).await
+}
+
 pub async fn list_child_conversations_core(
     conn: &sea_orm::DatabaseConnection,
     parent_conversation_id: i32,
@@ -1584,6 +1671,22 @@ pub async fn get_folder_conversation_with_live_core(
     // turn carries one.
     crate::acp::prompt_admission::pair_prompt_rewrites(conn, conversation_id, &mut detail.turns)
         .await;
+    // Opportunistically refresh the full-text search index from the complete
+    // parsed turns BEFORE window slicing truncates older turns.
+    if detail.summary.parent_id.is_none()
+        && matches!(
+            detail.summary.kind,
+            crate::db::entities::conversation::ConversationKind::Regular
+                | crate::db::entities::conversation::ConversationKind::Chat
+        )
+    {
+        crate::conversation_search_indexer::ConversationSearchIndexer::sync_parsed_turns_async(
+            conn.clone(),
+            detail.summary.id,
+            detail.summary.updated_at,
+            detail.turns.clone(),
+        );
+    }
     if let Some(req) = window {
         apply_turn_window(&mut detail, req);
     }
@@ -2197,7 +2300,13 @@ pub async fn delete_conversation_core(
 ) -> Result<(), AppCommandError> {
     conversation_service::soft_delete(conn, conversation_id)
         .await
-        .map_err(AppCommandError::from)
+        .map_err(AppCommandError::from)?;
+    let _ = crate::db::service::conversation_search_service::delete_conversation(
+        conn,
+        conversation_id,
+    )
+    .await;
+    Ok(())
 }
 
 /// Retire a hidden chat folder that no live conversation uses any more: when a

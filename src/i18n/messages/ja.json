@@ -2036,7 +2036,15 @@
     "restartRequired": "保存しました。再起動後に反映されます。",
     "restartNow": "今すぐ再起動",
     "restartFailed": "再起動に失敗しました: {message}",
-    "loadFailed": "読み込みに失敗しました: {message}"
+    "loadFailed": "読み込みに失敗しました: {message}",
+    "searchIndexTitle": "会話検索インデックス",
+    "searchIndexDescription": "Cmd+K 全文検索に使用するユーザー・アシスタントのメッセージ索引です。",
+    "searchIndexRebuild": "インデックスを再構築",
+    "searchIndexLoading": "検索インデックスの状態を確認中...",
+    "searchIndexIndexing": "会話をインデックス中 ({indexed} / {total})...",
+    "searchIndexReady": "{indexed} / {total} 件の会話（{turns} 件のメッセージ）をインデックス済み。",
+    "searchIndexRebuildStarted": "バックグラウンドで会話検索インデックスを再構築しています。",
+    "searchIndexRebuildFailed": "検索インデックスの再構築に失敗しました: {error}"
   },
   "MentionPanelSettings": {
     "title": "メンションパネル",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "入力して会話を検索",
       "typeToSearchFiles": "入力してファイルまたはディレクトリを検索",
       "noResults": "結果が見つかりません。",
-      "untitledConversation": "無題の会話"
+      "untitledConversation": "無題の会話",
+      "scopeLabel": "検索範囲",
+      "scopeAll": "すべての会話",
+      "scopeChat": "Chat",
+      "roleUser": "ユーザー",
+      "roleAssistant": "アシスタント",
+      "indexingProgress": "会話本文をインデックス中 ({indexed} / {total})..."
     },
     "folderTitleBar": {
       "showSidebar": "サイドバーを表示",

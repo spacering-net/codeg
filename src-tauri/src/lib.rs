@@ -34,6 +34,7 @@ pub mod browser;
 pub mod chat_channel;
 pub mod cli_run;
 pub mod commands;
+pub use codeg_core::conversation_search_indexer;
 pub use codeg_work::commit_message;
 pub use codeg_acp::computer;
 pub mod db;
@@ -926,7 +927,13 @@ mod tauri_app {
                     app_version,
                 ))
                 .map_err(|e| e.to_string())?;
+                let conversation_search_indexer =
+                    crate::conversation_search_indexer::ConversationSearchIndexer::new(
+                        database.conn.clone(),
+                    );
                 app.manage(database);
+                conversation_search_indexer.spawn();
+                app.manage(conversation_search_indexer);
 
                 // "Experimental: Extensions", read once (mirrored in
                 // `bin/codeg_server.rs`): before anything that asks it — the

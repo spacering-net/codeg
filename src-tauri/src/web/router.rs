@@ -95,6 +95,18 @@ pub fn build_router_with_srn(
             post(handlers::conversations::list_all_conversations),
         )
         .route(
+            "/search_conversations",
+            post(handlers::conversations::search_conversations),
+        )
+        .route(
+            "/get_conversation_search_index_status",
+            post(handlers::conversations::get_conversation_search_index_status),
+        )
+        .route(
+            "/rebuild_conversation_search_index",
+            post(handlers::conversations::rebuild_conversation_search_index),
+        )
+        .route(
             "/list_child_conversations",
             post(handlers::conversations::list_child_conversations),
         )

@@ -2036,7 +2036,15 @@
     "restartRequired": "저장되었습니다. 변경 사항을 적용하려면 앱을 다시 시작하세요.",
     "restartNow": "지금 다시 시작",
     "restartFailed": "다시 시작 실패: {message}",
-    "loadFailed": "불러오기 실패: {message}"
+    "loadFailed": "불러오기 실패: {message}",
+    "searchIndexTitle": "대화 검색 인덱스",
+    "searchIndexDescription": "Cmd+K 전체 텍스트 검색에 사용되는 사용자 및 어시스턴트 메시지 로컬 인덱스입니다.",
+    "searchIndexRebuild": "인덱스 재구축",
+    "searchIndexLoading": "검색 인덱스 상태를 확인하는 중...",
+    "searchIndexIndexing": "대화 인덱싱 중 ({indexed} / {total})...",
+    "searchIndexReady": "{indexed} / {total}개 대화({turns}개 메시지) 인덱싱 완료.",
+    "searchIndexRebuildStarted": "백그라운드에서 대화 검색 인덱스를 재구축하고 있습니다.",
+    "searchIndexRebuildFailed": "검색 인덱스 재구축 실패: {error}"
   },
   "MentionPanelSettings": {
     "title": "멘션 패널",
@@ -2627,7 +2635,13 @@
       "typeToSearch": "입력하여 대화를 검색하세요",
       "typeToSearchFiles": "입력하여 파일 또는 디렉토리를 검색하세요",
       "noResults": "검색 결과가 없습니다.",
-      "untitledConversation": "제목 없는 대화"
+      "untitledConversation": "제목 없는 대화",
+      "scopeLabel": "검색 범위",
+      "scopeAll": "모든 대화",
+      "scopeChat": "Chat",
+      "roleUser": "사용자",
+      "roleAssistant": "어시스턴트",
+      "indexingProgress": "대화 내용 인덱싱 중 ({indexed} / {total})..."
     },
     "folderTitleBar": {
       "showSidebar": "사이드바 표시",
