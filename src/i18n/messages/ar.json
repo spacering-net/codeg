@@ -1149,13 +1149,11 @@
       },
       "methods": {
         "oauth-personal": "Sign in with Google",
-        "oauth-business": "Gemini Enterprise",
         "gemini-api-key": "Gemini API key",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "حسابك على Google، على أي خطة Antigravity بما في ذلك الخطة المجانية. يخزّن Antigravity CLI تسجيل الدخول مؤقتًا ويعيد استخدامه لـ agy acp. لا يوجد متصفح على هذا الجهاز؟ استخدم تسجيل الدخول دون متصفح أدناه.",
-        "oauth-business": "حسابك في Gemini Enterprise. يحتاج إلى مشروع وموقع GCP. تسجّل واجهة Antigravity CLI الدخول عند بدء الجلسة، في متصفح على الجهاز الذي يعمل عليه codeg؛ تسجيل الدخول دون متصفح يدعم حسابات Google الشخصية فقط.",
+        "oauth-personal": "حسابك على Google، على أي خطة Antigravity: المجانية أو المدفوعة أو خطة أعمال Gemini Enterprise التي يطلب منك Antigravity CLI اختيارها بعد تسجيل الدخول. يخزّن Antigravity CLI تسجيل الدخول مؤقتًا ويعيد استخدامه لـ agy acp. لا يوجد متصفح على هذا الجهاز؟ استخدم تسجيل الدخول دون متصفح أدناه.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "استخدم مفتاح API، أو مشروعًا وموقعًا مع بيانات الاعتماد الافتراضية للتطبيق. شغّل gcloud auth application-default login عند الحاجة."
       },
@@ -1166,7 +1164,6 @@
       "gcpLocationLabel": "GCP location",
       "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
       "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
-      "missingEnterpriseConfig": "Gemini Enterprise needs both a project and a location.",
       "settingsFileHint": "ملف الإعدادات الخاص بـ Antigravity CLI (مرجع للقراءة فقط — لا يقوم codeg بالكتابة فوقه).",
       "save": "Save",
       "permissionsTitle": "الأذونات",
@@ -1181,7 +1178,7 @@
       "telemetryHint": "يشغّل `agy acp --disable-telemetry` فلا ترسل CLI أي بيانات قياس للاستخدام. يسري على الجلسات الجديدة.",
       "headless": {
         "title": "تسجيل الدخول دون متصفح على هذا الجهاز",
-        "description": "يطبع Antigravity CLI رابط تسجيل دخول Google وينتظر رمز التفويض. يعمل هذا دون متصفح على هذا الجهاز: افتح الرابط على أي جهاز، وافق على الوصول، ثم الصق رمز التفويض (أو العنوان الكامل الذي وصلت إليه) هنا.",
+        "description": "يطبع Antigravity CLI رابط تسجيل دخول Google وينتظر رمز التفويض. يعمل هذا دون متصفح على هذا الجهاز: افتح الرابط على أي جهاز، وافق على الوصول، ثم الصق رمز التفويض (أو العنوان الكامل الذي وصلت إليه) هنا. يسجّل هذا الدخول بحساب Google شخصي؛ ولاستخدام خطة Gemini Enterprise شغّل agy login --no-browser في طرفية على هذا الجهاز واختر الخطة هناك.",
         "start": "الحصول على رابط تسجيل الدخول",
         "saveFirst": "احفظ أولاً — يستخدم تسجيل الدخول الإعدادات المحفوظة، وليس ما كُتب أعلاه.",
         "step1": "1. افتح هذا الرابط وسجّل الدخول إلى Google.",
@@ -1902,7 +1899,7 @@
       "modelNotListed": "لا يعرض Pi هذا النموذج لهذا المزوّد. تحقّق من معرّف النموذج — لا يعرض Pi إلا المزوّدين الذين لديه مفتاح API أو تسجيل دخول لهم.",
       "catalogUnavailable": "تعذّر سؤال Pi عن مستويات التفكير التي يوفّرها هذا النموذج.",
       "configLoadFailed": "تعذّرت قراءة إعدادات Pi: {message}",
-      "runtimeTooOld": "إصدار Pi هذا قديم جدًا: يحتاج Codeg إلى Pi {min} أو أحدث لفتح جلسة. حدّثه أولًا."
+      "runtimeTooOld": "إصدار Pi هذا قديم جدًا: يحتاج Codeg إلى Pi {min} أو أحدث. حدّثه أولًا."
     },
     "addCustomAgent": "إضافة وكيل مخصص",
     "addCustomAgentHint": "سجّل أي وكيل متوافق مع ACP من سجل ACP العام، أو الصق مدخل السجل الخاص به.",
@@ -3573,7 +3570,8 @@
       "acpConnections": {
         "actions": {
           "openAgentsSettings": "فتح إعدادات الوكلاء",
-          "retry": "إعادة المحاولة"
+          "retry": "إعادة المحاولة",
+          "trustFolder": "الوثوق بالمجلد"
         },
         "blocked": {
           "missingConfig": "تعذر قراءة إعدادات الوكيل الحالية.",
@@ -3600,6 +3598,8 @@
           "turnFailedAuthRequired": "يحتاج {agent} إلى تسجيل دخولك من جديد قبل تنفيذ هذه الجولة. سجّل الدخول من الإعدادات ثم أعد إرسال الرسالة.",
           "agentAuthRequired": "تعذّر على {agent} بدء جلسة: لا توجد بيانات اعتماد صالحة للاستخدام. سجّل الدخول من جديد عبر الإعدادات ← الوكلاء ← {agent}، ثم أعد فتح هذه المحادثة.",
           "agentRuntimeOutdated": "{agent} قديم جدًا بالنسبة إلى هذا الإصدار من Codeg. حدّثه، ثم أعد فتح هذه المحادثة.",
+          "cursorWorkspaceTrustRequired": "لن يفتح {agent} هذا المجلد حتى تثق به: {path}",
+          "cursorWorkspaceTrustRequiredDetail": "عند الوثوق بالمجلد يحمّل {agent} إعدادات .cursor الخاصة بالمجلد (القواعد وخوادم MCP وإعدادات CLI)، لذا لا تثق إلا بالمجلدات التي تثق بمحتواها. في وضع «تشغيل كل شيء» يتخطى {agent} هذا التحقق.",
           "grokModelSwitchIncompatibleAgent": "لا يمكن لـ {agent} التبديل إلى هذا النموذج في محادثة قائمة. ابدأ جلسة جديدة لاستخدامه.",
           "setModeFailed": "تعذّر على {agent} تبديل الوضع.",
           "setConfigOptionFailed": "تعذّر على {agent} تطبيق هذا الإعداد.",
@@ -3610,6 +3610,12 @@
           "turnFailedEmptyProtocol": "أنتج {agent} مخرجات تعذّر على codeg تحليلها — قد لا يتوافق إصدار الوكيل مع البروتوكول.",
           "turnFailedEmptyMetadata": "أرسل {agent} تحديثات حالة فقط في هذه الجولة (الخطة / الوضع / الاستخدام) دون أي رد.",
           "turnFailedEmptyHook": "أوقف خطاف {agent} قبل أن يرد."
+        },
+        "cursorTrust": {
+          "trusted": "أصبح {agent} يثق بـ {path}",
+          "reconnecting": "جارٍ إعادة الاتصال بـ {agent}. إذا لم تُرسَل رسالتك، فأعد إرسالها.",
+          "sendAgain": "أعد إرسال رسالتك للمتابعة.",
+          "failed": "تعذّر الوثوق بـ {path}"
         },
         "unableReadAgentConfig": "تعذر قراءة إعدادات الوكيل: {message}",
         "connectFailedTitle": "فشل اتصال {agent}",

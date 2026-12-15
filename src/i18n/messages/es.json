@@ -1149,13 +1149,11 @@
       },
       "methods": {
         "oauth-personal": "Sign in with Google",
-        "oauth-business": "Gemini Enterprise",
         "gemini-api-key": "Gemini API key",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Tu cuenta de Google, en cualquier plan de Antigravity incluido el gratuito. La CLI de Antigravity almacena el inicio de sesión en caché y lo reutiliza para agy acp. ¿Sin navegador en esta máquina? Usa el acceso sin navegador de abajo.",
-        "oauth-business": "Tu cuenta de Gemini Enterprise. Necesita un proyecto y una ubicación de GCP. La CLI de Antigravity inicia sesión al empezar una sesión, en un navegador de la máquina donde se ejecuta codeg; el acceso sin navegador solo admite cuentas personales de Google.",
+        "oauth-personal": "Tu cuenta de Google, en cualquier plan de Antigravity: el gratuito, uno de pago o un plan empresarial de Gemini Enterprise, que la CLI de Antigravity te pide elegir después de iniciar sesión. La CLI almacena el inicio de sesión en caché y lo reutiliza para agy acp. ¿Sin navegador en esta máquina? Usa el acceso sin navegador de abajo.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Usa una clave API, o un proyecto y una ubicación con las credenciales predeterminadas de la aplicación. Ejecuta gcloud auth application-default login si hace falta."
       },
@@ -1166,7 +1164,6 @@
       "gcpLocationLabel": "GCP location",
       "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
       "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
-      "missingEnterpriseConfig": "Gemini Enterprise needs both a project and a location.",
       "settingsFileHint": "Archivo de configuración propio de Antigravity CLI (referencia de solo lectura; codeg no lo sobrescribe).",
       "save": "Save",
       "permissionsTitle": "Permisos",
@@ -1181,7 +1178,7 @@
       "telemetryHint": "Inicia `agy acp --disable-telemetry`, de modo que la CLI no envía telemetría de uso. Se aplica a las sesiones nuevas.",
       "headless": {
         "title": "Inicia sesión sin navegador en esta máquina",
-        "description": "Antigravity CLI imprime un enlace de inicio de sesión de Google y espera el código de autorización. Esto funciona sin navegador en esta máquina: abre el enlace en cualquier dispositivo, aprueba el acceso y pega aquí el código de autorización (o la dirección completa a la que llegues).",
+        "description": "Antigravity CLI imprime un enlace de inicio de sesión de Google y espera el código de autorización. Esto funciona sin navegador en esta máquina: abre el enlace en cualquier dispositivo, aprueba el acceso y pega aquí el código de autorización (o la dirección completa a la que llegues). Inicia sesión con una cuenta personal de Google; para un plan de Gemini Enterprise, ejecuta agy login --no-browser en una terminal de esta máquina y elige allí el plan.",
         "start": "Obtener enlace de acceso",
         "saveFirst": "Guarda primero: el inicio de sesión usa los ajustes guardados, no lo que acabas de escribir.",
         "step1": "1. Abre este enlace e inicia sesión en Google.",
@@ -1902,7 +1899,7 @@
       "modelNotListed": "Pi no incluye este modelo para este proveedor. Comprueba el ID del modelo: Pi solo muestra proveedores para los que tiene una clave de API o un inicio de sesión.",
       "catalogUnavailable": "No se pudo consultar a Pi qué niveles de razonamiento ofrece este modelo.",
       "configLoadFailed": "No se pudieron leer los ajustes de Pi: {message}",
-      "runtimeTooOld": "Este Pi es demasiado antiguo: Codeg necesita Pi {min} o posterior para abrir una sesión. Actualízalo primero."
+      "runtimeTooOld": "Este Pi es demasiado antiguo: Codeg necesita Pi {min} o posterior. Actualízalo primero."
     },
     "addCustomAgent": "Añadir agente personalizado",
     "addCustomAgentHint": "Registra cualquier agente compatible con ACP desde el registro público o pega su entrada.",
@@ -3573,7 +3570,8 @@
       "acpConnections": {
         "actions": {
           "openAgentsSettings": "Abrir ajustes de agentes",
-          "retry": "Reintentar"
+          "retry": "Reintentar",
+          "trustFolder": "Confiar en la carpeta"
         },
         "blocked": {
           "missingConfig": "No se puede leer la configuración actual del agente.",
@@ -3600,6 +3598,8 @@
           "turnFailedAuthRequired": "{agent} necesita que inicies sesión de nuevo antes de ejecutar este turno. Inicia sesión desde Ajustes y vuelve a enviar el mensaje.",
           "agentAuthRequired": "{agent} no ha podido iniciar una sesión: no tiene ninguna credencial utilizable. Vuelve a iniciar sesión en Ajustes → Agentes → {agent} y reabre esta conversación.",
           "agentRuntimeOutdated": "{agent} es demasiado antiguo para esta versión de Codeg. Actualízalo y vuelve a abrir esta conversación.",
+          "cursorWorkspaceTrustRequired": "{agent} no abrirá esta carpeta hasta que confíes en ella: {path}",
+          "cursorWorkspaceTrustRequiredDetail": "Al confiar en la carpeta, {agent} carga su propia configuración .cursor (reglas, servidores MCP, ajustes de la CLI), así que confía solo en carpetas cuyo contenido sea de fiar. En el modo Run Everything, {agent} omite esta comprobación.",
           "grokModelSwitchIncompatibleAgent": "{agent} no puede cambiar a ese modelo en una conversación existente. Inicia una nueva sesión para usarlo.",
           "setModeFailed": "{agent} no pudo cambiar de modo.",
           "setConfigOptionFailed": "{agent} no pudo aplicar ese ajuste.",
@@ -3610,6 +3610,12 @@
           "turnFailedEmptyProtocol": "{agent} produjo una salida que codeg no pudo analizar; la versión del agente podría no coincidir con el protocolo.",
           "turnFailedEmptyMetadata": "{agent} solo envió actualizaciones de estado en este turno (plan / modo / uso) y ninguna respuesta.",
           "turnFailedEmptyHook": "Un hook detuvo a {agent} antes de que respondiera."
+        },
+        "cursorTrust": {
+          "trusted": "{agent} ya confía en {path}",
+          "reconnecting": "Reconectando {agent}. Si tu mensaje no se envió, vuelve a enviarlo.",
+          "sendAgain": "Vuelve a enviar tu mensaje para continuar.",
+          "failed": "No se pudo confiar en {path}"
         },
         "unableReadAgentConfig": "No se puede leer la configuración del agente: {message}",
         "connectFailedTitle": "Falló la conexión de {agent}",

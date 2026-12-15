@@ -66,6 +66,10 @@ describe("inferAntigravityMethod", () => {
     expect(inferAntigravityMethod({ AGY_AUTH_METHOD: "agent-platform" })).toBe(
       "agent-platform"
     )
+    // Gemini Enterprise is a plan of the one Google sign-in since agy 1.5.29.
+    expect(inferAntigravityMethod({ AGY_AUTH_METHOD: "oauth-business" })).toBe(
+      "oauth-personal"
+    )
   })
 })
 
@@ -134,21 +138,27 @@ describe("buildAntigravityEnv", () => {
     })
   })
 
-  it("gives Gemini Enterprise its project and location", () => {
-    // oauth-business reads its project and location from these env values,
-    // which the launch passes through for this method.
+  it("saves a Gemini Enterprise row as Google sign-in", () => {
+    // agy 1.5.29 made Enterprise a plan picked after the one Google sign-in,
+    // which reads no GOOGLE_CLOUD_* variable; the next save writes it so.
+    const legacy = {
+      AGY_AUTH_METHOD: "oauth-business",
+      GOOGLE_CLOUD_PROJECT: "acme",
+      GOOGLE_CLOUD_LOCATION: "eu",
+    }
     expect(
       buildAntigravityEnv(
-        {},
-        values("oauth-business", { gcpProject: "acme", gcpLocation: "eu" })
+        legacy,
+        values(inferAntigravityMethod(legacy), {
+          gcpProject: "acme",
+          gcpLocation: "eu",
+        })
       )
     ).toEqual({
-      AGY_AUTH_METHOD: "oauth-business",
+      AGY_AUTH_METHOD: "oauth-personal",
       AGY_DANGEROUSLY_SKIP_PERMISSIONS: "0",
       AGY_SANDBOX: "0",
       AGY_DISABLE_TELEMETRY: "0",
-      GOOGLE_CLOUD_PROJECT: "acme",
-      GOOGLE_CLOUD_LOCATION: "eu",
     })
   })
 
@@ -293,19 +303,6 @@ describe("antigravityIncompleteReason", () => {
     expect(
       antigravityIncompleteReason(
         values("agent-platform", { googleApiKey: "AIza" })
-      )
-    ).toBeNull()
-
-    // Gemini Enterprise needs BOTH; the server falls through to its no-config
-    // path on a partial one.
-    expect(
-      antigravityIncompleteReason(
-        values("oauth-business", { gcpProject: "acme" })
-      )
-    ).toBe("missingEnterpriseConfig")
-    expect(
-      antigravityIncompleteReason(
-        values("oauth-business", { gcpProject: "acme", gcpLocation: "eu" })
       )
     ).toBeNull()
   })
@@ -526,7 +523,7 @@ describe("AntigravityConfigPanel", () => {
 
   it("re-seeds from the persisted row while the form is untouched", () => {
     const { rerender } = renderPanel({
-      env: { AGY_AUTH_METHOD: "oauth-business", GOOGLE_CLOUD_PROJECT: "acme" },
+      env: { AGY_AUTH_METHOD: "agent-platform", GOOGLE_CLOUD_PROJECT: "acme" },
     })
     expect(
       (screen.getByLabelText(m.gcpProjectLabel) as HTMLInputElement).value
@@ -534,7 +531,7 @@ describe("AntigravityConfigPanel", () => {
 
     rerender({
       env: {
-        AGY_AUTH_METHOD: "oauth-business",
+        AGY_AUTH_METHOD: "agent-platform",
         GOOGLE_CLOUD_PROJECT: "acme-2",
       },
     })
@@ -930,10 +927,9 @@ describe("AntigravityConfigPanel", () => {
       expect(screen.queryByText(h.title)).not.toBeInTheDocument()
     })
 
-    /** `agy acp --login` signs a personal Google account in and nothing else,
-     *  so Gemini Enterprise (which the CLI signs in at session start) is not
-     *  offered a sign-in that would report success without authenticating it. */
-    it("is not offered for Gemini Enterprise", () => {
+    /** A row saved while the panel offered Gemini Enterprise is Google
+     *  sign-in since agy 1.5.29, so it gets the same sign-in. */
+    it("is offered for a row saved as Gemini Enterprise", () => {
       renderPanel({
         env: {
           AGY_AUTH_METHOD: "oauth-business",
@@ -941,10 +937,8 @@ describe("AntigravityConfigPanel", () => {
           GOOGLE_CLOUD_LOCATION: "eu",
         },
       })
-      expect(screen.queryByText(h.title)).not.toBeInTheDocument()
-      expect(
-        screen.queryByRole("button", { name: h.start })
-      ).not.toBeInTheDocument()
+      expect(screen.getByText(h.title)).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: h.start })).toBeEnabled()
     })
 
     it("shows the link and the dead-end address it will redirect to", async () => {
@@ -1158,11 +1152,7 @@ describe("AntigravityConfigPanel", () => {
       await waitFor(() => expect(acpAntigravityLoginStart).toHaveBeenCalled())
 
       rerender({
-        env: {
-          AGY_AUTH_METHOD: "oauth-business",
-          GOOGLE_CLOUD_PROJECT: "acme",
-          GOOGLE_CLOUD_LOCATION: "eu",
-        },
+        env: { AGY_AUTH_METHOD: "gemini-api-key", GEMINI_API_KEY: "AIza" },
       })
       resolveStart(started)
 
@@ -1289,15 +1279,19 @@ describe("AntigravityConfigPanel", () => {
       expect(toast.success).toHaveBeenCalledWith(s.done)
     })
 
-    /**
-     * A stored row missing its project or location gates the SIGN-IN, because
-     * consenting without one only fails at license resolution. Signing out
-     * needs none of it — and a half-configured row is exactly what a user
-     * trying to leave the wrong account is likely to have.
-     */
-    it("stays available when the stored row cannot sign in", () => {
-      renderPanel({ env: { AGY_AUTH_METHOD: "oauth-business" } })
-      expect(screen.getByText(m.missingEnterpriseConfig)).toBeInTheDocument()
+    /** The sign-in waits for Google sign-in to be saved, since the backend
+     *  signs in with the stored row; signing out needs nothing saved first. */
+    it("stays available while the chosen method is not saved yet", () => {
+      renderPanel({
+        env: { AGY_AUTH_METHOD: "gemini-api-key", GEMINI_API_KEY: "AIza" },
+      })
+      fireEvent.click(screen.getByLabelText(m.methodLabel))
+      fireEvent.click(
+        screen.getByRole("option", { name: m.methods["oauth-personal"] })
+      )
+      expect(
+        screen.getByRole("button", { name: m.headless.start })
+      ).toBeDisabled()
       expect(screen.getByRole("button", { name: s.action })).toBeEnabled()
     })
 

@@ -667,6 +667,7 @@ mod group_15 {
         crate::commands::acp::acp_pi_set_project_trust,
         crate::commands::acp::acp_pi_acknowledge_project_trust,
         crate::commands::acp::acp_pi_list_trust_entries,
+        crate::commands::acp::acp_cursor_trust_workspace,
         crate::commands::acp::acp_install_pi_binary,
         crate::commands::acp::acp_uninstall_pi_binary,
         crate::commands::acp::acp_open_hermes_setup_terminal,

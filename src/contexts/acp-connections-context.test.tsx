@@ -74,6 +74,7 @@ const h = vi.hoisted(() => {
     acpGetSessionSnapshot: vi.fn(),
     acpTouchConnection: vi.fn(),
     acpCancel: vi.fn(),
+    acpCursorTrustWorkspace: vi.fn(),
     buildDelegationSeedEnvelopes: vi.fn(() => []),
     denormalizeSnapshot: vi.fn(),
     // Stable across renders so tests can assert on what the error handler
@@ -166,6 +167,7 @@ vi.mock("@/lib/api", () => ({
   acpSetMode: vi.fn(),
   acpSetConfigOption: vi.fn(),
   acpCancel: h.acpCancel,
+  acpCursorTrustWorkspace: h.acpCursorTrustWorkspace,
   acpRespondPermission: vi.fn(),
   acpTouchConnection: h.acpTouchConnection,
   openSettingsWindow: h.openSettingsWindow,
@@ -259,6 +261,7 @@ beforeEach(() => {
   h.acpTouchConnection.mockResolvedValue(true)
   h.acpCancel.mockReset()
   h.acpCancel.mockResolvedValue(undefined)
+  h.acpCursorTrustWorkspace.mockReset()
   h.tCalls.length = 0
   h.toastWarning.mockClear()
   h.toastError.mockClear()
@@ -5475,7 +5478,7 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
     const handlers = latestAttachHandlers()
     h.toastError.mockClear()
     const instructions =
-      "Pi is too old for this version of Codeg: opening a session needs Pi 0.81.0 or newer."
+      "Pi is too old for this version of Codeg, which needs Pi 0.84.4 or newer."
     emitAcpEvent(handlers, {
       seq: 1,
       connection_id: "spawned-conn",
@@ -5499,6 +5502,298 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
     act(() => options.action!.onClick())
     expect(h.openSettingsWindow).toHaveBeenCalledWith("agents", {
       agentType: "pi",
+    })
+  })
+
+  describe("Cursor refusing a folder it does not trust", () => {
+    const FOLDER = "/private/tmp/my proj"
+
+    async function refusedCursorConnection() {
+      h.acpGetAgentStatus.mockResolvedValue({
+        agent_type: "cursor",
+        enabled: true,
+        available: true,
+        installed_version: "2026.12.14-b001b4d",
+        host_tools_agent_mode: false,
+        is_acp_adapter: false,
+      })
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "cursor", "/tmp/my proj", "sess-1")
+      })
+      const handlers = latestAttachHandlers()
+      h.toastError.mockClear()
+      h.toastInfo.mockClear()
+      // What the backend's `AcpError::CursorWorkspaceTrustRequired` ends the
+      // handshake with: the event, then the error status.
+      emitAcpEvent(handlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "error",
+        message: `Cursor workspace trust required: ${FOLDER}`,
+        agent_type: "cursor",
+        code: "cursor_workspace_trust_required",
+      })
+      emitAcpEvent(handlers, {
+        seq: 2,
+        connection_id: "spawned-conn",
+        type: "status_changed",
+        status: "error",
+      })
+      expect(h.toastError).toHaveBeenCalledTimes(1)
+      const [title, options] = h.toastError.mock.calls[0] as [
+        string,
+        {
+          id?: string
+          description?: string
+          action?: { label: string; onClick: () => void }
+        },
+      ]
+      return { title, options }
+    }
+
+    /** Let the click's trust write and the reconnect after it run out. */
+    async function settle() {
+      for (let i = 0; i < 3; i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 0))
+        })
+      }
+    }
+
+    it("names the folder, says what trusting allows, and trusts only on the click", async () => {
+      const { title, options } = await refusedCursorConnection()
+
+      expect(title).toBe("backendErrors.cursorWorkspaceTrustRequired")
+      expect(h.tCalls).toContainEqual([
+        "backendErrors.cursorWorkspaceTrustRequired",
+        expect.objectContaining({ path: FOLDER }),
+      ])
+      expect(options.description).toBe(
+        "backendErrors.cursorWorkspaceTrustRequiredDetail"
+      )
+      expect(options.action?.label).toBe("actions.trustFolder")
+      // codeg never trusts a folder on its own.
+      expect(h.acpCursorTrustWorkspace).not.toHaveBeenCalled()
+
+      h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
+      h.acpConnect.mockClear()
+      h.acpConnect.mockResolvedValue("respawned-conn")
+      act(() => options.action!.onClick())
+      await settle()
+
+      expect(h.acpCursorTrustWorkspace).toHaveBeenCalledWith(FOLDER)
+      expect(h.toastDismiss).toHaveBeenCalledWith(
+        "acp-error:spawned-conn:cursor_workspace_trust_required"
+      )
+      expect(h.toastInfo).toHaveBeenCalledWith(
+        "cursorTrust.trusted",
+        expect.objectContaining({ description: "cursorTrust.reconnecting" })
+      )
+      // The refused session is opened again, with the same parameters.
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
+      expect(h.acpConnect.mock.calls[0]?.slice(0, 3)).toEqual([
+        "cursor",
+        "/tmp/my proj",
+        "sess-1",
+      ])
+    })
+
+    it("does not restart a surface that has moved on", async () => {
+      const { options } = await refusedCursorConnection()
+      // The user reconnected some other way before clicking.
+      h.acpConnect.mockResolvedValue("respawned-conn")
+      await act(async () => {
+        await h.actions!.reconnect(TAB)
+      })
+      h.acpConnect.mockClear()
+      h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
+
+      act(() => options.action!.onClick())
+      await settle()
+
+      expect(h.acpCursorTrustWorkspace).toHaveBeenCalledWith(FOLDER)
+      expect(h.toastInfo).toHaveBeenCalledWith(
+        "cursorTrust.trusted",
+        expect.objectContaining({ description: "cursorTrust.sendAgain" })
+      )
+      expect(h.acpConnect).not.toHaveBeenCalled()
+    })
+
+    it("reopens a still-open surface after the backend collected the refused connection", async () => {
+      // Web and remote desktop: the backend tears the refused connection down
+      // and the attach stream reports it gone before the user clicks.
+      const { options } = await refusedCursorConnection()
+      act(() => {
+        h.actions!.registerOpenTabKeys(new Set([TAB]))
+        latestAttachHandlers().onDetached("connection_gone")
+      })
+      expect(h.store!.getConnection(TAB)).toBeUndefined()
+      h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
+      h.acpConnect.mockClear()
+      h.acpConnect.mockResolvedValue("respawned-conn")
+
+      act(() => options.action!.onClick())
+      await settle()
+
+      expect(h.toastInfo).toHaveBeenCalledWith(
+        "cursorTrust.trusted",
+        expect.objectContaining({ description: "cursorTrust.reconnecting" })
+      )
+      expect(h.acpConnect).toHaveBeenCalledTimes(1)
+      expect(h.acpConnect.mock.calls[0]?.slice(0, 3)).toEqual([
+        "cursor",
+        "/tmp/my proj",
+        "sess-1",
+      ])
+    })
+
+    it("does not reopen a surface that closed after the backend collected it", async () => {
+      const { options } = await refusedCursorConnection()
+      act(() => {
+        h.actions!.registerOpenTabKeys(new Set())
+        latestAttachHandlers().onDetached("connection_gone")
+      })
+      h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
+      h.acpConnect.mockClear()
+
+      act(() => options.action!.onClick())
+      await settle()
+
+      expect(h.acpCursorTrustWorkspace).toHaveBeenCalledWith(FOLDER)
+      expect(h.toastInfo).toHaveBeenCalledWith(
+        "cursorTrust.trusted",
+        expect.objectContaining({ description: "cursorTrust.sendAgain" })
+      )
+      expect(h.acpConnect).not.toHaveBeenCalled()
+    })
+
+    it("does not reopen a collected surface that has since asked for another folder", async () => {
+      const { options } = await refusedCursorConnection()
+      act(() => {
+        h.actions!.registerOpenTabKeys(new Set([TAB]))
+        latestAttachHandlers().onDetached("connection_gone")
+      })
+      // The draft moved to another folder, and that connection went too.
+      h.acpConnect.mockResolvedValue("other-conn")
+      await act(async () => {
+        await h.actions!.connect(TAB, "cursor", "/tmp/other")
+      })
+      act(() => {
+        latestAttachHandlers().onDetached("connection_gone")
+      })
+      h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
+      h.acpConnect.mockClear()
+
+      act(() => options.action!.onClick())
+      await settle()
+
+      expect(h.toastInfo).toHaveBeenCalledWith(
+        "cursorTrust.trusted",
+        expect.objectContaining({ description: "cursorTrust.sendAgain" })
+      )
+      expect(h.acpConnect).not.toHaveBeenCalled()
+    })
+
+    it("does not reopen another agent the surface switched to while the refused one was opening", async () => {
+      h.acpGetAgentStatus.mockResolvedValue({
+        agent_type: "cursor",
+        enabled: true,
+        available: true,
+        installed_version: "2026.12.14-b001b4d",
+        host_tools_agent_mode: false,
+        is_acp_adapter: false,
+      })
+      await mountProvider()
+      await act(async () => {
+        await h.actions!.connect(TAB, "cursor", "/tmp/my proj", "sess-1")
+      })
+      const cursorHandlers = latestAttachHandlers()
+      act(() => {
+        h.actions!.registerOpenTabKeys(new Set([TAB]))
+      })
+      // The draft switches to Codex; its preflight is still pending when
+      // Cursor's refusal arrives.
+      let releasePreflight!: () => void
+      h.acpGetAgentStatus.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            releasePreflight = () =>
+              resolve({
+                agent_type: "codex",
+                enabled: true,
+                available: true,
+                installed_version: "1.0.0",
+                host_tools_agent_mode: false,
+                is_acp_adapter: false,
+              })
+          })
+      )
+      let switched!: Promise<void>
+      act(() => {
+        switched = h.actions!.connect(TAB, "codex", "/tmp/my proj")
+      })
+      h.toastError.mockClear()
+      emitAcpEvent(cursorHandlers, {
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "error",
+        message: `Cursor workspace trust required: ${FOLDER}`,
+        agent_type: "cursor",
+        code: "cursor_workspace_trust_required",
+      })
+      const options = (
+        h.toastError.mock.calls[0] as [
+          string,
+          { action?: { label: string; onClick: () => void } },
+        ]
+      )[1]
+      act(() => {
+        cursorHandlers.onDetached("connection_gone")
+      })
+      h.acpConnect.mockResolvedValue("codex-conn")
+      releasePreflight()
+      await act(async () => {
+        await switched
+      })
+      if (h.store!.getConnection(TAB)) {
+        act(() => {
+          latestAttachHandlers().onDetached("connection_gone")
+        })
+      }
+      h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
+      h.acpConnect.mockClear()
+
+      act(() => options.action!.onClick())
+      await settle()
+
+      expect(h.acpCursorTrustWorkspace).toHaveBeenCalledWith(FOLDER)
+      expect(h.toastInfo).toHaveBeenCalledWith(
+        "cursorTrust.trusted",
+        expect.objectContaining({ description: "cursorTrust.sendAgain" })
+      )
+      expect(h.acpConnect).not.toHaveBeenCalled()
+    })
+
+    it("reports a trust write that failed, and reconnects nothing", async () => {
+      const { options } = await refusedCursorConnection()
+      h.acpCursorTrustWorkspace.mockRejectedValue(
+        new Error("create /home/me/.cursor/projects/x failed: read-only")
+      )
+      h.acpConnect.mockClear()
+      h.toastError.mockClear()
+
+      act(() => options.action!.onClick())
+      await settle()
+
+      expect(h.toastError).toHaveBeenCalledWith(
+        "cursorTrust.failed",
+        expect.objectContaining({
+          description: "create /home/me/.cursor/projects/x failed: read-only",
+        })
+      )
+      expect(h.toastInfo).not.toHaveBeenCalled()
+      expect(h.acpConnect).not.toHaveBeenCalled()
     })
   })
 

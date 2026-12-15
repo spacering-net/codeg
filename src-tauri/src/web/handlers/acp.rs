@@ -1336,6 +1336,23 @@ pub async fn acp_pi_list_trust_entries(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpCursorTrustWorkspaceParams {
+    pub path: String,
+}
+
+/// Trust a folder for Cursor — see `acp_cursor_trust_workspace_core`.
+pub async fn acp_cursor_trust_workspace(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpCursorTrustWorkspaceParams>,
+) -> Result<Json<String>, AppCommandError> {
+    let result = acp_commands::acp_cursor_trust_workspace_core(&state.db, params.path)
+        .await
+        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpDownloadAgentBinaryParams {
     pub agent_type: AgentType,
     #[serde(default)]

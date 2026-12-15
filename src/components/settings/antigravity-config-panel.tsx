@@ -159,19 +159,17 @@ export const ANTIGRAVITY_GATEWAY_ENV_KEYS = [
 ] as const
 
 /**
- * The four auth method ids `agy acp` advertises at `initialize`, in its order.
+ * The three auth method ids `agy acp` advertises at `initialize`, in its order.
  * The pre-rebrand `vertex-ai` spelling is still accepted by the CLI but never
  * written by codeg — a second name for one method would render as two buttons.
  */
 export type AntigravityAuthMethod =
   | "oauth-personal"
-  | "oauth-business"
   | "gemini-api-key"
   | "agent-platform"
 
 const AUTH_METHODS: AntigravityAuthMethod[] = [
   "oauth-personal",
-  "oauth-business",
   "gemini-api-key",
   "agent-platform",
 ]
@@ -181,7 +179,11 @@ function isAuthMethod(value: string): value is AntigravityAuthMethod {
 }
 
 /** The persisted method, defaulting to the browser login — the one path that
- * needs no credential of its own, and the one most users are on. */
+ * needs no credential of its own, and the one most users are on. A row saved
+ * as Gemini Enterprise (`oauth-business`) lands there too: agy 1.5.29 made
+ * Enterprise a business plan picked after that one Google sign-in (the CLI and
+ * the launch read a stored `oauth-business` as `oauth-personal`), and the next
+ * save writes it so, dropping the project and location it kept. */
 export function inferAntigravityMethod(
   env: Record<string, string>
 ): AntigravityAuthMethod {
@@ -237,9 +239,9 @@ export interface AntigravityFormValues {
  * path scrubs them again for the same reason; this is the half that keeps the
  * stored row honest.)
  *
- * `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` are kept for BOTH
- * `agent-platform` and `oauth-business`, which both read them from the
- * environment.
+ * `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION` are kept only for
+ * `agent-platform`, the one method that reads them; Google sign-in takes a
+ * Gemini Enterprise plan's project from the plan.
  *
  * `gateway` is what happens to the two `AGY_LLM_GATEWAY_*` keys: a bound model
  * provider's endpoint and key are written to them; `"clear"` deletes both —
@@ -297,10 +299,6 @@ export function buildAntigravityEnv(
         set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
       }
     }
-    if (values.method === "oauth-business") {
-      set(GOOGLE_CLOUD_PROJECT_ENV, values.gcpProject)
-      set(GOOGLE_CLOUD_LOCATION_ENV, values.gcpLocation)
-    }
   }
 
   if (gateway !== "keep") {
@@ -321,17 +319,12 @@ export function buildAntigravityEnv(
  *
  * These mirror the server's own `auth_required` messages: `gemini-api-key`
  * needs `GEMINI_API_KEY`; `agent-platform` needs `GOOGLE_API_KEY` **or** both a
- * project and a location; Gemini Enterprise needs both `gcp.project` and
- * `gcp.location` (a partial config falls through to its no-config path).
- * `oauth-personal` needs nothing — the server opens a browser.
+ * project and a location. `oauth-personal` needs nothing — the server opens a
+ * browser.
  */
 export function antigravityIncompleteReason(
   values: AntigravityFormValues
-):
-  | "missingGeminiApiKey"
-  | "missingAgentPlatformConfig"
-  | "missingEnterpriseConfig"
-  | null {
+): "missingGeminiApiKey" | "missingAgentPlatformConfig" | null {
   const has = (value: string) => value.trim().length > 0
   switch (values.method) {
     case "gemini-api-key":
@@ -341,20 +334,9 @@ export function antigravityIncompleteReason(
       return has(values.gcpProject) && has(values.gcpLocation)
         ? null
         : "missingAgentPlatformConfig"
-    case "oauth-business":
-      return has(values.gcpProject) && has(values.gcpLocation)
-        ? null
-        : "missingEnterpriseConfig"
     default:
       return null
   }
-}
-
-/** The two methods that authenticate through Antigravity's own browser flow —
- *  and therefore the only two a machine with no browser cannot complete on its
- *  own. The API-key methods read their credential from the environment. */
-function usesBrowserSignIn(method: AntigravityAuthMethod): boolean {
-  return method === "oauth-personal" || method === "oauth-business"
 }
 
 /** A sign-in that produced a link and is waiting to be completed. */
@@ -1284,8 +1266,7 @@ export function AntigravityConfigPanel({
               </div>
             ) : null}
 
-            {method === "oauth-business" ||
-            (method === "agent-platform" && !googleApiKey.trim()) ? (
+            {method === "agent-platform" && !googleApiKey.trim() ? (
               <div className="grid grid-cols-2 gap-2">
                 <div className="space-y-1">
                   <label
@@ -1332,14 +1313,11 @@ export function AntigravityConfigPanel({
               </p>
             ) : null}
 
-            {/* Only for personal Google sign-in: `agy acp --login`, which this
-            drives, signs a personal account in and nothing else, so for Gemini
-            Enterprise it would report a success that leaves the Enterprise
-            method unauthenticated (the CLI signs Enterprise in at session
-            start instead — see its method hint). `disabled` rather than hidden
-            while the stored row is not saved yet: the section explains the
-            headless problem, which is exactly what a user who cannot complete
-            the flow needs to read. */}
+            {/* Only for Google sign-in, the one method with a browser step and
+            a stored credential. The API-key methods read theirs from the
+            environment. `disabled` rather than hidden while the stored row is
+            not saved yet: the section explains the headless problem, which is
+            exactly what a user who cannot complete the flow needs to read. */}
             {method === "oauth-personal" ? (
               <HeadlessSignIn
                 disabled={busy || persistedIncomplete !== null}
@@ -1349,10 +1327,8 @@ export function AntigravityConfigPanel({
             ) : null}
 
             {/* Not gated on `persistedIncomplete`, unlike the sign-in beside it:
-            discarding a credential needs no project, no location and no key,
-            and a user whose stored row is half-filled is exactly the one who
-            may need to get out of the account it belongs to. */}
-            {usesBrowserSignIn(method) ? <SignOut disabled={busy} /> : null}
+            discarding a credential needs nothing saved first. */}
+            {method === "oauth-personal" ? <SignOut disabled={busy} /> : null}
           </>
         )}
 

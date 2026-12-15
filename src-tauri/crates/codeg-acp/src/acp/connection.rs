@@ -435,19 +435,38 @@ fn apply_grok_env_policy(merged: &mut Vec<(String, String)>, runtime_env: &BTree
 /// codeg-side knob recording which Antigravity auth method the settings panel
 /// chose. `agy acp` does not read it; the launch uses it to decide which
 /// credential env vars may reach the process
-/// ([`apply_antigravity_env_policy`]). The two OAuth methods use the credential
-/// `agy acp --login` stored; the API-key methods read the variables kept below.
+/// ([`apply_antigravity_env_policy`]). Google sign-in uses the credential the
+/// CLI stored; the API-key methods read the variables kept below.
 const ANTIGRAVITY_AUTH_METHOD_ENV: &str = "AGY_AUTH_METHOD";
 
-/// The four auth method ids the Antigravity ACP surface advertises at
-/// `initialize`, canonical spellings only. `vertex-ai` is the pre-rebrand alias
-/// for `agent-platform`; the CLI still accepts it, but codeg never writes it.
-const ANTIGRAVITY_AUTH_METHODS: &[&str] = &[
-    "oauth-personal",
-    "oauth-business",
-    "gemini-api-key",
-    "agent-platform",
-];
+/// The three auth method ids `agy acp` advertises at `initialize`, canonical
+/// spellings only. `vertex-ai` is the pre-rebrand alias for `agent-platform`;
+/// the CLI still accepts it, but codeg never writes it. Gemini Enterprise is no
+/// method of its own since agy 1.5.29 (see [`antigravity_panel_auth_method`]).
+const ANTIGRAVITY_AUTH_METHODS: &[&str] = &["oauth-personal", "gemini-api-key", "agent-platform"];
+
+/// The method the panel recorded in `AGY_AUTH_METHOD`, trimmed. A row saved
+/// while the panel still offered Gemini Enterprise (`oauth-business`) is Google
+/// sign-in: agy 1.5.29 made Enterprise a business plan picked after that one
+/// sign-in, and reads its own cached `oauth-business` the same way
+/// ([`antigravity_cached_auth_method`]).
+fn antigravity_panel_auth_method(runtime_env: &BTreeMap<String, String>) -> Option<&str> {
+    match runtime_env.get(ANTIGRAVITY_AUTH_METHOD_ENV)?.trim() {
+        "oauth-business" => Some("oauth-personal"),
+        method => Some(method),
+    }
+}
+
+/// A `methodId` from the CLI's `acp-auth-state.json`, read the way agy 1.5.30
+/// reads it (`normalizePersistedMethod`): `oauth-business` and
+/// `terminal-login` are Google sign-in, `vertex-ai` is Agent Platform.
+fn antigravity_cached_auth_method(cached: &str) -> &str {
+    match cached.trim() {
+        "oauth-business" | "terminal-login" => "oauth-personal",
+        "vertex-ai" => "agent-platform",
+        other => other,
+    }
+}
 
 /// Credential env vars the Antigravity server reads, grouped by the auth method
 /// that actually uses them. Anything outside the selected method's group is
@@ -473,11 +492,9 @@ fn antigravity_env_vars_for_method(method: &str) -> &'static [&'static str] {
             "GOOGLE_CLOUD_PROJECT",
             "GOOGLE_CLOUD_LOCATION",
         ],
-        // Gemini Enterprise (`oauth-business`) 需要项目与区域；原方案通过写入
-        // `antigravity-acp/settings.json` 传递，切到 `agy acp` 后不再写该文件，
-        // 必须保留这两个环境变量，不能将其 scrub 掉。
-        "oauth-business" => &["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"],
-        // `oauth-personal` 使用 `agy acp --login` 缓存的凭据，不需要任何 API key / GCP 变量。
+        // `oauth-personal` 使用 CLI 缓存的 Google 登录凭据，不需要任何 API key / GCP
+        // 变量：agy 1.5.30 的 Google 登录不读 GOOGLE_CLOUD_*（Enterprise 方案的项目
+        // 随登录后所选方案而来）。
         _ => &[],
     }
 }
@@ -491,10 +508,7 @@ fn antigravity_env_vars_for_method(method: &str) -> &'static [&'static str] {
 fn antigravity_non_interactive_auth_method_for_env(
     runtime_env: &BTreeMap<String, String>,
 ) -> Option<&'static str> {
-    let method = runtime_env
-        .get(ANTIGRAVITY_AUTH_METHOD_ENV)
-        .map(String::as_str)
-        .map(str::trim)?;
+    let method = antigravity_panel_auth_method(runtime_env)?;
     let has = |key: &str| {
         runtime_env
             .get(key)
@@ -516,12 +530,8 @@ fn antigravity_non_interactive_auth_method_for_env(
 /// `initialize` and `session/new`, if any.
 ///
 /// The API-key methods always need one (see
-/// [`antigravity_non_interactive_auth_method_for_env`]), and so does Gemini
-/// Enterprise: with no cached state the CLI infers a personal Google login,
-/// and `agy acp --login` itself only ever records `oauth-personal`, so without
-/// an explicit `authenticate oauth-business` an Enterprise choice would run on
-/// whatever personal account the CLI holds. Personal Google sign-in needs one
-/// only when the CLI's cached auth state names a DIFFERENT method: `agy acp`
+/// [`antigravity_non_interactive_auth_method_for_env`]). Google sign-in needs
+/// one only when the CLI's cached auth state names a DIFFERENT method: `agy acp`
 /// keeps using the method its last `authenticate` recorded
 /// in `<gemini home>/antigravity-cli/cache/acp-auth-state.json`, so a user who
 /// switches the panel from an API key back to Google sign-in would otherwise
@@ -592,9 +602,10 @@ fn antigravity_gateway_bound(runtime_env: &BTreeMap<String, String>) -> bool {
 
 /// The `authenticate` a gateway launch sends: `oauth-personal` when the CLI's
 /// cached method is another one — which would send the turn to Google, or
-/// refuse the session — and nothing when it already is, or none is cached.
+/// refuse the session — and nothing when it already is (a cached
+/// `oauth-business` is: [`antigravity_cached_auth_method`]), or none is cached.
 fn antigravity_gateway_auth_method(cached: Option<&str>) -> Option<&'static str> {
-    match cached.map(str::trim) {
+    match cached.map(antigravity_cached_auth_method) {
         None | Some("") | Some("oauth-personal") => None,
         Some(_) => Some("oauth-personal"),
     }
@@ -641,26 +652,19 @@ pub(crate) fn read_antigravity_cached_auth_state(gemini_home: &Path) -> Antigrav
     }
 }
 
-/// The Google method the panel recorded: always for Gemini Enterprise, and for
-/// personal sign-in only when the CLI's cached method differs.
+/// Google sign-in, when the panel recorded it and the CLI's cached method is
+/// another one.
 fn antigravity_oauth_switch_auth_method(
     runtime_env: &BTreeMap<String, String>,
     cached: Option<&str>,
 ) -> Option<&'static str> {
-    let method: &'static str = match runtime_env
-        .get(ANTIGRAVITY_AUTH_METHOD_ENV)
-        .map(|value| value.trim())?
-    {
-        "oauth-personal" => "oauth-personal",
-        "oauth-business" => return Some("oauth-business"),
-        _ => return None,
-    };
-    let cached = match cached?.trim() {
-        "" => return None,
-        "vertex-ai" => "agent-platform",
-        other => other,
-    };
-    (cached != method).then_some(method)
+    if antigravity_panel_auth_method(runtime_env)? != "oauth-personal" {
+        return None;
+    }
+    match antigravity_cached_auth_method(cached?) {
+        "" | "oauth-personal" => None,
+        _ => Some("oauth-personal"),
+    }
 }
 
 /// Antigravity's launch credential policy, in the spirit of
@@ -702,7 +706,9 @@ fn antigravity_oauth_switch_auth_method(
 ///
 /// Legacy rows with no recorded method — and any unrecognized value — are left
 /// completely untouched, so an operator-provisioned container env that never
-/// went through the panel keeps working.
+/// went through the panel keeps working. A row saved as Gemini Enterprise is
+/// Google sign-in ([`antigravity_panel_auth_method`]), its project and location
+/// cleared like any other credential.
 ///
 /// A gateway launch ([`antigravity_gateway_bound`]) is the exception to both:
 /// all four are cleared whatever the method, legacy rows included. Any other
@@ -739,10 +745,7 @@ fn apply_antigravity_env_policy(
         }
     }
 
-    let Some(method) = runtime_env
-        .get(ANTIGRAVITY_AUTH_METHOD_ENV)
-        .map(String::as_str)
-        .map(str::trim)
+    let Some(method) = antigravity_panel_auth_method(runtime_env)
         .filter(|method| ANTIGRAVITY_AUTH_METHODS.contains(method))
     else {
         return;
@@ -1602,17 +1605,56 @@ fn tag_pi_runtime_outdated(
     )))
 }
 
+/// Prefix of the `data` string a `session/new` or `session/load` failure is
+/// replaced with when it is Cursor's workspace trust refusal, followed by the
+/// refused folder, so the outer `.map_err(...)` can raise
+/// `AcpError::CursorWorkspaceTrustRequired` with it. Same trick as
+/// [`INIT_TIMEOUT_SENTINEL`], but carried in `data` unescaped: the path is the
+/// payload, and the rendered message would JSON-escape it.
+const CURSOR_UNTRUSTED_SENTINEL: &str = "__codeg_cursor_workspace_untrusted__";
+
+/// Cursor's refusal to open a session in a folder it does not trust
+/// ([`crate::acp::cursor_workspace_trust::untrusted_workspace`]), carried out
+/// of the typed inner future on [`CURSOR_UNTRUSTED_SENTINEL`]. Neither the
+/// session-load banner (the session is fine) nor a `session/new` fallback (it
+/// is refused the same way) is the answer: the folder has to be trusted.
+fn tag_cursor_workspace_untrusted(
+    err: &agent_client_protocol::Error,
+    agent_type: AgentType,
+) -> Option<agent_client_protocol::Error> {
+    if agent_type != AgentType::Cursor {
+        return None;
+    }
+    let path = crate::acp::cursor_workspace_trust::untrusted_workspace(err)?;
+    tracing::warn!(target: "codeg_lib::acp::connection", "[ACP][{agent_type}] Cursor does not trust {path}; not opening a session there: {err}");
+    Some(agent_client_protocol::util::internal_error(format!(
+        "{CURSOR_UNTRUSTED_SENTINEL}{path}"
+    )))
+}
+
+/// The folder a [`tag_cursor_workspace_untrusted`] error carries.
+fn cursor_untrusted_path(err: &agent_client_protocol::Error) -> Option<&str> {
+    err.data
+        .as_ref()?
+        .as_str()?
+        .strip_prefix(CURSOR_UNTRUSTED_SENTINEL)
+}
+
 /// Classify a `session/new` failure while its typed code is still readable.
 ///
-/// `authRequired` and an outdated pi are checked first and return on their own:
-/// each is a diagnosis, where the MCP tag below is only a hint, and running both
-/// would leave a message carrying two markers and the weaker reading.
+/// `authRequired`, an outdated pi and an untrusted Cursor folder are checked
+/// first and return on their own: each is a diagnosis, where the MCP tag below
+/// is only a hint, and running both would leave a message carrying two markers
+/// and the weaker reading.
 fn tag_new_session_failure(
     err: agent_client_protocol::Error,
     agent_type: AgentType,
     mcp_servers: &[McpServer],
 ) -> agent_client_protocol::Error {
     if let Some(tagged) = tag_pi_runtime_outdated(&err, agent_type) {
+        return tagged;
+    }
+    if let Some(tagged) = tag_cursor_workspace_untrusted(&err, agent_type) {
         return tagged;
     }
     if matches!(err.code, agent_client_protocol::schema::v1::ErrorCode::AuthRequired) {
@@ -1836,7 +1878,7 @@ fn pi_runtime_is_outdated(err: &agent_client_protocol::Error, agent_type: AgentT
 /// The explanation [`AcpError::AgentRuntimeOutdated`] carries for pi.
 fn pi_runtime_outdated_message() -> String {
     format!(
-        "Pi is too old for this version of Codeg: opening a session needs Pi {} or newer. \
+        "Pi is too old for this version of Codeg, which needs Pi {} or newer. \
          Update it with npm install -g @earendil-works/pi-coding-agent, or choose a newer \
          custom command in Agent Settings → Pi → Runtime.",
         registry::PI_MIN_RUNTIME_VERSION
@@ -2230,11 +2272,11 @@ pub(crate) fn agent_debug_callback(
 /// codeg's own question and result tools ([`codeg_tool_auto_allow_option`]),
 /// and the history parser. So codeg turns lazy loading off, as it was through
 /// 1.1.83 (which takes the flag too). An option `qoder --acp` does not know
-/// makes it exit, but each release tried from 1.1.0 to 1.1.107 (1.1.0, 1.1.30,
+/// makes it exit, but each release tried from 1.1.0 to 1.1.112 (1.1.0, 1.1.30,
 /// 1.1.50, 1.1.64, 1.1.75, 1.1.81, 1.1.83, 1.1.84, 1.1.86, 1.1.87, 1.1.88,
 /// 1.1.89, 1.1.91, 1.1.98, 1.1.100, 1.1.103, 1.1.104, 1.1.105, 1.1.106,
-/// 1.1.107) takes `--settings`, and 1.1.30 and 1.1.64 open sessions with this
-/// one as without it.
+/// 1.1.107, 1.1.112) takes `--settings`, and 1.1.30 and 1.1.64 open sessions
+/// with this one as without it.
 pub const QODER_LAUNCH_SETTINGS: &str = r#"{"mcp":{"lazyLoad":false}}"#;
 
 /// The arguments codeg adds after an npx agent's registry `args`: for Qoder,
@@ -7082,8 +7124,8 @@ const HERMES_MODE_OPTION_ID: &str = "mode";
 const HERMES_SYNTHESIZED_OPTION_IDS: &[&str] = &[HERMES_MODEL_OPTION_ID, HERMES_MODE_OPTION_ID];
 
 /// Hermes lists its models in the session reply's legacy `models` (verified
-/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1 and 0.23.3 to
-/// 0.23.6): every signed-in provider's models and every named endpoint's
+/// against 0.21.6, 0.22.2, 0.22.6, 0.22.7, 0.23.0, 0.23.1, 0.23.3 to 0.23.6
+/// and 1.0.3): every signed-in provider's models and every named endpoint's
 /// (`providers:` in config.yaml, codeg's own `custom:codeg` among them), with
 /// `provider:model` ids — `openrouter:anthropic/claude-opus-5.5`,
 /// `custom:codeg:glm-5.2`. Through
@@ -9178,7 +9220,7 @@ async fn sign_in_antigravity_non_interactive(
     method_id: &'static str,
 ) -> Result<(), agent_client_protocol::Error> {
     let started = std::time::Instant::now();
-    let wait = if matches!(method_id, "oauth-personal" | "oauth-business") {
+    let wait = if method_id == "oauth-personal" {
         std::time::Duration::from_secs(crate::acp::antigravity_login::LOGIN_EXPIRES_SECS)
     } else {
         ANTIGRAVITY_HANDSHAKE_AUTH_TIMEOUT
@@ -9192,14 +9234,14 @@ async fn sign_in_antigravity_non_interactive(
         ),
     )
     .await?;
-    // A Google method that fails to authenticate must not fall through to
+    // Google sign-in that fails to authenticate must not fall through to
     // `session/new`: the CLI would then run on whatever method it had cached
-    // (another account, or an API key the launch has scrubbed), which for
-    // Gemini Enterprise means silently using a personal account. The CLI's
-    // own refusal ("No browser is available here…", a declined consent) is
-    // the useful message. An API-key `authenticate` keeps falling through:
-    // `session/new` then reports the missing credential itself.
-    let google = matches!(method_id, "oauth-personal" | "oauth-business");
+    // (another account, or an API key the launch has scrubbed). The CLI's
+    // own refusal ("No browser is available here…", a declined consent, a
+    // Gemini Enterprise sign-in with no plan picked: "billing plan selection
+    // is required; …") is the useful message. An API-key `authenticate` keeps
+    // falling through: `session/new` then reports the missing credential.
+    let google = method_id == "oauth-personal";
     match outcome {
         Ok(Ok(_)) => tracing::info!(target: "codeg_lib::acp::connection", 
             "[ACP][{}] authenticated with {method_id} in {:?}",
@@ -11536,6 +11578,12 @@ async fn run_connection(
                         if let Some(tagged) = tag_pi_runtime_outdated(&e, agent_type) {
                             return Err(tagged);
                         }
+                        // So does Cursor refusing a folder it does not trust
+                        // (from 2026.12.14-b001b4d): the session is fine, and
+                        // `session/new` in the same folder is refused too.
+                        if let Some(tagged) = tag_cursor_workspace_untrusted(&e, agent_type) {
+                            return Err(tagged);
+                        }
                         // The same holds for a Claude Code that refused to
                         // start on this machine (see `claude_refused_to_start`):
                         // its error carries the CLI's own sentence about what
@@ -11922,6 +11970,11 @@ async fn run_connection(
 /// tagged the ACP error with picks the kind (and never reaches the user);
 /// anything untagged is a protocol error.
 fn connection_failure(err: agent_client_protocol::Error) -> AcpError {
+    if let Some(path) = cursor_untrusted_path(&err) {
+        return AcpError::CursorWorkspaceTrustRequired {
+            path: path.to_string(),
+        };
+    }
     let raw = err.to_string();
     if raw.contains(INIT_TIMEOUT_SENTINEL) {
         AcpError::InitializeTimeout
@@ -15743,7 +15796,7 @@ fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.190.0) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.191.1) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt or keep it in its history (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before
@@ -15824,7 +15877,7 @@ async fn wait_out_prompt_cancel(held: &mut HeldPrompt) {
 /// CodeBuddy's stop reason for a prompt codeg did not cancel.
 ///
 /// After a Stop that caught a permission request, CodeBuddy (2.171.0 through
-/// 2.190.0) answers the next prompt it runs `cancelled` even though that
+/// 2.191.1) answers the next prompt it runs `cancelled` even though that
 /// prompt ran to the end: its forwarding keeps the session's aborted signal
 /// from the Stop. Such an answer carries `_meta["codebuddy.ai/finishReason"]:
 /// "stop"`, which a cancelled run never has. A prompt codeg cancelled never
@@ -15884,7 +15937,7 @@ const ZCODE_FAILED_TURN_NOTICES: &[(&str, &str, bool)] = &[
 ];
 
 /// The notices `zcode-acp-server` streams as reply chunks of its own besides
-/// the failure ones above (`src/i18n.ts` at 0.105.0, every message there that
+/// the failure ones above (`src/i18n.ts` at 0.116.5, every message there that
 /// is one bracketed line, in each language): retries, recoveries, queued
 /// prompts, sandbox and filesystem-permission hints, sub-agent status lines.
 /// As (start, end), the text around the message's placeholders (the sub-agent
@@ -15935,6 +15988,10 @@ const ZCODE_BRIDGE_NOTICES: &[(&str, &str)] = &[
     ("[Sandbox granted ", "; please continue the previous task.]"),
     // sandboxContinuationPrompt (zh)
     ("[沙箱已放行 ", ",请继续刚才的任务。]"),
+    // sandboxDeniedContinuationFailed (en)
+    ("[Sandbox grant declined, but the automatic continuation failed: ", ". Resend a message (e.g. \"continue the previous task\") to carry on.]"),
+    // sandboxDeniedContinuationFailed (zh)
+    ("[已拒绝沙箱放行,但自动续接失败:", "。请重新发送一条消息(例如\"继续刚才的任务\")以继续。]"),
     // sandboxDenyListedHint (en)
     ("[", " (you chose \"Always reject\" earlier). Edit that file's deny array to undo.]"),
     // sandboxDenyListedHint (zh)
@@ -16703,7 +16760,9 @@ fn recovers_load_failure_locally(agent_type: AgentType, classified: Option<&'sta
 /// through to `saw_metadata_update`, so such a turn reports
 /// `turn_failed_empty_metadata` ("pi sent only status updates this turn and no
 /// reply"). In practice this is a backstop rather than a common path: pi's retry
-/// and compaction both continue into prose or tools.
+/// and compaction both continue into prose or tools. An extension's notify DOES
+/// count: it is shown, as a toast, and is the whole answer of an extension
+/// command that starts no model run (pi-acp 0.0.36+).
 fn is_agent_output_update(agent_type: AgentType, update: &SessionUpdate) -> bool {
     if let SessionUpdate::AgentMessageChunk(ContentChunk {
         content: ContentBlock::Text(text),
@@ -16711,8 +16770,13 @@ fn is_agent_output_update(agent_type: AgentType, update: &SessionUpdate) -> bool
         ..
     }) = update
     {
-        if pi_message_chunk_route(agent_type, &text.text, meta.as_ref()) != PiChunkRoute::Prose {
-            return false;
+        match pi_message_chunk_route(agent_type, &text.text, meta.as_ref()) {
+            PiChunkRoute::Prose => {}
+            // Shown to the user as a toast, so the turn said something: an
+            // extension command that only notifies (`/ping`) is not a blank
+            // turn. A blank notify shows nothing and counts as nothing.
+            PiChunkRoute::Notice { .. } => return !text.text.trim().is_empty(),
+            PiChunkRoute::Drop | PiChunkRoute::Retrying { .. } => return false,
         }
     }
     matches!(
@@ -21502,6 +21566,11 @@ enum PiChunkRoute {
     Prose,
     /// A pi-acp lifecycle announcement with nothing downstream needs it.
     Drop,
+    /// A pi extension's `ctx.ui.notify()` (and, from pi-acp 0.0.36, an
+    /// extension command's `extension_error`), marked `_meta.piAcp.notify`.
+    /// pi shows these as a transient toast, so codeg does too: a session
+    /// notice (`AcpEvent::SessionNotice`) at the notify's level, never prose.
+    Notice { severity: &'static str },
     /// pi is auto-retrying the model call. Routed to the shared retry banner
     /// (`AcpEvent::TurnRetrying`) instead of the prose stream. The numbers are
     /// pi's own, recovered from the sentence it formats them into; all three are
@@ -21525,7 +21594,7 @@ enum PiChunkRoute {
 /// | pi-acp `dist/index.js` | text | marker |
 /// |---|---|---|
 /// | L1265 `extension_ui_request` / `notify`   | the extension's own message | `_meta.piAcp.notify` |
-/// | L1169 `auto_retry_start`                  | `Retrying (attempt N/M, waiting Ss)...` | — |
+/// | L1169 `auto_retry_start`                  | `Retrying (attempt N/M, waiting Ss)...` (+ ` <errorMessage>` from 0.0.36) | — |
 /// | L1176 `auto_retry_end`                    | `Retry finished, resuming.` | — |
 /// | L1183 `auto_compaction_start`             | `Context nearing limit, running automatic compaction...` | — |
 /// | L1193 `auto_compaction_end`               | `Automatic compaction finished; …` | — |
@@ -21536,7 +21605,11 @@ enum PiChunkRoute {
 /// The notify marker is read FIRST and wins outright, because that text is
 /// arbitrary extension content — a pi extension can notify anything, including
 /// something that reads exactly like prose, so the structured marker is the only
-/// trustworthy handle on it. The other seven carry no marker at all, and pi-acp
+/// trustworthy handle on it. It routes to a toast ([`PiChunkRoute::Notice`]),
+/// not the reply: from pi-acp 0.0.36 an extension command that starts no model
+/// run (`/ping` that only notifies) answers with nothing else, and a failed one
+/// reports its `extension_error` this way (`/boom failed: kaboom`, level
+/// `error`). The other seven carry no marker at all, and pi-acp
 /// offers no alternative channel for them, so they are matched as LITERALS.
 /// Three things keep that honest: the whole classifier is gated on
 /// `AgentType::Pi`; every rule matches the WHOLE trimmed chunk, never a
@@ -21574,15 +21647,21 @@ fn pi_message_chunk_route(
     }
     // A pi extension's `ui.notify()`. pi's own semantics for it are a transient
     // toast (`rpc-mode.js`: "Fire and forget - no response needed"), never
-    // conversation — so it is dropped at every level (`info` / `warning` /
-    // `error`). Keyed off the marker alone: the message is the extension's, and
-    // matching it as text would be matching arbitrary user content.
-    if meta.is_some_and(|meta| {
-        meta.get("piAcp")
-            .and_then(|pi| pi.get("notify"))
-            .is_some_and(serde_json::Value::is_object)
-    }) {
-        return PiChunkRoute::Drop;
+    // conversation — so it becomes a session notice at its level (`info` /
+    // `warning` / `error`; anything else reads as `info`). Keyed off the marker
+    // alone: the message is the extension's, and matching it as text would be
+    // matching arbitrary user content.
+    if let Some(notify) = meta
+        .and_then(|meta| meta.get("piAcp"))
+        .and_then(|pi| pi.get("notify"))
+        .filter(|notify| notify.is_object())
+    {
+        let severity = match notify.get("level").and_then(serde_json::Value::as_str) {
+            Some("error") => "error",
+            Some("warning") => "warning",
+            _ => "info",
+        };
+        return PiChunkRoute::Notice { severity };
     }
     let text = text.trim();
     match text {
@@ -21631,7 +21710,10 @@ fn pi_message_chunk_route(
 /// Recover `(attempt, max, delay_ms)` from `Retrying (attempt 1/3, waiting 2s)...`
 /// — pi-acp's `formatAutoRetryMessage`, which is the only place codeg can reach
 /// these numbers: pi sends them structured to pi-acp, which formats them into a
-/// sentence and forwards nothing else.
+/// sentence. From 0.0.36 it appends pi's `errorMessage` after a space
+/// (`Retrying (attempt 1/2, waiting 1s)... 429: {…}`), which is dropped: it is
+/// pi's raw provider text, often raw JSON, and the turn's final error — sent as
+/// a JSON-RPC error — carries the readable form.
 ///
 /// Worth recovering rather than shipping the sentence as the banner's message,
 /// because the banner already has localized slots for exactly this data
@@ -21640,12 +21722,16 @@ fn pi_message_chunk_route(
 /// suffix bolted on.
 ///
 /// Parsed by hand rather than by regex: the shape is fixed, and every field is
-/// re-validated (`{n}/{n}`, `{n}s`, nothing left over), so a sentence that merely
-/// starts the same way falls through to `Prose` instead of half-matching.
+/// re-validated (`{n}/{n}`, `{n}s`, nothing left over but that whitespace-led
+/// suffix), so a sentence that merely starts the same way falls through to
+/// `Prose` instead of half-matching.
 fn pi_parse_retry_announcement(text: &str) -> Option<(u32, u32, u64)> {
-    let body = text
+    let (body, rest) = text
         .strip_prefix("Retrying (attempt ")?
-        .strip_suffix("s)...")?;
+        .split_once("s)...")?;
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return None;
+    }
     let (attempts, delay_seconds) = body.split_once(", waiting ")?;
     let (attempt, max) = attempts.split_once('/')?;
     Some((
@@ -29558,13 +29644,29 @@ async fn emit_conversation_update(
                 // emitting; `Prose` is every other agent's only outcome.
                 match pi_message_chunk_route(agent_type, &text.text, meta.as_ref()) {
                     PiChunkRoute::Drop => {}
+                    PiChunkRoute::Notice { severity } => {
+                        // An extension's notify, shown as pi shows it: a toast.
+                        // pi-acp pads it with blank lines; a blank one has
+                        // nothing to show.
+                        let title = text.text.trim();
+                        if !title.is_empty() {
+                            let notice = SessionNotice {
+                                severity: severity.to_string(),
+                                title: title.to_string(),
+                                description: None,
+                            };
+                            emit_with_state(state, emitter, AcpEvent::SessionNotice { notice })
+                                .await;
+                        }
+                    }
                     PiChunkRoute::Retrying {
                         attempt,
                         max,
                         delay_ms,
                     } => {
                         // The shared retry banner, not the transcript. `message`
-                        // is empty on purpose: pi forwards no error text, and the
+                        // is empty on purpose: pi's error text is dropped (see
+                        // `pi_parse_retry_announcement`), and the
                         // banner renders its own localized line from the numbers
                         // (see `AcpEvent::TurnRetrying`).
                         emit_with_state(
@@ -36434,6 +36536,28 @@ mod tests {
             Some(&advertised),
             None
         ));
+        // pi-acp shipped steering and the opt-in together in 0.0.36.
+        for (version, native) in [
+            ("0.0.36", true),
+            ("0.0.37", true),
+            ("0.0.35", false),
+            ("0.0.36-rc.1", false),
+        ] {
+            assert_eq!(
+                synthesize_native_steering(
+                    AgentType::Pi,
+                    Some(&advertised),
+                    Some(&Implementation::new("pi-acp", version)),
+                ),
+                native,
+                "pi-acp {version}"
+            );
+        }
+        assert!(!synthesize_native_steering(
+            AgentType::Pi,
+            Some(&advertised),
+            None
+        ));
         // Runtime proof gate: 0.64.1 advertises steering identically but still
         // settles the owning prompt on a mid-generation `injected` (#934, fixed
         // in 0.65.0 by #958). Launch prefers a PATH-resolved install over the
@@ -38077,7 +38201,9 @@ mod tests {
             .any(|(k, v)| k == "GOOGLE_CLOUD_LOCATION" && v == "global"));
         assert!(env.iter().any(|(k, v)| k == "GEMINI_API_KEY" && v.is_empty()));
 
-        // Gemini Enterprise (`oauth-business`) 保留 GCP 项目与区域，清除无关 API Key。
+        // A row saved as Gemini Enterprise (`oauth-business`) is Google
+        // sign-in since agy 1.5.29, which reads no GOOGLE_CLOUD_* variable:
+        // the project and location it stored are cleared too.
         let mut env = vec![
             ("GOOGLE_CLOUD_PROJECT".to_string(), "corp-proj".to_string()),
             ("GOOGLE_CLOUD_LOCATION".to_string(), "us-central1".to_string()),
@@ -38085,14 +38211,14 @@ mod tests {
             ("GOOGLE_API_KEY".to_string(), "leaked-google".to_string()),
         ];
         apply_antigravity_env_policy(&mut env, &antigravity_runtime("oauth-business"));
-        assert!(env
-            .iter()
-            .any(|(k, v)| k == "GOOGLE_CLOUD_PROJECT" && v == "corp-proj"));
-        assert!(env
-            .iter()
-            .any(|(k, v)| k == "GOOGLE_CLOUD_LOCATION" && v == "us-central1"));
-        assert!(env.iter().any(|(k, v)| k == "GEMINI_API_KEY" && v.is_empty()));
-        assert!(env.iter().any(|(k, v)| k == "GOOGLE_API_KEY" && v.is_empty()));
+        for key in ANTIGRAVITY_CREDENTIAL_ENV_VARS {
+            let values: Vec<_> = env
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(values, vec![""], "{key}");
+        }
     }
 
     #[test]
@@ -38226,36 +38352,37 @@ mod tests {
         );
     }
 
-    /// Switching the panel back to a Google method must re-`authenticate`
-    /// when the CLI's cached state still names the API-key method, and only
-    /// then.
+    /// Switching the panel back to Google sign-in must re-`authenticate`
+    /// when the CLI's cached state still names an API-key method, and only
+    /// then. A row saved as Gemini Enterprise is Google sign-in (agy 1.5.29),
+    /// and so is a cached `oauth-business` or `terminal-login` to the CLI.
     #[test]
     fn antigravity_reauthenticates_google_only_when_the_cached_method_differs() {
-        let personal = antigravity_runtime("oauth-personal");
-        let business = antigravity_runtime("oauth-business");
-        assert_eq!(
-            antigravity_oauth_switch_auth_method(&personal, Some("gemini-api-key")),
-            Some("oauth-personal")
-        );
-        // Gemini Enterprise always authenticates: the CLI's inferred default
-        // and `agy acp --login` are both personal.
-        for cached in [None, Some("oauth-personal"), Some("oauth-business")] {
-            assert_eq!(
-                antigravity_oauth_switch_auth_method(&business, cached),
-                Some("oauth-business"),
-                "{cached:?}"
-            );
-        }
-        assert_eq!(
-            antigravity_oauth_switch_auth_method(&personal, Some("vertex-ai")),
-            Some("oauth-personal")
-        );
-        for cached in [None, Some(""), Some("oauth-personal"), Some(" oauth-personal ")] {
-            assert_eq!(
-                antigravity_oauth_switch_auth_method(&personal, cached),
+        for runtime in [
+            antigravity_runtime("oauth-personal"),
+            antigravity_runtime("oauth-business"),
+        ] {
+            for cached in ["gemini-api-key", "agent-platform", "vertex-ai"] {
+                assert_eq!(
+                    antigravity_oauth_switch_auth_method(&runtime, Some(cached)),
+                    Some("oauth-personal"),
+                    "{cached}"
+                );
+            }
+            for cached in [
                 None,
-                "{cached:?}"
-            );
+                Some(""),
+                Some("oauth-personal"),
+                Some(" oauth-personal "),
+                Some("oauth-business"),
+                Some("terminal-login"),
+            ] {
+                assert_eq!(
+                    antigravity_oauth_switch_auth_method(&runtime, cached),
+                    None,
+                    "{cached:?}"
+                );
+            }
         }
         // API-key methods and legacy rows are not this function's business.
         for runtime in [
@@ -38264,7 +38391,7 @@ mod tests {
             BTreeMap::new(),
         ] {
             assert_eq!(
-                antigravity_oauth_switch_auth_method(&runtime, Some("oauth-business")),
+                antigravity_oauth_switch_auth_method(&runtime, Some("gemini-api-key")),
                 None
             );
         }
@@ -38356,20 +38483,19 @@ mod tests {
     /// session — and never with the method the panel recorded.
     #[test]
     fn antigravity_gateway_launch_authenticates_only_to_leave_another_cached_method() {
+        // The CLI reads a cached `oauth-business` or `terminal-login` as
+        // Google sign-in, which a gateway launch keeps (measured on 1.5.30).
         for cached in [
             None,
             Some(""),
             Some("oauth-personal"),
             Some(" oauth-personal "),
+            Some("oauth-business"),
+            Some("terminal-login"),
         ] {
             assert_eq!(antigravity_gateway_auth_method(cached), None, "{cached:?}");
         }
-        for cached in [
-            "gemini-api-key",
-            "agent-platform",
-            "vertex-ai",
-            "oauth-business",
-        ] {
+        for cached in ["gemini-api-key", "agent-platform", "vertex-ai"] {
             assert_eq!(
                 antigravity_gateway_auth_method(Some(cached)),
                 Some("oauth-personal"),
@@ -38389,7 +38515,7 @@ mod tests {
                 r#"{"methodId":"gemini-api-key"}"#,
                 Some("oauth-personal"),
             ),
-            // Gemini Enterprise would otherwise always authenticate itself.
+            // A row saved as Gemini Enterprise is Google sign-in.
             ("oauth-business", r#"{"methodId":"oauth-personal"}"#, None),
             (
                 "agent-platform",
@@ -39332,6 +39458,61 @@ mod tests {
             assert!(shown.contains(registry::PI_MIN_RUNTIME_VERSION), "{shown}");
             assert!(!shown.contains(PI_RUNTIME_OUTDATED_SENTINEL), "{shown}");
         }
+    }
+
+    /// Cursor 2026.12.14-b001b4d's trust refusal, as its own trust module
+    /// throws it (loaded under the bundled Node with an isolated home) for
+    /// `session/new` and `session/load` alike.
+    fn cursor_trust_refusal(path: &str) -> agent_client_protocol::Error {
+        agent_client_protocol::Error::new(
+            -32600,
+            format!(
+                "Invalid request: Workspace Trust Required: {path} is not trusted. \
+                 Run 'agent' in this folder interactively to decide, or start the \
+                 ACP server with --trust, --yolo, or -f if you trust it."
+            ),
+        )
+        .data(serde_json::json!({ "workspacePath": path }))
+    }
+
+    #[test]
+    fn an_untrusted_cursor_folder_ends_as_its_own_coded_error() {
+        // Spaces, quotes and backslashes survive: the path rides unescaped.
+        for path in ["/Users/me/my \"proj\"", r"C:\Users\me\proj"] {
+            let refusal = cursor_trust_refusal(path);
+            let new_failure = tag_new_session_failure(refusal.clone(), AgentType::Cursor, &[]);
+            let load_failure = tag_cursor_workspace_untrusted(&refusal, AgentType::Cursor)
+                .expect("a refused session/load is recognised");
+            for tagged in [new_failure, load_failure] {
+                let raw = tagged.to_string();
+                assert!(!raw.contains(AUTH_REQUIRED_SENTINEL), "{raw}");
+                assert!(!raw.contains(MCP_SUSPECT_SENTINEL), "{raw}");
+                let err = connection_failure(tagged);
+                assert_eq!(err.code(), Some("cursor_workspace_trust_required"));
+                assert!(
+                    matches!(&err, AcpError::CursorWorkspaceTrustRequired { path: p } if p == path),
+                    "{err:?}"
+                );
+                assert!(!err.to_string().contains(CURSOR_UNTRUSTED_SENTINEL));
+            }
+        }
+    }
+
+    #[test]
+    fn only_cursor_refusing_trust_is_read_as_the_trust_gate() {
+        let refusal = cursor_trust_refusal("/p");
+        // Another agent's identical answer is not Cursor's gate.
+        assert!(tag_cursor_workspace_untrusted(&refusal, AgentType::Codex).is_none());
+        let other = tag_new_session_failure(refusal, AgentType::Codex, &[]);
+        assert_eq!(connection_failure(other).code(), None);
+        // Nor is another invalid request from Cursor.
+        let bad_cwd =
+            agent_client_protocol::Error::new(-32600, "Invalid request: cwd must be absolute");
+        assert!(tag_cursor_workspace_untrusted(&bad_cwd, AgentType::Cursor).is_none());
+        // A refused folder stays refused: nothing to retry within the startup
+        // budget.
+        let refusal = cursor_trust_refusal("/p");
+        assert!(!session_establishment_is_retryable(&refusal));
     }
 
     #[test]
@@ -50678,6 +50859,18 @@ mod tests {
             },
             "pi-acp's shapeless fallback still opens the banner, just without counters"
         );
+        // pi-acp 0.0.36 appends pi's errorMessage (live frame).
+        assert_eq!(
+            route(
+                "Retrying (attempt 1/2, waiting 1s)... 429: {\"message\":\"Rate limit reached for fake-model\",\"type\":\"rate_limit\"}"
+            ),
+            PiChunkRoute::Retrying {
+                attempt: Some(1),
+                max: Some(2),
+                delay_ms: Some(1000),
+            },
+            "pi-acp 0.0.36 appends pi's errorMessage"
+        );
         // auto_retry_end + both compaction sentences + all three queue messages.
         for text in [
             "Retry finished, resuming.",
@@ -50691,12 +50884,19 @@ mod tests {
         }
     }
 
-    /// The notify marker is authoritative and level-independent: an extension's
-    /// message is arbitrary text, so nothing but `_meta` can identify it. This is
-    /// the exact frame from the issue screenshot.
+    /// The notify marker is authoritative: an extension's message is arbitrary
+    /// text, so nothing but `_meta` can identify it. This is the exact frame
+    /// from the issue screenshot. The level carries through; one codeg cannot
+    /// grade reads as `info`.
     #[test]
-    fn pi_extension_notify_is_dropped_by_marker_at_every_level() {
-        for level in ["info", "warning", "error"] {
+    fn pi_extension_notify_is_a_notice_by_marker_at_every_level() {
+        for (level, severity) in [
+            (serde_json::json!("info"), "info"),
+            (serde_json::json!("warning"), "warning"),
+            (serde_json::json!("error"), "error"),
+            (serde_json::json!("debug"), "info"),
+            (serde_json::Value::Null, "info"),
+        ] {
             let meta = serde_json::json!({"piAcp": {"notify": {"level": level}}});
             let meta = meta.as_object().cloned().expect("object meta");
             assert_eq!(
@@ -50705,13 +50905,13 @@ mod tests {
                     "Released pi-caffeinate (agent finished).",
                     Some(&meta)
                 ),
-                PiChunkRoute::Drop,
+                PiChunkRoute::Notice { severity },
                 "level {level}"
             );
             // …even when the extension's text reads exactly like an answer.
             assert_eq!(
                 pi_message_chunk_route(AgentType::Pi, "是的，插件已加载。", Some(&meta)),
-                PiChunkRoute::Drop,
+                PiChunkRoute::Notice { severity },
                 "the marker wins over the text, level {level}"
             );
         }
@@ -50736,6 +50936,7 @@ mod tests {
             // Near-misses: same opening, not the announcement.
             "Retrying the request by hand is also an option.",
             "Retrying (attempt one of three)...",
+            "Retrying (attempt 1/3, waiting 2s)...and then",
             "Queued message (position two).",
             // A whole-chunk match means an embedded sentence is still prose.
             "I will say: Retry finished, resuming. Then continue.",
@@ -51026,19 +51227,57 @@ mod tests {
         }
     }
 
-    /// #525 proper: the caffeinate frame must produce NO event, so it can neither
-    /// paint a bubble of its own nor splice into the reply already on screen.
+    /// #525 proper: the caffeinate frame must neither paint a bubble of its own
+    /// nor splice into the reply already on screen — it is a toast, as in pi.
     #[tokio::test]
-    async fn pi_notify_chunk_emits_nothing_at_all() {
+    async fn pi_notify_chunk_is_a_session_notice_and_nothing_else() {
         let events = pi_emit_chunk(
             AgentType::Pi,
             pi_notify_chunk("Released pi-caffeinate (agent finished).", "info"),
         )
         .await;
-        assert!(
-            events.is_empty(),
-            "an extension notify must not reach any channel: {events:?}"
+        let notices: Vec<&SessionNotice> = events
+            .iter()
+            .filter_map(|e| match e {
+                AcpEvent::SessionNotice { notice } => Some(notice),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(events.len(), 1, "a toast and never reply text: {events:?}");
+        assert_eq!(
+            notices,
+            vec![&SessionNotice {
+                severity: "info".to_string(),
+                title: "Released pi-caffeinate (agent finished).".to_string(),
+                description: None,
+            }]
         );
+    }
+
+    /// pi-acp 0.0.36's `extension_error` for a failed extension command, as
+    /// captured live (`/boom` throwing "kaboom"): padded with blank lines and
+    /// marked `error`.
+    #[tokio::test]
+    async fn pi_extension_error_is_an_error_notice() {
+        let events = pi_emit_chunk(
+            AgentType::Pi,
+            pi_notify_chunk("\n\n/boom failed: kaboom\n\n", "error"),
+        )
+        .await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        let Some(AcpEvent::SessionNotice { notice }) = events.first() else {
+            panic!("an error notice: {events:?}");
+        };
+        assert_eq!(
+            notice,
+            &SessionNotice {
+                severity: "error".to_string(),
+                title: "/boom failed: kaboom".to_string(),
+                description: None,
+            }
+        );
+        let blank = pi_emit_chunk(AgentType::Pi, pi_notify_chunk("  \n", "info")).await;
+        assert!(blank.is_empty(), "a blank notify shows nothing: {blank:?}");
     }
 
     /// Retry leaves the transcript and lands on the shared banner, carrying pi's
@@ -51086,6 +51325,8 @@ mod tests {
     /// The invariant that keeps the renderer and the empty-turn diagnosis in
     /// agreement: a chunk codeg does not render must not count as the agent
     /// having produced output, or a status-only turn ends blank AND successful.
+    /// An extension's notify is rendered (a toast), so it counts — unless it is
+    /// blank.
     #[test]
     fn pi_status_chunks_do_not_count_as_agent_output() {
         let status: SessionUpdate = serde_json::from_value(pi_notify_chunk(
@@ -51093,14 +51334,22 @@ mod tests {
             "info",
         ))
         .expect("valid wire shape");
+        let blank_notify: SessionUpdate =
+            serde_json::from_value(pi_notify_chunk("\n\n", "info")).expect("valid wire shape");
         let retry: SessionUpdate =
             serde_json::from_value(pi_chunk("Retrying (attempt 1/3, waiting 2s)..."))
                 .expect("valid wire shape");
+        let retry_with_reason: SessionUpdate = serde_json::from_value(pi_chunk(
+            "Retrying (attempt 1/2, waiting 1s)... 500: {\"message\":\"upstream exploded\"}",
+        ))
+        .expect("valid wire shape");
         let prose: SessionUpdate =
             serde_json::from_value(pi_chunk("是的，插件已加载。")).expect("valid wire shape");
 
-        assert!(!is_agent_output_update(AgentType::Pi, &status));
+        assert!(is_agent_output_update(AgentType::Pi, &status));
+        assert!(!is_agent_output_update(AgentType::Pi, &blank_notify));
         assert!(!is_agent_output_update(AgentType::Pi, &retry));
+        assert!(!is_agent_output_update(AgentType::Pi, &retry_with_reason));
         assert!(is_agent_output_update(AgentType::Pi, &prose));
         // Same frames, another agent: unchanged.
         assert!(is_agent_output_update(AgentType::ClaudeCode, &status));
@@ -51149,7 +51398,7 @@ mod tests {
         assert_eq!(
             routes,
             vec![
-                PiChunkRoute::Drop,
+                PiChunkRoute::Notice { severity: "info" },
                 PiChunkRoute::Retrying {
                     attempt: Some(1),
                     max: Some(3),
@@ -51171,7 +51420,7 @@ mod tests {
     fn pi_status_only_turn_diagnoses_as_metadata_only() {
         let mut probe = TurnOutputProbe::new(0);
         for wire in [
-            pi_notify_chunk("Keeping computer awake (display-awake).", "info"),
+            pi_notify_chunk("\n\n", "info"),
             pi_chunk("Retrying (attempt 1/3, waiting 2s)..."),
             pi_chunk("Retry finished, resuming."),
         ] {
@@ -51187,6 +51436,19 @@ mod tests {
         probe.note_update(
             AgentType::Pi,
             &serde_json::from_value(pi_chunk("是的，插件已加载。")).expect("valid wire shape"),
+        );
+        assert!(probe.saw_agent_output);
+    }
+
+    /// An extension command that starts no model run answers with its notify
+    /// alone (pi-acp 0.0.36, `/ping` → `pong`). The user saw it, as a toast, so
+    /// the turn is not blank.
+    #[test]
+    fn pi_notify_only_turn_is_not_an_empty_turn() {
+        let mut probe = TurnOutputProbe::new(0);
+        probe.note_update(
+            AgentType::Pi,
+            &serde_json::from_value(pi_notify_chunk("pong", "info")).expect("valid wire shape"),
         );
         assert!(probe.saw_agent_output);
     }

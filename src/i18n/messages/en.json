@@ -1149,13 +1149,11 @@
       },
       "methods": {
         "oauth-personal": "Sign in with Google",
-        "oauth-business": "Gemini Enterprise",
         "gemini-api-key": "Gemini API key",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan including the free tier. The Antigravity CLI caches the sign-in and reuses it for agy acp. No browser on this machine? Use the browser-free sign-in below.",
-        "oauth-business": "Your Gemini Enterprise account. Needs a GCP project and location. The Antigravity CLI signs in when a session starts, in a browser on the machine codeg runs on — its browser-free sign-in covers personal Google accounts only.",
+        "oauth-personal": "Your Google account, on any Antigravity plan: the free tier, a paid plan, or a Gemini Enterprise business plan, which the Antigravity CLI asks you to pick after you sign in. The CLI caches the sign-in and reuses it for agy acp. No browser on this machine? Use the browser-free sign-in below.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Use an API key, or a project and location with Application Default Credentials. Run gcloud auth application-default login if needed."
       },
@@ -1166,7 +1164,6 @@
       "gcpLocationLabel": "GCP location",
       "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
       "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
-      "missingEnterpriseConfig": "Gemini Enterprise needs both a project and a location.",
       "settingsFileHint": "Antigravity CLI's own settings file (read-only reference — codeg does not overwrite it).",
       "save": "Save",
       "permissionsTitle": "Permissions",
@@ -1181,7 +1178,7 @@
       "telemetryHint": "Launches `agy acp --disable-telemetry`, so the CLI sends no usage telemetry. Takes effect for new sessions.",
       "headless": {
         "title": "Sign in without a browser on this machine",
-        "description": "Antigravity CLI prints a Google sign-in link and waits for the authorization code. This works without a browser on this machine: open the link on any device, approve access, then paste the authorization code (or the full address you land on) back here.",
+        "description": "Antigravity CLI prints a Google sign-in link and waits for the authorization code. This works without a browser on this machine: open the link on any device, approve access, then paste the authorization code (or the full address you land on) back here. It signs in a personal Google account; for a Gemini Enterprise plan, run agy login --no-browser in a terminal on this machine and pick the plan there.",
         "start": "Get sign-in link",
         "saveFirst": "Save first — the sign-in uses the stored settings, not what is typed above.",
         "step1": "1. Open this link and sign in to Google.",
@@ -1902,7 +1899,7 @@
       "modelNotListed": "Pi doesn't list this model for this provider. Check the model ID — Pi only lists providers it has an API key or login for.",
       "catalogUnavailable": "Couldn't ask Pi which thinking levels this model offers.",
       "configLoadFailed": "Couldn't read Pi's settings: {message}",
-      "runtimeTooOld": "This Pi is too old: Codeg needs Pi {min} or newer to open a session. Update it first."
+      "runtimeTooOld": "This Pi is too old: Codeg needs Pi {min} or newer. Update it first."
     },
     "addCustomAgent": "Add custom agent",
     "addCustomAgentHint": "Register any ACP-compatible agent from the public ACP registry, or paste its registry entry.",
@@ -3573,7 +3570,8 @@
       "acpConnections": {
         "actions": {
           "openAgentsSettings": "Open Agents settings",
-          "retry": "Retry"
+          "retry": "Retry",
+          "trustFolder": "Trust folder"
         },
         "blocked": {
           "missingConfig": "Unable to read current Agent configuration.",
@@ -3600,6 +3598,8 @@
           "turnFailedAuthRequired": "{agent} needs you to sign in again before it can run this turn. Sign in from Settings, then send the message again.",
           "agentAuthRequired": "{agent} could not start a session: it has no usable credential. Sign in again from Settings → Agents → {agent}, then reopen this conversation.",
           "agentRuntimeOutdated": "{agent} is too old for this version of Codeg. Update it, then reopen this conversation.",
+          "cursorWorkspaceTrustRequired": "{agent} won't open this folder until you trust it: {path}",
+          "cursorWorkspaceTrustRequiredDetail": "Trusting the folder lets {agent} load the folder's own .cursor configuration (rules, MCP servers, CLI settings), so only trust folders whose contents you trust. In Run Everything mode {agent} skips this check.",
           "grokModelSwitchIncompatibleAgent": "{agent} can't switch to that model in an existing conversation. Start a new session to use it.",
           "setModeFailed": "{agent} couldn't switch modes.",
           "setConfigOptionFailed": "{agent} couldn't apply that setting.",
@@ -3610,6 +3610,12 @@
           "turnFailedEmptyProtocol": "{agent} produced output that codeg could not parse — the agent version may not match the protocol.",
           "turnFailedEmptyMetadata": "{agent} sent only status updates this turn (plan / mode / usage) and no reply.",
           "turnFailedEmptyHook": "A hook stopped {agent} before it replied."
+        },
+        "cursorTrust": {
+          "trusted": "{agent} now trusts {path}",
+          "reconnecting": "Reconnecting {agent}. If your message wasn't sent, send it again.",
+          "sendAgain": "Send your message again to continue.",
+          "failed": "Couldn't trust {path}"
         },
         "unableReadAgentConfig": "Unable to read Agent config: {message}",
         "connectFailedTitle": "{agent} connection failed",

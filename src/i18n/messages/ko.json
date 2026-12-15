@@ -1149,13 +1149,11 @@
       },
       "methods": {
         "oauth-personal": "Sign in with Google",
-        "oauth-business": "Gemini Enterprise",
         "gemini-api-key": "Gemini API key",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "무료 플랜을 포함한 모든 Antigravity 플랜의 Google 계정입니다. Antigravity CLI가 로그인을 캐시해 agy acp에서 재사용합니다. 이 컴퓨터에 브라우저가 없다면 아래의 브라우저 없는 로그인을 사용하세요.",
-        "oauth-business": "Gemini Enterprise 계정입니다. GCP 프로젝트와 위치가 필요합니다. Antigravity CLI는 세션이 시작될 때 codeg가 실행되는 컴퓨터의 브라우저에서 로그인합니다. 브라우저 없는 로그인은 개인 Google 계정만 지원합니다.",
+        "oauth-personal": "무료 플랜, 유료 플랜, Gemini Enterprise 비즈니스 플랜(로그인 후 Antigravity CLI가 선택하도록 안내함) 등 모든 Antigravity 플랜의 Google 계정입니다. Antigravity CLI가 로그인을 캐시해 agy acp에서 재사용합니다. 이 컴퓨터에 브라우저가 없다면 아래의 브라우저 없는 로그인을 사용하세요.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "API 키를 사용하거나, 프로젝트와 위치를 애플리케이션 기본 사용자 인증 정보와 함께 사용하세요. 필요하면 gcloud auth application-default login을 실행하세요."
       },
@@ -1166,7 +1164,6 @@
       "gcpLocationLabel": "GCP location",
       "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
       "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
-      "missingEnterpriseConfig": "Gemini Enterprise needs both a project and a location.",
       "settingsFileHint": "Antigravity CLI 자체 설정 파일입니다(읽기 전용 참고용 — codeg가 이 파일을 덮어쓰지 않습니다).",
       "save": "Save",
       "permissionsTitle": "권한",
@@ -1181,7 +1178,7 @@
       "telemetryHint": "`agy acp --disable-telemetry`로 실행하여 CLI가 사용 원격 분석을 보내지 않습니다. 새 세션부터 적용됩니다.",
       "headless": {
         "title": "브라우저가 없는 컴퓨터에서 로그인",
-        "description": "Antigravity CLI가 Google 로그인 링크를 출력하고 인증 코드를 기다립니다. 이 컴퓨터에 브라우저가 없어도 사용할 수 있습니다. 아무 기기에서나 링크를 열어 액세스를 승인한 뒤 인증 코드(또는 이동한 전체 주소)를 여기에 붙여넣으세요.",
+        "description": "Antigravity CLI가 Google 로그인 링크를 출력하고 인증 코드를 기다립니다. 이 컴퓨터에 브라우저가 없어도 사용할 수 있습니다. 아무 기기에서나 링크를 열어 액세스를 승인한 뒤 인증 코드(또는 이동한 전체 주소)를 여기에 붙여넣으세요. 여기서는 개인 Google 계정으로 로그인합니다. Gemini Enterprise 플랜을 사용하려면 이 컴퓨터의 터미널에서 agy login --no-browser를 실행하고 그곳에서 플랜을 선택하세요.",
         "start": "로그인 링크 받기",
         "saveFirst": "먼저 저장하세요. 로그인은 위에 입력한 값이 아니라 저장된 설정을 사용합니다.",
         "step1": "1. 이 링크를 열고 Google에 로그인하세요.",
@@ -1902,7 +1899,7 @@
       "modelNotListed": "Pi가 이 제공자에서 이 모델을 표시하지 않습니다. 모델 ID를 확인하세요 — Pi는 API 키나 로그인이 있는 제공자만 표시합니다.",
       "catalogUnavailable": "이 모델의 사고 단계를 Pi에 확인할 수 없었습니다.",
       "configLoadFailed": "Pi 설정을 읽을 수 없습니다: {message}",
-      "runtimeTooOld": "이 Pi는 너무 오래되었습니다. Codeg에서 세션을 열려면 Pi {min} 이상이 필요합니다. 먼저 Pi를 업데이트하세요."
+      "runtimeTooOld": "이 Pi는 너무 오래되었습니다. Codeg에는 Pi {min} 이상이 필요합니다. 먼저 Pi를 업데이트하세요."
     },
     "addCustomAgent": "사용자 지정 에이전트 추가",
     "addCustomAgentHint": "공개 ACP 레지스트리에서 ACP 호환 에이전트를 고르거나 레지스트리 정보를 붙여넣으세요.",
@@ -3573,7 +3570,8 @@
       "acpConnections": {
         "actions": {
           "openAgentsSettings": "에이전트 설정 열기",
-          "retry": "다시 시도"
+          "retry": "다시 시도",
+          "trustFolder": "폴더 신뢰"
         },
         "blocked": {
           "missingConfig": "현재 에이전트 구성을 읽을 수 없습니다.",
@@ -3600,6 +3598,8 @@
           "turnFailedAuthRequired": "{agent}이(가) 이번 턴을 실행하려면 다시 로그인해야 합니다. 설정에서 로그인한 뒤 메시지를 다시 보내세요.",
           "agentAuthRequired": "{agent}이(가) 세션을 시작하지 못했습니다. 사용할 수 있는 자격 증명이 없습니다. 설정 → 에이전트 → {agent}에서 다시 로그인한 뒤 이 대화를 다시 열어 주세요.",
           "agentRuntimeOutdated": "{agent}이(가) 이 Codeg 버전에 비해 너무 오래되었습니다. 업데이트한 뒤 이 대화를 다시 열어 주세요.",
+          "cursorWorkspaceTrustRequired": "{agent}은(는) 신뢰하지 않는 폴더를 열지 않습니다. 먼저 신뢰해 주세요: {path}",
+          "cursorWorkspaceTrustRequiredDetail": "신뢰하면 {agent}이(가) 이 폴더 자체의 .cursor 설정(규칙, MCP 서버, CLI 설정)을 불러옵니다. 내용을 믿을 수 있는 폴더만 신뢰하세요. Run Everything 모드에서는 {agent}이(가) 이 확인을 건너뜁니다.",
           "grokModelSwitchIncompatibleAgent": "{agent}은(는) 기존 대화에서는 해당 모델로 전환할 수 없습니다. 새 세션을 시작하여 사용하세요.",
           "setModeFailed": "{agent}에서 모드를 전환하지 못했습니다.",
           "setConfigOptionFailed": "{agent}에서 해당 설정을 적용하지 못했습니다.",
@@ -3610,6 +3610,12 @@
           "turnFailedEmptyProtocol": "{agent}의 출력을 codeg가 구문 분석할 수 없습니다. 에이전트 버전이 프로토콜과 맞지 않을 수 있습니다.",
           "turnFailedEmptyMetadata": "{agent}이(가) 이번 턴에 상태 업데이트(계획 / 모드 / 사용량)만 보내고 응답은 없었습니다.",
           "turnFailedEmptyHook": "훅이 응답 전에 {agent}을(를) 멈췄습니다."
+        },
+        "cursorTrust": {
+          "trusted": "이제 {agent}이(가) {path}을(를) 신뢰합니다",
+          "reconnecting": "{agent}에 다시 연결하는 중입니다. 메시지가 전송되지 않았다면 다시 보내 주세요.",
+          "sendAgain": "계속하려면 메시지를 다시 보내 주세요.",
+          "failed": "{path}을(를) 신뢰하지 못했습니다"
         },
         "unableReadAgentConfig": "에이전트 구성을 읽을 수 없습니다: {message}",
         "connectFailedTitle": "{agent} 연결 실패",

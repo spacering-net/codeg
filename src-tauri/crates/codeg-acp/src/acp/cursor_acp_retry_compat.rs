@@ -153,6 +153,8 @@ const TRIAGED_AFFECTED_VERSIONS: &[&str] = &[
     "2026.11.30-6facbbb",
     "2026.12.02-5c6ebdc",
     "2026.12.04-3564be9",
+    "2026.12.10-bbb5732",
+    "2026.12.14-b001b4d",
 ];
 
 /// Cursor agent-cli versions whose bundle was inspected and found to already
@@ -212,8 +214,9 @@ const RUN_OPTIONS_DECL: &str = r"(\w+)=(?:Object\.assign\()*\{conversationId:";
 /// `2026.10.19-6bbf2c4`, `q` in every archive of `2026.10.22-27dcf5f`,
 /// `2026.11.05-86047df` and `2026.11.11-b912975`, and `U` on darwin/arm64 but
 /// `F` elsewhere in `2026.11.13-eacade1` (darwin/x64 passing its tools as `T`),
-/// and `O` in every archive of `2026.11.22-e9042b2`, `2026.11.30-6facbbb`,
-/// `2026.12.02-5c6ebdc` and `2026.12.04-3564be9`.
+/// `O` in every archive of `2026.11.22-e9042b2`, `2026.11.30-6facbbb`,
+/// `2026.12.02-5c6ebdc` and `2026.12.04-3564be9`, and `_` in every archive
+/// of `2026.12.10-bbb5732` and `2026.12.14-b001b4d`.
 /// The drain reuses it for follow-ups, run options and all.
 ///
 /// Captures the parameter, the follow-up splice when one is already there, and
@@ -1143,6 +1146,17 @@ mod tests {
     /// both linux, `4716` windows/arm64, `6910` windows/x64) ships 5c6ebdc's
     /// statement with the headers module named `P` in five archives; on
     /// darwin/x64 it is still `M` and the spread helper's module is `P`.
+    /// `2026.12.10-bbb5732` (`5160` darwin/arm64, `2696` darwin/x64, `6136`
+    /// both linux, `7068` windows/arm64, `9694` windows/x64) renames every
+    /// local it binds or reads (the action `v`, the options `C`, or `w` on
+    /// windows; the headers module `k`, the debug log's `S`,
+    /// `onErrorNotRetried`'s `M`) and is otherwise 3564be9's statement.
+    /// `2026.12.14-b001b4d` (`1888` darwin/arm64, `2496` darwin/x64, `6136`
+    /// both linux, `4219` windows/arm64, `7645` windows/x64) ships one
+    /// statement byte for byte in all six archives, renaming bbb5732's locals
+    /// again: the action `f`, the options `v` (windows included), the model
+    /// request `g`, the spread helper's module `P`, the debug log's `y` and
+    /// `onErrorNotRetried`'s `S`; the headers module is still `k`.
     const REAL_ES2020_RUN_OPTIONS: &str = concat!(
         r#"f=new d.ConversationAction({action:{case:"userMessageAction",value:l}}),"#,
         r#"w={conversationId:this.agentStore.getId(),headers:(0,P.o)(this.agentStore),"#,
@@ -1176,6 +1190,12 @@ mod tests {
     /// archives.
     /// `2026.12.04-3564be9` names it `O` and passes its tools as `I` in all
     /// six archives, both linux included, and is otherwise identical.
+    /// `2026.12.10-bbb5732` names it `_` in all six archives, passes its
+    /// tools as `I` and its options as `C` (`w` on windows), and is
+    /// otherwise identical.
+    /// `2026.12.14-b001b4d` names it `_` in all six archives, passes its
+    /// tools as `I` and its options as `v` (windows included), and is
+    /// otherwise identical.
     const REAL_ES2020_RUN_CLOSURE: &str = concat!(
         r#";(0,v.sx)("cli.request.create",{length:n.length,model:h?.modelId??"#,
         r#"this.currentModel.modelId??"unknown",mode:a,conversationId:this.agentStore.getId()});"#,

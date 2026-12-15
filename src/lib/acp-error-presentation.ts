@@ -149,3 +149,19 @@ export function isFailedTurnVerdict(code: string | null | undefined): boolean {
 export function rejectedPromptText(message: string): string {
   return message.replace(/^ACP protocol error:\s*/, "")
 }
+
+/** The fixed start of a `cursor_workspace_trust_required` message: the
+ *  backend's `AcpError::CursorWorkspaceTrustRequired` Display text. */
+const CURSOR_TRUST_REQUIRED_PREFIX = "Cursor workspace trust required: "
+
+/**
+ * The folder Cursor refused to open a session in, read back from a
+ * `cursor_workspace_trust_required` message (everything after its fixed
+ * prefix, verbatim — a path may hold spaces, colons and backslashes), or null
+ * when the message is not one.
+ */
+export function cursorUntrustedFolder(message: string): string | null {
+  if (!message.startsWith(CURSOR_TRUST_REQUIRED_PREFIX)) return null
+  const path = message.slice(CURSOR_TRUST_REQUIRED_PREFIX.length)
+  return path.length > 0 ? path : null
+}

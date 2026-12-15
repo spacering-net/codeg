@@ -27,6 +27,17 @@
 //! `agy acp --login` uses a fixed `https://antigravity.google/oauth-callback`
 //! redirect and asks the user to paste the result, so no relay is involved.
 //!
+//! # Personal accounts only
+//!
+//! From agy 1.5.29 a Gemini Enterprise account is a business plan picked after
+//! the one Google sign-in. `agy acp --login` is still the personal sign-in (the
+//! consumer OAuth client, no plan step; it records `oauth-personal`), and with
+//! a unified sign-in already stored — the CLI's own browser onboarding at
+//! session start, or `agy login [--no-browser]`, which ends in a numbered plan
+//! picker — it refuses before printing a link ("unified Google session is
+//! active; run 'agy login' to sign in again", or "billing plan selection is
+//! required; …"); `wait_for_url` passes those words on.
+//!
 //! # Signing out
 //!
 //! `logout` is an ACP request the CLI advertises in `initialize`
@@ -37,8 +48,7 @@
 //!
 //! The panel's auth-method choice still selects which credential the launch
 //! consumes: `apply_antigravity_env_policy` filters `GEMINI_API_KEY` /
-//! `GOOGLE_*` per method, while the two OAuth methods use whatever
-//! `agy acp --login` stored.
+//! `GOOGLE_*` per method, while Google sign-in uses whatever the CLI stored.
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -143,9 +153,9 @@ fn exchange_gate() -> &'static Mutex<()> {
 /// Begin a browser-free sign-in: spawn `agy acp --login`, wait for the URL it
 /// prints, and hand that URL to the panel.
 ///
-/// `method_id` is the panel's choice. Only the two OAuth methods have a
-/// browser flow; the API-key methods read an environment variable and are the
-/// panel's business, not this module's.
+/// `method_id` is the panel's choice. Only Google sign-in has a browser flow;
+/// the API-key methods read an environment variable and are the panel's
+/// business, not this module's.
 pub async fn start(
     runtime_env: &BTreeMap<String, String>,
     method_id: &str,
@@ -155,21 +165,10 @@ pub async fn start(
             "unknown Antigravity auth method {method_id:?}"
         )));
     }
-    if !matches!(method_id, "oauth-personal" | "oauth-business") {
+    if method_id != "oauth-personal" {
         return Err(AcpError::protocol(format!(
             "{method_id} does not use a browser sign-in; set its credential in the panel instead"
         )));
-    }
-    // `agy acp --login` only signs a personal Google account in (it records
-    // `oauth-personal`), so offering it for Gemini Enterprise would report a
-    // success that leaves the Enterprise method unauthenticated. Enterprise
-    // signs in through the CLI's own `authenticate` at session start.
-    if method_id != "oauth-personal" {
-        return Err(AcpError::protocol(
-            "The Antigravity CLI's browser-free sign-in only supports a personal Google \
-             account. Gemini Enterprise signs in when a session starts, in a browser on the \
-             machine codeg runs on.",
-        ));
     }
 
     // 先短暂加锁取出旧的未完成登录，释放锁后再清理进程与启动新进程，
@@ -588,6 +587,7 @@ async fn drain_output(
 
 async fn wait_for_url(lines: &mut mpsc::UnboundedReceiver<String>) -> Result<String, AcpError> {
     let deadline = tokio::time::Instant::now() + URL_WAIT;
+    let mut printed = Vec::new();
     loop {
         match tokio::time::timeout_at(deadline, lines.recv()).await {
             Err(_) => {
@@ -595,15 +595,19 @@ async fn wait_for_url(lines: &mut mpsc::UnboundedReceiver<String>) -> Result<Str
                     "agy acp --login did not print a sign-in link. Run `agy acp --login` in a terminal to see why.",
                 ))
             }
+            // A refusal before the link (see "Personal accounts only" above)
+            // says what to do; its last line is the message.
             Ok(None) => {
-                return Err(AcpError::protocol(
-                    "agy acp --login exited before printing a sign-in link",
-                ))
+                let message = summarise(&printed, "").unwrap_or_else(|| {
+                    "agy acp --login exited before printing a sign-in link".to_string()
+                });
+                return Err(AcpError::protocol(message));
             }
             Ok(Some(line)) => {
                 if let Some(url) = extract_url(&line) {
                     return Ok(url);
                 }
+                printed.push(line);
             }
         }
     }
@@ -843,6 +847,23 @@ mod tests {
             .as_deref(),
             Some("couldn't log in: invalid code <redacted>")
         );
+    }
+
+    /// With a unified sign-in stored, agy 1.5.29+ refuses before printing a
+    /// link; the panel gets the CLI's words, not a bare "exited".
+    #[tokio::test]
+    async fn a_refusal_before_the_link_reports_the_cli_words() {
+        let (tx, mut lines) = mpsc::unbounded_channel();
+        for line in [
+            "",
+            "unified Google session is active; run 'agy login' to sign in again",
+            "",
+        ] {
+            tx.send(line.to_string()).unwrap();
+        }
+        drop(tx);
+        let error = wait_for_url(&mut lines).await.unwrap_err().to_string();
+        assert!(error.contains("run 'agy login' to sign in again"), "{error}");
     }
 
     /// Sign-in resolves the distribution's own command name, not a hard-coded

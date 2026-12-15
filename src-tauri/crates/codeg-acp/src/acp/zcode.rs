@@ -15,11 +15,11 @@ pub enum RuntimeError {
     CliMissing,
     #[error("ZCODE_BIN does not resolve to a supported ZCode entry: {0}. Use zcode.cjs, zcode.mjs, or a native executable.")]
     CliInvalid(String),
-    #[error("Node.js could not be found. Install Node.js 22 or newer, or set ZCODE_NODE in Agent Settings.")]
+    #[error("Node.js could not be found. Install Node.js 22.16 or newer, or set ZCODE_NODE in Agent Settings.")]
     NodeMissing,
     #[error("ZCODE_NODE does not resolve to a Node executable: {0}")]
     NodeInvalid(String),
-    #[error("The ZCode Node runtime must be Node.js 22 or newer with node:sqlite available. Check ZCODE_NODE in Agent Settings.")]
+    #[error("The ZCode Node runtime must be Node.js 22.16 or newer (Bun is not supported). Check ZCODE_NODE in Agent Settings.")]
     NodeUnsupported,
     #[error("{0} must be an absolute path or a command name on PATH: {1}")]
     RelativeOverride(&'static str, String),
@@ -467,10 +467,13 @@ fn resolve_paths(
     Ok(ZCodeRuntime { cli, node })
 }
 
-/// Node 22+ whose `node:sqlite` loads without a flag, which ZCode requires.
+/// A Node that can run the ZCode CLI, asked as the bridge asks it since
+/// 0.113.1: CLI 0.18.4 reads `DatabaseSync#isTransaction` (Node 22.16+), and
+/// the 4.0 CLI imports `node:sea`, which Bun lacks. Each step sits in a try
+/// with an explicit exit: Bun exits 0 from a failing top-level `require`.
 async fn node_supports_zcode(node: &Path, path: Option<&String>) -> bool {
     let mut command = crate::process::tokio_command(node);
-    command.args(["-e", "if(Number(process.versions.node.split('.')[0])<22)process.exit(2);new (require('node:sqlite').DatabaseSync)(':memory:')"]);
+    command.args(["-e", "let ok=false;try{ok=typeof new (require('node:sqlite').DatabaseSync)(':memory:').isTransaction==='boolean';require('node:sea')}catch{ok=false}process.exit(ok?0:2)"]);
     command.kill_on_drop(true);
     if let Some(path) = path {
         command.env("PATH", path);

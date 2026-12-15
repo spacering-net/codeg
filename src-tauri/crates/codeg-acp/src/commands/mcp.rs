@@ -4725,9 +4725,9 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 // from `~/.cursor/mcp.json` — a JSON file with a top-level `mcpServers`
 // object. The CLI (checked against 2026.10.22-27dcf5f; 2026.11.05-86047df,
 // 2026.11.11-b912975, 2026.11.13-eacade1, 2026.11.22-e9042b2,
-// 2026.11.30-6facbbb, 2026.12.02-5c6ebdc and 2026.12.04-3564be9 start, list
-// and reject the same entries, but for `executionTarget` below) parses each
-// entry with a Zod union: stdio when it has a `command` and its optional
+// 2026.11.30-6facbbb, 2026.12.02-5c6ebdc, 2026.12.04-3564be9,
+// 2026.12.10-bbb5732 and 2026.12.14-b001b4d start, list and reject the same
+// entries, but for `executionTarget` below) parses each entry with a Zod union: stdio when it has a `command` and its optional
 // `type` is `"stdio"`, otherwise remote when it has a `url` and its optional
 // `type` is `"http"` or `"sse"`. A remote entry tries
 // streamable HTTP first and falls back to SSE unless it says `type: "sse"`,
@@ -4740,7 +4740,7 @@ fn remove_command_code_server_at(path: &Path, id: &str) -> Result<bool, AppComma
 // `tls` and `placement` (remote), and `enabledTools`, `startupTimeoutSec`,
 // `executionTarget` and `skills` (both). `skills` is one of `"approve"`,
 // `"auto"` or `"disabled"`, and `executionTarget` one of `"box"` or
-// `"desktop"`; the 2026.12.04-3564be9 CLI validates both but reads neither
+// `"desktop"`; the 2026.12.14-b001b4d CLI validates both but reads neither
 // (likely the IDE's, which shares the file), and reads `startupTimeoutSec`
 // only for a stdio server. `executionTarget`, and `startupTimeoutSec` on a
 // remote entry, are new in 3564be9: 5c6ebdc stripped them as unknown keys.

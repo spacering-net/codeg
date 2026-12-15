@@ -1342,6 +1342,18 @@ export async function acpPiListTrustEntries(): Promise<PiTrustEntry[]> {
 }
 
 /**
+ * Trust `path` for Cursor, which refuses to open a session in a folder it does
+ * not trust (`cursor_workspace_trust_required`): writes the marker Cursor's own
+ * interactive trust prompt writes. Pass the folder exactly as Cursor named it.
+ * Call it from an explicit user action only — trusting lets Cursor load the
+ * folder's own `.cursor` configuration, and the standalone `cursor-agent`
+ * honours it too. Resolves with the path now trusted.
+ */
+export async function acpCursorTrustWorkspace(path: string): Promise<string> {
+  return getTransport().call("acp_cursor_trust_workspace", { path })
+}
+
+/**
  * Install the `pi` binary (`@earendil-works/pi-coding-agent`) globally via npm.
  * This is the prerequisite pi-acp spawns as `pi --mode rpc` — distinct from the
  * `pi-acp` adapter that `acpPrepareNpxAgent` installs. Progress streams on the

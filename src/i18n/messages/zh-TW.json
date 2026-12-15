@@ -1149,13 +1149,11 @@
       },
       "methods": {
         "oauth-personal": "使用 Google 帳號登入",
-        "oauth-business": "Gemini Enterprise",
         "gemini-api-key": "Gemini API Key",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "你的 Google 帳號，任意 Antigravity 方案（含免費版）皆適用。登入由 Antigravity CLI 快取並重複使用；本機沒有瀏覽器時請使用下方的免瀏覽器登入。",
-        "oauth-business": "你的 Gemini Enterprise 帳號。需要填寫 GCP 專案與區域。Antigravity CLI 會在工作階段啟動時，於執行 codeg 的機器上以瀏覽器完成登入；免瀏覽器登入僅支援個人 Google 帳號。",
+        "oauth-personal": "你的 Google 帳號，任意 Antigravity 方案皆適用：免費版、付費版，或 Gemini Enterprise 企業方案（登入後由 Antigravity CLI 讓你選擇）。登入由 Antigravity CLI 快取並重複使用；本機沒有瀏覽器時請使用下方的免瀏覽器登入。",
         "gemini-api-key": "Gemini Developer API 的金鑰，以 GEMINI_API_KEY 傳給智慧體。",
         "agent-platform": "使用 API Key，或專案和區域搭配應用程式預設憑證。如有需要，執行 gcloud auth application-default login。"
       },
@@ -1166,7 +1164,6 @@
       "gcpLocationLabel": "GCP 區域",
       "missingGeminiApiKey": "請填寫 Gemini API Key，或改用其他認證方式 —— 否則工作階段無法啟動。",
       "missingAgentPlatformConfig": "請填寫 API Key，或同時填寫專案與區域 —— 兩者缺一不可，否則工作階段無法啟動。",
-      "missingEnterpriseConfig": "Gemini Enterprise 需要同時填寫專案與區域。",
       "settingsFileHint": "Antigravity CLI 自己的設定檔（僅供參考，codeg 不會改寫此檔案）。",
       "save": "儲存",
       "permissionsTitle": "權限",
@@ -1181,7 +1178,7 @@
       "telemetryHint": "以 `agy acp --disable-telemetry` 啟動，CLI 不再回報使用遙測。對新工作階段生效。",
       "headless": {
         "title": "在沒有瀏覽器的機器上登入",
-        "description": "Antigravity CLI 會列印一個 Google 登入連結並等待授權碼。此流程不需本機安裝瀏覽器：將連結拿到任意裝置上開啟並授權，再把授權碼（或跳轉後的完整網址）貼回這裡即可。",
+        "description": "Antigravity CLI 會列印一個 Google 登入連結並等待授權碼。此流程不需本機安裝瀏覽器：將連結拿到任意裝置上開啟並授權，再把授權碼（或跳轉後的完整網址）貼回這裡即可。這裡登入的是個人 Google 帳號；若要使用 Gemini Enterprise 方案，請在本機終端機執行 agy login --no-browser，並在那裡選擇方案。",
         "start": "取得登入連結",
         "saveFirst": "請先儲存——登入用的是已儲存的設定，而不是上面剛填的內容。",
         "step1": "1. 開啟這個連結並登入 Google 帳號。",
@@ -1902,7 +1899,7 @@
       "modelNotListed": "Pi 沒有在該提供方下列出此模型。請檢查模型 ID——Pi 只會列出已設定 API 金鑰或已登入的提供方。",
       "catalogUnavailable": "無法向 Pi 查詢此模型提供哪些思考等級。",
       "configLoadFailed": "無法讀取 Pi 的設定：{message}",
-      "runtimeTooOld": "此 Pi 版本過舊：Codeg 需要 Pi {min} 或更新版本才能開啟工作階段。請先更新 Pi。"
+      "runtimeTooOld": "此 Pi 版本過舊：Codeg 需要 Pi {min} 或更新版本。請先更新 Pi。"
     },
     "addCustomAgent": "新增自訂智慧體",
     "addCustomAgentHint": "從公開 ACP 註冊表選擇相容 ACP 的智慧體，或貼上其註冊表資訊。",
@@ -3573,7 +3570,8 @@
       "acpConnections": {
         "actions": {
           "openAgentsSettings": "打開 Agents 管理",
-          "retry": "重試"
+          "retry": "重試",
+          "trustFolder": "信任此資料夾"
         },
         "blocked": {
           "missingConfig": "無法讀取目前 Agent 設定。",
@@ -3600,6 +3598,8 @@
           "turnFailedAuthRequired": "{agent} 需要你重新登入後才能執行本輪回覆。請在設定中登入，然後重新傳送這則訊息。",
           "agentAuthRequired": "{agent} 無法建立工作階段：沒有可用的登入憑證。請在 設定 → 智能體 → {agent} 中重新登入，然後重新開啟此對話。",
           "agentRuntimeOutdated": "{agent} 版本過舊，無法搭配目前版本的 Codeg 使用。請更新後重新開啟此對話。",
+          "cursorWorkspaceTrustRequired": "{agent} 不會開啟未受信任的資料夾，請先信任：{path}",
+          "cursorWorkspaceTrustRequiredDetail": "信任後，{agent} 會載入該資料夾自帶的 .cursor 設定（規則、MCP 伺服器、CLI 設定），請只信任內容可靠的資料夾。在「全部放行 Run Everything」模式下，{agent} 會略過此檢查。",
           "grokModelSwitchIncompatibleAgent": "{agent} 無法在既有對話中切換到該模型，請新建工作階段以使用它。",
           "setModeFailed": "{agent} 切換模式失敗。",
           "setConfigOptionFailed": "{agent} 未能套用該設定。",
@@ -3610,6 +3610,12 @@
           "turnFailedEmptyProtocol": "{agent} 此輪的輸出 codeg 無法解析，可能是代理版本與協定不相符。",
           "turnFailedEmptyMetadata": "{agent} 此輪只收到狀態更新（計畫 / 模式 / 用量），沒有收到任何回覆。",
           "turnFailedEmptyHook": "{agent} 在回覆前被 hook 攔下了。"
+        },
+        "cursorTrust": {
+          "trusted": "{agent} 已信任 {path}",
+          "reconnecting": "正在重新連線 {agent}。如果你的訊息沒有送出，請重新傳送。",
+          "sendAgain": "請重新傳送訊息以繼續。",
+          "failed": "無法信任 {path}"
         },
         "unableReadAgentConfig": "無法讀取 Agent 設定：{message}",
         "connectFailedTitle": "{agent} 連線失敗",

@@ -1653,6 +1653,10 @@ pub fn build_router_with_srn(
             post(handlers::acp::acp_pi_acknowledge_project_trust),
         )
         .route(
+            "/acp_cursor_trust_workspace",
+            post(handlers::acp::acp_cursor_trust_workspace),
+        )
+        .route(
             "/acp_pi_list_trust_entries",
             post(handlers::acp::acp_pi_list_trust_entries),
         )

@@ -26,12 +26,14 @@ export function piUsesCustomAgentDir(agent: AcpAgentInfo): boolean {
 }
 
 /**
- * The oldest pi the pinned pi-acp can open a session with: pi-acp asks pi for
- * the model's thinking levels (`get_available_thinking_levels`, new in pi
- * 0.81.0) on every session open. Mirrors `PI_MIN_RUNTIME_VERSION` in
- * `src-tauri/src/acp/registry.rs`, and a Rust test keeps the two equal.
+ * The oldest pi codeg supports with the pinned pi-acp: opening a session needs
+ * pi 0.81.0 (`get_available_thinking_levels`), and native steering needs 0.84.4
+ * (`clear_queue`, which a Stop uses to drop a steered note pi has not taken).
+ * Mirrors `PI_MIN_RUNTIME_VERSION` in
+ * `src-tauri/crates/codeg-core/src/acp/registry.rs`, and a Rust test keeps the
+ * two equal.
  */
-export const PI_MIN_RUNTIME_VERSION = "0.81.0"
+export const PI_MIN_RUNTIME_VERSION = "0.84.4"
 
 function parseVersion(text: string | null | undefined): number[] | null {
   const match = text?.match(/(\d+)\.(\d+)\.(\d+)/)

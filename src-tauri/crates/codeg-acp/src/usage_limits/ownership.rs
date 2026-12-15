@@ -344,8 +344,14 @@ fn antigravity_ownership(env: &EffectiveEnv, cache: Option<&AntigravityCachedAut
     {
         return api_key("AGY_LLM_GATEWAY_URL");
     }
+    // `oauth-business` (Gemini Enterprise until agy 1.5.29 made it a plan of
+    // the one Google sign-in) and `terminal-login` are Google sign-in: the CLI
+    // reads either, cached, as `oauth-personal`, and the launch reads a saved
+    // `oauth-business` the same way.
     let from_method = |method: &str| match method.trim() {
-        "oauth-personal" | "oauth-business" => Ownership::Subscription(UsageSource::Antigravity),
+        "oauth-personal" | "oauth-business" | "terminal-login" => {
+            Ownership::Subscription(UsageSource::Antigravity)
+        }
         "gemini-api-key" => api_key("GEMINI_API_KEY"),
         "agent-platform" | "vertex-ai" => api_key("GOOGLE_API_KEY"),
         _ => Ownership::NotApplicable(NotApplicable::UnknownAuth),
@@ -531,13 +537,13 @@ mod tests {
             sub_ag(&env(&[], &[]), &cache(AntigravityCachedAuth::Missing)),
             Ownership::Subscription(UsageSource::Antigravity)
         );
-        assert_eq!(
-            sub_ag(
-                &env(&[], &[]),
-                &cache(AntigravityCachedAuth::Method("oauth-business".into()))
-            ),
-            Ownership::Subscription(UsageSource::Antigravity)
-        );
+        for google in ["oauth-business", "terminal-login"] {
+            assert_eq!(
+                sub_ag(&env(&[], &[]), &cache(AntigravityCachedAuth::Method(google.into()))),
+                Ownership::Subscription(UsageSource::Antigravity),
+                "{google}"
+            );
+        }
         assert_eq!(
             sub_ag(&env(&[], &[]), &cache(AntigravityCachedAuth::Unreadable)),
             Ownership::NotApplicable(NotApplicable::UnknownAuth)

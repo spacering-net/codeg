@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   acpErrorNotifiesDesktop,
+  cursorUntrustedFolder,
   isFailedTurnVerdict,
   isTurnFailureCode,
   rejectedPromptText,
@@ -187,5 +188,30 @@ describe("rejectedPromptText", () => {
 
   it("leaves any other message as it is", () => {
     expect(rejectedPromptText("API key expired.")).toBe("API key expired.")
+  })
+})
+
+describe("cursorUntrustedFolder", () => {
+  it("reads the folder back verbatim after the backend's fixed prefix", () => {
+    for (const path of [
+      "/Users/me/my proj",
+      "C:\\Users\\me\\a: b",
+      "/tmp/Cursor workspace trust required: x",
+    ]) {
+      expect(
+        cursorUntrustedFolder(`Cursor workspace trust required: ${path}`)
+      ).toBe(path)
+    }
+  })
+
+  it("is null for any other message", () => {
+    expect(cursorUntrustedFolder("Cursor workspace trust required: ")).toBe(
+      null
+    )
+    expect(
+      cursorUntrustedFolder(
+        "Invalid request: Workspace Trust Required: /p is not trusted."
+      )
+    ).toBe(null)
   })
 })
