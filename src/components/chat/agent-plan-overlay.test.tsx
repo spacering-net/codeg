@@ -233,4 +233,19 @@ describe("AgentPlanOverlay", () => {
     expect(screen.getByText("Plan 1/3")).toBeInTheDocument()
     expect(screen.queryByText("First step")).not.toBeInTheDocument()
   })
+
+  it("rotates a span wrapper instead of the SVG icon for a streaming in-progress step", () => {
+    const { container } = renderWithIntl(
+      <AgentPlanOverlay
+        entries={sampleEntries}
+        planKey="p-spin"
+        defaultExpanded={true}
+        isStreaming={true}
+      />
+    )
+    const turning = container.querySelector(".animate-spin")
+    expect(turning?.tagName).toBe("SPAN")
+    expect(turning?.querySelector("svg")).not.toBeNull()
+    expect(container.querySelector("svg.animate-spin")).toBeNull()
+  })
 })

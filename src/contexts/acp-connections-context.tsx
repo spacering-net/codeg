@@ -4822,6 +4822,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     (action: Action) => {
       const prev = storeRef.current.connections
       const next = connectionsReducer(prev, action)
+      if (next === prev) return // no change
+
+      if (action.type === "EVENT_APPLIED") {
+        // Internal seq-dedup cursor only (`useConnection` already ignores
+        // `lastAppliedSeq`): it cannot delete keys, touch attention, or change
+        // any rendered snapshot. Skip the prev-key scan, the attention walk
+        // and the per-token subscriber fan-out.
+        storeRef.current.connections = next
+        return
+      }
 
       // "No entry, no queue." A removed key must not leave deltas armed behind
       // it: they land up to `STREAM_FLUSH_MAX_MS` later, and context keys are
@@ -4849,7 +4859,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // deltas landed first call `flushStreamingQueue(key)` before removing —
       // `connect()`'s orphan rescue is the one that does, ahead of its rekey.
       if (
-        next !== prev &&
         action.type !== "STREAM_BATCH" &&
         action.type !== "BATCH_TOOL_CALL_UPDATES"
       ) {
@@ -4857,8 +4866,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           if (!next.has(key)) discardStreamingKey(key)
         }
       }
-
-      if (next === prev) return // no change
 
       storeRef.current.connections = next
 

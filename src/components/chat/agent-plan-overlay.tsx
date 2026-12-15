@@ -80,7 +80,11 @@ function StatusIcon({
   }
 
   if (status === "in_progress" && isStreaming) {
-    return <Loader2Icon className="h-3.5 w-3.5 text-blue-500 animate-spin" />
+    return (
+      <span aria-hidden="true" className="inline-flex shrink-0 animate-spin">
+        <Loader2Icon className="h-3.5 w-3.5 text-blue-500" />
+      </span>
+    )
   }
 
   return <CircleDashedIcon className="h-3.5 w-3.5 text-muted-foreground" />
