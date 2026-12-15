@@ -2201,12 +2201,13 @@ export function computeTurnMetadataPatches(params: {
   //    `pairRoundsFromStart`). A pairing that had to guess (from the end, or
   //    around a repeated prompt) names nothing.
   // 2. The parsed round is CLOSED: a later prompt follows it in the
-  //    transcript (agents write a round's records before the next prompt), or
-  //    it is the transcript's last round, the transcript ends on a reply, and
-  //    the tab already holds a later round of its own — one the agent never
-  //    wrote down, such as a command it answered itself. The round the tab
-  //    ended on is the thread's tail, where an unnamed reply forks at the
-  //    right place anyway; the next round's sync names it.
+  //    transcript (agents write a round's records before the next prompt).
+  //    Names are first-write-wins, so nothing weaker will do: a transcript
+  //    that merely ends on a reply may hold only part of it. The round the
+  //    tab ended on is the thread's tail, where an unnamed reply forks at the
+  //    right place anyway; the next round's sync names it. So is a reply
+  //    followed only by rounds the agent never wrote down (a command it
+  //    answered itself): it is named once a prompt the agent records follows.
   //
   // The live stream and the parser split a reply into sub-turns by different
   // rules, so their counts rarely agree, and requiring them to (as this once
@@ -2231,9 +2232,9 @@ export function computeTurnMetadataPatches(params: {
     localRounds.forEach((_, r) => {
       const p = pairing.parsedRoundOf[r]
       if (p < 0) return
-      const closed =
-        p < lastParsedRound ||
-        (params.parseEndsWithAssistant && r < localRounds.length - 1)
+      // Agents write a round's records before the next prompt, so a parsed
+      // prompt after this round is what proves the round whole on disk.
+      const closed = p < lastParsedRound
       if (closed) {
         const ours = localRuns[r] ?? []
         const theirs = parsedRuns[p] ?? []
@@ -2378,24 +2379,30 @@ function systemTurnsPerRound(turns: readonly MessageTurn[]): number[] {
  * parse that holds no extra rounds at its front.
  *
  * Prompts of the same text anchor the pairing, as many as can pair in order
- * (a longest common subsequence). Between two anchors, before the first and
- * after the last, the prompts left over pair by position when both sides
- * hold as many — a prompt the parser records in other words, an image-only
- * one say — and not at all when they do not: one side then holds a prompt the
- * other has no record of (a command the agent answered itself and never
- * wrote down, such as Antigravity's `/usage` or Kiro's text commands, a
- * prompt the transcript has not reached yet, or another client's), and no
- * position says which. A round that pairs with nothing takes no reply's stats.
- * Leftovers before the first anchor pair by position only when the parse is
- * known to open at the batch (`opensAtBatch`): otherwise history the parse
- * still holds could stand in for them.
+ * (a longest common subsequence). The prompts left over between anchors are
+ * ones the parser records in other words (an image-only prompt, say), or ones
+ * one side has no record of: a command the agent answered itself and never
+ * wrote down (Antigravity's `/usage`, Kiro's text commands), a prompt the
+ * transcript has not reached yet, another client's. They pair by position
+ * only where position can tell: between two anchors when both sides hold as
+ * many; before the first anchor or after the last only one to one (more on
+ * each side, and an unwritten command beside another client's prompt reads
+ * the same as two reworded prompts); and, with no anchor at all, when both
+ * sides hold as many — every prompt reworded, as rounds always paired before
+ * there was text to go by. Leftovers before the first anchor pair only when
+ * the parse is known to open at the batch (`opensAtBatch`): otherwise history
+ * it still holds could stand in for them. A round that pairs with nothing
+ * takes no reply's stats.
  *
- * `proven`: the pairing says which reply is which for certain — no prompt left
- * over repeats another prompt's text on its side (codex drops a prompt
- * repeated within two minutes, so either copy may be the one on disk), and
- * each pair holds as many failed-attempt lines on both sides. Names need it;
- * stats do not. `byText`: per local round, whether it paired on its prompt's
- * very text, which a user turn's rewind point needs on top.
+ * A text the prompts repeat with a different count on each side makes the
+ * whole pairing a guess — codex drops a prompt repeated within two minutes,
+ * so which copy is on disk no text says — and then only the anchors pair, and
+ * nothing is `proven`.
+ *
+ * `proven`: the pairing says which reply is which for certain — no such
+ * repeat, and each pair holds as many failed-attempt lines on both sides.
+ * Names need it; stats do not. `byText`: per local round, whether it paired
+ * on its prompt's very text, which a user turn's rewind point needs on top.
  */
 function pairRoundsFromStart(
   localTurns: readonly MessageTurn[],
@@ -2435,43 +2442,51 @@ function pairRoundsFromStart(
     }
   }
 
+  const counts = (texts: readonly string[]) => {
+    const out = new Map<string, number>()
+    for (const text of texts) out.set(text, (out.get(text) ?? 0) + 1)
+    return out
+  }
+  const localCounts = counts(local)
+  const parsedCounts = counts(parsed)
+  const repeatsDisagree = [...localCounts, ...parsedCounts].some(
+    ([text, count]) =>
+      count > 1 && localCounts.get(text) !== parsedCounts.get(text)
+  )
+
   // Prompt k of the tab is local round k + 1; the same for the parse.
   const parsedRoundOf = new Array<number>(n + 1).fill(-1)
   const byText = new Array<boolean>(n + 1).fill(false)
   parsedRoundOf[0] = 0
-  const pairedParsed = new Array<boolean>(m).fill(false)
   let prevI = -1
   let prevJ = -1
   for (const [ai, aj] of [...anchors, [n, m] as [number, number]]) {
     const gap = ai - prevI - 1
-    if (gap > 0 && gap === aj - prevJ - 1 && (prevI >= 0 || opensAtBatch)) {
+    const leading = prevI < 0 && prevJ < 0
+    const trailing = ai === n && aj === m
+    const fills =
+      !repeatsDisagree &&
+      gap > 0 &&
+      gap === aj - prevJ - 1 &&
+      (!leading || opensAtBatch) &&
+      (anchors.length === 0 || (!leading && !trailing) || gap === 1)
+    if (fills) {
       for (let k = 1; k <= gap; k++) {
         parsedRoundOf[prevI + k + 1] = prevJ + k + 1
-        pairedParsed[prevJ + k] = true
       }
     }
     if (ai < n) {
       parsedRoundOf[ai + 1] = aj + 1
       byText[ai + 1] = true
-      pairedParsed[aj] = true
     }
     prevI = ai
     prevJ = aj
   }
 
-  const repeatsLeftOver = (
-    texts: readonly string[],
-    paired: (k: number) => boolean
-  ) =>
-    texts.some(
-      (text, k) =>
-        !paired(k) && texts.some((other, o) => o !== k && other === text)
-    )
   const localSystems = systemTurnsPerRound(localTurns)
   const parsedSystems = systemTurnsPerRound(sessionTurns)
   const proven =
-    !repeatsLeftOver(local, (k) => parsedRoundOf[k + 1] >= 0) &&
-    !repeatsLeftOver(parsed, (k) => pairedParsed[k]) &&
+    !repeatsDisagree &&
     parsedRoundOf.every((p, r) => p < 0 || localSystems[r] === parsedSystems[p])
   return { parsedRoundOf, byText, proven }
 }

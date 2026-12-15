@@ -1084,10 +1084,11 @@ describe("computeTurnMetadataPatches — a tab's replies get their names", () =>
     expect(names(patches)).toEqual({ 0: "uuid-1", 1: "turn-3", 4: "uuid-3" })
   })
 
-  it("names the reply before an unwritten round that ends the tab", () => {
-    // `/usage` right after a reply: the transcript ends on that reply, and the
-    // tab's later round is one the agent never wrote down, so the reply is
-    // whole on disk and no longer the thread's tail.
+  it("waits for a recorded prompt before naming a reply an unwritten round follows", () => {
+    // `/usage` right after a reply: the transcript ends on that reply, which
+    // may yet be only part of it (a transcript behind looks the same), and a
+    // name is never replaced. The prompt is named; the reply once a prompt
+    // the agent records follows it.
     const patches = computeTurnMetadataPatches({
       localTurns: [
         prompt("o-1", "hi"),
@@ -1105,7 +1106,7 @@ describe("computeTurnMetadataPatches — a tab's replies get their names", () =>
       parseEndsWithAssistant: true,
     })
     expect(durations(patches)).toEqual({ 1: 300 })
-    expect(names(patches)).toEqual({ 0: "uuid-1", 1: "turn-3" })
+    expect(names(patches)).toEqual({ 0: "uuid-1" })
   })
 
   it("pairs by position, naming replies but no prompt, when the parser words prompts differently", () => {
@@ -1231,6 +1232,82 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
       expect(byIndex[3]).toBe("turn-2")
       expect(byIndex[1]).toBeUndefined()
     }
+  })
+
+  it("names no prompt when repeats are matched past a reworded one", () => {
+    // "go" at 0 s, 30 s and 180 s, then another client's prompt C: the parse
+    // keeps go₁, go₃ and C. Matched by text, the tab's second "go" lines up
+    // with go₃ and its third with C, and every prompt looks paired.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "go"),
+        live("l-1"),
+        prompt("o-2", "go"),
+        live("l-2"),
+        prompt("o-3", "go"),
+        live("l-3"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "go", "uuid-1"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        prompt("turn-4", "go", "uuid-3"),
+        asst({ id: "turn-5" }),
+        prompt("turn-6", "C", "uuid-c"),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: false,
+    })
+    expect(named(patches)).toEqual([])
+  })
+
+  it("pairs no two prompts by position after the last match", () => {
+    // [A, /usage, image-only] in the tab; on disk A, the image (no text) and
+    // another client's prompt C with no reply yet. Two to two after A reads
+    // the same as two reworded prompts, so neither pairs.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "A"),
+        live("l-a"),
+        prompt("o-2", "/usage"),
+        live("l-usage"),
+        prompt("o-3", "Attached 1 attachment"),
+        live("l-image"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "A"),
+        asst({ id: "turn-2", duration_ms: 100 }),
+        prompt("turn-3", ""),
+        asst({ id: "turn-4", duration_ms: 500, model: "m" }),
+        prompt("turn-5", "C"),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: false,
+    })
+    expect(durations(patches)).toEqual({ 1: 100 })
+  })
+
+  it("names nothing on a transcript that may hold only part of a reply", () => {
+    // Rounds A and B done in the tab; the read holds A and the first of A's
+    // records, and ends on it. A name is never replaced, so A waits for B's
+    // prompt to close its round.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "A"),
+        live("l-a"),
+        prompt("o-2", "B"),
+        live("l-b"),
+      ],
+      parsedTurns: [prompt("turn-1", "A", "uuid-a"), asst({ id: "turn-2" })],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(
+      named(patches).filter((p) => p.agent_message_id === undefined)
+    ).toEqual([])
   })
 
   it("gives a round the agent never wrote down no stats, even beside an image-only prompt", () => {
