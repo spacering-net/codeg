@@ -284,14 +284,14 @@ export function SearchCommandDialog({
         inputRef.current?.focus()
       }}
     >
-      {/* Tabs + Search Scope selector (pe-11 reserves space for the dialog's top-right close button) */}
-      <div className="flex items-center justify-between gap-2 border-b ps-3 pe-11">
+      {/* Tabs + Search Scope selector: h-11 (44px) centers at 22px, aligning with the top-1.5 (6px) icon-sm (32px) dialog close button; pe-14 clears its 48px footprint */}
+      <div className="flex h-11 items-center justify-between gap-2 border-b ps-3 pe-14">
         <div className="flex items-center gap-0">
           <button
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => switchTab("conversations")}
             className={cn(
-              "relative h-9 px-3 text-sm font-medium transition-colors",
+              "relative h-11 px-3 text-sm font-medium transition-colors",
               activeTab === "conversations"
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground"
@@ -306,7 +306,7 @@ export function SearchCommandDialog({
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => switchTab("files")}
             className={cn(
-              "relative h-9 px-3 text-sm font-medium transition-colors",
+              "relative h-11 px-3 text-sm font-medium transition-colors",
               activeTab === "files"
                 ? "text-foreground"
                 : "text-muted-foreground hover:text-foreground"
