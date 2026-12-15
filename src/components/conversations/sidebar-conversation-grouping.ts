@@ -1173,19 +1173,9 @@ export interface AssistantsRow {
   kind: "assistants"
 }
 
-/**
- * The fully empty workspace's "open a folder" actions — no folders and no
- * conversations — drawn as a row of the list, under the assistants, so the
- * way to set the primary assistant up is there from the first start.
- */
-export interface WorkspaceEmptyRow {
-  kind: "workspace-empty"
-}
-
 export type SidebarRow =
   | SectionHeaderRow
   | AssistantsRow
-  | WorkspaceEmptyRow
   | FolderGroupHeaderRow
   | GroupEmptyRow
   | FolderHeaderRow
@@ -1575,9 +1565,9 @@ export function buildRows(args: {
   const pushFolders = () => {
     // The Folders section header is always present (a permanent entry point),
     // mirroring the Chat section — so a workspace with chats but no open folders
-    // still shows the "Folders" heading and its "add a folder" actions. The
-    // fully-empty initial workspace (no folders AND no conversations) never
-    // reaches buildRows; the list renders a dedicated open-folder CTA there.
+    // still shows the "Folders" heading and its "add a folder" actions — and so
+    // does the fully empty first-start workspace (no folders, no conversations),
+    // which gets the same sections and empty hints as any other state.
     //
     // The count is FOLDERS, not top-level entries: groups are containers, and a
     // header reading "3" next to three groups holding a dozen folders would
