@@ -560,4 +560,22 @@ describe("DirectoryBrowser — tilde (~) expansion", () => {
     await screen.findByDisplayValue("/home")
     expect(api.listDirectoryEntries).toHaveBeenCalledWith("/home")
   })
+
+  it("keeps a derived parent path byte-exact (no trimming of a trailing space)", async () => {
+    listing.set("/home/me/proj ", [dir("src", "/home/me/proj /src")])
+    render(<Harness />)
+    await screen.findByText("work")
+
+    const pathBox = screen.getByDisplayValue("/home/me")
+    fireEvent.change(pathBox, { target: { value: "/home/me/proj /src" } })
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Go to parent directory" })
+      )
+    })
+
+    await screen.findByText("src")
+    expect(api.listDirectoryEntries).toHaveBeenCalledWith("/home/me/proj ")
+    expect(latestValue).toBe("/home/me/proj ")
+  })
 })

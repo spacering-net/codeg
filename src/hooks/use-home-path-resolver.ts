@@ -33,13 +33,15 @@ export function useHomePathResolver(active: boolean) {
 
   const resolvePath = useCallback(
     async (rawPath: string): Promise<string> => {
-      const trimmed = rawPath.trim()
-      if (!isTildeFsPath(trimmed)) return trimmed
+      // Not trimmed here: typed input is trimmed by its callers, while listed
+      // and derived paths (Up's parent, Home, a created folder, initialPath)
+      // must stay byte-exact — a directory name may end in a space.
+      if (!isTildeFsPath(rawPath)) return rawPath
       try {
         const home = homeDirRef.current ?? (await loadHomeDir())
-        return expandTildeFsPath(trimmed, home)
+        return expandTildeFsPath(rawPath, home)
       } catch {
-        return trimmed
+        return rawPath
       }
     },
     [loadHomeDir]
