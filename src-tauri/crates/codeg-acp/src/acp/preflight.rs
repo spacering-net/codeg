@@ -996,7 +996,7 @@ mod adapter_tests {
         let info = info_for(AgentType::Codex, None, true);
         assert_eq!(
             info.adapter_package,
-            "@agentclientprotocol/codex-acp@2.14.1"
+            "@agentclientprotocol/codex-acp@2.15.0"
         );
         assert_eq!(info.adapter_cmd, "codex-acp");
         assert!(info.adapter_installed);

@@ -503,7 +503,7 @@ pub const PI_MIN_RUNTIME_VERSION: &str = "0.81.0";
 /// for when the installed copy's own package.json cannot be read. A runtime
 /// resolved to this value is marked unconfirmed (`codex_runtime`), so it never
 /// counts as the version a catalog was checked against. Move it with the pin.
-pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.177.3";
+pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.177.4";
 
 /// The npm package the built-in Claude Code entry runs — and the name the
 /// adapter reports as `agentInfo.name` at `initialize`, which is its
@@ -6066,13 +6066,52 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // never set; a set mode is still written, so the plan-approval
             // filter in `parsers::codex` keeps its signal (measured on
             // gpt-5.5, gpt-6.1-sol and gpt-6.3-astra).
+            //
+            // 2.15.0 (2026-12-14) moves `@openai/codex` ^0.177.3 → ^0.177.4
+            // (the fallback above follows; the bundled catalog is the one the
+            // snapshot already holds). The forty-two live scenarios replay as
+            // on 2.14.1 bar what (cccc)–(eeee) say.
+            //
+            // (cccc) **Node 20.3.0 is the floor again** (#884; (www) is
+            // undone). The bundle reads `zlib.createZstdDecompress` off the
+            // namespace when a compressed rollout is opened, instead of
+            // importing it by name, so 20.3.0 and 22.14.0 answer `initialize`
+            // again and on 20.3.0 the forty-two scenarios replay as on 24
+            // (measured). Without the export a `.jsonl.zst` rollout is
+            // unreadable to the adapter (read from the source): the stored
+            // settings `session/options` reports and a stored subagent's
+            // messages fall back as for a rollout that is not local (load and
+            // resume take theirs from the app-server), and Air's
+            // `transcriptTextSnapshot` (which codeg never asks for) fails
+            // `-32603` on compressed legacy history. codex writes `.zst` only behind
+            // `local_thread_store_compression`, still "under development" and
+            // off in 0.177.4, and `parsers::codex` skips such rollouts anyway.
+            //
+            // (dddd) **The title thread runs bare** (#661, #629): the
+            // ephemeral `gpt-5.6-luna` thread that names a new session starts
+            // read-only, with hooks off and every `mcp_servers` entry of the
+            // effective config.toml disabled, and is unsubscribed once its
+            // turn ends. Until now each titled session started the user's
+            // config.toml MCP servers once more for that thread and kept them
+            // until codex-acp exited; that includes the servers codeg's MCP
+            // settings write there. Nothing to adapt: codeg-mcp and the other
+            // servers codeg forwards arrive on `session/new`, which the title
+            // thread never had, and a `UserPromptSubmit` hook already never saw
+            // the title prompt on 2.14.1 (measured); hooks off also keeps a
+            // `SessionStart` hook from running for it.
+            //
+            // (eeee) Inert. A quota meter carries the `/status` `label` ("5h
+            // limit", "Weekly limit", #885); `usage_limits::sources::codex`
+            // names a window by its length (`window`, unchanged) and localises
+            // it, so the label is not read. `/status` itself names a seven-day
+            // window "Weekly limit" and any other whole-day one "<n>d limit".
             distribution: AgentDistribution::Npx {
-                version: "2.14.1",
-                package: "@agentclientprotocol/codex-acp@2.14.1",
+                version: "2.15.0",
+                package: "@agentclientprotocol/codex-acp@2.15.0",
                 cmd: "codex-acp",
                 args: &[],
                 env: &[],
-                node_required: Some("22.15.0"),
+                node_required: Some("20.3.0"),
             },
         },
         AgentType::Gemini => AcpAgentMeta {
@@ -12817,9 +12856,9 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Codex,
-            "2.14.1",
-            "@agentclientprotocol/codex-acp@2.14.1",
-            Some("22.15.0"),
+            "2.15.0",
+            "@agentclientprotocol/codex-acp@2.15.0",
+            Some("20.3.0"),
         );
         assert_npx_version(AgentType::Pi, "0.0.35", "pi-acp@0.0.35", Some("22.0.0"));
         assert_npx_version(
