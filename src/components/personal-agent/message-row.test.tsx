@@ -1851,9 +1851,14 @@ describe("DispatchAttachments", () => {
     const [running, unsent] = Array.from(
       container.querySelectorAll<HTMLElement>("[data-pa-work-pill]")
     )
+    const runningBadge = running.querySelector("[title='Running']")
+    expect(runningBadge?.getAttribute("class")).toContain(
+      "motion-safe:animate-spin"
+    )
+    expect(runningBadge?.querySelector("svg")).not.toBeNull()
     expect(
-      running.querySelector("[title='Running'] svg")?.getAttribute("class")
-    ).toContain("motion-safe:animate-spin")
+      runningBadge?.querySelector("svg")?.getAttribute("class")
+    ).not.toContain("animate-spin")
     expect(running.textContent).toMatch(/2m/)
     expect(unsent.querySelector("[title='Not sent'] svg")).not.toBeNull()
     expect(unsent.textContent).toContain("Continue: Add a test page")

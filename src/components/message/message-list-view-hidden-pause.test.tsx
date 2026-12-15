@@ -455,7 +455,7 @@ describe("hidden transcript pause", () => {
     expect(lastResize()).not.toBe("instant")
   })
 
-  it("pauses infinite animations in hidden tabs without pausing one-shot animationend rules or synced spinners", () => {
+  it("pauses infinite animations and stops spinners in hidden tabs without pausing one-shot animationend rules", () => {
     const css = readFileSync(
       resolve(process.cwd(), "src/app/globals.css"),
       "utf8"
@@ -465,16 +465,41 @@ describe("hidden transcript pause", () => {
     )
     expect(start).toBeGreaterThan(-1)
     const rule = css.slice(start, css.indexOf("}", start) + 1)
+    expect(rule).toContain(
+      ".conversation-tab-hidden .codeg-composer-flow-ring::before"
+    )
     expect(rule).toContain("animation-play-state: paused !important;")
-    // Spinners share one phase across the screen (useSyncedSpin, rail-icon
-    // turnInStep); a paused one would come back off it.
-    expect(rule).not.toMatch(/animate-spin|motion-spin/)
+    // Spinners are stopped with `animation-name: none` (not `paused`) so
+    // hidden tabs drop Chromium's visibility:hidden main-thread fallback AND
+    // restart cleanly on the shared phase when re-stamped on reveal.
+    const stopDecl = css.indexOf("animation-name: none !important;")
+    expect(stopDecl).toBeGreaterThan(-1)
+    const spinSelector = css
+      .slice(css.lastIndexOf("}", stopDecl) + 1, stopDecl)
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+    expect(spinSelector).toContain(".conversation-tab-hidden")
+    // Every class a phase-stamped spinner turns with (SyncedSpinner,
+    // RailIcon / TurningRing, WorkPill): one left running while hidden would
+    // be shifted off its turn by the reveal re-stamp.
+    const stopped = spinSelector
+      .slice(spinSelector.indexOf(":is(") + 4, spinSelector.lastIndexOf(")"))
+      .split(",")
+      .map((s) => s.trim())
+    expect(stopped).toEqual(
+      expect.arrayContaining([
+        ".animate-spin",
+        ".motion-safe\\:animate-spin",
+        ".motion-spin",
+        ".motion-spin-small",
+      ])
+    )
     // A hidden window renders nothing anyway: nothing app-wide is paused.
     expect(css).not.toContain("data-window-hidden")
-    // Must never blanket-pause every element under .conversation-tab-hidden
-    // (one-shot rail growth and collapsible exit animations listen for animationend).
+    // Must never blanket-pause or blanket-stop every element under
+    // .conversation-tab-hidden (one-shot rail growth and collapsible exit
+    // animations listen for animationend).
     expect(css).not.toMatch(
-      /\.conversation-tab-hidden\s*\*\s*\{[^}]*animation-play-state/
+      /\.conversation-tab-hidden\s*\*\s*\{[^}]*(?:animation-play-state|animation-name)/
     )
   })
 })

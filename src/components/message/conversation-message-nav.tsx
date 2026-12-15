@@ -266,7 +266,9 @@ export const MessageNavList = memo(function MessageNavList({
       {earlier === "loading" && (
         <div className="flex h-8 min-w-0 items-center gap-2 text-2xs text-muted-foreground">
           <span className="flex w-5 shrink-0 justify-center">
-            <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+            <span aria-hidden="true" className="inline-flex animate-spin">
+              <Loader2 className="size-3" />
+            </span>
           </span>
           <span className="min-w-0 truncate">{t("loadingEarlier")}</span>
         </div>
@@ -560,7 +562,9 @@ function NumberPill({
         )}
       >
         {revealing ? (
-          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          <span aria-hidden="true" className="inline-flex animate-spin">
+            <Loader2 className="size-3" />
+          </span>
         ) : (
           ordinal
         )}

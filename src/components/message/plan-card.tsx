@@ -87,10 +87,12 @@ function StatusIcon({
   }
   if (status === "in_progress") {
     return isStreaming ? (
-      <Loader2Icon
+      <span
         aria-hidden="true"
-        className={cn(className, "animate-spin text-foreground/80")}
-      />
+        className={cn(className, "inline-flex animate-spin text-foreground/80")}
+      >
+        <Loader2Icon className="size-full" />
+      </span>
     ) : (
       <CircleDotIcon
         aria-hidden="true"
