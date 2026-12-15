@@ -33,6 +33,7 @@ import {
   extMessageOf,
   indexDisplayName,
   reloadExtensionSources,
+  shownIndexUrl,
 } from "./extensions-state"
 
 export interface ExtensionSourcesDialogProps {
@@ -240,11 +241,9 @@ export function ExtensionSourcesDialog({
                               </DiscoverMark>
                             )}
                           </div>
-                          {name !== url && (
-                            <p className="text-xs text-muted-foreground">
-                              <MachineText>{url}</MachineText>
-                            </p>
-                          )}
+                          <p className="text-xs text-muted-foreground">
+                            <MachineText>{shownIndexUrl(url)}</MachineText>
+                          </p>
                           {status.error ? (
                             <p className="text-xs text-tone-danger">
                               {t("sources.indexes.fetchFailed", {

@@ -31,6 +31,7 @@ import {
   DISCOVER_INDEX_QUERY,
   EXTENSIONS_LIST,
   extMessageOf,
+  indexListingName,
   loadIndexEntries,
   openPreviewDialog,
   reloadExtensions,
@@ -215,7 +216,7 @@ export function DiscoverIndexEntries({ url }: { url: string }) {
     )
   }
 
-  const indexName = listing.name ?? listing.url
+  const indexName = indexListingName(listing)
   const needle = query.trim().toLowerCase()
   const entries = needle
     ? listing.entries.filter((entry) =>

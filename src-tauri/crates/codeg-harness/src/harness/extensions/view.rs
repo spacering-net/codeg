@@ -15,6 +15,7 @@
 //! The root crate's host fills in what only it knows: `dev.watching` (R1's
 //! watcher).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
@@ -204,13 +205,15 @@ fn pending_cleanup(ctx: &Arc<ExtensionsCtx>, instance: &InstanceId) -> bool {
 }
 
 /// The row of an installed extension; `kept`: the answers the update check
-/// kept ([`srn_status::kept_answers`]).
+/// kept ([`srn_status::kept_answers`]); `index_names`: the stored index
+/// names ([`install::index_names_for`]).
 fn item_for_record(
     ctx: &Arc<ExtensionsCtx>,
     record: &InstallRecord,
     package: &Package,
     pending: bool,
     kept: &[Answer],
+    index_names: &BTreeMap<String, String>,
 ) -> ExtensionListItem {
     let instance = InstanceId::installed(record.id.clone());
     let runtime = ctx.lifecycle.runtime_state(&instance);
@@ -235,7 +238,7 @@ fn item_for_record(
         description: manifest.and_then(|manifest| manifest.description.clone()),
         icon: package.icon.clone(),
         channel: record.channel(),
-        source: source_view_for(ctx, &record.source),
+        source: source_view_for(ctx, &record.source, index_names),
         approved,
         srn_status,
         switching_to: if switching {
@@ -382,6 +385,8 @@ pub async fn list(ctx: &Arc<ExtensionsCtx>) -> Result<Vec<ExtensionListItem>, In
     let links = dev_link::link_states(ctx);
     let reader = Arc::clone(ctx);
     let installed: Vec<InstallRecord> = records.extensions.into_values().collect();
+    let index_names =
+        install::index_names_for(ctx, installed.iter().map(|record| &record.source.spec)).await;
     let rows = store::off_thread(move || {
         let ctx = &reader;
         let kept = srn_status::kept_answers(ctx);
@@ -396,6 +401,7 @@ pub async fn list(ctx: &Arc<ExtensionsCtx>) -> Result<Vec<ExtensionListItem>, In
                 &read_package(&dir),
                 pending,
                 &kept,
+                &index_names,
             ));
         }
         for state in &links {
@@ -429,6 +435,7 @@ pub async fn list_item(
                 .get(id)
                 .cloned()
                 .ok_or_else(not_found)?;
+            let index_names = install::index_names_for(ctx, [&record.source.spec]).await;
             let reader = Arc::clone(ctx);
             store::off_thread(move || {
                 let ctx = &reader;
@@ -441,6 +448,7 @@ pub async fn list_item(
                     &read_package(&dir),
                     pending,
                     &srn_status::kept_answers(ctx),
+                    &index_names,
                 ))
             })
             .await
@@ -480,6 +488,7 @@ pub async fn detail(
                 .get(id)
                 .cloned()
                 .ok_or_else(not_found)?;
+            let index_names = install::index_names_for(ctx, [&record.source.spec]).await;
             let reader = Arc::clone(ctx);
             store::off_thread(move || {
                 let ctx = &reader;
@@ -492,7 +501,7 @@ pub async fn detail(
                 };
                 let pending = pending_cleanup(ctx, &instance);
                 let kept = srn_status::kept_answers(ctx);
-                let item = item_for_record(ctx, &record, &package, pending, &kept);
+                let item = item_for_record(ctx, &record, &package, pending, &kept, &index_names);
                 let srn = match (srn_status::srn_item(&record), &record.source.resolved) {
                     (
                         Some((_, revision)),
@@ -625,12 +634,17 @@ pub fn source_view_of(provenance: &SourceProvenance) -> SourceView {
     install::source_view(&provenance.spec, Some(&provenance.resolved), None)
 }
 
-/// [`source_view_of`] with the index's name from its last fetch.
-fn source_view_for(ctx: &Arc<ExtensionsCtx>, provenance: &SourceProvenance) -> SourceView {
+/// [`source_view_of`] with the index's name from its last fetch (else the
+/// one kept with its subscription).
+fn source_view_for(
+    ctx: &Arc<ExtensionsCtx>,
+    provenance: &SourceProvenance,
+    index_names: &BTreeMap<String, String>,
+) -> SourceView {
     install::source_view(
         &provenance.spec,
         Some(&provenance.resolved),
-        install::index_name(ctx, &provenance.spec),
+        install::index_name(ctx, &provenance.spec, index_names),
     )
 }
 

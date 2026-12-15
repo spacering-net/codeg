@@ -294,7 +294,12 @@ async fn stage(
         && existing
             .as_ref()
             .is_none_or(|record| record.source.spec != *spec);
-    let source = source_view(spec, Some(&staged.resolved), index_name(ctx, spec));
+    let stored_names = index_names_for(ctx, [spec]).await;
+    let source = source_view(
+        spec,
+        Some(&staged.resolved),
+        index_name(ctx, spec, &stored_names),
+    );
     let preview = build_preview(&staged, source, existing.as_ref(), change);
     let preview_id = uuid::Uuid::new_v4().simple().to_string();
     let pending = PendingPreview {
@@ -320,14 +325,36 @@ async fn stage(
 
 /// The index's own name, from its last successful fetch, for an index
 /// entry: when the latest fetch failed, the one before it (I5's
-/// `last_good`), as the index status shows it.
-pub(super) fn index_name(ctx: &Arc<ExtensionsCtx>, spec: &SourceSpec) -> Option<String> {
+/// `last_good`), as the index status shows it; not fetched in this run,
+/// the name kept with its subscription (`stored`, from
+/// [`index_names_for`]).
+pub(super) fn index_name(
+    ctx: &Arc<ExtensionsCtx>,
+    spec: &SourceSpec,
+    stored: &BTreeMap<String, String>,
+) -> Option<String> {
     let SourceSpec::Index { index_url, .. } = spec else {
         return None;
     };
     ctx.indexes
         .with_good(index_url, |_, file| file.name.clone())
-        .flatten()
+        .unwrap_or_else(|| stored.get(index_url).cloned())
+}
+
+/// The stored index names for [`index_name`], read only when one of
+/// `specs` is an index entry.
+pub(super) async fn index_names_for<'a>(
+    ctx: &Arc<ExtensionsCtx>,
+    specs: impl IntoIterator<Item = &'a SourceSpec>,
+) -> BTreeMap<String, String> {
+    if specs
+        .into_iter()
+        .any(|spec| matches!(spec, SourceSpec::Index { .. }))
+    {
+        sources::index::stored_index_names(ctx).await
+    } else {
+        BTreeMap::new()
+    }
 }
 
 /// Replays the pending cleanup of `instance`'s extension id (installed copy

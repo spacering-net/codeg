@@ -28,9 +28,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use async_trait::async_trait;
 use codeg_extension::ids::ExtensionId;
 use codeg_extension::install::{
-    entry_spec, now_ms, parse_index, IndexEntry, IndexExpectation, IndexFile, IndexSubscription,
-    IndexVersion, ResolvedSource, Source, SourceContext, SourceError, SourceKind, SourceProvenance,
-    SourceRegistry, SourceSpec, StagedPackage, UpdateCheck,
+    entry_spec, now_ms, parse_index, shown_index_url, IndexEntry, IndexExpectation, IndexFile,
+    IndexSubscription, IndexVersion, ResolvedSource, Source, SourceContext, SourceError,
+    SourceKind, SourceProvenance, SourceRegistry, SourceSpec, StagedPackage, UpdateCheck,
 };
 // CCR(K0b-rt-1): `IndexStatus`, `IndexListing` are in `codeg_extension::install::view`.
 use codeg_extension::install::{IndexListing, IndexListingEntry, IndexStatus};
@@ -373,9 +373,11 @@ impl IndexCache {
                 at_ms,
             )
         });
+        // Not fetched in this run (or never successfully): the name kept
+        // from an earlier one.
         let (index_name, entries, fetched_at_ms) = match good {
             Some((name, entries, at_ms)) => (name, Some(entries), Some(at_ms)),
-            None => (None, None, None),
+            None => (subscription.index_name.clone(), None, None),
         };
         IndexStatus {
             subscription: subscription.clone(),
@@ -433,19 +435,10 @@ fn is_insecure(url: &str) -> bool {
     has_prefix(url, "http://")
 }
 
-/// The URL as messages and logs name it: scheme, host, port and path only,
-/// never its user, password, query or fragment (any may carry a credential).
+/// The URL as messages and logs name it, without anything that may carry a
+/// credential.
 fn shown_url(url: &str) -> String {
-    match Url::parse(url) {
-        Ok(parsed) => {
-            let host = parsed.host_str().unwrap_or_default();
-            match parsed.port() {
-                Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
-                None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
-            }
-        }
-        Err(_) => "an index URL that does not parse".to_owned(),
-    }
+    shown_index_url(url)
 }
 
 /// The subscribed indexes, in the order they were added (missing = none).
@@ -621,6 +614,7 @@ async fn fetch_and_record(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexFi
             Err(error.to_string())
         }
     };
+    let fetched_name = outcome.as_ref().ok().map(|index| index.name.clone());
     ctx.indexes.record(
         url,
         IndexFetch {
@@ -628,7 +622,42 @@ async fn fetch_and_record(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexFi
             outcome,
         },
     );
+    if let Some(name) = fetched_name {
+        remember_index_name(ctx, url, name).await;
+    }
     result
+}
+
+/// Keeps `name` (the index's own, from a successful fetch) with the
+/// subscription of `url`, so the index is named after a restart before it
+/// is fetched again. Nothing is written when it did not change or `url` is
+/// no longer added; a failed write is logged, not returned (the fetch
+/// itself succeeded).
+async fn remember_index_name(ctx: &Arc<ExtensionsCtx>, url: &str, name: Option<String>) {
+    let _settings = ctx.indexes.settings.lock().await;
+    let result = async {
+        let mut subscriptions = load_subscriptions(&ctx.db).await?;
+        let Some(subscription) = subscriptions
+            .iter_mut()
+            .find(|subscription| subscription.url == url)
+        else {
+            return Ok(());
+        };
+        if subscription.index_name == name {
+            return Ok(());
+        }
+        subscription.index_name = name;
+        save_subscriptions(&ctx.db, &subscriptions).await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(
+            target: "codeg_lib::extensions::sources",
+            index = %shown_url(url),
+            %error,
+            "cannot keep an index's name"
+        );
+    }
 }
 
 /// The subscription of `url` (normalized), or `InvalidRequest`.
@@ -662,6 +691,7 @@ pub async fn add(ctx: &Arc<ExtensionsCtx>, url: &str) -> Result<IndexStatus, Ins
                 let subscription = IndexSubscription {
                     url: url.clone(),
                     name: None,
+                    index_name: None,
                     added_at_ms: now_ms(),
                 };
                 subscriptions.push(subscription.clone());
@@ -728,6 +758,27 @@ pub async fn refresh(
         .iter()
         .map(|subscription| ctx.indexes.status(subscription))
         .collect())
+}
+
+/// The index names kept with the subscriptions
+/// (`IndexSubscription::index_name`), by URL: what names an installed
+/// extension's index before this run fetched it. A failed read is logged
+/// and reads as none (a label is not worth failing a list for).
+pub async fn stored_index_names(ctx: &Arc<ExtensionsCtx>) -> BTreeMap<String, String> {
+    match load_subscriptions(&ctx.db).await {
+        Ok(subscriptions) => subscriptions
+            .into_iter()
+            .filter_map(|subscription| subscription.index_name.map(|name| (subscription.url, name)))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::extensions::sources",
+                %error,
+                "cannot read the stored index names"
+            );
+            BTreeMap::new()
+        }
+    }
 }
 
 /// The status of every subscribed index from the cache (no fetch).
@@ -1434,6 +1485,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn index_name_is_kept_with_the_subscription_across_restarts() {
+        // The fetches are only kept in memory: after a restart the status
+        // names the index from what the last successful fetch stored.
+        online(async {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let ctx = installer_ctx(dir.path()).await;
+            let current = Arc::new(Mutex::new(Some(index_json("ACME", &three_versions()))));
+            let server = index_server(current.clone()).await;
+            let url = server.url("/index.json");
+
+            add(&ctx, &url).await.expect("add");
+            let stored = load_subscriptions(&ctx.db).await.expect("load");
+            assert_eq!(stored[0].index_name.as_deref(), Some("ACME"));
+            assert_eq!(stored[0].name, None, "the user's name is left alone");
+
+            // A restart: nothing fetched yet in this run.
+            ctx.indexes.forget(&url);
+            let listed = statuses(&ctx).await.expect("statuses");
+            assert_eq!(listed[0].index_name.as_deref(), Some("ACME"));
+            assert_eq!(listed[0].fetched_at_ms, None);
+            // Installed extensions from it are labeled with it too.
+            use super::super::super::install::index_names_for;
+            let entry = index_spec(&url, npm_spec("1.2.0"), "1.2.0");
+            let names = index_names_for(&ctx, [&npm_spec("1.2.0"), &entry]).await;
+            assert_eq!(names.get(&url).map(String::as_str), Some("ACME"));
+            assert!(
+                index_names_for(&ctx, [&npm_spec("1.2.0")]).await.is_empty(),
+                "not read without an index entry"
+            );
+
+            // The index renamed itself: the next successful fetch keeps the
+            // new name (here, the discovery page reading its entries).
+            *lock(&current) = Some(index_json("ACME tools", &three_versions()));
+            entries(&ctx, &url).await.expect("entries");
+            let stored = load_subscriptions(&ctx.db).await.expect("load");
+            assert_eq!(stored[0].index_name.as_deref(), Some("ACME tools"));
+
+            // A failed fetch keeps what was stored.
+            *lock(&current) = None;
+            refresh(&ctx, Some(url.as_str())).await.expect("refresh");
+            ctx.indexes.forget(&url);
+            let listed = statuses(&ctx).await.expect("statuses");
+            assert_eq!(listed[0].index_name.as_deref(), Some("ACME tools"));
+
+            // Removed meanwhile: a fetch does not add it back.
+            *lock(&current) = Some(index_json("ACME", &three_versions()));
+            remove(&ctx, &url).await.expect("remove");
+            fetch_and_record(&ctx, &url).await.expect("fetch");
+            assert!(load_subscriptions(&ctx.db).await.expect("load").is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn index_install_preview_names_the_index_after_a_failed_fetch() {
         // The preview's index name comes from the last successful fetch,
         // like the index status, not only from the latest fetch.
@@ -1443,7 +1548,17 @@ mod tests {
         let ctx = installer_ctx(dir.path()).await;
         let url = "https://ext.acme.dev/index.json";
         let spec = index_spec(url, npm_spec("1.2.0"), "1.2.0");
-        assert_eq!(index_name(&ctx, &spec), None, "never fetched");
+        assert_eq!(
+            index_name(&ctx, &spec, &BTreeMap::new()),
+            None,
+            "never fetched"
+        );
+        let stored = BTreeMap::from([(url.to_owned(), "Kept".to_owned())]);
+        assert_eq!(
+            index_name(&ctx, &spec, &stored).as_deref(),
+            Some("Kept"),
+            "not fetched in this run: the name kept with the subscription"
+        );
 
         let good: IndexFile =
             serde_json::from_value(index_json("ACME", &three_versions())).expect("index");
@@ -1454,7 +1569,15 @@ mod tests {
                 outcome: Ok(good),
             },
         );
-        assert_eq!(index_name(&ctx, &spec).as_deref(), Some("ACME"));
+        assert_eq!(
+            index_name(&ctx, &spec, &BTreeMap::new()).as_deref(),
+            Some("ACME")
+        );
+        assert_eq!(
+            index_name(&ctx, &spec, &stored).as_deref(),
+            Some("ACME"),
+            "this run's fetch wins"
+        );
 
         ctx.indexes.record(
             url,
@@ -1464,12 +1587,12 @@ mod tests {
             },
         );
         assert_eq!(
-            index_name(&ctx, &spec).as_deref(),
+            index_name(&ctx, &spec, &BTreeMap::new()).as_deref(),
             Some("ACME"),
             "kept after a failure"
         );
         // Not an index entry: no name.
-        assert_eq!(index_name(&ctx, &npm_spec("1.2.0")), None);
+        assert_eq!(index_name(&ctx, &npm_spec("1.2.0"), &BTreeMap::new()), None);
     }
 
     #[test]
@@ -1628,6 +1751,7 @@ mod tests {
             &[IndexSubscription {
                 url: url.to_owned(),
                 name: None,
+                index_name: None,
                 added_at_ms: 1,
             }],
         )
@@ -1705,6 +1829,7 @@ mod tests {
             &[IndexSubscription {
                 url: url.to_owned(),
                 name: Some("Mine".to_owned()),
+                index_name: None,
                 added_at_ms: 1,
             }],
         )

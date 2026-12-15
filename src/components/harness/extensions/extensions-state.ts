@@ -398,10 +398,84 @@ export async function reloadExtensionSources(
   }
 }
 
+/** `name` unless it is missing or blank. */
+function named(name: string | null | undefined): string | null {
+  return name?.trim() ? name : null
+}
+
 /** What an index is called: the name the user gave it, else its own, else
- *  its address. */
+ *  a short form of its address ({@link shortIndexUrl}). */
 export function indexDisplayName(status: IndexStatus): string {
-  return status.subscription.name ?? status.indexName ?? status.subscription.url
+  return (
+    named(status.subscription.name) ??
+    named(status.indexName) ??
+    shortIndexUrl(status.subscription.url)
+  )
+}
+
+/** What a listing is called: its name, else a short form of its address. */
+export function indexListingName(listing: IndexListing): string {
+  return named(listing.name) ?? shortIndexUrl(listing.url)
+}
+
+/** An index address as the interface shows it: scheme, host, port and
+ *  path, never its user, password, query or fragment (any may carry a
+ *  credential), like the backend's `shown_url`. */
+export function shownIndexUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`
+  } catch {
+    return url.replace(/[?#].*$/, "").replace(/^([^/]*\/\/)[^/]*@/, "$1")
+  }
+}
+
+/** An index with no name, named by its address: host (and port), then at
+ *  most the first two folders of the path, without the file name and
+ *  without GitLab's `/-/…` (`gitlab.acme.dev/codeg/index-repo` for
+ *  `https://gitlab.acme.dev/codeg/index-repo/-/raw/main/index.json`).
+ *  Never its user, password, query or fragment. */
+export function shortIndexUrl(url: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return shownIndexUrl(url)
+  }
+  const folders: string[] = []
+  for (const segment of parsed.pathname.split("/")) {
+    if (!segment) continue
+    if (segment === "-") break
+    folders.push(segment)
+  }
+  if (folders.length > 0 && folders[folders.length - 1].includes(".")) {
+    folders.pop()
+  }
+  return [parsed.host, ...folders.slice(0, 2)].join("/")
+}
+
+/** An index's entries were read, which fetches the index on the backend
+ *  when nothing was kept: the sources read before that name it as the
+ *  listing does (the source switch would show its address otherwise). */
+function noteIndexName(slots: HarnessSlotStore, listing: IndexListing): void {
+  const name = listing.name ?? null
+  slots.set(EXTENSION_SOURCES, (prev): Loaded<ExtensionSourcesView> => {
+    if (!prev.value) return prev
+    let changed = false
+    const indexes = prev.value.indexes.map((status) => {
+      if (
+        status.subscription.url !== listing.url ||
+        // The listing is named by the user's name then, not the index's.
+        named(status.subscription.name) ||
+        (status.indexName ?? null) === name
+      ) {
+        return status
+      }
+      changed = true
+      return { ...status, indexName: name }
+    })
+    return changed ? { ...prev, value: { ...prev.value, indexes } } : prev
+  })
 }
 
 /** Read the sources once, if nobody has yet. */
@@ -459,6 +533,7 @@ export async function loadIndexEntries(
   }
   try {
     const value = await getExtensionIndexEntries(url)
+    noteIndexName(slots, value)
     if (!current()) return
     slots.set(
       DISCOVER_INDEX_ENTRIES,
@@ -656,7 +731,9 @@ export async function refreshedOrigin(
     (candidate) => candidate.entry.id === spec.expect.id
   )
   if (!entry?.latest) {
-    throw new Error(`${spec.expect.id} is no longer in ${spec.indexUrl}`)
+    throw new Error(
+      `${spec.expect.id} is no longer in ${shownIndexUrl(spec.indexUrl)}`
+    )
   }
   return { kind: "source", spec: entry.latest }
 }

@@ -227,8 +227,9 @@ pub struct ExtensionSourcesView {
 pub struct IndexStatus {
     /// The index as stored.
     pub subscription: IndexSubscription,
-    /// The index's own `name` from the last successful fetch; shown when
-    /// the user gave the subscription no name.
+    /// The index's own `name` from the last successful fetch (in this run,
+    /// else the one kept with the subscription); shown when the user gave
+    /// the subscription no name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_name: Option<String>,
     /// `http://`: shown as "not encrypted".
@@ -609,6 +610,7 @@ mod tests {
                     subscription: IndexSubscription {
                         url: "https://ext.acme.dev/index.json".to_owned(),
                         name: None,
+                        index_name: None,
                         added_at_ms: 1,
                     },
                     index_name: Some("ACME".to_owned()),
@@ -621,6 +623,7 @@ mod tests {
                     subscription: IndexSubscription {
                         url: "http://10.0.4.7:8080/index.json".to_owned(),
                         name: Some("Test".to_owned()),
+                        index_name: None,
                         added_at_ms: 3,
                     },
                     index_name: None,

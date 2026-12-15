@@ -4545,7 +4545,7 @@
             "string",
             "null"
           ],
-          "description": "The index's own `name` from the last successful fetch; shown when\nthe user gave the subscription no name."
+          "description": "The index's own `name` from the last successful fetch (in this run,\nelse the one kept with the subscription); shown when the user gave\nthe subscription no name."
         },
         "insecure": {
           "type": "boolean",
@@ -4596,6 +4596,13 @@
             "null"
           ],
           "description": "The name to show, when the user gave one (else the index's own)."
+        },
+        "indexName": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The index's own `name` as of its last successful fetch, kept so the\nindex is named before this run fetched it (the fetches themselves are\nonly kept in memory)."
         },
         "addedAtMs": {
           "type": "integer",

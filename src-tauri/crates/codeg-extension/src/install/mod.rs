@@ -37,8 +37,8 @@ pub use credentials::{
     NpmRegistryProvider, NpmRegistrySettings, PublicNpmRegistry, NPM_PUBLIC_REGISTRY,
 };
 pub use index::{
-    entry_spec, parse_index, IndexEntry, IndexError, IndexFile, IndexSource, IndexSubscription,
-    IndexVersion, INDEX_FORMAT,
+    entry_spec, parse_index, shown_index_url, IndexEntry, IndexError, IndexFile, IndexSource,
+    IndexSubscription, IndexVersion, INDEX_FORMAT,
 };
 pub use overrides::SourceOverrides;
 pub use record::{

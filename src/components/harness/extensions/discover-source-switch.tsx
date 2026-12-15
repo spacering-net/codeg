@@ -26,6 +26,7 @@ import {
   ensureExtensionSources,
   EXTENSION_SOURCES,
   indexDisplayName,
+  shownIndexUrl,
 } from "./extensions-state"
 
 /** `"official"` (SRN), or an index URL. */
@@ -114,8 +115,8 @@ export function DiscoverSourceSwitch({
           <ToggleGroup.Item
             key={status.subscription.url}
             value={`${INDEX_PREFIX}${status.subscription.url}`}
-            title={status.subscription.url}
-            className={HARNESS_SEGMENT_CLASS}
+            title={shownIndexUrl(status.subscription.url)}
+            className={cn(HARNESS_SEGMENT_CLASS, "max-w-64 truncate")}
           >
             {indexDisplayName(status)}
           </ToggleGroup.Item>

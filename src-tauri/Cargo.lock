@@ -1650,6 +1650,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "uuid",
  "windows-sys 0.59.0",
  "zip",

@@ -205,7 +205,8 @@ impl SourceSpec {
 impl fmt::Display for SourceSpec {
     /// The spec in the form a user types it (`npm:`, `github:`, a URL or a
     /// path; SRN and index entries get a descriptive form that
-    /// [`parse_source_input`] does not read).
+    /// [`parse_source_input`] does not read, an index's URL without its
+    /// credentials: [`super::index::shown_index_url`]).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SourceSpec::Srn { item_ref, revision } => match revision {
@@ -249,7 +250,13 @@ impl fmt::Display for SourceSpec {
             },
             SourceSpec::Index {
                 index_url, expect, ..
-            } => write!(f, "index:{index_url}#{}@{}", expect.id, expect.version),
+            } => write!(
+                f,
+                "index:{}#{}@{}",
+                super::index::shown_index_url(index_url),
+                expect.id,
+                expect.version
+            ),
         }
     }
 }
@@ -1411,6 +1418,23 @@ mod tests {
             assert_eq!(parsed(input).to_string(), input);
             assert_eq!(parsed(&parsed(input).to_string()), parsed(input));
         }
+    }
+
+    #[test]
+    fn source_spec_display_hides_an_index_url_credentials() {
+        // Shown in the install preview, the extension detail and messages.
+        let index = SourceSpec::Index {
+            index_url: "https://me:pw@gitlab.acme.dev/codeg/index/-/raw/main/index.json?private_token=s3cret".to_owned(),
+            inner: Box::new(parsed("npm:pkg@1.0.0")),
+            expect: IndexExpectation {
+                id: "acme.board".parse().expect("id"),
+                version: version("1.0.0"),
+            },
+        };
+        assert_eq!(
+            index.to_string(),
+            "index:https://gitlab.acme.dev/codeg/index/-/raw/main/index.json#acme.board@1.0.0"
+        );
     }
 
     #[test]

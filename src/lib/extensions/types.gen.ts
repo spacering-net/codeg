@@ -7418,8 +7418,9 @@ export interface ExtensionSourcesView {
 export interface IndexStatus {
   subscription: IndexSubscription
   /**
-   * The index's own `name` from the last successful fetch; shown when
-   * the user gave the subscription no name.
+   * The index's own `name` from the last successful fetch (in this run,
+   * else the one kept with the subscription); shown when the user gave
+   * the subscription no name.
    */
   indexName?: string | null
   /**
@@ -7452,6 +7453,12 @@ export interface IndexSubscription {
    * The name to show, when the user gave one (else the index's own).
    */
   name?: string | null
+  /**
+   * The index's own `name` as of its last successful fetch, kept so the
+   * index is named before this run fetched it (the fetches themselves are
+   * only kept in memory).
+   */
+  indexName?: string | null
   /**
    * When it was added (ms since the epoch).
    */
@@ -9353,6 +9360,12 @@ export interface IndexSubscription1 {
    * The name to show, when the user gave one (else the index's own).
    */
   name?: string | null
+  /**
+   * The index's own `name` as of its last successful fetch, kept so the
+   * index is named before this run fetched it (the fetches themselves are
+   * only kept in memory).
+   */
+  indexName?: string | null
   /**
    * When it was added (ms since the epoch).
    */

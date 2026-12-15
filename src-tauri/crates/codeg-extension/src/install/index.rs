@@ -261,6 +261,23 @@ pub fn entry_spec(
     })
 }
 
+/// An index URL as the interface and messages show it: scheme, host, port
+/// and path only, never its user, password, query or fragment (any may carry
+/// a credential, e.g. GitLab's `?private_token=`). Read with the same URL
+/// parser the backend fetches with, so the host shown is the one fetched.
+pub fn shown_index_url(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(parsed) => {
+            let host = parsed.host_str().unwrap_or_default();
+            match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
+                None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
+            }
+        }
+        Err(_) => "an index URL that does not parse".to_owned(),
+    }
+}
+
 /// An index a backend follows (kept in its system settings).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -271,6 +288,11 @@ pub struct IndexSubscription {
     /// The name to show, when the user gave one (else the index's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The index's own `name` as of its last successful fetch, kept so the
+    /// index is named before this run fetched it (the fetches themselves are
+    /// only kept in memory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_name: Option<String>,
     /// When it was added (ms since the epoch).
     pub added_at_ms: u64,
 }
@@ -280,6 +302,39 @@ mod tests {
     use super::*;
     use crate::install::source::NpmSelector;
     use serde_json::json;
+
+    #[test]
+    fn index_url_is_shown_without_credentials() {
+        for (url, shown) in [
+            (
+                "https://me:pw@gitlab.acme.dev/codeg/index/-/raw/main/index.json?private_token=s3cret#x",
+                "https://gitlab.acme.dev/codeg/index/-/raw/main/index.json",
+            ),
+            (
+                "https://ext.acme.dev/index.json",
+                "https://ext.acme.dev/index.json",
+            ),
+            ("http://a@b@10.0.4.7:8080?t=1", "http://10.0.4.7:8080/"),
+            // The path may hold an `@`; only the authority's is dropped.
+            (
+                "https://ext.acme.dev/@acme/index.json",
+                "https://ext.acme.dev/@acme/index.json",
+            ),
+            // Spellings the fetch reads differently from the text: the
+            // host shown is the one fetched, without the credentials.
+            (
+                "https:///me:pw@example.com/index.json",
+                "https://example.com/index.json",
+            ),
+            (
+                "https://one.example\\@two.example/index.json",
+                "https://one.example/@two.example/index.json",
+            ),
+            ("not a url?token=1", "an index URL that does not parse"),
+        ] {
+            assert_eq!(shown_index_url(url), shown, "{url}");
+        }
+    }
 
     fn sample() -> serde_json::Value {
         json!({
