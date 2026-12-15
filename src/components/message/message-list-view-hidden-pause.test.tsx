@@ -480,14 +480,18 @@ describe("hidden transcript pause", () => {
     // Every class a phase-stamped spinner turns with (SyncedSpinner,
     // RailIcon / TurningRing, WorkPill): one left running while hidden would
     // be shifted off its turn by the reveal re-stamp.
-    for (const cls of [
-      ".animate-spin",
-      ".motion-safe\\:animate-spin",
-      ".motion-spin",
-      ".motion-spin-small",
-    ]) {
-      expect(spinSelector).toContain(cls)
-    }
+    const stopped = spinSelector
+      .slice(spinSelector.indexOf(":is(") + 4, spinSelector.lastIndexOf(")"))
+      .split(",")
+      .map((s) => s.trim())
+    expect(stopped).toEqual(
+      expect.arrayContaining([
+        ".animate-spin",
+        ".motion-safe\\:animate-spin",
+        ".motion-spin",
+        ".motion-spin-small",
+      ])
+    )
     // A hidden window renders nothing anyway: nothing app-wide is paused.
     expect(css).not.toContain("data-window-hidden")
     // Must never blanket-pause or blanket-stop every element under
