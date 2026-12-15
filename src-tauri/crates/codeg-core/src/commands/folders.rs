@@ -694,6 +694,9 @@ pub async fn open_folder_core(
     db: &AppDatabase,
     path: String,
 ) -> Result<FolderDetail, AppCommandError> {
+    let path = crate::paths::expand_home_path(&path)
+        .to_string_lossy()
+        .into_owned();
     // Extensions' `workspace.open.before` (plan §7.6): the path to open, or
     // a refusal. The path as given while extensions are off.
     let path = super::ext_workspace::workspace_open_before(path).await?;
@@ -4961,7 +4964,7 @@ pub struct DirectoryEntry {
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 #[codeg_macros::boxed_async]
 pub async fn list_directory_entries(path: String) -> Result<Vec<DirectoryEntry>, AppCommandError> {
-    let root = PathBuf::from(&path);
+    let root = crate::paths::expand_home_path(&path);
     if !root.is_dir() {
         return Err(AppCommandError::io_error("Path is not a directory").with_detail(path));
     }
@@ -5038,7 +5041,7 @@ pub struct DirectoryItem {
 pub async fn list_directory_with_files(
     path: String,
 ) -> Result<Vec<DirectoryItem>, AppCommandError> {
-    let root = PathBuf::from(&path);
+    let root = crate::paths::expand_home_path(&path);
     if !root.is_dir() {
         return Err(AppCommandError::io_error("Path is not a directory").with_detail(path));
     }

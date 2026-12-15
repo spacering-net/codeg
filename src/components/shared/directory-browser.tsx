@@ -37,13 +37,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { useHomePathResolver } from "@/hooks/use-home-path-resolver"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { cn } from "@/lib/utils"
-import {
-  createDirectory,
-  getHomeDirectory,
-  listDirectoryEntries,
-} from "@/lib/api"
+import { createDirectory, listDirectoryEntries } from "@/lib/api"
 import {
   toLocalizedErrorMessage,
   type AppErrorTranslator,
@@ -198,6 +195,7 @@ export const DirectoryBrowser = forwardRef<
   // late init) can't overwrite the destination of a newer one — the latest user
   // intent always wins.
   const navSeq = useRef(0)
+  const { loadHomeDir, resolvePath } = useHomePathResolver(active)
   // Latest committed value, mirrored synchronously so a confirm validation can
   // tell the selection moved (within the session) before its check resolved.
   const valueRef = useRef(value)
@@ -252,9 +250,17 @@ export const DirectoryBrowser = forwardRef<
   )
 
   const navigateTo = useCallback(
-    async (path: string) => {
+    async (rawPath: string) => {
       const gen = sessionGen.current
       const seq = (navSeq.current += 1)
+      const path = await resolvePath(rawPath)
+      if (
+        gen !== sessionGen.current ||
+        seq !== navSeq.current ||
+        !mountedRef.current
+      ) {
+        return
+      }
       const result = await loadEntries(path)
       // Discard if a newer navigation started, or the load outlived its session
       // (hide/show) or the panel itself, so the most recent navigation wins.
@@ -273,7 +279,7 @@ export const DirectoryBrowser = forwardRef<
         setNewFolder(null)
       }
     },
-    [loadEntries, onValueChange]
+    [loadEntries, onValueChange, resolvePath]
   )
 
   // Initialize when shown
@@ -301,7 +307,9 @@ export const DirectoryBrowser = forwardRef<
 
     const init = async () => {
       try {
-        const startPath = initialPath || (await getHomeDirectory())
+        const startPath = initialPath
+          ? await resolvePath(initialPath)
+          : await loadHomeDir()
         // Drop these writes if a hide/show superseded this init, or the user
         // already navigated somewhere else while the start dir was loading.
         if (gen !== sessionGen.current || seq !== navSeq.current) return
@@ -349,14 +357,16 @@ export const DirectoryBrowser = forwardRef<
     ref,
     () => ({
       confirm: async () => {
-        const path = value.trim()
-        if (!path || confirming) return null
+        const rawPath = value.trim()
+        if (!rawPath || confirming) return null
         // Validate the path is a real, readable directory before committing.
         // Visited dirs (clicked rows / navigated roots) are served from the
         // entries cache, so this is instant in the common case; a typed path is
         // verified here and leaves an inline error on failure.
         const gen = sessionGen.current
         setConfirming(true)
+        const path = await resolvePath(rawPath)
+        if (gen !== sessionGen.current) return null
         const result = await loadEntries(path)
         // A stale confirm from a previous session must not touch the new
         // session's state — not even its spinner — so bail before clearing.
@@ -364,30 +374,39 @@ export const DirectoryBrowser = forwardRef<
         setConfirming(false)
         // Within the session, still bail if the selection moved while
         // validating (e.g. the user picked another directory after pressing).
-        if (valueRef.current.trim() !== path) return null
-        return result !== null ? path : null
+        if (valueRef.current.trim() !== rawPath) return null
+        if (result !== null) {
+          if (path !== rawPath && mountedRef.current) {
+            onValueChange(path)
+          }
+          return path
+        }
+        return null
       },
     }),
-    [value, confirming, loadEntries]
+    [value, confirming, loadEntries, onValueChange, resolvePath]
   )
 
-  const handleNavigateUp = useCallback(() => {
-    const parent = parentFsPath(value.trim() || rootPath)
+  const handleNavigateUp = useCallback(async () => {
+    const gen = sessionGen.current
+    const current = await resolvePath(value.trim() || rootPath)
+    if (gen !== sessionGen.current || !mountedRef.current) return
+    const parent = parentFsPath(current)
     if (!parent) return
     navigateTo(parent)
-  }, [value, rootPath, navigateTo])
+  }, [value, rootPath, resolvePath, navigateTo])
 
   const handleGoHome = useCallback(async () => {
     const gen = sessionGen.current
     try {
-      const home = await getHomeDirectory()
+      const home = await loadHomeDir()
       if (gen !== sessionGen.current) return
       navigateTo(home)
     } catch {
       if (gen !== sessionGen.current) return
       setError(t("errorLoadingDir"))
     }
-  }, [navigateTo, t])
+  }, [loadHomeDir, navigateTo, t])
 
   const openNewFolder = useCallback(() => {
     setNewFolder((prev) => prev ?? { name: "", error: null, busy: false })

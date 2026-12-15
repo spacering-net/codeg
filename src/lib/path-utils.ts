@@ -21,6 +21,31 @@ export function joinFsPath(basePath: string, relPath: string): string {
   return `${basePath}${separator}${normalizedRel}`
 }
 
+/** True when `path` is `~` or starts with `~/` or `~\`. */
+export function isTildeFsPath(path: string): boolean {
+  return path === "~" || path.startsWith("~/") || path.startsWith("~\\")
+}
+
+/**
+ * Expand a leading `~`, `~/...`, or `~\...` against `homeDir`, preserving
+ * `homeDir`'s native path separator (`/` on POSIX, `\` on Windows) and
+ * collapsing redundant separators in the suffix.
+ *
+ * Non-home tilde paths (`~other/...`), env vars (`$HOME`, `%USERPROFILE%`),
+ * and regular paths are returned unchanged.
+ */
+export function expandTildeFsPath(path: string, homeDir: string): string {
+  if (!homeDir || !isTildeFsPath(path)) return path
+  if (path === "~") return homeDir
+  const segments = path
+    .slice(2)
+    .split(/[\\/]/)
+    .filter((segment) => segment.length > 0)
+  if (segments.length === 0) return homeDir
+  const separator = fsSeparator(homeDir)
+  return joinFsPath(homeDir, segments.join(separator))
+}
+
 /**
  * The final segment of an OS path, accepting either separator so a Windows
  * path (`C:\work\repo`) yields `repo` rather than the whole string — which is
