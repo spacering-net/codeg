@@ -221,27 +221,31 @@ function RelayTab({
    *  an earlier one land nowhere. */
   const sessionRef = useRef({ alive: false })
 
+  // Answers land in `.then` callbacks, never synchronously: the effect below
+  // arms on open.
   const arm = useCallback(
-    async (session: { alive: boolean }) => {
-      try {
-        const pairing = await startRelayPairing()
-        if (!session.alive) return
-        const deadline = toLocalDeadline(pairing.expiresAt, Date.now())
-        setArmed({ pairing, deadline })
-        setError(null)
-      } catch (e) {
-        if (!session.alive) return
-        // The backend says why it could not arm; say it in this page's words.
-        const detail = extractAppCommandError(e)?.detail?.trim()
-        setError(
-          detail === "relay_off"
-            ? t("relayOff")
-            : detail === "no_online_relay"
-              ? t("relayNoneOnline")
-              : toErrorMessage(e)
-        )
-      }
-    },
+    (session: { alive: boolean }): Promise<void> =>
+      startRelayPairing().then(
+        (pairing) => {
+          if (!session.alive) return
+          const deadline = toLocalDeadline(pairing.expiresAt, Date.now())
+          setArmed({ pairing, deadline })
+          setError(null)
+        },
+        (e: unknown) => {
+          if (!session.alive) return
+          // The backend says why it could not arm; say it in this page's
+          // words.
+          const detail = extractAppCommandError(e)?.detail?.trim()
+          setError(
+            detail === "relay_off"
+              ? t("relayOff")
+              : detail === "no_online_relay"
+                ? t("relayNoneOnline")
+                : toErrorMessage(e)
+          )
+        }
+      ),
     [t]
   )
 

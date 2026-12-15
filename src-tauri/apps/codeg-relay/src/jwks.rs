@@ -60,16 +60,20 @@ impl JwksCache {
         self.lock().jwks.as_ref().map(|jwks| jwks.keys.len())
     }
 
-    fn wants_fetch(&self, kid: Option<&str>, now: Instant) -> bool {
-        let state = self.lock();
-        let wanted = match (&state.jwks, state.fetched_at) {
+    /// No keys yet, keys past their `ttl`, or no key named `kid`.
+    fn is_stale(state: &CacheState, kid: Option<&str>, ttl: Duration, now: Instant) -> bool {
+        match (&state.jwks, state.fetched_at) {
             (Some(jwks), Some(at)) => {
-                now.saturating_duration_since(at) >= self.ttl
+                now.saturating_duration_since(at) >= ttl
                     || kid.is_some_and(|kid| jwks.find(kid).is_none())
             }
             _ => true,
-        };
-        wanted
+        }
+    }
+
+    fn wants_fetch(&self, kid: Option<&str>, now: Instant) -> bool {
+        let state = self.lock();
+        Self::is_stale(&state, kid, self.ttl, now)
             && state
                 .last_attempt
                 .is_none_or(|at| now.saturating_duration_since(at) >= self.min_refetch)
@@ -78,7 +82,12 @@ impl JwksCache {
     /// The keys to verify a token signed with `kid` against; `None` while no
     /// JWKS was ever fetched.
     pub async fn keys_for(&self, kid: Option<&str>, metrics: &Metrics) -> Option<Arc<Jwks>> {
-        if self.wants_fetch(kid, Instant::now()) {
+        // Stale keys wait for the fetch lock even when the rate limit forbids
+        // a fetch of their own: a fetch already in flight (the start-up
+        // prefetch, say) has recorded its attempt, and its result is the one
+        // to use.
+        let stale = Self::is_stale(&self.lock(), kid, self.ttl, Instant::now());
+        if stale {
             let _serial = self.fetch_lock.lock().await;
             // Another login may have fetched while this one waited.
             if self.wants_fetch(kid, Instant::now()) {

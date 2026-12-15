@@ -186,7 +186,12 @@ pub fn normalize_origin(input: &str) -> Result<String, OriginError> {
 }
 
 fn parse_port(text: &str) -> Result<u16, OriginError> {
-    if text.is_empty() || text.len() > 5 || !text.bytes().all(|b| b.is_ascii_digit()) {
+    // Canonical digits only: `0443` is refused, not read as 443.
+    if text.is_empty()
+        || text.len() > 5
+        || text.starts_with('0')
+        || !text.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(OriginError::Port);
     }
     match text.parse::<u16>() {

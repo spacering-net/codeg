@@ -65,13 +65,13 @@ pub struct DecideApprovalParams {
 }
 
 pub async fn relay_get_status() -> Result<Json<RelayStatus>, AppCommandError> {
-    Ok(Json(commands::relay_get_status_core(&require_runtime()?)))
+    Ok(Json(commands::relay_get_status_core(&*require_runtime()?)))
 }
 
 pub async fn relay_set_enabled(
     Json(params): Json<EnabledParams>,
 ) -> Result<Json<RelayStatus>, AppCommandError> {
-    commands::relay_set_enabled_core(&require_runtime()?, params.enabled)
+    commands::relay_set_enabled_core(&*require_runtime()?, params.enabled)
         .await
         .map(Json)
 }
@@ -79,7 +79,7 @@ pub async fn relay_set_enabled(
 pub async fn relay_set_srn_enabled(
     Json(params): Json<EnabledParams>,
 ) -> Result<Json<RelayStatus>, AppCommandError> {
-    commands::relay_set_srn_enabled_core(&require_runtime()?, params.enabled)
+    commands::relay_set_srn_enabled_core(&*require_runtime()?, params.enabled)
         .await
         .map(Json)
 }
@@ -87,7 +87,7 @@ pub async fn relay_set_srn_enabled(
 pub async fn relay_add_own(
     Json(params): Json<AddOwnParams>,
 ) -> Result<Json<RelayLinkStatus>, AppCommandError> {
-    commands::relay_add_own_core(&require_runtime()?, &params.link, params.name)
+    commands::relay_add_own_core(&*require_runtime()?, &params.link, params.name)
         .await
         .map(Json)
 }
@@ -95,7 +95,7 @@ pub async fn relay_add_own(
 pub async fn relay_update_own(
     Json(params): Json<UpdateOwnParams>,
 ) -> Result<Json<RelayLinkStatus>, AppCommandError> {
-    commands::relay_update_own_core(&require_runtime()?, &params.id, params.name, params.enabled)
+    commands::relay_update_own_core(&*require_runtime()?, &params.id, params.name, params.enabled)
         .await
         .map(Json)
 }
@@ -103,22 +103,22 @@ pub async fn relay_update_own(
 pub async fn relay_remove_own(
     Json(params): Json<OwnIdParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    commands::relay_remove_own_core(&require_runtime()?, &params.id)
+    commands::relay_remove_own_core(&*require_runtime()?, &params.id)
         .await
         .map(Json)
 }
 
 pub async fn relay_start_pairing() -> Result<Json<RelayPairing>, AppCommandError> {
-    commands::relay_start_pairing_core(&require_runtime()?).map(Json)
+    commands::relay_start_pairing_core(&*require_runtime()?).map(Json)
 }
 
 pub async fn relay_cancel_pairing() -> Result<Json<()>, AppCommandError> {
-    commands::relay_cancel_pairing_core(&require_runtime()?);
+    commands::relay_cancel_pairing_core(&*require_runtime()?);
     Ok(Json(()))
 }
 
 pub async fn relay_list_devices() -> Result<Json<Vec<RelayDevice>>, AppCommandError> {
-    commands::relay_list_devices_core(&require_runtime()?)
+    commands::relay_list_devices_core(&*require_runtime()?)
         .await
         .map(Json)
 }
@@ -126,7 +126,7 @@ pub async fn relay_list_devices() -> Result<Json<Vec<RelayDevice>>, AppCommandEr
 pub async fn relay_rename_device(
     Json(params): Json<RenameDeviceParams>,
 ) -> Result<Json<RelayDevice>, AppCommandError> {
-    commands::relay_rename_device_core(&require_runtime()?, params.id, &params.name)
+    commands::relay_rename_device_core(&*require_runtime()?, params.id, &params.name)
         .await
         .map(Json)
 }
@@ -134,25 +134,25 @@ pub async fn relay_rename_device(
 pub async fn relay_remove_device(
     Json(params): Json<DeviceIdParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    commands::relay_remove_device_core(&require_runtime()?, params.id)
+    commands::relay_remove_device_core(&*require_runtime()?, params.id)
         .await
         .map(Json)
 }
 
 pub async fn relay_list_approvals() -> Result<Json<Vec<RelayApprovalRequest>>, AppCommandError> {
     Ok(Json(commands::relay_list_approvals_core(
-        &require_runtime()?
+        &*require_runtime()?
     )))
 }
 
 pub async fn relay_decide_approval(
     Json(params): Json<DecideApprovalParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    commands::relay_decide_approval_core(&require_runtime()?, &params.id, params.allow).map(Json)
+    commands::relay_decide_approval_core(&*require_runtime()?, &params.id, params.allow).map(Json)
 }
 
 pub async fn relay_reset_identity() -> Result<Json<RelayStatus>, AppCommandError> {
-    commands::relay_reset_identity_core(&require_runtime()?)
+    commands::relay_reset_identity_core(&*require_runtime()?)
         .await
         .map(Json)
 }

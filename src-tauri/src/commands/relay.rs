@@ -106,17 +106,17 @@ pub async fn relay_reset_identity_core(
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_get_status() -> Result<RelayStatus, AppCommandError> {
-    Ok(relay_get_status_core(&require_runtime()?))
+    Ok(relay_get_status_core(&*require_runtime()?))
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_set_enabled(enabled: bool) -> Result<RelayStatus, AppCommandError> {
-    relay_set_enabled_core(&require_runtime()?, enabled).await
+    relay_set_enabled_core(&*require_runtime()?, enabled).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_set_srn_enabled(enabled: bool) -> Result<RelayStatus, AppCommandError> {
-    relay_set_srn_enabled_core(&require_runtime()?, enabled).await
+    relay_set_srn_enabled_core(&*require_runtime()?, enabled).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -124,7 +124,7 @@ pub async fn relay_add_own(
     link: String,
     name: Option<String>,
 ) -> Result<RelayLinkStatus, AppCommandError> {
-    relay_add_own_core(&require_runtime()?, &link, name).await
+    relay_add_own_core(&*require_runtime()?, &link, name).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -133,51 +133,51 @@ pub async fn relay_update_own(
     name: Option<String>,
     enabled: Option<bool>,
 ) -> Result<RelayLinkStatus, AppCommandError> {
-    relay_update_own_core(&require_runtime()?, &id, name, enabled).await
+    relay_update_own_core(&*require_runtime()?, &id, name, enabled).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_remove_own(id: String) -> Result<(), AppCommandError> {
-    relay_remove_own_core(&require_runtime()?, &id).await
+    relay_remove_own_core(&*require_runtime()?, &id).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_start_pairing() -> Result<RelayPairing, AppCommandError> {
-    relay_start_pairing_core(&require_runtime()?)
+    relay_start_pairing_core(&*require_runtime()?)
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_cancel_pairing() -> Result<(), AppCommandError> {
-    relay_cancel_pairing_core(&require_runtime()?);
+    relay_cancel_pairing_core(&*require_runtime()?);
     Ok(())
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_list_devices() -> Result<Vec<RelayDevice>, AppCommandError> {
-    relay_list_devices_core(&require_runtime()?).await
+    relay_list_devices_core(&*require_runtime()?).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_rename_device(id: i32, name: String) -> Result<RelayDevice, AppCommandError> {
-    relay_rename_device_core(&require_runtime()?, id, &name).await
+    relay_rename_device_core(&*require_runtime()?, id, &name).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_remove_device(id: i32) -> Result<(), AppCommandError> {
-    relay_remove_device_core(&require_runtime()?, id).await
+    relay_remove_device_core(&*require_runtime()?, id).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_list_approvals() -> Result<Vec<RelayApprovalRequest>, AppCommandError> {
-    Ok(relay_list_approvals_core(&require_runtime()?))
+    Ok(relay_list_approvals_core(&*require_runtime()?))
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_decide_approval(id: String, allow: bool) -> Result<(), AppCommandError> {
-    relay_decide_approval_core(&require_runtime()?, &id, allow)
+    relay_decide_approval_core(&*require_runtime()?, &id, allow)
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_reset_identity() -> Result<RelayStatus, AppCommandError> {
-    relay_reset_identity_core(&require_runtime()?).await
+    relay_reset_identity_core(&*require_runtime()?).await
 }
