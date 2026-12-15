@@ -120,7 +120,9 @@ pub enum OriginError {
 /// fragment, any path other than `/`, percent signs, numeric host forms that
 /// are not a plain dotted quad, and a trailing dot.
 pub fn normalize_origin(input: &str) -> Result<String, OriginError> {
-    let text = input.trim();
+    // Not trimmed: surrounding whitespace is refused like any other stray
+    // character (callers taking user input trim it first).
+    let text = input;
     if text.is_empty() {
         return Err(OriginError::Empty);
     }
@@ -362,10 +364,6 @@ mod tests {
             (
                 "https://relay.example.com:80/",
                 "https://relay.example.com:80",
-            ),
-            (
-                "  https://relay.example.com/  ",
-                "https://relay.example.com",
             ),
             ("https://bücher.example", "https://xn--bcher-kva.example"),
             ("https://127.0.0.1:8080", "https://127.0.0.1:8080"),

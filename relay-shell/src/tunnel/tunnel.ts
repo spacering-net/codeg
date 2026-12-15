@@ -1289,7 +1289,9 @@ export class Tunnel {
         const frame = decodeFrame(await this.transport.decrypt(ct))
         // Must happen before the next message is decrypted (protocol §10.5).
         if (frame.op === Op.REKEY) await this.transport.rekeyIncoming()
-        if (this.state === "closed") return
+        // A getter: the loop condition's narrowing of `state` does not
+        // survive the awaits above.
+        if (this.isClosed) return
         this.handleFrame(frame)
       }
     } catch (e) {

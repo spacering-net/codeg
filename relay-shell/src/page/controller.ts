@@ -249,7 +249,7 @@ export class ShellController {
           deviceName,
           signal: attempt.signal,
           onSas: (sas) => {
-            if (this.attempt !== attempt) return
+            if (!this.isCurrent(attempt)) return
             sasShown = true
             this.view.show({
               kind: "sas",
@@ -262,7 +262,7 @@ export class ShellController {
         }
       )
     } catch (err) {
-      if (this.attempt !== attempt) return
+      if (!this.isCurrent(attempt)) return
       this.attempt = null
       if (attempt.signal.aborted) {
         this.showLanding()
@@ -271,7 +271,7 @@ export class ShellController {
       this.showPairingError(pairingErrorKind(errorCode(err), sasShown))
       return
     }
-    if (this.attempt !== attempt) {
+    if (!this.isCurrent(attempt)) {
       result.tunnel.close()
       return
     }
@@ -311,6 +311,13 @@ export class ShellController {
     else void this.connect()
   }
 
+  /** Whether `attempt` is still the one in progress. A method, not an
+   *  inline comparison: TypeScript keeps narrowing `this.attempt` across
+   *  awaits and calls that reassign it. */
+  private isCurrent(attempt: AbortController): boolean {
+    return this.attempt === attempt
+  }
+
   private newAttempt(): AbortController {
     this.attempt?.abort()
     const attempt = new AbortController()
@@ -344,7 +351,7 @@ export class ShellController {
     // current (`relays.update`).
     const known = this.record
     const stored = await loadHost().catch(() => known)
-    if (this.attempt !== attempt) return
+    if (!this.isCurrent(attempt)) return
     if (!stored || stored.hostId !== known.hostId) {
       // Forgotten (or replaced) in another tab.
       this.attempt = null
@@ -359,7 +366,7 @@ export class ShellController {
     try {
       tunnel = await resume(stored, { signal: attempt.signal })
     } catch (err) {
-      if (this.attempt !== attempt) return
+      if (!this.isCurrent(attempt)) return
       this.attempt = null
       if (attempt.signal.aborted) return
       const kind = resumeErrorKind(errorCode(err))
@@ -367,7 +374,7 @@ export class ShellController {
       else this.fail(kind)
       return
     }
-    if (this.attempt !== attempt) {
+    if (!this.isCurrent(attempt)) {
       tunnel.close()
       return
     }

@@ -495,7 +495,8 @@ async fn the_master_switch_starts_and_stops_the_links() {
         status.host_id, None,
         "no identity before relay access is on"
     );
-    assert_eq!(h.link_state(&id), RelayLinkState::Off);
+    // The endpoint went straight into the database: the runtime reads the
+    // list when relay access is turned on, so no link exists yet.
     assert_eq!(h.links.count(&id), 0);
 
     let status = h.runtime.set_enabled(true).await.unwrap();

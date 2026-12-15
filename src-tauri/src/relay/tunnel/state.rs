@@ -267,7 +267,7 @@ impl State {
         cancel: CancellationToken,
         remote_done: bool,
     ) -> Result<(), Fail> {
-        if id % 2 == 0 || id <= self.max_opened {
+        if id.is_multiple_of(2) || id <= self.max_opened {
             return Err(Fail::protocol("bad stream id"));
         }
         self.max_opened = id;

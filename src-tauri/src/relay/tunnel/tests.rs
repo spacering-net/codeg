@@ -180,38 +180,49 @@ impl Device {
     /// (unless switched off) and CREDIT tallied on the way.
     async fn event(&mut self) -> Event {
         loop {
-            let next = tokio::time::timeout(WAIT, self.ws.next())
-                .await
-                .expect("the host went quiet");
-            let bytes = match next {
-                Some(Ok(Message::Binary(bytes))) => bytes,
-                Some(Ok(Message::Close(frame))) => {
-                    return Event::Closed(frame.map_or(1005, |frame| u16::from(frame.code)))
-                }
-                Some(Ok(_)) => continue,
-                None | Some(Err(_)) => return Event::Closed(1006),
-            };
-            let frame = self.noise.decrypt_frame(&bytes).expect("decrypt");
-            match frame.op {
-                Op::Rekey => {
-                    self.noise.rekey_incoming();
-                    self.rekeys += 1;
-                }
-                Op::Ping => {
-                    self.pings += 1;
-                    if self.answer_pings {
-                        let data = frame.ping_data().expect("ping");
-                        self.send(Frame::pong(data)).await;
-                    }
-                }
-                Op::Credit => {
-                    let bytes = frame.credit_amount().expect("credit");
-                    *self.credits.entry(frame.stream).or_default() += u64::from(bytes);
-                }
-                _ if self.dropped.contains(&frame.stream) => {}
-                _ => return Event::Frame(frame),
+            if let Some(event) = self.step().await {
+                return event;
             }
         }
+    }
+
+    /// Reads one message: `None` when it was handled here (a rekey, ping,
+    /// credit, a frame of a dropped stream, a non-binary message).
+    async fn step(&mut self) -> Option<Event> {
+        let next = tokio::time::timeout(WAIT, self.ws.next())
+            .await
+            .expect("the host went quiet");
+        let bytes = match next {
+            Some(Ok(Message::Binary(bytes))) => bytes,
+            Some(Ok(Message::Close(frame))) => {
+                return Some(Event::Closed(
+                    frame.map_or(1005, |frame| u16::from(frame.code)),
+                ))
+            }
+            Some(Ok(_)) => return None,
+            None | Some(Err(_)) => return Some(Event::Closed(1006)),
+        };
+        let frame = self.noise.decrypt_frame(&bytes).expect("decrypt");
+        match frame.op {
+            Op::Rekey => {
+                self.noise.rekey_incoming();
+                self.rekeys += 1;
+            }
+            Op::Ping => {
+                self.pings += 1;
+                if self.answer_pings {
+                    let data = frame.ping_data().expect("ping");
+                    self.send(Frame::pong(data)).await;
+                }
+            }
+            Op::Credit => {
+                let bytes = frame.credit_amount().expect("credit");
+                *self.credits.entry(frame.stream).or_default() += u64::from(bytes);
+            }
+            _ if self.dropped.contains(&frame.stream) => {}
+            _ => return Some(Event::Frame(frame)),
+        }
+        None
     }
 
     async fn frame(&mut self) -> Frame {
@@ -294,9 +305,12 @@ impl Device {
 
     async fn wait_credits(&mut self, id: u32, total: u64) {
         while self.credits.get(&id).copied().unwrap_or(0) < total {
-            match self.event().await {
-                Event::Frame(frame) => panic!("unexpected {:?} on {}", frame.op, frame.stream),
-                Event::Closed(code) => panic!("the tunnel closed with {code}"),
+            match self.step().await {
+                None => {}
+                Some(Event::Frame(frame)) => {
+                    panic!("unexpected {:?} on {}", frame.op, frame.stream)
+                }
+                Some(Event::Closed(code)) => panic!("the tunnel closed with {code}"),
             }
         }
         assert_eq!(self.credits.get(&id).copied(), Some(total));
