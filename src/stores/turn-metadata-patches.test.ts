@@ -37,8 +37,14 @@ function asst(over: Partial<MessageTurn>): MessageTurn {
   }
 }
 
+/** A prompt whose text is its id: the tab's copy and the parse's pair by it. */
 function user(id: string): MessageTurn {
-  return { id, role: "user", blocks: [], timestamp: "2026-01-01T00:00:00Z" }
+  return {
+    id,
+    role: "user",
+    blocks: [{ type: "text", text: id }],
+    timestamp: "2026-01-01T00:00:00Z",
+  }
 }
 
 function system(id: string): MessageTurn {
@@ -86,6 +92,8 @@ describe("computeTurnMetadataPatches", () => {
     })
 
     // The new reply gets ITS OWN duration/usage — not 1234 + 5000+7000+9000.
+    // It is the thread's tail, which forks at the right place unnamed; the
+    // next round's sync names it.
     expect(patches).toEqual([
       {
         index: 1,
@@ -93,7 +101,7 @@ describe("computeTurnMetadataPatches", () => {
         usage: usage(50),
         model: undefined,
         completed_at: undefined,
-        source_turn_id: "new",
+        source_turn_id: undefined,
       },
     ])
   })
@@ -129,9 +137,8 @@ describe("computeTurnMetadataPatches", () => {
         model: "gpt-x",
         // Completion time is the matched (last) sub-turn's, not aggregated.
         completed_at: "2026-01-01T00:05:00Z",
-        // No fork anchor: a surplus of parsed turns is not provably a split
-        // of THIS reply (it is equally an out-of-turn record), so the id is
-        // withheld and "fork from here" falls back to a tail fork.
+        // No fork anchor yet: the reply is the thread's tail, and nothing
+        // after it proves the parse holds all of it.
         source_turn_id: undefined,
       },
     ])
@@ -311,11 +318,9 @@ describe("computeTurnMetadataPatches", () => {
     })
 
     expect(durations(patches)).toEqual({ 1: 100, 3: 200 })
-    // Its reply also leaves the totals apart, so nothing is named.
-    expect(patches.map((patch) => patch.source_turn_id)).toEqual([
-      undefined,
-      undefined,
-    ])
+    // The other client's prompt closes the tab's last round on disk, so both
+    // replies are whole there and named.
+    expect(patches.map((patch) => patch.source_turn_id)).toEqual(["a1", "b1"])
   })
 
   it("folds the parse's leading rounds into a reply with no prompt on this side", () => {
@@ -413,15 +418,12 @@ describe("computeTurnMetadataPatches", () => {
     expect(durations(patches)).toEqual({ 1: 1000 })
   })
 
-  it("names nothing when the parse holds more turns than this session streamed", () => {
-    // A surplus has two indistinguishable causes and neither is placeable.
-    // Sub-turn split: locals [A, B] against parsed [A, B1, B2] where B is the
-    // one that split — the flat mapping puts A onto B1, so naming A would fork
-    // past A's own reply AND the user prompt after it. Out-of-turn record: the
-    // extra is a turn this client never streamed (an async sub-agent reply, a
-    // co-controlling client) and even the tail is then someone else's. Both
-    // are frozen by first-write-wins, so neither turn is named. The stats
-    // still land round by round: only the id is withheld.
+  it("names a closed round, not the tail, when the parse holds more turns than this session streamed", () => {
+    // Locals [A, B] against parsed [A, B1, B2]: a flat mapping would put A
+    // onto B1 and fork past A's own reply AND the prompt after it. Paired
+    // round by round, A is A — closed by the prompt after it. B's round is
+    // the tail and stays unnamed: whether B2 is B's or an out-of-turn record
+    // nothing yet says. The stats land round by round.
     const patches = computeTurnMetadataPatches({
       localTurns: [user("pa"), live("A"), user("pb"), live("B")],
       parsedTurns: [
@@ -437,7 +439,7 @@ describe("computeTurnMetadataPatches", () => {
     })
 
     expect(patches.map((patch) => patch.source_turn_id)).toEqual([
-      undefined,
+      "A",
       undefined,
     ])
     expect(durations(patches)).toEqual({ 1: 100, 3: 500 })
@@ -516,7 +518,7 @@ describe("computeTurnMetadataPatches", () => {
         usage: usage(22),
         model: undefined,
         completed_at: undefined,
-        source_turn_id: "a2",
+        source_turn_id: undefined,
       },
     ])
   })
@@ -525,9 +527,9 @@ describe("computeTurnMetadataPatches", () => {
     // Two prompts after resume (localTurns = [u1, a1, u2, a2]) but the reparse
     // only has a1 yet (a2 not flushed). Tail-aligning would map a1's parse
     // onto a2 and — with first-write-wins metadata — lock a1's duration/tokens
-    // onto the second reply. a1 gets its own stats; a2 none. The transcript
-    // ends on u2 (agents write the prompt before the reply), so no turn is
-    // NAMED here either — see the lagging-split case below.
+    // onto the second reply. a1 gets its own stats; a2 none. u2 on disk
+    // closes a1's round (agents write the prompt before the reply), so a1 is
+    // named.
     const patches = computeTurnMetadataPatches({
       localTurns: [user("p1"), live("l1"), user("p2"), live("l2")],
       parsedTurns: [
@@ -551,19 +553,17 @@ describe("computeTurnMetadataPatches", () => {
         usage: usage(11),
         model: undefined,
         completed_at: undefined,
-        source_turn_id: undefined,
+        source_turn_id: "a1",
       },
     ])
   })
 
-  it("names nothing while the transcript still ends on a user turn", () => {
-    // The case counts cannot catch: reply A split three ways AND reply B has
-    // not flushed, so locals [A,B] meet parsed [A1,A2,A3] at a flat offset of
-    // 1. B looks like the tail and would be named "A3" — forking from B would
-    // fork at A, frozen there by first-write-wins. The transcript ending on
-    // B's user prompt is what gives it away, and the sync retries, so refusing
-    // to name costs a round rather than the feature. B's round is not on disk
-    // yet, so it gets no stats either.
+  it("names a split reply by its round while the transcript ends on the next prompt", () => {
+    // Reply A split three ways AND reply B not flushed: locals [A,B] meet
+    // parsed [A1,A2,A3] at a flat offset of 1, where B would look like the
+    // tail and be named "A3". Paired by round, A is the round B's prompt
+    // closes, so A takes A3 — its last record, where a reopened conversation
+    // forks from it — and B's round, not on disk yet, gets nothing.
     const patches = computeTurnMetadataPatches({
       localTurns: [user("pa"), live("A"), user("pb"), live("B")],
       parsedTurns: [
@@ -578,14 +578,13 @@ describe("computeTurnMetadataPatches", () => {
       parseEndsWithAssistant: false,
     })
 
-    expect(patches.map((patch) => patch.source_turn_id)).toEqual([undefined])
+    expect(patches.map((patch) => patch.source_turn_id)).toEqual(["A3"])
     expect(durations(patches)).toEqual({ 1: 600 })
   })
 
-  it("names nothing while the parse ends on a prompt, even with every round lined up", () => {
-    // Rounds and totals agree here, so only `parseEndsWithAssistant` stands
-    // between these turns and a name: the transcript ending on a user turn is
-    // the sign it is not settled.
+  it("names every round a later prompt closes, however the parse ends", () => {
+    // Another client's prompt pc follows B on disk: both rounds are closed,
+    // so the transcript ending on that prompt changes nothing.
     const call = (parseEndsWithAssistant: boolean) =>
       computeTurnMetadataPatches({
         localTurns: [user("pa"), live("A"), user("pb"), live("B")],
@@ -601,16 +600,18 @@ describe("computeTurnMetadataPatches", () => {
         parseEndsWithAssistant,
       }).map((patch) => patch.source_turn_id)
 
-    expect(call(false)).toEqual([undefined, undefined])
+    expect(call(false)).toEqual(["A1", "B1"])
     expect(call(true)).toEqual(["A1", "B1"])
   })
 
-  it("names nothing when the rounds disagree even though the totals match", () => {
+  it("names each reply's last turn after its own round when the splits differ", () => {
     // The live stream split the first reply in two and the parser split the
     // second in two: three turns a side. Mapped straight across, the first
     // reply's last turn would be named after the second reply's first
     // sub-turn, and "fork from here" on it would keep half of the second
-    // reply. The stats still land in their own rounds.
+    // reply. By round, the first reply's last turn takes its own round's
+    // last record; the second reply is the tail. The stats land in their own
+    // rounds.
     const patches = computeTurnMetadataPatches({
       localTurns: [
         user("p1"),
@@ -631,10 +632,13 @@ describe("computeTurnMetadataPatches", () => {
       parseEndsWithAssistant: true,
     })
 
-    expect(patches.map((patch) => patch.source_turn_id)).toEqual([
-      undefined,
-      undefined,
-    ])
+    expect(patches.map((patch) => [patch.index, patch.source_turn_id])).toEqual(
+      [
+        [1, undefined],
+        [2, "a1"],
+        [4, undefined],
+      ]
+    )
     expect(durations(patches)).toEqual({ 1: 100, 4: 500 })
   })
 
@@ -647,8 +651,13 @@ describe("computeTurnMetadataPatches", () => {
     // no usage/duration at all (a plain codex reply does not), or the guard
     // that skips empty patches would drop the one field that matters.
     const patches = computeTurnMetadataPatches({
-      localTurns: [user("p"), live("live")],
-      parsedTurns: [user("p"), asst({ id: "turn-3" })],
+      localTurns: [user("p"), live("live"), user("p2"), live("live-2")],
+      parsedTurns: [
+        user("p"),
+        asst({ id: "turn-3" }),
+        user("p2"),
+        asst({ id: "turn-5" }),
+      ],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
       parseEndsWithAssistant: true,
@@ -938,7 +947,7 @@ describe("computeTurnMetadataPatches — a user turn's rewind point", () => {
     ])
   })
 
-  it("names none when a prompt's text differs (the parser merged or rewrote one)", () => {
+  it("names only the prompt whose text matches when another reads differently on disk", () => {
     const patches = computeTurnMetadataPatches({
       localTurns: local,
       parsedTurns: [
@@ -951,34 +960,474 @@ describe("computeTurnMetadataPatches — a user turn's rewind point", () => {
       parseOpensAtBatch: true,
       parseEndsWithAssistant: true,
     })
-    expect(userPatches(patches)).toEqual([])
+    // The second pairs by position (its round is still the second), which
+    // is enough for its reply's stats but not for an edit point.
+    expect(userPatches(patches)).toEqual([
+      { index: 0, source_turn_id: "turn-6", agent_message_id: "uuid-1" },
+    ])
   })
 
-  it("names none when the parse holds one prompt fewer", () => {
+  it("names nothing when the parser dropped a repeat of a prompt", () => {
+    // codex drops a prompt repeated within two minutes and files its reply
+    // under the first: the first reply's parsed round ends in the second
+    // reply, and which copy is on disk no text can say.
+    const repeat = [
+      local[0],
+      local[1],
+      prompt("optimistic-2", "first question"),
+      local[3],
+    ]
     const patches = computeTurnMetadataPatches({
-      localTurns: local,
+      localTurns: repeat,
       parsedTurns: [parsed[0], parsed[1], parsed[3]],
       persistedAssistantCount: 0,
       parseOpensAtBatch: true,
       parseEndsWithAssistant: true,
     })
-    expect(userPatches(patches)).toEqual([])
+    expect(patches.filter((p) => p.source_turn_id !== undefined)).toEqual([])
   })
 
-  it("names none while the parse is behind or not cut at the batch", () => {
-    for (const [opens, ends] of [
-      [false, true],
-      [true, false],
-    ] as const) {
-      const patches = computeTurnMetadataPatches({
-        localTurns: local,
-        parsedTurns: parsed,
-        persistedAssistantCount: 0,
-        parseOpensAtBatch: opens,
-        parseEndsWithAssistant: ends,
-      })
-      expect(userPatches(patches)).toEqual([])
+  it("names none on a parse not cut at the batch, and only closed rounds' while it is behind", () => {
+    const call = (opens: boolean, ends: boolean) =>
+      userPatches(
+        computeTurnMetadataPatches({
+          localTurns: local,
+          parsedTurns: parsed,
+          persistedAssistantCount: 0,
+          parseOpensAtBatch: opens,
+          parseEndsWithAssistant: ends,
+        })
+      )
+    expect(call(false, true)).toEqual([])
+    // The newest prompt's reply is not on disk yet; the first prompt's round
+    // is closed by the second prompt.
+    expect(call(true, false)).toEqual([
+      { index: 0, source_turn_id: "turn-6", agent_message_id: "uuid-1" },
+    ])
+  })
+})
+
+describe("computeTurnMetadataPatches — a tab's replies get their names", () => {
+  function prompt(id: string, text: string, agentId?: string): MessageTurn {
+    return {
+      id,
+      role: "user",
+      blocks: [{ type: "text", text }],
+      timestamp: "2026-01-01T00:00:00Z",
+      ...(agentId ? { agent_message_id: agentId } : {}),
     }
+  }
+  const names = (patches: ReturnType<typeof computeTurnMetadataPatches>) =>
+    Object.fromEntries(
+      patches
+        .filter((p) => p.source_turn_id !== undefined)
+        .map((p) => [p.index, p.agent_message_id ?? p.source_turn_id])
+    )
+
+  it("names every closed reply and every prompt whatever the sub-turn splits", () => {
+    // The long-standing bug: a reply streamed in this tab is split into
+    // sub-turns differently from the parse (here two live against three
+    // parsed, then one against two), so naming waited for counts that never
+    // agree — "fork from here" stayed greyed out as not ready and "edit" was
+    // missing until the conversation was reopened.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "first"),
+        live("l-1a"),
+        live("l-1b"),
+        prompt("o-2", "second"),
+        live("l-2"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "first", "uuid-1"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        asst({ id: "turn-4" }),
+        prompt("turn-5", "second", "uuid-2"),
+        asst({ id: "turn-6" }),
+        asst({ id: "turn-7" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    // The first reply forks at its round's last record (as a reopened
+    // conversation does); the newest reply is the thread's tail.
+    expect(names(patches)).toEqual({ 0: "uuid-1", 2: "turn-4", 3: "uuid-2" })
+  })
+
+  it("skips a round the agent answered itself and never wrote down", () => {
+    // Antigravity answers a bare `/usage` itself: the tab holds its round,
+    // the transcript does not. Paired by position, `/usage` took the next
+    // reply's stats and that reply got none.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "hi"),
+        live("l-1"),
+        prompt("o-2", "/usage"),
+        live("l-usage"),
+        prompt("o-3", "next"),
+        live("l-3"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "hi", "uuid-1"),
+        asst({ id: "turn-2", duration_ms: 100 }),
+        asst({ id: "turn-3", duration_ms: 200 }),
+        prompt("turn-4", "next", "uuid-3"),
+        asst({ id: "turn-5", duration_ms: 400 }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(durations(patches)).toEqual({ 1: 300, 5: 400 })
+    expect(names(patches)).toEqual({ 0: "uuid-1", 1: "turn-3", 4: "uuid-3" })
+  })
+
+  it("waits for a recorded prompt before naming a reply an unwritten round follows", () => {
+    // `/usage` right after a reply: the transcript ends on that reply, which
+    // may yet be only part of it (a transcript behind looks the same), and a
+    // name is never replaced. The prompt is named; the reply once a prompt
+    // the agent records follows it.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "hi"),
+        live("l-1"),
+        prompt("o-2", "/usage"),
+        live("l-usage"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "hi", "uuid-1"),
+        asst({ id: "turn-2", duration_ms: 100 }),
+        asst({ id: "turn-3", duration_ms: 200 }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(durations(patches)).toEqual({ 1: 300 })
+    expect(names(patches)).toEqual({ 0: "uuid-1" })
+  })
+
+  it("pairs by position, naming replies but no prompt, when the parser words prompts differently", () => {
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "look"),
+        live("l-1"),
+        prompt("o-2", "again"),
+        live("l-2"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "look [image]", "uuid-1"),
+        asst({ id: "turn-2", duration_ms: 100 }),
+        prompt("turn-3", "again [image]", "uuid-2"),
+        asst({ id: "turn-4", duration_ms: 200 }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(durations(patches)).toEqual({ 1: 100, 3: 200 })
+    expect(names(patches)).toEqual({ 1: "turn-2" })
+  })
+})
+
+describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
+  function prompt(id: string, text: string, agentId?: string): MessageTurn {
+    return {
+      id,
+      role: "user",
+      blocks: [{ type: "text", text }],
+      timestamp: "2026-01-01T00:00:00Z",
+      ...(agentId ? { agent_message_id: agentId } : {}),
+    }
+  }
+  const named = (patches: ReturnType<typeof computeTurnMetadataPatches>) =>
+    patches.filter((p) => p.source_turn_id !== undefined)
+
+  it("names nothing when a prompt the parse lacks repeats an earlier one", () => {
+    // codex drops a prompt repeated within two minutes, not only right after
+    // its twin: A, B, A files the second A's reply under B.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "A"),
+        live("l-1"),
+        prompt("o-2", "B"),
+        live("l-2"),
+        prompt("o-3", "A"),
+        live("l-3"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "A", "uuid-1"),
+        asst({ id: "turn-2" }),
+        prompt("turn-3", "B", "uuid-2"),
+        asst({ id: "turn-4" }),
+        asst({ id: "turn-5" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(named(patches)).toEqual([])
+  })
+
+  it("names no prompt when identical prompts leave one without a record", () => {
+    // The same words at 0 s, 30 s and 180 s: the parse keeps the first and
+    // the third. Either of the tab's later two could be the one on disk.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "go"),
+        live("l-1"),
+        prompt("o-2", "go"),
+        live("l-2"),
+        prompt("o-3", "go"),
+        live("l-3"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "go", "uuid-1"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        prompt("turn-4", "go", "uuid-3"),
+        asst({ id: "turn-5" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(named(patches)).toEqual([])
+  })
+
+  it("keeps a reply's name when another client's prompt lands after a skipped round", () => {
+    // [/usage, A, B] in the tab. A later read also holds another client's
+    // prompt C; pairing by position would hand `/usage` A's round and A B's.
+    const localTurns = [
+      prompt("o-0", "/usage"),
+      live("l-usage"),
+      prompt("o-1", "A"),
+      live("l-a"),
+      prompt("o-2", "B"),
+      live("l-b"),
+    ]
+    const before = [
+      prompt("turn-1", "A", "uuid-a"),
+      asst({ id: "turn-2", duration_ms: 100 }),
+      prompt("turn-3", "B", "uuid-b"),
+    ]
+    const after = [
+      ...before,
+      asst({ id: "turn-4", duration_ms: 200 }),
+      prompt("turn-5", "C", "uuid-c"),
+    ]
+    for (const parsedTurns of [before, after]) {
+      const patches = computeTurnMetadataPatches({
+        localTurns,
+        parsedTurns,
+        persistedAssistantCount: 0,
+        parseOpensAtBatch: true,
+        parseEndsWithAssistant: false,
+      })
+      const byIndex = Object.fromEntries(
+        named(patches).map((p) => [p.index, p.source_turn_id])
+      )
+      expect(byIndex[3]).toBe("turn-2")
+      expect(byIndex[1]).toBeUndefined()
+    }
+  })
+
+  it("names no prompt when repeats are matched past a reworded one", () => {
+    // "go" at 0 s, 30 s and 180 s, then another client's prompt C: the parse
+    // keeps go₁, go₃ and C. Matched by text, the tab's second "go" lines up
+    // with go₃ and its third with C, and every prompt looks paired.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "go"),
+        live("l-1"),
+        prompt("o-2", "go"),
+        live("l-2"),
+        prompt("o-3", "go"),
+        live("l-3"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "go", "uuid-1"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        prompt("turn-4", "go", "uuid-3"),
+        asst({ id: "turn-5" }),
+        prompt("turn-6", "C", "uuid-c"),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: false,
+    })
+    expect(named(patches)).toEqual([])
+  })
+
+  it("names no prompt when equal repeat counts hide an unmatched copy", () => {
+    // [go₁, go₂, go₃, B] in the tab; codex dropped go₂ and another client
+    // sent go₄ after B: three "go" a side, but go₂ would pair with go₃.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "go"),
+        live("l-1"),
+        prompt("o-2", "go"),
+        live("l-2"),
+        prompt("o-3", "go"),
+        live("l-3"),
+        prompt("o-4", "B"),
+        live("l-4"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "go", "uuid-1"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        prompt("turn-4", "go", "uuid-3"),
+        asst({ id: "turn-5" }),
+        prompt("turn-6", "B", "uuid-b"),
+        asst({ id: "turn-7" }),
+        prompt("turn-8", "go", "uuid-4"),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: false,
+    })
+    expect(named(patches)).toEqual([])
+  })
+
+  it("pairs no two prompts by position after the last match", () => {
+    // [A, /usage, image-only] in the tab; on disk A, the image (no text) and
+    // another client's prompt C with no reply yet. Two to two after A reads
+    // the same as two reworded prompts, so neither pairs.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "A"),
+        live("l-a"),
+        prompt("o-2", "/usage"),
+        live("l-usage"),
+        prompt("o-3", "Attached 1 attachment"),
+        live("l-image"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "A"),
+        asst({ id: "turn-2", duration_ms: 100 }),
+        prompt("turn-3", ""),
+        asst({ id: "turn-4", duration_ms: 500, model: "m" }),
+        prompt("turn-5", "C"),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: false,
+    })
+    expect(durations(patches)).toEqual({ 1: 100 })
+  })
+
+  it("names nothing on a transcript that may hold only part of a reply", () => {
+    // Rounds A and B done in the tab; the read holds A and the first of A's
+    // records, and ends on it. A name is never replaced, so A waits for B's
+    // prompt to close its round.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "A"),
+        live("l-a"),
+        prompt("o-2", "B"),
+        live("l-b"),
+      ],
+      parsedTurns: [prompt("turn-1", "A", "uuid-a"), asst({ id: "turn-2" })],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(
+      named(patches).filter((p) => p.agent_message_id === undefined)
+    ).toEqual([])
+  })
+
+  it("gives a round the agent never wrote down no stats, even beside an image-only prompt", () => {
+    // An image-only prompt reads "Attached 1 attachment" in the tab and has
+    // no text on disk, so nothing anchors `/usage` either: one record for two
+    // prompts says nothing about which is which.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "/usage"),
+        live("l-usage"),
+        prompt("o-2", "Attached 1 attachment"),
+        live("l-image"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "", "uuid-1"),
+        asst({ id: "turn-2", duration_ms: 500, model: "m" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(patches).toEqual([])
+  })
+
+  it("forks a reply from its last record before a compaction that ends it", () => {
+    const compaction = (id: string): MessageTurn =>
+      asst({
+        id,
+        blocks: [
+          {
+            type: "tool_use",
+            tool_use_id: `${id}-call`,
+            tool_name: "compact",
+            input_preview: null,
+            meta: { contextCompaction: { version: 1 } },
+          },
+        ],
+      })
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "A"),
+        live("l-1"),
+        prompt("o-2", "B"),
+        live("l-2"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "A"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        compaction("turn-4"),
+        prompt("turn-5", "B"),
+        asst({ id: "turn-6" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(named(patches).map((p) => [p.index, p.source_turn_id])).toEqual([
+      [1, "turn-3"],
+    ])
+  })
+
+  it("names each run of a round that a failed attempt's line splits", () => {
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "A"),
+        live("l-1"),
+        system("err-l"),
+        live("l-2"),
+        prompt("o-2", "B"),
+        live("l-3"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "A"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        system("turn-4"),
+        asst({ id: "turn-5" }),
+        prompt("turn-6", "B"),
+        asst({ id: "turn-7" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: true,
+    })
+    expect(named(patches).map((p) => [p.index, p.source_turn_id])).toEqual([
+      [1, "turn-3"],
+      [3, "turn-5"],
+    ])
   })
 })
 

@@ -4001,7 +4001,7 @@
         "editMessageSend": "Senden",
         "forkFromHere": "Ab hier verzweigen",
         "forkBusy": "Verzweigen nicht möglich, während ein Zug läuft",
-        "forkNotReady": "Von dieser Antwort kann noch nicht verzweigt werden – bitte gleich erneut versuchen",
+        "forkNotReady": "Diese Antwort ist noch nicht dem gespeicherten Verlauf des Agenten zugeordnet, eine Verzweigung hier könnte an der falschen Stelle ansetzen. Öffne die Unterhaltung erneut, um von hier zu verzweigen.",
         "copied": "Kopiert",
         "selectionActions": "Auswahlaktionen",
         "selectionCopy": "Text kopieren",

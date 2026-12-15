@@ -1455,8 +1455,8 @@ function UserMessageEditor({
  * The exception is therefore the thread TAIL, not the newest assistant reply:
  * steer at the very end of a turn and the promotion is assistant + user message
  * with nothing after it, which leaves the newest reply one message short of the
- * tail — and the parse ending on a user turn means `source_turn_id` never
- * arrives to correct it (see `computeTurnMetadataPatches`). Exported for tests.
+ * tail until the transcript holds that message, which is what names the reply
+ * (see `computeTurnMetadataPatches`). Exported for tests.
  */
 export function isForkPointUnnamed(
   forkPoint: MessageTurn | null,

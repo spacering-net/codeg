@@ -4001,7 +4001,7 @@
         "editMessageSend": "发送",
         "forkFromHere": "从此处分叉",
         "forkBusy": "当前有回合正在进行，暂不可分叉",
-        "forkNotReady": "这条回复暂时还不能作为分叉点，请稍后再试",
+        "forkNotReady": "这条回复还没和智能体保存的会话记录对上，从这里分叉可能切错位置。重新打开会话后即可从这里分叉。",
         "copied": "已复制",
         "selectionActions": "选中内容操作",
         "selectionCopy": "复制文本",

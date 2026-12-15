@@ -52,6 +52,7 @@ import {
   parseBackgroundTaskMarker,
 } from "@/lib/background-agent"
 import { imageCardLabel, imageCardText } from "@/lib/image-tool-label"
+import { isContextCompactionMeta } from "@/lib/context-compaction"
 
 /**
  * Conversation-runtime shared state as a Zustand store — the per-conversation
@@ -2114,7 +2115,9 @@ function alignRoundStats(
  * does: a parse that has not caught up with the newest round leaves that round
  * unpatched for the caller's retry rather than handing it an earlier reply's
  * stats, which first-write-wins would lock in, and rounds the parse holds
- * beyond the tab's are simply not this batch's yet. From the END when the
+ * beyond the tab's are simply not this batch's yet; a round of the tab's the
+ * agent never wrote down pairs with nothing (`pairRoundsFromStart`). From the
+ * END when the
  * parse may hold more at its front and holds more rounds than the tab: the
  * sub-agent adopt path's reply has no prompt on this side while the parse is
  * the child's whole transcript, so the parse's leading rounds fold into local
@@ -2150,8 +2153,8 @@ export function computeTurnMetadataPatches(params: {
    * the reply that just completed has reached disk — or the line closing the
    * failed round that just ended (see `parseHoldsTheLatestRound`). Agents
    * append the user prompt before the reply, so a trailing USER turn is the
-   * transcript telling us it is still behind. Only `source_turn_id` consults
-   * this; a stats round the parse does not hold yet simply stays unpatched.
+   * transcript telling us it is still behind. Only the names consult this; a
+   * stats round the parse does not hold yet simply stays unpatched.
    */
   parseEndsWithAssistant: boolean
 }): TurnMetadataPatch[] {
@@ -2163,82 +2166,113 @@ export function computeTurnMetadataPatches(params: {
     )
   )
 
-  const stats = new Map<number, TurnStatsPatch>()
   const localRounds = assistantTurnRounds(localTurns)
-  const parsedRounds = assistantTurnRounds(sessionTurns).map((round) =>
+  const parsedRoundIndices = assistantTurnRounds(sessionTurns)
+  const parsedRounds = parsedRoundIndices.map((round) =>
     round.map((index) => sessionTurns[index])
   )
   const surplus = parsedRounds.length - localRounds.length
   const fromEnd = !params.parseOpensAtBatch && surplus > 0
-  // Whether every round holds as many parsed sub-turns as local ones — the
-  // naming gate below needs it on top of the flat count.
-  let everyRoundLinesUp = true
+  const pairing = fromEnd
+    ? null
+    : pairRoundsFromStart(localTurns, sessionTurns, params.parseOpensAtBatch)
+
+  const stats = new Map<number, TurnStatsPatch>()
   localRounds.forEach((localRound, r) => {
-    const parsedRound = fromEnd
-      ? r === 0
-        ? parsedRounds.slice(0, surplus + 1).flat()
-        : parsedRounds[r + surplus]
-      : (parsedRounds[r] ?? [])
-    if (parsedRound.length !== localRound.length) everyRoundLinesUp = false
+    let parsedRound: readonly MessageTurn[]
+    if (pairing === null) {
+      parsedRound =
+        r === 0
+          ? parsedRounds.slice(0, surplus + 1).flat()
+          : parsedRounds[r + surplus]
+    } else {
+      const p = pairing.parsedRoundOf[r]
+      parsedRound = p < 0 ? [] : (parsedRounds[p] ?? [])
+    }
     alignRoundStats(localRound, parsedRound, stats)
   })
 
-  // The parser's name for each turn. Naming a turn is a POSITION claim, and
-  // counts alone can never establish one: a parser sub-turn split (surplus)
-  // and a transcript that hasn't flushed the newest reply yet (deficit) can
-  // cancel to any value including zero. Get identity from the transcript's
-  // shape instead, in two steps.
+  // The parser's name for each turn. Naming a turn is a POSITION claim — a
+  // fork from it keeps everything up to and including that record — so a name
+  // is placed only where the pairing says which reply it is AND the record
+  // says the reply is whole:
   //
-  // 1. `parseEndsWithAssistant` says the reply that just completed is on
-  //    disk. Agents write the user prompt before the reply, so a trailing
-  //    USER turn means the parse is behind and NOTHING here can be placed —
-  //    locals [A,B] against parsed [A1,A2,A3] (A split three ways, B not
-  //    flushed) would otherwise call B the tail and name it "A3", forking at
-  //    A. The sync retries, so refusing costs a round, not the feature.
-  // 2. The parse holding exactly as many assistant turns as this session
-  //    streamed — in EVERY round, not just in total — is then the only shape
-  //    where each position is provably the same reply. A surplus is NOT
-  //    necessarily a sub-turn split the roll-in can attribute: it is equally
-  //    a turn this client never streamed (a Claude async sub-agent's
-  //    out-of-turn reply, a co-controlling client's prompt), and nothing here
-  //    can tell the two apart. Allowing the tail through on a surplus looked
-  //    safe and is not — locals [B] against parsed [B,C] names B with C's id.
-  //    Nor is the total enough on its own: a reply the parser split finer and
-  //    one the live stream split finer cancel out, and the straight-across
-  //    mapping then names the first reply's last turn after a sub-turn of the
-  //    second.
+  // 1. The rounds pair up for certain (`pairing.proven`, see
+  //    `pairRoundsFromStart`). A pairing that had to guess (from the end, or
+  //    around a repeated prompt) names nothing.
+  // 2. The parsed round is CLOSED: a later prompt follows it in the
+  //    transcript (agents write a round's records before the next prompt).
+  //    Names are first-write-wins, so nothing weaker will do: a transcript
+  //    that merely ends on a reply may hold only part of it. The round the
+  //    tab ended on is the thread's tail, where an unnamed reply forks at the
+  //    right place anyway; the next round's sync names it. So is a reply
+  //    followed only by rounds the agent never wrote down (a command it
+  //    answered itself): it is named once a prompt the agent records follows.
   //
-  // The name is the matched sub-turn's, never the first of a rolled-in group:
-  // the stats are summed across the group, but a fork point is a position,
-  // and "keep everything up to and including this reply" means its last
-  // sub-turn. Unnamed simply means "fork from here" on that turn degrades to a
-  // tail fork, the feature's documented fallback. Turns are normally named by
-  // the sync that runs right after they complete, when the parse is 1:1; they
-  // go unnamed when that sync was cancelled by the next reply landing inside
-  // its 1.5s delay, or when a split/out-of-turn record leaves a surplus
-  // standing for the rest of the session. That is the accepted price: a fork
-  // one message off is worse than a fork at the tail, because only one of
-  // them is visible to the person who clicked.
-  const localAssistantIndices: number[] = []
-  localTurns.forEach((turn, index) => {
-    if (turn.role === "assistant") localAssistantIndices.push(index)
-  })
-  const sessionAssistantTurns = sessionTurns.filter(
-    (turn) => turn.role === "assistant"
-  )
-  const idIsPlaceable =
-    params.parseEndsWithAssistant &&
-    everyRoundLinesUp &&
-    sessionAssistantTurns.length === localAssistantIndices.length
-
+  // The live stream and the parser split a reply into sub-turns by different
+  // rules, so their counts rarely agree, and requiring them to (as this once
+  // did) left a tab's replies unnamed for good: "fork from here" greyed out
+  // and "edit" missing until the conversation was reopened. A name is needed
+  // only where the thread offers a fork: the last turn of each run of a
+  // reply's turns (the thread merges a run into one message), not counting a
+  // compaction record that ends it (drawn as a divider of its own). It takes
+  // the last such record of the same run on disk — where a reopened
+  // conversation forks from that message. Runs are what a failed attempt's
+  // line splits a round into; where the two sides hold different numbers of
+  // runs, only the round's last run is named.
   const patches: TurnMetadataPatch[] = []
-  localAssistantIndices.forEach((index, i) => {
+  const names = new Map<number, string>()
+  const userNames: { index: number; parsed: MessageTurn }[] = []
+  if (pairing?.proven) {
+    const localUsers = turnsOfRole(localTurns, "user")
+    const parsedUsers = turnsOfRole(sessionTurns, "user")
+    const localRuns = replyRunsPerRound(localTurns)
+    const parsedRuns = replyRunsPerRound(sessionTurns)
+    const lastParsedRound = parsedRounds.length - 1
+    localRounds.forEach((_, r) => {
+      const p = pairing.parsedRoundOf[r]
+      if (p < 0) return
+      // Agents write a round's records before the next prompt, so a parsed
+      // prompt after this round is what proves the round whole on disk.
+      const closed = p < lastParsedRound
+      if (closed) {
+        const ours = localRuns[r] ?? []
+        const theirs = parsedRuns[p] ?? []
+        const pairs: [number[], number[]][] =
+          ours.length === theirs.length
+            ? ours.map((run, i) => [run, theirs[i]])
+            : ours.length > 0 && theirs.length > 0
+              ? [[ours[ours.length - 1], theirs[theirs.length - 1]]]
+              : []
+        for (const [localRun, parsedRun] of pairs) {
+          const at = lastForkablePosition(localTurns, localRun)
+          const to = lastForkablePosition(sessionTurns, parsedRun)
+          if (at !== null && to !== null) names.set(at, sessionTurns[to].id)
+        }
+      }
+      // A user turn's agent id is what "edit and resend" cuts the agent's
+      // session at, so a wrong one cuts the conversation somewhere the user
+      // did not point: placed only on a parse cut at the batch, on a prompt
+      // that paired by its very text, once its reply is on disk.
+      if (r === 0 || !params.parseOpensAtBatch || !pairing.byText[r]) return
+      const replyOnDisk =
+        closed || (p === lastParsedRound && params.parseEndsWithAssistant)
+      const localUser = localUsers[r - 1]
+      const parsedUser = parsedUsers[p - 1]
+      if (replyOnDisk && localUser !== undefined && parsedUser !== undefined) {
+        userNames.push({ index: localUser, parsed: sessionTurns[parsedUser] })
+      }
+    })
+  }
+
+  localTurns.forEach((turn, index) => {
+    if (turn.role !== "assistant") return
     const turnStats = stats.get(index)
-    const sourceTurnId = idIsPlaceable ? sessionAssistantTurns[i].id : undefined
+    const sourceTurnId = names.get(index)
     // `source_turn_id` counts as something worth emitting on its own: a turn
     // the parser recorded with no stats at all (a plain codex reply carries no
-    // per-turn usage) still needs its name, or "fork from here" on it silently
-    // degrades to a tail fork.
+    // per-turn usage) still needs its name, or "fork from here" on it stays
+    // greyed out.
     if (
       !turnStats?.usage &&
       !turnStats?.duration_ms &&
@@ -2258,56 +2292,209 @@ export function computeTurnMetadataPatches(params: {
     })
   })
 
-  // A user turn's agent id is what "edit and resend" cuts the agent's session
-  // at, so a wrong one cuts the conversation somewhere the user did not point.
-  // It is placed only where the parse opens exactly where this batch does and
-  // holds the very prompts this session sent — as many, and each one's text
-  // matching — once the reply that closes the batch is on disk. Anything less
-  // (a parse still behind, a prompt the parser merged with an identical one, a
-  // prompt from another client) leaves every one unnamed: the message offers
-  // no edit until the conversation is reopened, which beats an edit that cuts
-  // one message off.
-  const localUserIndices: number[] = []
-  localTurns.forEach((turn, index) => {
-    if (turn.role === "user") localUserIndices.push(index)
-  })
-  const sessionUserTurns = sessionTurns.filter((turn) => turn.role === "user")
-  // On top of the replies' own gate (`idIsPlaceable`: every round lines up,
-  // as many replies on both sides), so a parse that dropped one prompt and
-  // kept its reply — a repeated message deduped by the parser — cannot pair
-  // the remaining prompts one round off.
-  //
-  // And the batch's user and system turns have to come in the same order on
-  // both sides (reply sub-turns are split by different rules and are not
-  // compared): a failed attempt's error line the parse holds and the tab does
-  // not means the two are not the same prompts, whatever their text says.
-  const nonReplyRoles = (turns: readonly MessageTurn[]) =>
-    turns
-      .filter((turn) => turn.role !== "assistant")
-      .map((turn) => turn.role)
-      .join(",")
-  const usersArePlaceable =
-    idIsPlaceable &&
-    params.parseOpensAtBatch &&
-    nonReplyRoles(sessionTurns) === nonReplyRoles(localTurns) &&
-    sessionUserTurns.length === localUserIndices.length &&
-    localUserIndices.every(
-      (index, i) =>
-        userTurnText(localTurns[index]) === userTurnText(sessionUserTurns[i])
-    )
-  if (usersArePlaceable) {
-    localUserIndices.forEach((index, i) => {
-      const parsed = sessionUserTurns[i]
-      if (!parsed.agent_message_id) return
-      patches.push({
-        index,
-        source_turn_id: parsed.id,
-        agent_message_id: parsed.agent_message_id,
-      })
+  for (const { index, parsed } of userNames) {
+    if (!parsed.agent_message_id) continue
+    patches.push({
+      index,
+      source_turn_id: parsed.id,
+      agent_message_id: parsed.agent_message_id,
     })
   }
 
   return patches
+}
+
+/** Positions of `turns` with this role, in order. */
+function turnsOfRole(
+  turns: readonly MessageTurn[],
+  role: MessageTurn["role"]
+): number[] {
+  const out: number[] = []
+  turns.forEach((turn, index) => {
+    if (turn.role === role) out.push(index)
+  })
+  return out
+}
+
+/**
+ * Each round's runs of reply turns, as positions into `turns`: rounds as
+ * `assistantTurnRounds` cuts them, each split again where a failed attempt's
+ * line (a `system` turn) sits between its replies. Empty runs are left out.
+ */
+function replyRunsPerRound(turns: readonly MessageTurn[]): number[][][] {
+  const rounds: number[][][] = [[[]]]
+  turns.forEach((turn, index) => {
+    const round = rounds[rounds.length - 1]
+    if (turn.role === "user") rounds.push([[]])
+    else if (turn.role === "system") round.push([])
+    else if (turn.role === "assistant") round[round.length - 1].push(index)
+  })
+  return rounds.map((round) => round.filter((run) => run.length > 0))
+}
+
+/** A reply turn that is nothing but a context compaction, which the thread
+ *  draws as a divider of its own when it ends a run (`hoistedCompaction`). */
+function isCompactionOnlyTurn(turn: MessageTurn): boolean {
+  let compaction = false
+  for (const block of turn.blocks) {
+    if (block.type === "text" && block.text.trim().length === 0) continue
+    if (block.type === "tool_result") continue
+    if (
+      block.type !== "tool_use" ||
+      compaction ||
+      !isContextCompactionMeta(block.meta)
+    ) {
+      return false
+    }
+    compaction = true
+  }
+  return compaction
+}
+
+/** The run's last turn the thread offers a fork from: its last turn, passing
+ *  over compaction-only turns that end it. `null` when it is only those. */
+function lastForkablePosition(
+  turns: readonly MessageTurn[],
+  run: readonly number[]
+): number | null {
+  for (let i = run.length - 1; i >= 0; i--) {
+    if (!isCompactionOnlyTurn(turns[run[i]])) return run[i]
+  }
+  return null
+}
+
+/** How many failed-round lines each round of `turns` holds, round by round
+ *  as `assistantTurnRounds` counts them. */
+function systemTurnsPerRound(turns: readonly MessageTurn[]): number[] {
+  const counts = [0]
+  for (const turn of turns) {
+    if (turn.role === "user") counts.push(0)
+    else if (turn.role === "system") counts[counts.length - 1] += 1
+  }
+  return counts
+}
+
+/**
+ * Which parsed round each local round is, pairing from the START, for a
+ * parse that holds no extra rounds at its front.
+ *
+ * Prompts of the same text anchor the pairing, as many as can pair in order
+ * (a longest common subsequence). The prompts left over between anchors are
+ * ones the parser records in other words (an image-only prompt, say), or ones
+ * one side has no record of: a command the agent answered itself and never
+ * wrote down (Antigravity's `/usage`, Kiro's text commands), a prompt the
+ * transcript has not reached yet, another client's. They pair by position
+ * only where position can tell: between two anchors when both sides hold as
+ * many; before the first anchor or after the last only one to one (more on
+ * each side, and an unwritten command beside another client's prompt reads
+ * the same as two reworded prompts); and, with no anchor at all, when both
+ * sides hold as many — every prompt reworded, as rounds always paired before
+ * there was text to go by. Leftovers before the first anchor pair only when
+ * the parse is known to open at the batch (`opensAtBatch`): otherwise history
+ * it still holds could stand in for them. A round that pairs with nothing
+ * takes no reply's stats.
+ *
+ * A repeated text with a copy that is not an anchor, on either side, makes the
+ * whole pairing a guess — codex drops a prompt repeated within two minutes,
+ * so which copy is on disk no text says — and then only the anchors pair, and
+ * nothing is `proven`.
+ *
+ * `proven`: the pairing says which reply is which for certain — no such
+ * repeat, and each pair holds as many failed-attempt lines on both sides.
+ * Names need it; stats do not. `byText`: per local round, whether it paired
+ * on its prompt's very text, which a user turn's rewind point needs on top.
+ */
+function pairRoundsFromStart(
+  localTurns: readonly MessageTurn[],
+  sessionTurns: readonly MessageTurn[],
+  opensAtBatch: boolean
+): { parsedRoundOf: number[]; byText: boolean[]; proven: boolean } {
+  const local = turnsOfRole(localTurns, "user").map((index) =>
+    userTurnText(localTurns[index])
+  )
+  const parsed = turnsOfRole(sessionTurns, "user").map((index) =>
+    userTurnText(sessionTurns[index])
+  )
+  const n = local.length
+  const m = parsed.length
+  // lcs[i][j]: how many prompts of local[i..] and parsed[j..] pair by text.
+  const lcs: number[][] = Array.from({ length: n + 1 }, () =>
+    new Array<number>(m + 1).fill(0)
+  )
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      lcs[i][j] =
+        local[i] === parsed[j]
+          ? lcs[i + 1][j + 1] + 1
+          : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+    }
+  }
+  const anchors: [number, number][] = []
+  for (let i = 0, j = 0; i < n && j < m; ) {
+    if (local[i] === parsed[j] && lcs[i][j] === lcs[i + 1][j + 1] + 1) {
+      anchors.push([i, j])
+      i += 1
+      j += 1
+    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+      i += 1
+    } else {
+      j += 1
+    }
+  }
+
+  // A repeated text pairs for certain only when every copy of it, on both
+  // sides, is an anchor.
+  const anchoredLocal = new Set(anchors.map(([i]) => i))
+  const anchoredParsed = new Set(anchors.map(([, j]) => j))
+  const repeated = (texts: readonly string[], text: string) =>
+    texts.indexOf(text) !== texts.lastIndexOf(text)
+  const unanchoredRepeat = (
+    texts: readonly string[],
+    anchored: ReadonlySet<number>
+  ) =>
+    texts.some(
+      (text, k) =>
+        !anchored.has(k) && (repeated(local, text) || repeated(parsed, text))
+    )
+  const repeatsDisagree =
+    unanchoredRepeat(local, anchoredLocal) ||
+    unanchoredRepeat(parsed, anchoredParsed)
+
+  // Prompt k of the tab is local round k + 1; the same for the parse.
+  const parsedRoundOf = new Array<number>(n + 1).fill(-1)
+  const byText = new Array<boolean>(n + 1).fill(false)
+  parsedRoundOf[0] = 0
+  let prevI = -1
+  let prevJ = -1
+  for (const [ai, aj] of [...anchors, [n, m] as [number, number]]) {
+    const gap = ai - prevI - 1
+    const leading = prevI < 0 && prevJ < 0
+    const trailing = ai === n && aj === m
+    const fills =
+      !repeatsDisagree &&
+      gap > 0 &&
+      gap === aj - prevJ - 1 &&
+      (!leading || opensAtBatch) &&
+      (anchors.length === 0 || (!leading && !trailing) || gap === 1)
+    if (fills) {
+      for (let k = 1; k <= gap; k++) {
+        parsedRoundOf[prevI + k + 1] = prevJ + k + 1
+      }
+    }
+    if (ai < n) {
+      parsedRoundOf[ai + 1] = aj + 1
+      byText[ai + 1] = true
+    }
+    prevI = ai
+    prevJ = aj
+  }
+
+  const localSystems = systemTurnsPerRound(localTurns)
+  const parsedSystems = systemTurnsPerRound(sessionTurns)
+  const proven =
+    !repeatsDisagree &&
+    parsedRoundOf.every((p, r) => p < 0 || localSystems[r] === parsedSystems[p])
+  return { parsedRoundOf, byText, proven }
 }
 
 /** A user turn's text as the rewind compares it (`user_turn_text` in
@@ -5796,11 +5983,10 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
             // NOTHING at all (no usage, no completion time): the parse either
             // does not hold that reply yet, or holds it UNFINALIZED — deepseek
             // attaches both from the single `turn/end` record, which can land
-            // several frames after the reply's text. That is also the state
-            // that withholds `source_turn_id` from EVERY reply of the batch
-            // (see `idIsPlaceable`), i.e. what leaves the earlier replies'
-            // "fork from here" greyed out as "not ready yet" — so it gets the
-            // whole schedule.
+            // several frames after the reply's text. A transcript that has
+            // not reached the newest round may not hold its prompt either,
+            // and that prompt is what closes the round before it for naming
+            // (`computeTurnMetadataPatches`) — so it gets the whole schedule.
             //
             // Usage ALONE missing is a much shorter wait: the reply's own
             // record is on disk (it carried the completion time) and only a
@@ -5816,9 +6002,8 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
             // footer's time empty for good (first-write-wins never reopens it).
             //
             // A SURPLUS — the parser split the reply, or an out-of-turn record
-            // landed — is deliberately not a retry signal: it leaves turns
-            // unnamed for the rest of the session however long we poll, and it
-            // patches the newest reply, so it stops here.
+            // landed — is deliberately not a retry signal: it patches the
+            // newest reply, so it stops here.
             const after = get().byConversationId.get(runtimeId)
             const lastLocalAssistantIndex =
               localAssistantIndices[localAssistantIndices.length - 1]
