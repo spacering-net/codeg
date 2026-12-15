@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
 
 use crate::app_error::AppCommandError;
 
@@ -182,11 +181,11 @@ pub fn create_directory_core(
 
     // Relative (or empty) would resolve against the process's working
     // directory, which the user never sees in the browser.
-    let parent = Path::new(parent_path);
+    let parent = crate::paths::expand_home_path(parent_path);
     if !parent.is_absolute() {
         return Err(CreateDirectoryError::InvalidParent(parent_path.to_string()));
     }
-    match std::fs::metadata(parent) {
+    match std::fs::metadata(&parent) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(CreateDirectoryError::InvalidParent(parent_path.to_string())),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -227,6 +226,8 @@ pub async fn create_directory(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::app_error::AppErrorCode;
 

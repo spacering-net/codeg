@@ -16,7 +16,11 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { cn } from "@/lib/utils"
 import { getHomeDirectory, listDirectoryWithFiles } from "@/lib/api"
-import { parentFsPath } from "@/lib/path-utils"
+import {
+  expandTildeFsPath,
+  isTildeFsPath,
+  parentFsPath,
+} from "@/lib/path-utils"
 import type { DirectoryItem } from "@/lib/types"
 
 // One nesting level, in px. Matches the file tree's own step
@@ -54,6 +58,19 @@ export function ServerFileBrowserDialog({
   const [error, setError] = useState<string | null>(null)
 
   const initialized = useRef(false)
+  const homeDirRef = useRef<string | null>(null)
+
+  const resolvePath = useCallback(async (rawPath: string): Promise<string> => {
+    const trimmed = rawPath.trim()
+    if (!isTildeFsPath(trimmed)) return trimmed
+    try {
+      const home = homeDirRef.current ?? (await getHomeDirectory())
+      homeDirRef.current = home
+      return expandTildeFsPath(trimmed, home)
+    } catch {
+      return trimmed
+    }
+  }, [])
 
   const loadEntries = useCallback(
     async (path: string): Promise<DirectoryItem[] | null> => {
@@ -80,7 +97,8 @@ export function ServerFileBrowserDialog({
   )
 
   const navigateTo = useCallback(
-    async (path: string) => {
+    async (rawPath: string) => {
+      const path = await resolvePath(rawPath)
       const result = await loadEntries(path)
       if (result !== null) {
         setRootPath(path)
@@ -89,20 +107,28 @@ export function ServerFileBrowserDialog({
         setSelectedPaths(new Set())
       }
     },
-    [loadEntries]
+    [loadEntries, resolvePath]
   )
 
   useEffect(() => {
     if (!open) {
       initialized.current = false
+      homeDirRef.current = null
       return
     }
     if (initialized.current) return
     initialized.current = true
+    homeDirRef.current = null
 
     const init = async () => {
       try {
-        const startPath = initialPath || (await getHomeDirectory())
+        let startPath: string
+        if (initialPath) {
+          startPath = await resolvePath(initialPath)
+        } else {
+          startPath = await getHomeDirectory()
+          homeDirRef.current = startPath
+        }
         setRootPath(startPath)
         setPathInput(startPath)
         setSelectedPaths(new Set())
@@ -120,7 +146,7 @@ export function ServerFileBrowserDialog({
       }
     }
     init()
-  }, [open, initialPath, t])
+  }, [open, initialPath, resolvePath, t])
 
   const handleToggleExpand = useCallback(
     async (path: string) => {
@@ -177,6 +203,7 @@ export function ServerFileBrowserDialog({
   const handleGoHome = useCallback(async () => {
     try {
       const home = await getHomeDirectory()
+      homeDirRef.current = home
       navigateTo(home)
     } catch {
       setError(t("errorLoadingDir"))

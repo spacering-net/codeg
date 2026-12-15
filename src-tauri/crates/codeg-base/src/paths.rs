@@ -235,6 +235,41 @@ pub fn absolutize(p: &Path) -> PathBuf {
         .unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// Expand a leading `~`, `~/...`, or `~\...` against the current user's home
+/// directory (`dirs::home_dir()`). Paths that do not start with a home prefix
+/// (including `~user/...` and environment variables) or when no home directory
+/// can be determined are returned unchanged.
+pub fn expand_home_path(path: &str) -> PathBuf {
+    expand_home_path_with(path, dirs::home_dir().as_deref())
+}
+
+/// Pure version of [`expand_home_path`] accepting an explicit `home_dir` for
+/// deterministic testing.
+///
+/// Sub-path segments after `~/` or `~\` are split on both `/` and `\` and
+/// pushed individually onto `home_dir`, so `~/code/rust` yields native
+/// separators on Windows (`C:\Users\alice\code\rust`) as well as Unix
+/// (`/Users/alice/code/rust`), and `~//foo` cannot accidentally replace
+/// `home_dir` via `Path::join`.
+pub fn expand_home_path_with(path: &str, home_dir: Option<&Path>) -> PathBuf {
+    let Some(home) = home_dir else {
+        return PathBuf::from(path);
+    };
+    if path == "~" {
+        return home.to_path_buf();
+    }
+    let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix(r"~\")) else {
+        return PathBuf::from(path);
+    };
+    let mut expanded = home.to_path_buf();
+    for segment in rest.split(['/', '\\']) {
+        if !segment.is_empty() {
+            expanded.push(segment);
+        }
+    }
+    expanded
+}
+
 /// The data directory the desktop app exports as `CODEG_DATA_DIR` at the top
 /// of `run()`, before the logging init or anything else reads it: a preset
 /// `CODEG_DATA_DIR` (the operator's, or inherited from the codeg that launched
@@ -418,5 +453,68 @@ mod tests {
                 "rewrote a path that has no verbatim prefix: {path}"
             );
         }
+    }
+
+    #[test]
+    fn expands_home_tilde_prefixes_across_separators() {
+        let home = PathBuf::from("/Users/alice");
+        assert_eq!(expand_home_path_with("~", Some(&home)), home);
+        assert_eq!(expand_home_path_with("~/", Some(&home)), home);
+        assert_eq!(expand_home_path_with(r"~\", Some(&home)), home);
+
+        let expected = home.join("code").join("rust").join("codeg");
+        assert_eq!(
+            expand_home_path_with("~/code/rust/codeg", Some(&home)),
+            expected
+        );
+        assert_eq!(
+            expand_home_path_with(r"~\code\rust\codeg", Some(&home)),
+            expected
+        );
+        assert_eq!(
+            expand_home_path_with(r"~//code\rust//codeg/", Some(&home)),
+            expected,
+            "extra leading/trailing/mixed separators must stay under home"
+        );
+    }
+
+    #[test]
+    fn expands_tilde_with_windows_style_home_dir() {
+        let home = PathBuf::from(r"C:\Users\alice");
+        assert_eq!(expand_home_path_with("~", Some(&home)), home);
+        assert_eq!(
+            expand_home_path_with("~/code/rust/codeg", Some(&home)),
+            home.join("code").join("rust").join("codeg")
+        );
+        assert_eq!(
+            expand_home_path_with(r"~\code\rust\codeg", Some(&home)),
+            home.join("code").join("rust").join("codeg")
+        );
+    }
+
+    #[test]
+    fn leaves_non_home_tilde_and_other_paths_unchanged() {
+        let home = PathBuf::from("/Users/alice");
+        for path in [
+            "",
+            "~bob",
+            "~bob/code",
+            "$HOME/code",
+            r"%USERPROFILE%\code",
+            "/var/tmp",
+            r"C:\Projects\codeg",
+            "relative/path",
+        ] {
+            assert_eq!(
+                expand_home_path_with(path, Some(&home)),
+                PathBuf::from(path),
+                "unexpectedly modified path: {path}"
+            );
+        }
+        assert_eq!(
+            expand_home_path_with("~/code", None),
+            PathBuf::from("~/code"),
+            "when home_dir is unavailable, path must pass through unchanged"
+        );
     }
 }

@@ -48,7 +48,11 @@ import {
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
-import { parentFsPath } from "@/lib/path-utils"
+import {
+  expandTildeFsPath,
+  isTildeFsPath,
+  parentFsPath,
+} from "@/lib/path-utils"
 import type { DirectoryEntry } from "@/lib/types"
 
 /**
@@ -198,6 +202,24 @@ export const DirectoryBrowser = forwardRef<
   // late init) can't overwrite the destination of a newer one — the latest user
   // intent always wins.
   const navSeq = useRef(0)
+  // Per-session cached home directory for expanding `~` inputs against the
+  // target machine (local or remote). Cleared whenever the panel deactivates
+  // so switching remote connections never reuses a previous host's home dir.
+  const homeDirRef = useRef<string | null>(null)
+  const resolvePath = useCallback(async (rawPath: string): Promise<string> => {
+    const trimmed = rawPath.trim()
+    if (!isTildeFsPath(trimmed)) return trimmed
+    const gen = sessionGen.current
+    try {
+      const home = homeDirRef.current ?? (await getHomeDirectory())
+      if (gen === sessionGen.current) {
+        homeDirRef.current = home
+      }
+      return expandTildeFsPath(trimmed, home)
+    } catch {
+      return trimmed
+    }
+  }, [])
   // Latest committed value, mirrored synchronously so a confirm validation can
   // tell the selection moved (within the session) before its check resolved.
   const valueRef = useRef(value)
@@ -252,9 +274,17 @@ export const DirectoryBrowser = forwardRef<
   )
 
   const navigateTo = useCallback(
-    async (path: string) => {
+    async (rawPath: string) => {
       const gen = sessionGen.current
       const seq = (navSeq.current += 1)
+      const path = await resolvePath(rawPath)
+      if (
+        gen !== sessionGen.current ||
+        seq !== navSeq.current ||
+        !mountedRef.current
+      ) {
+        return
+      }
       const result = await loadEntries(path)
       // Discard if a newer navigation started, or the load outlived its session
       // (hide/show) or the panel itself, so the most recent navigation wins.
@@ -273,17 +303,19 @@ export const DirectoryBrowser = forwardRef<
         setNewFolder(null)
       }
     },
-    [loadEntries, onValueChange]
+    [loadEntries, onValueChange, resolvePath]
   )
 
   // Initialize when shown
   useEffect(() => {
     if (!active) {
       initialized.current = false
+      homeDirRef.current = null
       return
     }
     if (initialized.current) return
     initialized.current = true
+    homeDirRef.current = null
 
     const gen = sessionGen.current
     const seq = navSeq.current
@@ -301,7 +333,15 @@ export const DirectoryBrowser = forwardRef<
 
     const init = async () => {
       try {
-        const startPath = initialPath || (await getHomeDirectory())
+        let startPath: string
+        if (initialPath) {
+          startPath = await resolvePath(initialPath)
+        } else {
+          startPath = await getHomeDirectory()
+          if (gen === sessionGen.current) {
+            homeDirRef.current = startPath
+          }
+        }
         // Drop these writes if a hide/show superseded this init, or the user
         // already navigated somewhere else while the start dir was loading.
         if (gen !== sessionGen.current || seq !== navSeq.current) return
@@ -349,14 +389,16 @@ export const DirectoryBrowser = forwardRef<
     ref,
     () => ({
       confirm: async () => {
-        const path = value.trim()
-        if (!path || confirming) return null
+        const rawPath = value.trim()
+        if (!rawPath || confirming) return null
         // Validate the path is a real, readable directory before committing.
         // Visited dirs (clicked rows / navigated roots) are served from the
         // entries cache, so this is instant in the common case; a typed path is
         // verified here and leaves an inline error on failure.
         const gen = sessionGen.current
         setConfirming(true)
+        const path = await resolvePath(rawPath)
+        if (gen !== sessionGen.current) return null
         const result = await loadEntries(path)
         // A stale confirm from a previous session must not touch the new
         // session's state — not even its spinner — so bail before clearing.
@@ -364,24 +406,34 @@ export const DirectoryBrowser = forwardRef<
         setConfirming(false)
         // Within the session, still bail if the selection moved while
         // validating (e.g. the user picked another directory after pressing).
-        if (valueRef.current.trim() !== path) return null
-        return result !== null ? path : null
+        if (valueRef.current.trim() !== rawPath) return null
+        if (result !== null) {
+          if (path !== rawPath && mountedRef.current) {
+            onValueChange(path)
+          }
+          return path
+        }
+        return null
       },
     }),
-    [value, confirming, loadEntries]
+    [value, confirming, loadEntries, onValueChange, resolvePath]
   )
 
-  const handleNavigateUp = useCallback(() => {
-    const parent = parentFsPath(value.trim() || rootPath)
+  const handleNavigateUp = useCallback(async () => {
+    const gen = sessionGen.current
+    const current = await resolvePath(value.trim() || rootPath)
+    if (gen !== sessionGen.current || !mountedRef.current) return
+    const parent = parentFsPath(current)
     if (!parent) return
     navigateTo(parent)
-  }, [value, rootPath, navigateTo])
+  }, [value, rootPath, resolvePath, navigateTo])
 
   const handleGoHome = useCallback(async () => {
     const gen = sessionGen.current
     try {
       const home = await getHomeDirectory()
       if (gen !== sessionGen.current) return
+      homeDirRef.current = home
       navigateTo(home)
     } catch {
       if (gen !== sessionGen.current) return
