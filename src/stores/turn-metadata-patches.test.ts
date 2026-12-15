@@ -1262,6 +1262,37 @@ describe("computeTurnMetadataPatches — where a pairing cannot tell", () => {
     expect(named(patches)).toEqual([])
   })
 
+  it("names no prompt when equal repeat counts hide an unmatched copy", () => {
+    // [go₁, go₂, go₃, B] in the tab; codex dropped go₂ and another client
+    // sent go₄ after B: three "go" a side, but go₂ would pair with go₃.
+    const patches = computeTurnMetadataPatches({
+      localTurns: [
+        prompt("o-1", "go"),
+        live("l-1"),
+        prompt("o-2", "go"),
+        live("l-2"),
+        prompt("o-3", "go"),
+        live("l-3"),
+        prompt("o-4", "B"),
+        live("l-4"),
+      ],
+      parsedTurns: [
+        prompt("turn-1", "go", "uuid-1"),
+        asst({ id: "turn-2" }),
+        asst({ id: "turn-3" }),
+        prompt("turn-4", "go", "uuid-3"),
+        asst({ id: "turn-5" }),
+        prompt("turn-6", "B", "uuid-b"),
+        asst({ id: "turn-7" }),
+        prompt("turn-8", "go", "uuid-4"),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+      parseEndsWithAssistant: false,
+    })
+    expect(named(patches)).toEqual([])
+  })
+
   it("pairs no two prompts by position after the last match", () => {
     // [A, /usage, image-only] in the tab; on disk A, the image (no text) and
     // another client's prompt C with no reply yet. Two to two after A reads

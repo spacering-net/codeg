@@ -2394,7 +2394,7 @@ function systemTurnsPerRound(turns: readonly MessageTurn[]): number[] {
  * it still holds could stand in for them. A round that pairs with nothing
  * takes no reply's stats.
  *
- * A text the prompts repeat with a different count on each side makes the
+ * A repeated text with a copy that is not an anchor, on either side, makes the
  * whole pairing a guess — codex drops a prompt repeated within two minutes,
  * so which copy is on disk no text says — and then only the anchors pair, and
  * nothing is `proven`.
@@ -2442,17 +2442,23 @@ function pairRoundsFromStart(
     }
   }
 
-  const counts = (texts: readonly string[]) => {
-    const out = new Map<string, number>()
-    for (const text of texts) out.set(text, (out.get(text) ?? 0) + 1)
-    return out
-  }
-  const localCounts = counts(local)
-  const parsedCounts = counts(parsed)
-  const repeatsDisagree = [...localCounts, ...parsedCounts].some(
-    ([text, count]) =>
-      count > 1 && localCounts.get(text) !== parsedCounts.get(text)
-  )
+  // A repeated text pairs for certain only when every copy of it, on both
+  // sides, is an anchor.
+  const anchoredLocal = new Set(anchors.map(([i]) => i))
+  const anchoredParsed = new Set(anchors.map(([, j]) => j))
+  const repeated = (texts: readonly string[], text: string) =>
+    texts.indexOf(text) !== texts.lastIndexOf(text)
+  const unanchoredRepeat = (
+    texts: readonly string[],
+    anchored: ReadonlySet<number>
+  ) =>
+    texts.some(
+      (text, k) =>
+        !anchored.has(k) && (repeated(local, text) || repeated(parsed, text))
+    )
+  const repeatsDisagree =
+    unanchoredRepeat(local, anchoredLocal) ||
+    unanchoredRepeat(parsed, anchoredParsed)
 
   // Prompt k of the tab is local round k + 1; the same for the parse.
   const parsedRoundOf = new Array<number>(n + 1).fill(-1)
