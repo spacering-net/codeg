@@ -1,0 +1,185 @@
+// Remote access: the "Relay access" half of the Remote access settings page,
+// the status-bar entry and the approval dialog. Mirrors the Rust DTOs in
+// `src-tauri/src/relay/dto.rs` (serde camelCase). "Direct access" (the old
+// web service) keeps its own API in `@/lib/api` (`getWebServerStatus`, …).
+
+/** Limits a relay applies to this Host (`bps` 0 = unlimited). */
+export interface RelayLimits {
+  hosts: number
+  devices: number
+  conns: number
+  bps: number
+}
+
+export type RelayKind = "srn" | "own"
+
+/** `off`: disabled (or relay access as a whole is off). `connecting`:
+ *  dialing or logging in (also between retries). `online`: logged in.
+ *  `error`: stopped until the user acts (see `error.code`). `draining`: the
+ *  relay announced shutdown; reconnecting elsewhere. */
+export type RelayLinkState =
+  | "off"
+  | "connecting"
+  | "online"
+  | "error"
+  | "draining"
+
+/** Why a link is in `error` (or why the last attempt failed while it keeps
+ *  retrying in `connecting`). */
+export type RelayErrorCode =
+  /** SpaceRing: not signed in. */
+  | "srn_signed_out"
+  /** SpaceRing: signed in, but the login lacks the `relay:host` scope. */
+  | "srn_needs_scope"
+  /** SpaceRing: this computer was removed in the SpaceRing console. */
+  | "srn_host_removed"
+  /** SpaceRing: the account's host quota is used up. */
+  | "srn_host_limit"
+  /** SpaceRing: this computer is registered to another SpaceRing account. */
+  | "srn_host_taken"
+  /** Self-hosted: the relay rejected the access key. */
+  | "key_rejected"
+  /** The relay is not a codeg-relay or speaks another protocol version. */
+  | "not_a_relay"
+  /** TLS, DNS or connect failure (still retrying). */
+  | "unreachable"
+  /** Anything else (still retrying). */
+  | "other"
+
+export interface RelayLinkError {
+  code: RelayErrorCode
+  /** Untranslated detail for the tooltip/log; may be empty. */
+  message: string
+}
+
+export interface RelayLinkStatus {
+  /** `"srn"` for the hosted relay (one entry, even if SpaceRing lists
+   *  several regions), `"own-<n>"` for a self-hosted one. */
+  id: string
+  kind: RelayKind
+  name: string
+  /** Normalized relay origin (`https://relay.example.com`). For `srn`, the
+   *  relay currently in use, or `null` before the first token. */
+  url: string | null
+  enabled: boolean
+  state: RelayLinkState
+  error: RelayLinkError | null
+  limits: RelayLimits | null
+  /** SpaceRing tier (`"free"` / `"paid"`), `null` for self-hosted. */
+  tier: string | null
+  region: string | null
+  /** Whether this relay serves the Shell (can be a QR code origin). */
+  shell: boolean
+}
+
+/** The SpaceRing account as relay access sees it. */
+export interface RelaySrnAccount {
+  signedIn: boolean
+  /** Signed in, but the login predates the `relay:host` scope. */
+  needsScope: boolean
+  /** Display name of the signed-in account, if any. */
+  displayName: string | null
+}
+
+export interface RelayStatus {
+  /** Master switch for "Access through a relay". */
+  enabled: boolean
+  /** This Host's relay identity, `null` until first enabled. */
+  hostId: string | null
+  srn: RelaySrnAccount
+  /** The SpaceRing entry first (always present), then self-hosted relays in
+   *  list order. */
+  links: RelayLinkStatus[]
+  /** Self-hosted relays allowed at most. */
+  maxOwnRelays: number
+  /** Devices paired through a relay that are connected right now. */
+  onlineDevices: number
+  pairing: RelayPairing | null
+}
+
+export interface RelayPairingLink {
+  relayId: string
+  relayName: string
+  url: string
+}
+
+/** An armed pairing: the QR code and the alternatives. */
+export interface RelayPairing {
+  /** The link the QR code shows (first online relay with a Shell). */
+  link: string
+  /** The same secret opened through each other online Shell relay. */
+  alternatives: RelayPairingLink[]
+  /** Unix ms. A new secret is armed automatically after use or expiry
+   *  (status-changed fires). */
+  expiresAt: number
+}
+
+/** Why a device is not synced to a relay. */
+export interface RelayDeviceExclusion {
+  relayId: string
+  reason: "over_limit"
+}
+
+export interface RelayDevice {
+  id: number
+  name: string
+  /** User agent the device sent when it paired. */
+  userAgent: string
+  /** Unix ms. */
+  pairedAt: number
+  /** Unix ms, `null` if never seen since pairing. */
+  lastSeenAt: number | null
+  online: boolean
+  /** Relay of the live connection, `null` when offline. */
+  viaRelayId: string | null
+  /** Relay of the last accepted connection, `null` if never seen. */
+  lastRelayId: string | null
+  /** Relays this device is excluded from (per-relay device quota). */
+  excludedFrom: RelayDeviceExclusion[]
+}
+
+export interface RelayApprovalRequest {
+  id: string
+  deviceName: string
+  userAgent: string
+  relayId: string
+  relayName: string
+  /** Six-digit comparison code, shown on both sides. */
+  sas: string
+  /** Unix ms. */
+  expiresAt: number
+  /** No online relay has room for another device: approving is impossible
+   *  until a device is removed. */
+  noCapacity: boolean
+}
+
+/** What checking a self-hosted relay link found. */
+export type OwnRelayProblem =
+  | "invalid_link"
+  | "not_https"
+  | "unreachable"
+  | "certificate"
+  | "not_a_relay"
+  | "unsupported_version"
+  | "no_access_key_mode"
+  | "key_rejected"
+  | "duplicate"
+  | "too_many"
+
+/** Online browsers using direct access right now. */
+export interface DirectAccessClients {
+  online: number
+}
+
+/** Broadcast whenever anything in `RelayStatus` changes; carries nothing,
+ *  re-read the status. */
+export const RELAY_STATUS_CHANGED_EVENT = "relay://status-changed"
+/** Broadcast when the device list changes (pair, rename, remove, online). */
+export const RELAY_DEVICES_CHANGED_EVENT = "relay://devices-changed"
+/** Payload `RelayApprovalRequest`. */
+export const RELAY_APPROVAL_REQUESTED_EVENT = "relay://approval-requested"
+/** Payload `{ id: string }`: decided, timed out or the device left. */
+export const RELAY_APPROVAL_RESOLVED_EVENT = "relay://approval-resolved"
+/** Payload `DirectAccessClients`. */
+export const DIRECT_ACCESS_CLIENTS_CHANGED_EVENT =
+  "web-service://clients-changed"

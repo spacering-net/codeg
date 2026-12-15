@@ -12,12 +12,18 @@
  *     would reject the registration anyway, and Notification needs the same
  *     context),
  *   - never in development, where the served asset layout doesn't match the
- *     static export the policy is written for.
+ *     static export the policy is written for,
+ *   - never inside the relay Shell: the page's origin is the relay's, whose
+ *     scope belongs to the Shell's own worker (it carries every request of
+ *     this app through the tunnel). Registering ours would replace it. Nor is
+ *     the Shell's worker unregistered from here — nothing in this module
+ *     touches registrations it did not make.
  *
  * Everything is fire-and-forget: a failed registration has no visible
  * consequence and the next page load retries.
  */
 
+import { isRelayEmbedded } from "./relay/embedded"
 import { isDesktop } from "./transport"
 
 export const SERVICE_WORKER_PATH = "/sw.js"
@@ -51,6 +57,7 @@ export function serviceWorkerEligible(): boolean {
   if (!("serviceWorker" in navigator)) return false
   if (!window.isSecureContext) return false
   if (isDesktop()) return false
+  if (isRelayEmbedded()) return false
   if (process.env.NODE_ENV !== "production") return false
   return true
 }

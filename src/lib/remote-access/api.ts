@@ -1,0 +1,108 @@
+// Commands for relay access (Tauri command / `POST /api/<name>`). All of them
+// are refused with 403 when the caller itself came in through a relay.
+
+import { getTransport } from "@/lib/transport"
+
+import type {
+  DirectAccessClients,
+  RelayApprovalRequest,
+  RelayDevice,
+  RelayLinkStatus,
+  RelayPairing,
+  RelayStatus,
+} from "./types"
+
+export async function getRelayStatus(): Promise<RelayStatus> {
+  return getTransport().call("relay_get_status")
+}
+
+/** Master switch. Turning it on creates the relay identity if needed. */
+export async function setRelayEnabled(enabled: boolean): Promise<RelayStatus> {
+  return getTransport().call("relay_set_enabled", { enabled })
+}
+
+/** The SpaceRing hosted relay. Turning it on registers this computer with
+ *  SpaceRing when needed (errors: `srn_signed_out`, `srn_needs_scope`,
+ *  `srn_host_limit`, `srn_host_removed` as `AppCommandError` detail codes). */
+export async function setRelaySrnEnabled(
+  enabled: boolean
+): Promise<RelayStatus> {
+  return getTransport().call("relay_set_srn_enabled", { enabled })
+}
+
+/** Check a self-hosted relay link (`https://relay.example.com/#key=crk_…`)
+ *  and save it. Fails with an `AppCommandError` whose `detail` is an
+ *  `OwnRelayProblem`. */
+export async function addOwnRelay(params: {
+  link: string
+  name?: string | null
+}): Promise<RelayLinkStatus> {
+  return getTransport().call("relay_add_own", {
+    link: params.link,
+    name: params.name ?? null,
+  })
+}
+
+export async function updateOwnRelay(params: {
+  id: string
+  name?: string | null
+  enabled?: boolean | null
+}): Promise<RelayLinkStatus> {
+  return getTransport().call("relay_update_own", {
+    id: params.id,
+    name: params.name ?? null,
+    enabled: params.enabled ?? null,
+  })
+}
+
+export async function removeOwnRelay(id: string): Promise<void> {
+  return getTransport().call("relay_remove_own", { id })
+}
+
+/** Arm a pairing secret on every online relay (replacing any armed one). */
+export async function startRelayPairing(): Promise<RelayPairing> {
+  return getTransport().call("relay_start_pairing")
+}
+
+export async function cancelRelayPairing(): Promise<void> {
+  return getTransport().call("relay_cancel_pairing")
+}
+
+export async function listRelayDevices(): Promise<RelayDevice[]> {
+  return getTransport().call("relay_list_devices")
+}
+
+export async function renameRelayDevice(
+  id: number,
+  name: string
+): Promise<RelayDevice> {
+  return getTransport().call("relay_rename_device", { id, name })
+}
+
+/** Forget the device and drop its live connections at once. */
+export async function removeRelayDevice(id: number): Promise<void> {
+  return getTransport().call("relay_remove_device", { id })
+}
+
+export async function listRelayApprovals(): Promise<RelayApprovalRequest[]> {
+  return getTransport().call("relay_list_approvals")
+}
+
+export async function decideRelayApproval(
+  id: string,
+  allow: boolean
+): Promise<void> {
+  return getTransport().call("relay_decide_approval", { id, allow })
+}
+
+/** New host identity: every device must pair again; SpaceRing registers the
+ *  new identity on the next connect. */
+export async function resetRelayIdentity(): Promise<RelayStatus> {
+  return getTransport().call("relay_reset_identity")
+}
+
+/** Browsers connected through direct access right now (the old web
+ *  service's `/ws/events` sockets, relay tunnels excluded). */
+export async function getDirectAccessClients(): Promise<DirectAccessClients> {
+  return getTransport().call("web_service_online_clients")
+}

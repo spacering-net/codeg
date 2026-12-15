@@ -29,8 +29,8 @@ vi.mock("@/components/layout/status-bar-srn", () => ({
     <span data-testid="srn" data-compact={compact ? "true" : "false"} />
   ),
 }))
-vi.mock("@/components/layout/status-bar-web-service", () => ({
-  StatusBarWebService: () => <span data-testid="web-service" />,
+vi.mock("@/components/layout/status-bar-remote-access", () => ({
+  StatusBarRemoteAccess: () => <span data-testid="remote-access" />,
 }))
 
 import { StatusBar } from "./status-bar"
@@ -41,21 +41,21 @@ beforeEach(() => {
 
 describe("StatusBar", () => {
   /** "Narrow" is a viewport width, and a desktop window can be shrunk below
-   *  it: the web-service signal must not vanish with it. (The item itself
-   *  renders nothing outside the local desktop.) */
+   *  it: the remote-access signal must not vanish with it. (The item itself
+   *  renders nothing where remote access is not this window's.) */
   it.each([
     ["wide", false],
     ["narrow", true],
   ])("orders service items in the %s layout", (_label, mobile) => {
     viewport.mobile = mobile
     render(<StatusBar />)
-    expect(screen.getByTestId("web-service")).toBeInTheDocument()
+    expect(screen.getByTestId("remote-access")).toBeInTheDocument()
     expect(screen.getByTestId("mcp-service")).toBeInTheDocument()
     expect(
       screen
-        .getAllByTestId(/^(mcp|web)-service$/)
+        .getAllByTestId(/^(mcp-service|remote-access)$/)
         .map((element) => element.dataset.testid)
-    ).toEqual(["mcp-service", "web-service"])
+    ).toEqual(["mcp-service", "remote-access"])
   })
 
   /** The SRN entry holds the bar's leading corner — the sidebar's icon rail —

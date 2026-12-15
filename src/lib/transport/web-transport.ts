@@ -9,6 +9,8 @@ import type {
 } from "./types"
 import { buildCodegWebSocketProtocols } from "./ws-auth"
 import { parseJsonOrThrow } from "../json-parse-error"
+import { isRelayEmbedded } from "../relay/embedded"
+import { ShellWebSocket } from "../relay/shell-websocket"
 import {
   codegAuthHeaders,
   getCodegToken,
@@ -48,6 +50,35 @@ const WS_BACKOFF_MAX_MS = 32_000
 // unreachable (keep retrying). Bounded so a SYN black-hole (dead server still
 // completing the TCP handshake) can't hang the "Reconnect now" button.
 const HEALTH_PROBE_TIMEOUT_MS = 8_000
+// `WebSocket.OPEN`, without reaching for the global: the socket may be one the
+// relay Shell carries, and the value is fixed by the standard.
+const WS_OPEN = 1
+
+/**
+ * The part of a WebSocket this transport uses. A browser `WebSocket` is one;
+ * so is the relay Shell's `ShellWebSocket`, which stands in for it when the
+ * app runs inside the Shell.
+ */
+export interface TransportWebSocket {
+  readonly readyState: number
+  onopen: ((event: Event) => void) | null
+  onmessage: ((event: MessageEvent) => void) | null
+  onclose: ((event: CloseEvent) => void) | null
+  onerror: ((event: Event) => void) | null
+  send(data: string): void
+  close(code?: number, reason?: string): void
+}
+
+export type WebSocketFactory = (
+  url: string,
+  protocols: string[]
+) => TransportWebSocket
+
+/** A browser WebSocket, or the Shell's inside a relay Shell. */
+export const defaultWebSocketFactory: WebSocketFactory = (url, protocols) =>
+  isRelayEmbedded()
+    ? new ShellWebSocket(url, protocols)
+    : new WebSocket(url, protocols)
 
 // Connection health of the web transport, surfaced to React via
 // `subscribeConnection`/`getConnectionSnapshot` so a single global dialog can
@@ -69,7 +100,8 @@ interface WebEvent {
 const getToken = getCodegToken
 
 export class WebTransport implements Transport {
-  private ws: WebSocket | null = null
+  private ws: TransportWebSocket | null = null
+  private readonly createWebSocket: WebSocketFactory
   private handlers = new Map<string, Set<(payload: unknown) => void>>()
   private baseUrl: string
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -121,8 +153,12 @@ export class WebTransport implements Transport {
   private proxyDiscoveryAttempts = 0
   private proxyDiscoveryRefused = false
 
-  constructor(baseUrl: string) {
+  constructor(
+    baseUrl: string,
+    createWebSocket: WebSocketFactory = defaultWebSocketFactory
+  ) {
     this.baseUrl = baseUrl
+    this.createWebSocket = createWebSocket
     this.resetReady()
   }
 
@@ -427,7 +463,7 @@ export class WebTransport implements Transport {
   }
 
   private sendWsFrame(frame: object): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return false
     try {
       this.ws.send(JSON.stringify(frame))
       return true
@@ -451,8 +487,10 @@ export class WebTransport implements Transport {
     // moved on and corrupt the state machine / schedule a duplicate backoff.
     this.teardownWs()
 
+    // Inside the relay Shell only the path and query reach the Host; the
+    // origin is the relay's.
     const wsUrl = this.baseUrl.replace(/^http/, "ws") + "/ws/events"
-    this.ws = new WebSocket(wsUrl, buildCodegWebSocketProtocols(token))
+    this.ws = this.createWebSocket(wsUrl, buildCodegWebSocketProtocols(token))
 
     this.ws.onopen = () => {
       this.wsOpen = true

@@ -22,6 +22,7 @@ import { WebConnectionGuard } from "@/components/connection/web-connection-guard
 import { WebVersionNotice } from "@/components/connection/web-version-notice"
 import { WindowResizeGrips } from "@/components/layout/window-resize-grips"
 import { CloseRequestDialog } from "@/components/workspace/close-request-dialog"
+import { RemoteAccessApprovalHost } from "@/components/remote-access/approval-host"
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -123,6 +124,10 @@ export default async function RootLayout({
                     (/workspace, /login, the redirecting /) must be able to
                     answer a close press. */}
               <CloseRequestDialog />
+              {/* Pairing approvals for remote access, over any workspace or
+                  settings window; self-gated to those routes and to windows
+                  that manage remote access. */}
+              <RemoteAccessApprovalHost />
               {children}
             </AppearanceProvider>
           </ThemeProvider>

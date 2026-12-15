@@ -55,7 +55,8 @@
       "version_control": "Versionskontrolle",
       "system": "Systemeinstellungen",
       "chat_channels": "Chat-Kanäle",
-      "web_service": "Webdienst",
+      "account": "SpaceRing-Konto",
+      "remote_access": "Fernzugriff",
       "model_providers": "Modellanbieter",
       "experts": "Experten",
       "science": "Wissenschaft",
@@ -2058,7 +2059,7 @@
     "tokenPlaceholder": "Zugriffstoken",
     "connect": "Verbinden",
     "connecting": "Verbinde...",
-    "helpText": "Das Token findest du in der Desktop-App unter Einstellungen → Webdienst",
+    "helpText": "Das Token findest du in der Desktop-App unter Einstellungen → Fernzugriff → Direktzugriff",
     "invalidToken": "Ungültiges Token. Bitte überprüfe es und versuche es erneut.",
     "connectionFailed": "Verbindung fehlgeschlagen (HTTP {status})",
     "networkError": "Verbindung zum Server nicht möglich"
@@ -2723,23 +2724,42 @@
         "openSettings": "Alle Einstellungen öffnen",
         "refresh": "Aktualisieren"
       },
-      "webService": {
-        "title": "Webdienst",
-        "start": "Webdienst starten",
-        "stop": "Webdienst beenden",
+      "remoteAccess": {
+        "title": "Fernzugriff",
+        "tooltipOff": "aus",
+        "tooltipDirectOn": "Direktzugriff an",
+        "tooltipDirectOff": "Direktzugriff aus",
+        "tooltipRelayOnline": "Relay online",
+        "tooltipRelayDown": "Relay nicht verbunden",
+        "tooltipRelayOff": "Relay aus",
+        "tooltipDevices": "{count, plural, one {# Gerät} other {# Geräte}} in Verwendung",
+        "tooltipProblem": "braucht Aufmerksamkeit",
+        "badgeOnline": "Erreichbar",
+        "badgeWarning": "Braucht Aufmerksamkeit",
+        "badgeIdle": "Aus",
+        "direct": "Direktzugriff",
+        "relay": "Zugriff über Relay",
+        "directServer": "Du nutzt ihn gerade",
+        "off": "Aus",
+        "localOnly": "(nur dieser Computer)",
+        "portInUse": "Port {port} ist belegt",
+        "startFailed": "Start fehlgeschlagen",
+        "noRelay": "Kein Relay verfügbar",
+        "srnSignIn": "{name} braucht eine Anmeldung",
+        "srnScope": "{name} muss erneut autorisiert werden",
+        "inUse": "Wird aus der Ferne genutzt",
+        "noDevices": "Keine Geräte in Verwendung",
+        "viaRelay": "über {relay}",
+        "browsers": "{count, plural, one {# Browser} other {# Browser}}",
+        "connect": "Gerät verbinden",
+        "settings": "Einstellungen",
+        "confirmDescription": "Der Direktzugriff lauscht auf {address}. Jedes Gerät in deinem Netzwerk kann dann mit dem Zugriffstoken auf Codeg zugreifen – einschließlich Terminals und Agenten.",
+        "stopFailed": "Direktzugriff konnte nicht gestoppt werden",
+        "relayToggleFailed": "Zugriff über Relay konnte nicht umgeschaltet werden: {message}",
         "cancel": "Abbrechen",
         "confirmStart": "Starten",
         "confirmTitle": "Codeg für dein Netzwerk öffnen?",
-        "confirmDescription": "Der Webdienst lauscht auf {address}. Jedes Gerät in deinem Netzwerk kann dann mit dem Zugriffstoken auf Codeg zugreifen – einschließlich Terminals und Agenten.",
-        "tooltipNetwork": "Webdienst · lauscht auf {address} (aus deinem Netzwerk erreichbar)",
-        "tooltipLocal": "Webdienst · lauscht auf {address} (nur dieser Computer)",
-        "tooltipStopped": "Webdienst · beendet",
-        "hintNetwork": "Lauscht auf {address}. Geräte in deinem Netzwerk können Codeg mit dem Zugriffstoken öffnen.",
-        "hintLocal": "Lauscht auf {address}. Nur dieser Computer kann darauf zugreifen.",
-        "hintStoppedNetwork": "Beendet. Nach dem Start lauscht er auf {address}, aus deinem Netzwerk erreichbar.",
-        "hintStoppedLocal": "Beendet. Nach dem Start lauscht er auf {address}, nur dieser Computer.",
-        "copyAddress": "Adresse kopieren",
-        "openSettings": "Webdienst-Einstellungen öffnen"
+        "copyAddress": "Adresse kopieren"
       }
     },
     "auxPanel": {
@@ -3782,7 +3802,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> blendet das rechte Panel ein – mit den geänderten Dateien und Git-Änderungen dieser Sitzung.",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> öffnet das eingebaute Terminal, <shortcut>{toggleSidebar}</shortcut> schaltet die Seitenleiste um.",
           "customShortcuts": "Alle Tastenkürzel lassen sich unter Einstellungen → Tastenkürzel frei belegen.",
-          "webService": "Aktiviere Einstellungen → Webdienst, damit Teammitglieder dasselbe codeg im Browser nutzen können.",
+          "remoteAccess": "Schalte Einstellungen → Fernzugriff ein, um das codeg dieses Computers vom Handy oder einem anderen Computer aus zu nutzen.",
           "fusionMode": "Öffne eine Datei oder ein Diff, um es automatisch neben der Konversation zu sehen.",
           "quickMessages": "Klicke auf die +-Schaltfläche neben der Eingabe und wähle Schnellnachrichten, um ein gespeichertes Snippet einzufügen (verwaltbar unter Einstellungen → Schnellnachrichten).",
           "experts": "Die +-Schaltfläche hat ein Menü Expertenfähigkeiten – lade Rollen wie Debugging oder Planung mit einem Klick.",
@@ -4688,49 +4708,284 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "Das Umschalten ändert nur die hier angezeigte und geöffnete Adresse – der Dienst lauscht auf allen Schnittstellen und bleibt unter jeder Adresse erreichbar.",
-    "sectionTitle": "Webdienst",
-    "sectionDescription": "Aktivieren Sie den Fernzugriff auf Codeg über den Browser",
-    "port": "Port",
-    "status": "Status",
-    "autoStart": "Automatisch starten",
-    "autoStartHint": "Webdienst beim Start von Codeg starten",
     "running": "Läuft",
     "stopped": "Gestoppt",
     "processing": "Verarbeitung...",
-    "start": "Starten",
-    "stop": "Stoppen",
     "startFailed": "Start fehlgeschlagen",
     "stopFailed": "Stopp fehlgeschlagen",
-    "saveConfigFailed": "Webdienst-Einstellungen konnten nicht gespeichert werden",
-    "open": "Öffnen",
-    "hide": "Ausblenden",
-    "show": "Einblenden",
-    "copy": "Kopieren",
-    "qrcode": "QR-Code",
-    "qrcodeTitle": "Zum Öffnen scannen",
-    "qrcodeHint": "Scanne mit deinem Handy, um Codeg im Browser zu öffnen",
-    "addressLabel": "Zugriffsadresse",
-    "tokenLabel": "Zugriffstoken",
-    "tokenHint": "Geben Sie dieses Token beim ersten Zugriff auf den Web-Client ein",
-    "tokenPlaceholder": "Leer lassen für automatische Generierung",
-    "regenerate": "Neu generieren",
-    "stalePortOccupiedTitle": "Port {port} wird von einem anderen Prozess belegt",
-    "stalePortUnknownTitle": "Status von Port {port} unklar",
-    "stalePortHint": "Codeg kann sich nicht binden, bis der Port freigegeben ist. Ändere den Port oben oder beende den Prozess, der ihn hält.",
     "errors": {
-      "alreadyRunning": "Der Web-Dienst läuft bereits",
+      "alreadyRunning": "Der Direktzugriff läuft bereits",
       "invalidAddress": "Host- oder Portformat ungültig",
       "portInUse": "Port {port} wird bereits verwendet. Beenden Sie den Prozess oder wählen Sie einen anderen Port.",
       "permissionDenied": "Zugriff verweigert. Verwenden Sie einen Port über 1024 oder starten Sie mit höheren Rechten.",
       "addressUnavailable": "Die Adresse ist auf diesem Computer nicht verfügbar",
       "bindFailed": "Adresse konnte nicht gebunden werden"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "Fernzugriff",
+    "description": "Nutze das Codeg auf diesem Computer vom Handy oder einem anderen Computer aus. Schalte eine der beiden Methoden unten ein – oder beide.",
+    "listSeparator": ", ",
+    "manageOnComputer": {
+      "title": "Auf dem Computer verwalten",
+      "embedded": "Du greifst über ein Relay auf diesen Computer zu. Um Zugriffsmethoden ein- oder auszuschalten oder Geräte zu koppeln oder zu entfernen, nutze Codeg auf dem Computer selbst.",
+      "elsewhere": "Dieses Fenster ist mit einem anderen Host verbunden. Verwalte dessen Fernzugriff auf diesem Host."
     },
-    "bindHost": "Lauschen auf",
-    "bindHostAll": "Alle Schnittstellen (0.0.0.0)",
-    "bindHostLocal": "Nur dieser Computer (127.0.0.1)",
-    "bindHostAllHint": "Geräte in deinem lokalen Netzwerk erreichen den Dienst mit dem Zugriffstoken.",
-    "bindHostLocalHint": "Nur dieser Computer erreicht den Dienst – etwa hinter einem Reverse-Proxy oder Tailscale Serve."
+    "overview": {
+      "reachable": "{channels, plural, one {Über # Weg erreichbar} other {Über # Wege erreichbar}} · {devices, plural, one {# Gerät online} other {# Geräte online}}",
+      "unreachable": "Andere Geräte können diesen Computer gerade nicht erreichen",
+      "noMethodHint": "Schalte unten mindestens eine Zugriffsmethode ein.",
+      "connect": "Gerät verbinden",
+      "connectDisabledReason": "Schalte zuerst eine Zugriffsmethode ein",
+      "directPortBusy": "Direktzugriff · Port belegt",
+      "needsSignIn": "{name} · Anmeldung nötig",
+      "needsScope": "{name} · erneute Autorisierung nötig",
+      "withDetail": "{name} · {detail}"
+    },
+    "methods": {
+      "title": "Zugriffsmethoden",
+      "servedHint": "Servermodus: Direktzugriff ist immer an"
+    },
+    "direct": {
+      "title": "Direktzugriff",
+      "description": "Öffne das Codeg auf diesem Computer direkt – im selben Netzwerk oder über deine eigene Domain bzw. einen Reverse Proxy (früher „Webdienst“).",
+      "tagLan": "Dasselbe WLAN / lokales Netzwerk",
+      "tagDomain": "Eigene Domain, Reverse Proxy, Tailscale",
+      "tagToken": "Zugang mit dem Zugriffstoken",
+      "switchLabel": "Direktzugriff",
+      "running": "Läuft",
+      "notRunning": "Läuft nicht",
+      "viaThis": "Du nutzt ihn gerade",
+      "tokenLabel": "Zugriffstoken",
+      "copyToken": "Zugriffstoken kopieren",
+      "tokenShared": "Alle Browser mit Direktzugriff teilen sich dieses eine Token; wird es neu generiert, müssen alle das neue eingeben.",
+      "lockedWhileRunning": "Schalte den Direktzugriff aus, um dies zu ändern.",
+      "autoStart": "Mit Codeg starten",
+      "autoStartHint": "Direktzugriff bei jedem Start von Codeg einschalten",
+      "listen": "Lauscht auf",
+      "listenServerHint": "Wird durch die Starteinstellungen des Servers festgelegt (CODEG_PORT / CODEG_HOST).",
+      "saveConfigFailed": "Einstellungen für den Direktzugriff konnten nicht gespeichert werden",
+      "stopFailed": "Direktzugriff konnte nicht ausgeschaltet werden",
+      "confirmTitle": "Codeg für das lokale Netzwerk öffnen?",
+      "confirmDescription": "Der Direktzugriff lauscht auf {address}. Jedes Gerät im selben Netzwerk kann mit dem Zugriffstoken auf Codeg zugreifen, einschließlich Terminals und Agenten.",
+      "confirmStart": "Einschalten",
+      "cancel": "Abbrechen",
+      "addressLabel": "Zugriffsadresse",
+      "addressSwitchHint": "Das Umschalten ändert nur die hier angezeigte und geöffnete Adresse – der Dienst lauscht auf allen Schnittstellen und bleibt unter jeder Adresse erreichbar.",
+      "copy": "Kopieren",
+      "qrcode": "QR-Code",
+      "qrcodeTitle": "Zum Öffnen scannen",
+      "qrcodeHint": "Scanne mit deinem Handy, um Codeg im Browser zu öffnen",
+      "open": "Öffnen",
+      "hide": "Ausblenden",
+      "show": "Einblenden",
+      "regenerate": "Neu generieren",
+      "tokenPlaceholder": "Leer lassen für automatische Generierung",
+      "port": "Port",
+      "stalePortOccupiedTitle": "Port {port} wird von einem anderen Prozess belegt",
+      "stalePortUnknownTitle": "Status von Port {port} unklar",
+      "stalePortHint": "Codeg kann sich nicht binden, bis der Port freigegeben ist. Ändere den Port oben oder beende den Prozess, der ihn hält.",
+      "bindHost": "Lauschen auf",
+      "bindHostAll": "Alle Schnittstellen (0.0.0.0)",
+      "bindHostLocal": "Nur dieser Computer (127.0.0.1)",
+      "bindHostAllHint": "Geräte in deinem lokalen Netzwerk erreichen den Dienst mit dem Zugriffstoken.",
+      "bindHostLocalHint": "Nur dieser Computer erreicht den Dienst – etwa hinter einem Reverse-Proxy oder Tailscale Serve."
+    },
+    "relay": {
+      "title": "Zugriff über Relay",
+      "description": "Dieser Computer verbindet sich von sich aus mit einem Relay, hier wird also kein Port geöffnet. Kopple ein Handy durch Scannen eines Codes und bestätige auf diesem Computer.",
+      "tagAnyNetwork": "Beliebiges Netzwerk, z. B. dein Handy unterwegs",
+      "tagE2ee": "Ende-zu-Ende-verschlüsselt; das Relay sieht nichts",
+      "tagPerDevice": "Jedes Gerät einzeln gekoppelt, jederzeit entfernbar",
+      "switchLabel": "Zugriff über Relay",
+      "online": "Online",
+      "notConnected": "Nicht verbunden",
+      "unavailable": "Der Relay-Status konnte nicht gelesen werden.",
+      "multiHint": "Sind mehrere Relays an, nutzen Geräte das, welches sich zuerst verbindet; macht eines Probleme, geht es trotzdem weiter.",
+      "hosted": {
+        "title": "Gehostetes Relay",
+        "hint": "Von SpaceRing bereitgestellt – einfach anmelden",
+        "name": "Gehostetes SpaceRing-Relay",
+        "shortName": "SpaceRing-Relay",
+        "recommended": "Empfohlen",
+        "switchLabel": "SpaceRing-Relay",
+        "signedOut": "Melde dich bei deinem SpaceRing-Konto an, um es zu nutzen",
+        "signIn": "Bei SpaceRing anmelden",
+        "needsScope": "Angemeldet als {name}, aber noch nicht für das Relay autorisiert",
+        "needsScopeAnonymous": "Angemeldet, aber noch nicht für das Relay autorisiert",
+        "reauthorize": "Erneut autorisieren",
+        "off": "Aus",
+        "tierFree": "Kostenlos",
+        "tierPaid": "Bezahlt",
+        "tierLimits": "{tier}: {hosts, plural, one {# Computer} other {# Computer}}, je {devices, plural, one {# Gerät} other {# Geräte}}"
+      },
+      "own": {
+        "title": "Selbst gehostete Relays",
+        "count": "({count}/{max})",
+        "add": "Relay hinzufügen",
+        "empty": "Läuft auf deinem eigenen Server; deine Daten gehen nur über deine Rechner.",
+        "pasteLabel": "Relay-Link einfügen",
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "check": "Prüfen und hinzufügen",
+        "checking": "Wird geprüft: ob es ein codeg-relay ist, Protokollversion, Zugriffsschlüssel…",
+        "linkHint": "Das Relay gibt diesen Link beim ersten Start aus.",
+        "deployLink": "Noch kein Relay? Mit einem einzigen Docker-Befehl bereitstellen →",
+        "cancel": "Abbrechen",
+        "rename": "Umbenennen",
+        "remove": "Löschen",
+        "switchLabel": "{name} verwenden",
+        "added": "{name} hinzugefügt",
+        "problems": {
+          "invalid_link": "Das ist kein Relay-Link. Füge den vollständigen Link ein, den das Relay beim Start ausgegeben hat (mit #key=…).",
+          "not_https": "Ein selbst gehostetes Relay muss eine https://-Adresse verwenden.",
+          "unreachable": "Diese Adresse ist nicht erreichbar. Prüfe, ob das Relay läuft und von diesem Computer aus erreichbar ist.",
+          "certificate": "Dem Zertifikat des Relays wird nicht vertraut. Ein selbst gehostetes Relay braucht ein Zertifikat, dem Browser vertrauen.",
+          "not_a_relay": "Diese Adresse ist kein codeg-relay.",
+          "unsupported_version": "Dieses Relay spricht eine Protokollversion, die dieses Codeg nicht unterstützt. Aktualisiere das Relay oder Codeg.",
+          "no_access_key_mode": "Dieses Relay akzeptiert keine Zugriffsschlüssel und kann daher nicht als selbst gehostetes Relay hinzugefügt werden.",
+          "key_rejected": "Das Relay hat den Zugriffsschlüssel abgelehnt. Kopiere den ausgegebenen Link erneut.",
+          "duplicate": "Dieses Relay wurde bereits hinzugefügt.",
+          "too_many": "Du kannst höchstens {max} selbst gehostete Relays hinzufügen."
+        }
+      },
+      "linkState": {
+        "off": "Aus",
+        "connecting": "Verbinde…",
+        "online": "Online",
+        "draining": "Relay fährt herunter, wechsle…"
+      },
+      "linkError": {
+        "srn_signed_out": "Anmeldung bei SpaceRing nötig",
+        "srn_needs_scope": "SpaceRing muss für das Relay erneut autorisiert werden",
+        "srn_host_removed": "Dieser Computer wurde in der SpaceRing-Konsole entfernt; aus- und wieder einschalten, um ihn erneut zu registrieren",
+        "srn_host_limit": "Dein SpaceRing-Tarif hat keinen Platz für einen weiteren Computer",
+        "srn_host_taken": "Dieser Computer ist bei einem anderen SpaceRing-Konto registriert",
+        "key_rejected": "Zugriffsschlüssel abgelehnt; füge den Relay-Link erneut ein",
+        "not_a_relay": "Kein codeg-relay oder eine inkompatible Version",
+        "unreachable": "Relay nicht erreichbar; neuer Versuch…",
+        "other": "Verbindungsproblem; neuer Versuch…"
+      },
+      "advanced": {
+        "title": "Erweitert",
+        "identity": "Fernzugriffs-Identität",
+        "identityHint": "Gekoppelte Geräte erkennen diesen Computer daran. Setze sie zurück, wenn du vermutest, dass sie offengelegt wurde: Alle gekoppelten Geräte müssen sich dann neu koppeln.",
+        "reset": "Identität zurücksetzen",
+        "resetTitle": "Fernzugriffs-Identität zurücksetzen?",
+        "resetDescription": "Alle per QR-Code gekoppelten Geräte werden getrennt und müssen neu gekoppelt werden. Der Direktzugriff ist nicht betroffen.",
+        "resetConfirm": "Zurücksetzen",
+        "resetDone": "Fernzugriffs-Identität zurückgesetzt"
+      }
+    },
+    "devices": {
+      "title": "Geräte",
+      "hint": "Wer diesen Computer erreichen kann",
+      "paired": {
+        "title": "Per QR-Code gekoppelt · über Relay",
+        "emptyOn": "Noch keine gekoppelten Geräte. Klicke auf „Gerät verbinden“, um eines per Code zu koppeln.",
+        "emptyOff": "Schalte den Zugriff über Relay ein, um ein Handy oder einen anderen Computer per Code zu koppeln.",
+        "online": "Online",
+        "onlineVia": "Online · über {relay}",
+        "lastSeen": "Zuletzt online {time}",
+        "lastSeenVia": "Zuletzt online {time} · über {relay}",
+        "neverSeen": "Noch nicht verbunden",
+        "pairedAt": "gekoppelt am {date}",
+        "rename": "Umbenennen",
+        "remove": "Entfernen",
+        "onlyVia": "Nur über {relays}: über dem Gerätelimit von {excluded}",
+        "noRelayRoom": "Über dem Gerätelimit von {excluded}; derzeit keine Verbindung möglich"
+      },
+      "direct": {
+        "title": "Browser mit Direktzugriff",
+        "count": "{count, plural, one {# Browser gerade mit Direktzugriff} other {# Browser gerade mit Direktzugriff}}",
+        "countUnknown": "Die Browser mit Direktzugriff konnten nicht gezählt werden",
+        "explain": "Diese Browser teilen sich das Zugriffstoken und lassen sich nicht einzeln verwalten; um einen auszusperren, generiere das Token neu.",
+        "explainServed": "Diese Browser teilen sich das Zugriffstoken und lassen sich nicht einzeln verwalten. Das Token wird beim Start des Servers festgelegt (CODEG_TOKEN).",
+        "regenerate": "Token neu generieren"
+      }
+    },
+    "dialogs": {
+      "cancel": "Abbrechen",
+      "rename": {
+        "deviceTitle": "Gerät umbenennen",
+        "relayTitle": "Relay umbenennen",
+        "label": "Name",
+        "save": "Speichern"
+      },
+      "removeDevice": {
+        "title": "„{name}“ entfernen?",
+        "description": "Es wird sofort getrennt und muss per QR-Code neu gekoppelt werden, um wieder hineinzukommen.",
+        "confirm": "Entfernen"
+      },
+      "removeRelay": {
+        "title": "Relay „{name}“ löschen?",
+        "description": "Geräte verbinden sich nicht mehr darüber; Geräte, die ein anderes Relay nutzen können, funktionieren weiter.",
+        "confirm": "Löschen"
+      },
+      "rotateToken": {
+        "title": "Zugriffstoken neu generieren?",
+        "description": "Alle Browser mit Direktzugriff werden sofort getrennt und müssen das neue Token eingeben. Per QR-Code gekoppelte Geräte sind nicht betroffen.",
+        "confirm": "Neu generieren"
+      }
+    },
+    "errors": {
+      "generic": "Etwas ist schiefgelaufen: {message}"
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "Gerät verbinden",
+      "description": "Wähle, wie das Gerät diesen Computer erreicht.",
+      "tabRelay": "Beliebiges Netzwerk (zum Koppeln scannen)",
+      "tabDirect": "Direktzugriff",
+      "tabOff": "aus",
+      "loading": "Wird geladen…",
+      "relayOff": "Schalte zuerst den Zugriff über Relay ein, mit mindestens einem Relay online.",
+      "relayNoneOnline": "Der Zugriff über Relay ist an, aber gerade ist kein Relay online.",
+      "relayUnavailable": "Der Relay-Status konnte nicht gelesen werden.",
+      "enableRelay": "Zugriff über Relay einschalten",
+      "openSettings": "Einstellungen öffnen",
+      "generating": "QR-Code wird erstellt…",
+      "pairingFailed": "Kopplungscode konnte nicht erstellt werden: {message}",
+      "retry": "Erneut versuchen",
+      "relaySteps": {
+        "scan": "Scanne den QR-Code mit der Handykamera",
+        "approve": "Prüfe den Code auf diesem Computer und klicke auf Zulassen",
+        "done": "Fertig – künftig einfach auf dem Handy öffnen"
+      },
+      "expiresIn": "Läuft in {time} ab · koppelt ein Gerät",
+      "expired": "QR-Code abgelaufen",
+      "regenerate": "Neu generieren",
+      "copyLink": "Link kopieren",
+      "copied": "Kopiert",
+      "openVia": "Über ein anderes Relay öffnen:",
+      "directOff": "Schalte zuerst den Direktzugriff ein.",
+      "directSteps": {
+        "network": "Verbinde das Handy mit demselben WLAN wie diesen Computer",
+        "networkServer": "Stelle sicher, dass das Handy diese Adresse erreicht (dasselbe Netzwerk oder deine eigene Domain)",
+        "open": "Scannen, um <code>{address}</code> zu öffnen",
+        "token": "Beim ersten Mal das Zugriffstoken eingeben"
+      },
+      "address": "Adresse:",
+      "copyAddress": "Adresse kopieren",
+      "copyToken": "Zugriffstoken kopieren",
+      "directShared": "Der Direktzugriff braucht keine Kopplung, aber alle Geräte teilen sich ein Token, und er funktioniert nicht mehr, sobald das Gerät dieses Netzwerk verlässt (außer du richtest eine eigene Domain ein).",
+      "directLoopback": "Der Direktzugriff lauscht nur auf diesem Computer ({address}), andere Geräte erreichen ihn also nicht. Stelle die Lauschadresse in den Einstellungen auf alle Netzwerkschnittstellen um."
+    },
+    "approval": {
+      "title": "Ein neues Gerät möchte zugreifen",
+      "description": "<strong>{device}</strong> möchte Codeg auf diesem Computer über {relay} nutzen",
+      "codeLabel": "Prüfcode",
+      "checkCode": "Prüfe, ob das Gerät dieselben Ziffern zeigt. Wenn du das nicht bist, klicke auf Ablehnen.",
+      "permission": "Nach der Freigabe kann dieses Gerät Codeg nutzen, als säßest du an diesem Computer (Code lesen und ändern, Agenten ausführen). Du kannst es jederzeit unter Geräte entfernen.",
+      "noCapacity": "Die Relays haben keinen Platz für ein weiteres Gerät, daher kann es gerade nicht zugelassen werden. Entferne unter Geräte ein nicht mehr genutztes Gerät und scanne dann erneut.",
+      "manageDevices": "Geräte verwalten",
+      "autoDeny": "Wird in {time} automatisch abgelehnt",
+      "queued": "{count, plural, one {# weitere Anfrage} other {# weitere Anfragen}}",
+      "deny": "Ablehnen",
+      "allow": "Zulassen",
+      "decideFailed": "Antwort konnte nicht gesendet werden: {message}"
+    }
   },
   "DirectoryBrowser": {
     "title": "Verzeichnis durchsuchen",
@@ -5764,7 +6019,12 @@
     "goToLogin": "Zur Anmeldung",
     "versionChangedTitle": "Auf dem Server läuft jetzt Codeg {version}",
     "versionChangedDescription": "Diese Seite läuft noch mit {version}. Lade sie neu, um die Version des Servers zu verwenden.",
-    "reloadPage": "Neu laden"
+    "reloadPage": "Neu laden",
+    "relayRefusedTitle": "Verbindung abgelehnt",
+    "relayRefusedDescription": "Codeg auf dem Computer hat dieses Gerät abgelehnt. Lade neu, um dich erneut zu verbinden; wird es weiter abgelehnt, verbinde dieses Gerät vom Computer aus erneut."
+  },
+  "RelayApp": {
+    "uploadTooLarge": "Beim Zugriff über Relay können keine Dateien über 512 MB hochgeladen werden."
   },
   "LiveFeedback": {
     "placeholder": "Sende {agent} eine Notiz, während er arbeitet…",
@@ -7635,7 +7895,8 @@
     "autoWebhook": "Bei Webhook-Ereignissen scannen",
     "autoWebhookHint": "Scannt, sobald die Forge meldet, dass sich ein Issue oder Pull-Request geändert hat.",
     "autoWebhookUrl": "Payload-URL",
-    "autoWebhookUrlUnavailable": "Die Desktop-App empfängt Webhooks nur, solange ihr Webdienst läuft – starte ihn unter Einstellungen → Webdienst.",
+    "autoWebhookUrlUnavailable": "Die Desktop-App empfängt Webhooks nur, solange der Direktzugriff an ist – schalte ihn unter Einstellungen → Fernzugriff ein.",
+    "autoWebhookUrlRelay": "Beim Zugriff über Relay kann diese Seite keine Adresse nennen, an die eine Code-Plattform Webhooks zustellen könnte. Kopiere sie in Codeg auf dem Computer selbst.",
     "autoWebhookSecret": "Secret",
     "autoWebhookSecretPending": "Beim Speichern wird ein Secret erzeugt.",
     "autoWebhookShowSecret": "Secret anzeigen",
@@ -13658,12 +13919,50 @@
       "invalidCallback": "Die Anmeldung kam unvollständig zurück. Beginne von vorn.",
       "sessionUnreadable": "Der Server konnte deine Anmeldung nicht lesen. Melde dich neu an.",
       "keyUnavailable": "Der Server konnte seinen Anmeldeschlüssel nicht öffnen.",
-      "storage": "Die Datenbank des Servers hat nicht geantwortet."
+      "storage": "Die Datenbank des Servers hat nicht geantwortet.",
+      "signInOnComputer": "Melde dich auf dem Computer, auf dem dieses Codeg läuft, bei SpaceRing an."
     },
     "errorsPlain": {
       "rateLimited": "SRN hat Codeg gebeten, vor einem neuen Versuch zu warten.",
       "server": "SRN hat mit einem Fehler geantwortet."
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "SpaceRing-Konto",
+    "description": "Das SpaceRing-Konto, das dieses Codeg für Dienste von SpaceRing nutzt, etwa das gehostete Relay für den Fernzugriff.",
+    "loading": "Anmeldung wird gelesen…",
+    "unreadable": "Die gespeicherte Anmeldung kann nicht gelesen werden",
+    "signedOut": "Nicht angemeldet",
+    "signedOutHint": "Melde dich an, um das SpaceRing-Relay für den Fernzugriff zu nutzen.",
+    "pendingDesktop": "Im Browser fortfahren",
+    "pendingBrowser": "Im SpaceRing-Tab fortfahren",
+    "completing": "Anmeldung wird abgeschlossen…",
+    "srn": "SpaceRing-Nr. {srn}",
+    "needsScope": "Diese Anmeldung erlaubt das Relay noch nicht. Autorisiere erneut, um das SpaceRing-Relay zu nutzen.",
+    "unconfirmed": "Online nicht bestätigt; weiterhin angemeldet. {problem}",
+    "actions": {
+      "signIn": "Bei SpaceRing anmelden",
+      "reauthorize": "Erneut autorisieren",
+      "openAgain": "Anmeldeseite erneut öffnen",
+      "cancel": "Anmeldung abbrechen",
+      "checkAgain": "Erneut prüfen",
+      "signOut": "Abmelden",
+      "tryAgain": "Erneut versuchen"
+    },
+    "manageOnComputer": {
+      "title": "Auf dem Computer verwalten",
+      "text": "Das SpaceRing-Konto dieses Codeg lässt sich nur über eine direkte Verbindung ändern, etwa mit Codeg auf dem Computer selbst."
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "SpaceRing-Anmeldung",
+    "working": "Anmeldung wird abgeschlossen…",
+    "success": "Angemeldet als {name}",
+    "successHint": "Du kannst diesen Tab schließen.",
+    "declined": "Die Anmeldung wurde abgelehnt.",
+    "invalid": "Dieser Anmeldelink ist unvollständig oder wurde bereits verwendet. Beginne in den Einstellungen von vorn.",
+    "failed": "Die Anmeldung konnte nicht abgeschlossen werden.",
+    "backToSettings": "Zurück zu den Einstellungen"
   },
   "UsageLimits": {
     "tabLimits": "Limits",
@@ -14561,7 +14860,6 @@
         "usage": "Gib /codeg-extension-authoring gefolgt davon ein, was die Erweiterung tun soll, zum Beispiel /codeg-extension-authoring ein Statusleisten-Element, das die heute blockierten Befehle zählt. In Codex verwendest du $codeg-extension-authoring. Der Agent prüft seine Arbeit mit codeg-cli extension validate und lädt sie mit codeg-cli extension dev; dafür muss der Befehlszeilenzugriff eingeschaltet sein. Ein Agent erhält den Skill in Unterhaltungen, die nach dem Aktivieren beginnen.",
         "nameTaken": "Ein Skill von dir namens codeg-extension-authoring steht im Weg. Benenne ihn unter Skills › Von Codeg verwaltet um, um den mitgelieferten zu verwenden."
       }
-    },
-    "W1": {}
+    }
   }
 }

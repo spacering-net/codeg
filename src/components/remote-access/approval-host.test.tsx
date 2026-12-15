@@ -1,0 +1,181 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import type { RelayApprovalRequest } from "@/lib/remote-access/types"
+
+const relayApi = vi.hoisted(() => ({
+  listRelayApprovals: vi.fn<() => Promise<RelayApprovalRequest[]>>(),
+  decideRelayApproval: vi.fn<(id: string, allow: boolean) => Promise<void>>(),
+  getRelayStatus: vi.fn(),
+  listRelayDevices: vi.fn(async () => []),
+  getDirectAccessClients: vi.fn(async () => ({ online: 0 })),
+}))
+vi.mock("@/lib/remote-access/api", () => relayApi)
+
+const api = vi.hoisted(() => ({ openSettingsWindow: vi.fn(async () => {}) }))
+vi.mock("@/lib/api", () => api)
+
+const handlers = new Map<string, (payload: unknown) => void>()
+vi.mock("@/lib/platform", () => ({
+  subscribe: vi.fn((event: string, handler: (payload: unknown) => void) => {
+    handlers.set(event, handler)
+    return Promise.resolve(() => {})
+  }),
+  onTransportReconnect: () => null,
+}))
+const runtime = vi.hoisted(() => ({
+  desktop: true,
+  remote: false,
+  embedded: false,
+  pathname: "/workspace",
+}))
+vi.mock("@/lib/transport", () => ({
+  isDesktop: () => runtime.desktop,
+  isRemoteDesktopMode: () => runtime.remote,
+}))
+vi.mock("@/lib/relay/embedded", () => ({
+  isRelayEmbedded: () => runtime.embedded,
+}))
+vi.mock("next/navigation", () => ({ usePathname: () => runtime.pathname }))
+
+import { RemoteAccessApprovalHost, showsApprovals } from "./approval-host"
+import enMessages from "@/i18n/messages/en.json"
+
+function approval(
+  id: string,
+  overrides: Partial<RelayApprovalRequest> = {}
+): RelayApprovalRequest {
+  return {
+    id,
+    deviceName: `Phone ${id}`,
+    userAgent: "Mozilla/5.0 (iPhone)",
+    relayId: "srn",
+    relayName: "SpaceRing",
+    sas: "482913",
+    expiresAt: Date.now() + 300_000,
+    noCapacity: false,
+    ...overrides,
+  }
+}
+
+function mount() {
+  return render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <RemoteAccessApprovalHost />
+    </NextIntlClientProvider>
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  handlers.clear()
+  runtime.desktop = true
+  runtime.remote = false
+  runtime.embedded = false
+  runtime.pathname = "/workspace"
+  relayApi.listRelayApprovals.mockResolvedValue([])
+  relayApi.decideRelayApproval.mockResolvedValue(undefined)
+})
+
+describe("showsApprovals", () => {
+  it("covers the workspace and settings windows only", () => {
+    expect(showsApprovals("/workspace")).toBe(true)
+    expect(showsApprovals("/workspace/")).toBe(true)
+    expect(showsApprovals("/settings/remote-access")).toBe(true)
+    expect(showsApprovals("/login")).toBe(false)
+    expect(showsApprovals("/pet")).toBe(false)
+    expect(showsApprovals("/")).toBe(false)
+  })
+})
+
+describe("RemoteAccessApprovalHost", () => {
+  it("shows the verification code of a waiting request", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([approval("a")])
+    mount()
+    expect(
+      await screen.findByText("A new device wants access")
+    ).toBeInTheDocument()
+    expect(screen.getByTestId("relay-approval-sas")).toHaveTextContent(
+      "482 913"
+    )
+    expect(screen.getByText("Phone a")).toBeInTheDocument()
+  })
+
+  it("answers the oldest request first, then shows the next", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([
+      approval("a"),
+      approval("b", { sas: "111222" }),
+    ])
+    mount()
+    await screen.findByText("Phone a")
+    expect(screen.getByText(/1 more request/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    await waitFor(() =>
+      expect(relayApi.decideRelayApproval).toHaveBeenCalledWith("a", true)
+    )
+    expect(await screen.findByText("Phone b")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }))
+    await waitFor(() =>
+      expect(relayApi.decideRelayApproval).toHaveBeenCalledWith("b", false)
+    )
+    await waitFor(() =>
+      expect(screen.queryByText("A new device wants access")).toBeNull()
+    )
+  })
+
+  it("keeps the request up when the answer does not go through", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([approval("a")])
+    relayApi.decideRelayApproval.mockRejectedValue(new Error("offline"))
+    mount()
+    await screen.findByText("Phone a")
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    expect(await screen.findByRole("alert")).toHaveTextContent("offline")
+    expect(screen.getByText("Phone a")).toBeInTheDocument()
+  })
+
+  it("closes when the request is resolved elsewhere", async () => {
+    mount()
+    await waitFor(() => expect(relayApi.listRelayApprovals).toHaveBeenCalled())
+    act(() => {
+      handlers.get("relay://approval-requested")?.(approval("a"))
+    })
+    expect(await screen.findByText("Phone a")).toBeInTheDocument()
+    act(() => {
+      handlers.get("relay://approval-resolved")?.({ id: "a" })
+    })
+    await waitFor(() => expect(screen.queryByText("Phone a")).toBeNull())
+  })
+
+  /** No relay has room: allowing is impossible, so there is no Allow, only
+   *  the way to the device list. */
+  it("offers the device list instead of Allow when there is no room", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([
+      approval("a", { noCapacity: true }),
+    ])
+    mount()
+    await screen.findByText("Phone a")
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Manage devices" }))
+    expect(api.openSettingsWindow).toHaveBeenCalledWith("remote-access")
+  })
+
+  it("stays out of other routes", async () => {
+    runtime.pathname = "/pet"
+    relayApi.listRelayApprovals.mockResolvedValue([approval("a")])
+    mount()
+    await act(async () => {})
+    expect(relayApi.listRelayApprovals).not.toHaveBeenCalled()
+    expect(screen.queryByText("Phone a")).toBeNull()
+  })
+
+  it("stays out of the relay Shell", async () => {
+    runtime.desktop = false
+    runtime.embedded = true
+    mount()
+    await act(async () => {})
+    expect(relayApi.listRelayApprovals).not.toHaveBeenCalled()
+  })
+})

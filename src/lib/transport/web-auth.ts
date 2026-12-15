@@ -6,6 +6,7 @@
 // call site.
 
 import { keepHarnessLinkForLogin } from "@/lib/harness-link"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 import { keepSrnResultForLogin } from "@/lib/srn-account/web-result"
 
 const TOKEN_KEY = "codeg_token"
@@ -44,11 +45,20 @@ export function codegAuthHeaders(token: string): Record<string, string> {
 export function unauthorizedSource(
   challenge: string | null
 ): UnauthorizedSource {
+  // Inside the relay Shell the Host's bridge authenticates every request;
+  // a 401 there is not something a token typed in here could fix.
+  if (isRelayEmbedded()) return "proxy"
   if (isProxyAuthenticated() && !getCodegToken()) return "proxy"
   return CODEG_CHALLENGE.test((challenge ?? "").trim()) ? "codeg" : "proxy"
 }
 
+/**
+ * Admitted without a token: by a proxy in front of Codeg, or — inside the
+ * relay Shell — by the Host's relay bridge, which drops whatever
+ * authorization the request carries and puts in its own.
+ */
 export function isProxyAuthenticated(): boolean {
+  if (isRelayEmbedded()) return true
   return localStorage.getItem(PROXY_AUTH_KEY) === "1"
 }
 
@@ -65,6 +75,9 @@ export function hasCodegCredentials(): boolean {
 export async function probeProxyAuthentication(): Promise<
   "proxy" | "unauthorized" | "unreachable"
 > {
+  // The relay bridge vouches for every request from the Shell: there is
+  // nothing to ask, and no login page to send this browser to.
+  if (isRelayEmbedded()) return "proxy"
   // A server that takes the request and never answers counts as unreachable,
   // rather than holding the page, or a subscription waiting on this, forever.
   const controller = new AbortController()
@@ -94,10 +107,19 @@ export async function probeProxyAuthentication(): Promise<
 }
 
 export function getCodegToken(): string {
+  // The relay bridge would strip it anyway; sent through the Shell it would
+  // only travel further than it needs to.
+  if (isRelayEmbedded()) return ""
   return localStorage.getItem(TOKEN_KEY) ?? ""
 }
 
 export function redirectToCodegLogin(): void {
+  // Inside the relay Shell there is no token to enter: the Shell holds this
+  // device's credential. Loading the app again asks the Host afresh.
+  if (isRelayEmbedded()) {
+    window.location.reload()
+    return
+  }
   if (window.location.pathname.startsWith("/login")) return
   // The login page is reached without the query, so a Harness item this page
   // was opened for — and has not been able to show — is kept for after it,

@@ -55,7 +55,8 @@
       "version_control": "バージョン管理",
       "system": "システム",
       "chat_channels": "チャットチャンネル",
-      "web_service": "Webサービス",
+      "account": "SpaceRing アカウント",
+      "remote_access": "リモートアクセス",
       "model_providers": "モデルプロバイダー",
       "experts": "エキスパート",
       "science": "科学研究",
@@ -2058,7 +2059,7 @@
     "tokenPlaceholder": "アクセストークン",
     "connect": "接続",
     "connecting": "接続中...",
-    "helpText": "トークンはデスクトップアプリの 設定 → Web サービス で取得できます",
+    "helpText": "トークンはデスクトップアプリの 設定 → リモートアクセス → 直接アクセス で取得できます",
     "invalidToken": "トークンが無効です。確認して再度お試しください",
     "connectionFailed": "接続失敗 (HTTP {status})",
     "networkError": "サーバーに接続できません"
@@ -2723,23 +2724,42 @@
         "openSettings": "詳細設定を開く",
         "refresh": "更新"
       },
-      "webService": {
-        "title": "Web サービス",
-        "start": "Web サービスを開始",
-        "stop": "Web サービスを停止",
+      "remoteAccess": {
+        "title": "リモートアクセス",
+        "tooltipOff": "オフ",
+        "tooltipDirectOn": "直接アクセス オン",
+        "tooltipDirectOff": "直接アクセス オフ",
+        "tooltipRelayOnline": "リレー オンライン",
+        "tooltipRelayDown": "リレー 未接続",
+        "tooltipRelayOff": "リレー オフ",
+        "tooltipDevices": "{count} 台のデバイスが使用中",
+        "tooltipProblem": "対応が必要",
+        "badgeOnline": "アクセス可能",
+        "badgeWarning": "対応が必要",
+        "badgeIdle": "オフ",
+        "direct": "直接アクセス",
+        "relay": "リレー経由のアクセス",
+        "directServer": "現在これを使ってアクセスしています",
+        "off": "オフ",
+        "localOnly": "（このコンピューターのみ）",
+        "portInUse": "ポート {port} は使用中です",
+        "startFailed": "起動に失敗しました",
+        "noRelay": "使用できるリレーがありません",
+        "srnSignIn": "{name} はサインインが必要です",
+        "srnScope": "{name} は再認可が必要です",
+        "inUse": "リモートで使用中",
+        "noDevices": "使用中のデバイスはありません",
+        "viaRelay": "{relay} 経由",
+        "browsers": "{count} 個のブラウザー",
+        "connect": "新しいデバイスを接続",
+        "settings": "設定",
+        "confirmDescription": "直接アクセスは {address} で待ち受けます。同じネットワーク上のどのデバイスからも、アクセストークンがあればターミナルやエージェントを含む Codeg にアクセスできます。",
+        "stopFailed": "直接アクセスを停止できませんでした",
+        "relayToggleFailed": "リレー経由のアクセスを切り替えられませんでした: {message}",
         "cancel": "キャンセル",
         "confirmStart": "開始",
         "confirmTitle": "Codeg をネットワークに公開しますか？",
-        "confirmDescription": "Web サービスは {address} で待ち受けます。同じネットワーク上のどのデバイスからも、アクセストークンがあればターミナルやエージェントを含む Codeg にアクセスできます。",
-        "tooltipNetwork": "Web サービス · {address} で待ち受け中（ネットワークからアクセス可能）",
-        "tooltipLocal": "Web サービス · {address} で待ち受け中（このコンピューターのみ）",
-        "tooltipStopped": "Web サービス · 停止中",
-        "hintNetwork": "{address} で待ち受け中。ネットワーク上のデバイスがアクセストークンで Codeg を開けます。",
-        "hintLocal": "{address} で待ち受け中。このコンピューターからのみアクセスできます。",
-        "hintStoppedNetwork": "停止中。開始すると {address} で待ち受け、ネットワークからアクセスできます。",
-        "hintStoppedLocal": "停止中。開始すると {address} で待ち受け、このコンピューターからのみアクセスできます。",
-        "copyAddress": "アドレスをコピー",
-        "openSettings": "Web サービス設定を開く"
+        "copyAddress": "アドレスをコピー"
       }
     },
     "auxPanel": {
@@ -3782,7 +3802,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> で右側パネルを開き、このセッションで変更したファイルや Git の差分を確認できます",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> で内蔵ターミナル、<shortcut>{toggleSidebar}</shortcut> でサイドバーを切り替えできます",
           "customShortcuts": "すべてのショートカットは「設定 → ショートカット」で自由に変更できます",
-          "webService": "「設定 → Web サービス」を有効にすると、チームメンバーが同じ codeg にブラウザでアクセスできます",
+          "remoteAccess": "「設定 → リモートアクセス」をオンにすると、スマホや別のコンピューターからこのコンピューターの codeg を使えます",
           "fusionMode": "ファイルや差分を開くと、会話の横に自動で表示されます。",
           "quickMessages": "入力欄横の + ボタンから「クイックメッセージ」を選ぶと、保存済みのスニペットを一発で挿入できます（「設定 → クイックメッセージ」で管理）",
           "experts": "+ ボタンの「エキスパートスキル」メニューから、デバッグや計画などのプリセットロールをワンクリックで読み込めます",
@@ -4688,49 +4708,284 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "切り替えても、ここに表示され開くアドレスが変わるだけです。サービスはすべてのインターフェースで待ち受けており、どのアドレスからもアクセスできます。",
-    "sectionTitle": "Webサービス",
-    "sectionDescription": "有効にするとブラウザからCodegにリモートアクセスできます",
-    "port": "ポート",
-    "status": "ステータス",
-    "autoStart": "自動起動",
-    "autoStartHint": "Codeg の起動時に Web サービスを開始",
     "running": "実行中",
     "stopped": "停止中",
     "processing": "処理中...",
-    "start": "開始",
-    "stop": "停止",
     "startFailed": "開始に失敗しました",
     "stopFailed": "停止に失敗しました",
-    "saveConfigFailed": "Webサービス設定の保存に失敗しました",
-    "open": "開く",
-    "hide": "非表示",
-    "show": "表示",
-    "copy": "コピー",
-    "qrcode": "QRコード",
-    "qrcodeTitle": "スキャンして開く",
-    "qrcodeHint": "スマートフォンでスキャンして、ブラウザで Codeg を開きます",
-    "addressLabel": "アクセスアドレス",
-    "tokenLabel": "アクセストークン",
-    "tokenHint": "Webクライアントの初回アクセス時にこのトークンを入力してください",
-    "tokenPlaceholder": "空欄の場合は自動生成",
-    "regenerate": "再生成",
-    "stalePortOccupiedTitle": "ポート {port} は他のプロセスに使用されています",
-    "stalePortUnknownTitle": "ポート {port} の状態を確認できません",
-    "stalePortHint": "ポートが解放されるまで Codeg はバインドできません。上のポートを変更するか、占有しているプロセスを終了してください。",
     "errors": {
-      "alreadyRunning": "Web サービスはすでに起動しています",
+      "alreadyRunning": "直接アクセスはすでに起動しています",
       "invalidAddress": "ホストまたはポートの形式が無効です",
       "portInUse": "ポート {port} はすでに使用中です。そのポートを使用しているプロセスを終了するか、別のポートを指定してください",
       "permissionDenied": "権限が不足しています。1024 以上のポートを使用するか、より高い権限で実行してください",
       "addressUnavailable": "このアドレスはこの端末では利用できません",
       "bindFailed": "アドレスのバインドに失敗しました"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "リモートアクセス",
+    "description": "スマホや別のコンピューターから、このコンピューターの Codeg を使えます。下の方法はどちらか一方だけでも、両方でもオンにできます。",
+    "listSeparator": "、",
+    "manageOnComputer": {
+      "title": "コンピューター側で管理してください",
+      "embedded": "現在リレー経由でこのコンピューターにアクセスしています。アクセス方法のオン／オフやデバイスのペアリング・削除は、コンピューター上の Codeg で行ってください。",
+      "elsewhere": "このウィンドウは別のホストに接続しています。そのホストのリモートアクセスは、そのホスト上で管理してください。"
     },
-    "bindHost": "待ち受け",
-    "bindHostAll": "すべてのインターフェース（0.0.0.0）",
-    "bindHostLocal": "このコンピューターのみ（127.0.0.1）",
-    "bindHostAllHint": "ローカルネットワーク上のデバイスがアクセストークンでサービスに接続できます。",
-    "bindHostLocalHint": "このコンピューターからのみ接続できます。リバースプロキシや Tailscale Serve の背後で使う場合などに。"
+    "overview": {
+      "reachable": "{channels} 個の経路でアクセス可能 · {devices} 台のデバイスがオンライン",
+      "unreachable": "現在、他のデバイスからこのコンピューターにアクセスできません",
+      "noMethodHint": "下でアクセス方法を少なくとも 1 つオンにしてください。",
+      "connect": "新しいデバイスを接続",
+      "connectDisabledReason": "まずアクセス方法をオンにしてください",
+      "directPortBusy": "直接アクセス · ポート使用中",
+      "needsSignIn": "{name} · サインインが必要",
+      "needsScope": "{name} · 再認可が必要",
+      "withDetail": "{name} · {detail}"
+    },
+    "methods": {
+      "title": "アクセス方法",
+      "servedHint": "サーバーモード：直接アクセスは常にオン"
+    },
+    "direct": {
+      "title": "直接アクセス",
+      "description": "同じネットワーク内、または独自ドメインやリバースプロキシ経由で、このコンピューターの Codeg を直接開きます（旧「Web サービス」）。",
+      "tagLan": "同じ Wi-Fi / ローカルネットワーク",
+      "tagDomain": "独自ドメイン、リバースプロキシ、Tailscale",
+      "tagToken": "アクセストークンで入室",
+      "switchLabel": "直接アクセス",
+      "running": "実行中",
+      "notRunning": "停止中",
+      "viaThis": "現在これを使ってアクセスしています",
+      "tokenLabel": "アクセストークン",
+      "copyToken": "アクセストークンをコピー",
+      "tokenShared": "直接アクセスするすべてのブラウザーがこのトークンを共有します。再生成すると、全員が新しいトークンを入力し直す必要があります。",
+      "lockedWhileRunning": "変更するには直接アクセスをオフにしてください。",
+      "autoStart": "Codeg と一緒に起動",
+      "autoStartHint": "Codeg を開くたびに直接アクセスをオンにする",
+      "listen": "待ち受け",
+      "listenServerHint": "サーバーの起動設定（CODEG_PORT / CODEG_HOST）で決まります。",
+      "saveConfigFailed": "直接アクセスの設定を保存できませんでした",
+      "stopFailed": "直接アクセスをオフにできませんでした",
+      "confirmTitle": "Codeg をローカルネットワークに公開しますか？",
+      "confirmDescription": "直接アクセスは {address} で待ち受けます。同じネットワーク上のどのデバイスからも、アクセストークンがあればターミナルやエージェントを含む Codeg にアクセスできます。",
+      "confirmStart": "オンにする",
+      "cancel": "キャンセル",
+      "addressLabel": "アクセスアドレス",
+      "addressSwitchHint": "切り替えても、ここに表示され開くアドレスが変わるだけです。サービスはすべてのインターフェースで待ち受けており、どのアドレスからもアクセスできます。",
+      "copy": "コピー",
+      "qrcode": "QRコード",
+      "qrcodeTitle": "スキャンして開く",
+      "qrcodeHint": "スマートフォンでスキャンして、ブラウザで Codeg を開きます",
+      "open": "開く",
+      "hide": "非表示",
+      "show": "表示",
+      "regenerate": "再生成",
+      "tokenPlaceholder": "空欄の場合は自動生成",
+      "port": "ポート",
+      "stalePortOccupiedTitle": "ポート {port} は他のプロセスに使用されています",
+      "stalePortUnknownTitle": "ポート {port} の状態を確認できません",
+      "stalePortHint": "ポートが解放されるまで Codeg はバインドできません。上のポートを変更するか、占有しているプロセスを終了してください。",
+      "bindHost": "待ち受け",
+      "bindHostAll": "すべてのインターフェース（0.0.0.0）",
+      "bindHostLocal": "このコンピューターのみ（127.0.0.1）",
+      "bindHostAllHint": "ローカルネットワーク上のデバイスがアクセストークンでサービスに接続できます。",
+      "bindHostLocalHint": "このコンピューターからのみ接続できます。リバースプロキシや Tailscale Serve の背後で使う場合などに。"
+    },
+    "relay": {
+      "title": "リレー経由のアクセス",
+      "description": "このコンピューターからリレーへ接続するため、ここでポートを開く必要はありません。スマホでコードをスキャンしてペアリングし、このコンピューターで確認します。",
+      "tagAnyNetwork": "どのネットワークでも（外出先のスマホなど）",
+      "tagE2ee": "エンドツーエンド暗号化、リレーには中身が見えません",
+      "tagPerDevice": "デバイスごとにペアリング、いつでも削除可能",
+      "switchLabel": "リレー経由のアクセス",
+      "online": "オンライン",
+      "notConnected": "未接続",
+      "unavailable": "リレーの状態を読み取れませんでした。",
+      "multiHint": "複数のリレーをオンにすると、デバイスは最初につながったものを使います。1 つに問題があっても使い続けられます。",
+      "hosted": {
+        "title": "ホスト型リレー",
+        "hint": "SpaceRing が提供、サインインするだけで使えます",
+        "name": "SpaceRing ホスト型リレー",
+        "shortName": "SpaceRing リレー",
+        "recommended": "おすすめ",
+        "switchLabel": "SpaceRing リレー",
+        "signedOut": "使うには SpaceRing アカウントにサインインしてください",
+        "signIn": "SpaceRing にサインイン",
+        "needsScope": "{name} としてサインイン済みですが、リレーの使用はまだ許可されていません",
+        "needsScopeAnonymous": "サインイン済みですが、リレーの使用はまだ許可されていません",
+        "reauthorize": "再認可",
+        "off": "オフ",
+        "tierFree": "無料",
+        "tierPaid": "有料",
+        "tierLimits": "{tier}：コンピューター {hosts} 台、各 {devices} 台のデバイス"
+      },
+      "own": {
+        "title": "セルフホストのリレー",
+        "count": "（{count}/{max}）",
+        "add": "リレーを追加",
+        "empty": "自分のサーバーで動かすので、データは自分のマシンだけを通ります。",
+        "pasteLabel": "リレーのリンクを貼り付け",
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "check": "確認して追加",
+        "checking": "確認中：codeg-relay かどうか、プロトコルバージョン、アクセスキー…",
+        "linkHint": "このリンクはリレーの初回起動時に表示されます。",
+        "deployLink": "リレーがまだない？ Docker コマンド 1 つでデプロイ →",
+        "cancel": "キャンセル",
+        "rename": "名前を変更",
+        "remove": "削除",
+        "switchLabel": "{name} を使用",
+        "added": "{name} を追加しました",
+        "problems": {
+          "invalid_link": "リレーのリンクではありません。リレーの起動時に表示された完全なリンク（#key=… を含む）を貼り付けてください。",
+          "not_https": "セルフホストのリレーには https:// のアドレスが必要です。",
+          "unreachable": "そのアドレスに接続できません。リレーが動いていて、このコンピューターから到達できることを確認してください。",
+          "certificate": "リレーの証明書が信頼されていません。セルフホストのリレーには、ブラウザーが信頼する証明書が必要です。",
+          "not_a_relay": "そのアドレスは codeg-relay ではありません。",
+          "unsupported_version": "このリレーのプロトコルバージョンはこの Codeg に対応していません。リレーか Codeg を更新してください。",
+          "no_access_key_mode": "このリレーはアクセスキーを受け付けないため、セルフホストのリレーとして追加できません。",
+          "key_rejected": "リレーがアクセスキーを拒否しました。リレーが表示したリンクをもう一度コピーしてください。",
+          "duplicate": "このリレーはすでに追加されています。",
+          "too_many": "セルフホストのリレーは最大 {max} 個まで追加できます。"
+        }
+      },
+      "linkState": {
+        "off": "オフ",
+        "connecting": "接続中…",
+        "online": "オンライン",
+        "draining": "リレーが停止予定のため切り替えています…"
+      },
+      "linkError": {
+        "srn_signed_out": "SpaceRing へのサインインが必要です",
+        "srn_needs_scope": "リレーを使うには SpaceRing の再認可が必要です",
+        "srn_host_removed": "このコンピューターは SpaceRing コンソールで削除されました。オフにしてから再度オンにすると再登録されます",
+        "srn_host_limit": "SpaceRing のプランでこれ以上コンピューターを追加できません",
+        "srn_host_taken": "このコンピューターは別の SpaceRing アカウントに登録されています",
+        "key_rejected": "アクセスキーが拒否されました。リレーのリンクをもう一度貼り付けてください",
+        "not_a_relay": "codeg-relay ではないか、互換性のないバージョンです",
+        "unreachable": "リレーに接続できません。再試行しています…",
+        "other": "接続に問題があります。再試行しています…"
+      },
+      "advanced": {
+        "title": "詳細",
+        "identity": "リモートアクセス ID",
+        "identityHint": "ペアリング済みのデバイスはこれでこのコンピューターを識別します。漏洩が疑われる場合はリセットしてください。ペアリング済みのデバイスはすべて再ペアリングが必要になります。",
+        "reset": "ID をリセット",
+        "resetTitle": "リモートアクセス ID をリセットしますか？",
+        "resetDescription": "QR コードでペアリングしたすべてのデバイスが切断され、再ペアリングが必要になります。直接アクセスには影響しません。",
+        "resetConfirm": "リセット",
+        "resetDone": "リモートアクセス ID をリセットしました"
+      }
+    },
+    "devices": {
+      "title": "デバイス",
+      "hint": "このコンピューターにアクセスできるデバイス",
+      "paired": {
+        "title": "QR コードでペアリング · リレー経由",
+        "emptyOn": "ペアリング済みのデバイスはまだありません。「新しいデバイスを接続」をクリックし、スキャンしてペアリングしてください。",
+        "emptyOff": "「リレー経由のアクセス」をオンにすると、スマホや別のコンピューターをスキャンでペアリングできます。",
+        "online": "オンライン",
+        "onlineVia": "オンライン · {relay} 経由",
+        "lastSeen": "最終オンライン {time}",
+        "lastSeenVia": "最終オンライン {time} · {relay} 経由",
+        "neverSeen": "まだ接続されていません",
+        "pairedAt": "{date} にペアリング",
+        "rename": "名前を変更",
+        "remove": "削除",
+        "onlyVia": "{relays} 経由のみ：{excluded} のデバイス上限を超えています",
+        "noRelayRoom": "{excluded} のデバイス上限を超えているため、現在は接続できません"
+      },
+      "direct": {
+        "title": "直接アクセスのブラウザー",
+        "count": "現在 {count} 個のブラウザーが直接アクセス中",
+        "countUnknown": "直接アクセス中のブラウザー数を取得できませんでした",
+        "explain": "これらのブラウザーはアクセストークンを共有しているため、個別には管理できません。締め出すにはトークンを再生成してください。",
+        "explainServed": "これらのブラウザーはアクセストークンを共有しているため、個別には管理できません。トークンはサーバーの起動設定（CODEG_TOKEN）で決まります。",
+        "regenerate": "トークンを再生成"
+      }
+    },
+    "dialogs": {
+      "cancel": "キャンセル",
+      "rename": {
+        "deviceTitle": "デバイス名を変更",
+        "relayTitle": "リレー名を変更",
+        "label": "名前",
+        "save": "保存"
+      },
+      "removeDevice": {
+        "title": "「{name}」を削除しますか？",
+        "description": "すぐに切断され、再びアクセスするには QR コードでもう一度ペアリングする必要があります。",
+        "confirm": "削除"
+      },
+      "removeRelay": {
+        "title": "リレー「{name}」を削除しますか？",
+        "description": "このリレー経由の接続はできなくなります。他のリレーを使えるデバイスはそのまま使えます。",
+        "confirm": "削除"
+      },
+      "rotateToken": {
+        "title": "アクセストークンを再生成しますか？",
+        "description": "直接アクセス中のすべてのブラウザーがすぐに切断され、新しいトークンの入力が必要になります。QR コードでペアリングしたデバイスには影響しません。",
+        "confirm": "再生成"
+      }
+    },
+    "errors": {
+      "generic": "問題が発生しました: {message}"
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "新しいデバイスを接続",
+      "description": "デバイスからこのコンピューターへのアクセス方法を選んでください",
+      "tabRelay": "どのネットワークでも（スキャンしてペアリング）",
+      "tabDirect": "直接アクセス",
+      "tabOff": "オフ",
+      "loading": "読み込み中…",
+      "relayOff": "まず「リレー経由のアクセス」をオンにし、少なくとも 1 つのリレーがオンラインである必要があります。",
+      "relayNoneOnline": "リレー経由のアクセスはオンですが、現在オンラインのリレーがありません。",
+      "relayUnavailable": "リレーの状態を読み取れませんでした。",
+      "enableRelay": "リレー経由のアクセスをオンにする",
+      "openSettings": "設定を開く",
+      "generating": "QR コードを作成しています…",
+      "pairingFailed": "ペアリングコードを作成できませんでした: {message}",
+      "retry": "再試行",
+      "relaySteps": {
+        "scan": "スマホのカメラで QR コードをスキャン",
+        "approve": "このコンピューターで数字を確認して「許可」をクリック",
+        "done": "完了。次回からはスマホで開くだけです"
+      },
+      "expiresIn": "{time} 後に失効 · ペアリングできるのは 1 台のみ",
+      "expired": "QR コードの有効期限が切れました",
+      "regenerate": "再生成",
+      "copyLink": "リンクをコピー",
+      "copied": "コピーしました",
+      "openVia": "別のリレーで開く:",
+      "directOff": "まず「直接アクセス」をオンにしてください。",
+      "directSteps": {
+        "network": "スマホをこのコンピューターと同じ Wi-Fi に接続",
+        "networkServer": "スマホからこのアドレスにアクセスできることを確認（同じネットワーク、または独自ドメイン）",
+        "open": "スキャンして <code>{address}</code> を開く",
+        "token": "初回はアクセストークンを入力"
+      },
+      "address": "アドレス:",
+      "copyAddress": "アドレスをコピー",
+      "copyToken": "アクセストークンをコピー",
+      "directShared": "直接アクセスはペアリング不要ですが、すべてのデバイスで 1 つのトークンを共有します。また、デバイスがこのネットワークを離れると（独自ドメインを設定していない限り）接続できなくなります。",
+      "directLoopback": "直接アクセスはこのコンピューター（{address}）でのみ待ち受けているため、他のデバイスからは接続できません。設定で待ち受けアドレスをすべてのネットワークインターフェースに変更してください。"
+    },
+    "approval": {
+      "title": "新しいデバイスがアクセスを求めています",
+      "description": "<strong>{device}</strong> が {relay} 経由でこのコンピューターの Codeg を使おうとしています",
+      "codeLabel": "確認コード",
+      "checkCode": "デバイスに同じ数字が表示されていることを確認してください。自分の操作でなければ「拒否」をクリックしてください。",
+      "permission": "許可すると、このデバイスはこのコンピューターの前にいるのと同じように Codeg を使えます（コードの閲覧・変更、エージェントの実行）。「デバイス」からいつでも削除できます。",
+      "noCapacity": "リレーのデバイス枠に空きがないため、今は許可できません。「デバイス」で使っていないデバイスを削除してから、もう一度スキャンしてもらってください。",
+      "manageDevices": "デバイスを管理",
+      "autoDeny": "{time} 後に自動で拒否",
+      "queued": "ほかに {count} 件のリクエスト",
+      "deny": "拒否",
+      "allow": "許可",
+      "decideFailed": "応答を送信できませんでした: {message}"
+    }
   },
   "DirectoryBrowser": {
     "title": "ディレクトリを参照",
@@ -5764,7 +6019,12 @@
     "goToLogin": "ログインへ移動",
     "versionChangedTitle": "サーバーは Codeg {version} で動作しています",
     "versionChangedDescription": "このページはまだ {version} です。再読み込みするとサーバーのバージョンを使用します。",
-    "reloadPage": "再読み込み"
+    "reloadPage": "再読み込み",
+    "relayRefusedTitle": "接続が拒否されました",
+    "relayRefusedDescription": "コンピューター上の Codeg がこのデバイスを拒否しました。再読み込みして接続し直してください。拒否が続く場合は、コンピューター側でこのデバイスをもう一度接続してください。"
+  },
+  "RelayApp": {
+    "uploadTooLarge": "リレー経由のアクセスでは 512 MB を超えるファイルはアップロードできません。"
   },
   "LiveFeedback": {
     "placeholder": "{agent} の作業中にメモを送る…",
@@ -7635,7 +7895,8 @@
     "autoWebhook": "Webhook イベントでスキャン",
     "autoWebhookHint": "Issue やプルリクエストの変更がフォージから通知されたら、すぐにスキャンします。",
     "autoWebhookUrl": "ペイロード URL",
-    "autoWebhookUrlUnavailable": "デスクトップ版は Web サービスの実行中にだけ Webhook を受信できます——設定 → Web サービス で起動してください。",
+    "autoWebhookUrlUnavailable": "デスクトップ版は直接アクセスがオンのときだけ Webhook を受信できます——設定 → リモートアクセス でオンにしてください。",
+    "autoWebhookUrlRelay": "リレー経由で開いているため、コードホスティングサービスが Webhook を配信できるアドレスを表示できません。コンピューター上の Codeg からコピーしてください。",
     "autoWebhookSecret": "シークレット",
     "autoWebhookSecretPending": "保存時にシークレットが生成されます。",
     "autoWebhookShowSecret": "シークレットを表示",
@@ -13658,12 +13919,50 @@
       "invalidCallback": "サインインの戻り情報が不完全です。最初からやり直してください。",
       "sessionUnreadable": "サーバーがサインインを読み取れません。再度サインインしてください。",
       "keyUnavailable": "サーバーがサインイン用の鍵を開けませんでした。",
-      "storage": "サーバーのデータベースが応答しませんでした。"
+      "storage": "サーバーのデータベースが応答しませんでした。",
+      "signInOnComputer": "この Codeg が動いているコンピューターで SpaceRing にサインインしてください。"
     },
     "errorsPlain": {
       "rateLimited": "SRN から、しばらく待ってから再試行するよう求められました。",
       "server": "SRN がエラーを返しました。"
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "SpaceRing アカウント",
+    "description": "この Codeg が SpaceRing のサービス（リモートアクセス用のホスト型リレーなど）を使うときの SpaceRing アカウントです。",
+    "loading": "サインイン情報を読み込んでいます…",
+    "unreadable": "保存されたサインイン情報を読み取れません",
+    "signedOut": "未サインイン",
+    "signedOutHint": "サインインすると、SpaceRing リレー経由でリモートアクセスできます。",
+    "pendingDesktop": "ブラウザーで続けてください",
+    "pendingBrowser": "SpaceRing のタブで続けてください",
+    "completing": "サインインを完了しています…",
+    "srn": "SpaceRing 番号 {srn}",
+    "needsScope": "現在のサインインではリレーがまだ許可されていません。SpaceRing リレーを使うには再認可してください。",
+    "unconfirmed": "オンラインで確認できませんでしたが、サインインは維持されています。{problem}",
+    "actions": {
+      "signIn": "SpaceRing にサインイン",
+      "reauthorize": "再認可",
+      "openAgain": "サインインページをもう一度開く",
+      "cancel": "サインインをキャンセル",
+      "checkAgain": "再確認",
+      "signOut": "サインアウト",
+      "tryAgain": "再試行"
+    },
+    "manageOnComputer": {
+      "title": "コンピューター側で管理してください",
+      "text": "この Codeg の SpaceRing アカウントは、直接接続しているとき（そのコンピューター上の Codeg など）にしか変更できません。"
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "SpaceRing サインイン",
+    "working": "サインインを完了しています…",
+    "success": "{name} としてサインインしました",
+    "successHint": "このタブは閉じてかまいません。",
+    "declined": "サインインが拒否されました。",
+    "invalid": "このサインインリンクは不完全か、すでに使用されています。設定からやり直してください。",
+    "failed": "サインインを完了できませんでした。",
+    "backToSettings": "設定に戻る"
   },
   "UsageLimits": {
     "tabLimits": "上限",
@@ -14561,7 +14860,6 @@
         "usage": "入力欄に /codeg-extension-authoring と拡張機能にさせたいことを入力します。例: /codeg-extension-authoring 今日ブロックしたコマンドの数をステータスバーに表示して。Codex では $codeg-extension-authoring を使います。エージェントは codeg-cli extension validate で検証し、codeg-cli extension dev で読み込みます。後者には「コマンドラインアクセス」をオンにする必要があります。スキルは有効にした後に始めた会話で使えます。",
         "nameTaken": "あなたの codeg-extension-authoring という名前のスキルが邪魔をしています。内蔵のものを使うには、スキル › Codeg 管理 でその名前を変えてください。"
       }
-    },
-    "W1": {}
+    }
   }
 }
