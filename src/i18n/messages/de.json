@@ -3663,10 +3663,10 @@
       "chatInput": {
         "connecting": "Verbinden...",
         "agentResponding": "{agent} antwortet...",
-        "sendMessage": "Nachricht senden..."
+        "sendMessage": "/ für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a."
       },
       "messageInput": {
-        "askAnything": "Fragen Sie alles...",
+        "askAnything": "/ für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
         "promptSuggestion": "{suggestion} (Tab zum Übernehmen)",
         "usePromptSuggestion": "Vorgeschlagene Antwort übernehmen",
         "removeAttachmentAria": "{name} entfernen",

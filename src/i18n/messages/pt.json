@@ -3663,10 +3663,10 @@
       "chatInput": {
         "connecting": "Conectando...",
         "agentResponding": "{agent} está respondendo...",
-        "sendMessage": "Envie uma mensagem..."
+        "sendMessage": "/ para comandos e habilidades · @ para mencionar arquivos, agentes e mais"
       },
       "messageInput": {
-        "askAnything": "Pergunte qualquer coisa...",
+        "askAnything": "/ para comandos e habilidades · @ para mencionar arquivos, agentes e mais",
         "promptSuggestion": "{suggestion} (Tab para usar)",
         "usePromptSuggestion": "Usar a resposta sugerida",
         "removeAttachmentAria": "Remover {name}",

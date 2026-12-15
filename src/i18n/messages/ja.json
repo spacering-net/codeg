@@ -3663,10 +3663,10 @@
       "chatInput": {
         "connecting": "接続中...",
         "agentResponding": "{agent} が応答中...",
-        "sendMessage": "メッセージを送信..."
+        "sendMessage": "/ でコマンドやスキル · @ でファイルやエージェントなどをメンション"
       },
       "messageInput": {
-        "askAnything": "何でも質問してください...",
+        "askAnything": "/ でコマンドやスキル · @ でファイルやエージェントなどをメンション",
         "promptSuggestion": "{suggestion}（Tab で入力）",
         "usePromptSuggestion": "提案された返信を入力",
         "removeAttachmentAria": "{name} を削除",

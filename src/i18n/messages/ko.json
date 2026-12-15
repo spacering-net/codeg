@@ -3663,10 +3663,10 @@
       "chatInput": {
         "connecting": "연결 중...",
         "agentResponding": "{agent} 응답 중...",
-        "sendMessage": "메시지 보내기..."
+        "sendMessage": "/ 명령어 또는 스킬 · @ 파일, 에이전트 등 멘션"
       },
       "messageInput": {
-        "askAnything": "무엇이든 물어보세요...",
+        "askAnything": "/ 명령어 또는 스킬 · @ 파일, 에이전트 등 멘션",
         "promptSuggestion": "{suggestion} (Tab 키로 입력)",
         "usePromptSuggestion": "추천 답장 입력",
         "removeAttachmentAria": "{name} 제거",

@@ -3663,10 +3663,10 @@
       "chatInput": {
         "connecting": "جارٍ الاتصال...",
         "agentResponding": "{agent} يرد...",
-        "sendMessage": "أرسل رسالة..."
+        "sendMessage": "/ للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها"
       },
       "messageInput": {
-        "askAnything": "اسأل أي شيء...",
+        "askAnything": "/ للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها",
         "promptSuggestion": "{suggestion} (اضغط Tab للاستخدام)",
         "usePromptSuggestion": "استخدام الرد المقترح",
         "removeAttachmentAria": "إزالة {name}",
