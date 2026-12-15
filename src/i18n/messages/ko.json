@@ -3669,10 +3669,10 @@
       "chatInput": {
         "connecting": "연결 중...",
         "agentResponding": "{agent} 응답 중...",
-        "sendMessage": "/ 명령어 또는 스킬 · @ 파일, 에이전트 등 멘션"
+        "sendMessage": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션"
       },
       "messageInput": {
-        "askAnything": "/ 명령어 또는 스킬 · @ 파일, 에이전트 등 멘션",
+        "askAnything": "/ 를 입력해 명령어 또는 스킬 호출 · @ 파일, 에이전트 등 멘션",
         "promptSuggestion": "{suggestion} (Tab 키로 입력)",
         "usePromptSuggestion": "추천 답장 입력",
         "removeAttachmentAria": "{name} 제거",

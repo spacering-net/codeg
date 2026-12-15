@@ -3669,10 +3669,10 @@
       "chatInput": {
         "connecting": "جارٍ الاتصال...",
         "agentResponding": "{agent} يرد...",
-        "sendMessage": "/ للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها"
+        "sendMessage": "اكتب / للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها"
       },
       "messageInput": {
-        "askAnything": "/ للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها",
+        "askAnything": "اكتب / للأوامر والمهارات · @ للإشارة إلى الملفات والوكلاء وغيرها",
         "promptSuggestion": "{suggestion} (اضغط Tab للاستخدام)",
         "usePromptSuggestion": "استخدام الرد المقترح",
         "removeAttachmentAria": "إزالة {name}",

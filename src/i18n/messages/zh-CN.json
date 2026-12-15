@@ -3669,10 +3669,10 @@
       "chatInput": {
         "connecting": "连接中...",
         "agentResponding": "{agent} 正在响应...",
-        "sendMessage": "/ 调用命令或技能 · @ 提及文件、智能体等"
+        "sendMessage": "键入 / 调用命令或技能 · @ 提及文件、智能体等"
       },
       "messageInput": {
-        "askAnything": "/ 调用命令或技能 · @ 提及文件、智能体等",
+        "askAnything": "键入 / 调用命令或技能 · @ 提及文件、智能体等",
         "promptSuggestion": "{suggestion}（按 Tab 填入）",
         "usePromptSuggestion": "填入推荐回复",
         "removeAttachmentAria": "移除 {name}",

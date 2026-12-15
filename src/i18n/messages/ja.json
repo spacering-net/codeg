@@ -3669,10 +3669,10 @@
       "chatInput": {
         "connecting": "接続中...",
         "agentResponding": "{agent} が応答中...",
-        "sendMessage": "/ でコマンドやスキル · @ でファイルやエージェントなどをメンション"
+        "sendMessage": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション"
       },
       "messageInput": {
-        "askAnything": "/ でコマンドやスキル · @ でファイルやエージェントなどをメンション",
+        "askAnything": "/ を入力してコマンドやスキル · @ でファイルやエージェントなどをメンション",
         "promptSuggestion": "{suggestion}（Tab で入力）",
         "usePromptSuggestion": "提案された返信を入力",
         "removeAttachmentAria": "{name} を削除",

@@ -3669,10 +3669,10 @@
       "chatInput": {
         "connecting": "Verbinden...",
         "agentResponding": "{agent} antwortet...",
-        "sendMessage": "/ für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a."
+        "sendMessage": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a."
       },
       "messageInput": {
-        "askAnything": "/ für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
+        "askAnything": "Tippen Sie / für Befehle und Skills · @ zum Erwähnen von Dateien, Agenten u. a.",
         "promptSuggestion": "{suggestion} (Tab zum Übernehmen)",
         "usePromptSuggestion": "Vorgeschlagene Antwort übernehmen",
         "removeAttachmentAria": "{name} entfernen",
