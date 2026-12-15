@@ -13,9 +13,10 @@ import {
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { useHomePathResolver } from "@/hooks/use-home-path-resolver"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { cn } from "@/lib/utils"
-import { getHomeDirectory, listDirectoryWithFiles } from "@/lib/api"
+import { listDirectoryWithFiles } from "@/lib/api"
 import { parentFsPath } from "@/lib/path-utils"
 import type { DirectoryItem } from "@/lib/types"
 
@@ -54,6 +55,7 @@ export function ServerFileBrowserDialog({
   const [error, setError] = useState<string | null>(null)
 
   const initialized = useRef(false)
+  const { loadHomeDir, resolvePath } = useHomePathResolver(open)
 
   const loadEntries = useCallback(
     async (path: string): Promise<DirectoryItem[] | null> => {
@@ -80,7 +82,8 @@ export function ServerFileBrowserDialog({
   )
 
   const navigateTo = useCallback(
-    async (path: string) => {
+    async (rawPath: string) => {
+      const path = await resolvePath(rawPath)
       const result = await loadEntries(path)
       if (result !== null) {
         setRootPath(path)
@@ -89,7 +92,7 @@ export function ServerFileBrowserDialog({
         setSelectedPaths(new Set())
       }
     },
-    [loadEntries]
+    [loadEntries, resolvePath]
   )
 
   useEffect(() => {
@@ -102,7 +105,9 @@ export function ServerFileBrowserDialog({
 
     const init = async () => {
       try {
-        const startPath = initialPath || (await getHomeDirectory())
+        const startPath = initialPath
+          ? await resolvePath(initialPath)
+          : await loadHomeDir()
         setRootPath(startPath)
         setPathInput(startPath)
         setSelectedPaths(new Set())
@@ -120,7 +125,7 @@ export function ServerFileBrowserDialog({
       }
     }
     init()
-  }, [open, initialPath, t])
+  }, [open, initialPath, loadHomeDir, resolvePath, t])
 
   const handleToggleExpand = useCallback(
     async (path: string) => {
@@ -167,21 +172,23 @@ export function ServerFileBrowserDialog({
     [onSelect, onOpenChange]
   )
 
-  const handleNavigateUp = useCallback(() => {
-    if (!rootPath) return
-    const parent = parentFsPath(rootPath)
+  const handleNavigateUp = useCallback(async () => {
+    const rawCurrent = pathInput.trim() || rootPath
+    if (!rawCurrent) return
+    const current = await resolvePath(rawCurrent)
+    const parent = parentFsPath(current)
     if (!parent) return
     navigateTo(parent)
-  }, [rootPath, navigateTo])
+  }, [pathInput, rootPath, resolvePath, navigateTo])
 
   const handleGoHome = useCallback(async () => {
     try {
-      const home = await getHomeDirectory()
+      const home = await loadHomeDir()
       navigateTo(home)
     } catch {
       setError(t("errorLoadingDir"))
     }
-  }, [navigateTo, t])
+  }, [loadHomeDir, navigateTo, t])
 
   const handlePathInputKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

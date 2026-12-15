@@ -14,7 +14,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::Path;
 
 use crate::app_error::AppCommandError;
 
@@ -165,10 +164,12 @@ fn io_error(err: &io::Error, subject: &str) -> CreateDirectoryError {
 
 /// Create the directory `name` inside `parent_path` and return its path.
 ///
-/// - `parent_path` must be an absolute path to an existing directory. It is
-///   used as given (a symlink to a directory is followed, as the browser does
-///   when it lists one), and the result is `parent_path` joined with the
-///   trimmed name — the same spelling the browser uses for that row.
+/// - `parent_path` must be an absolute path to an existing directory, after a
+///   leading `~`, `~/` or `~\` is expanded against the home directory
+///   ([`crate::paths::expand_home_path`]). It is otherwise used as given (a
+///   symlink to a directory is followed, as the browser does when it lists
+///   one), and the result is that parent joined with the trimmed name — the
+///   same spelling the browser uses for that row.
 /// - Exactly one directory is created: no missing ancestors are made.
 /// - An existing entry with that name fails with `AlreadyExists`, including a
 ///   symlink, so the final component is never followed. `create_dir` itself
@@ -182,11 +183,11 @@ pub fn create_directory_core(
 
     // Relative (or empty) would resolve against the process's working
     // directory, which the user never sees in the browser.
-    let parent = Path::new(parent_path);
+    let parent = crate::paths::expand_home_path(parent_path);
     if !parent.is_absolute() {
         return Err(CreateDirectoryError::InvalidParent(parent_path.to_string()));
     }
-    match std::fs::metadata(parent) {
+    match std::fs::metadata(&parent) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(CreateDirectoryError::InvalidParent(parent_path.to_string())),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -227,6 +228,8 @@ pub async fn create_directory(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::app_error::AppErrorCode;
 

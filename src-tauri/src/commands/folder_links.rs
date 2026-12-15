@@ -254,8 +254,9 @@ fn validate_target(
     if trimmed.is_empty() {
         return Err(FolderLinkRejection::NotFound);
     }
+    let expanded = crate::paths::expand_home_path(trimmed);
     let canonical =
-        std::fs::canonicalize(trimmed).map_err(|_| FolderLinkRejection::NotFound)?;
+        std::fs::canonicalize(&expanded).map_err(|_| FolderLinkRejection::NotFound)?;
     if !canonical.is_dir() {
         return Err(FolderLinkRejection::NotADirectory);
     }
