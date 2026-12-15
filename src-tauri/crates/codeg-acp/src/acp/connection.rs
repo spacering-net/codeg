@@ -10663,7 +10663,11 @@ async fn run_connection(
             let agent_name_for_log = registry::get_agent_meta(agent_type).name;
 
             let init_request = InitializeRequest::new(ProtocolVersion::V1)
-                .client_capabilities(build_client_capabilities(agent_type, host_tools));
+                .client_capabilities(build_client_capabilities(agent_type, host_tools))
+                .client_info(agent_client_protocol::schema::v1::Implementation::new(
+                    "codeg",
+                    env!("CARGO_PKG_VERSION"),
+                ));
             // Bound the Initialize handshake so an outdated / incompatible
             // cached binary that never responds can't leave the frontend
             // stuck on "Connecting...". A healthy agent answers in <1s; we
