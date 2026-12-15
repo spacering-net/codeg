@@ -37,22 +37,15 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { useHomePathResolver } from "@/hooks/use-home-path-resolver"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import { cn } from "@/lib/utils"
-import {
-  createDirectory,
-  getHomeDirectory,
-  listDirectoryEntries,
-} from "@/lib/api"
+import { createDirectory, listDirectoryEntries } from "@/lib/api"
 import {
   toLocalizedErrorMessage,
   type AppErrorTranslator,
 } from "@/lib/app-error"
-import {
-  expandTildeFsPath,
-  isTildeFsPath,
-  parentFsPath,
-} from "@/lib/path-utils"
+import { parentFsPath } from "@/lib/path-utils"
 import type { DirectoryEntry } from "@/lib/types"
 
 /**
@@ -202,24 +195,7 @@ export const DirectoryBrowser = forwardRef<
   // late init) can't overwrite the destination of a newer one — the latest user
   // intent always wins.
   const navSeq = useRef(0)
-  // Per-session cached home directory for expanding `~` inputs against the
-  // target machine (local or remote). Cleared whenever the panel deactivates
-  // so switching remote connections never reuses a previous host's home dir.
-  const homeDirRef = useRef<string | null>(null)
-  const resolvePath = useCallback(async (rawPath: string): Promise<string> => {
-    const trimmed = rawPath.trim()
-    if (!isTildeFsPath(trimmed)) return trimmed
-    const gen = sessionGen.current
-    try {
-      const home = homeDirRef.current ?? (await getHomeDirectory())
-      if (gen === sessionGen.current) {
-        homeDirRef.current = home
-      }
-      return expandTildeFsPath(trimmed, home)
-    } catch {
-      return trimmed
-    }
-  }, [])
+  const { loadHomeDir, resolvePath } = useHomePathResolver(active)
   // Latest committed value, mirrored synchronously so a confirm validation can
   // tell the selection moved (within the session) before its check resolved.
   const valueRef = useRef(value)
@@ -310,12 +286,10 @@ export const DirectoryBrowser = forwardRef<
   useEffect(() => {
     if (!active) {
       initialized.current = false
-      homeDirRef.current = null
       return
     }
     if (initialized.current) return
     initialized.current = true
-    homeDirRef.current = null
 
     const gen = sessionGen.current
     const seq = navSeq.current
@@ -333,15 +307,9 @@ export const DirectoryBrowser = forwardRef<
 
     const init = async () => {
       try {
-        let startPath: string
-        if (initialPath) {
-          startPath = await resolvePath(initialPath)
-        } else {
-          startPath = await getHomeDirectory()
-          if (gen === sessionGen.current) {
-            homeDirRef.current = startPath
-          }
-        }
+        const startPath = initialPath
+          ? await resolvePath(initialPath)
+          : await loadHomeDir()
         // Drop these writes if a hide/show superseded this init, or the user
         // already navigated somewhere else while the start dir was loading.
         if (gen !== sessionGen.current || seq !== navSeq.current) return
@@ -431,15 +399,14 @@ export const DirectoryBrowser = forwardRef<
   const handleGoHome = useCallback(async () => {
     const gen = sessionGen.current
     try {
-      const home = await getHomeDirectory()
+      const home = await loadHomeDir()
       if (gen !== sessionGen.current) return
-      homeDirRef.current = home
       navigateTo(home)
     } catch {
       if (gen !== sessionGen.current) return
       setError(t("errorLoadingDir"))
     }
-  }, [navigateTo, t])
+  }, [loadHomeDir, navigateTo, t])
 
   const openNewFolder = useCallback(() => {
     setNewFolder((prev) => prev ?? { name: "", error: null, busy: false })
