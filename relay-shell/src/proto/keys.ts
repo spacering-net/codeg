@@ -18,8 +18,8 @@ const X25519_BASEPOINT = (() => {
 
 /**
  * An X25519 key pair as held by the protocol code. `privateKey` may be
- * non-extractable (the Shell keeps device keys that way in IndexedDB);
- * `publicKey` is always the raw 32 bytes.
+ * non-extractable (the Shell's device key is, in memory); `publicKey` is
+ * always the raw 32 bytes.
  */
 export interface X25519KeyPair {
   privateKey: CryptoKey

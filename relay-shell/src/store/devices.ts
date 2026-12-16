@@ -7,7 +7,12 @@
  * private half is a non-extractable `CryptoKey`, so even script on this
  * origin can use it but never read it.
  */
-import { generateX25519, type X25519KeyPair } from "../proto/keys.ts"
+import {
+  exportRawPrivate,
+  generateX25519,
+  x25519FromPrivate,
+  type X25519KeyPair,
+} from "../proto/keys.ts"
 import { kvBackend } from "./db.ts"
 
 export interface HostRecord {
@@ -179,20 +184,20 @@ export async function updateHostName(
   await patchHost(hostId, tag, { hostName })
 }
 
+/**
+ * The device key at rest: the raw private key. Not a `CryptoKey`: WebKit
+ * stores an X25519 `CryptoKey` in IndexedDB but cannot read it back, so a
+ * Safari device would get a new key (and be unknown to its computer) on
+ * every page load. In memory it is imported non-extractable.
+ */
 interface StoredDeviceKey {
-  privateKey: CryptoKey
-  publicKey: Uint8Array
+  privateRaw: Uint8Array
 }
 
 function isStoredDeviceKey(value: unknown): value is StoredDeviceKey {
   if (typeof value !== "object" || value === null) return false
-  const k = value as Record<string, unknown>
-  return (
-    typeof CryptoKey !== "undefined" &&
-    k.privateKey instanceof CryptoKey &&
-    k.publicKey instanceof Uint8Array &&
-    k.publicKey.length === 32
-  )
+  const raw = (value as Record<string, unknown>).privateRaw
+  return raw instanceof Uint8Array && raw.length === 32
 }
 
 let deviceKeyPromise: Promise<X25519KeyPair> | null = null
@@ -215,15 +220,20 @@ export function getDeviceKey(): Promise<X25519KeyPair> {
 async function loadOrCreateDeviceKey(): Promise<X25519KeyPair> {
   const kv = await kvBackend()
   const existing = await kv.get<unknown>("keys", DEVICE_KEY)
-  if (isStoredDeviceKey(existing)) return existing
-  const fresh = await generateX25519(false)
+  if (isStoredDeviceKey(existing)) return x25519FromPrivate(existing.privateRaw)
+  const fresh: StoredDeviceKey = {
+    privateRaw: await exportRawPrivate((await generateX25519(true)).privateKey),
+  }
+  let stored: unknown = fresh
   if (existing !== undefined) {
     // Unreadable leftovers: replace them rather than keep failing.
     await kv.put("keys", DEVICE_KEY, fresh)
-    return fresh
+  } else {
+    stored = await kv.putIfAbsent<unknown>("keys", DEVICE_KEY, fresh)
   }
-  const stored = await kv.putIfAbsent<unknown>("keys", DEVICE_KEY, fresh)
-  return isStoredDeviceKey(stored) ? stored : fresh
+  return x25519FromPrivate(
+    isStoredDeviceKey(stored) ? stored.privateRaw : fresh.privateRaw
+  )
 }
 
 /** Forgets the cached key promise (tests that swap the backend). */

@@ -152,7 +152,30 @@ describe("device key", () => {
     await kv.put("keys", "device", { privateKey: "x", publicKey: [] })
     const key = await getDeviceKey()
     expect(key.publicKey).toHaveLength(32)
-    expect(await kv.get("keys", "device")).toBe(key)
+    const stored = await kv.get<{ privateRaw: Uint8Array }>("keys", "device")
+    expect(stored?.privateRaw).toHaveLength(32)
+    resetDeviceKeyCache()
+    expect((await getDeviceKey()).publicKey).toEqual(key.publicKey)
+  })
+
+  it("is kept as raw bytes, not a CryptoKey (WebKit cannot read one back)", async () => {
+    const kv = createMemoryBackend()
+    setKvBackend(kv)
+    const key = await getDeviceKey()
+    const stored = await kv.get<Record<string, unknown>>("keys", "device")
+    expect(Object.keys(stored ?? {})).toEqual(["privateRaw"])
+    expect(stored?.privateRaw).toBeInstanceOf(Uint8Array)
+    // A key object left by an earlier Shell is replaced, not trusted.
+    await kv.put("keys", "device", {
+      privateKey: key.privateKey,
+      publicKey: key.publicKey,
+    })
+    resetDeviceKeyCache()
+    const next = await getDeviceKey()
+    expect(next.publicKey).toHaveLength(32)
+    expect(
+      (await kv.get<Record<string, unknown>>("keys", "device"))?.privateRaw
+    ).toBeInstanceOf(Uint8Array)
   })
 })
 
