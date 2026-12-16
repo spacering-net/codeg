@@ -1327,16 +1327,13 @@ async fn switching_relay_access_off_closes_tunnels_but_not_direct_access() {
         .iter()
         .all(|link| link.state == RelayLinkState::Off));
 
-    // The tunnel ends with 1001. Its `bye{shutdown}` races the relay
-    // retiring the Host's session (which closes the splice with 1001 as
-    // well), so it is not required; nothing else may come.
+    // The tunnel just ends with 1001: no `bye`, nothing else.
     let (controls, code) = tunnel.until_closed().await;
     assert_eq!(code, close::GOING_AWAY);
     assert!(
-        controls.iter().all(|control| matches!(
-            control,
-            Ctrl::Bye { reason: why } if why == reason::SHUTDOWN
-        ) || matches!(control, Ctrl::RelaysUpdate { .. })),
+        controls
+            .iter()
+            .all(|control| matches!(control, Ctrl::RelaysUpdate { .. })),
         "{controls:?}"
     );
     assert_eq!(host.runtime.status().online_devices, 0);

@@ -355,7 +355,7 @@ Flags: `FIN = 0x01`, `BINARY = 0x02`; other bits must be zero.
 | `pair.denied` | H→D | `reason` |
 | `auth.fail` | H→D | `reason` |
 | `relays.update` | H→D | `relays:[{id,url}]` |
-| `bye` | both | `reason`: `shutdown`, `revoked`, `update_host`, `update_shell` |
+| `bye` | both | `reason`: `shutdown` (D→H only: the Device closes), `revoked`, `update_host`, `update_shell` (H→D). A Host shutting down or turning relay access off sends no `bye`; it closes with 1001. |
 
 ### 10.4 State machine
 

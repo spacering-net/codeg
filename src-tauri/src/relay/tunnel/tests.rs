@@ -1068,6 +1068,16 @@ async fn silence_closes_the_tunnel_and_pongs_keep_it_open() {
 }
 
 #[tokio::test]
+async fn a_shutdown_closes_without_bye() {
+    let mut t = start(TunnelConfig::default(), true).await;
+    t.tunnel.close(1001, "shutdown");
+    match t.device.event().await {
+        Event::Closed(code) => assert_eq!(code, 1001),
+        Event::Frame(frame) => panic!("{:?} came before the close", frame.op),
+    }
+}
+
+#[tokio::test]
 async fn close_sends_bye_then_the_code() {
     let mut t = start(TunnelConfig::default(), true).await;
     t.tunnel.close(1000, "revoked");

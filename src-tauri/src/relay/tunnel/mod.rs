@@ -195,14 +195,15 @@ impl Tunnel {
         }
     }
 
-    /// Closes the tunnel with `code`. When `reason` is one of the `bye`
-    /// reasons (`shutdown`, `revoked`, `update_host`, `update_shell`), CTRL
+    /// Closes the tunnel with `code`. When `reason` is one of the Host's
+    /// `bye` reasons (`revoked`, `update_host`, `update_shell`), CTRL
     /// `bye{reason}` goes out first, after any CTRL already queued (so
-    /// `send_ctrl(auth.fail)` then `close(4403, …)` delivers both).
+    /// `send_ctrl(auth.fail)` then `close(4403, …)` delivers both). A Host
+    /// shutting down just closes: the Device reconnects as after any drop.
     pub fn close(&self, code: u16, reason: &str) {
-        use codeg_relay_proto::reason::{REVOKED, SHUTDOWN, UPDATE_HOST, UPDATE_SHELL};
+        use codeg_relay_proto::reason::{REVOKED, UPDATE_HOST, UPDATE_SHELL};
 
-        let bye = [SHUTDOWN, REVOKED, UPDATE_HOST, UPDATE_SHELL]
+        let bye = [REVOKED, UPDATE_HOST, UPDATE_SHELL]
             .contains(&reason)
             .then(|| reason.to_owned());
         self.inner.shutdown(
