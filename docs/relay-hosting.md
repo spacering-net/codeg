@@ -387,7 +387,6 @@ regions `cn` (nodes `cn-1`, `cn-2`, with its own API entry) and `jp` (node
 - [The region API entry](#the-region-api-entry)
 - [Mainland China](#mainland-china)
 - [Adding and retiring nodes and regions](#adding-and-retiring-nodes-and-regions)
-- [Moving `relay.spacering.net` to `jp-1.relay.spacering.net`](#moving-relayspaceringnet-to-jp-1relayspaceringnet)
 - [Before a Codeg release](#before-a-codeg-release)
 - [JWKS](#jwks)
 - [Drain on SIGTERM](#drain-on-sigterm)
@@ -655,23 +654,6 @@ SpaceRing does not run.
    `*.<region>.relay.spacering.net`. Devices paired in that region keep
    that page address, and need it to load the Shell again when the browser
    has dropped its cache.
-
-### Moving `relay.spacering.net` to `jp-1.relay.spacering.net`
-
-The node that ran during testing as `relay.spacering.net` becomes node `jp-1`
-of region `jp`:
-
-1. DNS (DNS only): `jp-1.relay.spacering.net`, `jp.relay.spacering.net` and
-   `*.jp.relay.spacering.net` → its address.
-2. Redeploy it as in [Deploying a node](#deploying-a-node) with
-   `DOMAIN=jp-1.relay.spacering.net` and the `jp` Caddyfile.
-3. Publish the region configuration with region `jp` (`api`
-   `https://spacering.net`, `shellDomain` `jp.relay.spacering.net`, node
-   `jp-1`), and update Codeg's built-in copy
-   ([Before a Codeg release](#before-a-codeg-release)).
-4. Delete the `relay.spacering.net` record. That name is now the parent of
-   every node and page address and never a node itself. Devices paired
-   through it during testing have to pair again.
 
 ### Before a Codeg release
 

@@ -641,10 +641,10 @@ mod tests {
     fn the_built_in_config_is_valid() {
         let config = builtin_config();
         assert!(config.rev >= 1);
-        let jp = config.region("jp").expect("the jp region");
-        assert_eq!(jp.api, MAIN);
-        assert_eq!(jp.shell_domain, "jp.relay.spacering.net");
-        assert_eq!(jp.nodes[0].url, "https://jp-1.relay.spacering.net");
+        let kr = config.region("kr").expect("the kr region");
+        assert_eq!(kr.api, MAIN);
+        assert_eq!(kr.shell_domain, "kr.relay.spacering.net");
+        assert_eq!(kr.nodes[0].url, "https://kr-1.relay.spacering.net");
         assert_eq!(
             config.parent_domain().as_deref(),
             Some("relay.spacering.net")
