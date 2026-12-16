@@ -2,7 +2,7 @@
 //! protocol §3.1 (checking the proof of possession against its own origin),
 //! then whatever the test sends; data connections report their ticket.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,6 +55,8 @@ struct Shared {
     logins: AtomicUsize,
     /// The `cont` of every login that reached `auth`, in order.
     conts: Mutex<Vec<Option<String>>>,
+    /// Refuses new control connections like a draining relay.
+    draining: AtomicBool,
 }
 
 pub(super) struct FakeRelay {
@@ -94,6 +96,7 @@ impl FakeRelay {
             current: Mutex::new(None),
             logins: AtomicUsize::new(0),
             conts: Mutex::new(Vec::new()),
+            draining: AtomicBool::new(false),
         });
         let app = Router::new()
             .route("/v1", get(v1))
@@ -123,6 +126,12 @@ impl FakeRelay {
 
     pub fn set_v1(&self, status: u16, body: &str) {
         *self.shared.v1.lock().unwrap() = (status, body.to_string());
+    }
+
+    /// Refuse the next control connections as a draining relay does: an
+    /// `error` frame and a draining close before any challenge.
+    pub fn set_draining(&self, draining: bool) {
+        self.shared.draining.store(draining, Ordering::SeqCst);
     }
 
     /// `ready.expiresAt` of the next logins.
@@ -248,6 +257,29 @@ async fn reject(socket: &mut WebSocket, code: &str) {
 }
 
 async fn control_session(shared: Arc<Shared>, mut socket: WebSocket) {
+    if shared.draining.load(Ordering::SeqCst) {
+        send_frame(
+            &mut socket,
+            &RelayToHost::Error {
+                code: codeg_relay_proto::code::DRAINING.to_string(),
+                message: "the relay is shutting down".to_string(),
+            },
+        )
+        .await;
+        let _ = socket
+            .send(Message::Close(Some(CloseFrame {
+                code: codeg_relay_proto::close::DRAINING,
+                reason: "".into(),
+            })))
+            .await;
+        // Until the Host answers the close, as the relay does.
+        while let Some(Ok(message)) = socket.recv().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+        return;
+    }
     let Some(HostToRelay::Hello { host_pk, .. }) = recv_frame(&mut socket).await else {
         return;
     };

@@ -24,8 +24,13 @@ pub const NODE_READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// this long is abandoned.
 pub const REGION_SWITCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// A drained node is skipped for at least this long, even when its grace is
-/// shorter, so an upgrading node is not retried while it restarts.
+/// shorter, so an upgrading node is not retried while it restarts — as
+/// long as another node is there to take the Host.
 pub const DRAIN_SKIP_MIN: Duration = Duration::from_secs(120);
+/// With no other node to go to, a drained one is tried again this long
+/// after its last `drain`: while it drains it refuses again, and once it
+/// restarts the Host is back without waiting out [`DRAIN_SKIP_MIN`].
+pub const DRAIN_ALONE_RETRY: Duration = Duration::from_secs(5);
 
 /// Device relay ids of SpaceRing nodes are `srn-<nodeId>`.
 const SRN_RELAY_ID_PREFIX: &str = "srn-";
@@ -112,8 +117,8 @@ pub enum NextNode {
     Try(RegionNode),
     /// Every candidate failed this round: back off, then `new_round`.
     RoundDone,
-    /// The only candidates left are drained; the earliest drain mark
-    /// expires at this instant.
+    /// The only candidates left are drained; the earliest of them may be
+    /// tried again at this instant.
     WaitUntil(Instant),
 }
 
@@ -126,8 +131,16 @@ pub struct NodeChooser {
     order: Vec<RegionNode>,
     /// Failed this round.
     failed: HashSet<String>,
-    /// Drained, skipped until the instant.
-    drained: HashMap<String, Instant>,
+    /// Drained, skipped while another node is available.
+    drained: HashMap<String, DrainMark>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DrainMark {
+    /// The last `drain`.
+    at: Instant,
+    /// Skipped until then while another node is available.
+    until: Instant,
 }
 
 impl NodeChooser {
@@ -150,24 +163,29 @@ impl NodeChooser {
 
     /// Next node of the current round: first not failed this round and not
     /// drained (drain marks expire). `RoundDone` when every candidate
-    /// failed; `WaitUntil(t)` when the only remaining candidates are
-    /// drained.
+    /// failed. When the only remaining candidates are drained, the one
+    /// drained longest ago once [`DRAIN_ALONE_RETRY`] has passed since its
+    /// `drain`, `WaitUntil(t)` before that.
     pub fn next(&mut self, now: Instant) -> NextNode {
-        self.drained.retain(|_, until| *until > now);
-        let mut wait: Option<Instant> = None;
+        self.drained.retain(|_, mark| mark.until > now);
+        let mut retry: Option<(Instant, &RegionNode)> = None;
         for node in &self.order {
             if self.failed.contains(&node.id) {
                 continue;
             }
             match self.drained.get(&node.id) {
                 None => return NextNode::Try(node.clone()),
-                Some(until) => {
-                    wait = Some(wait.map_or(*until, |earliest| earliest.min(*until)));
+                Some(mark) => {
+                    let at = mark.at + DRAIN_ALONE_RETRY;
+                    if retry.is_none_or(|(earliest, _)| at < earliest) {
+                        retry = Some((at, node));
+                    }
                 }
             }
         }
-        match wait {
-            Some(until) => NextNode::WaitUntil(until),
+        match retry {
+            Some((at, node)) if at <= now => NextNode::Try(node.clone()),
+            Some((at, _)) => NextNode::WaitUntil(at),
             None => NextNode::RoundDone,
         }
     }
@@ -178,8 +196,9 @@ impl NodeChooser {
         }
     }
 
-    /// Skip until `now + max(grace, DRAIN_SKIP_MIN)`. A second drain never
-    /// shortens an earlier, longer mark.
+    /// Skip until `now + max(grace, DRAIN_SKIP_MIN)` while another node is
+    /// available. A second drain never shortens an earlier, longer mark,
+    /// and restarts the [`DRAIN_ALONE_RETRY`] wait.
     pub fn drained(&mut self, node_id: &str, grace: Duration, now: Instant) {
         let skip = grace.max(DRAIN_SKIP_MIN);
         // The grace comes from the node; never let it overflow the clock.
@@ -188,8 +207,11 @@ impl NodeChooser {
             .unwrap_or_else(|| now + DRAIN_SKIP_MIN);
         self.drained
             .entry(node_id.to_string())
-            .and_modify(|current| *current = (*current).max(until))
-            .or_insert(until);
+            .and_modify(|mark| {
+                mark.at = now;
+                mark.until = mark.until.max(until);
+            })
+            .or_insert(DrainMark { at: now, until });
     }
 
     /// Starts a new round (clears failures, not drain marks).
@@ -606,22 +628,33 @@ mod tests {
     }
 
     #[test]
-    fn single_node_region_waits_out_a_drain_then_retries() {
+    fn single_node_region_retries_a_drained_node_after_a_few_seconds() {
         let list = vec![node("only", 1)];
         let mut chooser = NodeChooser::new(HOST, &list);
         let t0 = Instant::now();
         assert_eq!(chooser.next(t0), NextNode::Try(list[0].clone()));
 
         chooser.drained("only", Duration::from_secs(30), t0);
-        assert_eq!(chooser.next(t0), NextNode::WaitUntil(t0 + DRAIN_SKIP_MIN));
+        let retry = t0 + DRAIN_ALONE_RETRY;
+        assert_eq!(chooser.next(t0), NextNode::WaitUntil(retry));
+        assert_eq!(chooser.next(retry), NextNode::Try(list[0].clone()));
+
+        // Still draining: it refuses with another `drain`, and the wait
+        // starts over from there.
+        chooser.drained("only", Duration::ZERO, retry);
         assert_eq!(
-            chooser.next(t0 + Duration::from_secs(60)),
-            NextNode::WaitUntil(t0 + DRAIN_SKIP_MIN)
+            chooser.next(retry),
+            NextNode::WaitUntil(retry + DRAIN_ALONE_RETRY)
         );
-        assert_eq!(
-            chooser.next(t0 + DRAIN_SKIP_MIN),
-            NextNode::Try(list[0].clone())
-        );
+
+        // Restarting: it fails like any node, the round ends, and the next
+        // round tries it again.
+        let later = retry + DRAIN_ALONE_RETRY;
+        assert_eq!(chooser.next(later), NextNode::Try(list[0].clone()));
+        chooser.failed("only");
+        assert_eq!(chooser.next(later), NextNode::RoundDone);
+        chooser.new_round();
+        assert_eq!(chooser.next(later), NextNode::Try(list[0].clone()));
     }
 
     #[test]
@@ -633,7 +666,17 @@ mod tests {
         chooser.drained(&order[0].id, Duration::from_secs(600), t0);
         chooser.drained(&order[1].id, Duration::from_secs(10), t0);
         chooser.failed(&order[2].id);
-        assert_eq!(chooser.next(t0), NextNode::WaitUntil(t0 + DRAIN_SKIP_MIN));
+        assert_eq!(
+            chooser.next(t0),
+            NextNode::WaitUntil(t0 + DRAIN_ALONE_RETRY)
+        );
+        // The one drained first goes first.
+        let t1 = t0 + Duration::from_secs(1);
+        chooser.drained(&order[1].id, Duration::ZERO, t1);
+        assert_eq!(
+            chooser.next(t0 + DRAIN_ALONE_RETRY),
+            NextNode::Try(order[0].clone())
+        );
 
         // A drained node that also failed is out for the round.
         chooser.failed(&order[0].id);
@@ -644,7 +687,10 @@ mod tests {
         chooser.new_round();
         assert_eq!(chooser.next(t0), NextNode::Try(order[2].clone()));
         chooser.failed(&order[2].id);
-        assert_eq!(chooser.next(t0), NextNode::WaitUntil(t0 + DRAIN_SKIP_MIN));
+        assert_eq!(
+            chooser.next(t0),
+            NextNode::WaitUntil(t0 + DRAIN_ALONE_RETRY)
+        );
     }
 
     #[test]
@@ -697,7 +743,10 @@ mod tests {
                 chooser.failed(&candidate.id);
             }
         }
-        assert_eq!(chooser.next(t0), NextNode::WaitUntil(t0 + DRAIN_SKIP_MIN));
+        assert_eq!(
+            chooser.next(t0),
+            NextNode::WaitUntil(t0 + DRAIN_ALONE_RETRY)
+        );
 
         // Dropped and re-added within the window: still skipped.
         chooser.new_round();
@@ -713,7 +762,10 @@ mod tests {
                 chooser.failed(&candidate.id);
             }
         }
-        assert_eq!(chooser.next(t0), NextNode::WaitUntil(t0 + DRAIN_SKIP_MIN));
+        assert_eq!(
+            chooser.next(t0),
+            NextNode::WaitUntil(t0 + DRAIN_ALONE_RETRY)
+        );
         assert_eq!(
             chooser.next(t0 + DRAIN_SKIP_MIN),
             NextNode::Try(order[0].clone())

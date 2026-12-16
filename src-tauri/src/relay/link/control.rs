@@ -352,14 +352,21 @@ async fn handshake(
     )
     .await?;
     let mut relay_error = None;
-    let nonce = match recv(socket, &relay_error).await? {
-        RelayToHost::Challenge { nonce } => b64u_decode_array::<32>(&nonce)
-            .map_err(|_| Fail::Protocol("the challenge nonce is not 32 bytes".into()))?,
-        other => {
-            return Err(Fail::Protocol(format!(
-                "expected a challenge, got {}",
-                frame_name(&other)
-            )))
+    let nonce = loop {
+        match recv(socket, &relay_error).await? {
+            RelayToHost::Challenge { nonce } => {
+                break b64u_decode_array::<32>(&nonce)
+                    .map_err(|_| Fail::Protocol("the challenge nonce is not 32 bytes".into()))?
+            }
+            // A refusal before any challenge (a draining relay); its close
+            // follows and carries it.
+            RelayToHost::Error { code, message } => relay_error = Some((code, message)),
+            other => {
+                return Err(Fail::Protocol(format!(
+                    "expected a challenge, got {}",
+                    frame_name(&other)
+                )))
+            }
         }
     };
     let sig = identity.sign_pop(origin, &nonce);

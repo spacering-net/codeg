@@ -701,8 +701,9 @@ The relay sends `drain {graceMs: 30000}` to every Host, closes new device
 connections with 4503, keeps spliced tunnels for 30 seconds, then exits.
 Hosts move to the next node of their region right away (they skip the
 draining node for at least 2 minutes), and devices resume there. In a region
-with a single node, Hosts wait out those 2 minutes before they dial the node
-again, so devices there are offline for about 2 minutes. Stop the relay
+with a single node, Hosts try the node again every few seconds instead, so
+devices there are back once the new relay is up (the 30-second drain plus the
+restart). Stop the relay
 alone: a plain `docker compose stop` stops Caddy first, which cuts the
 tunnels and may cut the `drain` before it reaches the Hosts. Keep
 `stop_grace_period` above 30 seconds, or Docker kills the relay mid-drain.

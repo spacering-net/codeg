@@ -433,6 +433,23 @@ async fn a_draining_close_reconnects_without_a_grace_period() {
 }
 
 #[tokio::test]
+async fn a_relay_refusing_before_the_challenge_because_it_drains_is_a_drain() {
+    let key = new_key();
+    let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
+    relay.set_draining(true);
+    let (_link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
+    let state = wait_state(&mut events, |state| {
+        !matches!(state, LinkState::Connecting { last_error: None })
+    })
+    .await;
+    assert_eq!(state, LinkState::Draining { grace_ms: 0 });
+    assert_eq!(relay.logins(), 0);
+
+    relay.set_draining(false);
+    wait_state(&mut events, is_online).await;
+}
+
+#[tokio::test]
 async fn a_rate_limited_close_keeps_its_status() {
     let key = new_key();
     let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
