@@ -787,9 +787,12 @@ mod tests {
         assert_eq!(backend.fetches().len(), 1);
 
         // a token's revision, only when newer
-        regions.refresh(RefreshTrigger::RegionsRev(1), None).await;
+        let rev = regions.snapshot().config.rev;
+        regions.refresh(RefreshTrigger::RegionsRev(rev), None).await;
         assert_eq!(backend.fetches().len(), 1);
-        regions.refresh(RefreshTrigger::RegionsRev(2), None).await;
+        regions
+            .refresh(RefreshTrigger::RegionsRev(rev + 1), None)
+            .await;
         assert_eq!(backend.fetches().len(), 2);
 
         // manual ones at once are one fetch
