@@ -361,7 +361,7 @@ impl Host {
 
     /// Opens "Connect a device" and reads the QR link as a Device would.
     fn pairing_link(&self) -> PairingLink {
-        let pairing = self.runtime.start_pairing().expect("pairing starts");
+        let pairing = self.runtime.start_pairing("e2e").expect("pairing starts");
         PairingLink::decode(&pairing.link).expect("the Device reads the pairing link")
     }
 }
@@ -947,7 +947,7 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
     let link_id = host.add_relay(&relay, "Relay A").await;
 
     // The QR link points at the relay's Shell and names this Host.
-    let pairing = host.runtime.start_pairing().expect("pairing starts");
+    let pairing = host.runtime.start_pairing("e2e").expect("pairing starts");
     assert!(
         pairing
             .link

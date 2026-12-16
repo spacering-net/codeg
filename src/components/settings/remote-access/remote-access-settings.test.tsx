@@ -472,6 +472,33 @@ describe("RemoteAccessSettings — direct access", () => {
     })
   })
 
+  /** Only the invalid port stays behind: the address chosen alongside is
+   *  saved with the switch, or Codeg would start on the old one. */
+  it("saves the chosen address with the switch despite an invalid port draft", async () => {
+    mount()
+    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    fireEvent.change(screen.getByLabelText("Port"), {
+      target: { value: "" },
+    })
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "Listen on" }), {
+      key: "Enter",
+    })
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", {
+        name: "This computer only (127.0.0.1)",
+      })
+    )
+    api.updateWebServiceConfig.mockClear()
+
+    fireEvent.click(switchNamed("Start with Codeg"))
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
+      port: 3080,
+      token: "secret",
+      autoStart: true,
+      host: "127.0.0.1",
+    })
+  })
+
   it("saves an edit still waiting for its save when the page goes", async () => {
     const view = mount()
     await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())

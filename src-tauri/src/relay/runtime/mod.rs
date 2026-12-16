@@ -755,8 +755,9 @@ impl RelayRuntime {
     }
 
     /// Brings the links in line with the database: the switches, the
-    /// relays, the devices. Holds no lock across its awaits; callers hold
-    /// `config_lock`.
+    /// relays, the devices. Callers hold `config_lock`; of its own it holds
+    /// only `devices_lock` across awaits, from reading the devices to
+    /// installing them.
     async fn reconcile(&self) -> Result<(), AppCommandError> {
         let db = &self.deps.db;
         let enabled = relay_service::get_relay_enabled(db)
@@ -768,6 +769,8 @@ impl RelayRuntime {
         let endpoints = relay_service::list_relay_endpoints(db)
             .await
             .map_err(db_error)?;
+        // Read to installed under the devices lock, like every other reload.
+        let devices_guard = self.devices_lock.lock().await;
         let devices = relay_service::list_relay_devices(db)
             .await
             .map_err(db_error)?;
@@ -820,6 +823,7 @@ impl RelayRuntime {
                 .collect();
             (missing, resolved)
         };
+        drop(devices_guard);
         for id in resolved {
             self.emit_resolved(&id);
         }
@@ -1182,6 +1186,8 @@ impl RelayRuntime {
     pub fn cancel_pairing(&self, holder: &str) {
         let mut state = self.state();
         state.pairing_holders.remove(holder);
+        // A holder that left without cancelling does not keep it open.
+        prune_pairing_holders(&mut state.pairing_holders, now_secs());
         if !state.pairing_holders.is_empty()
             || (!state.pairing_open && state.pairing.armed().is_none())
         {

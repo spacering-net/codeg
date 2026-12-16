@@ -698,13 +698,16 @@ impl State {
     pub fn pick(&mut self, now: Instant, stall_limit: Duration) -> Pick {
         let conn_window = self.conn_window;
         // A stream blocked for the whole limit ends the tunnel even while
-        // other streams, or frames ahead of DATA, keep sending.
-        let overdue = self.streams.values().any(|entry| {
-            entry
-                .stalled_since
-                .is_some_and(|since| now.duration_since(since) >= stall_limit)
-                && entry.front_blocked(conn_window)
-        });
+        // other streams, or frames ahead of DATA, keep sending. Its clock
+        // starts here too, so frames ahead of DATA cannot keep it from
+        // starting.
+        let mut overdue = false;
+        for entry in self.streams.values_mut() {
+            if entry.front_blocked(conn_window) {
+                let since = *entry.stalled_since.get_or_insert(now);
+                overdue |= now.duration_since(since) >= stall_limit;
+            }
+        }
         if overdue {
             return Pick::Stalled;
         }

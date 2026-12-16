@@ -1080,6 +1080,22 @@ async fn pairing_holders_share_one_code_until_the_last_one_cancels() {
     assert_eq!(link.calls().last(), Some(&Call::Disarm));
 }
 
+#[tokio::test]
+async fn a_lapsed_holder_does_not_keep_pairing_open_after_the_last_cancel() {
+    let h = harness().await;
+    h.online_relay(10, true).await;
+    h.runtime.start_pairing("window-a").unwrap();
+    h.runtime.start_pairing("window-b").unwrap();
+    // Window B went away without cancelling, and its lease ran out.
+    h.runtime
+        .state()
+        .pairing_holders
+        .insert("window-b".to_string(), now_secs() - 1);
+
+    h.runtime.cancel_pairing("window-a");
+    assert!(h.runtime.status().pairing.is_none());
+}
+
 #[test]
 fn pruning_drops_only_lapsed_pairing_leases() {
     let mut holders = HashMap::from([("old".to_string(), 100), ("new".to_string(), 200)]);

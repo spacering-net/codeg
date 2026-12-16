@@ -757,6 +757,34 @@ fn frames_ahead_of_data_do_not_hide_a_stall() {
 }
 
 #[test]
+fn a_stall_that_begins_behind_frames_ahead_of_data_is_timed() {
+    let limit = Duration::from_secs(30);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut state = bare_state(tx);
+    assert!(state
+        .open_stream(1, http_kind(), CancellationToken::new(), true)
+        .unwrap());
+    for _ in 0..5 {
+        assert!(state.push(1, Frame::data(1, Flags::NONE, vec![0; 60_000]), None, false));
+    }
+    let t0 = Instant::now();
+    for _ in 0..4 {
+        assert!(matches!(state.pick(t0, limit), Pick::Send(frame) if frame.stream == 1));
+    }
+    // The fifth frame is blocked, but a PONG is always waiting ahead of it:
+    // the writer never gets as far as the streams.
+    for step in 0..2 {
+        state.push_priority(Frame::pong([0; 8]));
+        assert!(matches!(
+            state.pick(t0 + limit / 2 * step, limit),
+            Pick::Send(frame) if frame.op == Op::Pong
+        ));
+    }
+    state.push_priority(Frame::pong([0; 8]));
+    assert!(matches!(state.pick(t0 + limit, limit), Pick::Stalled));
+}
+
+#[test]
 fn refusals_piling_up_end_the_tunnel() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut state = bare_state(tx);

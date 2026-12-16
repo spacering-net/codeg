@@ -116,10 +116,13 @@ export function useDirectAccess(
    *  debounced save would then persist the old ones). */
   const editSeqRef = useRef(0)
   const aliveRef = useRef(true)
-  /** The configuration as last read or saved: what a single change saved at
-   *  once (a new token, the auto-start switch) goes onto, so a port still
-   *  being typed (maybe invalid) neither blocks it nor rides along. */
+  /** The configuration as last read or saved: the port a change saved at
+   *  once (a new token, the auto-start switch) keeps while the port being
+   *  typed is not valid. */
   const savedRef = useRef<DirectAccessForm | null>(null)
+  /** Bumped by every save, so a read begun before it cannot put the old
+   *  configuration back into `savedRef`. */
+  const saveSeqRef = useRef(0)
 
   const probePort = useCallback(async (portNum: number) => {
     try {
@@ -133,6 +136,7 @@ export function useDirectAccess(
   const fetchStatus = useCallback(async () => {
     const seq = ++fetchSeqRef.current
     const editsAtStart = editSeqRef.current
+    const savesAtStart = saveSeqRef.current
     if (mode === "served") {
       try {
         const info = await getWebServerStatus()
@@ -163,7 +167,7 @@ export function useDirectAccess(
       ])
       if (!aliveRef.current || seq !== fetchSeqRef.current) return
       const savedConfig = configResult.config
-      if (configResult.ok) {
+      if (configResult.ok && saveSeqRef.current === savesAtStart) {
         savedRef.current = {
           port: String(savedConfig.port ?? DEFAULT_DIRECT_ACCESS_PORT),
           host: asWebServiceHost(savedConfig.host),
@@ -223,6 +227,7 @@ export function useDirectAccess(
     async (next: DirectAccessForm) => {
       const portNum = parsePort(next.port)
       if (portNum === null) return
+      saveSeqRef.current += 1
       savedRef.current = next
       try {
         await updateWebServiceConfig({
@@ -267,13 +272,15 @@ export function useDirectAccess(
     [persist]
   )
 
-  /** Saves `changes` right away (a deliberate choice, not typing), onto the
-   *  saved configuration: the rest of the form follows with its debounced
-   *  save, once valid. */
+  /** Saves the form with `changes` right away (a deliberate choice, not
+   *  typing). A port still being typed that is not valid yet keeps the saved
+   *  one; it follows with its debounced save once valid. */
   const saveNow = (changes: Partial<DirectAccessForm>) => {
     const saved = savedRef.current
     if (mode !== "desktop" || !configLoaded || !saved) return
-    void persist({ ...saved, ...changes })
+    const next = { port, host, token, autoStart, ...changes }
+    if (parsePort(next.port) === null) next.port = saved.port
+    void persist(next)
   }
 
   const markEdited = () => {
