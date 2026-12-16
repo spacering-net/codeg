@@ -43,8 +43,10 @@ pub const BUILTIN_REGIONS_JSON: &str = include_str!("srn_regions.json");
 /// one and ends with it.
 pub const MANUAL_REFRESH_MIN_GAP: Duration = Duration::from_secs(10);
 
-/// One latency probe of a region.
-pub const PING_TIMEOUT: Duration = Duration::from_millis(1500);
+/// One latency probe of a region. The first one also opens the connection
+/// (through the user's proxy, a TLS handshake far away can take seconds);
+/// the next reuses it, so the quicker answer is close to the round trip.
+pub const PING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Probes per region; the quicker answer counts.
 pub const PING_TRIES: usize = 2;
