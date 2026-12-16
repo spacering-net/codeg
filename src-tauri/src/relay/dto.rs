@@ -2,6 +2,8 @@
 //! mirrors of `src/lib/remote-access/types.ts`, field for field (camelCase).
 //! Timestamps the frontend reads as `number` are Unix milliseconds.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Self-hosted relays a Host keeps at most (plan §6.1).
@@ -98,6 +100,76 @@ pub struct RelayStatus {
     pub max_own_relays: u32,
     pub online_devices: u32,
     pub pairing: Option<RelayPairing>,
+    /// Present even while SpaceRing is off, so the region dialog shown when
+    /// it is first turned on has the list and the latencies to offer.
+    pub srn_region: RelaySrnRegionStatus,
+}
+
+/// How the selected SpaceRing region stands in the current region config.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SrnRegionState {
+    Ok,
+    /// Still served, but about to stop: the user should pick another.
+    Retired,
+    /// No longer in the config: the SpaceRing links are stopped.
+    Missing,
+    /// No region chosen yet.
+    Unset,
+}
+
+/// A region switch in progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionSwitching {
+    pub to: String,
+}
+
+/// How the last region switch ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionSwitchResult {
+    /// The region selected before; `None` when none was.
+    pub from: Option<String>,
+    pub to: String,
+    pub ok: bool,
+    /// Unix seconds, like `refreshedAt`.
+    pub at: i64,
+}
+
+/// One region of the config, with this computer's latency to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelaySrnRegion {
+    pub id: String,
+    /// English name; `names` holds the translations by locale, and the
+    /// frontend picks the one of its language.
+    pub name: String,
+    pub names: BTreeMap<String, String>,
+    /// `None` until measured, or when unreachable.
+    pub rtt_ms: Option<u32>,
+    /// `None` until measured.
+    pub reachable: Option<bool>,
+    pub retired: bool,
+}
+
+/// The SpaceRing region part of [`RelayStatus`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelaySrnRegionStatus {
+    pub selected: Option<String>,
+    pub selected_state: SrnRegionState,
+    pub switching: Option<RegionSwitching>,
+    pub last_switch: Option<RegionSwitchResult>,
+    /// The node the SpaceRing link is on; for diagnostics only, never shown.
+    pub node: Option<String>,
+    pub regions: Vec<RelaySrnRegion>,
+    /// `rev` of the region config in effect.
+    pub rev: u64,
+    /// Unix seconds of the last successful fetch of the region config.
+    pub refreshed_at: Option<i64>,
+    /// Why the last fetch failed; cleared by the next success.
+    pub refresh_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +218,8 @@ pub struct RelayDevice {
     /// The relay the last accepted connection came through.
     pub last_relay_id: Option<String>,
     pub excluded_from: Vec<RelayDeviceExclusion>,
+    /// The device has a live (not expired) push subscription.
+    pub push: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +298,39 @@ mod tests {
                 }],
                 expires_at: 1_700_000_000_000,
             }),
+            srn_region: RelaySrnRegionStatus {
+                selected: Some("cn".into()),
+                selected_state: SrnRegionState::Ok,
+                switching: Some(RegionSwitching { to: "jp".into() }),
+                last_switch: Some(RegionSwitchResult {
+                    from: Some("jp".into()),
+                    to: "cn".into(),
+                    ok: true,
+                    at: 1_765_000_000,
+                }),
+                node: Some("cn-2".into()),
+                regions: vec![
+                    RelaySrnRegion {
+                        id: "cn".into(),
+                        name: "Mainland China".into(),
+                        names: [("zh-CN".to_string(), "中国大陆".to_string())].into(),
+                        rtt_ms: Some(35),
+                        reachable: Some(true),
+                        retired: false,
+                    },
+                    RelaySrnRegion {
+                        id: "jp".into(),
+                        name: "Japan".into(),
+                        names: BTreeMap::new(),
+                        rtt_ms: None,
+                        reachable: None,
+                        retired: true,
+                    },
+                ],
+                rev: 7,
+                refreshed_at: Some(1_765_000_000),
+                refresh_error: None,
+            },
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
@@ -248,9 +355,62 @@ mod tests {
                         "url": "https://relay.example.com/#pair=x"
                     }],
                     "expiresAt": 1_700_000_000_000i64
+                },
+                "srnRegion": {
+                    "selected": "cn",
+                    "selectedState": "ok",
+                    "switching": {"to": "jp"},
+                    "lastSwitch": {"from": "jp", "to": "cn", "ok": true, "at": 1_765_000_000},
+                    "node": "cn-2",
+                    "regions": [
+                        {
+                            "id": "cn", "name": "Mainland China",
+                            "names": {"zh-CN": "中国大陆"},
+                            "rttMs": 35, "reachable": true, "retired": false
+                        },
+                        {
+                            "id": "jp", "name": "Japan", "names": {},
+                            "rttMs": null, "reachable": null, "retired": true
+                        }
+                    ],
+                    "rev": 7,
+                    "refreshedAt": 1_765_000_000,
+                    "refreshError": null
                 }
             })
         );
+    }
+
+    #[test]
+    fn an_unset_region_serializes_with_nulls() {
+        let region = RelaySrnRegionStatus {
+            selected: None,
+            selected_state: SrnRegionState::Unset,
+            switching: None,
+            last_switch: None,
+            node: None,
+            regions: Vec::new(),
+            rev: 1,
+            refreshed_at: None,
+            refresh_error: Some("timed out".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&region).unwrap(),
+            json!({
+                "selected": null, "selectedState": "unset", "switching": null,
+                "lastSwitch": null, "node": null, "regions": [], "rev": 1,
+                "refreshedAt": null, "refreshError": "timed out"
+            })
+        );
+        let states = [
+            (SrnRegionState::Ok, "ok"),
+            (SrnRegionState::Retired, "retired"),
+            (SrnRegionState::Missing, "missing"),
+            (SrnRegionState::Unset, "unset"),
+        ];
+        for (state, text) in states {
+            assert_eq!(serde_json::to_value(state).unwrap(), json!(text));
+        }
     }
 
     #[test]
@@ -268,6 +428,7 @@ mod tests {
                 relay_id: "srn".into(),
                 reason: RelayExclusionReason::OverLimit,
             }],
+            push: true,
         };
         assert_eq!(
             serde_json::to_value(&device).unwrap(),
@@ -275,7 +436,8 @@ mod tests {
                 "id": 3, "name": "Phone", "userAgent": "UA", "pairedAt": 1,
                 "lastSeenAt": null, "online": false, "viaRelayId": null,
                 "lastRelayId": "own-1",
-                "excludedFrom": [{"relayId": "srn", "reason": "over_limit"}]
+                "excludedFrom": [{"relayId": "srn", "reason": "over_limit"}],
+                "push": true
             })
         );
         let approval = RelayApprovalRequest {

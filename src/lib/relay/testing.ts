@@ -8,6 +8,7 @@ import {
   __setRelayShellLinkForTests,
   type AppToShellMessage,
   type RelayShellLink,
+  type ShellEventMessage,
   type ShellToAppMessage,
 } from "./embedded"
 
@@ -35,9 +36,30 @@ export class FakeShellLink implements RelayShellLink {
     }
   }
 
+  private readonly eventListeners = new Set<
+    (message: ShellEventMessage) => void
+  >()
+
+  onEvent(listener: (message: ShellEventMessage) => void): () => void {
+    this.eventListeners.add(listener)
+    return () => {
+      this.eventListeners.delete(listener)
+    }
+  }
+
   /** Hand the app a message, as the port would. */
   deliver(message: ShellToAppMessage): void {
     this.listeners.get(message.id)?.(message)
+  }
+
+  /** Hand the app a message about the app as a whole, as the port would. */
+  deliverEvent(message: ShellEventMessage): void {
+    for (const listener of [...this.eventListeners]) listener(message)
+  }
+
+  /** How many app-wide listeners are subscribed. */
+  eventListenerCount(): number {
+    return this.eventListeners.size
   }
 
   isListening(id: string): boolean {

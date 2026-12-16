@@ -6,6 +6,7 @@
 import {
   SW_SCRIPT_URL,
   isObjectWithType,
+  parseOpenConversation,
   type PageToSw,
   type SwFetchMessage,
   type SwReply,
@@ -27,6 +28,33 @@ export interface SwLinkHandlers {
   onRevoked(gen: number): void
   /** A new worker version took control of the page. */
   onControllerChange(): void
+  /** A notification was clicked: open this conversation of `hostId`. */
+  onOpenConversation(hostId: string, conversationId: number): void
+}
+
+/** The part of a registration `unsubscribePush` uses. */
+export interface PushRegistration {
+  readonly pushManager?: Pick<PushManager, "getSubscription"> | undefined
+}
+
+/**
+ * Ends this browser's push subscription, if any. It was made with the
+ * replaced computer's key and that computer keeps sending to it; the new
+ * computer subscribes anew. Returns whether one was ended.
+ */
+export async function unsubscribePush(
+  registration: PushRegistration | null
+): Promise<boolean> {
+  // No `PushManager` at all in some browsers (Safari tabs on iOS).
+  const manager = registration?.pushManager
+  if (!manager) return false
+  try {
+    const subscription = await manager.getSubscription()
+    if (!subscription) return false
+    return await subscription.unsubscribe()
+  } catch {
+    return false
+  }
 }
 
 export type StartResult = "ok" | "reloading" | "failed"
@@ -234,6 +262,15 @@ export class SwLink {
     )
   }
 
+  /** Ends the push subscription of this origin (see `unsubscribePush`). */
+  async unsubscribePush(): Promise<void> {
+    let registration: ServiceWorkerRegistration | null = this.registration
+    if (!registration) {
+      registration = await navigator.serviceWorker.ready.catch(() => null)
+    }
+    await unsubscribePush(registration)
+  }
+
   /** Asks the browser to look for a new Shell version. */
   async update(): Promise<void> {
     try {
@@ -284,6 +321,12 @@ export class SwLink {
 
   private receive(event: MessageEvent): void {
     const data: unknown = event.data
+    // Whether or not this page owns: the bridge checks the computer.
+    const open = parseOpenConversation(data)
+    if (open) {
+      this.handlers.onOpenConversation(open.hostId, open.conversationId)
+      return
+    }
     if (!isObjectWithType(data) || data.v !== 1) return
     if (data.type === "fetch") {
       const port = event.ports[0]

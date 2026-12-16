@@ -7,7 +7,12 @@
 //! computer approves the device after comparing the code, and only then is
 //! the device stored and the tunnel made ready. Resume: the device's Noise
 //! key must belong to a stored device whose tag the relay and the msg1 both
-//! name.
+//! name, and recording the connection must find its row (a device removed
+//! meanwhile is refused).
+//!
+//! The runtime makes a tunnel ready (`RelayRuntime::tunnel_ready`): it lets
+//! the streams through and sends the first CTRL messages itself, so a
+//! session never does either.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +32,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::db::service::relay_service::NewRelayDevice;
 use crate::relay::link::DataSocket;
 use crate::relay::runtime::ports::{LinkHandle, RelayRouter, TunnelControl};
-use crate::relay::runtime::{Candidate, Claim, HostContext, RelayRuntime};
+use crate::relay::runtime::{Candidate, Claim, FirstCtrls, HostContext, RelayRuntime};
 use crate::relay::tunnel::{Tunnel, TunnelOptions};
 
 /// How long the Device has to send msg1 once the data connection is up.
@@ -40,6 +45,9 @@ const INTERNAL_ERROR: u16 = 1011;
 /// What a `conn.open` brings.
 pub(crate) struct SessionStart {
     pub link_id: String,
+    /// The generation of the link the Device came through: a tunnel of a
+    /// link stopped meanwhile is refused.
+    pub generation: u64,
     pub relay_name: String,
     pub link: Arc<dyn LinkHandle>,
     pub conn_id: String,
@@ -56,12 +64,26 @@ impl TunnelControl for Tunnel {
     fn close(&self, code: u16, reason: &str) {
         Tunnel::close(self, code, reason);
     }
+
+    fn set_ready(&self, router: &RelayRouter, device_id: i32) {
+        Tunnel::set_ready(
+            self,
+            router.router.clone(),
+            router.internal_token.clone(),
+            device_id,
+        );
+    }
+
+    fn visible(&self) -> bool {
+        Tunnel::visible(self)
+    }
 }
 
 /// Runs one Device connection to its end.
 pub(crate) async fn run(runtime: Arc<RelayRuntime>, start: SessionStart) {
     let SessionStart {
         link_id,
+        generation,
         relay_name,
         link,
         conn_id,
@@ -100,6 +122,7 @@ pub(crate) async fn run(runtime: Arc<RelayRuntime>, start: SessionStart) {
         runtime,
         host,
         link_id,
+        generation,
         conn_id,
     };
     match kind {
@@ -112,6 +135,7 @@ struct Session {
     runtime: Arc<RelayRuntime>,
     host: HostContext,
     link_id: String,
+    generation: u64,
     conn_id: String,
 }
 
@@ -198,7 +222,10 @@ impl Session {
         let closed = watch_closed(&tunnel);
         drain_controls(controls);
         let control: Arc<dyn TunnelControl> = tunnel.clone();
-        let Some(tunnel_id) = self.runtime.register_tunnel(&self.link_id, control) else {
+        let Some(tunnel_id) = self
+            .runtime
+            .register_tunnel(&self.link_id, self.generation, control)
+        else {
             tunnel.close(close::GOING_AWAY, reason::SHUTDOWN);
             return;
         };
@@ -261,18 +288,16 @@ impl Session {
             self.runtime.unregister_tunnel(tunnel_id);
             return;
         }
-        tunnel.set_ready(router.router.clone(), router.internal_token.clone());
-        if !self.runtime.tunnel_ready(tunnel_id, row.id) {
-            // Taken away meanwhile (relay access off, identity reset).
+        let first = FirstCtrls::Pair {
+            tag: row.tag.clone(),
+            ready: self.ready(&router),
+        };
+        if !self.runtime.tunnel_ready(tunnel_id, row.id, &router, first) {
+            // Taken away meanwhile (removed, its link stopped, relay access
+            // off, identity reset); the runtime closed the tunnel.
             self.runtime.discard_device(row.id).await;
-            tunnel.close(close::GOING_AWAY, reason::SHUTDOWN);
             return;
         }
-        tunnel.send_ctrl(Ctrl::PairOk {
-            tag: row.tag.clone(),
-            relays: self.runtime.device_relays(),
-        });
-        tunnel.send_ctrl(self.ready(&router));
         self.runtime.touch_device(row.id, &self.link_id).await;
         wait_closed(closed).await;
         self.runtime.unregister_tunnel(tunnel_id);
@@ -350,22 +375,32 @@ impl Session {
             return;
         };
         let control: Arc<dyn TunnelControl> = tunnel.clone();
-        let Some(tunnel_id) = self.runtime.register_tunnel(&self.link_id, control) else {
+        let Some(tunnel_id) = self
+            .runtime
+            .register_tunnel(&self.link_id, self.generation, control)
+        else {
             tunnel.close(close::GOING_AWAY, reason::SHUTDOWN);
             return;
         };
-        tunnel.set_ready(router.router.clone(), router.internal_token.clone());
-        if !self.runtime.tunnel_ready(tunnel_id, device.id) {
-            tunnel.close(close::GOING_AWAY, reason::SHUTDOWN);
+        // Recorded before it is let in (§13): a row gone by now was
+        // removed, and the cleanup cannot remove one recorded since.
+        if !self.runtime.touch_device(device.id, &self.link_id).await {
+            self.runtime.unregister_tunnel(tunnel_id);
+            tunnel.send_ctrl(Ctrl::AuthFail {
+                reason: reason::UNKNOWN_DEVICE.into(),
+            });
+            tunnel.close(close::REFUSED, reason::UNKNOWN_DEVICE);
             return;
         }
-        tunnel.send_ctrl(self.ready(&router));
-        // The Device may hold an older relay list than this Host's.
-        let relays = self.runtime.device_relays();
-        if !relays.is_empty() {
-            tunnel.send_ctrl(Ctrl::RelaysUpdate { relays });
+        let first = FirstCtrls::Resume {
+            ready: self.ready(&router),
+        };
+        if !self
+            .runtime
+            .tunnel_ready(tunnel_id, device.id, &router, first)
+        {
+            return;
         }
-        self.runtime.touch_device(device.id, &self.link_id).await;
         wait_closed(closed).await;
         self.runtime.unregister_tunnel(tunnel_id);
     }
@@ -402,6 +437,10 @@ fn responder_msg2(
         build_id: router.build_id.clone(),
         host_name: host.host_name.clone(),
         caps: Vec::new(),
+        // Binds this Noise key to the identity the hostId names (§4): a
+        // Device checks both before it shows the code.
+        host_pk: b64u_encode(host.identity.ed25519_pk()),
+        noise_sig: b64u_encode(host.identity.sign_noise_binding(&host.identity.noise_pk())),
     })
     .ok()?;
     let msg2 = responder.write_msg2(&payload).ok()?;
@@ -501,8 +540,9 @@ async fn wait_closed(mut closed: watch::Receiver<bool>) {
     let _ = closed.wait_for(|closed| *closed).await;
 }
 
-/// CTRL from the Device: nothing in v1 needs an answer (`bye` precedes its
-/// close), so it is only logged.
+/// CTRL from the Device: nothing here needs an answer (`bye` precedes its
+/// close; the tunnel keeps the last `presence` itself), so it is only
+/// logged.
 fn drain_controls(mut controls: tokio::sync::mpsc::UnboundedReceiver<Ctrl>) {
     tokio::spawn(async move {
         while let Some(message) = controls.recv().await {

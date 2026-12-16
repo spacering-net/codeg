@@ -357,6 +357,18 @@
       "sig": "be69e11126d39c6c8a1d39e592e536275a7b1921e6a0f96625ddcc5c267c216317d1bbe568138eda9dc79258cd8505bb27c0f5bafdbddf6d356bdebd4302a706"
     }
   ],
+  "noiseBinding": [
+    {
+      "ed25519Seed": "4be734c7f659adf034ce32e8243e7ce6edd523fd5eb381bf684e6778c13ae79d",
+      "hostNoisePk": "8a2ef2f8d19aef1fac4e15f362f0eb3fc8b324c2604b1ef4eb04d1b8ddeaa76f",
+      "sig": "0c5f95f8ff0bc339eec92ccbf6d752a03a9082c87ca4e0fd92ab8fe199ee82e2be82bb3ac4c3831101c5ecc67f4367fb130ebff360571dc3d9c3ebf55a6c0f05"
+    },
+    {
+      "ed25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "hostNoisePk": "7c13dcad021991858fbee63be10b39056ff01156ebd7f0710ce015c733d73e5e",
+      "sig": "6d1afd93b80d5fe1a87106d4e2d01bd29d3c7742a2543590a3dfc840393ffc3e9bb98efc23d28cd90f1cae53e77f887909d6cf7c9e1042283b6f586306d4cf0b"
+    }
+  ],
   "pairingLink": [
     {
       "link": "https://relay.spacering.net/#pair=eyJ2IjoxLCJob3N0SWQiOiJ1b2x4MmRxank2c2FuNXdmbTZkbWhkbGw1dSIsImhvc3ROb2lzZVBrIjoiaWk3eS1OR2E3eC1zVGhYell2RHJQOGl6Sk1KZ1N4NzA2d1RSdU4zcXAyOCIsInMiOiJqX2NHN1VSQ1RGdEp3Y0s0empiNk5raVBqb0dkRHdUdUo3RFhCUVlNbmZjIiwicmVsYXlzIjpbeyJpZCI6InNybi1oayIsInVybCI6Imh0dHBzOi8vaGsucmVsYXkuc3BhY2VyaW5nLm5ldCJ9LHsiaWQiOiI3IiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLmNvbTo4NDQzIn1dLCJuYW1lIjoi5byg5LiJ55qEIE1hY0Jvb2sgUHJvIiwiZXhwIjoxNzk3MjkzMTAwfQ",
@@ -787,7 +799,50 @@
           }
         ]
       },
-      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjoyLCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjoyMDk3MTUyfSwiaWF0IjoxNzk3MjkyODAwLCJleHAiOjE3OTcyOTY0MDEsImp0aSI6InJ0XzAwMDEifQ.APwFLjFuInyVyWgS3oMO324HGPd2RY-l8znhoYbk8xHMcpun-mRA6OgLjUXtbw8r03QZWvP2_7zpF-wLaoCFCg",
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjoyLCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjoyMDk3MTUyfSwiaWF0IjoxNzk3MjkyODAwLCJleHAiOjE3OTczMTQ0MDAsImp0aSI6InJ0XzAwMDEifQ.RqKDY_0e3o_CAk4emkeTm5nzSaU1hEYjg6liTHyfVkmTFisksENxIhEvL24X8bLHPL-GfVWNTMe2U1y1mE2-AQ",
+      "now": 1797292900,
+      "issuer": "https://spacering.net",
+      "valid": true,
+      "claims": {
+        "iss": "https://spacering.net",
+        "aud": "codeg-relay",
+        "sub": "1234",
+        "hid": "fvyrmqvxe2yeialcpsu7xlbs6u",
+        "tier": "free",
+        "lim": {
+          "hosts": 2,
+          "devices": 4,
+          "conns": 4,
+          "bps": 2097152
+        },
+        "iat": 1797292800,
+        "exp": 1797314400,
+        "jti": "rt_0001"
+      },
+      "error": null
+    },
+    {
+      "jwks": {
+        "keys": [
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "M24daZKb-gpWjfkDe57u9k53N6okwItkOCtRuD_sgtE",
+            "kid": "k1",
+            "alg": "EdDSA",
+            "use": "sig"
+          },
+          {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "x": "ZmcImkQ65y2Nbbf0aiCJIuyU-VKL9veyxcbf-xBiu8c",
+            "kid": "k2",
+            "alg": "EdDSA",
+            "use": "sig"
+          }
+        ]
+      },
+      "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL3NwYWNlcmluZy5uZXQiLCJhdWQiOiJjb2RlZy1yZWxheSIsInN1YiI6IjEyMzQiLCJoaWQiOiJmdnlybXF2eGUyeWVpYWxjcHN1N3hsYnM2dSIsInRpZXIiOiJmcmVlIiwibGltIjp7Imhvc3RzIjoyLCJkZXZpY2VzIjo0LCJjb25ucyI6NCwiYnBzIjoyMDk3MTUyfSwiaWF0IjoxNzk3MjkyODAwLCJleHAiOjE3OTczMTQ0MDEsImp0aSI6InJ0XzAwMDEifQ.Ic8nzs4343FpCdcWvNX6cqIQhULz1UofU-xO9WVUGKoHjyecxIwwnxMk_VyMWdyORVEAZnYcp6oNrg5DFftLDw",
       "now": 1797292900,
       "issuer": "https://spacering.net",
       "valid": false,

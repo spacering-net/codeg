@@ -310,6 +310,16 @@
       "ts": 1700000000
     }
   ],
+  "noiseBinding": [
+    {
+      "ed25519Seed": "4be734c7f659adf034ce32e8243e7ce6edd523fd5eb381bf684e6778c13ae79d",
+      "hostNoiseStaticPriv": "46f8a7e38de5df9623bbab4b1dae937d58c55bd36f6e383b8e2ef21971c4b719"
+    },
+    {
+      "ed25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "hostNoiseStaticPriv": "35e3ec2e8f92f2c7c47e53447c63f44ae69aabb16f3403b9673cfbc336254d2e"
+    }
+  ],
   "pairingLink": [
     {
       "shellOrigin": "https://relay.spacering.net",
@@ -418,8 +428,14 @@
         "expect": "bad_issuer"
       },
       {
+        "name": "valid-max-lifetime",
+        "claims": { "exp": 1797314400 },
+        "now": 1797292900,
+        "expect": null
+      },
+      {
         "name": "lifetime-too-long",
-        "claims": { "exp": 1797296401 },
+        "claims": { "exp": 1797314401 },
         "now": 1797292900,
         "expect": "lifetime"
       },

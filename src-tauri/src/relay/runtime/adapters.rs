@@ -1,16 +1,18 @@
 //! The runtime's ports over the app's real parts: `RelayLink`s, the
-//! SpaceRing account, the self-hosted relay check, the shared web runtime
-//! and the desktop's system notifications.
+//! SpaceRing account and region config, the self-hosted relay check, the
+//! shared web runtime and the desktop's system notifications.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use codeg_relay_proto::{DeviceEntry, HostIdentity};
+use codeg_relay_proto::{DeviceEntry, HostIdentity, RegionsConfig};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use super::ports::{
-    AppPort, LinkFactory, LinkHandle, OwnRelayProbe, RelayRouter, SrnConnection, SrnPort,
+    AppPort, LinkFactory, LinkHandle, OwnRelayProbe, RegionsPort, RelayRouter, SrnConnection,
+    SrnPort,
 };
 use crate::relay::dto::RelaySrnAccount;
 use crate::relay::link::{
@@ -18,6 +20,7 @@ use crate::relay::link::{
     OwnRelayProblem, RelayLink,
 };
 use crate::relay::srn::{relay_api_error, SrnTokenSource};
+use crate::relay::srn_regions::{RefreshTrigger, RegionsSnapshot, SrnRegions};
 use crate::srn::account::AccountService;
 use crate::srn::types::SrnAccountState;
 use crate::srn::RelayApiError;
@@ -36,17 +39,21 @@ impl LinkFactory for RelayLinks {
         identity: Arc<HostIdentity>,
         events: UnboundedSender<LinkEvent>,
     ) -> Arc<dyn LinkHandle> {
+        let link = RelayLink::spawn(config, identity, events);
         Arc::new(SharedLink {
-            link: Mutex::new(Some(Arc::new(RelayLink::spawn(config, identity, events)))),
+            finished: link.finished(),
+            link: Mutex::new(Some(Arc::new(link))),
         })
     }
 }
 
 /// A [`RelayLink`] the runtime and its sessions share. Stopping it takes it
 /// out; a data connection being opened at that moment keeps it until the
-/// open is done (the link stops when its last holder lets go).
+/// open is done (the link stops when its last holder lets go), which is why
+/// whoever must wait for the end waits on `finished`.
 struct SharedLink {
     link: Mutex<Option<Arc<RelayLink>>>,
+    finished: watch::Receiver<bool>,
 }
 
 impl SharedLink {
@@ -97,6 +104,10 @@ impl LinkHandle for SharedLink {
             }
         }
     }
+
+    fn finished(&self) -> watch::Receiver<bool> {
+        self.finished.clone()
+    }
 }
 
 // ─── Self-hosted relay check ────────────────────────────────────────────
@@ -112,11 +123,61 @@ impl OwnRelayProbe for RelayProbe {
 
 // ─── SpaceRing ──────────────────────────────────────────────────────────
 
-/// The process's SpaceRing account (`srn::account_service()`).
-pub struct SrnAccount;
+/// The process's SpaceRing account (`srn::account_service()`), with the one
+/// token source every SpaceRing link of this identity shares: a node move
+/// never starts a second token request, it waits for the one in flight.
+pub struct SrnAccount {
+    regions: Arc<SrnRegions>,
+    /// The selected region's `api`, for every source made from now on.
+    region_api: Mutex<Option<String>>,
+    source: Mutex<Option<Arc<SrnTokenSource>>>,
+}
+
+impl SrnAccount {
+    pub fn new(regions: Arc<SrnRegions>) -> Self {
+        SrnAccount {
+            regions,
+            region_api: Mutex::new(None),
+            source: Mutex::new(None),
+        }
+    }
+
+    /// The shared source for `identity`; a new one once the identity was
+    /// replaced (its tokens name the old host).
+    fn source(
+        &self,
+        service: Arc<AccountService>,
+        identity: Arc<HostIdentity>,
+        name: &str,
+        may_register: bool,
+    ) -> Arc<SrnTokenSource> {
+        let mut current = lock(&self.source);
+        if let Some(source) = current
+            .as_ref()
+            .filter(|source| source.identity().host_id() == identity.host_id())
+        {
+            source.set_host_name(name);
+            source.set_register_allowed(may_register);
+            return source.clone();
+        }
+        let source = Arc::new(
+            SrnTokenSource::new(service, identity, name, may_register)
+                .with_regions(self.regions.clone()),
+        );
+        source.set_region_api(lock(&self.region_api).clone());
+        *current = Some(source.clone());
+        source
+    }
+}
 
 fn account_service() -> Result<Arc<AccountService>, LinkError> {
     crate::srn::account_service().ok_or_else(|| relay_api_error(&RelayApiError::SignedOut))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[async_trait]
@@ -162,7 +223,7 @@ impl SrnPort for SrnAccount {
 
     async fn register(&self, identity: Arc<HostIdentity>, name: &str) -> Result<(), LinkError> {
         let service = account_service()?;
-        SrnTokenSource::new(service, identity, name, true)
+        self.source(service, identity, name, true)
             .ensure_registered(name)
             .await
     }
@@ -174,21 +235,44 @@ impl SrnPort for SrnAccount {
         may_register: bool,
     ) -> Result<SrnConnection, LinkError> {
         let service = account_service()?;
-        let source = Arc::new(SrnTokenSource::new(service, identity, name, may_register));
+        let source = self.source(service, identity, name, may_register);
         let token = source.token().await?;
-        let relay = token.primary().cloned().ok_or_else(|| {
-            LinkError::new(
-                error_code::OTHER,
-                "SpaceRing listed no relay this computer may use",
-            )
-        })?;
         Ok(SrnConnection {
-            origin: relay.url,
-            region: relay.region,
             tier: Some(token.tier.clone()),
             limits: Some(token.limits.into()),
+            regions_rev: token.regions_rev,
             credential: LinkCredential::Srn(source),
         })
+    }
+
+    fn set_region_api(&self, api: Option<String>) {
+        *lock(&self.region_api) = api.clone();
+        if let Some(source) = lock(&self.source).as_ref() {
+            source.set_region_api(api);
+        }
+    }
+}
+
+#[async_trait]
+impl RegionsPort for SrnRegions {
+    fn current(&self) -> Arc<RegionsConfig> {
+        SrnRegions::current(self)
+    }
+
+    fn snapshot(&self) -> RegionsSnapshot {
+        SrnRegions::snapshot(self)
+    }
+
+    fn subscribe(&self) -> watch::Receiver<Arc<RegionsConfig>> {
+        SrnRegions::subscribe(self)
+    }
+
+    async fn refresh(&self, trigger: RefreshTrigger, selected: Option<&str>) {
+        SrnRegions::refresh(self, trigger, selected).await
+    }
+
+    async fn measure_latency(&self) {
+        SrnRegions::measure_latency(self).await
     }
 }
 

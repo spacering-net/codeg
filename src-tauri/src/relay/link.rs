@@ -11,16 +11,17 @@
 //! [`LinkEvent`]s.
 //!
 //! An access key is only ever sent to the relay it belongs to (the link's
-//! own origin), and an SRN token only to a relay SpaceRing listed under its
-//! own domain (`relay::srn`).
+//! own origin), and an SRN token only to a relay under SpaceRing's own
+//! domain (`relay::srn`).
 
 use std::sync::Arc;
 
 use codeg_relay_proto::{
-    b64u_decode_array, normalize_origin, ConnKind, DataTicket, DeviceEntry, HostIdentity, Limits,
-    TICKET_TTL_SECS,
+    b64u_decode_array, b64u_encode, normalize_origin, ConnKind, DataTicket, DeviceEntry,
+    HostIdentity, Limits, TICKET_TTL_SECS,
 };
 use futures_util::SinkExt;
+use rand::RngCore;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -38,6 +39,7 @@ mod fake_relay;
 mod tests;
 
 pub use probe::{probe_own_relay, ProbeOk};
+pub(crate) use runner::backoff_delay;
 
 /// `RelayErrorCode` of `src/lib/remote-access/types.ts`.
 pub mod error_code {
@@ -68,6 +70,11 @@ pub struct LinkError {
     pub code: &'static str,
     /// Untranslated detail for logs and tooltips; never holds a credential.
     pub message: String,
+    /// Relay-side status: the WebSocket close code the relay ended the
+    /// connection with (4401, 4409 …) or the HTTP status of a refused
+    /// upgrade. `None` for local and network errors. Several statuses share
+    /// one `code`; this keeps them apart for whoever picks relays.
+    pub status: Option<u16>,
 }
 
 impl LinkError {
@@ -75,7 +82,13 @@ impl LinkError {
         LinkError {
             code,
             message: message.into(),
+            status: None,
         }
+    }
+
+    pub fn with_status(mut self, status: u16) -> Self {
+        self.status = Some(status);
+        self
     }
 
     /// Whether retrying cannot help until the person acts (new key, sign in
@@ -147,8 +160,10 @@ pub enum LinkState {
     },
     /// Stopped until the person acts; the task has ended.
     Error(LinkError),
-    /// The relay announced it is going down; reconnecting.
-    Draining,
+    /// The relay announced it is going down; reconnecting. `grace_ms` is how
+    /// long the relay keeps the tunnels it already spliced (0 when it closed
+    /// with the draining code without announcing a grace period).
+    Draining { grace_ms: u64 },
 }
 
 #[derive(Clone)]
@@ -292,6 +307,27 @@ pub struct RelayLink {
     gate: watch::Sender<Option<PairingGate>>,
     devices: watch::Sender<Option<DeviceList>>,
     cancel: CancellationToken,
+    finished: watch::Receiver<bool>,
+}
+
+/// Marks the runner task as finished when dropped: on return, on panic, and
+/// when the runtime drops the task.
+struct FinishedGuard(watch::Sender<bool>);
+
+impl Drop for FinishedGuard {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
+}
+
+/// A new continuation key: b64u of 32 random bytes. The relay lets a login
+/// take over the connections it kept after an unexpected disconnect only
+/// when it carries the same key, so another process logged in with the same
+/// identity never inherits this link's tunnels.
+fn new_cont() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    b64u_encode(bytes)
 }
 
 impl RelayLink {
@@ -318,6 +354,7 @@ impl RelayLink {
         let (state_tx, state_rx) = watch::channel(initial.clone());
         let (gate_tx, gate_rx) = watch::channel(None);
         let (devices_tx, devices_rx) = watch::channel(None);
+        let (finished_tx, finished_rx) = watch::channel(false);
         let cancel = CancellationToken::new();
 
         match &ws_base {
@@ -328,13 +365,18 @@ impl RelayLink {
                     ws_base: base.clone(),
                     identity,
                     credential,
+                    cont: new_cont(),
                     events,
                     state: state_tx,
                     gate: gate_rx,
                     devices: devices_rx,
                     cancel: cancel.clone(),
                 };
-                tokio::spawn(runner.run());
+                let finished = FinishedGuard(finished_tx);
+                tokio::spawn(async move {
+                    let _finished = finished;
+                    runner.run().await;
+                });
             }
             Err(error) => {
                 tracing::warn!(link = %id, %origin, %error, "[relay] relay address cannot be used");
@@ -342,6 +384,8 @@ impl RelayLink {
                     link_id: id.clone(),
                     state: initial,
                 });
+                // No task was started: nothing to wait for.
+                finished_tx.send_replace(true);
             }
         }
 
@@ -354,6 +398,7 @@ impl RelayLink {
             gate: gate_tx,
             devices: devices_tx,
             cancel,
+            finished: finished_rx,
         }
     }
 
@@ -427,6 +472,13 @@ impl RelayLink {
                 "timed out opening a data connection",
             )),
         }
+    }
+
+    /// Turns `true` once the runner task has returned, whatever the reason
+    /// (stopped, cancelled, or never started for an unusable origin). After
+    /// that no new data connection can come out of this link's runner.
+    pub fn finished(&self) -> watch::Receiver<bool> {
+        self.finished.clone()
     }
 
     /// Stops the link (same as dropping it).

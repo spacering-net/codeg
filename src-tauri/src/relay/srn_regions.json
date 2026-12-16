@@ -1,0 +1,1 @@
+{"v":1,"rev":1,"regions":[{"id":"jp","name":"Japan","names":{"zh-CN":"日本","zh-TW":"日本","ja":"日本","ko":"일본"},"api":"https://spacering.net","shellDomain":"jp.relay.spacering.net","nodes":[{"id":"jp-1","url":"https://jp-1.relay.spacering.net"}]}]}

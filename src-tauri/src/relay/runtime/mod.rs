@@ -10,29 +10,39 @@
 //! the pairing secret there, tell it the devices), a Device knocks (a
 //! `session`), a relay refuses the device list (trim it further).
 //!
+//! SpaceRing's slot is driven node by node (`SrnDriver`, §5.3 of the
+//! regions design): this Host's order of the selected region's nodes, a
+//! move when its node fails, drains or leaves the config, and a region
+//! switch that connects the new region before leaving the old one.
+//!
 //! Everything the runtime knows sits in one `State` under a plain mutex,
 //! never held across an `.await`; changes of configuration (switches,
 //! relays, identity) are serialized by `config_lock` so two of them never
 //! interleave their database reads and link restarts.
 
 pub(crate) mod adapters;
+mod cleanup;
 mod devices;
 mod pairing;
 pub mod ports;
+pub mod srn_nodes;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use codeg_relay_proto::{
     b64u_encode, close, feature, reason, Ctrl, HostIdentity, LinkRelay, PairingLink, PairingSecret,
-    PAIR_APPROVAL_TIMEOUT_SECS, PAIR_GATE_MAX_TTL_SECS,
+    RegionNode, RegionsConfig, PAIR_APPROVAL_TIMEOUT_SECS, PAIR_GATE_MAX_TTL_SECS,
 };
 use rand::RngCore;
 use sea_orm::DatabaseConnection;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::app_error::{AppCommandError, AppErrorCode};
@@ -40,22 +50,31 @@ use crate::db::entities::{relay_device, relay_endpoint};
 use crate::db::error::DbError;
 use crate::db::service::relay_service::{self, NewRelayDevice};
 use crate::relay::dto::{
-    OwnRelayProblem, RelayApprovalRequest, RelayApprovalResolved, RelayDevice,
-    RelayDeviceExclusion, RelayExclusionReason, RelayKind, RelayLimits, RelayLinkError,
-    RelayLinkState, RelayLinkStatus, RelayPairing, RelayPairingLink, RelayStatus, MAX_OWN_RELAYS,
+    OwnRelayProblem, RegionSwitchResult, RegionSwitching, RelayApprovalRequest,
+    RelayApprovalResolved, RelayDevice, RelayDeviceExclusion, RelayExclusionReason, RelayKind,
+    RelayLimits, RelayLinkError, RelayLinkState, RelayLinkStatus, RelayPairing, RelayPairingLink,
+    RelaySrnRegion, RelaySrnRegionStatus, RelayStatus, SrnRegionState, MAX_OWN_RELAYS,
     RELAY_APPROVAL_REQUESTED_EVENT, RELAY_APPROVAL_RESOLVED_EVENT, RELAY_DEVICES_CHANGED_EVENT,
     RELAY_STATUS_CHANGED_EVENT,
 };
 use crate::relay::identity::IdentityStore;
 use crate::relay::link::{
-    is_loopback_origin, LinkConfig, LinkCredential, LinkError, LinkEvent, LinkState,
+    backoff_delay, is_loopback_origin, LinkConfig, LinkCredential, LinkError, LinkEvent, LinkState,
 };
+use crate::relay::srn_regions::{RefreshTrigger, RegionsSnapshot};
 use crate::web::event_bridge::{emit_event, EventEmitter};
 use crate::web::shutdown::ShutdownSignal;
 
 use pairing::PairingArbiter;
 pub use pairing::{Candidate, Claim};
-use ports::{AppPort, LinkFactory, LinkHandle, OwnRelayProbe, RelayRouter, SrnPort, TunnelControl};
+use ports::{
+    AppPort, LinkFactory, LinkHandle, OwnRelayProbe, RegionsPort, RelayRouter, SrnConnection,
+    SrnPort, TunnelControl,
+};
+use srn_nodes::{
+    cap_device_relays, srn_device_relays, NextNode, NodeChooser, NODE_READY_TIMEOUT,
+    REGION_SWITCH_TIMEOUT,
+};
 
 /// The SpaceRing relay's link id.
 pub const SRN_LINK_ID: &str = "srn";
@@ -89,6 +108,20 @@ fn is_terminal_code(code: &str) -> bool {
 /// Codes a sign-in (or a new one) can clear.
 fn is_account_code(code: &str) -> bool {
     matches!(code, "srn_signed_out" | "srn_needs_scope")
+}
+
+/// Refusals that say nothing about the node itself (§5.3): the token
+/// (4401, the link fetches a new one), the plan (4403), this identity
+/// logged in elsewhere (4409), a limit (4413), rate limiting (4429). The
+/// link stays on its node and handles them as before.
+fn stays_on_node(err: &LinkError) -> bool {
+    matches!(err.status, Some(4401 | 4403 | 4409 | 4413 | 4429))
+}
+
+/// Turning SpaceRing's relay on before a region was chosen.
+fn region_unset_error() -> AppCommandError {
+    AppCommandError::configuration_missing("Choose a SpaceRing region first")
+        .with_detail("srn_region_unset")
 }
 
 fn view_error(err: &LinkError) -> RelayLinkError {
@@ -177,10 +210,32 @@ pub struct RuntimeDeps {
     pub srn: Arc<dyn SrnPort>,
     pub probe: Arc<dyn OwnRelayProbe>,
     pub app: Arc<dyn AppPort>,
+    /// SpaceRing's region config.
+    pub regions: Arc<dyn RegionsPort>,
     /// This computer's name, as Devices and SpaceRing's console show it.
     pub host_name: String,
     /// The Codeg version (msg2, `ready`).
     pub host_version: String,
+    pub timing: Timing,
+}
+
+/// How long SpaceRing's links get; tests shorten them.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// A node not (back) online this long after dialing it with a usable
+    /// token counts as failed (§5.3).
+    pub node_ready: Duration,
+    /// How long a region switch may take to get its new link online (§5.4).
+    pub region_switch: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            node_ready: NODE_READY_TIMEOUT,
+            region_switch: REGION_SWITCH_TIMEOUT,
+        }
+    }
 }
 
 /// Who this Host is, for a tunnel's handshake.
@@ -200,16 +255,26 @@ enum View {
 
 /// One relay this Host should be on.
 struct Slot {
-    /// Tells this slot's events apart from those of an earlier link with the
-    /// same id.
+    /// The slot itself, for SpaceRing's driver: it may move between
+    /// `State::slots` and a region switch.
+    epoch: u64,
+    /// The running link's: tells its events and tunnels apart from those of
+    /// an earlier link of the same slot. Stopping a link moves it on, so
+    /// whatever the old link still brings in is refused (§5.6).
     generation: u64,
     handle: Option<Arc<dyn LinkHandle>>,
-    /// SpaceRing only: fetching the token that says which relay to use.
+    /// SpaceRing only: the task choosing the node and moving between them.
     starter: Option<JoinHandle<()>>,
     view: View,
     url: Option<String>,
     tier: Option<String>,
+    /// SpaceRing: the region id.
     region: Option<String>,
+    /// SpaceRing: the node dialed now.
+    node: Option<String>,
+    /// SpaceRing: the node last online, first in the Devices' list until
+    /// another one is (§6).
+    ready_node: Option<String>,
     limits: Option<RelayLimits>,
     features: Vec<String>,
     /// The `max` of the relay's last `devices.rejected`, until it reconnects.
@@ -219,6 +284,7 @@ struct Slot {
 impl Slot {
     fn new(generation: u64, view: View) -> Self {
         Slot {
+            epoch: generation,
             generation,
             handle: None,
             starter: None,
@@ -226,6 +292,8 @@ impl Slot {
             url: None,
             tier: None,
             region: None,
+            node: None,
+            ready_node: None,
             limits: None,
             features: Vec::new(),
             rejected_max: None,
@@ -261,9 +329,53 @@ struct Approval {
 
 struct LiveTunnel {
     link_id: String,
-    /// Set once the tunnel is `ready` for a stored device.
+    /// The generation of the link it came through.
+    generation: u64,
+    /// Set once the tunnel is `ready` for a stored device; from then on it
+    /// hears of relay list changes.
     device_id: Option<i32>,
     control: Arc<dyn TunnelControl>,
+}
+
+/// The CTRL messages a tunnel gets the moment it is ready, before anything
+/// else can reach it.
+pub(crate) enum FirstCtrls {
+    /// Pairing: `pair.ok{tag, relays}`, then `ready`.
+    Pair { tag: String, ready: Ctrl },
+    /// Resume: `ready`, then `relays.update`.
+    Resume { ready: Ctrl },
+}
+
+/// A switch to another SpaceRing region, connecting its new link while the
+/// old one keeps working (§5.4).
+struct SrnSwitch {
+    from: Option<String>,
+    to: String,
+    /// The new region's link, driven like SpaceRing's slot.
+    slot: Slot,
+    /// Gives up after `Timing::region_switch`.
+    timer: JoinHandle<()>,
+    /// The new link came online and is being installed: too late to time
+    /// out.
+    claimed: bool,
+}
+
+impl SrnSwitch {
+    fn stop(&mut self) {
+        self.slot.stop();
+        self.timer.abort();
+    }
+}
+
+/// Why SpaceRing's link leaves its node (§5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leave {
+    /// Not (back) online in time, or the link ended.
+    Failed,
+    /// The node is going down: its tunnels stay for its grace period.
+    Drained,
+    /// The node is no longer in the config.
+    Removed,
 }
 
 struct State {
@@ -294,6 +406,18 @@ struct State {
     shutdown: Arc<ShutdownSignal>,
     /// The relay list last pushed to ready tunnels (`relays.update`).
     sent_relays: Vec<LinkRelay>,
+    /// The selected SpaceRing region (`relay_srn_region`); kept across
+    /// sign-outs.
+    srn_region: Option<String>,
+    /// SpaceRing's region config in effect.
+    regions: Arc<RegionsConfig>,
+    /// Devices removed during this run: a tunnel of theirs still in its
+    /// handshake never becomes ready (§5.6).
+    removed_devices: HashSet<i32>,
+    srn_switch: Option<SrnSwitch>,
+    last_switch: Option<RegionSwitchResult>,
+    /// SpaceRing's link was online once in this process.
+    srn_ready_once: bool,
 }
 
 /// See the module documentation.
@@ -305,6 +429,8 @@ pub struct RelayRuntime {
     /// read never replaces a newer one.
     devices_lock: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<(String, u64, LinkEvent)>,
+    /// The tasks `start` begins once (cleanup, push, region config).
+    started: AtomicBool,
     me: Weak<RelayRuntime>,
 }
 
@@ -313,6 +439,7 @@ impl RelayRuntime {
     /// runtime. Relays are not contacted until [`RelayRuntime::start`].
     pub fn new(deps: RuntimeDeps) -> Arc<Self> {
         let (events, rx) = mpsc::unbounded_channel();
+        let regions = deps.regions.current();
         let runtime = Arc::new_cyclic(|me| RelayRuntime {
             deps,
             state: Mutex::new(State {
@@ -335,10 +462,17 @@ impl RelayRuntime {
                 internal_token: random_b64u(32),
                 shutdown: Arc::new(ShutdownSignal::new()),
                 sent_relays: Vec::new(),
+                srn_region: None,
+                regions,
+                removed_devices: HashSet::new(),
+                srn_switch: None,
+                last_switch: None,
+                srn_ready_once: false,
             }),
             config_lock: tokio::sync::Mutex::new(()),
             devices_lock: tokio::sync::Mutex::new(()),
             events,
+            started: AtomicBool::new(false),
             me: me.clone(),
         });
         tokio::spawn(run_events(Arc::downgrade(&runtime), rx));
@@ -346,8 +480,13 @@ impl RelayRuntime {
     }
 
     /// At startup: reads the switches and relays, and connects if relay
-    /// access is on. Never fails; problems end up in the status.
+    /// access is on. Never fails; problems end up in the status. The first
+    /// call also starts following the region config, the device cleanup and
+    /// Web Push.
     pub async fn start(&self) {
+        if !self.started.swap(true, Ordering::SeqCst) {
+            self.start_background();
+        }
         let _config = self.config_lock.lock().await;
         // The identity for the status even while relay access is off.
         match self.deps.identity.load().await {
@@ -468,6 +607,7 @@ impl RelayRuntime {
 
     pub fn status(&self) -> RelayStatus {
         let srn = self.deps.srn.account();
+        let regions = self.deps.regions.snapshot();
         let state = self.state();
         let mut links = vec![srn_link_status(&state)];
         links.extend(
@@ -484,6 +624,7 @@ impl RelayRuntime {
             max_own_relays: MAX_OWN_RELAYS as u32,
             online_devices: online_device_ids(&state).len() as u32,
             pairing: state.pairing_view.clone(),
+            srn_region: srn_region_status(&state, &regions),
         }
     }
 
@@ -507,11 +648,23 @@ impl RelayRuntime {
         Ok(self.status())
     }
 
-    /// SpaceRing's relay. Turning it on needs a sign-in with `relay:host`
-    /// and registers this computer with the account.
+    /// SpaceRing's relay. Turning it on needs a region (`detail:
+    /// srn_region_unset` otherwise) and a sign-in with `relay:host`, and
+    /// registers this computer with the account.
     pub async fn set_srn_enabled(&self, enabled: bool) -> Result<RelayStatus, AppCommandError> {
         let _config = self.config_lock.lock().await;
         if enabled {
+            let selected = relay_service::get_relay_srn_region(&self.deps.db)
+                .await
+                .map_err(db_error)?;
+            // Turning it on is one of the moments the config is fetched.
+            self.spawn_regions_refresh(RefreshTrigger::Manual, selected.clone());
+            let known = selected
+                .as_deref()
+                .is_some_and(|id| self.deps.regions.current().region(id).is_some());
+            if !known {
+                return Err(region_unset_error());
+            }
             self.deps.srn.check().await.map_err(|e| srn_error(&e))?;
             let identity = self.identity_or_create().await?;
             self.deps
@@ -529,6 +682,242 @@ impl RelayRuntime {
         }
         self.reconcile().await?;
         Ok(self.status())
+    }
+
+    /// Chooses SpaceRing's region (§5.4). While SpaceRing's link is online,
+    /// the new region's link connects first and replaces it once online;
+    /// if that takes longer than `Timing::region_switch`, the old region
+    /// stays (the status tells which). Otherwise the choice is stored and
+    /// the link, if any, starts over in the new region. The last choice
+    /// wins.
+    pub async fn set_srn_region(&self, region_id: &str) -> Result<RelayStatus, AppCommandError> {
+        let _config = self.config_lock.lock().await;
+        let config = self.deps.regions.current();
+        let region = config.region(region_id).ok_or_else(|| {
+            AppCommandError::invalid_input(format!("Unknown SpaceRing region {region_id}"))
+                .with_detail("srn_region_unknown")
+        })?;
+        let (from, keep_working) = {
+            let mut state = self.state();
+            let from = state.srn_region.clone();
+            let current = from.as_deref() == Some(region_id);
+            if region.retired && !current {
+                return Err(AppCommandError::invalid_input(
+                    "This SpaceRing region is being retired",
+                )
+                .with_detail("srn_region_retired"));
+            }
+            // An earlier choice still connecting gives way.
+            cancel_switch(&mut state, false);
+            if current {
+                drop(state);
+                self.emit_status();
+                return Ok(self.status());
+            }
+            let keep_working = state.enabled
+                && state.srn_enabled
+                && state.slots.get(SRN_LINK_ID).is_some_and(Slot::online);
+            (from, keep_working)
+        };
+        if keep_working {
+            self.start_switch(from, region_id.to_string());
+            self.emit_status();
+            return Ok(self.status());
+        }
+        // Nothing online to keep meanwhile: straight to the new region.
+        relay_service::set_relay_srn_region(&self.deps.db, Some(region_id))
+            .await
+            .map_err(db_error)?;
+        {
+            let mut state = self.state();
+            remove_slot(&mut state, SRN_LINK_ID);
+            refresh_pairing_view(&mut state, &self.deps.host_name);
+        }
+        self.reconcile().await?;
+        Ok(self.status())
+    }
+
+    /// Fetches the region config again and measures the latency to every
+    /// region (§5.1).
+    pub async fn refresh_srn_regions(&self) -> Result<RelayStatus, AppCommandError> {
+        let selected = self.state().srn_region.clone();
+        self.deps
+            .regions
+            .refresh(RefreshTrigger::Manual, selected.as_deref())
+            .await;
+        self.deps.regions.measure_latency().await;
+        self.emit_status();
+        Ok(self.status())
+    }
+
+    fn spawn_regions_refresh(&self, trigger: RefreshTrigger, selected: Option<String>) {
+        let regions = self.deps.regions.clone();
+        tokio::spawn(async move {
+            regions.refresh(trigger, selected.as_deref()).await;
+        });
+    }
+
+    /// Connects `to`'s link next to the current one (§5.4).
+    fn start_switch(&self, from: Option<String>, to: String) {
+        let mut state = self.state();
+        let epoch = self.next_generation(&mut state);
+        let mut slot = Slot::new(epoch, View::Connecting(None));
+        slot.region = Some(to.clone());
+        slot.starter = Some(self.spawn_srn_driver(epoch, to.clone()));
+        let me = self.me.clone();
+        let wait = self.deps.timing.region_switch;
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            if let Some(runtime) = me.upgrade() {
+                runtime.switch_timed_out(epoch);
+            }
+        });
+        state.srn_switch = Some(SrnSwitch {
+            from,
+            to,
+            slot,
+            timer,
+            claimed: false,
+        });
+    }
+
+    /// The new region's link did not come online in time: the old region
+    /// stays.
+    fn switch_timed_out(&self, epoch: u64) {
+        {
+            let mut state = self.state();
+            let pending = state
+                .srn_switch
+                .as_ref()
+                .is_some_and(|switch| switch.slot.epoch == epoch && !switch.claimed);
+            if !pending {
+                return;
+            }
+            cancel_switch(&mut state, true);
+        }
+        tracing::info!(target: "codeg_lib::relay", "[RELAY] region switch timed out; staying in the current region");
+        self.emit_status();
+    }
+
+    /// The new region's link is online (§5.4): the choice is stored, the
+    /// link becomes SpaceRing's, the Devices hear of the new list and the
+    /// QR follows; then the old region's link stops and its tunnels close.
+    async fn switch_ready(&self, epoch: u64) {
+        let _config = self.config_lock.lock().await;
+        let to = {
+            let mut state = self.state();
+            let Some(switch) = state
+                .srn_switch
+                .as_mut()
+                .filter(|switch| switch.slot.epoch == epoch && !switch.claimed)
+            else {
+                return;
+            };
+            switch.claimed = true;
+            switch.timer.abort();
+            switch.to.clone()
+        };
+        let saved = relay_service::set_relay_srn_region(&self.deps.db, Some(&to)).await;
+        let api = self
+            .deps
+            .regions
+            .current()
+            .region(&to)
+            .map(|region| region.api.clone());
+        let switched = {
+            let mut state = self.state();
+            let ours = state
+                .srn_switch
+                .as_ref()
+                .is_some_and(|switch| switch.slot.epoch == epoch);
+            if !ours {
+                return;
+            }
+            if let Err(error) = saved {
+                tracing::warn!(target: "codeg_lib::relay", "[RELAY] region switch not stored: {error}");
+                cancel_switch(&mut state, true);
+                false
+            } else if let Some(switch) = state.srn_switch.take() {
+                let SrnSwitch { from, to, slot, .. } = switch;
+                let keep = slot.generation;
+                let online = slot.online();
+                if let Some(mut old) = state.slots.remove(SRN_LINK_ID) {
+                    old.stop();
+                }
+                state.slots.insert(SRN_LINK_ID.to_string(), slot);
+                state.srn_region = Some(to.clone());
+                state.last_switch = Some(RegionSwitchResult {
+                    from,
+                    to,
+                    ok: true,
+                    at: now_secs(),
+                });
+                if online {
+                    arm_slot(&state, SRN_LINK_ID);
+                }
+                sync_slot(&mut state, SRN_LINK_ID);
+                refresh_pairing_view(&mut state, &self.deps.host_name);
+                // The Devices hear of the new region before their tunnels
+                // in the old one close.
+                push_relays_update(&mut state);
+                close_tunnels(&mut state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
+                    tunnel.link_id == SRN_LINK_ID && tunnel.generation != keep
+                });
+                true
+            } else {
+                false
+            }
+        };
+        if switched {
+            self.deps.srn.set_region_api(api);
+        }
+        self.emit_status();
+        self.emit_devices();
+    }
+
+    /// The region config changed: a switch to a region that left it fails,
+    /// and everything follows the new config (§5.4) — SpaceRing's link
+    /// stops once its region is gone, the Devices' list and the QR are
+    /// computed again.
+    async fn regions_changed(&self) {
+        let _config = self.config_lock.lock().await;
+        {
+            let config = self.deps.regions.current();
+            let mut state = self.state();
+            let gone = state
+                .srn_switch
+                .as_ref()
+                .is_some_and(|switch| !switch.claimed && config.region(&switch.to).is_none());
+            if gone {
+                cancel_switch(&mut state, true);
+            }
+            state.regions = config;
+        }
+        if let Err(error) = self.reconcile().await {
+            tracing::warn!(target: "codeg_lib::relay", "[RELAY] {}", error.message);
+        }
+    }
+
+    /// Follows the region config, and starts the device cleanup and Web
+    /// Push; each ends once the runtime is gone.
+    fn start_background(&self) {
+        let mut config = self.deps.regions.subscribe();
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            while config.changed().await.is_ok() {
+                let Some(runtime) = me.upgrade() else {
+                    return;
+                };
+                runtime.regions_changed().await;
+            }
+        });
+        cleanup::spawn(self.me.clone());
+        crate::relay::push::start(self.me.clone(), self.deps.db.clone());
+    }
+
+    /// The agents' event stream Web Push follows.
+    pub(crate) fn acp_event_bus(&self) -> Option<Arc<crate::acp::InternalEventBus>> {
+        self.deps.emitter.acp_event_bus()
     }
 
     /// Checks a self-hosted relay link and adds the relay.
@@ -634,6 +1023,7 @@ impl RelayRuntime {
                 slot.stop();
             }
             state.slots.clear();
+            cancel_switch(&mut state, false);
             state.identity = Some(identity);
             state.pairing.disarm();
             state.pairing_view = None;
@@ -689,13 +1079,10 @@ impl RelayRuntime {
             Err(err) => {
                 let mut state = self.state();
                 let generation = self.next_generation(&mut state);
-                if let Some(mut slot) = state.slots.remove(SRN_LINK_ID) {
-                    slot.stop();
-                }
-                let view = View::Error(view_error(&err));
-                state
-                    .slots
-                    .insert(SRN_LINK_ID.to_string(), Slot::new(generation, view));
+                remove_slot(&mut state, SRN_LINK_ID);
+                let mut slot = Slot::new(generation, View::Error(view_error(&err)));
+                slot.region = state.srn_region.clone();
+                state.slots.insert(SRN_LINK_ID.to_string(), slot);
             }
             Ok(()) => {
                 let restart = {
@@ -746,11 +1133,10 @@ impl RelayRuntime {
         state.next_generation
     }
 
+    /// Stops a slot's link and closes its tunnels (§10).
     fn stop_slot(&self, id: &str) {
         let mut state = self.state();
-        if let Some(mut slot) = state.slots.remove(id) {
-            slot.stop();
-        }
+        remove_slot(&mut state, id);
         refresh_pairing_view(&mut state, &self.deps.host_name);
     }
 
@@ -769,6 +1155,16 @@ impl RelayRuntime {
         let endpoints = relay_service::list_relay_endpoints(db)
             .await
             .map_err(db_error)?;
+        // Kept across sign-outs and while SpaceRing is off: the status
+        // shows it either way.
+        let srn_region = relay_service::get_relay_srn_region(db)
+            .await
+            .map_err(db_error)?;
+        let regions = self.deps.regions.current();
+        let srn_api = srn_region
+            .as_deref()
+            .and_then(|id| regions.region(id))
+            .map(|region| region.api.clone());
         // Read to installed under the devices lock, like every other reload.
         let devices_guard = self.devices_lock.lock().await;
         let devices = relay_service::list_relay_devices(db)
@@ -781,13 +1177,15 @@ impl RelayRuntime {
         };
 
         enum Want {
-            Srn,
+            Srn(String),
             Own(relay_endpoint::Model),
         }
         let mut wanted: Vec<(String, Want)> = Vec::new();
         if enabled {
-            if srn_enabled {
-                wanted.push((SRN_LINK_ID.to_string(), Want::Srn));
+            // Without a region in the config there is no node to go to; the
+            // status tells the person to choose one.
+            if let (true, Some(region), Some(_)) = (srn_enabled, &srn_region, &srn_api) {
+                wanted.push((SRN_LINK_ID.to_string(), Want::Srn(region.clone())));
             }
             for endpoint in endpoints.iter().filter(|e| e.enabled).take(MAX_OWN_RELAYS) {
                 wanted.push((own_link_id(endpoint.id), Want::Own(endpoint.clone())));
@@ -800,18 +1198,24 @@ impl RelayRuntime {
             state.srn_enabled = srn_enabled;
             state.endpoints = endpoints;
             state.devices = devices;
+            state.srn_region = srn_region.clone();
+            state.regions = regions;
             let resolved = if enabled {
                 let wanted_ids: HashSet<&str> = wanted.iter().map(|(id, _)| id.as_str()).collect();
                 let unwanted: Vec<String> = state
                     .slots
-                    .keys()
-                    .filter(|id| !wanted_ids.contains(id.as_str()))
-                    .cloned()
+                    .iter()
+                    .filter(|(id, slot)| {
+                        !wanted_ids.contains(id.as_str())
+                            || (id.as_str() == SRN_LINK_ID && slot.region != srn_region)
+                    })
+                    .map(|(id, _)| id.clone())
                     .collect();
                 for id in unwanted {
-                    if let Some(mut slot) = state.slots.remove(&id) {
-                        slot.stop();
-                    }
+                    remove_slot(&mut state, &id);
+                }
+                if !wanted_ids.contains(SRN_LINK_ID) {
+                    cancel_switch(&mut state, false);
                 }
                 Vec::new()
             } else {
@@ -827,11 +1231,12 @@ impl RelayRuntime {
         for id in resolved {
             self.emit_resolved(&id);
         }
+        self.deps.srn.set_region_api(srn_api);
 
         if let Some(identity) = identity {
             for (id, want) in missing {
                 match want {
-                    Want::Srn => self.start_srn_slot(),
+                    Want::Srn(region) => self.start_srn_slot(region),
                     Want::Own(endpoint) => {
                         let key = self.deps.identity.relay_key(endpoint.id).await;
                         let mut state = self.state();
@@ -849,6 +1254,7 @@ impl RelayRuntime {
                                         credential: LinkCredential::AccessKey(key),
                                     },
                                     identity.clone(),
+                                    None,
                                 ));
                                 slot
                             }
@@ -890,111 +1296,48 @@ impl RelayRuntime {
         Ok(())
     }
 
-    /// Starts SpaceRing's slot: a token first (it names the relay), then the
-    /// link. Retries what may pass by itself; stops at what needs the
-    /// person.
-    fn start_srn_slot(&self) {
+    /// Starts SpaceRing's slot in `region`: its driver gets a token, picks
+    /// the node and moves between nodes (§5.3).
+    fn start_srn_slot(&self, region: String) {
         let mut state = self.state();
-        let generation = self.next_generation(&mut state);
-        let mut slot = Slot::new(generation, View::Connecting(None));
-        let me = self.me.clone();
-        slot.starter = Some(tokio::spawn(async move {
-            let mut delay = Duration::from_secs(5);
-            loop {
-                let Some(runtime) = me.upgrade() else {
-                    return;
-                };
-                let Some(identity) = runtime.state().identity.clone() else {
-                    return;
-                };
-                let attempt = runtime
-                    .deps
-                    .srn
-                    .connect(identity.clone(), &runtime.deps.host_name, true)
-                    .await;
-                match attempt {
-                    Ok(connection) => {
-                        runtime.install_srn_link(generation, connection, identity);
-                        return;
-                    }
-                    Err(err) => {
-                        let terminal = is_terminal_code(err.code);
-                        let view = if terminal {
-                            View::Error(view_error(&err))
-                        } else {
-                            View::Connecting(Some(view_error(&err)))
-                        };
-                        {
-                            let mut state = runtime.state();
-                            match state.slots.get_mut(SRN_LINK_ID) {
-                                Some(slot) if slot.generation == generation => slot.view = view,
-                                _ => return,
-                            }
-                        }
-                        runtime.emit_status();
-                        if terminal {
-                            return;
-                        }
-                    }
-                }
-                drop(runtime);
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(Duration::from_secs(300));
-            }
-        }));
+        let epoch = self.next_generation(&mut state);
+        let mut slot = Slot::new(epoch, View::Connecting(None));
+        slot.region = Some(region.clone());
+        slot.starter = Some(self.spawn_srn_driver(epoch, region));
         state.slots.insert(SRN_LINK_ID.to_string(), slot);
     }
 
-    fn install_srn_link(
-        &self,
-        generation: u64,
-        connection: ports::SrnConnection,
-        identity: Arc<HostIdentity>,
-    ) {
-        {
-            let mut state = self.state();
-            let handle = match state.slots.get(SRN_LINK_ID) {
-                Some(slot) if slot.generation == generation && slot.handle.is_none() => self
-                    .spawn_link(
-                        SRN_LINK_ID,
-                        generation,
-                        LinkConfig {
-                            id: SRN_LINK_ID.to_string(),
-                            origin: connection.origin.clone(),
-                            credential: connection.credential,
-                        },
-                        identity,
-                    ),
-                _ => return,
-            };
-            if let Some(slot) = state.slots.get_mut(SRN_LINK_ID) {
-                slot.handle = Some(handle);
-                slot.starter = None;
-                slot.url = Some(connection.origin);
-                slot.tier = connection.tier;
-                slot.region = connection.region;
-                slot.limits = connection.limits;
-            }
-            sync_slot(&mut state, SRN_LINK_ID);
-            push_relays_update(&mut state);
-        }
-        self.emit_status();
+    fn spawn_srn_driver(&self, epoch: u64, region: String) -> JoinHandle<()> {
+        let driver = SrnDriver {
+            me: self.me.clone(),
+            epoch,
+            region,
+            srn: self.deps.srn.clone(),
+            regions: self.deps.regions.subscribe(),
+            host_name: self.deps.host_name.clone(),
+            timing: self.deps.timing,
+        };
+        tokio::spawn(driver.run())
     }
 
     /// Starts a link whose events reach the runtime tagged with its slot and
-    /// generation.
+    /// generation; `tap` also gets its states (SpaceRing's driver).
     fn spawn_link(
         &self,
         slot_id: &str,
         generation: u64,
         config: LinkConfig,
         identity: Arc<HostIdentity>,
+        tap: Option<mpsc::UnboundedSender<LinkState>>,
     ) -> Arc<dyn LinkHandle> {
         let (tx, mut rx) = mpsc::unbounded_channel::<LinkEvent>();
         let main = self.events.clone();
         let slot_id = slot_id.to_string();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                if let (Some(tap), LinkEvent::State { state, .. }) = (tap.as_ref(), &event) {
+                    let _ = tap.send(state.clone());
+                }
                 if main.send((slot_id.clone(), generation, event)).is_err() {
                     break;
                 }
@@ -1011,6 +1354,7 @@ impl RelayRuntime {
             tunnel.control.close(close::GOING_AWAY, bye);
         }
         state.tunnels.clear();
+        cancel_switch(state, false);
         let approvals = state.approvals.drain().map(|(id, _)| id).collect();
         state.pairing_open = false;
         state.pairing_holders.clear();
@@ -1045,22 +1389,18 @@ impl RelayRuntime {
                     if !state.enabled {
                         return;
                     }
-                    match state.slots.get(slot_id) {
-                        Some(slot) if slot.generation == generation => {
-                            slot.handle
-                                .clone()
-                                .map(|link| crate::relay::session::SessionStart {
-                                    link_id: slot_id.to_string(),
-                                    relay_name: slot_name(&state, slot_id),
-                                    link,
-                                    conn_id,
-                                    ticket,
-                                    kind,
-                                    tag,
-                                })
-                        }
-                        _ => None,
-                    }
+                    live_slot(&state, slot_id, generation)
+                        .and_then(|slot| slot.handle.clone())
+                        .map(|link| crate::relay::session::SessionStart {
+                            link_id: slot_id.to_string(),
+                            generation,
+                            relay_name: slot_name(&state, slot_id),
+                            link,
+                            conn_id,
+                            ticket,
+                            kind,
+                            tag,
+                        })
                 };
                 if let (Some(start), Some(runtime)) = (start, self.arc()) {
                     tokio::spawn(crate::relay::session::run(runtime, start));
@@ -1072,13 +1412,14 @@ impl RelayRuntime {
             LinkEvent::DevicesRejected { max, .. } => {
                 {
                     let mut state = self.state();
-                    match state.slots.get_mut(slot_id) {
-                        Some(slot) if slot.generation == generation => {
-                            slot.rejected_max = Some(max);
-                        }
-                        _ => return,
+                    let main = is_main_slot(&state, slot_id, generation);
+                    match live_slot_mut(&mut state, slot_id, generation) {
+                        Some(slot) => slot.rejected_max = Some(max),
+                        None => return,
                     }
-                    sync_slot(&mut state, slot_id);
+                    if main {
+                        sync_slot(&mut state, slot_id);
+                    }
                 }
                 self.emit_devices();
             }
@@ -1092,12 +1433,12 @@ impl RelayRuntime {
             .pairing
             .armed()
             .map(|(_, secret, exp)| (secret.gate_hash_b64u(), exp));
-        let Some(slot) = state.slots.get_mut(slot_id) else {
+        // A region switch's new link only shows its state until it takes
+        // over (`switch_ready`).
+        let main = is_main_slot(&state, slot_id, generation);
+        let Some(slot) = live_slot_mut(&mut state, slot_id, generation) else {
             return;
         };
-        if slot.generation != generation {
-            return;
-        }
         let was_online = slot.online();
         match link_state {
             LinkState::Connecting { last_error } => {
@@ -1111,15 +1452,32 @@ impl RelayRuntime {
                 slot.features = features;
                 // A new login: the relay judges the list afresh.
                 slot.rejected_max = None;
+                slot.ready_node = slot.node.clone();
             }
             LinkState::Error(err) => slot.view = View::Error(view_error(&err)),
-            LinkState::Draining => slot.view = View::Draining,
+            LinkState::Draining { .. } => slot.view = View::Draining,
         }
         let now_online = slot.online();
+        if !main {
+            drop(state);
+            self.emit_status();
+            return;
+        }
+        let first_ready = slot_id == SRN_LINK_ID && now_online && !state.srn_ready_once;
+        if first_ready {
+            state.srn_ready_once = true;
+            // Online once: the moment to fetch the region config (§3.1).
+            self.spawn_regions_refresh(RefreshTrigger::FirstReady, state.srn_region.clone());
+        }
         if now_online {
-            if let (true, Some((gate_hash, exp)), Some(handle)) =
-                (pairing_open, armed, slot.handle.as_ref())
-            {
+            if let (true, Some((gate_hash, exp)), Some(handle)) = (
+                pairing_open,
+                armed,
+                state
+                    .slots
+                    .get(slot_id)
+                    .and_then(|slot| slot.handle.as_ref()),
+            ) {
                 handle.arm_pairing(gate_hash, exp);
             }
             sync_slot(&mut state, slot_id);
@@ -1407,7 +1765,8 @@ impl RelayRuntime {
 
     pub async fn list_devices(&self) -> Result<Vec<RelayDevice>, AppCommandError> {
         self.reload_devices().await?;
-        Ok(device_views(&self.state()))
+        let push = self.push_device_ids().await?;
+        Ok(device_views(&self.state(), &push))
     }
 
     pub async fn rename_device(&self, id: i32, name: &str) -> Result<RelayDevice, AppCommandError> {
@@ -1415,36 +1774,49 @@ impl RelayRuntime {
             .await
             .map_err(db_error)?;
         self.reload_devices().await?;
-        let view = device_views(&self.state())
+        let push = self.push_device_ids().await?;
+        let view = device_views(&self.state(), &push)
             .into_iter()
             .find(|device| device.id == id);
         self.emit_devices();
         view.ok_or_else(|| AppCommandError::not_found(format!("relay device {id}")))
     }
 
+    /// The devices with a live Web Push subscription.
+    async fn push_device_ids(&self) -> Result<HashSet<i32>, AppCommandError> {
+        let ids = relay_service::push_device_ids(&self.deps.db)
+            .await
+            .map_err(db_error)?;
+        Ok(ids.into_iter().collect())
+    }
+
     /// Forgets a device and ends its tunnels at once.
     pub async fn remove_device(&self, id: i32) -> Result<(), AppCommandError> {
+        self.mark_removed(id);
         relay_service::delete_relay_device(&self.deps.db, id)
             .await
             .map_err(db_error)?;
-        self.close_device_tunnels(id, reason::REVOKED);
         self.devices_changed().await;
         Ok(())
     }
 
-    fn close_device_tunnels(&self, device_id: i32, bye: &str) {
+    /// A device row was deleted elsewhere (the cleanup of unused devices):
+    /// what removing it here does after the delete.
+    pub(super) async fn device_removed(&self, id: i32) {
+        self.mark_removed(id);
+        self.devices_changed().await;
+    }
+
+    /// The first step of removing a device (§5.6): from now on no tunnel of
+    /// it becomes ready, and those open now are told and closed. Before the
+    /// row goes, so a resume between its lookup and its `ready` cannot slip
+    /// through.
+    fn mark_removed(&self, device_id: i32) {
         let mut state = self.state();
-        let ids: Vec<u64> = state
-            .tunnels
-            .iter()
-            .filter(|(_, tunnel)| tunnel.device_id == Some(device_id))
-            .map(|(id, _)| *id)
-            .collect();
-        for id in ids {
-            if let Some(tunnel) = state.tunnels.remove(&id) {
-                tunnel.control.close(1000, bye);
-            }
-        }
+        state.removed_devices.insert(device_id);
+        close_tunnels(&mut state, 1000, reason::REVOKED, |tunnel| {
+            tunnel.device_id == Some(device_id)
+        });
     }
 
     /// Stores a device the person approved. A device pairing again with the
@@ -1458,10 +1830,10 @@ impl RelayRuntime {
                 .await
                 .map_err(db_error)?
         {
+            self.mark_removed(old.id);
             relay_service::delete_relay_device(&self.deps.db, old.id)
                 .await
                 .map_err(db_error)?;
-            self.close_device_tunnels(old.id, reason::REVOKED);
         }
         let row = relay_service::insert_relay_device(&self.deps.db, device)
             .await
@@ -1472,6 +1844,7 @@ impl RelayRuntime {
 
     /// Takes back a device whose pairing broke off before `pair.ok`.
     pub(crate) async fn discard_device(&self, id: i32) {
+        self.mark_removed(id);
         if let Err(error) = relay_service::delete_relay_device(&self.deps.db, id).await {
             tracing::warn!(target: "codeg_lib::relay", "[RELAY] device {id} not discarded: {error}");
         }
@@ -1488,16 +1861,23 @@ impl RelayRuntime {
     }
 
     /// Records a connection of the device. Being seen moves it up in every
-    /// quota, so each relay whose kept devices change hears of it.
-    pub(crate) async fn touch_device(&self, id: i32, relay_id: &str) {
-        if let Err(error) = relay_service::touch_relay_device(&self.deps.db, id, relay_id).await {
-            tracing::debug!(target: "codeg_lib::relay", "[RELAY] last-seen of device {id} not written: {error}");
+    /// quota, so each relay whose kept devices change hears of it. `false`
+    /// when the device's row is gone (§13: removed meanwhile, the resume is
+    /// refused); a write that failed is not a removal.
+    pub(crate) async fn touch_device(&self, id: i32, relay_id: &str) -> bool {
+        match relay_service::touch_relay_device(&self.deps.db, id, relay_id).await {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(error) => {
+                tracing::debug!(target: "codeg_lib::relay", "[RELAY] last-seen of device {id} not written: {error}");
+            }
         }
         if let Err(error) = self.reload_devices().await {
             tracing::debug!(target: "codeg_lib::relay", "[RELAY] device list unreadable: {}", error.message);
-            return;
+            return true;
         }
         self.emit_devices();
+        true
     }
 
     // ─── Tunnels ────────────────────────────────────────────────────────
@@ -1517,14 +1897,17 @@ impl RelayRuntime {
         })
     }
 
-    /// Tracks a tunnel; `None` once relay access is off.
+    /// Tracks a tunnel of the link of `generation`; `None` once relay
+    /// access is off or that link was stopped (a handshake that finished
+    /// after its link was gone).
     pub(crate) fn register_tunnel(
         &self,
         link_id: &str,
+        generation: u64,
         control: Arc<dyn TunnelControl>,
     ) -> Option<u64> {
         let mut state = self.state();
-        if !state.enabled {
+        if !state.enabled || live_slot(&state, link_id, generation).is_none() {
             return None;
         }
         state.next_tunnel += 1;
@@ -1533,6 +1916,7 @@ impl RelayRuntime {
             id,
             LiveTunnel {
                 link_id: link_id.to_string(),
+                generation,
                 device_id: None,
                 control,
             },
@@ -1540,24 +1924,60 @@ impl RelayRuntime {
         Some(id)
     }
 
-    /// The tunnel is `ready` for a stored device. `false` if it was closed
-    /// meanwhile (revoked, relay access off).
-    pub(crate) fn tunnel_ready(&self, tunnel: u64, device_id: i32) -> bool {
-        let ready = {
+    /// Makes the tunnel ready for a stored device, all at once under the
+    /// state lock (§5.6): the checks, letting its streams through, its
+    /// first CTRL messages, and from then on the relay list updates — so a
+    /// device removed meanwhile is never let in and no `relays.update` gets
+    /// ahead of `pair.ok`/`ready`. `false` when refused; the tunnel is then
+    /// closed already (`bye revoked` for a removed device).
+    pub(crate) fn tunnel_ready(
+        &self,
+        tunnel: u64,
+        device_id: i32,
+        router: &RelayRouter,
+        first: FirstCtrls,
+    ) -> bool {
+        {
             let mut state = self.state();
-            match state.tunnels.get_mut(&tunnel) {
-                Some(live) => {
-                    live.device_id = Some(device_id);
-                    true
+            let Some(live) = state.tunnels.get(&tunnel) else {
+                return false;
+            };
+            let refusal = if state.removed_devices.contains(&device_id) {
+                Some((1000, reason::REVOKED))
+            } else if live_slot(&state, &live.link_id, live.generation).is_none() {
+                Some((close::GOING_AWAY, reason::SHUTDOWN))
+            } else {
+                None
+            };
+            if let Some((code, bye)) = refusal {
+                if let Some(live) = state.tunnels.remove(&tunnel) {
+                    live.control.close(code, bye);
                 }
-                None => false,
+                return false;
             }
-        };
-        if ready {
-            self.emit_devices();
-            self.emit_status();
+            let relays = device_relays(&state);
+            let Some(live) = state.tunnels.get_mut(&tunnel) else {
+                return false;
+            };
+            live.control.set_ready(router, device_id);
+            match first {
+                FirstCtrls::Pair { tag, ready } => {
+                    live.control.send_ctrl(Ctrl::PairOk { tag, relays });
+                    live.control.send_ctrl(ready);
+                }
+                FirstCtrls::Resume { ready } => {
+                    live.control.send_ctrl(ready);
+                    // The Device may hold an older relay list than this Host's.
+                    if !relays.is_empty() {
+                        live.control.send_ctrl(Ctrl::RelaysUpdate { relays });
+                    }
+                }
+            }
+            live.device_id = Some(device_id);
         }
-        ready
+        self.emit_devices();
+        self.emit_status();
+        true
     }
 
     pub(crate) fn unregister_tunnel(&self, tunnel: u64) {
@@ -1568,9 +1988,37 @@ impl RelayRuntime {
         }
     }
 
-    /// The relays a Device should try (`pair.ok`, `relays.update`).
-    pub(crate) fn device_relays(&self) -> Vec<LinkRelay> {
-        device_relays(&self.state())
+    /// The devices with a ready tunnel now.
+    pub(super) fn live_device_ids(&self) -> Vec<i32> {
+        let mut ids: Vec<i32> = online_device_ids(&self.state()).into_iter().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// A ready tunnel of this device says its page is visible.
+    pub(crate) fn device_visible(&self, device_id: i32) -> bool {
+        self.state()
+            .tunnels
+            .values()
+            .any(|tunnel| tunnel.device_id == Some(device_id) && tunnel.control.visible())
+    }
+
+    pub(crate) fn host_id(&self) -> Option<String> {
+        self.state()
+            .identity
+            .as_ref()
+            .map(|identity| identity.host_id())
+    }
+
+    /// Relay access is switched on.
+    pub(crate) fn relay_enabled(&self) -> bool {
+        self.state().enabled
+    }
+
+    /// This computer's page on SpaceRing, `https://<hostId>.<shellDomain>`
+    /// of the selected region (§4); `None` without a region or an identity.
+    pub(crate) fn page_origin(&self) -> Option<String> {
+        page_origin_of(&self.state())
     }
 
     /// The router a ready tunnel serves, built once per cycle of relay
@@ -1636,14 +2084,218 @@ fn slot_name(state: &State, slot_id: &str) -> String {
         .unwrap_or_else(|| slot_id.to_string())
 }
 
+/// The relays a Device should try, in order (§6): SpaceRing's nodes —
+/// the one this Host is on (or would go to first), the rest of the
+/// selected region's order, the top of every other region — and the
+/// self-hosted relays, at most `DEVICE_RELAYS_MAX`.
 fn device_relays(state: &State) -> Vec<LinkRelay> {
-    ordered_slot_ids(state)
-        .into_iter()
+    let order = ordered_slot_ids(state);
+    let own: Vec<LinkRelay> = order
+        .iter()
+        .filter(|id| id.as_str() != SRN_LINK_ID)
         .filter_map(|id| {
-            let url = state.slots.get(&id)?.url.clone()?;
-            Some(LinkRelay { id, url })
+            let url = state.slots.get(id)?.url.clone()?;
+            Some(LinkRelay {
+                id: id.clone(),
+                url,
+            })
         })
-        .collect()
+        .collect();
+    let srn = match (&state.identity, &state.srn_region) {
+        (Some(identity), Some(selected)) if state.enabled && state.srn_enabled => {
+            let current = state
+                .slots
+                .get(SRN_LINK_ID)
+                .and_then(|slot| slot.ready_node.as_deref());
+            srn_device_relays(&identity.host_id(), &state.regions, selected, current)
+        }
+        _ => Vec::new(),
+    };
+    let srn_first = order.first().is_none_or(|id| id == SRN_LINK_ID);
+    cap_device_relays(srn, own, srn_first)
+}
+
+/// `https://<hostId>.<shellDomain>` of the selected region (§4).
+fn page_origin_of(state: &State) -> Option<String> {
+    let identity = state.identity.as_ref()?;
+    let region = state.regions.region(state.srn_region.as_deref()?)?;
+    Some(format!(
+        "https://{}.{}",
+        identity.host_id(),
+        region.shell_domain
+    ))
+}
+
+/// The slot whose link is of `generation`: the relay's, or for SpaceRing
+/// also a region switch's new link. `None` once that link was stopped.
+fn live_slot<'a>(state: &'a State, link_id: &str, generation: u64) -> Option<&'a Slot> {
+    if let Some(slot) = state.slots.get(link_id) {
+        if slot.generation == generation && slot.handle.is_some() {
+            return Some(slot);
+        }
+    }
+    if link_id != SRN_LINK_ID {
+        return None;
+    }
+    state
+        .srn_switch
+        .as_ref()
+        .map(|switch| &switch.slot)
+        .filter(|slot| slot.generation == generation && slot.handle.is_some())
+}
+
+/// [`live_slot`], to change.
+fn live_slot_mut<'a>(state: &'a mut State, link_id: &str, generation: u64) -> Option<&'a mut Slot> {
+    if is_main_slot(state, link_id, generation) {
+        return state.slots.get_mut(link_id);
+    }
+    if link_id != SRN_LINK_ID {
+        return None;
+    }
+    state
+        .srn_switch
+        .as_mut()
+        .map(|switch| &mut switch.slot)
+        .filter(|slot| slot.generation == generation)
+}
+
+/// The link of `generation` is the slot's own (not a region switch's).
+fn is_main_slot(state: &State, link_id: &str, generation: u64) -> bool {
+    state
+        .slots
+        .get(link_id)
+        .is_some_and(|slot| slot.generation == generation)
+}
+
+/// SpaceRing's slot of driver `epoch`, wherever it is now.
+fn srn_slot_mut(state: &mut State, epoch: u64) -> Option<&mut Slot> {
+    if state
+        .slots
+        .get(SRN_LINK_ID)
+        .is_some_and(|slot| slot.epoch == epoch)
+    {
+        return state.slots.get_mut(SRN_LINK_ID);
+    }
+    state
+        .srn_switch
+        .as_mut()
+        .map(|switch| &mut switch.slot)
+        .filter(|slot| slot.epoch == epoch)
+}
+
+/// Closes and forgets the tunnels `which` picks.
+fn close_tunnels(state: &mut State, code: u16, bye: &str, which: impl Fn(&LiveTunnel) -> bool) {
+    let ids: Vec<u64> = state
+        .tunnels
+        .iter()
+        .filter(|(_, tunnel)| which(tunnel))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in ids {
+        if let Some(tunnel) = state.tunnels.remove(&id) {
+            tunnel.control.close(code, bye);
+        }
+    }
+}
+
+/// Stops a slot's link and closes the tunnels that came through it (§10:
+/// the relay may be in its grace period and keep them otherwise). For
+/// SpaceRing's: every generation's, those a draining node kept too, and a
+/// region switch under way.
+fn remove_slot(state: &mut State, id: &str) {
+    if let Some(mut slot) = state.slots.remove(id) {
+        slot.stop();
+    }
+    if id == SRN_LINK_ID {
+        cancel_switch(state, false);
+    }
+    close_tunnels(state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
+        tunnel.link_id == id
+    });
+}
+
+/// Drops the region switch under way and what came through its link;
+/// `failed`: the status reports it as a failed switch.
+fn cancel_switch(state: &mut State, failed: bool) {
+    let Some(mut switch) = state.srn_switch.take() else {
+        return;
+    };
+    let generation = switch.slot.generation;
+    switch.stop();
+    close_tunnels(state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
+        tunnel.link_id == SRN_LINK_ID && tunnel.generation == generation
+    });
+    if failed {
+        state.last_switch = Some(RegionSwitchResult {
+            from: switch.from,
+            to: switch.to,
+            ok: false,
+            at: now_secs(),
+        });
+    }
+}
+
+/// Arms the current pairing secret on a slot's relay while pairing is
+/// open.
+fn arm_slot(state: &State, slot_id: &str) {
+    if !state.pairing_open {
+        return;
+    }
+    let Some((_, secret, exp)) = state.pairing.armed() else {
+        return;
+    };
+    if let Some(handle) = state
+        .slots
+        .get(slot_id)
+        .and_then(|slot| slot.handle.as_ref())
+    {
+        handle.arm_pairing(secret.gate_hash_b64u(), exp);
+    }
+}
+
+/// The region part of the status (§5.1); there even while SpaceRing is
+/// off.
+fn srn_region_status(state: &State, snapshot: &RegionsSnapshot) -> RelaySrnRegionStatus {
+    let config = &snapshot.config;
+    let selected = state.srn_region.clone();
+    let selected_state = match selected.as_deref().map(|id| config.region(id)) {
+        None => SrnRegionState::Unset,
+        Some(None) => SrnRegionState::Missing,
+        Some(Some(region)) if region.retired => SrnRegionState::Retired,
+        Some(Some(_)) => SrnRegionState::Ok,
+    };
+    let node = state
+        .slots
+        .get(SRN_LINK_ID)
+        .filter(|_| state.enabled && state.srn_enabled)
+        .and_then(|slot| slot.node.clone());
+    RelaySrnRegionStatus {
+        selected,
+        selected_state,
+        switching: state.srn_switch.as_ref().map(|switch| RegionSwitching {
+            to: switch.to.clone(),
+        }),
+        last_switch: state.last_switch.clone(),
+        node,
+        regions: config
+            .regions
+            .iter()
+            .map(|region| {
+                let latency = snapshot.latency.get(&region.id);
+                RelaySrnRegion {
+                    id: region.id.clone(),
+                    name: region.name.clone(),
+                    names: region.names.clone(),
+                    rtt_ms: latency.and_then(|latency| latency.rtt_ms),
+                    reachable: latency.and_then(|latency| latency.reachable),
+                    retired: region.retired,
+                }
+            })
+            .collect(),
+        rev: config.rev,
+        refreshed_at: snapshot.refreshed_at,
+        refresh_error: snapshot.refresh_error.clone(),
+    }
 }
 
 /// Whether one more device fits on at least one online relay (plan §6.2).
@@ -1750,15 +2402,32 @@ fn pairing_view(state: &State, host_name: &str) -> Option<RelayPairing> {
             Some((id, slot.url.clone()?, slot.shell()))
         })
         .collect();
+    // Only the node SpaceRing's link is on and the self-hosted relays online
+    // (§6); `pair.ok` brings the full list. SpaceRing's entry under the id
+    // the Devices' list gives it.
+    let srn_node = state
+        .slots
+        .get(SRN_LINK_ID)
+        .and_then(|slot| slot.node.as_deref());
     let relays: Vec<LinkRelay> = online
         .iter()
         .map(|(id, url, _)| LinkRelay {
-            id: id.clone(),
+            id: match srn_node {
+                Some(node) if id == SRN_LINK_ID => format!("srn-{node}"),
+                _ => id.clone(),
+            },
             url: url.clone(),
         })
         .collect();
     let mut shells = online.iter().filter(|(_, _, shell)| *shell);
-    let (_, first_url, _) = shells.next()?;
+    let (first_id, first_url, _) = shells.next()?;
+    // SpaceRing's Shell opens on this computer's own page, where the
+    // Device keeps its keys whichever node it reaches it through (§4).
+    let first_origin = if first_id == SRN_LINK_ID {
+        page_origin_of(state).unwrap_or_else(|| first_url.clone())
+    } else {
+        first_url.clone()
+    };
     let link = PairingLink::new(
         identity.host_id(),
         &identity.noise_pk(),
@@ -1768,8 +2437,10 @@ fn pairing_view(state: &State, host_name: &str) -> Option<RelayPairing> {
         exp,
     );
     Some(RelayPairing {
-        link: link.encode(first_url),
+        link: link.encode(&first_origin),
+        // Only self-hosted relays: SpaceRing's page is the one above.
         alternatives: shells
+            .filter(|(id, _, _)| id != SRN_LINK_ID)
             .map(|(id, url, _)| RelayPairingLink {
                 relay_id: id.clone(),
                 relay_name: slot_name(state, id),
@@ -1833,7 +2504,7 @@ fn own_link_status(state: &State, endpoint: &relay_endpoint::Model) -> RelayLink
     )
 }
 
-fn device_views(state: &State) -> Vec<RelayDevice> {
+fn device_views(state: &State, push: &HashSet<i32>) -> Vec<RelayDevice> {
     // Which devices each relay keeps, where its limit is known.
     let kept: Vec<(String, HashSet<i32>)> = ordered_slot_ids(state)
         .into_iter()
@@ -1860,6 +2531,7 @@ fn device_views(state: &State) -> Vec<RelayDevice> {
                 last_seen_at: device.last_seen_at.map(|at| at.timestamp_millis()),
                 online: via.is_some(),
                 via_relay_id: via,
+                push: push.contains(&device.id),
                 last_relay_id: device.last_relay_id.clone(),
                 excluded_from: kept
                     .iter()
@@ -1872,4 +2544,401 @@ fn device_views(state: &State) -> Vec<RelayDevice> {
             }
         })
         .collect()
+}
+
+// ─── SpaceRing's node driver ───────────────────────────────────────────
+
+type TokenWait = Pin<Box<dyn Future<Output = Result<SrnConnection, LinkError>> + Send>>;
+
+/// How long to wait before asking for a token again after a failure while
+/// the link is down.
+const TOKEN_RETRY: Duration = Duration::from_secs(5);
+
+/// Keeps SpaceRing's link on one node of a region (§5.3). Each round walks
+/// this Host's order of the region's nodes from the top; a node that is
+/// not (back) online `Timing::node_ready` after it was dialed with a
+/// usable token fails for the round, a draining node is skipped for a
+/// while, a node gone from the config is left at once. A round where every
+/// node failed backs off before the next. Once online the link stays where
+/// it is: no move back to a node ranked higher. One per SpaceRing slot,
+/// including a region switch's new link; it ends with the slot.
+struct SrnDriver {
+    me: Weak<RelayRuntime>,
+    /// The slot's [`Slot::epoch`].
+    epoch: u64,
+    region: String,
+    srn: Arc<dyn SrnPort>,
+    regions: watch::Receiver<Arc<RegionsConfig>>,
+    host_name: String,
+    timing: Timing,
+}
+
+impl SrnDriver {
+    async fn run(mut self) {
+        let Some(identity) = self.identity() else {
+            return;
+        };
+        let host_id = identity.host_id();
+        let Some(nodes) = self.nodes() else {
+            return;
+        };
+        let mut chooser = NodeChooser::new(&host_id, &nodes);
+        let mut round: u32 = 0;
+        loop {
+            // Getting the token is no node's fault: it happens before the
+            // node's time starts.
+            let Some(connection) = self.token(&identity).await else {
+                return;
+            };
+            let Some(node) = self.next_node(&host_id, &mut chooser, &mut round).await else {
+                return;
+            };
+            let (tap_tx, mut tap) = mpsc::unbounded_channel();
+            let Some(generation) = self.install(&identity, &node, connection, tap_tx) else {
+                return;
+            };
+            let leave = self
+                .watch(
+                    &identity,
+                    &host_id,
+                    &mut chooser,
+                    &node,
+                    &mut tap,
+                    &mut round,
+                )
+                .await;
+            let Some(leave) = leave else {
+                return;
+            };
+            if !self.leave(generation, &node, leave).await {
+                return;
+            }
+        }
+    }
+
+    fn identity(&self) -> Option<Arc<HostIdentity>> {
+        let runtime = self.me.upgrade()?;
+        let state = runtime.state();
+        state.identity.clone()
+    }
+
+    /// The region's nodes in the config in effect; `None` once the region
+    /// left it (the runtime then stops this slot).
+    fn nodes(&mut self) -> Option<Vec<RegionNode>> {
+        let config = self.regions.borrow_and_update().clone();
+        config
+            .region(&self.region)
+            .map(|region| region.nodes.clone())
+    }
+
+    /// Shows `view` on this driver's slot; `false` once the slot is gone.
+    fn set_view(&self, view: View) -> bool {
+        let Some(runtime) = self.me.upgrade() else {
+            return false;
+        };
+        {
+            let mut state = runtime.state();
+            match srn_slot_mut(&mut state, self.epoch) {
+                Some(slot) => slot.view = view,
+                None => return false,
+            }
+        }
+        runtime.emit_status();
+        true
+    }
+
+    /// A usable token. Retries what may pass by itself; `None` at what
+    /// needs the person (signed out, host removed, …) or once the slot is
+    /// gone.
+    async fn token(&self, identity: &Arc<HostIdentity>) -> Option<SrnConnection> {
+        let mut delay = TOKEN_RETRY;
+        loop {
+            match self
+                .srn
+                .connect(identity.clone(), &self.host_name, true)
+                .await
+            {
+                Ok(connection) => return Some(connection),
+                Err(err) => {
+                    let terminal = is_terminal_code(err.code);
+                    let view = if terminal {
+                        View::Error(view_error(&err))
+                    } else {
+                        View::Connecting(Some(view_error(&err)))
+                    };
+                    if !self.set_view(view) || terminal {
+                        return None;
+                    }
+                }
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(300));
+        }
+    }
+
+    /// The same, in the background while a link is down.
+    fn token_wait(&self, identity: &Arc<HostIdentity>, after: Duration) -> TokenWait {
+        let srn = self.srn.clone();
+        let identity = identity.clone();
+        let name = self.host_name.clone();
+        Box::pin(async move {
+            tokio::time::sleep(after).await;
+            srn.connect(identity, &name, true).await
+        })
+    }
+
+    /// The node to dial next; `None` once the region left the config.
+    async fn next_node(
+        &mut self,
+        host_id: &str,
+        chooser: &mut NodeChooser,
+        round: &mut u32,
+    ) -> Option<RegionNode> {
+        loop {
+            if self.regions.has_changed().unwrap_or(false) {
+                let nodes = self.nodes()?;
+                chooser.set_nodes(host_id, &nodes);
+            }
+            match chooser.next(std::time::Instant::now()) {
+                NextNode::Try(node) => return Some(node),
+                NextNode::RoundDone => {
+                    tokio::time::sleep(backoff_delay(*round)).await;
+                    *round = round.saturating_add(1);
+                    chooser.new_round();
+                }
+                NextNode::WaitUntil(until) => {
+                    // Only draining nodes are left; a new config may bring
+                    // others.
+                    let until = tokio::time::Instant::from_std(until);
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(until) => {}
+                        changed = self.regions.changed() => {
+                            if changed.is_err() {
+                                tokio::time::sleep_until(until).await;
+                            } else {
+                                // `changed` marked the config as seen.
+                                let nodes = self.nodes()?;
+                                chooser.set_nodes(host_id, &nodes);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Starts the link to `node` as the slot's, under a new generation;
+    /// `None` once the slot is gone.
+    fn install(
+        &self,
+        identity: &Arc<HostIdentity>,
+        node: &RegionNode,
+        connection: SrnConnection,
+        tap: mpsc::UnboundedSender<LinkState>,
+    ) -> Option<u64> {
+        let runtime = self.me.upgrade()?;
+        let generation = {
+            let mut state = runtime.state();
+            let generation = runtime.next_generation(&mut state);
+            let main = state
+                .slots
+                .get(SRN_LINK_ID)
+                .is_some_and(|slot| slot.epoch == self.epoch);
+            let slot = srn_slot_mut(&mut state, self.epoch)?;
+            let handle = runtime.spawn_link(
+                SRN_LINK_ID,
+                generation,
+                LinkConfig {
+                    id: SRN_LINK_ID.to_string(),
+                    origin: node.url.clone(),
+                    credential: connection.credential,
+                },
+                identity.clone(),
+                Some(tap),
+            );
+            slot.generation = generation;
+            slot.handle = Some(handle);
+            slot.url = Some(node.url.clone());
+            slot.node = Some(node.id.clone());
+            slot.tier = connection.tier;
+            slot.limits = connection.limits;
+            slot.features.clear();
+            slot.rejected_max = None;
+            if !matches!(slot.view, View::Connecting(_)) {
+                slot.view = View::Connecting(None);
+            }
+            if main {
+                sync_slot(&mut state, SRN_LINK_ID);
+            }
+            generation
+        };
+        runtime.emit_status();
+        Some(generation)
+    }
+
+    /// Follows the link on `node` until it has to leave. `None` when it
+    /// stops for good (a refusal the person must fix; the status shows it)
+    /// or the slot is gone.
+    async fn watch(
+        &mut self,
+        identity: &Arc<HostIdentity>,
+        host_id: &str,
+        chooser: &mut NodeChooser,
+        node: &RegionNode,
+        tap: &mut mpsc::UnboundedReceiver<LinkState>,
+        round: &mut u32,
+    ) -> Option<Leave> {
+        // A usable token is in hand: the node's time runs from now.
+        let mut deadline = Some(tokio::time::Instant::now() + self.timing.node_ready);
+        // After a drop: the token the link needs, before the time runs.
+        let mut token: Option<TokenWait> = None;
+        let mut config_open = true;
+        loop {
+            tokio::select! {
+                link_state = tap.recv() => {
+                    let Some(link_state) = link_state else {
+                        // The link's task ended without a word.
+                        chooser.failed(&node.id);
+                        return Some(Leave::Failed);
+                    };
+                    match link_state {
+                        LinkState::Online { .. } => {
+                            deadline = None;
+                            token = None;
+                            *round = 0;
+                            self.online().await?;
+                        }
+                        LinkState::Connecting { last_error } => {
+                            if last_error.as_ref().is_some_and(stays_on_node) {
+                                // Not the node's doing: no clock on it.
+                                deadline = None;
+                                token = None;
+                            } else if deadline.is_none() && token.is_none() {
+                                token = Some(self.token_wait(identity, Duration::ZERO));
+                            }
+                        }
+                        LinkState::Draining { grace_ms } => {
+                            chooser.drained(
+                                &node.id,
+                                Duration::from_millis(grace_ms),
+                                std::time::Instant::now(),
+                            );
+                            return Some(Leave::Drained);
+                        }
+                        LinkState::Error(err) => {
+                            if is_terminal_code(err.code) || stays_on_node(&err) {
+                                return None;
+                            }
+                            chooser.failed(&node.id);
+                            return Some(Leave::Failed);
+                        }
+                    }
+                }
+                result = wait_token(&mut token) => {
+                    token = match result {
+                        Ok(_) => {
+                            deadline = Some(tokio::time::Instant::now() + self.timing.node_ready);
+                            None
+                        }
+                        // The link stops on such a refusal by itself.
+                        Err(err) if is_terminal_code(err.code) => None,
+                        Err(_) => Some(self.token_wait(identity, TOKEN_RETRY)),
+                    };
+                }
+                _ = sleep_until_some(deadline) => {
+                    chooser.failed(&node.id);
+                    return Some(Leave::Failed);
+                }
+                changed = self.regions.changed(), if config_open => {
+                    if changed.is_err() {
+                        config_open = false;
+                        continue;
+                    }
+                    // A region gone from the config: the runtime stops the
+                    // slot.
+                    let nodes = self.nodes()?;
+                    chooser.set_nodes(host_id, &nodes);
+                    if !chooser.contains(&node.id) {
+                        return Some(Leave::Removed);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The link is online; a region switch's new link now takes over.
+    /// `None` once the runtime is gone.
+    async fn online(&self) -> Option<()> {
+        let runtime = self.me.upgrade()?;
+        let switching = runtime
+            .state()
+            .srn_switch
+            .as_ref()
+            .is_some_and(|switch| switch.slot.epoch == self.epoch);
+        if switching {
+            runtime.switch_ready(self.epoch).await;
+        }
+        Some(())
+    }
+
+    /// Leaves the node (§5.3, §10): its link stops and its generation with
+    /// it, so a handshake finishing late is refused; its tunnels close,
+    /// unless the node drains (it keeps them for its grace period). Returns
+    /// once the old link's task has ended, so two links of this Host are
+    /// never on at once. `false` once the slot is gone.
+    async fn leave(&self, generation: u64, node: &RegionNode, leave: Leave) -> bool {
+        let Some(runtime) = self.me.upgrade() else {
+            return false;
+        };
+        let handle = {
+            let mut state = runtime.state();
+            let next = runtime.next_generation(&mut state);
+            let Some(slot) = srn_slot_mut(&mut state, self.epoch) else {
+                return false;
+            };
+            if slot.generation != generation {
+                return false;
+            }
+            let handle = slot.handle.take();
+            slot.generation = next;
+            slot.url = None;
+            slot.node = None;
+            slot.features.clear();
+            if !matches!(slot.view, View::Connecting(_)) {
+                slot.view = View::Connecting(None);
+            }
+            if leave != Leave::Drained {
+                close_tunnels(&mut state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
+                    tunnel.link_id == SRN_LINK_ID && tunnel.generation == generation
+                });
+            }
+            refresh_pairing_view(&mut state, &runtime.deps.host_name);
+            handle
+        };
+        tracing::info!(target: "codeg_lib::relay", "[RELAY] leaving SpaceRing node {} ({leave:?})", node.id);
+        runtime.emit_status();
+        runtime.emit_devices();
+        drop(runtime);
+        if let Some(handle) = handle {
+            let mut finished = handle.finished();
+            handle.shutdown();
+            drop(handle);
+            let _ = finished.wait_for(|done| *done).await;
+        }
+        true
+    }
+}
+
+async fn wait_token(token: &mut Option<TokenWait>) -> Result<SrnConnection, LinkError> {
+    match token.as_mut() {
+        Some(token) => token.await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }

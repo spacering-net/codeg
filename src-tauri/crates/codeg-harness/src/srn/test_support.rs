@@ -98,6 +98,7 @@ struct Script {
     logout: Option<Reply>,
     relay_hosts: Option<Reply>,
     relay_token: Option<Reply>,
+    relay_regions: Option<Reply>,
     authorization_url: Option<String>,
     /// Who the next tokens are issued to, when not [`State::user`].
     token_user: Option<User>,
@@ -123,6 +124,25 @@ struct State {
 }
 
 pub const USER_SRN: u64 = 10_000;
+
+/// The region config revision the stand-in serves, and names in its tokens.
+pub const RELAY_REGIONS_REV: u64 = 2;
+
+/// The region config the stand-in serves, in SpaceRing's shape.
+pub fn relay_regions_json() -> Value {
+    json!({
+        "v": 1,
+        "rev": RELAY_REGIONS_REV,
+        "regions": [{
+            "id": "jp",
+            "name": "Japan",
+            "names": { "zh-CN": "日本" },
+            "api": "https://spacering.net",
+            "shellDomain": "jp.relay.spacering.net",
+            "nodes": [{ "id": "jp-1", "url": "https://jp-1.relay.spacering.net" }],
+        }],
+    })
+}
 pub const AVATAR_PATH: &str =
     "/api/avatars/0199b5e2-6c4f-7d1a-9f2e-3c8a1b5d7e90/4f1c2a9e8b7d6c5a.png";
 
@@ -228,6 +248,10 @@ impl MockSrn {
 
     pub fn script_relay_token(&self, reply: Reply) {
         self.lock().script.relay_token = Some(reply);
+    }
+
+    pub fn script_relay_regions(&self, reply: Reply) {
+        self.lock().script.relay_regions = Some(reply);
     }
 
     /// A relay host another account registered.
@@ -487,6 +511,7 @@ async fn answer(state: Arc<Mutex<State>>, request: Request) -> Response {
             "/api/client/v1/logout" => state.script.logout.clone(),
             "/api/client/v1/relay/hosts" => state.script.relay_hosts.clone(),
             "/api/client/v1/relay/token" => state.script.relay_token.clone(),
+            "/api/client/v1/relay/regions" => state.script.relay_regions.clone(),
             _ => None,
         };
         (script, state.journal.clone())
@@ -705,16 +730,13 @@ fn as_spacering(state: &Arc<Mutex<State>>, seen: &Seen) -> Response {
                     "expires_at": 1_700_000_900,
                     "tier": "free",
                     "limits": { "hosts": 2, "devices": 4, "conns": 4, "bps": 2_097_152 },
-                    "relays": [{
-                        "id": "tyo",
-                        "url": "https://relay.spacering.net",
-                        "name": "Tokyo",
-                        "region": "ap-northeast-1",
-                    }],
+                    "regionsRev": RELAY_REGIONS_REV,
                 }))
                 .into_response()
             }
         }
+        // No sign-in: whatever credentials came are not looked at.
+        ("GET", "/api/client/v1/relay/regions") => axum::Json(relay_regions_json()).into_response(),
         ("POST", "/api/client/v1/logout") => match bearer(seen) {
             Some(token) => {
                 if let Some(entry) = state.tokens.get_mut(&token) {

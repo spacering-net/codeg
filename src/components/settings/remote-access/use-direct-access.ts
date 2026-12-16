@@ -31,6 +31,7 @@ import {
   type WebServicePortProbe,
 } from "@/lib/api"
 import { subscribe } from "@/lib/platform"
+import { sharedTokenOf } from "@/lib/remote-access/direct-token"
 import { asWebServiceHost } from "@/lib/web-service/hosts"
 import {
   useWebServerStartErrorMessage,
@@ -77,6 +78,10 @@ export interface DirectAccessController {
   setAutoStart: (value: boolean) => void
   /** A listener found on the configured port while stopped. */
   portProbe: WebServicePortProbe | null
+  /** Served to a browser signed in with its own device token: the backend
+   *  leaves the shared access token out, so it is only to be seen on the
+   *  computer. */
+  tokenHidden: boolean
   busy: boolean
   error: string
   clearError: () => void
@@ -105,6 +110,7 @@ export function useDirectAccess(
   const [autoStart, setAutoStartState] = useState(false)
   const [configLoaded, setConfigLoaded] = useState(false)
   const [portProbe, setPortProbe] = useState<WebServicePortProbe | null>(null)
+  const [tokenHidden, setTokenHidden] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   /** Bumped by every status read issued: only the newest read lands. Reads
@@ -145,7 +151,9 @@ export function useDirectAccess(
         if (info) {
           setPortState(String(info.port))
           setHostState(asWebServiceHost(info.bindHost))
-          setTokenState(info.token)
+          const shown = sharedTokenOf(info)
+          setTokenState(shown ?? "")
+          setTokenHidden(shown === null)
         }
       } catch {
         if (aliveRef.current && seq === fetchSeqRef.current) setStatus(null)
@@ -408,6 +416,7 @@ export function useDirectAccess(
     autoStart,
     setAutoStart,
     portProbe,
+    tokenHidden,
     busy,
     error,
     clearError: () => setError(""),

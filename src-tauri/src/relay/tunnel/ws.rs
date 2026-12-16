@@ -5,14 +5,17 @@
 //! tunnel) run exactly as for a direct connection; this side only moves
 //! messages between that client and the tunnel stream.
 
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
 use codeg_relay_proto::{Flags, WsClose, WsOpen, STREAM_WINDOW};
 use futures::{SinkExt, StreamExt};
 use http::header::{AUTHORIZATION, HOST, SEC_WEBSOCKET_PROTOCOL};
-use http::{HeaderValue, Uri};
+use http::{HeaderValue, Request, Uri};
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
@@ -27,7 +30,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_util::sync::CancellationToken;
 
 use super::state::WsInbound;
-use super::{push_data, truncate_reason, Inner};
+use super::{push_data, truncate_reason, Inner, RelayDeviceId};
 use crate::web::relay_guard::RELAY_HOST;
 
 /// Buffer of each direction of the in-memory connection.
@@ -43,12 +46,36 @@ const TOKEN_PROTOCOL_PREFIX: &str = "codeg-token.";
 /// RFC 6455 close code reported when no status code was present.
 const NO_STATUS: u16 = 1005;
 
+/// The app router behind the in-memory connection: the upgrade request
+/// reaches it carrying the tunnel's device, the same extension the HTTP half
+/// inserts.
+#[derive(Clone)]
+pub(super) struct DeviceRouter {
+    pub router: Router,
+    pub device: RelayDeviceId,
+}
+
+impl tower_service::Service<Request<Incoming>> for DeviceRouter {
+    type Response = <Router as tower_service::Service<Request<Incoming>>>::Response;
+    type Error = Infallible;
+    type Future = <Router as tower_service::Service<Request<Incoming>>>::Future;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        <Router as tower_service::Service<Request<Incoming>>>::poll_ready(&mut self.router, cx)
+    }
+
+    fn call(&mut self, mut request: Request<Incoming>) -> Self::Future {
+        request.extensions_mut().insert(self.device);
+        <Router as tower_service::Service<Request<Incoming>>>::call(&mut self.router, request)
+    }
+}
+
 /// The task of one WebSocket stream.
 pub(super) async fn run(
     inner: Arc<Inner>,
     id: u32,
     open: WsOpen,
-    router: Router,
+    router: DeviceRouter,
     bearer: HeaderValue,
     max_message: usize,
     cancel: CancellationToken,

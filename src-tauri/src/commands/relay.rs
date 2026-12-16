@@ -1,8 +1,9 @@
 //! Relay access commands (`src/lib/remote-access/api.ts`): the switches,
-//! the self-hosted relays, pairing and its approvals, the paired devices, the
-//! host identity. The `_core` functions serve both the Tauri commands below
-//! and the web routes (`web::handlers::relay`), which a request that came in
-//! through a relay never reaches (`web::relay_guard`).
+//! the SpaceRing region, the self-hosted relays, pairing and its approvals,
+//! the paired devices, the host identity. The `_core` functions serve both
+//! the Tauri commands below and the web routes (`web::handlers::relay`),
+//! which a request that came in through a relay never reaches
+//! (`web::relay_guard`).
 
 use crate::app_error::AppCommandError;
 use crate::relay::dto::{
@@ -29,6 +30,19 @@ pub async fn relay_set_srn_enabled_core(
     enabled: bool,
 ) -> Result<RelayStatus, AppCommandError> {
     runtime.set_srn_enabled(enabled).await
+}
+
+pub async fn relay_set_srn_region_core(
+    runtime: &RelayRuntime,
+    region_id: &str,
+) -> Result<RelayStatus, AppCommandError> {
+    runtime.set_srn_region(region_id).await
+}
+
+pub async fn relay_refresh_srn_regions_core(
+    runtime: &RelayRuntime,
+) -> Result<RelayStatus, AppCommandError> {
+    runtime.refresh_srn_regions().await
 }
 
 pub async fn relay_add_own_core(
@@ -120,6 +134,16 @@ pub async fn relay_set_enabled(enabled: bool) -> Result<RelayStatus, AppCommandE
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_set_srn_enabled(enabled: bool) -> Result<RelayStatus, AppCommandError> {
     relay_set_srn_enabled_core(&*require_runtime()?, enabled).await
+}
+
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn relay_set_srn_region(region_id: String) -> Result<RelayStatus, AppCommandError> {
+    relay_set_srn_region_core(&*require_runtime()?, &region_id).await
+}
+
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn relay_refresh_srn_regions() -> Result<RelayStatus, AppCommandError> {
+    relay_refresh_srn_regions_core(&*require_runtime()?).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]

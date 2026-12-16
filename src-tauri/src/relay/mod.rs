@@ -6,6 +6,8 @@
 //! - [`identity`] — the host identity and the self-hosted relays' access keys.
 //! - [`link`] — one relay: login, heartbeat, reconnect, data connections.
 //! - [`srn`] — SpaceRing registration and relay tokens.
+//! - [`srn_regions`] — SpaceRing's region config: built in, fetched, cached.
+//! - [`push`] — Web Push to the paired devices.
 //! - [`runtime`] — all of it together: links, pairing, approvals, devices,
 //!   status and events. One per process ([`runtime()`]).
 //! - `session` — one Device connection: handshake, approval, tunnel.
@@ -19,11 +21,14 @@
 pub mod dto;
 pub mod identity;
 pub mod link;
+pub mod push;
 pub mod runtime;
 mod session;
 pub mod srn;
+pub mod srn_regions;
 pub mod tunnel;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use sea_orm::DatabaseConnection;
@@ -33,9 +38,11 @@ use crate::app_error::AppCommandError;
 use crate::srn::types::ACCOUNT_CHANGED_EVENT;
 use crate::web::event_bridge::{EventEmitter, WebEventBroadcaster};
 use runtime::adapters::{AppServices, RelayLinks, RelayProbe, SrnAccount};
-use runtime::{RelayRuntime, RuntimeDeps};
+use runtime::{RelayRuntime, RuntimeDeps, Timing};
+use srn_regions::SrnRegions;
 
 static RUNTIME: OnceLock<Arc<RelayRuntime>> = OnceLock::new();
+static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// The process's relay runtime, once started.
 pub fn runtime() -> Option<Arc<RelayRuntime>> {
@@ -52,39 +59,35 @@ pub fn require_runtime() -> Result<Arc<RelayRuntime>, AppCommandError> {
 
 /// Builds the process's runtime over the app's real parts and starts it:
 /// connects to the relays when relay access is on. Inside the Tokio
-/// runtime; a second call returns the first runtime.
-pub fn start(
-    db: DatabaseConnection,
-    emitter: EventEmitter,
-    broadcaster: Arc<WebEventBroadcaster>,
-) -> Arc<RelayRuntime> {
-    let mut created = false;
-    let runtime = RUNTIME
-        .get_or_init(|| {
-            created = true;
-            RelayRuntime::new(RuntimeDeps {
-                db,
-                emitter: emitter.clone(),
-                links: Arc::new(RelayLinks),
-                identity: identity::identity_store(),
-                srn: Arc::new(SrnAccount),
-                probe: Arc::new(RelayProbe),
-                app: Arc::new(AppServices { emitter }),
-                host_name: host_name(),
-                host_version: env!("CARGO_PKG_VERSION").to_string(),
-            })
-        })
-        .clone();
-    if created {
-        watch_account(&runtime, &broadcaster);
-        let starting = runtime.clone();
-        let links = env_links(std::env::var(RELAY_LINKS_ENV).ok().as_deref());
-        tokio::spawn(async move {
-            starting.provision(&links).await;
-            starting.start().await
-        });
+/// runtime; [`runtime()`] has it once the region config is read (one
+/// database read). Later calls do nothing.
+pub fn start(db: DatabaseConnection, emitter: EventEmitter, broadcaster: Arc<WebEventBroadcaster>) {
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
     }
-    runtime
+    let links = env_links(std::env::var(RELAY_LINKS_ENV).ok().as_deref());
+    tokio::spawn(async move {
+        let regions = SrnRegions::load(db.clone()).await;
+        let runtime = RelayRuntime::new(RuntimeDeps {
+            db,
+            emitter: emitter.clone(),
+            links: Arc::new(RelayLinks),
+            identity: identity::identity_store(),
+            srn: Arc::new(SrnAccount::new(regions.clone())),
+            probe: Arc::new(RelayProbe),
+            app: Arc::new(AppServices { emitter }),
+            regions,
+            host_name: host_name(),
+            host_version: env!("CARGO_PKG_VERSION").to_string(),
+            timing: Timing::default(),
+        });
+        if RUNTIME.set(runtime.clone()).is_err() {
+            return;
+        }
+        watch_account(&runtime, &broadcaster);
+        runtime.provision(&links).await;
+        runtime.start().await
+    });
 }
 
 /// Self-hosted relay links to add at startup, comma-separated

@@ -18,7 +18,7 @@ use super::{
     error_code, DataSocket, DeviceList, LinkCredential, LinkError, LinkEvent, LinkState,
     PairingGate,
 };
-use crate::relay::srn::{unix_now, BoxFuture, SrnToken, TOKEN_REFRESH_LEAD_SECS};
+use crate::relay::srn::{unix_now, BoxFuture, SrnToken};
 
 const PING_INTERVAL: Duration = Duration::from_secs(CONTROL_PING_INTERVAL_SECS);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(CONTROL_IDLE_TIMEOUT_SECS);
@@ -42,6 +42,9 @@ pub(super) struct Runner {
     pub ws_base: String,
     pub identity: Arc<HostIdentity>,
     pub credential: LinkCredential,
+    /// This link's continuation key (b64u of 32 random bytes), sent in every
+    /// `auth`; the same across reconnects.
+    pub cont: String,
     pub events: mpsc::UnboundedSender<LinkEvent>,
     pub state: watch::Sender<LinkState>,
     pub gate: watch::Receiver<Option<PairingGate>>,
@@ -122,8 +125,10 @@ impl Runner {
             let delay = if immediate {
                 last_immediate = Some(Instant::now());
                 attempt = 0;
-                if !matches!(*self.state.borrow(), LinkState::Draining) {
-                    self.set_state(LinkState::Draining);
+                // A `drain` frame already reported its grace period; a bare
+                // draining close announced none.
+                if !matches!(*self.state.borrow(), LinkState::Draining { .. }) {
+                    self.set_state(LinkState::Draining { grace_ms: 0 });
                 }
                 Duration::ZERO
             } else {
@@ -171,21 +176,23 @@ impl Runner {
         let _ = self.events.send(event);
     }
 
-    /// The login credential, and the SRN token's expiry.
-    async fn credential(&self) -> Result<(Credential, Option<i64>), LinkError> {
+    /// The login credential, and the SRN token it carries.
+    async fn credential(&self) -> Result<(Credential, Option<SrnToken>), LinkError> {
         match &self.credential {
             LinkCredential::AccessKey(key) => {
                 Ok((Credential::AccessKey { key: key.clone() }, None))
             }
             LinkCredential::Srn(source) => {
-                let token = source.token().await?;
-                if !token.allows(&self.origin) {
-                    return Err(not_listed());
+                // Checked before SpaceRing is even asked: a token never goes
+                // to a relay outside SpaceRing's own domain.
+                if !source.relay_allowed(&self.origin) {
+                    return Err(not_spacering());
                 }
-                Ok((
-                    Credential::Srn { token: token.token },
-                    Some(token.expires_at),
-                ))
+                let token = source.token().await?;
+                let credential = Credential::Srn {
+                    token: token.token.clone(),
+                };
+                Ok((credential, Some(token)))
             }
         }
     }
@@ -196,7 +203,7 @@ impl Runner {
             _ = self.cancel.cancelled() => return Ending::cancelled(),
             credential = self.credential() => credential,
         };
-        let (credential, token_expires) = match credential {
+        let (credential, token) = match credential {
             Ok(credential) => credential,
             Err(error) => {
                 let retry = if error.is_terminal() {
@@ -210,7 +217,13 @@ impl Runner {
         let url = format!("{}/v1/host", self.ws_base);
         let login = tokio::select! {
             _ = self.cancel.cancelled() => return Ending::cancelled(),
-            login = control::login(&url, &self.origin, &self.identity, credential) => login,
+            login = control::login(
+                &url,
+                &self.origin,
+                &self.identity,
+                credential,
+                Some(self.cont.clone()),
+            ) => login,
         };
         let (mut socket, ok) = match login {
             Ok(login) => login,
@@ -221,16 +234,16 @@ impl Runner {
         };
         tracing::info!(link = %self.id, origin = %self.origin, "[relay] online");
         let started = Instant::now();
-        let expires_at = match self.credential {
-            LinkCredential::Srn(_) => ok.expires_at.or(token_expires),
-            LinkCredential::AccessKey(_) => ok.expires_at,
+        let expires_at = match &token {
+            Some(token) => ok.expires_at.or(Some(token.expires_at)),
+            None => ok.expires_at,
         };
         let online = Online {
             limits: ok.limits,
             features: ok.features,
             expires_at,
         };
-        let mut ending = self.online(&mut socket, online).await;
+        let mut ending = self.online(&mut socket, online, token).await;
         ending.online_for = Some(started.elapsed());
         ending
     }
@@ -253,7 +266,13 @@ impl Runner {
         });
     }
 
-    async fn online(&mut self, socket: &mut DataSocket, mut online: Online) -> Ending {
+    /// `token`: the SRN token the login carried (none for an access key).
+    async fn online(
+        &mut self,
+        socket: &mut DataSocket,
+        mut online: Online,
+        token: Option<SrnToken>,
+    ) -> Ending {
         self.publish_online(&online);
 
         // The relay forgot the gate and the device list with the previous
@@ -291,10 +310,12 @@ impl Runner {
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
         let mut last_refresh: Option<Instant> = None;
-        let mut refresh_at = match (&srn, online.expires_at) {
-            (Some(_), Some(expires_at)) => Some(refresh_deadline(expires_at, None)),
-            _ => None,
-        };
+        // The newest token sent to the relay: its own refresh time decides
+        // when the login is refreshed next.
+        let mut newest = token;
+        let mut refresh_at = newest
+            .as_ref()
+            .map(|token| refresh_deadline(token.refresh_at(), None));
         let mut refresh: Option<BoxFuture<'static, Result<SrnToken, LinkError>>> = None;
 
         loop {
@@ -350,14 +371,14 @@ impl Runner {
                         }
                         RelayToHost::AuthOk { expires_at } => {
                             online.expires_at = Some(expires_at);
-                            if srn.is_some() {
-                                refresh_at = Some(refresh_deadline(expires_at, last_refresh));
+                            if let Some(token) = &newest {
+                                refresh_at = Some(refresh_deadline(token.refresh_at(), last_refresh));
                             }
                             self.publish_online(&online);
                         }
                         RelayToHost::Drain { grace_ms } => {
                             tracing::info!(link = %self.id, grace_ms, "[relay] the relay is draining");
-                            self.set_state(LinkState::Draining);
+                            self.set_state(LinkState::Draining { grace_ms: u64::from(grace_ms) });
                             close_politely(socket, NORMAL_CLOSE, "drain").await;
                             return Ending::drained();
                         }
@@ -421,12 +442,10 @@ impl Runner {
                     refresh = None;
                     match fetched {
                         Ok(token) => {
-                            if !token.allows(&self.origin) {
-                                close_politely(socket, NORMAL_CLOSE, "relay no longer listed").await;
-                                return Ending::failed(not_listed(), Retry::Backoff);
-                            }
                             last_refresh = Some(Instant::now());
-                            let frame = HostToRelay::AuthRefresh { token: token.token };
+                            let frame = HostToRelay::AuthRefresh { token: token.token.clone() };
+                            // `auth.ok` schedules the next refresh by it.
+                            newest = Some(token);
                             if let Err(fail) = control::send(socket, &frame).await {
                                 return self.failed(fail, true);
                             }
@@ -449,15 +468,18 @@ impl Runner {
     }
 }
 
-fn not_listed() -> LinkError {
-    LinkError::new(error_code::OTHER, "SpaceRing no longer lists this relay")
+fn not_spacering() -> LinkError {
+    LinkError::new(
+        error_code::OTHER,
+        "this relay is not under SpaceRing's domain; no token is sent to it",
+    )
 }
 
-/// When to send `auth.refresh` for a login expiring at `expires_at`: the
-/// token lead time before it, and never sooner than [`MIN_REFRESH_SPACING`]
-/// after the previous refresh.
-fn refresh_deadline(expires_at: i64, last_refresh: Option<Instant>) -> Instant {
-    let wait = (expires_at - TOKEN_REFRESH_LEAD_SECS - unix_now()).max(0);
+/// When to send `auth.refresh` for a login whose token is due for refresh at
+/// `refresh_at` (unix seconds, `SrnToken::refresh_at`), and never sooner
+/// than [`MIN_REFRESH_SPACING`] after the previous refresh.
+fn refresh_deadline(refresh_at: i64, last_refresh: Option<Instant>) -> Instant {
+    let wait = (refresh_at - unix_now()).max(0);
     let at = Instant::now() + Duration::from_secs(u64::try_from(wait).unwrap_or(0));
     match last_refresh {
         Some(last) => at.max(last + MIN_REFRESH_SPACING),
@@ -467,7 +489,7 @@ fn refresh_deadline(expires_at: i64, last_refresh: Option<Instant>) -> Instant {
 
 /// `1 s · 2^attempt`, at most 60 s, of which a random half is waited
 /// (spreads reconnects of many hosts after a relay restart).
-pub(super) fn backoff_delay(attempt: u32) -> Duration {
+pub(crate) fn backoff_delay(attempt: u32) -> Duration {
     let base = BACKOFF_FIRST
         .saturating_mul(1u32 << attempt.min(6))
         .min(BACKOFF_MAX);
@@ -510,15 +532,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refresh_is_scheduled_three_minutes_before_expiry() {
+    async fn refresh_is_scheduled_at_the_tokens_refresh_time() {
         let now = Instant::now();
         let at = refresh_deadline(unix_now() + 600, None);
         let wait = at - now;
-        assert!(wait >= Duration::from_secs(418) && wait <= Duration::from_secs(421));
-        // Already inside the lead time: at once.
-        assert!(refresh_deadline(unix_now() + 60, None) <= Instant::now());
+        assert!(wait >= Duration::from_secs(598) && wait <= Duration::from_secs(601));
+        // Already past it: at once.
+        assert!(refresh_deadline(unix_now() - 60, None) <= Instant::now());
         // But never right after the previous refresh.
         let last = Instant::now();
-        assert!(refresh_deadline(unix_now() + 60, Some(last)) >= last + MIN_REFRESH_SPACING);
+        assert!(refresh_deadline(unix_now() - 60, Some(last)) >= last + MIN_REFRESH_SPACING);
     }
 }

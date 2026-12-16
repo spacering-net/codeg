@@ -7,6 +7,8 @@ import { ProtoError } from "./errors.ts"
 import {
   CloseCode,
   CONN_WINDOW,
+  DEVICE_IDLE_VISIBLE_MS,
+  DEVICE_PING_VISIBLE_MS,
   deviceConnectUrl,
   MAX_FRAME_PAYLOAD,
   MAX_FRAME_PLAINTEXT,
@@ -26,6 +28,8 @@ import {
   SHELL_UPLOAD_MAX_FILE,
   STREAM_WINDOW,
   SW_MAX_REQUEST_BODY,
+  TUNNEL_IDLE_TIMEOUT_MS,
+  TUNNEL_PING_INTERVAL_MS,
 } from "./wire.ts"
 
 describe("constants", () => {
@@ -38,6 +42,11 @@ describe("constants", () => {
     expect(CONN_WINDOW).toBe(4 * 1024 * 1024)
     expect(CloseCode.PAIR_SUPERSEDED).toBe(4410)
     expect(CloseCode.DRAINING).toBe(4503)
+    // A visible page notices a dead tunnel faster than a hidden one.
+    expect(DEVICE_PING_VISIBLE_MS).toBe(10_000)
+    expect(DEVICE_IDLE_VISIBLE_MS).toBe(25_000)
+    expect(DEVICE_PING_VISIBLE_MS).toBeLessThan(TUNNEL_PING_INTERVAL_MS)
+    expect(DEVICE_IDLE_VISIBLE_MS).toBeLessThan(TUNNEL_IDLE_TIMEOUT_MS)
   })
 })
 
@@ -90,6 +99,16 @@ describe("device ↔ relay frames", () => {
 })
 
 describe("handshake payloads", () => {
+  const MSG2 = {
+    proto: 1,
+    hostVersion: "0.56.0",
+    buildId: "b",
+    hostName: "box",
+    caps: [],
+    hostPk: b64uEncode(new Uint8Array(32).fill(3)),
+    noiseSig: b64uEncode(new Uint8Array(64).fill(4)),
+  }
+
   it("round-trips msg1 and msg2", () => {
     const pair = {
       proto: [1],
@@ -100,20 +119,29 @@ describe("handshake payloads", () => {
     expect(parseMsg1Pair(serializeMsg1Pair(pair))).toEqual(pair)
     const resume = { proto: [1], tag: "t" }
     expect(parseMsg1Resume(serializeMsg1Resume(resume))).toEqual(resume)
-    const msg2 = {
-      proto: 1,
-      hostVersion: "0.56.0",
-      buildId: "b",
-      hostName: "box",
-      caps: [],
-    }
-    expect(parseMsg2(serializeMsg2(msg2))).toEqual(msg2)
+    expect(parseMsg2(serializeMsg2(MSG2))).toEqual(MSG2)
   })
 
   it("rejects an unsupported tunnel version and bad token hashes", () => {
-    const msg2 = `{"proto":2,"hostVersion":"x","buildId":"b","hostName":"h"}`
+    const msg2 = serializeMsg2({ ...MSG2, proto: 2 })
     expect(() => parseMsg2(msg2)).toThrow(ProtoError)
     const msg1 = `{"proto":[1],"name":"n","ua":"u","tokenHash":"short"}`
     expect(() => parseMsg1Pair(msg1)).toThrow(ProtoError)
+  })
+
+  it("requires the identity binding in msg2", () => {
+    const { hostPk, noiseSig, ...rest } = MSG2
+    const without = (fields: object) => () =>
+      parseMsg2(JSON.stringify({ ...rest, ...fields }))
+    expect(without({ noiseSig })).toThrow(ProtoError)
+    expect(without({ hostPk })).toThrow(ProtoError)
+    const shortPk = b64uEncode(new Uint8Array(31))
+    expect(without({ hostPk: shortPk, noiseSig })).toThrow(ProtoError)
+    const shortSig = b64uEncode(new Uint8Array(63))
+    expect(without({ hostPk, noiseSig: shortSig })).toThrow(ProtoError)
+    expect(without({ hostPk: 1, noiseSig })).toThrow(ProtoError)
+    expect(parseMsg2(JSON.stringify({ ...rest, hostPk, noiseSig }))).toEqual(
+      MSG2
+    )
   })
 })

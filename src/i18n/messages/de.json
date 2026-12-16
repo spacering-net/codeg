@@ -4758,7 +4758,6 @@
       "viaThis": "Du nutzt ihn gerade",
       "tokenLabel": "Zugriffstoken",
       "copyToken": "Zugriffstoken kopieren",
-      "tokenShared": "Alle Browser mit Direktzugriff teilen sich dieses eine Token; wird es neu generiert, müssen alle das neue eingeben.",
       "lockedWhileRunning": "Schalte den Direktzugriff aus, um dies zu ändern.",
       "autoStart": "Mit Codeg starten",
       "autoStartHint": "Direktzugriff bei jedem Start von Codeg einschalten",
@@ -4789,7 +4788,9 @@
       "bindHostAll": "Alle Schnittstellen (0.0.0.0)",
       "bindHostLocal": "Nur dieser Computer (127.0.0.1)",
       "bindHostAllHint": "Geräte in deinem lokalen Netzwerk erreichen den Dienst mit dem Zugriffstoken.",
-      "bindHostLocalHint": "Nur dieser Computer erreicht den Dienst – etwa hinter einem Reverse-Proxy oder Tailscale Serve."
+      "bindHostLocalHint": "Nur dieser Computer erreicht den Dienst – etwa hinter einem Reverse-Proxy oder Tailscale Serve.",
+      "tokenHint": "Melde dich damit in einem neuen Browser an; dieser Browser erhält dann ein eigenes Gerätetoken, das du unten unter Geräte entfernen kannst.",
+      "tokenOnComputer": "Zugriffstoken auf diesem Computer ansehen"
     },
     "relay": {
       "title": "Zugriff über Relay",
@@ -4874,6 +4875,31 @@
         "resetDescription": "Alle per QR-Code gekoppelten Geräte werden getrennt und müssen neu gekoppelt werden. Der Direktzugriff ist nicht betroffen.",
         "resetConfirm": "Zurücksetzen",
         "resetDone": "Fernzugriffs-Identität zurückgesetzt"
+      },
+      "region": {
+        "label": "Region",
+        "selectLabel": "SpaceRing-Region",
+        "placeholder": "Region auswählen",
+        "rtt": "{ms} ms",
+        "unreachable": "Nicht erreichbar",
+        "retiring": "Wird bald eingestellt",
+        "refresh": "Aktualisieren",
+        "latencyNote": "Die Latenz wird von diesem Computer zu jeder Region gemessen. Wähle eine Region nahe bei dir und deinen Geräten.",
+        "status": {
+          "switching": "Wechsle zu {name}…",
+          "switchFailed": "Wechsel nicht möglich; {name} wird weiter verwendet",
+          "switchFailedTo": "Wechsel zu {name} nicht möglich",
+          "retired": "{name} wird bald eingestellt. Wähle eine andere Region.",
+          "missing": "Die ausgewählte Region ist nicht mehr in Betrieb. Wähle eine andere Region.",
+          "refreshFailed": "Die aktuelle Regionsliste konnte nicht abgerufen werden; die gespeicherte wird verwendet."
+        },
+        "dialogTitle": "Region auswählen",
+        "dialogDescription": "Wähle eine Region nahe bei dir und deinen Geräten. Du kannst sie jederzeit ändern; gekoppelte Geräte folgen automatisch.",
+        "dialogLatencyNote": "Die Latenz wird von diesem Computer zu jeder Region gemessen.",
+        "measuring": "Latenz wird gemessen…",
+        "recommended": "Empfohlen",
+        "empty": "Gerade sind keine Regionen verfügbar. Versuche es später erneut.",
+        "confirm": "Einschalten"
       }
     },
     "devices": {
@@ -4892,16 +4918,25 @@
         "rename": "Umbenennen",
         "remove": "Entfernen",
         "onlyVia": "Nur über {relays}: über dem Gerätelimit von {excluded}",
-        "noRelayRoom": "Über dem Gerätelimit von {excluded}; derzeit keine Verbindung möglich"
+        "noRelayRoom": "Über dem Gerätelimit von {excluded}; derzeit keine Verbindung möglich",
+        "pushBadge": "Push"
       },
       "direct": {
         "title": "Browser mit Direktzugriff",
-        "count": "{count, plural, one {# Browser gerade mit Direktzugriff} other {# Browser gerade mit Direktzugriff}}",
-        "countUnknown": "Die Browser mit Direktzugriff konnten nicht gezählt werden",
-        "explain": "Diese Browser teilen sich das Zugriffstoken und lassen sich nicht einzeln verwalten; um einen auszusperren, generiere das Token neu.",
-        "explainServed": "Diese Browser teilen sich das Zugriffstoken und lassen sich nicht einzeln verwalten. Das Token wird beim Start des Servers festgelegt (CODEG_TOKEN).",
-        "regenerate": "Token neu generieren"
-      }
+        "current": "Dieses Gerät",
+        "online": "Online",
+        "lastUsed": "Zuletzt genutzt {time}",
+        "neverUsed": "Noch nicht genutzt",
+        "addedAt": "Hinzugefügt am {date}",
+        "remove": "Entfernen",
+        "removeAll": "Alle entfernen",
+        "empty": "Noch keine Browser über Direktzugriff hinzugefügt.",
+        "unavailable": "Die Geräte mit Direktzugriff konnten nicht gelesen werden.",
+        "selfRemoved": "Dieser Browser wurde ebenfalls entfernt. Gib das Zugriffstoken erneut ein, um ihn weiter zu nutzen.",
+        "tokenExplain": "Das Zugriffstoken dient nur zum Hinzufügen von Geräten. Wenn du glaubst, dass es durchgesickert ist, generiere es neu und entferne alle Geräte, die du nicht kennst.",
+        "tokenExplainServed": "Das Zugriffstoken dient nur zum Hinzufügen von Geräten. Wenn du glaubst, dass es durchgesickert ist, ersetze es auf dem Computer und entferne alle Geräte, die du nicht kennst."
+      },
+      "autoRemove": "Geräte, die 90 Tage lang nicht genutzt wurden, werden automatisch entfernt (gezählt wird nur die Zeit, in der dieser Computer an ist)."
     },
     "dialogs": {
       "cancel": "Abbrechen",
@@ -4923,8 +4958,18 @@
       },
       "rotateToken": {
         "title": "Zugriffstoken neu generieren?",
-        "description": "Alle Browser mit Direktzugriff werden sofort getrennt und müssen das neue Token eingeben. Per QR-Code gekoppelte Geräte sind nicht betroffen.",
-        "confirm": "Neu generieren"
+        "confirm": "Neu generieren",
+        "body": "Das alte Token funktioniert sofort nicht mehr; neue Geräte fügst du mit dem neuen hinzu. Bereits hinzugefügte Geräte sind nicht betroffen – um eines auszusperren, entferne es unter Geräte."
+      },
+      "removeDirectDevice": {
+        "title": "„{name}“ entfernen?",
+        "description": "Es wird sofort getrennt und muss das Zugriffstoken erneut eingeben, um wieder hineinzukommen.",
+        "confirm": "Entfernen"
+      },
+      "removeAllDirect": {
+        "title": "Alle Geräte mit Direktzugriff entfernen?",
+        "description": "Diese Browser werden sofort getrennt und müssen das Zugriffstoken erneut eingeben, um wieder hineinzukommen. Per QR-Code gekoppelte Geräte sind nicht betroffen.",
+        "confirm": "Alle entfernen"
       }
     },
     "errors": {
@@ -4969,8 +5014,9 @@
       "address": "Adresse:",
       "copyAddress": "Adresse kopieren",
       "copyToken": "Zugriffstoken kopieren",
-      "directShared": "Der Direktzugriff braucht keine Kopplung, aber alle Geräte teilen sich ein Token, und er funktioniert nicht mehr, sobald das Gerät dieses Netzwerk verlässt (außer du richtest eine eigene Domain ein).",
-      "directLoopback": "Der Direktzugriff lauscht nur auf diesem Computer ({address}), andere Geräte erreichen ihn also nicht. Stelle die Lauschadresse in den Einstellungen auf alle Netzwerkschnittstellen um."
+      "directLoopback": "Der Direktzugriff lauscht nur auf diesem Computer ({address}), andere Geräte erreichen ihn also nicht. Stelle die Lauschadresse in den Einstellungen auf alle Netzwerkschnittstellen um.",
+      "directNote": "Der Direktzugriff braucht keine Kopplung: Ein Gerät meldet sich einmal mit dem Zugriffstoken an und erhält dann ein eigenes Token, das du in den Einstellungen entfernen kannst. Er funktioniert nicht mehr, sobald das Gerät dieses Netzwerk verlässt (außer du richtest eine eigene Domain ein).",
+      "tokenOnComputer": "Zugriffstoken auf diesem Computer ansehen"
     },
     "approval": {
       "title": "Ein neues Gerät möchte zugreifen",
@@ -6025,6 +6071,31 @@
   },
   "RelayApp": {
     "uploadTooLarge": "Beim Zugriff über Relay können keine Dateien über 512 MB hochgeladen werden."
+  },
+  "RelayPushSettings": {
+    "title": "Push an dieses Gerät",
+    "description": "Erhalte Benachrichtigungen auf diesem Gerät, auch wenn diese Seite geschlossen ist. Solange Push an ist, melden sich die Ereignisse, die Push übernimmt, nur per Push und nicht als eigene Benachrichtigungen dieser Seite.",
+    "loadFailed": "Push-Status konnte nicht gelesen werden: {error}",
+    "enableFailed": "Push konnte nicht eingeschaltet werden",
+    "disableFailed": "Push konnte nicht ausgeschaltet werden",
+    "saveFailed": "Push-Einstellungen konnten nicht gespeichert werden",
+    "permissionDenied": "Benachrichtigungen sind für diese Seite blockiert. Erlaube sie in den Browsereinstellungen und versuche es dann erneut.",
+    "permissionDismissed": "Die Berechtigung für Benachrichtigungen wurde nicht erteilt.",
+    "noServiceWorker": "Diese Seite hat keinen Service Worker, der Push-Nachrichten empfangen kann. Lade sie neu und versuche es erneut.",
+    "eventsTitle": "Zu sendende Ereignisse",
+    "eventsHint": "Über welche Agent-Ereignisse dieses Gerät benachrichtigt wird.",
+    "hideContent": "Benachrichtigungsinhalte ausblenden",
+    "hideContentHint": "Benachrichtigungen sagen nur, was passiert ist, ohne Titel der Unterhaltung oder Agent.",
+    "testTitle": "Test-Push",
+    "testHint": "Sendet jetzt eine Benachrichtigung an dieses Gerät, um zu prüfen, ob Push ankommt.",
+    "sendTest": "Test-Push senden",
+    "testOk": "Gesendet; der Push-Dienst hat ihn angenommen.",
+    "testFailed": "Nicht gesendet: {reason}",
+    "statusOnly": "der Push-Dienst antwortete mit {status}",
+    "networkError": "der Push-Dienst war nicht erreichbar",
+    "lastFailure": "Letzter Push fehlgeschlagen: {time} · {reason}",
+    "expired": "Das Abonnement ist abgelaufen. Schalte Push erneut ein.",
+    "limitations": "iOS benötigt Version 16.4 oder neuer, und diese Seite muss zuerst zum Home-Bildschirm hinzugefügt werden. Chrome empfängt Push über FCM, das der Computer erreichen können muss; in Netzwerken in Festlandchina klappt das meist nicht."
   },
   "LiveFeedback": {
     "placeholder": "Sende {agent} eine Notiz, während er arbeitet…",

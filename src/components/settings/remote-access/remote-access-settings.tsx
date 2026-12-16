@@ -24,6 +24,7 @@ import { isRelayEmbedded } from "@/lib/relay/embedded"
 import {
   hasRemoteAccessUi,
   useDirectAccessClients,
+  useDirectDevices,
   useRelayDevices,
   useRelayStatus,
 } from "@/lib/remote-access/use-remote-access"
@@ -104,6 +105,8 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const { status: relayStatus, refresh: refreshRelay } = useRelayStatus()
   const { devices, refresh: refreshDevices } = useRelayDevices()
   const directClients = useDirectAccessClients()
+  const { devices: directDevices, refresh: refreshDirectDevices } =
+    useDirectDevices()
   const [connectOpen, setConnectOpen] = useState(false)
   const [rotateOpen, setRotateOpen] = useState(false)
 
@@ -116,8 +119,8 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const directAddress = preferredDirectAddress(direct.status?.addresses ?? [])
   const relayOnline = onlineRelayLinks(relayStatus).length > 0
 
-  // Running, a new token drops every browser on the old one: ask first.
-  // Stopped, nobody is on it yet.
+  // Running, the service restarts on the new token and the old one stops
+  // working at once: ask first. Stopped, nobody is on it yet.
   const requestRotateToken = () => {
     if (direct.status) setRotateOpen(true)
     else void direct.regenerateToken()
@@ -153,10 +156,9 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
           devices={devices}
           refreshDevices={refreshDevices}
           directOn={directOn}
-          directClients={directClients}
-          canRotateToken={!served}
-          rotateDisabled={direct.busy}
-          onRequestRotateToken={requestRotateToken}
+          directDevices={directDevices}
+          refreshDirectDevices={refreshDirectDevices}
+          served={served}
         />
       </div>
 
@@ -169,7 +171,7 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
         open={rotateOpen}
         onOpenChange={setRotateOpen}
         title={t("dialogs.rotateToken.title")}
-        description={t("dialogs.rotateToken.description")}
+        description={t("dialogs.rotateToken.body")}
         confirmLabel={t("dialogs.rotateToken.confirm")}
         onConfirm={() => void direct.regenerateToken()}
       />

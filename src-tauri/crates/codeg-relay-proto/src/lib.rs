@@ -4,7 +4,8 @@
 //! Rust test clients: relay control frames ([`wire`]), the tunnel frames
 //! inside Noise ([`frame`]), Noise sessions ([`noise`]), the Host identity
 //! ([`identity`]), pairing material and access keys ([`pairing`]), SRN relay
-//! tokens ([`srn_token`]) and encodings ([`codec`]). The TypeScript twin in
+//! tokens ([`srn_token`]), the SRN region configuration ([`regions`]) and
+//! encodings ([`codec`]). The TypeScript twin in
 //! `relay-shell/src/proto` is checked against the same vectors
 //! (`tests/vectors.rs`).
 //!
@@ -18,6 +19,7 @@ pub mod frame;
 pub mod identity;
 pub mod noise;
 pub mod pairing;
+pub mod regions;
 pub mod srn_token;
 pub mod wire;
 
@@ -32,8 +34,8 @@ pub use frame::{
     WsClose, WsOpen, WsReject,
 };
 pub use identity::{
-    pop_message, register_message, verify_pop, verify_register, HostIdentity, IdentityError,
-    IDENTITY_SECRET_LEN, IDENTITY_SECRET_VERSION,
+    noise_binding_message, pop_message, register_message, verify_noise_binding, verify_pop,
+    verify_register, HostIdentity, IdentityError, IDENTITY_SECRET_LEN, IDENTITY_SECRET_VERSION,
 };
 pub use noise::{
     generate_x25519_private_key, prologue, x25519_public_key, NoiseError, NoiseInitiator,
@@ -42,6 +44,10 @@ pub use noise::{
 pub use pairing::{
     gate_matches, sas_code, token_hash, token_matches, AccessKey, LinkRelay, PairingError,
     PairingLink, PairingSecret,
+};
+pub use regions::{
+    parse_regions, validate_regions, Region, RegionNode, RegionRules, RegionsConfig, RegionsError,
+    NODES_MAX, REGIONS_MAX, REGIONS_MAX_BYTES, REGION_NODES_MAX,
 };
 #[cfg(any(test, feature = "test-utils"))]
 pub use srn_token::{sign_compact, sign_relay_token};

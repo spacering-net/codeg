@@ -40,6 +40,13 @@ export const MAX_REASSEMBLY = 100_663_296
 /** Tunnel PING interval and the silence after which the tunnel is closed. */
 export const TUNNEL_PING_INTERVAL_MS = 25_000
 export const TUNNEL_IDLE_TIMEOUT_MS = 60_000
+/**
+ * The same two while the Shell page is visible: a dead tunnel is noticed
+ * within 25 s. Hidden pages keep the slower pair above because browsers
+ * throttle background timers.
+ */
+export const DEVICE_PING_VISIBLE_MS = 10_000
+export const DEVICE_IDLE_VISIBLE_MS = 25_000
 
 /** Each side rekeys its sending direction after 1 GiB or 1 hour. */
 export const REKEY_AFTER_BYTES = 1_073_741_824
@@ -258,6 +265,13 @@ export interface Msg2 {
   buildId: string
   hostName: string
   caps: string[]
+  /** b64u Ed25519 identity public key of the Host (32 bytes). */
+  hostPk: string
+  /**
+   * b64u Ed25519 signature (64 bytes) by `hostPk` over the Host's Noise
+   * static key; see `verifyNoiseBinding`.
+   */
+  noiseSig: string
 }
 
 export function serializeMsg1Pair(m: Msg1Pair): string {
@@ -280,6 +294,8 @@ export function serializeMsg2(m: Msg2): string {
     buildId: m.buildId,
     hostName: m.hostName,
     caps: m.caps,
+    hostPk: m.hostPk,
+    noiseSig: m.noiseSig,
   })
 }
 
@@ -311,7 +327,11 @@ export function parseMsg1Resume(text: string): Msg1Resume {
   return { proto: expectProtoList(o), tag: expectString(o, "tag") }
 }
 
-/** Host → Device msg2; the Host must answer protocol version 1. */
+/**
+ * Host → Device msg2; the Host must answer protocol version 1. `hostPk` and
+ * `noiseSig` are required and must have the right lengths; checking them
+ * against the expected host id is the caller's job (`verifyNoiseBinding`).
+ */
 export function parseMsg2(text: string): Msg2 {
   const o = expectObject(parseJsonText(text), "msg2")
   const proto = expectUint(o, "proto")
@@ -319,11 +339,17 @@ export function parseMsg2(text: string): Msg2 {
     throw new ProtoError("bad_message", "unsupported tunnel protocol")
   }
   const caps = o.caps === undefined ? [] : expectStringArray(o, "caps")
+  const hostPk = expectString(o, "hostPk")
+  b64uDecodeLen(hostPk, 32)
+  const noiseSig = expectString(o, "noiseSig")
+  b64uDecodeLen(noiseSig, 64)
   return {
     proto,
     hostVersion: expectString(o, "hostVersion"),
     buildId: expectString(o, "buildId"),
     hostName: expectString(o, "hostName"),
     caps,
+    hostPk,
+    noiseSig,
   }
 }

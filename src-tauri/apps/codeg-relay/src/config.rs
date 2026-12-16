@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use codeg_relay_proto::{
-    normalize_origin, CONTROL_IDLE_TIMEOUT_SECS, CONTROL_PING_INTERVAL_SECS,
-    DEVICE_FIRST_FRAME_SECS, DRAIN_GRACE_MS, HOST_FIRST_FRAME_SECS, PAIR_GATE_FAILURES_PER_MINUTE,
-    PREAUTH_MAX_CONCURRENT_PER_IP, PREAUTH_MAX_NEW_PER_MINUTE_PER_IP, SRN_ISSUER, TICKET_TTL_SECS,
-    TOKEN_CLOCK_SKEW_SECS,
+    normalize_origin, RegionRules, CONTROL_IDLE_TIMEOUT_SECS, CONTROL_PING_INTERVAL_SECS,
+    DEVICE_FIRST_FRAME_SECS, DRAIN_GRACE_MS, HOST_FIRST_FRAME_SECS, HOST_GRACE_SECS,
+    PAIR_GATE_FAILURES_PER_MINUTE, PREAUTH_MAX_CONCURRENT_PER_IP,
+    PREAUTH_MAX_NEW_PER_MINUTE_PER_IP, SRN_ISSUER, TICKET_TTL_SECS, TOKEN_CLOCK_SKEW_SECS,
 };
 
 use crate::RelayError;
@@ -21,6 +21,8 @@ pub const DEFAULT_MAX_DEVICES: u32 = 64;
 pub const DEFAULT_MAX_CONNS: u32 = 64;
 /// Default [`Tuning::control_write_timeout`], in seconds.
 const CONTROL_WRITE_TIMEOUT_SECS: u64 = 5;
+/// Default [`Tuning::regions_refresh`], in seconds.
+const REGIONS_REFRESH_SECS: u64 = 600;
 
 /// How Hosts are admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,6 +73,10 @@ pub struct Tuning {
     /// `graceMs` announced in `drain`, and how long spliced connections are
     /// kept after a shutdown signal.
     pub drain_grace: Duration,
+    /// How long spliced connections outlive a control connection that ended
+    /// unexpectedly, waiting for a login of the same link (never past the
+    /// session's token expiry).
+    pub host_grace: Duration,
     /// Concurrent not-yet-authenticated sockets per client IP (0 = no limit).
     pub preauth_concurrent_per_ip: u32,
     /// New sockets per client IP per minute (0 = no limit).
@@ -86,6 +92,8 @@ pub struct Tuning {
     /// Seconds past a token's `exp` before an unrefreshed SRN login is closed
     /// (the verifier's clock skew allowance).
     pub token_expiry_grace_secs: i64,
+    /// How often the region catalog is fetched again ([`Config::regions_url`]).
+    pub regions_refresh: Duration,
 }
 
 impl Default for Tuning {
@@ -98,6 +106,7 @@ impl Default for Tuning {
             control_idle_timeout: Duration::from_secs(CONTROL_IDLE_TIMEOUT_SECS),
             control_write_timeout: Duration::from_secs(CONTROL_WRITE_TIMEOUT_SECS),
             drain_grace: Duration::from_millis(u64::from(DRAIN_GRACE_MS)),
+            host_grace: Duration::from_secs(HOST_GRACE_SECS),
             preauth_concurrent_per_ip: PREAUTH_MAX_CONCURRENT_PER_IP,
             preauth_new_per_minute_per_ip: PREAUTH_MAX_NEW_PER_MINUTE_PER_IP,
             gate_failures_per_minute_per_ip: PAIR_GATE_FAILURES_PER_MINUTE,
@@ -105,6 +114,7 @@ impl Default for Tuning {
             jwks_min_refetch: Duration::from_secs(60),
             key_file_poll: Duration::from_secs(5),
             token_expiry_grace_secs: TOKEN_CLOCK_SKEW_SECS,
+            regions_refresh: Duration::from_secs(REGIONS_REFRESH_SECS),
         }
     }
 }
@@ -141,6 +151,13 @@ pub struct Config {
     /// Access-key mode: use this key instead of `relay.json`
     /// (`CODEG_RELAY_ACCESS_KEY`).
     pub access_key: Option<String>,
+    /// Where the SpaceRing region catalog is fetched from
+    /// (`RELAY_REGIONS_URL`) to serve it at `GET /__relay/regions`; `None`
+    /// (self-hosted relays) answers 404 there.
+    pub regions_url: Option<String>,
+    /// What a fetched region catalog must satisfy. Production rules unless a
+    /// test or a development deployment needs other hosts.
+    pub regions_rules: RegionRules,
     pub tuning: Tuning,
 }
 
@@ -159,6 +176,8 @@ impl std::fmt::Debug for Config {
             .field("max_bps", &self.max_bps)
             .field("metrics_listen", &self.metrics_listen)
             .field("access_key", &self.access_key.as_ref().map(|_| ".."))
+            .field("regions_url", &self.regions_url)
+            .field("regions_rules", &self.regions_rules)
             .field("tuning", &self.tuning)
             .finish()
     }
@@ -180,6 +199,8 @@ impl Config {
             max_bps: 0,
             metrics_listen: None,
             access_key: None,
+            regions_url: None,
+            regions_rules: RegionRules::production(),
             tuning: Tuning::default(),
         }
     }
@@ -201,10 +222,10 @@ pub fn public_origin(url: &str) -> Result<String, RelayError> {
     Ok(origin)
 }
 
-/// Checks a URL the relay fetches (the JWKS): `https://`, or `http://` on a
-/// loopback host.
-pub(crate) fn check_fetch_url(url: &str) -> Result<(), RelayError> {
-    let bad = |why: &str| RelayError::JwksUrl(format!("{url}: {why}"));
+/// Checks a URL the relay fetches (the JWKS, the region catalog):
+/// `https://`, or `http://` on a loopback host. `Err` says what is wrong.
+pub(crate) fn check_fetch_url(url: &str) -> Result<(), String> {
+    let bad = |why: &str| format!("{url}: {why}");
     let (scheme, rest) = url.split_once("://").ok_or_else(|| bad("not a URL"))?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let origin =
@@ -261,5 +282,15 @@ mod tests {
         assert!(check_fetch_url("http://127.0.0.1:9/jwks.json").is_ok());
         assert!(check_fetch_url("http://spacering.net/jwks.json").is_err());
         assert!(check_fetch_url("ftp://spacering.net/jwks.json").is_err());
+    }
+
+    #[test]
+    fn control_heartbeat_defaults() {
+        // Every 15 s from either side; 25 s without any frame closes 4408.
+        let tuning = Tuning::default();
+        assert_eq!(tuning.control_ping_interval, Duration::from_secs(15));
+        assert_eq!(tuning.control_idle_timeout, Duration::from_secs(25));
+        assert_eq!(tuning.host_grace, Duration::from_secs(30));
+        assert_eq!(tuning.regions_refresh, Duration::from_secs(600));
     }
 }

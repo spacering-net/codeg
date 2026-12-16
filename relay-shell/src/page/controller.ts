@@ -30,25 +30,41 @@ import {
   normalizeDeviceName,
   saveDeviceName,
 } from "../store/meta.ts"
+import { ensurePersisted } from "../store/persist.ts"
 import { SWITCHED_PATH } from "../sw/protocol.ts"
 import {
   pair,
+  probe,
   resume,
+  setPageVisible,
   type Ctrl,
   type PairResult,
   type Tunnel,
 } from "../tunnel/client.ts"
-import type { Action, ShellView } from "../ui/view.ts"
+import type { Action, Banner, InstallOffer, ShellView } from "../ui/view.ts"
 import {
   backoffDelay,
   errorCode,
   isTransient,
   pairingErrorKind,
   resumeErrorKind,
+  retryCap,
   type ShellErrorKind,
 } from "./errors.ts"
 import { FetchServer } from "./fetch-server.ts"
-import { takePairingFragment } from "./fragment.ts"
+import { takeOpenFragment, takePairingFragment } from "./fragment.ts"
+import {
+  applyHostName,
+  copyText,
+  cryptoSupported,
+  currentPlatform,
+  offersInstall,
+} from "./install.ts"
+import {
+  pageAcceptsHost,
+  pageHostId,
+  pastedPairingFragment,
+} from "./pairing-link.ts"
 import {
   SwLink,
   setFlag,
@@ -66,6 +82,8 @@ const SHELL_UPDATE_FLAG = "codeg-relay:shell-update"
 /** At most one such reload per tab in this long: an update that changed
  *  nothing would otherwise reload, resume and be asked again forever. */
 const SHELL_UPDATE_INTERVAL_MS = 10 * 60_000
+/** Offline this long without a break (while visible): say why it may be. */
+export const HOST_OFFLINE_HINT_MS = 10 * 60_000
 
 type Phase =
   | "boot"
@@ -93,10 +111,29 @@ function shellOrigin(): string {
 export interface ControllerEnv {
   /** Reloads the Shell page. */
   reload(): void
+  /** The page's host name: its first label may name the computer. */
+  hostname(): string
+  /** WebCrypto has X25519 and Ed25519. */
+  cryptoSupported(): Promise<boolean>
+  /** Offer "add to Home Screen" under the pairing screens (iOS Safari). */
+  offersInstall(): boolean
+  /** Copies text; false when the browser refused. */
+  copyText(text: string): Promise<boolean>
+  /** The clock, in milliseconds. */
+  now(): number
 }
 
 const browserEnv: ControllerEnv = {
   reload: () => location.reload(),
+  hostname: () => location.hostname,
+  cryptoSupported: () => cryptoSupported(),
+  offersInstall: () => offersInstall(currentPlatform()),
+  copyText,
+  now: () => Date.now(),
+}
+
+function pageVisible(): boolean {
+  return document.visibilityState === "visible"
 }
 
 export class ShellController {
@@ -122,11 +159,15 @@ export class ShellController {
   private retryCount = 0
   private lastFailure: ShellErrorKind | null = null
   private byeReason: string | null = null
+  /** Since when every resume found the computer offline, while visible. */
+  private offlineSince: number | null = null
+  /** That has lasted `HOST_OFFLINE_HINT_MS`: the hint is shown. */
+  private offlineHint = false
 
-  constructor(view: ShellView, t: Translate, env: ControllerEnv = browserEnv) {
+  constructor(view: ShellView, t: Translate, env: Partial<ControllerEnv> = {}) {
     this.view = view
     this.t = t
-    this.env = env
+    this.env = { ...browserEnv, ...env }
     this.fetches = new FetchServer({
       tunnel: () => this.tunnel,
       gen: () => this.gen,
@@ -135,6 +176,8 @@ export class ShellController {
       onFetch: (message, port) => this.fetches.handle(message, port),
       onRevoked: (gen) => this.onRevoked(gen),
       onControllerChange: () => void this.onControllerChange(),
+      onOpenConversation: (hostId, conversationId) =>
+        this.bridge.requestOpenConversation(hostId, conversationId),
     })
     this.bridge = new AppBridge({
       origin: location.origin,
@@ -144,6 +187,9 @@ export class ShellController {
         hostVersion: this.hostVersion,
         hostName: this.hostName,
       }),
+      // Only the computer this page is connected to: an open request for
+      // another one (the stored pairing changed meanwhile) is dropped.
+      hostId: () => this.connectedHostId(),
     })
   }
 
@@ -166,6 +212,12 @@ export class ShellController {
       return
     }
     this.view.show({ kind: "starting" })
+    // Before anything is registered or stored: an old browser would fail
+    // halfway through pairing with nothing the user can act on.
+    if (!(await this.env.cryptoSupported())) {
+      this.showPairingError("outdated")
+      return
+    }
     let started: "ok" | "reloading" | "failed"
     try {
       started = await this.sw.start()
@@ -187,6 +239,7 @@ export class ShellController {
     this.listen()
 
     this.record = await loadHost().catch(() => null)
+    applyHostName(this.record?.hostName ?? null)
     if (fragment !== null) {
       await this.beginPairing(fragment)
     } else if (this.record) {
@@ -206,13 +259,29 @@ export class ShellController {
       })
       if (hello) this.frameGreeted = true
     })
-    window.addEventListener("online", () => this.wake())
+    // A live tunnel checks itself (a probe PING) when the page comes back,
+    // the network returns or the page is restored from the back/forward
+    // cache; a retry waiting for its timer runs at once instead.
+    setPageVisible(pageVisible())
+    window.addEventListener("online", () => {
+      probe()
+      this.wake()
+    })
     window.addEventListener("pageshow", (event) => {
-      if (event.persisted) this.wake()
+      if (!event.persisted) return
+      probe()
+      this.wake()
     })
     window.addEventListener("pagehide", () => this.fetches.abortAll())
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") this.wake()
+      const visible = pageVisible()
+      setPageVisible(visible)
+      if (visible) {
+        this.wake()
+      } else {
+        // Only offline time the user watched counts towards the hint.
+        this.offlineSince = null
+      }
     })
   }
 
@@ -227,25 +296,75 @@ export class ShellController {
       this.showPairingError("bad_link")
       return
     }
+    // A computer's own page address takes that computer's links only, and
+    // this is decided before any relay is contacted.
+    if (!pageAcceptsHost(this.env.hostname(), payload.hostId)) {
+      this.showPairingError("wrong_host")
+      return
+    }
     if (isPairingLinkExpired(payload, nowSeconds())) {
       this.showPairingError("expired")
       return
     }
+    // One computer per address (a self-hosted relay's): replacing the one
+    // stored here is the user's call.
+    const stored = this.record
+    if (stored && stored.hostId !== payload.hostId) {
+      this.phase = "pairing"
+      this.view.show({
+        kind: "replace",
+        storedHostName: stored.hostName,
+        onContinue: () => void this.showPairForm(fragment, payload, true),
+        onCancel: () => this.showLanding(),
+      })
+      return
+    }
+    await this.showPairForm(fragment, payload, false)
+  }
+
+  private async showPairForm(
+    fragment: string,
+    payload: PairingLinkPayload,
+    replacing: boolean
+  ): Promise<void> {
     const ua = currentUserAgent()
     const deviceName = await loadDeviceName().catch(() => defaultDeviceName(ua))
+    const link = `${shellOrigin()}/${fragment}`
     this.phase = "pairing"
+    // A Home Screen icon added from this screen gets the computer's name.
+    applyHostName(payload.name || null)
     this.view.show({
       kind: "pair-form",
       hostName: payload.name || this.t("common.computer"),
       deviceName,
-      onSubmit: (name) => void this.runPairing(payload, name),
+      install: this.installOffer(link),
+      onSubmit: (name) => void this.runPairing(payload, name, link, replacing),
       onCancel: () => this.showLanding(),
     })
   }
 
+  private installOffer(link: string): InstallOffer | null {
+    if (!this.env.offersInstall()) return null
+    return { onCopy: () => this.env.copyText(link) }
+  }
+
+  /** A link pasted on the landing screen; returns why it was refused. */
+  private onPaste(text: string): string | null {
+    const pasted = pastedPairingFragment(text, shellOrigin())
+    if (!pasted.ok) {
+      const origin = pasted.reason === "origin"
+      return this.t(origin ? "paste.wrongOrigin" : "paste.badLink")
+    }
+    this.teardown()
+    void this.beginPairing(pasted.fragment)
+    return null
+  }
+
   private async runPairing(
     payload: PairingLinkPayload,
-    rawName: string
+    rawName: string,
+    link: string,
+    replacing: boolean
   ): Promise<void> {
     if (isPairingLinkExpired(payload, nowSeconds())) {
       this.showPairingError("expired")
@@ -276,6 +395,7 @@ export class ShellController {
               hostName,
               sas,
               deadline: Date.now() + PAIR_APPROVAL_TIMEOUT_MS,
+              install: this.installOffer(link),
               onCancel: cancel,
             })
           },
@@ -298,6 +418,9 @@ export class ShellController {
     this.attempt = null
     // `pair()` stored the record already.
     this.record = result.record
+    // This browser's push subscription was made for the replaced computer,
+    // which would keep sending to it.
+    if (replacing) void this.sw.unsubscribePush().catch(() => undefined)
     this.adoptTunnel(result.tunnel)
     await this.acquire(result.record.hostId, false)
   }
@@ -331,6 +454,10 @@ export class ShellController {
     else void this.connect()
   }
 
+  private connectedHostId(): string | null {
+    return this.tunnel && this.record ? this.record.hostId : null
+  }
+
   /** Whether `attempt` is still the one in progress. A method, not an
    *  inline comparison: TypeScript keeps narrowing `this.attempt` across
    *  awaits and calls that reassign it. */
@@ -357,7 +484,7 @@ export class ShellController {
     this.clearRetry()
     const attempt = this.newAttempt()
     if (this.frame) {
-      this.view.setBanner({ text: this.bannerText(), actions: [] })
+      this.view.setBanner(this.retryBanner(false))
     } else if (this.lastFailure === null) {
       this.phase = "connecting"
       this.view.show({
@@ -384,13 +511,19 @@ export class ShellController {
 
     let tunnel: Tunnel
     try {
-      tunnel = await resume(stored, { signal: attempt.signal })
+      // The page origin lets a SpaceRing page look the computer up in the
+      // relay directory when none of the stored relays has it.
+      tunnel = await resume(stored, {
+        signal: attempt.signal,
+        pageOrigin: location.origin,
+      })
     } catch (err) {
       if (!this.isCurrent(attempt)) return
       this.attempt = null
       if (attempt.signal.aborted) return
       const kind = resumeErrorKind(errorCode(err))
-      if (isTransient(kind)) this.scheduleRetry(kind)
+      this.noteOutcome(kind)
+      if (isTransient(kind)) this.scheduleRetry(kind, retryCap(err))
       else this.fail(kind)
       return
     }
@@ -405,10 +538,61 @@ export class ShellController {
     this.onTunnelReady()
   }
 
-  private scheduleRetry(kind: ShellErrorKind): void {
+  /**
+   * Tracks how long every resume has found the computer offline while the
+   * user watched. After `HOST_OFFLINE_HINT_MS` the computer may well have
+   * reset its identity (a new host id, so the relays keep answering
+   * "offline" to this pairing forever): the hint says so.
+   */
+  private noteOutcome(kind: ShellErrorKind | null): void {
+    if (kind !== "host_offline" || !pageVisible()) {
+      this.offlineSince = null
+      this.offlineHint = false
+      return
+    }
+    const now = this.env.now()
+    if (this.offlineSince === null) this.offlineSince = now
+    this.offlineHint = now - this.offlineSince >= HOST_OFFLINE_HINT_MS
+  }
+
+  /** A self-hosted relay's page (no host id in the address). */
+  private selfHosted(): boolean {
+    return pageHostId(this.env.hostname()) === null
+  }
+
+  /**
+   * "Paste a pairing link" next to the offline hint. Only on a self-hosted
+   * relay: a computer that reset its identity has a new host id and so a
+   * new page address on SpaceRing, whose link this page does not take.
+   */
+  private pasteAction(): Action | null {
+    if (!this.offlineHint || !this.selfHosted()) return null
+    return {
+      label: this.t("action.pasteLink"),
+      onClick: () => {
+        this.teardown()
+        this.showLanding()
+      },
+    }
+  }
+
+  /** The banner over the App while it is not connected. */
+  private retryBanner(withRetry: boolean): Banner {
+    const actions: Action[] = []
+    if (withRetry) {
+      actions.push({ label: this.t("action.retry"), onClick: this.retryNow })
+    }
+    const paste = this.pasteAction()
+    if (paste) actions.push(paste)
+    const note = this.offlineHint ? this.t("hint.hostLongOffline") : null
+    return { text: this.bannerText(), actions, note }
+  }
+
+  /** `capMs`: the failure asks for a shorter delay (see `retryCap`). */
+  private scheduleRetry(kind: ShellErrorKind, capMs: number | null): void {
     this.lastFailure = kind
     this.clearRetry()
-    const delay = backoffDelay(this.retryCount)
+    const delay = Math.min(backoffDelay(this.retryCount), capMs ?? Infinity)
     this.retryCount += 1
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
@@ -416,10 +600,7 @@ export class ShellController {
     }, delay)
     this.phase = "retrying"
     if (this.frame) {
-      this.view.setBanner({
-        text: this.bannerText(),
-        actions: [{ label: this.t("action.retry"), onClick: this.retryNow }],
-      })
+      this.view.setBanner(this.retryBanner(true))
     } else {
       this.showResumeError(kind, true)
     }
@@ -465,7 +646,9 @@ export class ShellController {
     if (!tunnel || !record || this.gen === null) return
     this.hostVersion = tunnel.hostVersion
     this.hostName = tunnel.hostName || record.hostName
-    document.title = this.t("app.title", { host: this.hostName })
+    applyHostName(this.hostName)
+    // Paired or resumed: the device key is worth keeping.
+    void ensurePersisted()
     this.sw.hostBuild(this.gen, tunnel.buildId)
     if (this.hostName !== record.hostName) this.renameStoredHost(record)
     // A new Host build means new App files: reload the App instead of
@@ -474,11 +657,19 @@ export class ShellController {
     this.buildId = tunnel.buildId
     this.phase = "app"
     this.lastFailure = null
+    this.noteOutcome(null)
     this.view.setBanner(null)
     // A frame whose App never said hello did not start (its first page
     // failed with the tunnel, say) and would never reconnect by itself.
     if (!this.frame || rebuilt || !this.frameGreeted) this.openFrame()
     else this.view.showApp(this.frame)
+    // A notification clicked with no Shell open started this page with
+    // `#open=`; the bridge holds it until the App says hello. After the
+    // frame exists: a new frame resets the bridge.
+    const open = takeOpenFragment(location, history)
+    if (open) {
+      this.bridge.requestOpenConversation(open.hostId, open.conversationId)
+    }
   }
 
   private renameStoredHost(record: HostRecord): void {
@@ -624,10 +815,12 @@ export class ShellController {
 
   private showLanding(): void {
     this.phase = "landing"
+    applyHostName(this.record?.hostName ?? null)
     this.view.show({
       kind: "landing",
       storedHostName: this.record ? this.record.hostName : null,
       onConnectStored: () => this.reconnectStored(),
+      onPaste: (link) => this.onPaste(link),
     })
   }
 
@@ -651,7 +844,7 @@ export class ShellController {
         label: this.t("action.reload"),
         onClick: () => this.env.reload(),
       })
-    } else {
+    } else if (kind !== "outdated") {
       actions.push({
         label: this.t("action.rescan"),
         onClick: () => this.showLanding(),
@@ -711,6 +904,9 @@ export class ShellController {
         kind: "primary",
       })
     }
+    const hint = retrying && this.offlineHint
+    const paste = retrying ? this.pasteAction() : null
+    if (paste) actions.push(paste)
     if (this.record) actions.push(forget)
     this.view.show({
       kind: "error",
@@ -718,6 +914,7 @@ export class ShellController {
       hostName: this.displayHostName(),
       retrying,
       actions,
+      note: hint ? this.t("hint.hostLongOffline") : null,
     })
   }
 }

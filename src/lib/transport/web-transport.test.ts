@@ -9,6 +9,11 @@ import {
 } from "vitest"
 import { WebTransport } from "./web-transport"
 
+vi.mock("./web-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./web-auth")>()),
+  pendingDeviceTokenExchange: () => null,
+}))
+
 // Minimal controllable WebSocket stand-in: records instances and lets the test
 // drive the lifecycle (open / __ready__ frame / drop) deterministically. The
 // real browser WS is event-driven and opaque; this exposes the transitions the

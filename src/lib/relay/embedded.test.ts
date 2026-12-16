@@ -171,3 +171,102 @@ describe("connectRelayShell", () => {
     await expect(connectRelayShell()).rejects.toThrow(/relay shell/)
   })
 })
+
+describe("the Shell's app-wide messages", () => {
+  /** A connected link and the Shell's end of its port. */
+  async function connected() {
+    const { ports } = answeringParent({ type: "hello-ack", v: 1 })
+    const link = await connectRelayShell()
+    return { link, shellSide: ports[0] }
+  }
+
+  it("hands a message without an id to the app-wide listeners", async () => {
+    const { link, shellSide } = await connected()
+    const onEvent = vi.fn()
+    const onSocket = vi.fn()
+    link.onEvent(onEvent)
+    link.listen("ws-a", onSocket)
+
+    shellSide.postMessage({ type: "open-conversation", conversationId: 42 })
+    shellSide.postMessage({ type: "ws-accept", id: "ws-a", protocol: null })
+
+    await vi.waitFor(() => {
+      expect(onEvent).toHaveBeenCalledTimes(1)
+      expect(onSocket).toHaveBeenCalledTimes(1)
+    })
+    expect(onEvent).toHaveBeenCalledWith({
+      type: "open-conversation",
+      conversationId: 42,
+    })
+    shellSide.close()
+  })
+
+  it("ignores other and malformed messages", async () => {
+    const { link, shellSide } = await connected()
+    const onEvent = vi.fn()
+    const onSocket = vi.fn()
+    link.onEvent(onEvent)
+    link.listen("ws-a", onSocket)
+
+    for (const message of [
+      { type: "open-conversation" },
+      { type: "open-conversation", conversationId: "42" },
+      { type: "open-conversation", conversationId: 1.5 },
+      { type: "open-conversation", conversationId: 0 },
+      { type: "open-conversation", conversationId: -3 },
+      { type: "codeg:open-conversation", conversationId: 42 },
+      { type: "something-else" },
+      // An id-less socket message is not an app-wide one either.
+      { type: "ws-accept", protocol: null },
+      "open-conversation",
+      null,
+    ]) {
+      shellSide.postMessage(message)
+    }
+    // A marker after them: once it lands, every earlier one has too.
+    shellSide.postMessage({ type: "ws-error", id: "ws-a" })
+
+    await vi.waitFor(() => expect(onSocket).toHaveBeenCalledTimes(1))
+    expect(onEvent).not.toHaveBeenCalled()
+    shellSide.close()
+  })
+
+  it("keeps an event that came before any listener for the first one", async () => {
+    const { link, shellSide } = await connected()
+    const marker = vi.fn()
+    link.listen("ws-a", marker)
+
+    shellSide.postMessage({ type: "open-conversation", conversationId: 7 })
+    shellSide.postMessage({ type: "ws-error", id: "ws-a" })
+    await vi.waitFor(() => expect(marker).toHaveBeenCalledTimes(1))
+
+    const first = vi.fn()
+    const second = vi.fn()
+    link.onEvent(first)
+    link.onEvent(second)
+
+    expect(first).toHaveBeenCalledWith({
+      type: "open-conversation",
+      conversationId: 7,
+    })
+    // Handed over once, not replayed to every later listener.
+    expect(second).not.toHaveBeenCalled()
+    shellSide.close()
+  })
+
+  it("stops delivering to a removed listener", async () => {
+    const { link, shellSide } = await connected()
+    const onEvent = vi.fn()
+    const marker = vi.fn()
+    const stop = link.onEvent(onEvent)
+    link.listen("ws-a", marker)
+    stop()
+
+    shellSide.postMessage({ type: "open-conversation", conversationId: 9 })
+    shellSide.postMessage({ type: "ws-error", id: "ws-a" })
+
+    await vi.waitFor(() => expect(marker).toHaveBeenCalledTimes(1))
+    expect(onEvent).not.toHaveBeenCalled()
+    shellSide.close()
+  })
+})

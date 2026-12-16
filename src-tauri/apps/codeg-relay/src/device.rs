@@ -185,7 +185,7 @@ async fn run_admitted(
         Err(why) => {
             // Forget the connection before anyone hears of its end, so a
             // data connection arriving after `conn.gone` finds no ticket.
-            relay.hub.conn_finished(host_id, session, &conn_id);
+            relay.hub.conn_finished(host_id, &conn_id);
             // A data connection may have claimed the ticket after the wait
             // ended; its socket would otherwise be dropped without a close.
             if let Ok(mut late) = data_rx.try_recv() {
@@ -238,9 +238,11 @@ async fn run_admitted(
         close_ws(&mut host, close::GOING_AWAY, "").await;
         true
     };
-    relay.hub.conn_finished(host_id, session, &conn_id);
-    if device_side {
-        conn_gone();
+    // A spliced connection may have been adopted by a later session of the
+    // same Host link: `conn.gone` goes to whichever session holds it now.
+    let owner = relay.hub.conn_finished(host_id, &conn_id);
+    if let Some(ctl) = owner.filter(|_| device_side) {
+        let _ = ctl.send(CtlCmd::Send(RelayToHost::ConnGone { conn_id }));
     }
 }
 

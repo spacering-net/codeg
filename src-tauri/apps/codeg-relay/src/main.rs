@@ -90,6 +90,10 @@ struct ServeArgs {
     /// Serve /metrics on this address instead of the public listener.
     #[arg(long, env = "CODEG_RELAY_METRICS_LISTEN")]
     metrics_listen: Option<SocketAddr>,
+    /// SpaceRing region catalog to serve at /__relay/regions, fetched at
+    /// start and every 10 minutes (SpaceRing relays only).
+    #[arg(long, env = "RELAY_REGIONS_URL")]
+    regions_url: Option<String>,
 }
 
 #[derive(Args)]
@@ -157,6 +161,7 @@ async fn serve(args: ServeArgs) -> ExitCode {
     config.max_conns = args.max_conns;
     config.max_bps = args.max_bps;
     config.metrics_listen = args.metrics_listen;
+    config.regions_url = args.regions_url.filter(|url| !url.trim().is_empty());
     config.access_key = std::env::var(ACCESS_KEY_ENV)
         .ok()
         .filter(|key| !key.trim().is_empty());

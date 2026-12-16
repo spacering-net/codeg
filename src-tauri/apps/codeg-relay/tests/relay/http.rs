@@ -179,3 +179,101 @@ async fn service_worker_and_assets() {
         .expect("traversal");
     assert_ne!(response.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn web_manifest_with_and_without_a_name() {
+    let relay = start(config()).await;
+    let client = client();
+
+    let response = client
+        .get(relay.http_url("/__relay/manifest.webmanifest"))
+        .send()
+        .await
+        .expect("manifest");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header(&response, CONTENT_TYPE),
+        Some("application/manifest+json")
+    );
+    assert_eq!(header(&response, X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
+    assert_eq!(header(&response, REFERRER_POLICY), Some("no-referrer"));
+    let manifest: serde_json::Value = response.json().await.expect("json");
+    assert_eq!(manifest["id"], "/");
+    assert_eq!(manifest["start_url"], "/");
+    assert_eq!(manifest["scope"], "/");
+    assert_eq!(manifest["display"], "standalone");
+    assert_eq!(manifest["name"], "Codeg");
+    assert_eq!(manifest["short_name"], "Codeg");
+    assert_eq!(manifest["theme_color"], "#ffffff");
+    assert_eq!(manifest["background_color"], "#ffffff");
+    let icons: Vec<(String, String, String)> = manifest["icons"]
+        .as_array()
+        .expect("icons")
+        .iter()
+        .map(|icon| {
+            assert_eq!(icon["type"], "image/png");
+            (
+                icon["src"].as_str().expect("src").to_owned(),
+                icon["sizes"].as_str().expect("sizes").to_owned(),
+                icon["purpose"].as_str().expect("purpose").to_owned(),
+            )
+        })
+        .collect();
+    let want = [
+        ("/__relay/icon-192.png", "192x192", "any"),
+        ("/__relay/icon-512.png", "512x512", "any"),
+        ("/__relay/icon-maskable-192.png", "192x192", "maskable"),
+        ("/__relay/icon-maskable-512.png", "512x512", "maskable"),
+    ];
+    assert_eq!(icons.len(), want.len());
+    for (got, want) in icons.iter().zip(want) {
+        assert_eq!((got.0.as_str(), got.1.as_str(), got.2.as_str()), want);
+    }
+
+    // Control characters go, quotes and markup stay inside the strings.
+    // `%20Work%07%22station%3C%2Fscript%3E%0A` is ` Work\a"station</script>\n`.
+    let response =
+        client
+            .get(relay.http_url(
+                "/__relay/manifest.webmanifest?name=%20Work%07%22station%3C%2Fscript%3E%0A",
+            ))
+            .send()
+            .await
+            .expect("named manifest");
+    assert_eq!(response.status(), StatusCode::OK);
+    let manifest: serde_json::Value = response.json().await.expect("json");
+    assert_eq!(manifest["name"], "Codeg · Work\"station</script>");
+    assert_eq!(manifest["short_name"], "Work\"station");
+
+    // At most 40 characters of the name.
+    let long = "a".repeat(60);
+    let response = client
+        .get(relay.http_url(&format!("/__relay/manifest.webmanifest?name={long}")))
+        .send()
+        .await
+        .expect("long name");
+    let manifest: serde_json::Value = response.json().await.expect("json");
+    assert_eq!(manifest["name"], format!("Codeg · {}", "a".repeat(40)));
+    assert_eq!(manifest["short_name"], "a".repeat(12));
+
+    // A blank name is no name.
+    let response = client
+        .get(relay.http_url("/__relay/manifest.webmanifest?name=%0A%20"))
+        .send()
+        .await
+        .expect("blank name");
+    let manifest: serde_json::Value = response.json().await.expect("json");
+    assert_eq!(manifest["name"], "Codeg");
+}
+
+#[tokio::test]
+async fn regions_are_not_found_on_self_hosted_relays() {
+    let relay = start(config()).await;
+    let response = client()
+        .get(relay.http_url("/__relay/regions"))
+        .send()
+        .await
+        .expect("regions");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(header(&response, CACHE_CONTROL), Some("no-store"));
+}

@@ -24,9 +24,10 @@
 //! What is here, in both runtimes:
 //!
 //! - [`client`] — the SRN account API (login requests, the code exchange,
-//!   `/me`, `logout`, and the relay host registration and token) under the
-//!   rules of the Harness client it shares its pieces with: the user's
-//!   proxy, HTTPS, bounded answers, and no redirect followed.
+//!   `/me`, `logout`, the relay host registration and token, and the relay
+//!   region config) under the rules of the Harness client it shares its
+//!   pieces with: the user's proxy, HTTPS, bounded answers, and no redirect
+//!   followed.
 //! - [`pkce`] — the flow's secrets and the opaque values SpaceRing hands out,
 //!   none of which can be printed by accident.
 //! - [`error`] — what can go wrong, as the stable codes and i18n keys the
@@ -64,7 +65,7 @@ pub mod types;
 pub use instance::account_service;
 pub use relay::{
     RelayApiError, RelayLimits, RelayRegisterRequest, RelayRegisterResponse, RelayRegisterStatus,
-    RelayTokenResponse, SrnRelay,
+    RelayTokenResponse,
 };
 
 // Also under `test-utils`: the root package's `srn::web` tests run against

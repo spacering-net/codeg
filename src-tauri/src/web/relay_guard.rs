@@ -62,6 +62,10 @@ pub const RELAY_FORBIDDEN_ROUTES: &[&str] = &[
     "/api/stop_web_server",
     "/api/probe_web_service_port",
     "/api/web_service_*",
+    // Direct access's devices: adding one would hand out a token that
+    // outlives this device's removal, and listing or removing them is the
+    // business of the person at this computer and the browsers themselves.
+    "/api/direct_devices_*",
     // Command-line access: turning it on opens a loopback listener and
     // publishes a token for it; its status names where that token is.
     "/api/cli_access_*",
@@ -182,6 +186,14 @@ mod tests {
         assert!(is_relay_forbidden("/api/update_web_service_config"));
         assert!(is_relay_forbidden("/api/web_service_online_clients"));
         assert!(is_relay_forbidden("/api/cli_access_set_enabled"));
+        for name in [
+            "direct_devices_list",
+            "direct_devices_register",
+            "direct_devices_remove",
+            "direct_devices_remove_all",
+        ] {
+            assert!(is_relay_forbidden(&format!("/api/{name}")), "{name}");
+        }
 
         // Exact entries are exact.
         assert!(!is_relay_forbidden("/api/get_web_server_status_extra"));
@@ -196,6 +208,14 @@ mod tests {
             "/api/acp_prompt",
             "/api/upload_attachment",
             "/api/cli_run_start",
+            // Web Push is a relayed device's own business: only a tunnel
+            // carries the device id it needs.
+            "/api/push_get_status",
+            "/api/push_vapid_key",
+            "/api/push_subscribe",
+            "/api/push_unsubscribe",
+            "/api/push_settings",
+            "/api/push_test",
             "/ws/events",
             "/_next/static/chunks/app.js",
         ] {
@@ -328,6 +348,10 @@ mod tests {
             "/api/get_web_service_config",
             "/api/cli_access_status",
             "/api/web_service_online_clients",
+            "/api/direct_devices_list",
+            "/api/direct_devices_register",
+            "/api/direct_devices_remove",
+            "/api/direct_devices_remove_all",
         ] {
             let refused = server
                 .post(path)

@@ -207,7 +207,7 @@ fn is_valid_subject(sub: &str) -> bool {
 /// Verifies an SRN relay token (protocol §8.2): EdDSA signature by the JWKS
 /// key `kid`, well-formed claims (`sub` a canonical decimal, `hid` a valid
 /// `hostId`, `aud` a single string), `iss == issuer`, `aud == "codeg-relay"`,
-/// `iat - 60 ≤ now < exp + 60` and `0 < exp - iat ≤ 3600`. The caller still
+/// `iat - 60 ≤ now < exp + 60` and `0 < exp - iat ≤ 21600`. The caller still
 /// checks `hid` against the authenticated `hostId`.
 pub fn verify_relay_token(
     token: &str,
@@ -384,10 +384,12 @@ mod tests {
         assert_eq!(TokenError::NotYetValid.wire_code(), "bad_token");
 
         let mut long = claims();
-        long.exp = long.iat + 3601;
+        long.exp = long.iat + TOKEN_MAX_LIFETIME_SECS + 1;
         let token = sign_relay_token(&long, "k1", &key());
         assert_eq!(verify(&token), Err(TokenError::LifetimeTooLong));
-        long.exp = long.iat + 3600;
+        // A 6-hour token (what SpaceRing issues) is the longest accepted.
+        assert_eq!(TOKEN_MAX_LIFETIME_SECS, 21_600);
+        long.exp = long.iat + TOKEN_MAX_LIFETIME_SECS;
         let token = sign_relay_token(&long, "k1", &key());
         assert!(verify(&token).is_ok());
 

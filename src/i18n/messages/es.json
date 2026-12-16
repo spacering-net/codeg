@@ -4758,7 +4758,6 @@
       "viaThis": "Lo estás usando ahora mismo",
       "tokenLabel": "Token de acceso",
       "copyToken": "Copiar token de acceso",
-      "tokenShared": "Todos los navegadores con acceso directo comparten este token; si lo regeneras, todos tendrán que introducir el nuevo.",
       "lockedWhileRunning": "Desactiva el acceso directo para cambiar esto.",
       "autoStart": "Iniciar con Codeg",
       "autoStartHint": "Activar el acceso directo cada vez que se abra Codeg",
@@ -4789,7 +4788,9 @@
       "bindHostAll": "Todas las interfaces (0.0.0.0)",
       "bindHostLocal": "Solo este equipo (127.0.0.1)",
       "bindHostAllHint": "Los dispositivos de tu red local pueden acceder al servicio con el token de acceso.",
-      "bindHostLocalHint": "Solo este equipo puede acceder al servicio; por ejemplo, detrás de un proxy inverso o Tailscale Serve."
+      "bindHostLocalHint": "Solo este equipo puede acceder al servicio; por ejemplo, detrás de un proxy inverso o Tailscale Serve.",
+      "tokenHint": "Inicia sesión con él en un navegador nuevo; ese navegador recibe entonces su propio token de dispositivo, que puedes quitar en Dispositivos, más abajo.",
+      "tokenOnComputer": "Consulta el token de acceso en este ordenador"
     },
     "relay": {
       "title": "Acceso por relay",
@@ -4874,6 +4875,31 @@
         "resetDescription": "Todos los dispositivos vinculados por código QR se desconectarán y tendrán que vincularse de nuevo. El acceso directo no se ve afectado.",
         "resetConfirm": "Restablecer",
         "resetDone": "Identidad de acceso remoto restablecida"
+      },
+      "region": {
+        "label": "Región",
+        "selectLabel": "Región de SpaceRing",
+        "placeholder": "Elige una región",
+        "rtt": "{ms} ms",
+        "unreachable": "Inaccesible",
+        "retiring": "Se retirará pronto",
+        "refresh": "Actualizar",
+        "latencyNote": "La latencia se mide desde este ordenador hasta cada región. Elige una cercana a ti y a tus dispositivos.",
+        "status": {
+          "switching": "Cambiando a {name}…",
+          "switchFailed": "No se pudo cambiar; se sigue usando {name}",
+          "switchFailedTo": "No se pudo cambiar a {name}",
+          "retired": "{name} dejará de dar servicio pronto. Elige otra región.",
+          "missing": "La región seleccionada ya no está en servicio. Elige otra región.",
+          "refreshFailed": "No se pudo obtener la lista de regiones más reciente; se usa la guardada."
+        },
+        "dialogTitle": "Elige una región",
+        "dialogDescription": "Elige una región cercana a ti y a tus dispositivos. Puedes cambiarla en cualquier momento; los dispositivos vinculados la siguen automáticamente.",
+        "dialogLatencyNote": "La latencia se mide desde este ordenador hasta cada región.",
+        "measuring": "Midiendo la latencia…",
+        "recommended": "Recomendada",
+        "empty": "No hay regiones disponibles ahora mismo. Inténtalo de nuevo más tarde.",
+        "confirm": "Activar"
       }
     },
     "devices": {
@@ -4892,16 +4918,25 @@
         "rename": "Cambiar nombre",
         "remove": "Quitar",
         "onlyVia": "Solo a través de {relays}: supera el límite de dispositivos de {excluded}",
-        "noRelayRoom": "Supera el límite de dispositivos de {excluded}; por ahora no puede conectarse"
+        "noRelayRoom": "Supera el límite de dispositivos de {excluded}; por ahora no puede conectarse",
+        "pushBadge": "Push"
       },
       "direct": {
         "title": "Navegadores con acceso directo",
-        "count": "{count, plural, one {# navegador con acceso directo ahora} other {# navegadores con acceso directo ahora}}",
-        "countUnknown": "No se pudieron contar los navegadores con acceso directo",
-        "explain": "Estos navegadores comparten el token de acceso y no se pueden administrar uno a uno; para dejar fuera a uno, regenera el token.",
-        "explainServed": "Estos navegadores comparten el token de acceso y no se pueden administrar uno a uno. El token se define donde se inicia el servidor (CODEG_TOKEN).",
-        "regenerate": "Regenerar token"
-      }
+        "current": "Este dispositivo",
+        "online": "En línea",
+        "lastUsed": "Último uso {time}",
+        "neverUsed": "Aún no se ha usado",
+        "addedAt": "Añadido el {date}",
+        "remove": "Quitar",
+        "removeAll": "Quitar todos",
+        "empty": "Aún no hay navegadores añadidos por acceso directo.",
+        "unavailable": "No se pudieron leer los dispositivos con acceso directo.",
+        "selfRemoved": "Este navegador también se ha quitado. Introduce de nuevo el token de acceso para seguir usándolo.",
+        "tokenExplain": "El token de acceso solo sirve para añadir dispositivos. Si crees que se ha filtrado, regenéralo y quita los dispositivos que no reconozcas.",
+        "tokenExplainServed": "El token de acceso solo sirve para añadir dispositivos. Si crees que se ha filtrado, cámbialo en el ordenador y quita los dispositivos que no reconozcas."
+      },
+      "autoRemove": "Los dispositivos sin usar durante 90 días se quitan automáticamente (solo cuenta el tiempo que este ordenador está encendido)."
     },
     "dialogs": {
       "cancel": "Cancelar",
@@ -4923,8 +4958,18 @@
       },
       "rotateToken": {
         "title": "¿Regenerar el token de acceso?",
-        "description": "Todos los navegadores con acceso directo se desconectan de inmediato y tendrán que introducir el nuevo token. Los dispositivos vinculados por código QR no se ven afectados.",
-        "confirm": "Regenerar"
+        "confirm": "Regenerar",
+        "body": "El token anterior deja de funcionar de inmediato; añade los dispositivos nuevos con el nuevo. Los dispositivos ya añadidos no se ven afectados: para dejar fuera a uno, quítalo en Dispositivos."
+      },
+      "removeDirectDevice": {
+        "title": "¿Quitar «{name}»?",
+        "description": "Se desconecta de inmediato y tendrá que introducir de nuevo el token de acceso para volver.",
+        "confirm": "Quitar"
+      },
+      "removeAllDirect": {
+        "title": "¿Quitar todos los dispositivos con acceso directo?",
+        "description": "Estos navegadores se desconectan de inmediato y tendrán que introducir de nuevo el token de acceso para volver. Los dispositivos vinculados por código QR no se ven afectados.",
+        "confirm": "Quitar todos"
       }
     },
     "errors": {
@@ -4969,8 +5014,9 @@
       "address": "Dirección:",
       "copyAddress": "Copiar dirección",
       "copyToken": "Copiar token de acceso",
-      "directShared": "El acceso directo no necesita vinculación, pero todos los dispositivos comparten un mismo token y deja de funcionar cuando el dispositivo sale de esta red (salvo que configures tu propio dominio).",
-      "directLoopback": "El acceso directo solo escucha en este ordenador ({address}), así que otros dispositivos no pueden llegar a él. Cambia la dirección de escucha a todas las interfaces de red en Configuración."
+      "directLoopback": "El acceso directo solo escucha en este ordenador ({address}), así que otros dispositivos no pueden llegar a él. Cambia la dirección de escucha a todas las interfaces de red en Configuración.",
+      "directNote": "El acceso directo no necesita vinculación: un dispositivo inicia sesión una vez con el token de acceso y luego recibe su propio token, que puedes quitar en Configuración. Deja de funcionar cuando el dispositivo sale de esta red (salvo que configures tu propio dominio).",
+      "tokenOnComputer": "Consulta el token de acceso en este ordenador"
     },
     "approval": {
       "title": "Un dispositivo nuevo quiere acceder",
@@ -6025,6 +6071,31 @@
   },
   "RelayApp": {
     "uploadTooLarge": "Con el acceso por relay no se pueden subir archivos de más de 512 MB."
+  },
+  "RelayPushSettings": {
+    "title": "Notificaciones push en este dispositivo",
+    "description": "Recibe avisos en este dispositivo aunque esta página esté cerrada. Mientras las notificaciones push estén activadas, los eventos que cubren solo avisan por push, no con las notificaciones propias de esta página.",
+    "loadFailed": "No se pudo leer el estado de las notificaciones push: {error}",
+    "enableFailed": "No se pudieron activar las notificaciones push",
+    "disableFailed": "No se pudieron desactivar las notificaciones push",
+    "saveFailed": "No se pudo guardar la configuración de notificaciones push",
+    "permissionDenied": "Las notificaciones están bloqueadas para esta página. Permítelas en la configuración del navegador y vuelve a intentarlo.",
+    "permissionDismissed": "No se concedió el permiso de notificaciones.",
+    "noServiceWorker": "Esta página no tiene un service worker para recibir notificaciones push. Recárgala y vuelve a intentarlo.",
+    "eventsTitle": "Eventos que se envían",
+    "eventsHint": "Sobre qué eventos de los agentes se avisa a este dispositivo.",
+    "hideContent": "Ocultar el contenido de las notificaciones",
+    "hideContentHint": "Las notificaciones dicen qué ocurrió, sin el título de la conversación ni el agente.",
+    "testTitle": "Notificación de prueba",
+    "testHint": "Envía ahora una notificación a este dispositivo para comprobar que las notificaciones push llegan.",
+    "sendTest": "Enviar una notificación de prueba",
+    "testOk": "Enviada; el servicio push la aceptó.",
+    "testFailed": "No se envió: {reason}",
+    "statusOnly": "el servicio push respondió {status}",
+    "networkError": "no se pudo contactar con el servicio push",
+    "lastFailure": "Último envío fallido: {time} · {reason}",
+    "expired": "La suscripción ha caducado. Vuelve a activar las notificaciones push.",
+    "limitations": "iOS necesita la versión 16.4 o posterior, y antes hay que añadir esta página a la pantalla de inicio. Chrome recibe las notificaciones push a través de FCM, al que el ordenador debe poder llegar; en redes de China continental normalmente no puede."
   },
   "LiveFeedback": {
     "placeholder": "Envía una nota a {agent} mientras trabaja…",

@@ -8,6 +8,7 @@ import type {
   RelayPairing,
   RelayStatus,
 } from "@/lib/remote-access/types"
+import { srnRegionStatus } from "@/lib/remote-access/testing"
 
 const relayApi = vi.hoisted(() => ({
   getRelayStatus: vi.fn<() => Promise<RelayStatus>>(),
@@ -83,6 +84,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     maxOwnRelays: 5,
     onlineDevices: 0,
     pairing: null,
+    srnRegion: srnRegionStatus(),
     ...overrides,
   }
 }

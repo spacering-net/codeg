@@ -1,10 +1,12 @@
-// Commands for relay access (Tauri command / `POST /api/<name>`). All of them
-// are refused with 403 when the caller itself came in through a relay.
+// Commands for remote access (Tauri command / `POST /api/<name>`). All of
+// them are refused with 403 when the caller itself came in through a relay.
 
 import { getTransport } from "@/lib/transport"
 
 import type {
   DirectAccessClients,
+  DirectDevice,
+  DirectDevicesRemoved,
   RelayApprovalRequest,
   RelayDevice,
   RelayLinkStatus,
@@ -28,6 +30,20 @@ export async function setRelaySrnEnabled(
   enabled: boolean
 ): Promise<RelayStatus> {
   return getTransport().call("relay_set_srn_enabled", { enabled })
+}
+
+/** Select the SpaceRing region. With SpaceRing on, the backend connects to
+ *  the new region before it lets go of the old one (`srnRegion.switching`,
+ *  then `lastSwitch`); off, it only saves the choice. */
+export async function setSrnRegion(regionId: string): Promise<RelayStatus> {
+  return getTransport().call("relay_set_srn_region", { regionId })
+}
+
+/** Fetch the region config again and measure this computer's latency to
+ *  every region. The backend merges concurrent calls and keeps 10 s
+ *  between them. */
+export async function refreshSrnRegions(): Promise<RelayStatus> {
+  return getTransport().call("relay_refresh_srn_regions")
 }
 
 /** Check a self-hosted relay link (`https://relay.example.com/#key=crk_…`)
@@ -111,4 +127,21 @@ export async function resetRelayIdentity(): Promise<RelayStatus> {
  *  service's `/ws/events` sockets, relay tunnels excluded). */
 export async function getDirectAccessClients(): Promise<DirectAccessClients> {
   return getTransport().call("web_service_online_clients")
+}
+
+// Direct-access devices: unlike the relay commands above, these are open to
+// a browser signed in with its own device token too (managing them from a
+// phone), but never through a relay.
+
+export async function listDirectDevices(): Promise<DirectDevice[]> {
+  return getTransport().call("direct_devices_list")
+}
+
+/** Revokes the device's token and drops its connections. */
+export async function removeDirectDevice(id: number): Promise<void> {
+  return getTransport().call("direct_devices_remove", { id })
+}
+
+export async function removeAllDirectDevices(): Promise<DirectDevicesRemoved> {
+  return getTransport().call("direct_devices_remove_all")
 }

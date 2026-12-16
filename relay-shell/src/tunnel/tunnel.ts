@@ -50,6 +50,10 @@ import {
   type Frame,
   type HeaderList,
 } from "../proto/frame.ts"
+import {
+  DEVICE_IDLE_VISIBLE_MS,
+  DEVICE_PING_VISIBLE_MS,
+} from "../proto/index.ts"
 import type { NoiseTransport } from "../proto/noise.ts"
 import {
   CloseCode,
@@ -176,8 +180,15 @@ class Violation extends Error {
 }
 
 export interface TunnelTimings {
+  /** PING cadence and idle timeout while the page is hidden: background
+   *  timers are throttled, so these stay as loose as the Host's. */
   pingIntervalMs?: number
   idleTimeoutMs?: number
+  /** The same while the page is visible, to notice a dead link sooner. */
+  visiblePingIntervalMs?: number
+  visibleIdleTimeoutMs?: number
+  /** How long a probe PING waits for any frame before the tunnel closes. */
+  probeTimeoutMs?: number
   creditStallTimeoutMs?: number
   /** fetch(): time from the end of the request to `RESP_OPEN`. */
   responseHeadTimeoutMs?: number
@@ -195,9 +206,18 @@ export interface TunnelOptions extends TunnelTimings {
   hostVersion: string
   buildId: string
   hostName: string
+  /** Whether the page is visible as the tunnel starts (default true). */
+  visible?: boolean
+  /**
+   * Internal (client.ts): runs once when the tunnel ends, before `onclose`.
+   * `dropped`: it was ready and ended other than by `close()`/`abort()`.
+   */
+  onEnd?: (dropped: boolean) => void
 }
 
 const EMPTY = new Uint8Array(0)
+/** A probe PING must see some frame back within this long. */
+const PROBE_TIMEOUT_MS = 5_000
 const RESPONSE_HEAD_TIMEOUT_MS = 60_000
 const WS_CLOSE_TIMEOUT_MS = 10_000
 /** Upload responses are small JSON documents; anything bigger is a bug. */
@@ -536,8 +556,11 @@ export class Tunnel {
   private linkClose: { code: number; reason: string } | null = null
   private closeInfo: { code: number; reason: string } | null = null
 
-  private readonly pingIntervalMs: number
-  private readonly idleTimeoutMs: number
+  private readonly hiddenPingMs: number
+  private readonly hiddenIdleMs: number
+  private readonly visiblePingMs: number
+  private readonly visibleIdleMs: number
+  private readonly probeTimeoutMs: number
   private readonly stallMs: number
   private readonly headTimeoutMs: number
   private readonly wsCloseTimeoutMs: number
@@ -568,6 +591,13 @@ export class Tunnel {
   private rekeyQueued = false
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private idleTimer: Timer | null = null
+  private probeTimer: Timer | null = null
+  private visible: boolean
+  /** Silence before this instant does not count towards the idle timeout. */
+  private idleSince = Date.now()
+  /** `close()`/`abort()` ended it: not a lost connection. */
+  private endedByCaller = false
+  private onEnd: ((dropped: boolean) => void) | null
 
   private readonly pendingCtrl: CtrlMessage[] = []
   private ctrlWaiter: CtrlWaiter | null = null
@@ -586,8 +616,13 @@ export class Tunnel {
       buildId: opts.buildId,
       hostName: opts.hostName,
     }
-    this.pingIntervalMs = opts.pingIntervalMs ?? TUNNEL_PING_INTERVAL_MS
-    this.idleTimeoutMs = opts.idleTimeoutMs ?? TUNNEL_IDLE_TIMEOUT_MS
+    this.hiddenPingMs = opts.pingIntervalMs ?? TUNNEL_PING_INTERVAL_MS
+    this.hiddenIdleMs = opts.idleTimeoutMs ?? TUNNEL_IDLE_TIMEOUT_MS
+    this.visiblePingMs = opts.visiblePingIntervalMs ?? DEVICE_PING_VISIBLE_MS
+    this.visibleIdleMs = opts.visibleIdleTimeoutMs ?? DEVICE_IDLE_VISIBLE_MS
+    this.probeTimeoutMs = opts.probeTimeoutMs ?? PROBE_TIMEOUT_MS
+    this.visible = opts.visible ?? true
+    this.onEnd = opts.onEnd ?? null
     this.stallMs = opts.creditStallTimeoutMs ?? CREDIT_STALL_TIMEOUT_MS
     this.headTimeoutMs = opts.responseHeadTimeoutMs ?? RESPONSE_HEAD_TIMEOUT_MS
     this.wsCloseTimeoutMs = opts.wsCloseTimeoutMs ?? WS_CLOSE_TIMEOUT_MS
@@ -595,10 +630,7 @@ export class Tunnel {
     this.rekeyAfterMs = opts.rekeyAfterMs ?? REKEY_AFTER_MS
     this.maxStreams = opts.maxStreams ?? MAX_STREAMS
 
-    this.pingTimer = setInterval(
-      () => this.sendUrgent(pingFrame()),
-      this.pingIntervalMs
-    )
+    this.startPings()
     this.armIdle()
     link.attach(
       (bytes) => this.onWire(bytes),
@@ -664,6 +696,8 @@ export class Tunnel {
       buildId: ready.buildId,
       hostName: ready.hostName,
     }
+    // The Host skips push notifications for a device that is looking.
+    this.sendPresence()
     const early = this.pendingCtrl.splice(0)
     if (early.length > 0) {
       // Give the caller a turn to install `oncontrol` first.
@@ -682,7 +716,39 @@ export class Tunnel {
 
   /** Internal: ends the tunnel without a `bye` (failed or losing attempts). */
   abort(code: number, reason: string): void {
+    if (this.state !== "closed") this.endedByCaller = true
     this.teardown(code, reason, true)
+  }
+
+  /**
+   * Internal (client.ts): the page became visible or hidden. Switches the
+   * heartbeat cadence and, once ready, tells the Host (`presence`).
+   */
+  setVisible(visible: boolean): void {
+    if (this.state === "closed" || visible === this.visible) return
+    this.visible = visible
+    // A hidden page's timers are throttled, so silence measured while it
+    // was hidden says little: the new timeout counts from now, and a probe
+    // checks the link at once when the page comes back.
+    this.idleSince = Date.now()
+    this.startPings()
+    this.armIdle()
+    if (!visible) this.cancelProbe()
+    if (this.state === "ready") this.sendPresence()
+  }
+
+  /**
+   * Internal (client.ts): sends a PING now; unless some frame arrives
+   * within the probe timeout, the tunnel closes (4408) so that the caller
+   * reconnects right away instead of waiting for the idle timeout.
+   */
+  probe(): void {
+    if (this.state !== "ready" || this.probeTimer !== null) return
+    this.sendUrgent(pingFrame())
+    this.probeTimer = setTimeout(() => {
+      this.probeTimer = null
+      this.teardown(CloseCode.TIMEOUT, "the host did not answer a probe", true)
+    }, this.probeTimeoutMs)
   }
 
   // -------------------------------------------------------------------------
@@ -690,6 +756,7 @@ export class Tunnel {
 
   /** Ends the tunnel: `bye{shutdown}`, then a normal close. */
   close(): void {
+    if (this.state !== "closed") this.endedByCaller = true
     this.teardown(1000, "closed", true, "shutdown")
   }
 
@@ -1415,6 +1482,8 @@ export class Tunnel {
   private onWire(bytes: Uint8Array): void {
     if (this.state === "closed") return
     this.lastRecvAt = Date.now()
+    // Any frame answers a probe: the link is alive.
+    this.cancelProbe()
     this.inbox.push(bytes)
     if (!this.reading) void this.readLoop()
   }
@@ -1759,13 +1828,30 @@ export class Tunnel {
   // -------------------------------------------------------------------------
   // Liveness and teardown.
 
+  private startPings(): void {
+    if (this.pingTimer !== null) clearInterval(this.pingTimer)
+    this.pingTimer = setInterval(
+      () => this.sendUrgent(pingFrame()),
+      this.visible ? this.visiblePingMs : this.hiddenPingMs
+    )
+  }
+
+  private idleTimeoutMs(): number {
+    return this.visible ? this.visibleIdleMs : this.hiddenIdleMs
+  }
+
+  private silentSince(): number {
+    return Math.max(this.lastRecvAt, this.idleSince)
+  }
+
   private armIdle(): void {
-    const remaining = this.lastRecvAt + this.idleTimeoutMs - Date.now()
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer)
+    const remaining = this.silentSince() + this.idleTimeoutMs() - Date.now()
     this.idleTimer = setTimeout(
       () => {
         this.idleTimer = null
         if (this.state === "closed") return
-        if (Date.now() - this.lastRecvAt >= this.idleTimeoutMs) {
+        if (Date.now() - this.silentSince() >= this.idleTimeoutMs()) {
           this.teardown(CloseCode.TIMEOUT, "the host stopped answering", true)
         } else {
           this.armIdle()
@@ -1773,6 +1859,15 @@ export class Tunnel {
       },
       Math.max(remaining, 0)
     )
+  }
+
+  private cancelProbe(): void {
+    if (this.probeTimer !== null) clearTimeout(this.probeTimer)
+    this.probeTimer = null
+  }
+
+  private sendPresence(): void {
+    this.sendUrgent(ctrlFrame({ t: "presence", visible: this.visible }))
   }
 
   private closedError(): TunnelError {
@@ -1801,12 +1896,14 @@ export class Tunnel {
     bye?: string
   ): void {
     if (this.state === "closed") return
+    const dropped = this.state === "ready" && !this.endedByCaller
     this.state = "closed"
     this.closeInfo = { code, reason }
     if (this.pingTimer !== null) clearInterval(this.pingTimer)
     if (this.idleTimer !== null) clearTimeout(this.idleTimer)
     this.pingTimer = null
     this.idleTimer = null
+    this.cancelProbe()
     this.urgent.length = 0
     this.schedule.length = 0
     this.inbox.length = 0
@@ -1853,6 +1950,9 @@ export class Tunnel {
         link.close(code, reason)
       }
     }
+    const onEnd = this.onEnd
+    this.onEnd = null
+    if (onEnd) safeCall(() => onEnd(dropped))
     const cb = this.onclose
     if (cb) safeCall(() => cb({ code, reason }))
   }

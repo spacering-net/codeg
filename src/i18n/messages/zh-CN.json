@@ -4758,7 +4758,6 @@
       "viaThis": "你正在通过它访问",
       "tokenLabel": "访问令牌",
       "copyToken": "复制访问令牌",
-      "tokenShared": "所有直接访问的浏览器共用这一个令牌；重新生成会让它们全部需要重新输入。",
       "lockedWhileRunning": "关闭直接访问后可修改。",
       "autoStart": "随 Codeg 启动",
       "autoStartHint": "下次打开 Codeg 时自动开启直接访问",
@@ -4789,7 +4788,9 @@
       "bindHostAll": "所有网络接口（0.0.0.0）",
       "bindHostLocal": "仅本机（127.0.0.1）",
       "bindHostAllHint": "局域网中的设备可凭访问令牌连接此服务。",
-      "bindHostLocalHint": "只有本机能连接此服务，例如放在反向代理或 Tailscale Serve 之后使用。"
+      "bindHostLocalHint": "只有本机能连接此服务，例如放在反向代理或 Tailscale Serve 之后使用。",
+      "tokenHint": "在新的浏览器里用它登录；登录后这台浏览器会换成自己的设备令牌，可在下方「设备」里移除。",
+      "tokenOnComputer": "访问令牌请在这台电脑上查看"
     },
     "relay": {
       "title": "经中继访问",
@@ -4874,6 +4875,31 @@
         "resetDescription": "所有扫码配对的设备会立即断开，需要重新扫码配对。直接访问不受影响。",
         "resetConfirm": "重置",
         "resetDone": "已重置远程访问身份"
+      },
+      "region": {
+        "label": "地域",
+        "selectLabel": "SpaceRing 地域",
+        "placeholder": "选择地域",
+        "rtt": "{ms} ms",
+        "unreachable": "不可达",
+        "retiring": "即将停止服务",
+        "refresh": "刷新",
+        "latencyNote": "延迟为这台电脑到该地域；选离你和你的设备较近的地域。",
+        "status": {
+          "switching": "正在切换到 {name}…",
+          "switchFailed": "切换失败，仍在使用 {name}",
+          "switchFailedTo": "未能切换到 {name}",
+          "retired": "{name} 即将停止服务，请选择其它地域",
+          "missing": "所选地域已停止服务，请选择其它地域",
+          "refreshFailed": "无法获取最新的地域列表，正在使用已保存的列表"
+        },
+        "dialogTitle": "选择地域",
+        "dialogDescription": "选离你和你的设备较近的地域。之后可以随时更换，已配对的设备会自动跟随。",
+        "dialogLatencyNote": "延迟为这台电脑到该地域。",
+        "measuring": "正在测量延迟…",
+        "recommended": "推荐",
+        "empty": "暂时没有可用的地域，请稍后再试。",
+        "confirm": "启用"
       }
     },
     "devices": {
@@ -4892,16 +4918,25 @@
         "rename": "改名",
         "remove": "移除",
         "onlyVia": "仅可经 {relays} 连接：超出 {excluded} 的设备额度",
-        "noRelayRoom": "超出 {excluded} 的设备额度，暂时无法连接"
+        "noRelayRoom": "超出 {excluded} 的设备额度，暂时无法连接",
+        "pushBadge": "推送"
       },
       "direct": {
         "title": "直接访问的浏览器",
-        "count": "{count} 个浏览器正在直接访问",
-        "countUnknown": "读不到正在直接访问的浏览器数量",
-        "explain": "这些浏览器共用访问令牌，无法逐台管理；想让某台失效，请重新生成令牌。",
-        "explainServed": "这些浏览器共用访问令牌，无法逐台管理。令牌由服务器的启动参数 CODEG_TOKEN 决定。",
-        "regenerate": "重新生成令牌"
-      }
+        "current": "这台设备",
+        "online": "在线",
+        "lastUsed": "最近使用 {time}",
+        "neverUsed": "还没使用过",
+        "addedAt": "{date} 添加",
+        "remove": "移除",
+        "removeAll": "移除全部",
+        "empty": "还没有直接访问的设备。",
+        "unavailable": "读不到直接访问的设备。",
+        "selfRemoved": "这台浏览器也已移除，需要重新输入访问令牌才能继续使用。",
+        "tokenExplain": "访问令牌只用于添加设备；如果担心令牌泄露，请重新生成访问令牌，并移除不认识的设备。",
+        "tokenExplainServed": "访问令牌只用于添加设备；如果担心令牌泄露，请在这台电脑上更换访问令牌，并移除不认识的设备。"
+      },
+      "autoRemove": "90 天未使用的设备会被自动移除（只计这台电脑开着的时间）。"
     },
     "dialogs": {
       "cancel": "取消",
@@ -4923,8 +4958,18 @@
       },
       "rotateToken": {
         "title": "重新生成访问令牌？",
-        "description": "所有直接访问的浏览器会立即断开，需要输入新令牌。扫码配对的设备不受影响。",
-        "confirm": "重新生成"
+        "confirm": "重新生成",
+        "body": "旧令牌立即失效，之后添加设备要用新令牌。已添加的设备不受影响；要让某台设备失效，请在「设备」里移除它。"
+      },
+      "removeDirectDevice": {
+        "title": "移除「{name}」？",
+        "description": "它会立即断开，需要重新输入访问令牌才能再访问。",
+        "confirm": "移除"
+      },
+      "removeAllDirect": {
+        "title": "移除全部直接访问设备？",
+        "description": "这些浏览器会立即断开，需要重新输入访问令牌才能再次使用。经中继配对的设备不受影响。",
+        "confirm": "移除全部"
       }
     },
     "errors": {
@@ -4969,8 +5014,9 @@
       "address": "地址：",
       "copyAddress": "复制地址",
       "copyToken": "复制访问令牌",
-      "directShared": "直接访问不需要配对，但所有设备共用一个令牌；离开这个网络（且没有配置自己的域名）就连不上了。",
-      "directLoopback": "直接访问现在只监听本机（{address}），其他设备连不上。请在设置里把监听地址改为所有网络接口。"
+      "directLoopback": "直接访问现在只监听本机（{address}），其他设备连不上。请在设置里把监听地址改为所有网络接口。",
+      "directNote": "直接访问不需要配对：设备用访问令牌登录一次后会换成自己的令牌，可在设置里逐台移除。离开这个网络（且没有配置自己的域名）就连不上了。",
+      "tokenOnComputer": "访问令牌请在这台电脑上查看"
     },
     "approval": {
       "title": "新设备请求访问",
@@ -6025,6 +6071,31 @@
   },
   "RelayApp": {
     "uploadTooLarge": "通过中继访问时单个文件不能超过 512 MB"
+  },
+  "RelayPushSettings": {
+    "title": "推送到这台设备",
+    "description": "页面关闭时也能在这台设备上收到通知。开启后，推送负责的事件只通过推送提醒，这个页面自己不再弹出通知。",
+    "loadFailed": "无法读取推送状态：{error}",
+    "enableFailed": "无法开启推送",
+    "disableFailed": "无法关闭推送",
+    "saveFailed": "无法保存推送设置",
+    "permissionDenied": "这个页面的通知已被禁止。请在浏览器设置里允许后再试。",
+    "permissionDismissed": "没有获得通知权限。",
+    "noServiceWorker": "这个页面没有可以接收推送的 Service Worker。请刷新页面后再试。",
+    "eventsTitle": "推送哪些事件",
+    "eventsHint": "选择要通知这台设备的智能体事件。",
+    "hideContent": "隐藏通知内容",
+    "hideContentHint": "通知只说明发生了什么，不带会话标题和智能体。",
+    "testTitle": "测试推送",
+    "testHint": "立即给这台设备发一条通知，确认推送能收到。",
+    "sendTest": "发送测试推送",
+    "testOk": "已发送，推送服务已接收",
+    "testFailed": "发送失败：{reason}",
+    "statusOnly": "推送服务返回 {status}",
+    "networkError": "无法连接推送服务",
+    "lastFailure": "上次推送失败：{time} · {reason}",
+    "expired": "订阅已失效，请重新开启",
+    "limitations": "iOS 需要 16.4 以上并先添加到主屏幕；Chrome 的推送走 FCM，电脑的网络要能访问它，国内网络下通常用不了。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作时给它留言…",

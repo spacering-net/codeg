@@ -2,6 +2,7 @@ pub mod auth;
 pub mod browser_bridge;
 pub mod browser_tunnel;
 pub mod compression;
+pub mod direct_devices;
 pub use codeg_core::web::event_bridge;
 pub mod handlers;
 pub mod port_probe;

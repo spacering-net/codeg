@@ -76,7 +76,7 @@ const REJECTIONS: [string, JsonObject, JsonObject, string][] = [
     "bad_claims",
   ],
   ["missing lim", header(), { lim: null }, "bad_claims"],
-  ["long lifetime", header(), { exp: IAT + 3601 }, "lifetime"],
+  ["long lifetime", header(), { exp: IAT + 21_601 }, "lifetime"],
 ]
 
 describe("relay token verification", () => {
@@ -92,6 +92,8 @@ describe("relay token verification", () => {
     [{ sub: "0" }],
     [{ sub: "18446744073709551615" }],
     [{ tier: "team" }],
+    // Six hours, what SpaceRing issues, is the longest accepted lifetime.
+    [{ exp: IAT + 21_600 }],
   ])("accepts claims %j", async (overrides: JsonObject) => {
     const { key, jwks } = await setup()
     const claims = { ...CLAIMS, ...overrides }

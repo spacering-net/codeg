@@ -3,6 +3,9 @@
  * frame asks for a `MessagePort` with `codeg-relay-hello`, then opens
  * WebSockets and sends uploads over it, which this bridge maps onto the
  * tunnel. Everything else the App does is plain HTTP through the worker.
+ * The Shell uses the same port to ask the App to open a conversation
+ * (`{type: "open-conversation", conversationId}`, after a click on a push
+ * notification).
  */
 import { SHELL_UPLOAD_MAX_FILE } from "../proto/wire.ts"
 import { isObjectWithType, type PortLike } from "../sw/protocol.ts"
@@ -41,6 +44,8 @@ export interface BridgeOptions {
   tunnel(): BridgeTunnel | null
   /** What the hello is answered with. */
   hostInfo(): { hostVersion: string; hostName: string }
+  /** The computer the tunnel is connected to, or null while there is none. */
+  hostId(): string | null
 }
 
 type UploadErrorCode = "too_large" | "tunnel" | "aborted"
@@ -340,6 +345,11 @@ class PortSession {
     controller.abort()
   }
 
+  /** Asks the App to open one of its conversations. */
+  openConversation(conversationId: number): void {
+    this.post({ type: "open-conversation", conversationId })
+  }
+
   /**
    * The tunnel is gone: every socket reports a lost connection (the App's
    * own reconnect logic reopens them after the Shell resumes) and every
@@ -393,9 +403,16 @@ class PortSession {
   }
 }
 
+interface OpenRequest {
+  hostId: string
+  conversationId: number
+}
+
 export class AppBridge {
   private readonly options: BridgeOptions
   private session: PortSession | null = null
+  /** An "open conversation" waiting for an App document to say hello. */
+  private pendingOpen: OpenRequest | null = null
 
   constructor(options: BridgeOptions) {
     this.options = options
@@ -432,7 +449,33 @@ export class AppBridge {
     } catch {
       // The frame went away meanwhile.
     }
+    this.forwardOpen()
     return true
+  }
+
+  /**
+   * Asks the App to open conversation `conversationId` of computer `hostId`
+   * (a click on a push notification). Kept until an App document has said
+   * hello (on a cold start the frame is created only after the tunnel is
+   * ready, and a request sent earlier would be lost); a newer request
+   * replaces a waiting one. Dropped if, when it is due, the tunnel is not
+   * connected to `hostId`: conversation ids are local to each computer, and
+   * the worker's idea of this origin's computer may lag behind a pairing.
+   */
+  requestOpenConversation(hostId: string, conversationId: number): void {
+    if (hostId === "") return
+    if (!Number.isSafeInteger(conversationId) || conversationId <= 0) return
+    this.pendingOpen = { hostId, conversationId }
+    this.forwardOpen()
+  }
+
+  private forwardOpen(): void {
+    const session = this.session
+    const request = this.pendingOpen
+    if (!session || !request) return
+    this.pendingOpen = null
+    if (request.hostId !== this.options.hostId()) return
+    session.openConversation(request.conversationId)
   }
 
   /** Reports the tunnel's loss to the App (see `PortSession.tunnelLost`). */

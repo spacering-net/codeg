@@ -50,7 +50,8 @@ pub async fn probe_own_relay(origin: &str, key: &str) -> Result<ProbeOk, OwnRela
     let credential = Credential::AccessKey {
         key: key.as_str().to_string(),
     };
-    let (mut socket, ok) = login(&url, &origin, &identity, credential)
+    // A throw-away login: nothing to take over later, so no continuation key.
+    let (mut socket, ok) = login(&url, &origin, &identity, credential, None)
         .await
         .map_err(|fail| {
             tracing::info!(%origin, ?fail, "[relay] checking a self-hosted relay failed");

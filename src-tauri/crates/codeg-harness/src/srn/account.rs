@@ -67,6 +67,7 @@ use super::types::{
     CheckTrigger, OnlineStatus, RemoteSignOut, SrnAccountChanged, SrnAccountState, SrnIdentity,
     SrnOnline, SrnSignOutResult,
 };
+use crate::harness::origin::Origin;
 
 /// How long a sign-in waits for the browser: SpaceRing's login requests
 /// last ten minutes.
@@ -1522,23 +1523,31 @@ impl AccountService {
     }
 
     /// Registers this Codeg as a relay host of the signed-in account
-    /// (protocol §8.3). Never retried here. A 401 signs the account out.
+    /// (protocol §8.3), through the selected relay region's entry `region`
+    /// first (`SrnApi::relay_origins`). Never retried here. A 401 signs the
+    /// account out.
     #[codeg_macros::boxed_async]
     pub async fn relay_register(
         &self,
         request: RelayRegisterRequest,
+        region: Option<&Origin>,
     ) -> Result<RelayRegisterResponse, RelayApiError> {
         let (generation, token) = self.relay_session().await?;
-        let answer = self.api.relay_register(&token, &request).await;
+        let answer = self.api.relay_register(&token, &request, region).await;
         self.relay_answer(generation, answer).await
     }
 
     /// A relay token for `host_id`, registered before by this account
-    /// (protocol §8.3). Never retried here. A 401 signs the account out.
+    /// (protocol §8.3), through `region`'s entry first. Never retried here.
+    /// A 401 signs the account out.
     #[codeg_macros::boxed_async]
-    pub async fn relay_token(&self, host_id: &str) -> Result<RelayTokenResponse, RelayApiError> {
+    pub async fn relay_token(
+        &self,
+        host_id: &str,
+        region: Option<&Origin>,
+    ) -> Result<RelayTokenResponse, RelayApiError> {
         let (generation, token) = self.relay_session().await?;
-        let answer = self.api.relay_token(&token, host_id).await;
+        let answer = self.api.relay_token(&token, host_id, region).await;
         self.relay_answer(generation, answer).await
     }
 

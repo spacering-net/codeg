@@ -411,6 +411,8 @@ export type CtrlMessage =
   | { t: "auth.fail"; reason: string }
   | { t: "relays.update"; relays: LinkRelay[] }
   | { t: "bye"; reason: string }
+  /** Device → Host: the Shell page became visible or hidden. */
+  | { t: "presence"; visible: boolean }
 
 export function expectRelays(o: JsonObject): LinkRelay[] {
   const r = o.relays
@@ -457,6 +459,13 @@ export function parseCtrl(payload: Uint8Array): CtrlMessage {
       return { t: "relays.update", relays: expectRelays(o) }
     case "bye":
       return { t: "bye", reason: expectString(o, "reason") }
+    case "presence": {
+      const visible = o.visible
+      if (typeof visible !== "boolean") {
+        throw new ProtoError("bad_message", `"visible" must be a boolean`)
+      }
+      return { t: "presence", visible }
+    }
     default:
       throw new ProtoError("bad_message", "unknown CTRL message")
   }

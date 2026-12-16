@@ -63,6 +63,13 @@
  *                                 worker gave up: reset the tunnel stream
  *
  * No response head within 60 s → 504. A status outside 200..599 → 502.
+ *
+ *   worker → a Shell window, after a click on a push notification of the
+ *   computer this origin's Shell serves (`sw/push.ts`):
+ *     {type:"codeg-open-conversation", v:1, hostId, conversationId}
+ *         The page forwards it to the App once the App is ready and only if
+ *         its tunnel is connected to `hostId`. With no Shell window open the
+ *         worker opens `/#open=<hostId>:<conversationId>` instead.
  */
 import { SW_MAX_REQUEST_BODY } from "./proto/wire.ts"
 import { headerPairs, planRequestBody, setHeaderPair } from "./sw/body.ts"
@@ -92,6 +99,11 @@ import {
   type SwReply,
   type SwRevokedMessage,
 } from "./sw/protocol.ts"
+import {
+  buildNotification,
+  handleNotificationClick,
+  parsePushPayload,
+} from "./sw/push.ts"
 import { SHELL_ASSETS, SHELL_DOCUMENT, classifyRequest } from "./sw/routing.ts"
 import {
   precacheShell,
@@ -329,6 +341,74 @@ async function forwardFetch(event: FetchEvent): Promise<Response> {
   }
   return response
 }
+
+// ---------------------------------------------------------------------------
+// Push notifications (`sw/push.ts`)
+
+function pushText(data: PushMessageData | null): string | null {
+  if (!data) return null
+  try {
+    return data.text()
+  } catch {
+    return null
+  }
+}
+
+function deviceLanguages(): string[] {
+  const nav = self.navigator
+  if (Array.isArray(nav.languages) && nav.languages.length > 0) {
+    return [...nav.languages]
+  }
+  return nav.language ? [nav.language] : []
+}
+
+self.addEventListener("push", (event) => {
+  // Every push must show a notification (`userVisibleOnly`), an unreadable
+  // one included, or the browser may revoke the subscription.
+  const { title, options } = buildNotification(
+    parsePushPayload(pushText(event.data)),
+    deviceLanguages()
+  )
+  event.waitUntil(self.registration.showNotification(title, options))
+})
+
+self.addEventListener("notificationclick", (event) => {
+  const data: unknown = event.notification.data
+  event.notification.close()
+  event.waitUntil(
+    handleNotificationClick(data, {
+      state: async () => {
+        const st = await state()
+        return { owner: st.owner, bindings: st.bindings }
+      },
+      windows: async () => {
+        const all = await self.clients.matchAll({
+          type: "window",
+          includeUncontrolled: true,
+        })
+        return all.map((c) => ({
+          id: c.id,
+          frameType: c.frameType,
+          url: c.url,
+          focused: c.focused,
+        }))
+      },
+      focus: async (clientId) => {
+        const client = await self.clients.get(clientId)
+        if (!client || client.type !== "window") throw new Error("gone")
+        await (client as WindowClient).focus()
+      },
+      post: async (clientId, message) => {
+        // A window closed since it was focused misses the message.
+        const client = await self.clients.get(clientId)
+        client?.postMessage(message)
+      },
+      openWindow: async (url) => {
+        await self.clients.openWindow(url)
+      },
+    })
+  )
+})
 
 // ---------------------------------------------------------------------------
 // Messages from Shell pages

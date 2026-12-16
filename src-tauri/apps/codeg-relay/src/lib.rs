@@ -16,6 +16,7 @@ mod jwks;
 mod keyfile;
 mod limits;
 mod metrics;
+mod regions;
 mod splice;
 mod ws;
 
@@ -46,6 +47,7 @@ pub use keyfile::rotate_access_key;
 use jwks::JwksCache;
 use limits::{ip_key, ConcurrencyLimiter, IpRateLimiter, PreAuthPermit};
 use metrics::Metrics;
+use regions::RegionsCatalog;
 
 /// The relay's version (`GET /v1` → `version`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -64,6 +66,8 @@ pub enum RelayError {
     PublicUrl(String),
     #[error("invalid JWKS URL {0}")]
     JwksUrl(String),
+    #[error("invalid region catalog URL {0}")]
+    RegionsUrl(String),
     #[error("--issuer must not be empty")]
     Issuer,
     #[error("--data-dir is required to store the access key (or set CODEG_RELAY_ACCESS_KEY)")]
@@ -155,6 +159,8 @@ pub struct Relay {
     live: Arc<AtomicUsize>,
     pub(crate) metrics_separate: bool,
     new_access_link: Mutex<Option<String>>,
+    /// The region catalog served at `/__relay/regions` (SpaceRing relays).
+    pub(crate) regions: Option<RegionsCatalog>,
 }
 
 impl std::fmt::Debug for Relay {
@@ -209,7 +215,7 @@ impl Relay {
                     Some(url) if !url.is_empty() => url.to_owned(),
                     _ => format!("{}{SRN_JWKS_PATH}", issuer.trim_end_matches('/')),
                 };
-                config::check_fetch_url(&url)?;
+                config::check_fetch_url(&url).map_err(RelayError::JwksUrl)?;
                 Auth::Srn {
                     issuer,
                     jwks: Box::new(JwksCache::new(
@@ -219,6 +225,13 @@ impl Relay {
                     )?),
                 }
             }
+        };
+        let regions = match config.regions_url.as_deref().map(str::trim) {
+            Some(url) if !url.is_empty() => {
+                config::check_fetch_url(url).map_err(RelayError::RegionsUrl)?;
+                Some(RegionsCatalog::new(url.to_owned(), config.regions_rules)?)
+            }
+            _ => None,
         };
         let tuning = config.tuning;
         Ok(Arc::new(Relay {
@@ -240,6 +253,7 @@ impl Relay {
             live: Arc::new(AtomicUsize::new(0)),
             metrics_separate: config.metrics_listen.is_some(),
             new_access_link: Mutex::new(new_access_link),
+            regions,
             tuning,
         }))
     }
@@ -353,9 +367,18 @@ impl Relay {
     }
 
     /// Starts the background work: the JWKS prefetch (SRN) or the
-    /// `relay.json` watch (access key from the file).
+    /// `relay.json` watch (access key from the file), and the region
+    /// catalog refresh when configured.
     fn spawn_background(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
         let mut tasks = Vec::new();
+        if self.regions.is_some() {
+            let relay = Arc::clone(self);
+            tasks.push(tokio::spawn(async move {
+                if let Some(regions) = &relay.regions {
+                    regions.run(relay.tuning.regions_refresh).await;
+                }
+            }));
+        }
         match &self.auth {
             Auth::Srn { .. } => {
                 let relay = Arc::clone(self);

@@ -5,8 +5,9 @@
 
 use codeg_relay_proto::{
     decode_frame, encode_frame, hkdf_sha256, host_id_from_pk, normalize_origin, sas_code,
-    verify_pop, verify_register, verify_relay_token, x25519_public_key, Flags, Frame, HostIdentity,
-    Jwks, NoiseInitiator, NoiseResponder, NoiseTransport, Op, PairingLink, RelayClaims,
+    verify_noise_binding, verify_pop, verify_register, verify_relay_token, x25519_public_key,
+    Flags, Frame, HostIdentity, Jwks, NoiseInitiator, NoiseResponder, NoiseTransport, Op,
+    PairingLink, RelayClaims,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -31,6 +32,11 @@ struct Vectors {
     frame: Vec<FrameVector>,
     pop: Vec<PopVector>,
     register: Vec<RegisterVector>,
+    /// Defaulted so the other sections still run against a vectors file
+    /// generated before this section existed; `noise_binding_vectors` then
+    /// fails on its own.
+    #[serde(default)]
+    noise_binding: Vec<NoiseBindingVector>,
     pairing_link: Vec<PairingLinkVector>,
     jws: Vec<JwsVector>,
     noise: Vec<NoiseVector>,
@@ -91,6 +97,14 @@ struct RegisterVector {
     srn: Value,
     host_id: String,
     ts: i64,
+    sig: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoiseBindingVector {
+    ed25519_seed: String,
+    host_noise_pk: String,
     sig: String,
 }
 
@@ -249,6 +263,23 @@ fn register_vectors() {
             srn,
             &v.host_id,
             v.ts,
+            &sig
+        ));
+    }
+}
+
+#[test]
+fn noise_binding_vectors() {
+    let vectors = load().noise_binding;
+    assert!(!vectors.is_empty(), "noiseBinding section missing");
+    for v in vectors {
+        let identity = HostIdentity::from_parts(unhex32(&v.ed25519_seed), [0u8; 32]).unwrap();
+        let noise_pk = unhex32(&v.host_noise_pk);
+        let sig = identity.sign_noise_binding(&noise_pk);
+        assert_eq!(hex::encode(sig), v.sig);
+        assert!(verify_noise_binding(
+            &identity.ed25519_pk(),
+            &noise_pk,
             &sig
         ));
     }

@@ -306,34 +306,6 @@ async fn refresh_for_another_host_closes_4401() {
     expect_error(&mut host.ws, "bad_token", close::BAD_CREDENTIAL).await;
 }
 
-/// Waits until the relay counts `n` Hosts online.
-async fn wait_hosts_online(relay: &LocalRelay, n: usize) {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("client");
-    let want = format!("codeg_relay_hosts_online {n}\n");
-    let deadline = tokio::time::Instant::now() + STEP;
-    loop {
-        let text = client
-            .get(relay.http_url("/metrics"))
-            .send()
-            .await
-            .expect("metrics")
-            .text()
-            .await
-            .expect("body");
-        if text.contains(&want) {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "never {n} hosts online: {text}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 #[tokio::test]
 async fn refresh_below_online_hosts_closes_4413() {
     let server = jwks_server(vec![jwk("k1", 1)]).await;
@@ -455,4 +427,101 @@ async fn no_jwks_means_no_new_logins() {
     let id = identity();
     let mut ws = refused(&relay, &id, srn(token(&claims(&id.host_id(), "1")))).await;
     expect_error(&mut ws, "unavailable", 1013).await;
+}
+
+#[tokio::test]
+async fn six_hour_tokens_are_the_longest_accepted() {
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let relay = start(srn_config(server.url())).await;
+    let id = identity();
+    let mut six_hours = claims(&id.host_id(), "6");
+    six_hours.exp = six_hours.iat + codeg_relay_proto::TOKEN_MAX_LIFETIME_SECS;
+    let host = login_as(&relay, id, srn(token(&six_hours))).await;
+    match host.ready {
+        RelayToHost::Ready { expires_at, .. } => assert_eq!(expires_at, Some(six_hours.exp)),
+        other => panic!("expected ready, got {other:?}"),
+    }
+
+    let id = identity();
+    let mut longer = claims(&id.host_id(), "6");
+    longer.exp = longer.iat + codeg_relay_proto::TOKEN_MAX_LIFETIME_SECS + 1;
+    let mut ws = refused(&relay, &id, srn(token(&longer))).await;
+    expect_error(&mut ws, "bad_token", close::BAD_CREDENTIAL).await;
+}
+
+#[tokio::test]
+async fn kept_connections_never_outlast_the_token() {
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let mut config = srn_config(server.url());
+    // Far longer than the test may take: only the token can end the grace.
+    config.tuning.host_grace = Duration::from_secs(120);
+    let relay = start(config).await;
+    let id = identity();
+    let mut short = claims(&id.host_id(), "8");
+    short.exp = unix_now() + 3;
+    let mut host = login_cont(&relay, id, srn(token(&short)), Some(cont_key(1))).await;
+    let (mut device, mut data, _conn_id) = splice_pairing(&relay, &mut host).await;
+    let started = std::time::Instant::now();
+    drop(host.ws);
+    expect_close(&mut device, close::GOING_AWAY).await;
+    expect_close(&mut data, close::GOING_AWAY).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn token_expiry_closes_connections_at_once() {
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let mut config = srn_config(server.url());
+    config.tuning.token_expiry_grace_secs = 0;
+    config.tuning.host_grace = Duration::from_secs(120);
+    let relay = start(config).await;
+    let id = identity();
+    let mut short = claims(&id.host_id(), "8");
+    short.exp = unix_now() + 2;
+    let mut host = login_cont(&relay, id, srn(token(&short)), Some(cont_key(1))).await;
+    let (mut device, mut data, _conn_id) = splice_pairing(&relay, &mut host).await;
+    expect_error(&mut host.ws, "token_expired", close::BAD_CREDENTIAL).await;
+    expect_close(&mut device, close::GOING_AWAY).await;
+    expect_close(&mut data, close::GOING_AWAY).await;
+}
+
+#[tokio::test]
+async fn lowered_limits_close_connections_at_once() {
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let mut config = srn_config(server.url());
+    config.tuning.host_grace = Duration::from_secs(120);
+    let relay = start(config).await;
+    let id = identity();
+    let host_id = id.host_id();
+    let mut host = login_cont(
+        &relay,
+        id,
+        srn(token(&claims(&host_id, "9"))),
+        Some(cont_key(1)),
+    )
+    .await;
+    let entry = |n: u8| DeviceEntry {
+        tag: format!("tag{n}"),
+        token_hash: codeg_relay_proto::token_hash(&[n; 32]),
+    };
+    host.sync_devices(1, vec![entry(1), entry(2), entry(3)])
+        .await;
+    let (mut device, mut data, _conn_id) = splice_pairing(&relay, &mut host).await;
+    let mut fewer = claims(&host_id, "9");
+    fewer.lim.devices = 2;
+    fewer.jti = "fewer".into();
+    send(
+        &mut host.ws,
+        &HostToRelay::AuthRefresh {
+            token: token(&fewer),
+        },
+    )
+    .await;
+    expect_error(&mut host.ws, "device_limit", close::OVER_LIMIT).await;
+    expect_close(&mut device, close::GOING_AWAY).await;
+    expect_close(&mut data, close::GOING_AWAY).await;
 }

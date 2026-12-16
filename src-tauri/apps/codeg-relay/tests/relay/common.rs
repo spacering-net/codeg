@@ -181,6 +181,18 @@ pub async fn start_login(
     sign_origin: &str,
     cred: Credential,
 ) -> Ws {
+    start_login_cont(relay, identity, signer, sign_origin, cred, None).await
+}
+
+/// [`start_login`] with the `auth` frame's continuation key.
+pub async fn start_login_cont(
+    relay: &LocalRelay,
+    identity: &HostIdentity,
+    signer: &HostIdentity,
+    sign_origin: &str,
+    cred: Credential,
+    cont: Option<String>,
+) -> Ws {
     let mut ws = connect(relay, "/v1/host").await;
     send(
         &mut ws,
@@ -203,6 +215,7 @@ pub async fn start_login(
         &HostToRelay::Auth {
             sig: b64u_encode(sig),
             cred,
+            cont,
         },
     )
     .await;
@@ -248,6 +261,14 @@ impl Host {
         self.sync().await;
     }
 
+    /// Syncs an empty device list and expects it accepted.
+    pub async fn first_sync(&mut self) {
+        match self.sync_devices(0, Vec::new()).await {
+            RelayToHost::DevicesSynced { rev: 0 } => {}
+            other => panic!("expected devices.synced, got {other:?}"),
+        }
+    }
+
     pub async fn sync_devices(&mut self, rev: u64, devices: Vec<DeviceEntry>) -> RelayToHost {
         send(&mut self.ws, &HostToRelay::DevicesSync { rev, devices }).await;
         recv_relay(&mut self.ws).await
@@ -285,10 +306,21 @@ pub struct ConnOpen {
     pub tag: Option<String>,
 }
 
-/// Logs in with `identity` and expects `ready`.
-pub async fn login_as(relay: &LocalRelay, identity: HostIdentity, cred: Credential) -> Host {
+/// A continuation key as the `auth` frame carries it.
+pub fn cont_key(n: u8) -> String {
+    b64u_encode([n; 32])
+}
+
+/// Logs in with `identity` and expects `ready`; no `devices.sync` yet, so
+/// Devices still hear that the Host is offline.
+pub async fn login_unsynced(
+    relay: &LocalRelay,
+    identity: HostIdentity,
+    cred: Credential,
+    cont: Option<String>,
+) -> Host {
     let origin = relay.origin().to_owned();
-    let mut ws = start_login(relay, &identity, &identity, &origin, cred).await;
+    let mut ws = start_login_cont(relay, &identity, &identity, &origin, cred, cont).await;
     let ready = recv_relay(&mut ws).await;
     let host_id = identity.host_id();
     match &ready {
@@ -302,6 +334,24 @@ pub async fn login_as(relay: &LocalRelay, identity: HostIdentity, cred: Credenti
         ready,
         ping_n: 0,
     }
+}
+
+/// Logs in with `identity`, expects `ready` and syncs an empty device list
+/// (what a Host does right after `ready`).
+pub async fn login_as(relay: &LocalRelay, identity: HostIdentity, cred: Credential) -> Host {
+    login_cont(relay, identity, cred, None).await
+}
+
+/// [`login_as`] with a continuation key.
+pub async fn login_cont(
+    relay: &LocalRelay,
+    identity: HostIdentity,
+    cred: Credential,
+    cont: Option<String>,
+) -> Host {
+    let mut host = login_unsynced(relay, identity, cred, cont).await;
+    host.first_sync().await;
+    host
 }
 
 /// A fresh Host logged in with the relay's access key.
@@ -356,6 +406,34 @@ pub async fn splice_pairing(relay: &LocalRelay, host: &mut Host) -> (Ws, Ws, Str
     let data = open_data(relay, &open.conn_id, &open.ticket).await;
     expect_accepted(&mut device, &open.conn_id).await;
     (device, data, open.conn_id)
+}
+
+/// Waits until the relay counts `n` Hosts online.
+pub async fn wait_hosts_online(relay: &LocalRelay, n: usize) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+    let want = format!("codeg_relay_hosts_online {n}\n");
+    let deadline = tokio::time::Instant::now() + STEP;
+    loop {
+        let text = client
+            .get(relay.http_url("/metrics"))
+            .send()
+            .await
+            .expect("metrics")
+            .text()
+            .await
+            .expect("body");
+        if text.contains(&want) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never {n} hosts online: {text}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Closes a client socket cleanly.

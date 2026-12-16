@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { RelayLinkStatus, RelayStatus } from "@/lib/remote-access/types"
+import { srnRegionStatus } from "@/lib/remote-access/testing"
 
 import {
   isLoopbackAddress,
@@ -41,6 +42,7 @@ function relay(overrides: Partial<RelayStatus> = {}): RelayStatus {
     maxOwnRelays: 5,
     onlineDevices: 0,
     pairing: null,
+    srnRegion: srnRegionStatus(),
     ...overrides,
   }
 }

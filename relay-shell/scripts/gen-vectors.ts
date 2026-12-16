@@ -34,9 +34,11 @@ import {
   sasCode,
   sha256,
   signJws,
+  signNoiseBinding,
   signPop,
   signRegister,
   utf8Encode,
+  verifyNoiseBinding,
   verifyPop,
   verifyRelayToken,
   x25519FromPrivate,
@@ -71,6 +73,7 @@ interface Inputs {
   }[]
   pop: { ed25519Seed: string; origin: string; nonce: string }[]
   register: { ed25519Seed: string; srn: string; ts: number }[]
+  noiseBinding: { ed25519Seed: string; hostNoiseStaticPriv: string }[]
   pairingLink: {
     shellOrigin: string
     hostEd25519Seed: string
@@ -255,6 +258,26 @@ async function genRegister(inputs: Inputs) {
   return out
 }
 
+/** msg2 `noiseSig`: the Host identity signs its Noise static key. */
+async function genNoiseBinding(inputs: Inputs) {
+  const out = []
+  for (const c of inputs.noiseBinding) {
+    const key = await ed25519FromSeed(hexDecode(c.ed25519Seed))
+    const noise = await x25519FromPrivate(hexDecode(c.hostNoiseStaticPriv))
+    const sig = await signNoiseBinding(key.privateKey, noise.publicKey)
+    check(
+      await verifyNoiseBinding(key.publicKey, noise.publicKey, sig),
+      "noise binding verify"
+    )
+    out.push({
+      ed25519Seed: c.ed25519Seed,
+      hostNoisePk: hexEncode(noise.publicKey),
+      sig: hexEncode(sig),
+    })
+  }
+  return out
+}
+
 async function genPairingLink(inputs: Inputs) {
   const out = []
   for (const c of inputs.pairingLink) {
@@ -433,6 +456,7 @@ async function main(): Promise<void> {
     frame: genFrame(inputs),
     pop: await genPop(inputs),
     register: await genRegister(inputs),
+    noiseBinding: await genNoiseBinding(inputs),
     pairingLink: await genPairingLink(inputs),
     jws: await genJws(inputs),
     noise: await genNoise(inputs),

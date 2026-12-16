@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use codeg_relay_proto::{
     generate_x25519_private_key, prologue, x25519_public_key, Ctrl, Flags, Frame, HttpOpen,
     NoiseInitiator, NoiseResponder, NoiseTransport, Op, RespOpen, WsAccept, WsClose, WsOpen,
@@ -31,9 +31,11 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_util::sync::CancellationToken;
 
 use super::state::{Consumed, HttpIn, Pick, State, StreamKind};
-use super::{spawn_with_config, Tunnel, TunnelConfig, TunnelOptions, DATA_CHUNK};
+use super::{spawn_with_config, RelayDeviceId, Tunnel, TunnelConfig, TunnelOptions, DATA_CHUNK};
 
 const TOKEN: &str = "internal-test-token";
+/// The paired device the test tunnels serve.
+const DEVICE: i32 = 42;
 const BIG: usize = 1024 * 1024 + 123;
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -43,6 +45,7 @@ fn router() -> Router {
     Router::new()
         .route("/api/hello", get(hello))
         .route("/api/headers", get(echo_headers))
+        .route("/api/device", get(device_id))
         .route("/api/echo", post(echo_body))
         .route("/api/big", get(big))
         .route("/api/empty", get(|| async { StatusCode::NO_CONTENT }))
@@ -108,6 +111,14 @@ async fn echo_headers(headers: HeaderMap) -> Json<HashMap<String, String>> {
     )
 }
 
+/// The device the bridge says the request is from, or `none`.
+async fn device_id(device: Option<Extension<RelayDeviceId>>) -> String {
+    match device {
+        Some(Extension(RelayDeviceId(id))) => id.to_string(),
+        None => "none".to_owned(),
+    }
+}
+
 async fn echo_body(body: Bytes) -> Vec<u8> {
     body.to_vec()
 }
@@ -116,15 +127,22 @@ async fn big() -> Vec<u8> {
     (0..BIG).map(|i| (i % 251) as u8).collect()
 }
 
-/// Echoes text and binary messages; "close-me" makes it close with 4001.
-async fn ws_echo(upgrade: WebSocketUpgrade) -> Response {
+/// Echoes text and binary messages; "close-me" makes it close with 4001,
+/// "whoami" answers with the device the upgrade request carried.
+async fn ws_echo(device: Option<Extension<RelayDeviceId>>, upgrade: WebSocketUpgrade) -> Response {
+    let device = device.map(|Extension(RelayDeviceId(id))| id);
     upgrade
         .protocols(["codeg-events"])
-        .on_upgrade(|mut socket: WebSocket| async move {
+        .on_upgrade(move |mut socket: WebSocket| async move {
             while let Some(Ok(message)) = socket.recv().await {
                 let close_me =
                     matches!(&message, RouterMessage::Text(text) if text.as_str() == "close-me");
-                let reply = if close_me {
+                let whoami =
+                    matches!(&message, RouterMessage::Text(text) if text.as_str() == "whoami");
+                let reply = if whoami {
+                    let id = device.map_or_else(|| "none".to_owned(), |id| id.to_string());
+                    RouterMessage::Text(id.into())
+                } else if close_me {
                     RouterMessage::Close(Some(RouterCloseFrame {
                         code: 4001,
                         reason: "bye".into(),
@@ -388,7 +406,7 @@ async fn start_with_buffer(config: TunnelConfig, ready: bool, buffer: usize) -> 
         config,
     );
     if ready {
-        tunnel.set_ready(router(), TOKEN.to_owned());
+        tunnel.set_ready(router(), TOKEN.to_owned(), DEVICE);
     }
     Harness {
         tunnel,
@@ -482,6 +500,33 @@ async fn request_headers_are_filtered_and_the_bridge_authenticates() {
     );
     assert!(!seen.contains_key("cookie"));
     assert!(!seen.contains_key("x-forwarded-for"));
+}
+
+#[tokio::test]
+async fn every_request_carries_the_tunnels_device() {
+    let mut t = start(TunnelConfig::default(), true).await;
+    // A header cannot claim another device: only the bridge sets it.
+    t.device
+        .http(
+            1,
+            "GET",
+            "/api/device",
+            &[("X-Codeg-Relay-Device", "7")],
+            None,
+        )
+        .await;
+    let (head, body) = t.device.response(1).await;
+    assert_eq!(head.status, 200);
+    assert_eq!(body, DEVICE.to_string().as_bytes());
+
+    // The WebSocket upgrade carries it too.
+    t.device.open_events(3).await;
+    t.device
+        .send(Frame::data(3, Flags::FIN, b"whoami".to_vec()))
+        .await;
+    let answer = t.device.frame().await;
+    assert_eq!((answer.op, answer.stream), (Op::Data, 3));
+    assert_eq!(answer.payload, DEVICE.to_string().as_bytes());
 }
 
 #[tokio::test]
@@ -1065,6 +1110,62 @@ async fn silence_closes_the_tunnel_and_pongs_keep_it_open() {
     assert_eq!(t.device.close_code().await, 4408);
     assert!(t.device.pings >= 1);
     assert_eq!(t.tunnel.closed().await.code, 4408);
+}
+
+#[tokio::test]
+async fn every_ping_is_answered_at_once() {
+    // Before ready too.
+    let mut t = start(TunnelConfig::default(), false).await;
+    for n in 0..3u64 {
+        t.device.send(Frame::ping(n.to_be_bytes())).await;
+        let pong = t.device.frame().await;
+        assert_eq!(pong.op, Op::Pong);
+        assert_eq!(pong.ping_data().unwrap(), n.to_be_bytes());
+    }
+
+    // Ahead of response data waiting for the window.
+    let mut t = start(TunnelConfig::default(), true).await;
+    t.device.http(1, "GET", "/api/big", &[], None).await;
+    let head = t.device.frame().await;
+    assert_eq!(head.op, Op::RespOpen);
+    let mut received = 0;
+    while received <= STREAM_WINDOW as usize - DATA_CHUNK {
+        let frame = t.device.frame().await;
+        assert_eq!((frame.op, frame.stream), (Op::Data, 1));
+        received += frame.payload.len();
+    }
+    t.device.send(Frame::ping(7u64.to_be_bytes())).await;
+    let pong = tokio::time::timeout(Duration::from_secs(1), t.device.frame())
+        .await
+        .expect("the PONG came at once");
+    assert_eq!(pong.op, Op::Pong);
+    assert_eq!(pong.ping_data().unwrap(), 7u64.to_be_bytes());
+}
+
+#[tokio::test]
+async fn presence_before_ready_closes_with_4400() {
+    let mut t = start(TunnelConfig::default(), false).await;
+    t.device
+        .send(Frame::ctrl(&Ctrl::Presence { visible: true }).unwrap())
+        .await;
+    assert_eq!(t.device.close_code().await, 4400);
+    assert!(!t.tunnel.visible());
+}
+
+#[tokio::test]
+async fn presence_after_ready_is_tracked() {
+    let mut t = start(TunnelConfig::default(), true).await;
+    assert!(!t.tunnel.visible());
+    for visible in [true, false, true] {
+        let presence = Ctrl::Presence { visible };
+        t.device.send(Frame::ctrl(&presence).unwrap()).await;
+        let forwarded = tokio::time::timeout(WAIT, t.ctrl.recv()).await.unwrap();
+        assert_eq!(forwarded, Some(presence));
+        assert_eq!(t.tunnel.visible(), visible);
+    }
+    // The tunnel goes on.
+    t.device.http(1, "GET", "/api/hello", &[], None).await;
+    assert_eq!(t.device.response(1).await.0.status, 200);
 }
 
 #[tokio::test]

@@ -13,12 +13,16 @@
 //! (`web::runtime::build_relay_router`), authenticated by an in-process
 //! token. [`Tunnel::set_ready`] takes that same token: the bridge puts it in
 //! the `Authorization: Bearer` header of every request and WebSocket upgrade
-//! it makes, after dropping whatever the Device sent.
+//! it makes, after dropping whatever the Device sent. It also takes the
+//! paired device's id, which every request carries as the
+//! [`RelayDeviceId`] extension: request extensions never cross the tunnel,
+//! so a Device cannot claim another device's id.
 
 mod http;
 mod state;
 mod ws;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ::http::HeaderValue;
@@ -53,6 +57,12 @@ const ABNORMAL: u16 = 1006;
 /// stream window of response data queued on the Host, so this bounds what a
 /// tunnel buffers; a stream opened beyond it is refused, not the tunnel.
 const MAX_STREAMS: usize = 128;
+
+/// The paired device a tunnel request came from (`relay_device.id`). The
+/// bridge inserts it into every request it hands the app router; handlers
+/// that serve only relay devices read `Option<Extension<RelayDeviceId>>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayDeviceId(pub i32);
 
 /// Who the tunnel is for, used in logs.
 #[derive(Debug, Clone)]
@@ -105,11 +115,12 @@ impl Default for TunnelConfig {
     }
 }
 
-/// What `set_ready` enables: the router and the header that authenticates
-/// every request to it.
+/// What `set_ready` enables: the router, the header that authenticates
+/// every request to it, and the device every request is from.
 struct ReadyApp {
     router: axum::Router,
     bearer: HeaderValue,
+    device: RelayDeviceId,
 }
 
 struct Inner {
@@ -125,6 +136,8 @@ struct Inner {
     /// CTRL from the Device; dropped when the tunnel ends.
     ctrl_tx: Mutex<Option<mpsc::UnboundedSender<Ctrl>>>,
     app: OnceLock<ReadyApp>,
+    /// The last `presence{visible}` the Device sent after ready.
+    visible: AtomicBool,
     closed_tx: watch::Sender<Option<TunnelClosed>>,
 }
 
@@ -138,7 +151,8 @@ impl Tunnel {
     /// [`Tunnel::set_ready`] only the transport frames (PING, PONG, CREDIT,
     /// REKEY) and CTRL are handled; any `HTTP_OPEN`/`WS_OPEN` closes the
     /// tunnel with 4400. The receiver yields the CTRL messages the Device
-    /// sends (`bye`) and ends with the tunnel. Needs a Tokio runtime.
+    /// sends (`bye`, and `presence` after ready) and ends with the tunnel.
+    /// Needs a Tokio runtime.
     pub fn spawn<S>(
         socket: S,
         transport: NoiseTransport,
@@ -168,9 +182,10 @@ impl Tunnel {
 
     /// Enables streams: from now on `HTTP_OPEN` and `WS_OPEN` go to `app`,
     /// each request carrying `Authorization: Bearer <internal_token>` — pass
-    /// the token `app` was built with (`build_relay_router`). Call it before
-    /// sending `ready`. Only the first call counts.
-    pub fn set_ready(&self, app: axum::Router, internal_token: String) {
+    /// the token `app` was built with (`build_relay_router`) — and the
+    /// extension `RelayDeviceId(device_id)`. Also lets `presence` in. Call
+    /// it before sending `ready`. Only the first call counts. Non-blocking.
+    pub fn set_ready(&self, app: axum::Router, internal_token: String, device_id: i32) {
         let mut bearer =
             HeaderValue::from_str(&format!("Bearer {internal_token}")).unwrap_or_else(|_| {
                 // Such a token can never authenticate; every request then
@@ -185,6 +200,7 @@ impl Tunnel {
             .set(ReadyApp {
                 router: app,
                 bearer,
+                device: RelayDeviceId(device_id),
             })
             .is_err()
         {
@@ -193,6 +209,12 @@ impl Tunnel {
                 self.inner.opts.conn_id
             );
         }
+    }
+
+    /// Whether the Device's page is visible: the last `presence{visible}` it
+    /// sent after ready; `false` before.
+    pub fn visible(&self) -> bool {
+        self.inner.visible.load(Ordering::SeqCst)
     }
 
     /// Closes the tunnel with `code`. When `reason` is one of the Host's
@@ -279,6 +301,7 @@ where
         cancel: CancellationToken::new(),
         ctrl_tx: Mutex::new(Some(ctrl_tx)),
         app: OnceLock::new(),
+        visible: AtomicBool::new(false),
         closed_tx,
     });
     tracing::debug!(
@@ -491,16 +514,21 @@ impl Inner {
     }
 
     fn on_ctrl(&self, frame: &Frame) -> Result<(), Fail> {
-        match frame.parse_ctrl() {
-            Ok(message @ Ctrl::Bye { .. }) => {
-                if let Some(tx) = lock(&self.ctrl_tx).as_ref() {
-                    let _ = tx.send(message);
-                }
-                Ok(())
+        let message = frame
+            .parse_ctrl()
+            .map_err(|_| Fail::protocol("malformed CTRL"))?;
+        match message {
+            Ctrl::Bye { .. } => {}
+            // Sent after the Host's `ready`, which follows `set_ready`.
+            Ctrl::Presence { visible } if self.app.get().is_some() => {
+                self.visible.store(visible, Ordering::SeqCst);
             }
-            Ok(_) => Err(Fail::protocol("a CTRL message the device may not send")),
-            Err(_) => Err(Fail::protocol("malformed CTRL")),
+            _ => return Err(Fail::protocol("a CTRL message the device may not send")),
         }
+        if let Some(tx) = lock(&self.ctrl_tx).as_ref() {
+            let _ = tx.send(message);
+        }
+        Ok(())
     }
 
     fn open_http(self: &Arc<Self>, frame: Frame) -> Result<(), Fail> {
@@ -513,7 +541,7 @@ impl Inner {
             .map_err(|_| Fail::protocol("malformed HTTP_OPEN"))?;
         let id = frame.stream;
         let has_body = !frame.flags.is_fin();
-        let prepared = http::prepare(&open, has_body, &app.bearer);
+        let prepared = http::prepare(&open, has_body, &app.bearer, app.device);
         let (body_tx, body_rx) = if has_body && prepared.is_ok() {
             let (tx, rx) = mpsc::unbounded_channel();
             (Some(tx), Some(rx))
@@ -567,7 +595,10 @@ impl Inner {
             self.clone(),
             id,
             open,
-            app.router.clone(),
+            ws::DeviceRouter {
+                router: app.router.clone(),
+                device: app.device,
+            },
             app.bearer.clone(),
             self.config.max_ws_message,
             cancel,

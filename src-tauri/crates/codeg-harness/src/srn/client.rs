@@ -3,22 +3,31 @@
 //! Four requests: create a login request, exchange its code, read the account
 //! (`/me`), end the connection (`logout`) — and, for a signed-in Codeg, the
 //! two relay requests (`relay/hosts`, `relay/token`; `relay.rs` reads their
-//! failures). The rules, on top of those of the
-//! Harness client whose pieces this shares (`harness/client.rs`: the user's
-//! proxy, rebuilt when it changes; the `User-Agent`; the connect timeout):
+//! failures), plus the relay region config (`relay/regions`,
+//! [`fetch_relay_regions`]), which needs no sign-in. The rules, on top of
+//! those of the Harness client whose pieces this shares (`harness/client.rs`:
+//! the user's proxy, rebuilt when it changes; the `User-Agent`; the connect
+//! timeout):
 //!
 //! - **One origin, over HTTPS.** Every address is the build's SpaceRing origin
 //!   (`harness::origin`) plus a path written here. A release build's origin is
 //!   always `https://spacering.net`; only a development build pointed at a
 //!   loopback dev server speaks plain HTTP, the one exception the origin rule
-//!   allows.
+//!   allows. The three relay requests are the exception to "one origin": they
+//!   may go to a relay region's own entry first (an origin the region config
+//!   names, which only forwards `/api/client/v1/relay/*` to SpaceRing, for
+//!   networks where the main site is hard to reach), and to the next origin
+//!   of their list only when one does not answer at all or answers 5xx
+//!   ([`SrnApi::relay_origins`]).
 //! - **No redirect is followed.** A request carries a code, a verifier or a
 //!   token, so a 3xx is a failure, reported as its status.
 //! - **Nothing is sent twice.** Not here, and not by reqwest either: its
 //!   default retry of a request an HTTP/2 server refused (`REFUSED_STREAM`,
 //!   `GOAWAY`) is off for this client. A caller decides; the code exchange
 //!   must never be repeated (a code presented again ends the connection it
-//!   opened).
+//!   opened). A relay request moving on to its next origin is the one
+//!   deliberate resend: registering is idempotent, and a token asked for
+//!   twice only means two tokens.
 //! - **Bounded.** A deadline per request, and at most [`MAX_ANSWER_BYTES`] of
 //!   any answer.
 //! - **No cookies**, and `Cache-Control: no-store` on every request.
@@ -44,7 +53,7 @@ use super::error::SrnError;
 use super::pkce::{AccessToken, AuthCode, FlowSecret, RequestId};
 use super::relay::{
     RelayLimits, RelayRegisterRequest, RelayRegisterResponse, RelayRegisterStatus,
-    RelayTokenResponse, SrnRelay,
+    RelayTokenResponse,
 };
 use crate::harness::client as http;
 use crate::harness::origin::Origin;
@@ -68,12 +77,17 @@ pub const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 /// "offline" shows as such.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// One attempt at the relay region config: it is small, and a refresh that
+/// cannot get it keeps the config it has.
+pub const REGIONS_TIMEOUT: Duration = Duration::from_secs(5);
+
 const LOGIN_REQUESTS: &str = "/api/client/v1/login-requests";
 const TOKEN: &str = "/api/client/v1/token";
 const ME: &str = "/api/client/v1/me";
 const LOGOUT: &str = "/api/client/v1/logout";
 const RELAY_HOSTS: &str = "/api/client/v1/relay/hosts";
 const RELAY_TOKEN: &str = "/api/client/v1/relay/token";
+const RELAY_REGIONS: &str = "/api/client/v1/relay/regions";
 
 /// Where SpaceRing serves its account pictures.
 const AVATAR_PREFIX: &str = "/api/avatars/";
@@ -376,13 +390,28 @@ impl SrnApi {
         }
     }
 
+    /// Where a relay request goes, in order: the selected region's entry
+    /// (`region`), then this API's own origin when it is another one.
+    pub fn relay_origins(&self, region: Option<&Origin>) -> Vec<Origin> {
+        let mut origins = Vec::with_capacity(2);
+        if let Some(region) = region {
+            origins.push(region.clone());
+        }
+        if !origins.contains(&self.origin) {
+            origins.push(self.origin.clone());
+        }
+        origins
+    }
+
     /// `POST /api/client/v1/relay/hosts`: registers this Codeg as a relay
-    /// host of the account `token` belongs to. Never repeated here.
+    /// host of the account `token` belongs to, through `region`'s entry
+    /// first ([`Self::relay_origins`]). Never repeated at the same origin.
     #[codeg_macros::boxed_async]
     pub async fn relay_register(
         &self,
         token: &AccessToken,
         request: &RelayRegisterRequest,
+        region: Option<&Origin>,
     ) -> Result<RelayRegisterResponse, SrnError> {
         let body = json!({
             "host_id": request.host_id,
@@ -392,7 +421,13 @@ impl SrnApi {
             "sig": request.sig,
         });
         let answer = self
-            .call(Method::POST, RELAY_HOSTS, Some(token), Some(&body))
+            .call_first(
+                &self.relay_origins(region),
+                Method::POST,
+                RELAY_HOSTS,
+                Some(token),
+                Some(&body),
+            )
             .await?;
         #[derive(Deserialize)]
         struct Wire {
@@ -412,16 +447,24 @@ impl SrnApi {
     }
 
     /// `POST /api/client/v1/relay/token`: a relay token for a host this
-    /// account registered. SpaceRing never registers one here.
+    /// account registered, through `region`'s entry first
+    /// ([`Self::relay_origins`]). SpaceRing never registers one here.
     #[codeg_macros::boxed_async]
     pub async fn relay_token(
         &self,
         token: &AccessToken,
         host_id: &str,
+        region: Option<&Origin>,
     ) -> Result<RelayTokenResponse, SrnError> {
         let body = json!({ "host_id": host_id });
         let answer = self
-            .call(Method::POST, RELAY_TOKEN, Some(token), Some(&body))
+            .call_first(
+                &self.relay_origins(region),
+                Method::POST,
+                RELAY_TOKEN,
+                Some(token),
+                Some(&body),
+            )
             .await?;
         #[derive(Deserialize)]
         struct Wire {
@@ -429,8 +472,10 @@ impl SrnApi {
             expires_at: serde_json::Value,
             tier: String,
             limits: RelayLimits,
-            #[serde(default)]
-            relays: Vec<SrnRelay>,
+            // The protocol spells it `regionsRev`; the snake-case spelling of
+            // the answer's other fields is read as well.
+            #[serde(default, rename = "regionsRev", alias = "regions_rev")]
+            regions_rev: serde_json::Value,
         }
         let wire: Wire = success(answer, true)?;
         if !is_compact_jws(&wire.token) {
@@ -444,16 +489,9 @@ impl SrnApi {
             expires_at,
             tier: clean_name(&wire.tier),
             limits: wire.limits,
-            relays: wire
-                .relays
-                .into_iter()
-                .map(|relay| SrnRelay {
-                    id: relay.id,
-                    url: relay.url,
-                    name: clean_name(&relay.name),
-                    region: relay.region.map(|region| clean_name(&region)),
-                })
-                .collect(),
+            // Only a hint that a newer region config exists: anything that is
+            // not a positive revision is no hint.
+            regions_rev: wire.regions_rev.as_u64().filter(|rev| *rev > 0),
         })
     }
 
@@ -492,13 +530,66 @@ impl SrnApi {
         bearer: Option<&AccessToken>,
         body: Option<&serde_json::Value>,
     ) -> Result<Answer, SrnError> {
+        self.call_at(&self.origin, method, path, bearer, body).await
+    }
+
+    /// The request at each of `origins` in turn, until one answers with
+    /// anything but a 5xx: no answer at all (offline, DNS, TLS, refused,
+    /// timed out) or a server error there moves on to the next; any other
+    /// answer — a refusal included — is the answer. The last origin's
+    /// outcome is the answer when none did better.
+    async fn call_first(
+        &self,
+        origins: &[Origin],
+        method: Method,
+        path: &str,
+        bearer: Option<&AccessToken>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Answer, SrnError> {
+        let mut outcome = Err(SrnError::Network("no SpaceRing address to ask".into()));
+        for (index, origin) in origins.iter().enumerate() {
+            outcome = self
+                .call_at(origin, method.clone(), path, bearer, body)
+                .await;
+            let next = match &outcome {
+                Ok(answer) => answer.status.is_server_error(),
+                Err(SrnError::Network(_)) => true,
+                Err(_) => false,
+            };
+            if !next {
+                break;
+            }
+            if index + 1 < origins.len() {
+                let reason = match &outcome {
+                    Ok(answer) => format!("HTTP {}", answer.status.as_u16()),
+                    Err(SrnError::Network(detail)) => detail.clone(),
+                    Err(error) => error.to_string(),
+                };
+                tracing::warn!(
+                    target: "codeg_lib::srn::client",
+                    origin = %origin,
+                    path,
+                    "[srn] {reason}; trying the next SpaceRing address"
+                );
+            }
+        }
+        outcome
+    }
+
+    async fn call_at(
+        &self,
+        origin: &Origin,
+        method: Method,
+        path: &str,
+        bearer: Option<&AccessToken>,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Answer, SrnError> {
         // Every path is a constant of this file, so this cannot fail; it is
         // checked all the same, as `harness::client::send` checks its own.
-        let url = self
-            .origin
+        let url = origin
             .join(path)
             .map_err(|_| SrnError::InvalidResponse("not an address on the origin"))?;
-        let client = http::account_api_client(self.origin.is_https())
+        let client = http::account_api_client(origin.is_https())
             .map_err(|error| SrnError::Network(error.to_string()))?;
         let mut builder = client
             .request(method, url)
@@ -509,7 +600,12 @@ impl SrnApi {
             // `bearer_auth` marks the header sensitive, which keeps it out of
             // the HTTP stack's own debug output.
             builder = builder.bearer_auth(token.expose());
-        } else if let Some(credentials) = &self.client_credentials {
+        } else if let Some(credentials) = self
+            .client_credentials
+            .as_ref()
+            // A client's secret only ever goes to the main site.
+            .filter(|_| *origin == self.origin)
+        {
             builder = builder.header(AUTHORIZATION, credentials.0.clone());
         }
         if let Some(body) = body {
@@ -540,6 +636,36 @@ impl SrnApi {
 /// The JSON body of a success, or why it is not one. `bearer` says the
 /// request carried a token, which makes a 401 [`SrnError::Unauthorized`].
 fn success<T: serde::de::DeserializeOwned>(answer: Answer, bearer: bool) -> Result<T, SrnError> {
+    let body = success_body(answer, bearer)?;
+    // The parser's own message can quote the answer, which holds a token for
+    // one of these requests: only a fixed description leaves here.
+    serde_json::from_slice(&body)
+        .map_err(|_| SrnError::InvalidResponse("the answer is not the JSON expected"))
+}
+
+/// `GET /api/client/v1/relay/regions` at the first of `origins` that answers
+/// (the relay requests' rule: no answer or a 5xx moves on to the next): the
+/// JSON body of the relay region config, unread — the relay runtime parses
+/// and validates it. No credentials of any kind, no redirect followed, at
+/// most `timeout` per origin and [`MAX_ANSWER_BYTES`] (64 KiB) of answer.
+#[codeg_macros::boxed_async]
+pub async fn fetch_relay_regions(
+    origins: &[Origin],
+    timeout: Duration,
+) -> Result<Vec<u8>, SrnError> {
+    let Some(first) = origins.first() else {
+        return Err(SrnError::Network("no SpaceRing address to ask".into()));
+    };
+    // A bare API: no client credentials, and no token is passed below.
+    let api = SrnApi::with_timeout(first.clone(), timeout);
+    let answer = api
+        .call_first(origins, Method::GET, RELAY_REGIONS, None, None)
+        .await?;
+    success_body(answer, false)
+}
+
+/// The body of a JSON success, or why the answer is not one.
+fn success_body(answer: Answer, bearer: bool) -> Result<Vec<u8>, SrnError> {
     let status = answer.status;
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Err(SrnError::RateLimited {
@@ -558,10 +684,7 @@ fn success<T: serde::de::DeserializeOwned>(answer: Answer, bearer: bool) -> Resu
     if answer.content_type != "application/json" {
         return Err(SrnError::InvalidResponse("the answer is not JSON"));
     }
-    // The parser's own message can quote the answer, which holds a token for
-    // one of these requests: only a fixed description leaves here.
-    serde_json::from_slice(&answer.body)
-        .map_err(|_| SrnError::InvalidResponse("the answer is not the JSON expected"))
+    Ok(answer.body)
 }
 
 /// `{ "error": "<snake_case>" }`, the shape of SpaceRing's errors — kept only
@@ -731,10 +854,202 @@ fn is_hidden(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::srn::test_support::{MockSrn, Reply};
+    use crate::srn::test_support::{relay_regions_json, MockSrn, Reply};
 
     fn origin() -> Origin {
         Origin::release()
+    }
+
+    /// A loopback origin nothing listens on: connections are refused.
+    fn dead_origin() -> Origin {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap()
+    }
+
+    fn relay_token_json(regions_rev: u64) -> serde_json::Value {
+        json!({
+            "token": "eyJhbGciOiJFZERTQSJ9.eyJoaWQiOiJ4In0.c2ln",
+            "expires_at": 1_700_000_900,
+            "tier": "free",
+            "limits": { "hosts": 2, "devices": 4, "conns": 4, "bps": 0 },
+            "regionsRev": regions_rev,
+        })
+    }
+
+    #[test]
+    fn a_relay_request_tries_the_region_entry_then_the_main_site() {
+        let api = SrnApi::new(origin());
+        let region = Origin::parse("https://cn.spacering.net").unwrap();
+        assert_eq!(api.relay_origins(Some(&region)), vec![region, origin()]);
+        // the region's entry is the main site: asked once
+        assert_eq!(api.relay_origins(Some(&origin())), vec![origin()]);
+        assert_eq!(api.relay_origins(None), vec![origin()]);
+    }
+
+    #[tokio::test]
+    async fn a_relay_request_moves_on_only_when_an_origin_fails() {
+        let main = MockSrn::start().await;
+        let region = MockSrn::start().await;
+        let api = main.api();
+        let token = AccessToken::parse(&"t".repeat(43)).unwrap();
+        main.script_relay_token(Reply::Json(relay_token_json(5)));
+        region.script_relay_token(Reply::Json(relay_token_json(7)));
+
+        // the region's entry answers: the main site is not asked
+        let issued = api
+            .relay_token(&token, "host1", Some(region.origin()))
+            .await
+            .unwrap();
+        assert_eq!(issued.regions_rev, Some(7));
+        assert_eq!(main.count(RELAY_TOKEN), 0);
+        let sent = region
+            .seen()
+            .into_iter()
+            .find(|seen| seen.path == RELAY_TOKEN)
+            .unwrap();
+        assert_eq!(
+            sent.header("authorization"),
+            Some(format!("Bearer {}", token.expose()).as_str())
+        );
+
+        // a server error there: the main site
+        region.script_relay_token(Reply::Status(502, json!({ "error": "bad_gateway" })));
+        let issued = api
+            .relay_token(&token, "host1", Some(region.origin()))
+            .await
+            .unwrap();
+        assert_eq!(issued.regions_rev, Some(5));
+        assert_eq!(region.count(RELAY_TOKEN), 2);
+        assert_eq!(main.count(RELAY_TOKEN), 1);
+
+        // a refusal is the answer: the main site is not asked
+        region.script_relay_token(Reply::Status(
+            404,
+            json!({ "error": "host_not_registered" }),
+        ));
+        assert_eq!(
+            api.relay_token(&token, "host1", Some(region.origin()))
+                .await
+                .unwrap_err(),
+            SrnError::Status {
+                status: 404,
+                error: Some("host_not_registered".into())
+            }
+        );
+        region.script_relay_token(Reply::RateLimited(9));
+        assert_eq!(
+            api.relay_token(&token, "host1", Some(region.origin()))
+                .await
+                .unwrap_err(),
+            SrnError::RateLimited { seconds: 9 }
+        );
+        // and neither is a redirect followed to it
+        region.script_relay_token(Reply::Redirect(RELAY_TOKEN.into()));
+        assert!(matches!(
+            api.relay_token(&token, "host1", Some(region.origin()))
+                .await
+                .unwrap_err(),
+            SrnError::Status { status: 302, .. }
+        ));
+        assert_eq!(main.count(RELAY_TOKEN), 1);
+
+        // no answer at all: the main site
+        let dead = dead_origin();
+        let issued = api.relay_token(&token, "host1", Some(&dead)).await.unwrap();
+        assert_eq!(issued.regions_rev, Some(5));
+        assert_eq!(main.count(RELAY_TOKEN), 2);
+
+        // the main site failing too is the answer
+        main.script_relay_token(Reply::Status(503, json!({ "error": "unavailable" })));
+        assert_eq!(
+            api.relay_token(&token, "host1", Some(&dead))
+                .await
+                .unwrap_err(),
+            SrnError::Status {
+                status: 503,
+                error: Some("unavailable".into())
+            }
+        );
+
+        // a registration goes the same way
+        region.script_relay_hosts(Reply::Status(500, json!({})));
+        main.script_relay_hosts(Reply::Json(
+            json!({ "host_id": "host1", "status": "existing" }),
+        ));
+        let request = RelayRegisterRequest {
+            host_id: "host1".into(),
+            host_pk: "A".repeat(43),
+            name: "Mac".into(),
+            ts: 1_700_000_000,
+            sig: "B".repeat(86),
+        };
+        let registered = api
+            .relay_register(&token, &request, Some(region.origin()))
+            .await
+            .unwrap();
+        assert_eq!(registered.status, RelayRegisterStatus::Existing);
+        assert_eq!(region.count(RELAY_HOSTS), 1);
+        assert_eq!(main.count(RELAY_HOSTS), 1);
+    }
+
+    #[tokio::test]
+    async fn the_region_config_is_fetched_without_credentials() {
+        let main = MockSrn::start().await;
+        let region = MockSrn::start().await;
+        let origins = [region.origin().clone(), main.origin().clone()];
+
+        region.script_relay_regions(Reply::Status(503, json!({ "error": "unavailable" })));
+        let body = fetch_relay_regions(&origins, REGIONS_TIMEOUT)
+            .await
+            .unwrap();
+        let config: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(config, relay_regions_json());
+        let seen = main.seen();
+        let sent = seen.iter().find(|seen| seen.path == RELAY_REGIONS).unwrap();
+        assert_eq!(sent.method.as_str(), "GET");
+        assert_eq!(sent.header("authorization"), None);
+        assert_eq!(sent.header("cookie"), None);
+        assert_eq!(sent.header("cache-control"), Some("no-store"));
+
+        // a refusal, a redirect, an answer too large: no next origin
+        region.script_relay_regions(Reply::Status(404, json!({ "error": "not_found" })));
+        assert!(matches!(
+            fetch_relay_regions(&origins, REGIONS_TIMEOUT).await,
+            Err(SrnError::Status { status: 404, .. })
+        ));
+        region.script_relay_regions(Reply::Redirect("/elsewhere".into()));
+        assert!(matches!(
+            fetch_relay_regions(&origins, REGIONS_TIMEOUT).await,
+            Err(SrnError::Status { status: 302, .. })
+        ));
+        region.script_relay_regions(Reply::Text(200, "application/json", "x".repeat(70_000)));
+        assert!(matches!(
+            fetch_relay_regions(&origins, REGIONS_TIMEOUT).await,
+            Err(SrnError::InvalidResponse(_))
+        ));
+        region.script_relay_regions(Reply::Text(200, "text/html", "<html>".into()));
+        assert!(matches!(
+            fetch_relay_regions(&origins, REGIONS_TIMEOUT).await,
+            Err(SrnError::InvalidResponse(_))
+        ));
+        assert_eq!(main.count(RELAY_REGIONS), 1);
+
+        // nothing answers in time: the next one
+        region.script_relay_regions(Reply::Slow(Duration::from_secs(2)));
+        let body = fetch_relay_regions(&origins, Duration::from_millis(300))
+            .await
+            .unwrap();
+        assert!(!body.is_empty());
+        assert_eq!(main.count(RELAY_REGIONS), 2);
+
+        assert!(matches!(
+            fetch_relay_regions(&[], REGIONS_TIMEOUT).await,
+            Err(SrnError::Network(_))
+        ));
     }
 
     #[test]

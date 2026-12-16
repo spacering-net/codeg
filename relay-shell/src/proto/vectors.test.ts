@@ -23,8 +23,10 @@ import {
   normalizeOrigin,
   parsePairingLink,
   sasCode,
+  signNoiseBinding,
   signPop,
   signRegister,
+  verifyNoiseBinding,
   verifyPop,
   verifyRegister,
   verifyRelayToken,
@@ -58,6 +60,7 @@ interface Vectors {
     ts: number
     sig: string
   }[]
+  noiseBinding: { ed25519Seed: string; hostNoisePk: string; sig: string }[]
   pairingLink: { link: string; payload: PairingLinkPayload }[]
   jws: {
     jwks: Jwks
@@ -115,6 +118,7 @@ describe("shared test vectors", () => {
       V.frame,
       V.pop,
       V.register,
+      V.noiseBinding,
       V.pairingLink,
       V.jws,
       V.noise,
@@ -185,6 +189,18 @@ describe("shared test vectors", () => {
       expect(hexEncode(sig)).toBe(v.sig)
       const pk = key.publicKey
       const ok = await verifyRegister(pk, v.srn, v.hostId, v.ts, sig)
+      expect(ok).toBe(true)
+    }
+  })
+
+  it("noiseBinding", async () => {
+    for (const v of V.noiseBinding) {
+      const key = await ed25519FromSeed(hexDecode(v.ed25519Seed))
+      const noisePk = hexDecode(v.hostNoisePk)
+      const sig = await signNoiseBinding(key.privateKey, noisePk)
+      expect(hexEncode(sig)).toBe(v.sig)
+      const pk = key.publicKey
+      const ok = await verifyNoiseBinding(pk, noisePk, hexDecode(v.sig))
       expect(ok).toBe(true)
     }
   })

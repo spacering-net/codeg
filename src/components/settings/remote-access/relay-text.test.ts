@@ -5,6 +5,7 @@ import type {
   RelayLinkStatus,
   RelayStatus,
 } from "@/lib/remote-access/types"
+import { srnRegionStatus } from "@/lib/remote-access/testing"
 
 import {
   deviceKind,
@@ -46,6 +47,7 @@ function status(links: RelayLinkStatus[], enabled = true): RelayStatus {
     maxOwnRelays: 5,
     onlineDevices: 0,
     pairing: null,
+    srnRegion: srnRegionStatus(),
   }
 }
 
@@ -110,6 +112,7 @@ describe("relay-text", () => {
       viaRelayId: null,
       lastRelayId: null,
       excludedFrom: [{ relayId: "srn", reason: "over_limit" }],
+      push: false,
     }
     const srn = link({ id: "srn", kind: "srn", name: "SpaceRing" })
     expect(deviceQuotaNote(device, status([srn, link()]), t)).toBe(

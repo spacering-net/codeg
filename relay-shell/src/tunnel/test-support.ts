@@ -4,15 +4,29 @@
  * speaks the protocol with the real Noise and frame code. Not part of the
  * Shell bundle (nothing outside tests imports it).
  */
-import { utf8Decode, utf8Encode } from "../proto/bytes.ts"
+import {
+  b64uEncode,
+  concatBytes,
+  hexDecode,
+  utf8Decode,
+  utf8Encode,
+} from "../proto/bytes.ts"
 import {
   ctrlFrame,
   decodeFrame,
   encodeFrame,
   Op,
+  parseCtrl,
+  type CtrlMessage,
   type Frame,
 } from "../proto/frame.ts"
-import { generateX25519, type X25519KeyPair } from "../proto/keys.ts"
+import {
+  ed25519FromSeed,
+  ed25519Sign,
+  generateX25519,
+  type Ed25519KeyPair,
+  type X25519KeyPair,
+} from "../proto/keys.ts"
 import {
   NoiseInitiator,
   noisePrologue,
@@ -28,8 +42,16 @@ export interface CloseState {
   reason: string
 }
 
-export const TEST_HOST_ID = "fvyrmqvxe2yeialcpsu7xlbs6u"
+/** The test Host's Ed25519 identity seed (RFC 8032 test 1)... */
+export const TEST_HOST_SEED =
+  "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+/** ...and the hostId it derives (see the shared `hostId` vectors). */
+export const TEST_HOST_ID = "eh7ddx5bksrgcytl7bkai36se4"
 export const TEST_CONN_ID = "uLw_sXQLXL_ccFW4K3VcVQ"
+
+export function testHostIdentity(): Promise<Ed25519KeyPair> {
+  return ed25519FromSeed(hexDecode(TEST_HOST_SEED))
+}
 
 export function sleep(ms = 0): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -399,6 +421,24 @@ export const TEST_MSG2 = {
   caps: [],
 }
 
+/**
+ * msg2 as a Host sends it: its identity key and that key's signature over
+ * `"codeg-relay/noise\n" || hostNoisePk` (built here independently of the
+ * library, so that the format itself is checked).
+ */
+export async function testMsg2(
+  hostNoisePk: Uint8Array,
+  identity?: Ed25519KeyPair
+): Promise<Record<string, unknown>> {
+  const id = identity ?? (await testHostIdentity())
+  const message = concatBytes(utf8Encode("codeg-relay/noise\n"), hostNoisePk)
+  return {
+    ...TEST_MSG2,
+    hostPk: b64uEncode(id.publicKey),
+    noiseSig: b64uEncode(await ed25519Sign(id.privateKey, message)),
+  }
+}
+
 /** Runs the responder side of the handshake on `peer`. */
 export async function hostHandshake(
   peer: HostPeer,
@@ -419,9 +459,8 @@ export async function hostHandshake(
   const m1 = await peer.rawNext()
   if (!m1) throw new Error("no msg1")
   const r1 = await responder.readMessage1(m1)
-  const r2 = await responder.writeMessage2(
-    utf8Encode(JSON.stringify(opts.msg2 ?? TEST_MSG2))
-  )
+  const msg2 = opts.msg2 ?? (await testMsg2(opts.staticKey.publicKey))
+  const r2 = await responder.writeMessage2(utf8Encode(JSON.stringify(msg2)))
   peer.sendRaw(r2.message)
   peer.transport = r2.transport
   return {
@@ -433,10 +472,12 @@ export async function hostHandshake(
 
 /**
  * A ready tunnel over a memory link, handshaken directly (no relay), with
- * the Host end returned for scripting.
+ * the Host end returned for scripting. Heartbeats are off unless `timings`
+ * turns them on. The `presence` the tunnel sends on `ready` is read (and
+ * checked) here, so the Host end starts with nothing queued.
  */
 export async function openTestTunnel(
-  timings: TunnelTimings = {}
+  timings: TunnelTimings & { visible?: boolean } = {}
 ): Promise<{ tunnel: Tunnel; host: HostPeer; device: MemoryLink }> {
   const deviceStatic = await generateX25519()
   const hostStatic = await generateX25519()
@@ -460,6 +501,7 @@ export async function openTestTunnel(
   host.transport = r2.transport
   const tunnel = new Tunnel(device, r.transport, {
     pingIntervalMs: 3_600_000,
+    visiblePingIntervalMs: 3_600_000,
     ...timings,
     hostId: TEST_HOST_ID,
     hostVersion: "0.0.0",
@@ -477,5 +519,21 @@ export async function openTestTunnel(
   const ready = await tunnel.nextControl(2000)
   if (ready.t !== "ready") throw new Error(`expected ready, got ${ready.t}`)
   tunnel.markReady(ready)
+  const presence = await nextCtrl(host)
+  const visible = timings.visible ?? true
+  if (presence.t !== "presence" || presence.visible !== visible) {
+    throw new Error(`expected presence, got ${JSON.stringify(presence)}`)
+  }
   return { tunnel, host, device }
+}
+
+/** The next frame that is a CTRL message, parsed (skips heartbeats). */
+export async function nextCtrl(
+  host: HostPeer,
+  timeoutMs = 2000
+): Promise<CtrlMessage> {
+  for (;;) {
+    const frame = await host.next(timeoutMs)
+    if (frame.op === Op.CTRL) return parseCtrl(frame.payload)
+  }
 }

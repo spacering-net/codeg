@@ -59,6 +59,7 @@ vi.mock("@/lib/relay/embedded", () => ({
 }))
 
 import { StatusBarRemoteAccess } from "./status-bar-remote-access"
+import { srnRegionStatus } from "@/lib/remote-access/testing"
 import enMessages from "@/i18n/messages/en.json"
 
 function info(overrides: Partial<WebServerInfo> = {}): WebServerInfo {
@@ -107,6 +108,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     maxOwnRelays: 5,
     onlineDevices: 0,
     pairing: null,
+    srnRegion: srnRegionStatus(),
     ...overrides,
   }
 }
@@ -122,6 +124,7 @@ function device(overrides: Partial<RelayDevice> = {}): RelayDevice {
     viaRelayId: "srn",
     lastRelayId: null,
     excludedFrom: [],
+    push: false,
     ...overrides,
   }
 }

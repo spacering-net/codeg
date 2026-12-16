@@ -97,6 +97,9 @@ pub fn build_router_with_srn(
     shutdown_signal: Arc<ShutdownSignal>,
     srn_web: Option<Arc<crate::srn::web::SrnWeb>>,
 ) -> Router {
+    // The direct-access listener is up from here: its unused-hour count
+    // (and the device sweeps) follow this router's lifetime.
+    super::direct_devices::DirectDevices::global().note_listener(&state.db.conn, &shutdown_signal);
     build_app_router(AppRouterConfig {
         state,
         auth: auth::WebAuth {
@@ -2079,6 +2082,25 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/web_service_online_clients",
             post(handlers::web_server::web_service_online_clients),
         )
+        // ─── Direct access devices ───
+        // Each browser's own token; refused through a relay like the rest of
+        // direct access (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
+        .route(
+            "/direct_devices_list",
+            post(handlers::direct_devices::direct_devices_list),
+        )
+        .route(
+            "/direct_devices_register",
+            post(handlers::direct_devices::direct_devices_register),
+        )
+        .route(
+            "/direct_devices_remove",
+            post(handlers::direct_devices::direct_devices_remove),
+        )
+        .route(
+            "/direct_devices_remove_all",
+            post(handlers::direct_devices::direct_devices_remove_all),
+        )
         // ─── Relay access ───
         // Every one is refused when the request itself came in through a
         // relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
@@ -2090,6 +2112,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/relay_set_srn_enabled",
             post(handlers::relay::relay_set_srn_enabled),
+        )
+        .route(
+            "/relay_set_srn_region",
+            post(handlers::relay::relay_set_srn_region),
+        )
+        .route(
+            "/relay_refresh_srn_regions",
+            post(handlers::relay::relay_refresh_srn_regions),
         )
         .route("/relay_add_own", post(handlers::relay::relay_add_own))
         .route("/relay_update_own", post(handlers::relay::relay_update_own))
@@ -2126,6 +2156,16 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/relay_reset_identity",
             post(handlers::relay::relay_reset_identity),
         )
+        // ─── Web Push to relay-paired devices ───
+        // Only for requests that came in through a relay tunnel: the handlers
+        // answer 403 without the tunnel's device. Not under `relay_*`, which
+        // the tunnel refuses.
+        .route("/push_get_status", post(handlers::push::push_get_status))
+        .route("/push_vapid_key", post(handlers::push::push_vapid_key))
+        .route("/push_subscribe", post(handlers::push::push_subscribe))
+        .route("/push_unsubscribe", post(handlers::push::push_unsubscribe))
+        .route("/push_settings", post(handlers::push::push_settings))
+        .route("/push_test", post(handlers::push::push_test))
         .route(
             "/check_app_update",
             post(handlers::web_server::check_app_update),
@@ -3087,4 +3127,68 @@ async fn api_not_found(uri: axum::http::Uri) -> impl IntoResponse {
             "message": format!("API endpoint '{}' is not available in web mode", command),
         })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::web::relay_guard::is_relay_forbidden;
+
+    const ROUTER: &str = include_str!("router.rs");
+
+    /// Each `(module, name)` is the route `/api/<name>`, answered by
+    /// `handlers::<module>::<name>`.
+    fn assert_routed(routes: &[(&str, &str)]) {
+        for (module, name) in routes {
+            assert!(
+                ROUTER.contains(&format!("\"/{name}\"")),
+                "`{name}` has no route"
+            );
+            assert!(
+                ROUTER.contains(&format!("handlers::{module}::{name})")),
+                "`/{name}` is not answered by handlers::{module}::{name}"
+            );
+        }
+    }
+
+    /// Push serves only requests that came in through a relay tunnel, so the
+    /// tunnel must let it through.
+    #[test]
+    fn push_routes_are_reachable_through_a_relay() {
+        let names = [
+            "push_get_status",
+            "push_vapid_key",
+            "push_subscribe",
+            "push_unsubscribe",
+            "push_settings",
+            "push_test",
+        ];
+        assert_routed(&names.map(|name| ("push", name)));
+        for name in names {
+            assert!(
+                !is_relay_forbidden(&format!("/api/{name}")),
+                "`{name}` must be reachable through a relay"
+            );
+        }
+    }
+
+    /// Managing direct access, or the SpaceRing region, is never done from a
+    /// device that came in through a relay.
+    #[test]
+    fn direct_device_and_region_routes_are_refused_through_a_relay() {
+        let routes = [
+            ("direct_devices", "direct_devices_list"),
+            ("direct_devices", "direct_devices_register"),
+            ("direct_devices", "direct_devices_remove"),
+            ("direct_devices", "direct_devices_remove_all"),
+            ("relay", "relay_set_srn_region"),
+            ("relay", "relay_refresh_srn_regions"),
+        ];
+        assert_routed(&routes);
+        for (_, name) in routes {
+            assert!(
+                is_relay_forbidden(&format!("/api/{name}")),
+                "`{name}` must be refused through a relay"
+            );
+        }
+    }
 }

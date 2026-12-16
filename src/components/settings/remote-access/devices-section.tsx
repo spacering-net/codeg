@@ -1,12 +1,13 @@
 "use client"
 
-// Who can reach this computer: the devices paired by QR code (one by one,
-// each removable), and the browsers on direct access (only counted — they
-// share the access token, so the token is the only thing to revoke).
+// Who can reach this computer: the devices paired by QR code, and the
+// browsers that got in through direct access (each with its own device
+// token since its first sign-in). Both are listed one by one and can be
+// removed; devices unused for 90 days (of this computer being on) go on
+// their own.
 
 import { useState } from "react"
 import {
-  Globe,
   Laptop,
   Pencil,
   RadioTower,
@@ -18,12 +19,27 @@ import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
-import { removeRelayDevice, renameRelayDevice } from "@/lib/remote-access/api"
-import type { RelayDevice, RelayStatus } from "@/lib/remote-access/types"
+import {
+  removeAllDirectDevices,
+  removeDirectDevice,
+  removeRelayDevice,
+  renameRelayDevice,
+} from "@/lib/remote-access/api"
+import type {
+  DirectDevice,
+  RelayDevice,
+  RelayStatus,
+} from "@/lib/remote-access/types"
 import { formatTimeAgo } from "@/lib/relative-time"
 import { useNow } from "@/lib/usage-limits/use-now"
 
-import { ConfirmDialog, RenameDialog, StatusDot, useLooseT } from "./parts"
+import {
+  ConfirmDialog,
+  RenameDialog,
+  StatePill,
+  StatusDot,
+  useLooseT,
+} from "./parts"
 import {
   deviceKind,
   deviceQuotaNote,
@@ -33,17 +49,50 @@ import {
 
 function GroupTitle({
   icon: Icon,
+  action,
   children,
 }: {
   icon: LucideIcon
+  action?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
-    <div className="flex items-center gap-1.5 px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">
-      <Icon className="size-3.5" aria-hidden="true" />
-      {children}
+    <div className="flex items-center justify-between gap-3 px-4 pt-3 pb-1">
+      <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Icon className="size-3.5" aria-hidden="true" />
+        {children}
+      </div>
+      {action}
     </div>
   )
+}
+
+/** A device's round icon with its online dot. */
+function DeviceIcon({
+  userAgent,
+  online,
+}: {
+  userAgent: string
+  online: boolean
+}) {
+  const Icon = deviceKind(userAgent) === "phone" ? Smartphone : Laptop
+  return (
+    <span className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-muted-foreground">
+      <Icon className="size-4" aria-hidden="true" />
+      <StatusDot
+        tone={online ? "ok" : "off"}
+        className="absolute -right-0.5 -bottom-0.5 ring-2 ring-card"
+      />
+    </span>
+  )
+}
+
+function formatDate(at: number, locale: string): string {
+  return new Date(at).toLocaleDateString(locale, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  })
 }
 
 function DeviceRow({
@@ -72,7 +121,6 @@ function DeviceRow({
     ? status?.links.find((link) => link.id === viaId)
     : undefined
   const note = deviceQuotaNote(device, status, lt)
-  const Icon = deviceKind(device.userAgent) === "phone" ? Smartphone : Laptop
 
   let seen: string
   if (device.online) {
@@ -87,13 +135,7 @@ function DeviceRow({
   } else {
     seen = t("neverSeen")
   }
-  const paired = t("pairedAt", {
-    date: new Date(device.pairedAt).toLocaleDateString(locale, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    }),
-  })
+  const paired = t("pairedAt", { date: formatDate(device.pairedAt, locale) })
 
   const rename = async (name: string) => {
     try {
@@ -120,16 +162,13 @@ function DeviceRow({
 
   return (
     <div className="flex items-center gap-3 px-4 py-2.5">
-      <span className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-muted-foreground">
-        <Icon className="size-4" aria-hidden="true" />
-        <StatusDot
-          tone={device.online ? "ok" : "off"}
-          className="absolute -right-0.5 -bottom-0.5 ring-2 ring-card"
-        />
-      </span>
+      <DeviceIcon userAgent={device.userAgent} online={device.online} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
           <span className="truncate">{device.name}</span>
+          {device.push ? (
+            <StatePill tone="muted">{t("pushBadge")}</StatePill>
+          ) : null}
           {note ? (
             <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-2xs font-medium text-amber-700 dark:text-amber-400">
               {note}
@@ -179,30 +218,210 @@ function DeviceRow({
   )
 }
 
+function DirectDeviceRow({
+  device,
+  now,
+  onRemoved,
+}: {
+  device: DirectDevice
+  now: number
+  onRemoved: (self: boolean) => void
+}) {
+  const t = useTranslations("RemoteAccessSettings.devices.direct")
+  const td = useTranslations("RemoteAccessSettings.dialogs")
+  const lt = useLooseT()
+  const locale = useLocale()
+  const [removing, setRemoving] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  let seen: string
+  if (device.online) {
+    seen = t("online")
+  } else if (device.lastSeenAt !== null) {
+    seen = t("lastUsed", {
+      time: formatTimeAgo(device.lastSeenAt, now, locale),
+    })
+  } else {
+    seen = t("neverUsed")
+  }
+  const added = t("addedAt", { date: formatDate(device.createdAt, locale) })
+
+  const remove = async () => {
+    setBusy(true)
+    try {
+      await removeDirectDevice(device.id)
+      onRemoved(device.current)
+    } catch (e) {
+      toast.error(relayCommandErrorMessage(e, lt))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-3 px-4 py-2.5">
+      <DeviceIcon userAgent={device.userAgent} online={device.online} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+          <span className="truncate">{device.name}</span>
+          {device.current ? (
+            <StatePill tone="muted">{t("current")}</StatePill>
+          ) : null}
+        </div>
+        <div className="truncate text-xs text-muted-foreground">
+          {seen} · {added}
+        </div>
+      </div>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="text-destructive hover:text-destructive"
+        disabled={busy}
+        onClick={() => setRemoving(true)}
+      >
+        {t("remove")}
+      </Button>
+      <ConfirmDialog
+        open={removing}
+        onOpenChange={setRemoving}
+        title={td("removeDirectDevice.title", { name: device.name })}
+        description={td("removeDirectDevice.description")}
+        confirmLabel={td("removeDirectDevice.confirm")}
+        onConfirm={() => void remove()}
+      />
+    </div>
+  )
+}
+
+function DirectDevicesGroup({
+  devices,
+  refresh,
+  served,
+}: {
+  /** `undefined` while loading; `null` when they could not be read. */
+  devices: DirectDevice[] | null | undefined
+  refresh: () => Promise<void>
+  served: boolean
+}) {
+  const t = useTranslations("RemoteAccessSettings.devices.direct")
+  const td = useTranslations("RemoteAccessSettings.dialogs")
+  const lt = useLooseT()
+  const now = useNow(60_000)
+  const [confirmAll, setConfirmAll] = useState(false)
+  const [busy, setBusy] = useState(false)
+  /** This browser removed itself: its device token is gone. */
+  const [selfRemoved, setSelfRemoved] = useState(false)
+
+  const onRemoved = (self: boolean) => {
+    if (self) setSelfRemoved(true)
+    void refresh()
+  }
+
+  const removeAll = async () => {
+    setBusy(true)
+    try {
+      const result = await removeAllDirectDevices()
+      onRemoved(result.removedSelf)
+    } catch (e) {
+      toast.error(relayCommandErrorMessage(e, lt))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  let body: React.ReactNode
+  if (devices === null) {
+    body = (
+      <p className="px-4 py-3 text-xs text-muted-foreground">
+        {t("unavailable")}
+      </p>
+    )
+  } else if (devices && devices.length > 0) {
+    body = (
+      <div className="divide-y">
+        {devices.map((device) => (
+          <DirectDeviceRow
+            key={device.id}
+            device={device}
+            now={now}
+            onRemoved={onRemoved}
+          />
+        ))}
+      </div>
+    )
+  } else {
+    body = (
+      <p className="px-4 py-3 text-xs text-muted-foreground">{t("empty")}</p>
+    )
+  }
+
+  return (
+    <div className="mt-1 border-t">
+      <GroupTitle
+        icon={Wifi}
+        action={
+          <Button
+            size="xs"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            disabled={busy || !devices || devices.length === 0}
+            onClick={() => setConfirmAll(true)}
+          >
+            {t("removeAll")}
+          </Button>
+        }
+      >
+        {t("title")}
+      </GroupTitle>
+      {selfRemoved ? (
+        <p
+          role="alert"
+          className="mx-4 my-1 rounded-md bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400"
+        >
+          {t("selfRemoved")}
+        </p>
+      ) : null}
+      {body}
+      <p className="px-4 pb-2 text-xs leading-5 text-muted-foreground">
+        {served ? t("tokenExplainServed") : t("tokenExplain")}
+      </p>
+      <ConfirmDialog
+        open={confirmAll}
+        onOpenChange={setConfirmAll}
+        title={td("removeAllDirect.title")}
+        description={td("removeAllDirect.description")}
+        confirmLabel={td("removeAllDirect.confirm")}
+        onConfirm={() => void removeAll()}
+      />
+    </div>
+  )
+}
+
 export function DevicesSection({
   relayStatus,
   devices,
   refreshDevices,
   directOn,
-  directClients,
-  canRotateToken,
-  rotateDisabled,
-  onRequestRotateToken,
+  directDevices,
+  refreshDirectDevices,
+  served,
 }: {
   relayStatus: RelayStatus | null | undefined
   devices: RelayDevice[] | undefined
   refreshDevices: () => Promise<void>
   directOn: boolean
-  directClients: number | undefined
-  /** Off where the token is not this page's to replace (served). */
-  canRotateToken: boolean
-  rotateDisabled: boolean
-  onRequestRotateToken: () => void
+  directDevices: DirectDevice[] | null | undefined
+  refreshDirectDevices: () => Promise<void>
+  /** The page came in through direct access: the token is not this page's
+   *  to replace. */
+  served: boolean
 }) {
   const t = useTranslations("RemoteAccessSettings.devices")
   const now = useNow(60_000)
   const relayOn = relayStatus?.enabled ?? false
-  const clients = directClients ?? 0
+  // Devices added while direct access was on stay listed while it is off,
+  // so they can still be removed.
+  const showDirect = directOn || (directDevices?.length ?? 0) > 0
 
   return (
     <section className="overflow-hidden rounded-xl border bg-card pb-1">
@@ -225,42 +444,17 @@ export function DevicesSection({
         </p>
       )}
 
-      {directOn ? (
-        <div className="mt-1 border-t">
-          <GroupTitle icon={Wifi}>{t("direct.title")}</GroupTitle>
-          <div className="flex items-center gap-3 px-4 py-2.5">
-            <span className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border bg-muted/40 text-muted-foreground">
-              <Globe className="size-4" aria-hidden="true" />
-              <StatusDot
-                tone={clients > 0 ? "ok" : "off"}
-                className="absolute -right-0.5 -bottom-0.5 ring-2 ring-card"
-              />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium">
-                {directClients === undefined
-                  ? t("direct.countUnknown")
-                  : t("direct.count", { count: clients })}
-              </div>
-              <div className="text-xs leading-5 text-muted-foreground">
-                {canRotateToken
-                  ? t("direct.explain")
-                  : t("direct.explainServed")}
-              </div>
-            </div>
-            {canRotateToken ? (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={rotateDisabled}
-                onClick={onRequestRotateToken}
-              >
-                {t("direct.regenerate")}
-              </Button>
-            ) : null}
-          </div>
-        </div>
+      {showDirect ? (
+        <DirectDevicesGroup
+          devices={directDevices}
+          refresh={refreshDirectDevices}
+          served={served}
+        />
       ) : null}
+
+      <p className="mx-4 mt-1 border-t pt-2 pb-2 text-xs leading-5 text-muted-foreground">
+        {t("autoRemove")}
+      </p>
     </section>
   )
 }

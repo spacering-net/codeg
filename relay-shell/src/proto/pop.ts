@@ -1,6 +1,7 @@
 /**
  * Ed25519 proofs of possession made by the Host identity: the relay login
- * signature (protocol §3.1) and the SpaceRing registration (§8.3).
+ * signature (protocol §3.1), the SpaceRing registration (§8.3) and the
+ * binding of the Host's Noise static key to that identity (msg2, §9.2).
  */
 import { concatBytes, utf8Encode } from "./bytes.ts"
 import { ProtoError } from "./errors.ts"
@@ -66,4 +67,35 @@ export async function verifyRegister(
   signature: Uint8Array
 ): Promise<boolean> {
   return ed25519Verify(publicKey, registerMessage(srn, hostId, ts), signature)
+}
+
+/** `UTF8("codeg-relay/noise\n") || hostNoisePk` (the 32-byte X25519 key). */
+export function noiseBindingMessage(hostNoisePk: Uint8Array): Uint8Array {
+  if (hostNoisePk.length !== 32) {
+    throw new ProtoError("bad_key", "Noise public key must be 32 bytes")
+  }
+  return concatBytes(utf8Encode("codeg-relay/noise\n"), hostNoisePk)
+}
+
+/** msg2 `noiseSig`; the Shell only verifies, this serves tests and vectors. */
+export async function signNoiseBinding(
+  privateKey: CryptoKey,
+  hostNoisePk: Uint8Array
+): Promise<Uint8Array> {
+  return ed25519Sign(privateKey, noiseBindingMessage(hostNoisePk))
+}
+
+/**
+ * Whether `sig` is `hostPk`'s signature over `hostNoisePk`, i.e. the Noise
+ * key the handshake ran with belongs to the Ed25519 identity `hostPk`. The
+ * caller still checks `hostIdFromPk(hostPk)` against the expected host id.
+ * Returns false (never throws) for keys or signatures of the wrong length.
+ */
+export async function verifyNoiseBinding(
+  hostPk: Uint8Array,
+  hostNoisePk: Uint8Array,
+  sig: Uint8Array
+): Promise<boolean> {
+  if (hostNoisePk.length !== 32) return false
+  return ed25519Verify(hostPk, noiseBindingMessage(hostNoisePk), sig)
 }

@@ -49,6 +49,9 @@ pub mod custom_agents;
 pub use codeg_harness::commands::custom_skills;
 pub mod deepseek_settings;
 pub mod delegation;
+/// Direct access devices: each browser's own token, listed and removed
+/// (both runtimes; refused to a caller that came in through a relay).
+pub mod direct_devices;
 /// The settings page's "Experimental" group, "Experimental: Extensions"
 /// among it (both runtimes).
 pub mod experimental;

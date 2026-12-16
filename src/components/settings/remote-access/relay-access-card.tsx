@@ -49,6 +49,7 @@ import {
   StatusDot,
   useLooseT,
 } from "./parts"
+import { isRegionUnsetError } from "./region-text"
 import {
   linkStateText,
   linkTone,
@@ -63,6 +64,7 @@ import {
   SRN_ACCOUNT_SETTINGS_HREF,
   useSettingsNavigate,
 } from "./settings-navigation"
+import { SrnRegionDialog, SrnRegionPicker } from "./srn-region"
 
 /** How to run a relay of one's own. */
 export const RELAY_HOSTING_DOCS_URL =
@@ -140,12 +142,21 @@ function SrnRelayRow({
   const link = srnLinkOf(status)
   const { srn } = status
 
+  const [choosingRegion, setChoosingRegion] = useState(false)
+
   const toggle = async (enabled: boolean) => {
+    // The first time on, a region is chosen first; the dialog turns it on.
+    if (enabled && status.srnRegion.selectedState === "unset") {
+      setChoosingRegion(true)
+      return
+    }
     setBusy(true)
     try {
       await setRelaySrnEnabled(enabled)
     } catch (e) {
-      toast.error(relayCommandErrorMessage(e, lt))
+      // The status read here may predate the region being forgotten.
+      if (enabled && isRegionUnsetError(e)) setChoosingRegion(true)
+      else toast.error(relayCommandErrorMessage(e, lt))
     } finally {
       setBusy(false)
       void refresh()
@@ -154,6 +165,7 @@ function SrnRelayRow({
 
   let meta: React.ReactNode
   let action: React.ReactNode
+  let picker: React.ReactNode = null
   if (!srn.signedIn) {
     meta = (
       <>
@@ -198,8 +210,8 @@ function SrnRelayRow({
         </>
       )
     } else if (link.state === "online") {
+      // The region is in the picker below; the node is never shown.
       const parts = [lt("relay.linkState.online")]
-      if (link.region) parts.push(link.region)
       const tier = tierText(link, lt)
       if (tier) parts.push(tier)
       meta = (
@@ -226,21 +238,34 @@ function SrnRelayRow({
         aria-label={t("switchLabel")}
       />
     )
+    if (enabled) {
+      picker = <SrnRegionPicker status={status} refresh={refresh} />
+    }
   }
 
   return (
-    <RelayRow
-      logo={<SrnRingIcon className="size-4" />}
-      name={
-        <>
-          {t("name")}
-          <StatePill tone="muted">{t("recommended")}</StatePill>
-        </>
-      }
-      meta={meta}
-    >
-      {action}
-    </RelayRow>
+    <div>
+      <RelayRow
+        logo={<SrnRingIcon className="size-4" />}
+        name={
+          <>
+            {t("name")}
+            <StatePill tone="muted">{t("recommended")}</StatePill>
+          </>
+        }
+        meta={meta}
+      >
+        {action}
+      </RelayRow>
+      {picker}
+      {choosingRegion ? (
+        <SrnRegionDialog
+          status={status}
+          onOpenChange={setChoosingRegion}
+          onDone={() => void refresh()}
+        />
+      ) : null}
+    </div>
   )
 }
 

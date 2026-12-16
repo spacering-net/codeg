@@ -7,8 +7,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Body;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
 use axum::http::header::{
     HeaderValue, ACCEPT, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
     REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
@@ -20,6 +21,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use codeg_relay_proto::{V1Info, MAX_NOISE_MESSAGE, PROTOCOL_VERSION};
 use include_dir::{include_dir, Dir};
+use serde::{Deserialize, Serialize};
 
 use crate::limits::PreAuthPermit;
 use crate::metrics::RATE_LIMITED;
@@ -32,6 +34,18 @@ static SHELL: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/shell");
 pub(crate) const SHELL_CSP: &str = "default-src 'self'; connect-src 'self' wss: https:; frame-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; worker-src 'self'";
 const SERVICE_WORKER_ALLOWED: &str = "service-worker-allowed";
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
+
+/// The app name on home screens; with a computer name it becomes
+/// `Codeg · <name>`.
+const APP_NAME: &str = "Codeg";
+/// Longest computer name (in characters) the manifest takes.
+const MANIFEST_NAME_MAX: usize = 40;
+/// `short_name` (the label under a home screen icon) gets this many
+/// characters of the computer name.
+const MANIFEST_SHORT_NAME_MAX: usize = 12;
+/// The Shell's background in light mode (`--background` in `shell.css`,
+/// `theme-color` in `index.html`). A manifest has no dark variant.
+const MANIFEST_COLOR: &str = "#ffffff";
 
 struct Asset {
     body: &'static [u8],
@@ -162,6 +176,114 @@ async fn v1_info(State(relay): State<Arc<Relay>>) -> Response {
         version: crate::VERSION.to_owned(),
     };
     ([(CACHE_CONTROL, "no-store")], Json(info)).into_response()
+}
+
+#[derive(Deserialize)]
+struct ManifestQuery {
+    name: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ManifestIcon {
+    src: &'static str,
+    sizes: &'static str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    purpose: &'static str,
+}
+
+#[derive(Serialize)]
+struct Manifest {
+    id: &'static str,
+    name: String,
+    short_name: String,
+    start_url: &'static str,
+    scope: &'static str,
+    display: &'static str,
+    theme_color: &'static str,
+    background_color: &'static str,
+    icons: [ManifestIcon; 4],
+}
+
+const fn icon(src: &'static str, sizes: &'static str, purpose: &'static str) -> ManifestIcon {
+    ManifestIcon {
+        src,
+        sizes,
+        kind: "image/png",
+        purpose,
+    }
+}
+
+/// A computer name as the manifest shows it: control characters removed,
+/// surrounding whitespace trimmed, at most [`MANIFEST_NAME_MAX`]
+/// characters. `None` when nothing is left.
+fn manifest_host_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let name: String = cleaned.trim().chars().take(MANIFEST_NAME_MAX).collect();
+    let name = name.trim_end();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+fn manifest(host_name: Option<&str>) -> Manifest {
+    let (name, short_name) = match host_name.and_then(manifest_host_name) {
+        Some(host) => {
+            let short: String = host.chars().take(MANIFEST_SHORT_NAME_MAX).collect();
+            (format!("{APP_NAME} · {host}"), short.trim_end().to_owned())
+        }
+        None => (APP_NAME.to_owned(), APP_NAME.to_owned()),
+    };
+    Manifest {
+        id: "/",
+        name,
+        short_name,
+        start_url: "/",
+        scope: "/",
+        display: "standalone",
+        theme_color: MANIFEST_COLOR,
+        background_color: MANIFEST_COLOR,
+        icons: [
+            icon("/__relay/icon-192.png", "192x192", "any"),
+            icon("/__relay/icon-512.png", "512x512", "any"),
+            icon("/__relay/icon-maskable-192.png", "192x192", "maskable"),
+            icon("/__relay/icon-maskable-512.png", "512x512", "maskable"),
+        ],
+    }
+}
+
+/// `GET /__relay/manifest.webmanifest[?name=<computer name>]`: the Shell
+/// links it with the paired computer's name so home screen icons of
+/// several computers can be told apart. The name only ever reaches the
+/// JSON through serde, so it cannot break out of its string.
+async fn web_manifest(query: Result<Query<ManifestQuery>, QueryRejection>) -> Response {
+    let name = query.ok().and_then(|Query(query)| query.name);
+    let body = match serde_json::to_vec(&manifest(name.as_deref())) {
+        Ok(body) => body,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    (
+        [
+            (CONTENT_TYPE, "application/manifest+json"),
+            (CACHE_CONTROL, "no-cache"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+/// `GET /__relay/regions`: the region catalog as last fetched, verbatim;
+/// 404 on relays without one (self-hosted) and before the first fetch.
+async fn regions(State(relay): State<Arc<Relay>>) -> Response {
+    match relay.regions.as_ref().and_then(|regions| regions.current()) {
+        Some(body) => (
+            [
+                (CONTENT_TYPE, "application/json"),
+                (CACHE_CONTROL, "no-store"),
+            ],
+            body,
+        )
+            .into_response(),
+        None => ([(CACHE_CONTROL, "no-store")], not_found()).into_response(),
+    }
 }
 
 async fn ping() -> StatusCode {
@@ -300,6 +422,9 @@ pub fn app(relay: Arc<Relay>) -> Router {
         .route("/v1/host/data/{conn_id}", get(ws_data))
         .route("/v1/connect/{host_id}", get(ws_device))
         .route("/sw.js", get(|| async { not_found() }))
+        // Static routes win over the catch-all below.
+        .route("/__relay/manifest.webmanifest", get(web_manifest))
+        .route("/__relay/regions", get(regions))
         .route("/__relay/{*path}", get(shell_asset));
     if !relay.metrics_separate {
         router = router.route("/metrics", get(metrics));
@@ -362,6 +487,39 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(X_FORWARDED_FOR, HeaderValue::from_static("garbage"));
         assert_eq!(rightmost_forwarded_for(&headers), None);
+    }
+
+    #[test]
+    fn manifest_names() {
+        let plain = manifest(None);
+        assert_eq!(
+            (plain.name.as_str(), plain.short_name.as_str()),
+            ("Codeg", "Codeg")
+        );
+        let blank = manifest(Some(" \u{0}\t\n "));
+        assert_eq!(
+            (blank.name.as_str(), blank.short_name.as_str()),
+            ("Codeg", "Codeg")
+        );
+
+        let named = manifest(Some("  Work\u{7}station\r\n  "));
+        assert_eq!(named.name, "Codeg · Workstation");
+        assert_eq!(named.short_name, "Workstation");
+
+        // 40 characters at most (not bytes), the short name 12.
+        let long = "数".repeat(50);
+        let named = manifest(Some(&long));
+        assert_eq!(named.name, format!("Codeg · {}", "数".repeat(40)));
+        assert_eq!(named.short_name, "数".repeat(12));
+
+        // Quotes, backslashes and markup stay inside the JSON string.
+        let tricky = r#"a"b\c</script>"#;
+        let json = serde_json::to_string(&manifest(Some(tricky))).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["name"], format!("Codeg · {tricky}"));
+        assert_eq!(parsed["short_name"], "a\"b\\c</scrip");
+        assert_eq!(parsed["display"], "standalone");
+        assert_eq!(parsed["icons"].as_array().unwrap().len(), 4);
     }
 
     #[test]

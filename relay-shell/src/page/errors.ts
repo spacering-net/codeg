@@ -16,6 +16,12 @@ export type ShellErrorKind =
   | "bad_link"
   | "protocol"
   | "unsupported"
+  /** The browser lacks WebCrypto X25519 or Ed25519. */
+  | "outdated"
+  /** A pairing link for another computer than the page address names. */
+  | "wrong_host"
+  /** The computer could not prove it is the one the link names. */
+  | "host_identity"
 
 /** The `code` of a `PairingError`/`ResumeError` (or anything shaped so). */
 export function errorCode(err: unknown): string | null {
@@ -40,6 +46,7 @@ export function pairingErrorKind(
     case "timeout":
     case "expired":
     case "gate_rejected":
+    case "host_identity":
       return code
     case "host_offline":
       return sasShown ? "interrupted" : "host_offline"
@@ -85,4 +92,16 @@ export function backoffDelay(
   const exp = Math.min(Math.max(attempt, 0), 5)
   const base = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** exp)
   return Math.round(base * (0.8 + 0.4 * random()))
+}
+
+/**
+ * The `retryCapMs` of a `ResumeError`: an upper bound for the next delay
+ * while a computer that just dropped is probably moving to another relay.
+ * Null when the usual backoff applies.
+ */
+export function retryCap(err: unknown): number | null {
+  if (typeof err !== "object" || err === null) return null
+  const cap = (err as { retryCapMs?: unknown }).retryCapMs
+  if (typeof cap !== "number" || !Number.isFinite(cap) || cap < 0) return null
+  return cap
 }

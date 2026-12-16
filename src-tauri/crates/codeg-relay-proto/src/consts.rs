@@ -60,9 +60,11 @@ pub const DEVICE_FIRST_FRAME_SECS: u64 = 2;
 /// the relay waits for the Host's data connection.
 pub const TICKET_TTL_SECS: u64 = 10;
 /// Control connection heartbeat interval.
-pub const CONTROL_PING_INTERVAL_SECS: u64 = 30;
-/// Control connection closes (4408) when nothing arrived for this long.
-pub const CONTROL_IDLE_TIMEOUT_SECS: u64 = 45;
+pub const CONTROL_PING_INTERVAL_SECS: u64 = 15;
+/// Control connection closes (4408) when nothing arrived for this long. Short
+/// enough that a Host notices a relay that died silently (no RST) quickly and
+/// moves to the next node.
+pub const CONTROL_IDLE_TIMEOUT_SECS: u64 = 25;
 /// The relay clamps a pairing gate's `exp` to at most now + this.
 pub const PAIR_GATE_MAX_TTL_SECS: i64 = 300;
 /// How long the Host user has to allow or deny a pairing.
@@ -71,8 +73,26 @@ pub const PAIR_APPROVAL_TIMEOUT_SECS: u64 = 300;
 pub const PAIR_RELAY_STAGGER_MS: u64 = 300;
 /// Grace period a draining relay announces.
 pub const DRAIN_GRACE_MS: u32 = 30_000;
-/// The Host refreshes an SRN token at least this long before it expires.
-pub const AUTH_REFRESH_LEAD_SECS: i64 = 180;
+/// The Host refreshes an SRN token at least this long before it expires, so
+/// an unreachable SpaceRing API leaves an hour of retries before the relay
+/// session ends.
+pub const AUTH_REFRESH_LEAD_SECS: i64 = 3600;
+/// A random `0..=this` is added to [`AUTH_REFRESH_LEAD_SECS`] (chosen once
+/// per token) so Hosts do not all refresh at the same moment.
+pub const AUTH_REFRESH_JITTER_SECS: i64 = 600;
+/// After a control connection ends unexpectedly the relay keeps the Host's
+/// established connections this long (capped at the token's expiry), for a
+/// login carrying the same continuation key (`auth.cont`) to take over.
+pub const HOST_GRACE_SECS: u64 = 30;
+
+/// Most relays a Host sends a device (`pair.ok` / `relays.update`).
+pub const DEVICE_RELAYS_MAX: usize = 16;
+/// Device tunnel heartbeat while its page is visible (the Shell mirrors this;
+/// hidden pages keep [`TUNNEL_PING_INTERVAL_SECS`]).
+pub const DEVICE_PING_VISIBLE_SECS: u64 = 10;
+/// A visible device closes its tunnel when nothing arrived for this long
+/// (hidden pages keep [`TUNNEL_IDLE_TIMEOUT_SECS`]).
+pub const DEVICE_IDLE_VISIBLE_SECS: u64 = 25;
 
 /// Pre-auth limits per client IP.
 pub const PREAUTH_MAX_CONCURRENT_PER_IP: u32 = 8;
@@ -96,6 +116,11 @@ pub const HKDF_INFO_SAS: &str = "codeg-relay/sas";
 pub const POP_CONTEXT: &str = "codeg-relay/1\n";
 /// Prefix of the SRN registration proof message.
 pub const REGISTER_CONTEXT: &str = "codeg-relay/register\n";
+/// Prefix of the message binding the Host's Noise static key to its Ed25519
+/// identity (`noiseSig` in pairing `msg2`).
+pub const NOISE_BINDING_CONTEXT: &str = "codeg-relay/noise\n";
+/// Prefix of the weighted rendezvous hash a Host orders a region's nodes by.
+pub const HRW_CONTEXT: &str = "codeg-relay/hrw\n";
 
 /// Length of a `hostId` (base32 of 16 bytes, no padding).
 pub const HOST_ID_LEN: usize = 26;
@@ -116,8 +141,10 @@ pub const SRN_JWKS_PATH: &str = "/.well-known/codeg-relay/jwks.json";
 pub const SRN_RELAY_HOST_SUFFIX: &str = ".spacering.net";
 /// Clock skew allowed on `iat`/`exp`.
 pub const TOKEN_CLOCK_SKEW_SECS: i64 = 60;
-/// Largest allowed `exp - iat`.
-pub const TOKEN_MAX_LIFETIME_SECS: i64 = 3600;
+/// Largest allowed `exp - iat` (6 hours). The token only gates relay
+/// resources: the Host still proves its key on every login and devices are
+/// protected end to end by Noise, so a long lifetime costs little.
+pub const TOKEN_MAX_LIFETIME_SECS: i64 = 21_600;
 /// Largest compact JWS this crate parses.
 pub const MAX_TOKEN_LEN: usize = 8192;
 

@@ -10,6 +10,7 @@ import { isRelayEmbedded } from "@/lib/relay/embedded"
 import {
   codegAuthHeaders,
   probeProxyAuthentication,
+  signInWithAccessToken,
   unauthorizedSource,
 } from "@/lib/transport/web-auth"
 
@@ -79,7 +80,7 @@ export default function LoginPage() {
       })
 
       if (res.ok) {
-        localStorage.setItem("codeg_token", token)
+        await signInWithAccessToken(token)
         router.replace(afterLogin())
       } else if (
         res.status === 401 &&

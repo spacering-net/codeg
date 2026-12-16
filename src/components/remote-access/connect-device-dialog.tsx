@@ -49,6 +49,7 @@ import {
   setRelayEnabled,
   startRelayPairing,
 } from "@/lib/remote-access/api"
+import { sharedTokenOf } from "@/lib/remote-access/direct-token"
 import type { RelayPairing, RelayStatus } from "@/lib/remote-access/types"
 import {
   toLocalDeadline,
@@ -504,7 +505,10 @@ function DirectTab({ server }: { server: boolean }) {
   const choices = reachable.length > 0 ? reachable : addresses
   const address = choices.includes(picked) ? picked : (choices[0] ?? "")
   const loopbackOnly = !server && reachable.length === 0
-  const token = info?.token ?? ""
+  // Left out for a browser signed in with its own device token: it is only
+  // to be seen on the computer.
+  const token = info ? (sharedTokenOf(info) ?? "") : ""
+  const tokenHidden = Boolean(info) && !token
 
   return (
     <div className="flex flex-col gap-4 sm:flex-row">
@@ -535,7 +539,12 @@ function DirectTab({ server }: { server: boolean }) {
           {address && <CopyButton text={address} label={t("copyAddress")} />}
           {token && <CopyButton text={token} label={t("copyToken")} />}
         </div>
-        <p className="text-xs text-muted-foreground">{t("directShared")}</p>
+        {tokenHidden && (
+          <p className="text-xs text-muted-foreground">
+            {t("tokenOnComputer")}
+          </p>
+        )}
+        <p className="text-xs text-muted-foreground">{t("directNote")}</p>
       </div>
     </div>
   )

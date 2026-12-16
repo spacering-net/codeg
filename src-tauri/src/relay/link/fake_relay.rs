@@ -53,6 +53,8 @@ struct Shared {
     seen: mpsc::UnboundedSender<Seen>,
     current: Mutex<Option<mpsc::UnboundedSender<Out>>>,
     logins: AtomicUsize,
+    /// The `cont` of every login that reached `auth`, in order.
+    conts: Mutex<Vec<Option<String>>>,
 }
 
 pub(super) struct FakeRelay {
@@ -91,6 +93,7 @@ impl FakeRelay {
             seen: seen_tx,
             current: Mutex::new(None),
             logins: AtomicUsize::new(0),
+            conts: Mutex::new(Vec::new()),
         });
         let app = Router::new()
             .route("/v1", get(v1))
@@ -111,6 +114,11 @@ impl FakeRelay {
     /// Logins that reached `auth`.
     pub fn logins(&self) -> usize {
         self.shared.logins.load(Ordering::SeqCst)
+    }
+
+    /// The continuation keys the logins that reached `auth` carried.
+    pub fn conts(&self) -> Vec<Option<String>> {
+        self.shared.conts.lock().unwrap().clone()
     }
 
     pub fn set_v1(&self, status: u16, body: &str) {
@@ -255,9 +263,10 @@ async fn control_session(shared: Arc<Shared>, mut socket: WebSocket) {
         },
     )
     .await;
-    let Some(HostToRelay::Auth { sig, cred }) = recv_frame(&mut socket).await else {
+    let Some(HostToRelay::Auth { sig, cred, cont }) = recv_frame(&mut socket).await else {
         return;
     };
+    shared.conts.lock().unwrap().push(cont);
     shared.logins.fetch_add(1, Ordering::SeqCst);
     let signed = b64u_decode(&sig).is_ok_and(|sig| verify_pop(&pk, &shared.origin, &nonce, &sig));
     let accepted = match (&shared.auth, &cred) {

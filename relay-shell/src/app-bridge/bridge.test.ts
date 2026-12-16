@@ -68,7 +68,11 @@ interface Harness {
   tunnel: FakeTunnel
   frame: Window
   /** What the bridge's callbacks currently return. */
-  state: { tunnel: FakeTunnel | null; frame: Window | null }
+  state: {
+    tunnel: FakeTunnel | null
+    frame: Window | null
+    hostId: string | null
+  }
 }
 
 function harness(): Harness {
@@ -77,12 +81,13 @@ function harness(): Harness {
   const frame = iframe.contentWindow
   if (!frame) throw new Error("jsdom gave the frame no window")
   const tunnel = new FakeTunnel()
-  const state: Harness["state"] = { tunnel, frame }
+  const state: Harness["state"] = { tunnel, frame, hostId: "host-a" }
   const bridge = new AppBridge({
     origin: location.origin,
     frameWindow: () => state.frame,
     tunnel: () => state.tunnel,
     hostInfo: () => ({ hostVersion: "0.55.0", hostName: "Studio" }),
+    hostId: () => state.hostId,
   })
   return { bridge, tunnel, frame, state }
 }
@@ -487,5 +492,105 @@ describe("uploads", () => {
       type: "upload-error",
       code: "tunnel",
     })
+  })
+})
+
+describe("open conversation", () => {
+  const open = (conversationId: number) => ({
+    type: "open-conversation",
+    conversationId,
+  })
+
+  it("forwards at once to an App that has said hello", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    h.bridge.requestOpenConversation("host-a", 7)
+    await flush()
+    expect(app.received).toEqual([
+      expect.objectContaining({ type: "hello-ack" }),
+      open(7),
+    ])
+  })
+
+  it("waits for the App's hello, then forwards after the ack", async () => {
+    const h = harness()
+    h.bridge.requestOpenConversation("host-a", 7)
+    const { app } = hello(h)
+    await flush()
+    expect(app.types()).toEqual(["hello-ack", "open-conversation"])
+    expect(app.received[1]).toEqual(open(7))
+  })
+
+  it("keeps only the latest request while waiting", async () => {
+    const h = harness()
+    h.bridge.requestOpenConversation("host-a", 7)
+    h.bridge.requestOpenConversation("host-a", 8)
+    const { app } = hello(h)
+    await flush()
+    expect(app.received.slice(1)).toEqual([open(8)])
+  })
+
+  it("forwards a request once, to one App document", async () => {
+    const h = harness()
+    h.bridge.requestOpenConversation("host-a", 7)
+    const first = hello(h)
+    await flush()
+    const second = hello(h)
+    await flush()
+    expect(first.app.types()).toEqual(["hello-ack", "open-conversation"])
+    expect(second.app.types()).toEqual(["hello-ack"])
+  })
+
+  it("keeps a waiting request across a replaced frame", async () => {
+    const h = harness()
+    h.bridge.requestOpenConversation("host-a", 7)
+    h.bridge.reset()
+    const { app } = hello(h)
+    await flush()
+    expect(app.received.slice(1)).toEqual([open(7)])
+  })
+
+  it("drops a request for another computer when it is due", async () => {
+    const h = harness()
+    h.bridge.requestOpenConversation("host-b", 7)
+    const { app } = hello(h)
+    await flush()
+    expect(app.types()).toEqual(["hello-ack"])
+
+    // Dropped, not kept for later.
+    h.state.hostId = "host-b"
+    const again = hello(h)
+    await flush()
+    expect(again.app.types()).toEqual(["hello-ack"])
+  })
+
+  it("checks the computer connected at forwarding time", async () => {
+    const h = harness()
+    h.state.hostId = "host-b"
+    h.bridge.requestOpenConversation("host-a", 7)
+    h.state.hostId = "host-a"
+    const { app } = hello(h)
+    await flush()
+    expect(app.received.slice(1)).toEqual([open(7)])
+  })
+
+  it("drops a request while no tunnel is connected", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    h.state.hostId = null
+    h.bridge.requestOpenConversation("host-a", 7)
+    await flush()
+    expect(app.types()).toEqual(["hello-ack"])
+  })
+
+  it("ignores malformed requests", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    h.bridge.requestOpenConversation("", 7)
+    h.bridge.requestOpenConversation("host-a", 0)
+    h.bridge.requestOpenConversation("host-a", 1.5)
+    h.bridge.requestOpenConversation("host-a", Number.NaN)
+    await flush()
+    expect(app.types()).toEqual(["hello-ack"])
   })
 })

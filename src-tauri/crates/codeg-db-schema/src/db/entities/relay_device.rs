@@ -4,7 +4,7 @@ use sea_orm::entity::prelude::*;
 /// (`m20261216_000001_relay`). The Host tells every relay the devices'
 /// `(tag, token_hash)` so the relay can admit a returning device without
 /// asking the Host; the Host itself admits it by its Noise static key.
-/// Removing a device deletes its row.
+/// Removing a device deletes its row and its push subscription.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "relay_device")]
 pub struct Model {
@@ -34,9 +34,24 @@ pub struct Model {
     /// The relay that connection came through (`srn`, `own-<id>`).
     #[sea_orm(column_type = "Text", nullable)]
     pub last_relay_id: Option<String>,
+    /// Hours this Host ran with relay access on while the device stayed
+    /// away; a connection zeroes it. At 2160 (90 days) the device is
+    /// removed.
+    pub inactive_hours: i32,
+    /// The last hour (since the Unix epoch) counted into `inactive_hours`.
+    pub counted_hour: i64,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {}
+pub enum Relation {
+    #[sea_orm(has_one = "super::relay_push_subscription::Entity")]
+    RelayPushSubscription,
+}
+
+impl Related<super::relay_push_subscription::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::RelayPushSubscription.def()
+    }
+}
 
 impl ActiveModelBehavior for ActiveModel {}

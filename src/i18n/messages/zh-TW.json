@@ -4758,7 +4758,6 @@
       "viaThis": "你正在透過它存取",
       "tokenLabel": "存取權杖",
       "copyToken": "複製存取權杖",
-      "tokenShared": "所有直接存取的瀏覽器共用這一個權杖；重新產生後它們都需要重新輸入。",
       "lockedWhileRunning": "關閉直接存取後可修改。",
       "autoStart": "隨 Codeg 啟動",
       "autoStartHint": "下次開啟 Codeg 時自動開啟直接存取",
@@ -4789,7 +4788,9 @@
       "bindHostAll": "所有網路介面（0.0.0.0）",
       "bindHostLocal": "僅本機（127.0.0.1）",
       "bindHostAllHint": "區域網路中的裝置可憑存取權杖連線此服務。",
-      "bindHostLocalHint": "只有本機能連線此服務，例如放在反向代理或 Tailscale Serve 之後使用。"
+      "bindHostLocalHint": "只有本機能連線此服務，例如放在反向代理或 Tailscale Serve 之後使用。",
+      "tokenHint": "在新的瀏覽器裡用它登入；登入後這個瀏覽器會換成自己的裝置權杖，可在下方「裝置」裡移除。",
+      "tokenOnComputer": "存取權杖請在這台電腦上檢視"
     },
     "relay": {
       "title": "經中繼存取",
@@ -4874,6 +4875,31 @@
         "resetDescription": "所有掃碼配對的裝置會立即中斷，需要重新掃碼配對。直接存取不受影響。",
         "resetConfirm": "重設",
         "resetDone": "已重設遠端存取身分"
+      },
+      "region": {
+        "label": "地區",
+        "selectLabel": "SpaceRing 地區",
+        "placeholder": "選擇地區",
+        "rtt": "{ms} ms",
+        "unreachable": "無法連線",
+        "retiring": "即將停止服務",
+        "refresh": "重新整理",
+        "latencyNote": "延遲為這台電腦到該地區；選離你和你的裝置較近的地區。",
+        "status": {
+          "switching": "正在切換到 {name}…",
+          "switchFailed": "切換失敗，仍在使用 {name}",
+          "switchFailedTo": "未能切換到 {name}",
+          "retired": "{name} 即將停止服務，請選擇其他地區",
+          "missing": "所選地區已停止服務，請選擇其他地區",
+          "refreshFailed": "無法取得最新的地區列表，正在使用已儲存的列表"
+        },
+        "dialogTitle": "選擇地區",
+        "dialogDescription": "選離你和你的裝置較近的地區。之後可以隨時更換，已配對的裝置會自動跟隨。",
+        "dialogLatencyNote": "延遲為這台電腦到該地區。",
+        "measuring": "正在測量延遲…",
+        "recommended": "推薦",
+        "empty": "暫時沒有可用的地區，請稍後再試。",
+        "confirm": "開啟"
       }
     },
     "devices": {
@@ -4892,16 +4918,25 @@
         "rename": "重新命名",
         "remove": "移除",
         "onlyVia": "僅可經 {relays} 連線：超出 {excluded} 的裝置額度",
-        "noRelayRoom": "超出 {excluded} 的裝置額度，暫時無法連線"
+        "noRelayRoom": "超出 {excluded} 的裝置額度，暫時無法連線",
+        "pushBadge": "推播"
       },
       "direct": {
         "title": "直接存取的瀏覽器",
-        "count": "{count} 個瀏覽器正在直接存取",
-        "countUnknown": "讀不到正在直接存取的瀏覽器數量",
-        "explain": "這些瀏覽器共用存取權杖，無法逐台管理；想讓某台失效，請重新產生權杖。",
-        "explainServed": "這些瀏覽器共用存取權杖，無法逐台管理。權杖由伺服器的啟動參數 CODEG_TOKEN 決定。",
-        "regenerate": "重新產生權杖"
-      }
+        "current": "這台裝置",
+        "online": "在線",
+        "lastUsed": "最近使用 {time}",
+        "neverUsed": "還沒使用過",
+        "addedAt": "{date} 新增",
+        "remove": "移除",
+        "removeAll": "全部移除",
+        "empty": "還沒有直接存取的裝置。",
+        "unavailable": "讀不到直接存取的裝置。",
+        "selfRemoved": "這個瀏覽器也已移除，需要重新輸入存取權杖才能繼續使用。",
+        "tokenExplain": "存取權杖只用於新增裝置；如果擔心權杖外洩，請重新產生存取權杖，並移除不認識的裝置。",
+        "tokenExplainServed": "存取權杖只用於新增裝置；如果擔心權杖外洩，請在這台電腦上更換存取權杖，並移除不認識的裝置。"
+      },
+      "autoRemove": "90 天未使用的裝置會被自動移除（只計這台電腦開著的時間）。"
     },
     "dialogs": {
       "cancel": "取消",
@@ -4923,8 +4958,18 @@
       },
       "rotateToken": {
         "title": "重新產生存取權杖？",
-        "description": "所有直接存取的瀏覽器會立即中斷，需要輸入新權杖。掃碼配對的裝置不受影響。",
-        "confirm": "重新產生"
+        "confirm": "重新產生",
+        "body": "舊權杖立即失效，之後新增裝置要用新權杖。已新增的裝置不受影響；要讓某台裝置失效，請在「裝置」裡移除它。"
+      },
+      "removeDirectDevice": {
+        "title": "移除「{name}」？",
+        "description": "它會立即中斷，需要重新輸入存取權杖才能再存取。",
+        "confirm": "移除"
+      },
+      "removeAllDirect": {
+        "title": "移除所有直接存取裝置？",
+        "description": "這些瀏覽器會立即中斷，需要重新輸入存取權杖才能再次使用。掃碼配對的裝置不受影響。",
+        "confirm": "全部移除"
       }
     },
     "errors": {
@@ -4969,8 +5014,9 @@
       "address": "位址：",
       "copyAddress": "複製位址",
       "copyToken": "複製存取權杖",
-      "directShared": "直接存取不需要配對，但所有裝置共用一個權杖；離開這個網路（且沒有設定自己的網域）就連不上了。",
-      "directLoopback": "直接存取現在只監聽本機（{address}），其他裝置連不上。請在設定裡把監聽位址改為所有網路介面。"
+      "directLoopback": "直接存取現在只監聽本機（{address}），其他裝置連不上。請在設定裡把監聽位址改為所有網路介面。",
+      "directNote": "直接存取不需要配對：裝置用存取權杖登入一次後會換成自己的權杖，可在設定裡逐台移除。離開這個網路（且沒有設定自己的網域）就連不上了。",
+      "tokenOnComputer": "存取權杖請在這台電腦上檢視"
     },
     "approval": {
       "title": "新裝置請求存取",
@@ -6025,6 +6071,31 @@
   },
   "RelayApp": {
     "uploadTooLarge": "經中繼存取時單一檔案不能超過 512 MB"
+  },
+  "RelayPushSettings": {
+    "title": "推播到這台裝置",
+    "description": "頁面關閉時也能在這台裝置上收到通知。開啟後，推播負責的事件只透過推播提醒，這個頁面本身不再跳出通知。",
+    "loadFailed": "無法讀取推播狀態：{error}",
+    "enableFailed": "無法開啟推播",
+    "disableFailed": "無法關閉推播",
+    "saveFailed": "無法儲存推播設定",
+    "permissionDenied": "這個頁面的通知已被封鎖。請在瀏覽器設定裡允許後再試。",
+    "permissionDismissed": "沒有取得通知權限。",
+    "noServiceWorker": "這個頁面沒有可以接收推播的 Service Worker。請重新整理頁面後再試。",
+    "eventsTitle": "推播哪些事件",
+    "eventsHint": "選擇要通知這台裝置的智能體事件。",
+    "hideContent": "隱藏通知內容",
+    "hideContentHint": "通知只說明發生了什麼，不帶會話標題和智能體。",
+    "testTitle": "測試推播",
+    "testHint": "立即給這台裝置發一則通知，確認推播能收到。",
+    "sendTest": "傳送測試推播",
+    "testOk": "已傳送，推播服務已接收",
+    "testFailed": "傳送失敗：{reason}",
+    "statusOnly": "推播服務回傳 {status}",
+    "networkError": "無法連線推播服務",
+    "lastFailure": "上次推播失敗：{time} · {reason}",
+    "expired": "訂閱已失效，請重新開啟",
+    "limitations": "iOS 需要 16.4 以上並先加入主畫面；Chrome 的推播走 FCM，電腦的網路要能存取它，中國大陸的網路下通常用不了。"
   },
   "LiveFeedback": {
     "placeholder": "在 {agent} 工作時給它留言…",

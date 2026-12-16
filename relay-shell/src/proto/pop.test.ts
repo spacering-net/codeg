@@ -6,10 +6,13 @@ import { concatBytes, utf8Decode, utf8Encode } from "./bytes.ts"
 import { ProtoError } from "./errors.ts"
 import { generateEd25519 } from "./keys.ts"
 import {
+  noiseBindingMessage,
   popMessage,
   registerMessage,
+  signNoiseBinding,
   signPop,
   signRegister,
+  verifyNoiseBinding,
   verifyPop,
   verifyRegister,
 } from "./pop.ts"
@@ -43,5 +46,32 @@ describe("proof of possession", () => {
     const reg = await signRegister(key.privateKey, "1234", "h", 1)
     expect(await verifyRegister(key.publicKey, "1234", "h", 1, reg)).toBe(true)
     expect(await verifyRegister(key.publicKey, "1234", "h", 2, reg)).toBe(false)
+  })
+
+  it("binds a Noise key to the identity", async () => {
+    const noisePk = new Uint8Array(32).map((_, i) => i)
+    const prefix = utf8Encode("codeg-relay/noise\n")
+    expect(noiseBindingMessage(noisePk)).toEqual(concatBytes(prefix, noisePk))
+    expect(() => noiseBindingMessage(new Uint8Array(31))).toThrow(ProtoError)
+
+    const key = await generateEd25519()
+    const sig = await signNoiseBinding(key.privateKey, noisePk)
+    expect(await verifyNoiseBinding(key.publicKey, noisePk, sig)).toBe(true)
+    const otherNoise = new Uint8Array(32).fill(7)
+    expect(await verifyNoiseBinding(key.publicKey, otherNoise, sig)).toBe(false)
+    const other = await generateEd25519()
+    expect(await verifyNoiseBinding(other.publicKey, noisePk, sig)).toBe(false)
+    const tampered = sig.slice()
+    tampered[0] ^= 1
+    expect(await verifyNoiseBinding(key.publicKey, noisePk, tampered)).toBe(
+      false
+    )
+    // Wrong lengths are a failed check, not an exception.
+    const short = new Uint8Array(31)
+    expect(await verifyNoiseBinding(key.publicKey, short, sig)).toBe(false)
+    expect(await verifyNoiseBinding(short, noisePk, sig)).toBe(false)
+    expect(
+      await verifyNoiseBinding(key.publicKey, noisePk, sig.slice(0, 63))
+    ).toBe(false)
   })
 })

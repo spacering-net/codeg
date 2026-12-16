@@ -2,16 +2,19 @@ import { act, renderHook, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type {
+  DirectDevice,
   RelayApprovalRequest,
   RelayDevice,
   RelayStatus,
 } from "@/lib/remote-access/types"
+import { srnRegionStatus } from "@/lib/remote-access/testing"
 
 const api = vi.hoisted(() => ({
   getRelayStatus: vi.fn<() => Promise<RelayStatus>>(),
   listRelayDevices: vi.fn<() => Promise<RelayDevice[]>>(),
   listRelayApprovals: vi.fn<() => Promise<RelayApprovalRequest[]>>(),
   getDirectAccessClients: vi.fn<() => Promise<{ online: number }>>(),
+  listDirectDevices: vi.fn<() => Promise<DirectDevice[]>>(),
 }))
 vi.mock("@/lib/remote-access/api", () => api)
 
@@ -44,6 +47,7 @@ import {
   hasRemoteAccessUi,
   toLocalDeadline,
   useDirectAccessClients,
+  useDirectDevices,
   useRelayApprovals,
   useRelayStatus,
 } from "./use-remote-access"
@@ -64,6 +68,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     maxOwnRelays: 5,
     onlineDevices: 0,
     pairing: null,
+    srnRegion: srnRegionStatus(),
     ...overrides,
   }
 }
@@ -101,6 +106,7 @@ beforeEach(() => {
   api.listRelayDevices.mockResolvedValue([])
   api.listRelayApprovals.mockResolvedValue([])
   api.getDirectAccessClients.mockResolvedValue({ online: 0 })
+  api.listDirectDevices.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -189,6 +195,35 @@ describe("useRelayStatus", () => {
     expect(result.current.status).toBeUndefined()
     expect(api.getRelayStatus).not.toHaveBeenCalled()
     expect(platform.subscribe).not.toHaveBeenCalled()
+  })
+})
+
+describe("useDirectDevices", () => {
+  const device: DirectDevice = {
+    id: 1,
+    name: "MacBook Air · Chrome",
+    userAgent: "Mozilla/5.0 (Macintosh)",
+    createdAt: 0,
+    lastSeenAt: null,
+    online: false,
+    current: false,
+  }
+
+  /** A browser connecting or leaving (a removal closes its sockets) comes
+   *  as a client count broadcast. */
+  it("re-reads the list when the browsers on direct access change", async () => {
+    const { result } = renderHook(() => useDirectDevices())
+    await waitFor(() => expect(result.current.devices).toEqual([]))
+
+    api.listDirectDevices.mockResolvedValue([{ ...device, online: true }])
+    emit(DIRECT_ACCESS_CLIENTS_CHANGED_EVENT, { online: 1 })
+    await waitFor(() => expect(result.current.devices?.[0]?.online).toBe(true))
+  })
+
+  it("says null when the first read fails", async () => {
+    api.listDirectDevices.mockRejectedValue(new Error("forbidden"))
+    const { result } = renderHook(() => useDirectDevices())
+    await waitFor(() => expect(result.current.devices).toBeNull())
   })
 })
 

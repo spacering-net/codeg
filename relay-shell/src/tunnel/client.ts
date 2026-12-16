@@ -2,6 +2,9 @@
  * Pairing and resuming (protocol §9.3, §9.4): race the Host's relays, run
  * the Noise handshake on each accepted connection, keep the first one that
  * completes and wait for the Host's `ready`.
+ *
+ * Also the liveness of the tunnels built here (page visibility, probes) and
+ * the last resort of finding the Host through the relay directory.
  */
 import {
   b64uDecodeLen,
@@ -10,8 +13,10 @@ import {
   utf8Decode,
   utf8Encode,
 } from "../proto/bytes.ts"
+import { hostIdFromPk, isHostId, normalizeOrigin } from "../proto/codec.ts"
 import { ProtoError } from "../proto/errors.ts"
 import type { CtrlMessage, LinkRelay } from "../proto/frame.ts"
+import { verifyNoiseBinding } from "../proto/index.ts"
 import type { X25519KeyPair } from "../proto/keys.ts"
 import {
   NoiseInitiator,
@@ -31,6 +36,7 @@ import {
   PAIR_APPROVAL_TIMEOUT_MS,
   PAIR_RELAY_STAGGER_MS,
   PROTOCOL_VERSION,
+  isObject,
   pairHello,
   parseMsg2,
   resumeHello,
@@ -89,6 +95,8 @@ export type PairingErrorCode =
   | "host_offline"
   | "gate_rejected"
   | "protocol"
+  /** msg2's identity is not the link's hostId (protocol §9.2). */
+  | "host_identity"
 
 export class PairingError extends Error {
   readonly code: PairingErrorCode
@@ -114,6 +122,13 @@ export class ResumeError extends Error {
   readonly closeCode: number | null
   /** The Host itself said `auth.fail` (not just one relay's gate). */
   readonly fromHost: boolean
+  /**
+   * Upper bound for the delay before the next attempt, when the usual
+   * backoff would be too slow: the Host was offline shortly after a tunnel
+   * dropped, so it is most likely moving to another relay. Set by
+   * `resume()`; null means the normal backoff applies.
+   */
+  retryCapMs: number | null = null
 
   constructor(
     code: ResumeErrorCode,
@@ -139,9 +154,15 @@ export interface PairOptions {
 export interface ResumeOptions {
   signal?: AbortSignal
   onPhase?: (phase: TunnelPhase) => void
+  /**
+   * The Shell page's origin (`location.origin`). On a SpaceRing per-host
+   * page (`https://<hostId>.<shellDomain>`) it enables the directory
+   * lookup when none of the stored relays finds the Host.
+   */
+  pageOrigin?: string
 }
 
-/** Timeouts of the handshake phase; tests shorten them. */
+/** Timeouts of the handshake phase and liveness; tests shorten them. */
 export const clientTimings: {
   staggerMs: number
   acceptTimeoutMs: number
@@ -149,6 +170,13 @@ export const clientTimings: {
   pendingTimeoutMs: number
   approvalTimeoutMs: number
   readyTimeoutMs: number
+  /** After a tunnel drops, "host offline" retries are capped this long. */
+  dropRetryWindowMs: number
+  /** The cap for those retries. */
+  dropRetryCapMs: number
+  /** At most one directory lookup this often. */
+  directoryIntervalMs: number
+  directoryTimeoutMs: number
   tunnel: TunnelTimings
 } = {
   staggerMs: PAIR_RELAY_STAGGER_MS,
@@ -158,7 +186,60 @@ export const clientTimings: {
   // The Host gives its user 5 minutes; allow for clocks and delivery.
   approvalTimeoutMs: PAIR_APPROVAL_TIMEOUT_MS + 30_000,
   readyTimeoutMs: 20_000,
+  // A Host moving to another relay is back within about 35 s.
+  dropRetryWindowMs: 120_000,
+  dropRetryCapMs: 5_000,
+  directoryIntervalMs: 60_000,
+  directoryTimeoutMs: 5_000,
   tunnel: {},
+}
+
+// ---------------------------------------------------------------------------
+// Liveness of the tunnels built here.
+
+function initialPageVisible(): boolean {
+  return (
+    typeof document === "undefined" || document.visibilityState !== "hidden"
+  )
+}
+
+/** Tunnels from `pair()`/`resume()` that have not ended yet. */
+const liveTunnels = new Set<Tunnel>()
+let pageVisible = initialPageVisible()
+/** When a ready tunnel was last lost (not closed by its owner). */
+let lastDropAt: number | null = null
+/** When the relay directory was last consulted. */
+let lastDirectoryAt: number | null = null
+
+/**
+ * The page became visible or hidden: switches the heartbeat cadence of
+ * every tunnel, tells the Host (`presence`), and on becoming visible
+ * probes the tunnel, since a phone waking up often holds a dead one.
+ * Hiding the page again cancels a probe still waiting.
+ */
+export function setPageVisible(visible: boolean): void {
+  if (visible === pageVisible) return
+  pageVisible = visible
+  for (const tunnel of liveTunnels) {
+    tunnel.setVisible(visible)
+    if (visible) tunnel.probe()
+  }
+}
+
+/**
+ * Checks that the tunnel still works (back online, page restored from the
+ * back/forward cache): a PING that must be answered within 5 s, or the
+ * tunnel closes and its owner reconnects at once.
+ */
+export function probe(): void {
+  for (const tunnel of liveTunnels) tunnel.probe()
+}
+
+/** Forgets the liveness and directory history (tests). */
+export function resetClientState(): void {
+  pageVisible = initialPageVisible()
+  lastDropAt = null
+  lastDirectoryAt = null
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +368,14 @@ interface Handshaken {
   msg2: Msg2
 }
 
+/** msg2's identity is not the hostId we connect to (protocol §9.2). */
+class HostIdentityError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "HostIdentityError"
+  }
+}
+
 /**
  * The per-relay part shared by pairing, resuming and reconnecting:
  * `accepted`, then Noise msg1/msg2 under the relay's `connId`.
@@ -318,23 +407,59 @@ async function handshakeOnRelay(
     // when pairing, the PSK from the link).
     const hs = await initiator.readMessage2(reply)
     const msg2 = parseMsg2(utf8Decode(hs.payload))
+    await checkHostIdentity(p.hostId, p.hostNoisePk, msg2)
     return { conn, hs, msg2 }
   } catch (e) {
-    conn.close(e instanceof ProtoError ? 4400 : 1000, "")
+    const protocol = e instanceof ProtoError || e instanceof HostIdentityError
+    conn.close(protocol ? 4400 : 1000, "")
     throw e
   } finally {
     ctx.signal.removeEventListener("abort", onAbort)
   }
 }
 
+/**
+ * The hostId (from the link or the stored record) names the Host's Ed25519
+ * identity, the Noise key is only what the link says. msg2 must carry that
+ * identity and its signature over the Noise key, or a forged link could
+ * pass some other computer off under this page's hostId.
+ */
+async function checkHostIdentity(
+  hostId: string,
+  hostNoisePk: Uint8Array,
+  msg2: Msg2
+): Promise<void> {
+  let hostPk: Uint8Array
+  let sig: Uint8Array
+  try {
+    hostPk = b64uDecodeLen(msg2.hostPk, 32)
+    sig = b64uDecodeLen(msg2.noiseSig, 64)
+  } catch {
+    throw new HostIdentityError("malformed host identity")
+  }
+  if ((await hostIdFromPk(hostPk)) !== hostId) {
+    throw new HostIdentityError("the host key does not match the host id")
+  }
+  if (!(await verifyNoiseBinding(hostPk, hostNoisePk, sig))) {
+    throw new HostIdentityError("the host key did not sign the Noise key")
+  }
+}
+
 function newTunnel(hostId: string, h: Handshaken): Tunnel {
-  return new Tunnel(h.conn, h.hs.transport, {
+  const tunnel: Tunnel = new Tunnel(h.conn, h.hs.transport, {
     ...clientTimings.tunnel,
     hostId,
     hostVersion: h.msg2.hostVersion,
     buildId: h.msg2.buildId,
     hostName: h.msg2.hostName,
+    visible: pageVisible,
+    onEnd: (dropped) => {
+      liveTunnels.delete(tunnel)
+      if (dropped) lastDropAt = Date.now()
+    },
   })
+  if (!tunnel.isClosed) liveTunnels.add(tunnel)
+  return tunnel
 }
 
 function errorMessage(e: unknown): string {
@@ -349,6 +474,9 @@ function isAbort(e: unknown, signal?: AbortSignal): boolean {
 // Pairing.
 
 const PAIR_ERROR_ORDER: PairingErrorCode[] = [
+  // Every relay reaches the same Host: one wrong identity means the link
+  // itself is bad, whatever the other relays answered.
+  "host_identity",
   "superseded",
   "gate_rejected",
   "host_offline",
@@ -372,6 +500,9 @@ function toPairingError(e: unknown): PairingError {
       default:
         return new PairingError("unreachable", e.message, closeCode)
     }
+  }
+  if (e instanceof HostIdentityError) {
+    return new PairingError("host_identity", e.message)
   }
   if (e instanceof ProtoError) return new PairingError("protocol", e.message)
   if (e instanceof TunnelError) {
@@ -546,7 +677,11 @@ function toResumeError(e: unknown): ResumeError {
         return new ResumeError("unreachable", e.message, closeCode)
     }
   }
-  if (e instanceof ProtoError) return new ResumeError("protocol", e.message)
+  // Only the holder of the stored Noise key can answer msg2, so a wrong
+  // identity there is the Host's own fault, not a relay's.
+  if (e instanceof ProtoError || e instanceof HostIdentityError) {
+    return new ResumeError("protocol", e.message)
+  }
   if (e instanceof TunnelError) {
     if (e.code === "closed" && e.closeCode === 4403) {
       return new ResumeError("unknown_device", e.message, 4403)
@@ -625,11 +760,20 @@ export async function resume(
     (late) => late.abort(1000, ""),
     signal
   )
-  if (!race.ok) {
-    opts.onPhase?.("closed")
-    throw pickResumeError(race.errors)
+  let tunnel: Tunnel
+  if (race.ok) {
+    tunnel = race.value
+  } else {
+    const err = pickResumeError(race.errors)
+    const found = await resumeViaDirectory(record, params, err, opts)
+    if (!(found instanceof Tunnel)) {
+      const final = found ?? err
+      final.retryCapMs = retryCap(final)
+      opts.onPhase?.("closed")
+      throw final
+    }
+    tunnel = found
   }
-  const tunnel = race.value
   if (tunnel.hostName !== "" && tunnel.hostName !== record.hostName) {
     // Best effort: a renamed Host shows its new name next time.
     updateHostName(record.hostId, record.tag, tunnel.hostName).catch(
@@ -673,4 +817,168 @@ async function resumeOnRelay(
   } finally {
     ctx.signal.removeEventListener("abort", onAbort)
   }
+}
+
+/**
+ * Right after a tunnel dropped, a Host that is offline is most likely
+ * moving to another relay (about 35 s): retry often enough to catch it.
+ */
+function retryCap(err: ResumeError): number | null {
+  if (err.code !== "host_offline" || lastDropAt === null) return null
+  const since = Date.now() - lastDropAt
+  return since < clientTimings.dropRetryWindowMs
+    ? clientTimings.dropRetryCapMs
+    : null
+}
+
+// ---------------------------------------------------------------------------
+// Last resort: the relay directory.
+
+/** The directory holds at most this many nodes, so none is left out. */
+const DIRECTORY_MAX_NODES = 64
+const DIRECTORY_MAX_BYTES = 65_536
+const DIRECTORY_BATCH = 4
+
+function originKey(url: string): string {
+  try {
+    return normalizeOrigin(url)
+  } catch {
+    return url
+  }
+}
+
+/**
+ * The relays a SpaceRing directory (`GET /__relay/regions`) lists for the
+ * page `pageHost` (`<hostId>.<shellDomain>`): https nodes whose host name
+ * ends with the page's parent domain (the page host without its first two
+ * labels), at most 64, the nodes of the page's own region first.
+ */
+export function directoryRelays(doc: unknown, pageHost: string): LinkRelay[] {
+  const labels = pageHost.toLowerCase().split(".")
+  // `<hostId>.<region>.<parent>`, the parent having at least two labels.
+  if (labels.length < 4 || !isObject(doc) || !Array.isArray(doc.regions)) {
+    return []
+  }
+  const shellDomain = labels.slice(1).join(".")
+  const suffix = `.${labels.slice(2).join(".")}`
+  const own: LinkRelay[] = []
+  const others: LinkRelay[] = []
+  const seen = new Set<string>()
+  for (const region of doc.regions) {
+    if (!isObject(region) || !Array.isArray(region.nodes)) continue
+    const target = region.shellDomain === shellDomain ? own : others
+    for (const node of region.nodes) {
+      if (seen.size >= DIRECTORY_MAX_NODES) break
+      const relay = directoryNode(node, suffix)
+      if (!relay || seen.has(relay.url)) continue
+      seen.add(relay.url)
+      target.push(relay)
+    }
+  }
+  return [...own, ...others]
+}
+
+function directoryNode(node: unknown, suffix: string): LinkRelay | null {
+  if (!isObject(node) || typeof node.url !== "string") return null
+  const url = node.url
+  // A valid directory lists canonical origins only: anything else is
+  // skipped rather than repaired.
+  if (!url.startsWith("https://")) return null
+  let host: string
+  try {
+    if (normalizeOrigin(url) !== url) return null
+    host = new URL(url).hostname
+  } catch {
+    return null
+  }
+  if (!host.endsWith(suffix)) return null
+  const id = typeof node.id === "string" ? node.id : host
+  return { id: `srn-${id}`, url }
+}
+
+/** The page's directory, or null when there is none (own relays: 404). */
+async function fetchDirectory(
+  pageOrigin: string,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  signal?.addEventListener("abort", onAbort)
+  const timer = setTimeout(onAbort, clientTimings.directoryTimeoutMs)
+  try {
+    const res = await fetch(new URL("/__relay/regions", pageOrigin).href, {
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal: controller.signal,
+    })
+    if (!res.ok) return null
+    const text = await res.text()
+    if (text.length > DIRECTORY_MAX_BYTES) return null
+    return JSON.parse(text) as unknown
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener("abort", onAbort)
+  }
+}
+
+/**
+ * The stored relays are a short list: a Host pushed off it by repeated
+ * failures, or nodes added while this device was away, leave every entry
+ * answering "host offline". On a SpaceRing per-host page, ask the page's
+ * own origin for the whole directory and try the nodes not tried yet, in
+ * batches, the page's region first. Once connected, the Host sends a fresh
+ * `relays.update` as after any resume.
+ *
+ * Returns the tunnel, the Host's own refusal met on the way, or null.
+ */
+async function resumeViaDirectory(
+  record: HostRecord,
+  params: HandshakeParams,
+  err: ResumeError,
+  opts: ResumeOptions
+): Promise<Tunnel | ResumeError | null> {
+  // The Host's `auth.fail` and every relay refusing the device mean it was
+  // removed; protocol errors are not about where the Host is.
+  if (err.fromHost) return null
+  if (err.code !== "host_offline" && err.code !== "unreachable") return null
+  const { pageOrigin, signal } = opts
+  if (pageOrigin === undefined) return null
+  let pageHost: string
+  try {
+    pageHost = new URL(pageOrigin).hostname
+  } catch {
+    return null
+  }
+  if (!isHostId(pageHost.split(".")[0])) return null
+  const now = Date.now()
+  if (
+    lastDirectoryAt !== null &&
+    now - lastDirectoryAt < clientTimings.directoryIntervalMs
+  ) {
+    return null
+  }
+  lastDirectoryAt = now
+
+  const doc = await fetchDirectory(pageOrigin, signal)
+  if (signal?.aborted) throw abortReason(signal)
+  if (doc === null) return null
+  const tried = new Set(record.relays.map((r) => originKey(r.url)))
+  const relays = directoryRelays(doc, pageHost).filter(
+    (r) => !tried.has(r.url)
+  )
+  for (let i = 0; i < relays.length; i += DIRECTORY_BATCH) {
+    const race = await raceRelays(
+      relays.slice(i, i + DIRECTORY_BATCH),
+      (relay, ctx) => resumeOnRelay(relay, ctx, params),
+      (late) => late.abort(1000, ""),
+      signal
+    )
+    if (race.ok) return race.value
+    const refused = race.errors.map(toResumeError).find((m) => m.fromHost)
+    if (refused) return refused
+  }
+  return null
 }

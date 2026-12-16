@@ -35,19 +35,21 @@ use codeg_lib::relay::link::{
     RelayLink,
 };
 use codeg_lib::relay::runtime::ports::{
-    AppPort, LinkFactory, LinkHandle, OwnRelayProbe, RelayRouter, SrnConnection, SrnPort,
+    AppPort, FixedRegions, LinkFactory, LinkHandle, OwnRelayProbe, RelayRouter, SrnConnection,
+    SrnPort,
 };
-use codeg_lib::relay::runtime::{RelayRuntime, RuntimeDeps};
+use codeg_lib::relay::runtime::{RelayRuntime, RuntimeDeps, Timing};
 use codeg_lib::web::event_bridge::{EventEmitter, WebEvent, WebEventBroadcaster};
 use codeg_lib::web::router::build_router;
 use codeg_lib::web::runtime::{build_relay_router, SharedWebRuntime};
 use codeg_lib::web::shutdown::ShutdownSignal;
 use codeg_relay::{start_local, Config, LocalRelay};
 use codeg_relay_proto::{
-    b64u_encode, close, generate_x25519_private_key, prologue, reason, sas_code, token_hash, Ctrl,
-    DeviceAccepted, DeviceEntry, DeviceHello, Flags, Frame, HostIdentity, HttpOpen, LinkRelay,
-    Msg1Pair, Msg1Resume, Msg2, NoiseInitiator, NoiseTransport, Op, PairingLink, RespOpen,
-    WsAccept, WsClose, WsOpen, PROTOCOL_VERSION, WS_PATH_EVENTS,
+    b64u_decode_array, b64u_encode, close, generate_x25519_private_key, host_id_from_pk, prologue,
+    reason, sas_code, token_hash, verify_noise_binding, Ctrl, DeviceAccepted, DeviceEntry,
+    DeviceHello, Flags, Frame, HostIdentity, HttpOpen, LinkRelay, Msg1Pair, Msg1Resume, Msg2,
+    NoiseInitiator, NoiseTransport, Op, PairingLink, RespOpen, WsAccept, WsClose, WsOpen,
+    PROTOCOL_VERSION, WS_PATH_EVENTS,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -119,12 +121,16 @@ impl LinkFactory for RealLinks {
         events: UnboundedSender<LinkEvent>,
     ) -> Arc<dyn LinkHandle> {
         let link = RelayLink::spawn(config, identity, events);
-        Arc::new(RealLink(Mutex::new(Some(Arc::new(link)))))
+        let finished = link.finished();
+        Arc::new(RealLink(Mutex::new(Some(Arc::new(link))), finished))
     }
 }
 
 /// Stopping takes the link out; it stops when its last holder lets go.
-struct RealLink(Mutex<Option<Arc<RelayLink>>>);
+struct RealLink(
+    Mutex<Option<Arc<RelayLink>>>,
+    tokio::sync::watch::Receiver<bool>,
+);
 
 impl RealLink {
     fn current(&self) -> Option<Arc<RelayLink>> {
@@ -162,6 +168,10 @@ impl LinkHandle for RealLink {
     fn shutdown(&self) {
         let stopped = self.0.lock().unwrap().take();
         drop(stopped);
+    }
+
+    fn finished(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.1.clone()
     }
 }
 
@@ -208,6 +218,8 @@ impl SrnPort for NoSpaceRing {
     ) -> Result<SrnConnection, LinkError> {
         Err(signed_out())
     }
+
+    fn set_region_api(&self, _api: Option<String>) {}
 }
 
 /// The app: the real relay router over the test `AppState`; system
@@ -291,6 +303,10 @@ impl Host {
             app,
             host_name: HOST_NAME.to_string(),
             host_version: HOST_VERSION.to_string(),
+            regions: Arc::new(FixedRegions::new(
+                codeg_lib::relay::srn_regions::builtin_config(),
+            )),
+            timing: Timing::default(),
         });
         runtime.start().await;
         let status = runtime
@@ -576,7 +592,11 @@ async fn knock_until_accepted(
     loop {
         match knock(relay_url, host_id, hello).await {
             Ok(accepted) => return accepted,
-            Err(code) if code == retry_on && Instant::now() < deadline => {
+            // Before the Host's first device list a relay answers 4404.
+            Err(code)
+                if (code == retry_on || code == close::HOST_OFFLINE)
+                    && Instant::now() < deadline =>
+            {
                 tokio::time::sleep(POLL).await;
             }
             Err(code) => panic!("the relay closed the device connection with {code}"),
@@ -976,6 +996,14 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
         .begin_pairing(&link, &link.relays[0].url)
         .await
         .unwrap_or_else(|code| panic!("the pairing handshake ended with {code}"));
+    // msg2 names the Host's identity key and binds its Noise key to it.
+    let host_pk: [u8; 32] = b64u_decode_array(&msg2.host_pk).expect("hostPk is 32 bytes");
+    let noise_sig: [u8; 64] = b64u_decode_array(&msg2.noise_sig).expect("noiseSig is 64 bytes");
+    assert_eq!(host_id_from_pk(&host_pk), link.host_id);
+    let host_noise_pk = link
+        .host_noise_pk_bytes()
+        .expect("the link names the Noise key");
+    assert!(verify_noise_binding(&host_pk, &host_noise_pk, &noise_sig));
     assert_eq!(
         msg2,
         Msg2 {
@@ -984,6 +1012,8 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
             build_id: BUILD_ID.to_string(),
             host_name: HOST_NAME.to_string(),
             caps: Vec::new(),
+            host_pk: msg2.host_pk.clone(),
+            noise_sig: msg2.noise_sig.clone(),
         }
     );
     assert_eq!(tunnel.ctrl().await, Ctrl::PairPending);

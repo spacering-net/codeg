@@ -432,6 +432,11 @@ pub enum Ctrl {
     RelaysUpdate { relays: Vec<LinkRelay> },
     #[serde(rename = "bye")]
     Bye { reason: String },
+    /// Device → Host: whether the Shell page is visible. Sent once after
+    /// `ready` and on every change; the Host does not push notifications to
+    /// a device whose page is visible.
+    #[serde(rename = "presence")]
+    Presence { visible: bool },
 }
 
 /// Pairing msg1 payload (Device → Host).
@@ -454,6 +459,11 @@ pub struct Msg1Resume {
 }
 
 /// msg2 payload (Host → Device), pairing and resume alike.
+///
+/// `host_pk` and `noise_sig` bind the Noise static key the handshake used to
+/// the Host's Ed25519 identity, so a forged pairing link cannot pass another
+/// key off as the Host named by its `hostId` (see
+/// [`crate::verify_noise_binding`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Msg2 {
@@ -463,6 +473,11 @@ pub struct Msg2 {
     pub host_name: String,
     #[serde(default)]
     pub caps: Vec<String>,
+    /// b64u Ed25519 identity public key (32 bytes).
+    pub host_pk: String,
+    /// b64u Ed25519 signature (64 bytes) over
+    /// [`crate::noise_binding_message`] of the Host's Noise static key.
+    pub noise_sig: String,
 }
 
 /// Whether a msg1 `proto` list offers this crate's tunnel version.
@@ -751,6 +766,14 @@ mod tests {
                 },
                 json!({"t":"bye","reason":"shutdown"}),
             ),
+            (
+                Ctrl::Presence { visible: true },
+                json!({"t":"presence","visible":true}),
+            ),
+            (
+                Ctrl::Presence { visible: false },
+                json!({"t":"presence","visible":false}),
+            ),
         ];
         for (message, expected) in cases {
             let frame = Frame::ctrl(&message).unwrap();
@@ -787,10 +810,28 @@ mod tests {
             build_id: "abc".into(),
             host_name: "mac".into(),
             caps: vec![],
+            host_pk: "pk".into(),
+            noise_sig: "sig".into(),
         };
-        assert_eq!(
-            serde_json::to_value(msg2).unwrap(),
-            json!({"proto":1,"hostVersion":"0.56.0","buildId":"abc","hostName":"mac","caps":[]})
-        );
+        let expected = json!({
+            "proto": 1,
+            "hostVersion": "0.56.0",
+            "buildId": "abc",
+            "hostName": "mac",
+            "caps": [],
+            "hostPk": "pk",
+            "noiseSig": "sig",
+        });
+        assert_eq!(serde_json::to_value(&msg2).unwrap(), expected);
+        assert_eq!(serde_json::from_value::<Msg2>(expected).unwrap(), msg2);
+        // The identity binding is mandatory.
+        for missing in ["hostPk", "noiseSig"] {
+            let mut partial = serde_json::to_value(&msg2).unwrap();
+            partial.as_object_mut().unwrap().remove(missing);
+            assert!(
+                serde_json::from_value::<Msg2>(partial).is_err(),
+                "{missing}"
+            );
+        }
     }
 }

@@ -11,6 +11,12 @@
 //! A self-hosted relay's access key never goes into the database; it is the
 //! secret `relay-key:<endpoint id>` of the same store.
 //!
+//! The Web Push (VAPID) key is the secret `relay-vapid` of the same store:
+//! the b64u of its PKCS#8 document, made the first time a device asks for
+//! it. Resetting the identity keeps it: the reset removes every device, and
+//! with them every push subscription, so nothing made under the old
+//! identity can use it any more.
+//!
 //! The store's calls block (a keychain may prompt), so they run on the
 //! blocking pool. A store that does not answer is an error, never "nothing
 //! stored": reading a denied keychain prompt as "no identity" would replace
@@ -20,8 +26,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use codeg_relay_proto::{b64u_decode, b64u_encode, HostIdentity};
 
+use crate::relay::push::vapid::VapidKey;
+
 /// `keyring_store` secret name of the Host identity.
 pub const IDENTITY_SECRET: &str = "relay-identity";
+
+/// `keyring_store` secret name of the Web Push (VAPID) key.
+pub const VAPID_SECRET: &str = "relay-vapid";
 
 /// `keyring_store` secret name of a self-hosted relay's access key, by the
 /// `relay_endpoint` row id.
@@ -65,6 +76,9 @@ pub struct IdentityStore {
     /// Serializes load-or-create and reset, so two callers never make two
     /// identities.
     op: Arc<tokio::sync::Mutex<()>>,
+    vapid: Mutex<Option<Arc<VapidKey>>>,
+    /// Serializes the VAPID key's load-or-create.
+    vapid_op: tokio::sync::Mutex<()>,
 }
 
 impl IdentityStore {
@@ -73,6 +87,8 @@ impl IdentityStore {
             backend,
             cached: Arc::new(Mutex::new(None)),
             op: Arc::new(tokio::sync::Mutex::new(())),
+            vapid: Mutex::new(None),
+            vapid_op: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -169,6 +185,46 @@ impl IdentityStore {
             .map_err(|error| format!("secret store task failed: {error}"))?
     }
 
+    /// The VAPID key, made and stored the first time. A stored key that
+    /// cannot be read is an error, never replaced: the browsers' push
+    /// subscriptions are bound to it.
+    pub async fn vapid_key(&self) -> Result<Arc<VapidKey>, String> {
+        if let Some(key) = self.cached_vapid() {
+            return Ok(key);
+        }
+        let _op = self.vapid_op.lock().await;
+        if let Some(key) = self.cached_vapid() {
+            return Ok(key);
+        }
+        let key = match self.blocking_get(VAPID_SECRET.to_string()).await? {
+            Some(text) => {
+                let pkcs8 = b64u_decode(text.trim())
+                    .map_err(|_| "the stored push key is not one Codeg wrote".to_string())?;
+                VapidKey::from_pkcs8(&pkcs8)?
+            }
+            None => {
+                let (key, pkcs8) = VapidKey::generate()?;
+                self.blocking_set(VAPID_SECRET.to_string(), b64u_encode(pkcs8))
+                    .await?;
+                tracing::info!("[relay] created the push key");
+                key
+            }
+        };
+        let key = Arc::new(key);
+        *self
+            .vapid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key.clone());
+        Ok(key)
+    }
+
+    fn cached_vapid(&self) -> Option<Arc<VapidKey>> {
+        self.vapid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     async fn blocking_get(&self, name: String) -> Result<Option<String>, String> {
         let backend = self.backend.clone();
         tokio::task::spawn_blocking(move || backend.get(&name))
@@ -229,6 +285,11 @@ pub async fn reset() -> Result<Arc<HostIdentity>, String> {
 /// [`IdentityStore::cached`] of [`identity_store`].
 pub fn cached() -> Option<Arc<HostIdentity>> {
     identity_store().cached()
+}
+
+/// [`IdentityStore::vapid_key`] of [`identity_store`].
+pub async fn vapid_key() -> Result<Arc<VapidKey>, String> {
+    identity_store().vapid_key().await
 }
 
 /// [`IdentityStore::relay_key`] of [`identity_store`].
@@ -437,6 +498,38 @@ mod tests {
             store.load().await.unwrap().unwrap().host_id(),
             fresh.host_id()
         );
+    }
+
+    #[tokio::test]
+    async fn the_push_key_is_made_once_and_survives_a_reset() {
+        let backend = Arc::new(MemoryBackend::default());
+        let store = IdentityStore::new(backend.clone());
+        let made = store.vapid_key().await.unwrap();
+        let again = store.vapid_key().await.unwrap();
+        assert_eq!(made.public_key(), again.public_key());
+        assert!(backend.value(VAPID_SECRET).is_some());
+
+        store.load_or_create().await.unwrap();
+        store.reset().await.unwrap();
+        let other = IdentityStore::new(backend.clone());
+        assert_eq!(
+            other.vapid_key().await.unwrap().public_key(),
+            made.public_key()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_push_key_is_an_error_and_kept() {
+        let backend = Arc::new(MemoryBackend::default());
+        backend.set(VAPID_SECRET, "not-a-key!").unwrap();
+        let store = IdentityStore::new(backend.clone());
+        assert!(store.vapid_key().await.is_err());
+        assert_eq!(backend.value(VAPID_SECRET).as_deref(), Some("not-a-key!"));
+
+        backend.values.lock().unwrap().clear();
+        backend.failing.store(true, Ordering::SeqCst);
+        assert!(store.vapid_key().await.is_err());
+        assert!(backend.value(VAPID_SECRET).is_none());
     }
 
     #[tokio::test]

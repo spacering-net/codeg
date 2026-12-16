@@ -94,7 +94,43 @@ export interface SwRevokedMessage {
   gen: number
 }
 
-export type SwToPage = SwFetchMessage | SwRevokedMessage
+/**
+ * A push notification of this Shell's computer was clicked: open the
+ * conversation. Posted to the Shell window the worker focused (not only the
+ * owner); the page hands it to its App bridge, which checks `hostId` against
+ * the computer it is actually connected to before forwarding.
+ */
+export interface SwOpenConversationMessage {
+  type: "codeg-open-conversation"
+  v: 1
+  hostId: string
+  /** The conversation's id on that computer. */
+  conversationId: number
+}
+
+export type SwToPage =
+  | SwFetchMessage
+  | SwRevokedMessage
+  | SwOpenConversationMessage
+
+/** Reads a `codeg-open-conversation` message; null for anything else. */
+export function parseOpenConversation(
+  value: unknown
+): { hostId: string; conversationId: number } | null {
+  if (!isObjectWithType(value) || value.type !== "codeg-open-conversation") {
+    return null
+  }
+  const { hostId, conversationId } = value
+  if (typeof hostId !== "string" || hostId === "") return null
+  if (
+    typeof conversationId !== "number" ||
+    !Number.isSafeInteger(conversationId) ||
+    conversationId <= 0
+  ) {
+    return null
+  }
+  return { hostId, conversationId }
+}
 
 // ---------------------------------------------------------------------------
 // On the port of one forwarded request.

@@ -18,7 +18,7 @@ export const RELAY_TOKEN_AUDIENCE = "codeg-relay"
 /** Allowed clock skew on `iat`/`exp`, seconds. */
 export const RELAY_TOKEN_SKEW = 60
 /** Longest accepted `exp - iat`, seconds. */
-export const RELAY_TOKEN_MAX_LIFETIME = 3600
+export const RELAY_TOKEN_MAX_LIFETIME = 21_600
 
 export interface Jwk {
   kty: string
@@ -62,7 +62,7 @@ export interface RelayClaims {
  * than JWT), `unknown_kid`, `bad_signature`, `bad_claims` (missing or
  * mistyped claims, `aud` not a single string, `sub` not a canonical decimal
  * u64, `hid` not a host id), `bad_issuer`, `bad_audience`, `lifetime`
- * (`exp - iat > 3600`), `not_yet_valid` (`now < iat - 60`), `expired`
+ * (`exp - iat > 21600`), `not_yet_valid` (`now < iat - 60`), `expired`
  * (`now >= exp + 60`).
  */
 export type JwsError =

@@ -1,21 +1,32 @@
 //! What the relay runtime needs from the world, as traits: the relay links,
-//! the SpaceRing account, the check of a self-hosted relay, the tunnels, and
-//! the app (router, system notification). The real implementations are in
-//! `adapters`; the runtime's tests use doubles. (The identity and the access
-//! keys come from `relay::identity::IdentityStore`, whose secret backend is
-//! the seam there.)
+//! the SpaceRing account, SpaceRing's region config, the check of a
+//! self-hosted relay, the tunnels, and the app (router, system
+//! notification). The real implementations are in `adapters`; the runtime's
+//! tests use doubles. (The identity and the access keys come from
+//! `relay::identity::IdentityStore`, whose secret backend is the seam
+//! there.)
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use codeg_relay_proto::{DeviceEntry, HostIdentity};
+use codeg_relay_proto::{DeviceEntry, HostIdentity, RegionsConfig};
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use crate::relay::dto::{RelayLimits, RelaySrnAccount};
 use crate::relay::link::{
     DataSocket, LinkConfig, LinkCredential, LinkError, LinkEvent, OwnRelayProblem,
 };
+use crate::relay::srn_regions::{RefreshTrigger, RegionsSnapshot};
 use crate::web::shutdown::ShutdownSignal;
+
+#[cfg(any(test, feature = "test-utils"))]
+use std::collections::HashMap;
+#[cfg(any(test, feature = "test-utils"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(any(test, feature = "test-utils"))]
+use crate::relay::srn_regions::RegionLatency;
 
 /// One running relay link (`relay::link::RelayLink` in the app).
 #[async_trait]
@@ -26,6 +37,10 @@ pub trait LinkHandle: Send + Sync {
     async fn open_data(&self, conn_id: &str, ticket: &str) -> Result<DataSocket, LinkError>;
     /// Stops the link. Later calls do nothing.
     fn shutdown(&self);
+    /// Turns `true` once the link's task has ended, whatever the reason.
+    /// Take it before [`LinkHandle::shutdown`]: stopping only asks the task
+    /// to end.
+    fn finished(&self) -> watch::Receiver<bool>;
 }
 
 /// Starts relay links.
@@ -38,14 +53,14 @@ pub trait LinkFactory: Send + Sync {
     ) -> Arc<dyn LinkHandle>;
 }
 
-/// How to reach SpaceRing's relay right now: the credential the link logs
-/// in with, the relay it goes to, and what the token said.
+/// What a SpaceRing link logs in with, once a usable token is in hand. The
+/// node it goes to is the runtime's choice (the selected region's order).
 pub struct SrnConnection {
     pub credential: LinkCredential,
-    pub origin: String,
     pub tier: Option<String>,
-    pub region: Option<String>,
     pub limits: Option<RelayLimits>,
+    /// The `regionsRev` the token came with.
+    pub regions_rev: Option<u64>,
 }
 
 /// The SpaceRing account, as relay access uses it.
@@ -59,14 +74,34 @@ pub trait SrnPort: Send + Sync {
     /// Registers this host with the account (when the person turns the
     /// SpaceRing relay on).
     async fn register(&self, identity: Arc<HostIdentity>, name: &str) -> Result<(), LinkError>;
-    /// A relay token and the relay to use it with. `may_register`: a host
-    /// SpaceRing does not know (a reset identity) is registered on the way.
+    /// The credential of SpaceRing's links, with a usable token already in
+    /// hand. `may_register`: a host SpaceRing does not know (a reset
+    /// identity) is registered on the way. Every caller shares one token
+    /// source, so a request in flight is never started twice.
     async fn connect(
         &self,
         identity: Arc<HostIdentity>,
         name: &str,
         may_register: bool,
     ) -> Result<SrnConnection, LinkError>;
+    /// The selected region's `api` origin, tried first for SpaceRing's relay
+    /// requests; `None`: the main site only.
+    fn set_region_api(&self, api: Option<String>);
+}
+
+/// SpaceRing's region config (`relay::srn_regions::SrnRegions` in the app).
+#[async_trait]
+pub trait RegionsPort: Send + Sync {
+    /// The config in effect.
+    fn current(&self) -> Arc<RegionsConfig>;
+    /// The config with when it was fetched and the measured latencies.
+    fn snapshot(&self) -> RegionsSnapshot;
+    /// Fires after every change of the config in effect.
+    fn subscribe(&self) -> watch::Receiver<Arc<RegionsConfig>>;
+    /// Fetches the config again; `selected` orders the origins tried.
+    async fn refresh(&self, trigger: RefreshTrigger, selected: Option<&str>);
+    /// Measures this computer's latency to every region.
+    async fn measure_latency(&self);
 }
 
 /// Checks a self-hosted relay before it is saved.
@@ -83,6 +118,11 @@ pub trait TunnelControl: Send + Sync {
     /// Ends the tunnel with a WebSocket close code; a `bye` reason
     /// (`shutdown`, `revoked`, …) is first sent to the Device as CTRL `bye`.
     fn close(&self, code: u16, reason: &str);
+    /// Lets the Device's streams through to `router`, each request marked
+    /// as coming from `device_id`. Non-blocking.
+    fn set_ready(&self, router: &RelayRouter, device_id: i32);
+    /// The Device last said its page is visible.
+    fn visible(&self) -> bool;
 }
 
 /// The router tunnels feed, and what comes with it.
@@ -108,4 +148,89 @@ pub trait AppPort: Send + Sync {
     ) -> Result<RelayRouter, String>;
     /// A system notification where the app has a desktop; nothing elsewhere.
     fn notify(&self, title: String, body: String);
+}
+
+/// A region config that never changes by itself: [`FixedRegions::set`]
+/// replaces it, refreshing only records the call. For tests without
+/// SpaceRing's servers.
+#[cfg(any(test, feature = "test-utils"))]
+pub struct FixedRegions {
+    config: watch::Sender<Arc<RegionsConfig>>,
+    latency: std::sync::Mutex<HashMap<String, RegionLatency>>,
+    /// `first_ready`, `regions_rev` or `manual`, per refresh asked for.
+    refreshes: std::sync::Mutex<Vec<&'static str>>,
+    pub measured: AtomicUsize,
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl FixedRegions {
+    pub fn new(config: RegionsConfig) -> Self {
+        FixedRegions {
+            config: watch::Sender::new(Arc::new(config)),
+            latency: std::sync::Mutex::new(HashMap::new()),
+            refreshes: std::sync::Mutex::new(Vec::new()),
+            measured: AtomicUsize::new(0),
+        }
+    }
+
+    /// A new config in effect, as a fetch would adopt it.
+    pub fn set(&self, config: RegionsConfig) {
+        self.config.send_replace(Arc::new(config));
+    }
+
+    pub fn set_latency(&self, region: &str, latency: RegionLatency) {
+        self.latency
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(region.to_string(), latency);
+    }
+
+    /// `first_ready`, `regions_rev` or `manual`, per refresh asked for.
+    pub fn refreshes(&self) -> Vec<&'static str> {
+        self.refreshes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+#[async_trait]
+impl RegionsPort for FixedRegions {
+    fn current(&self) -> Arc<RegionsConfig> {
+        self.config.borrow().clone()
+    }
+
+    fn snapshot(&self) -> RegionsSnapshot {
+        RegionsSnapshot {
+            config: self.current(),
+            refreshed_at: None,
+            refresh_error: None,
+            latency: self
+                .latency
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone(),
+        }
+    }
+
+    fn subscribe(&self) -> watch::Receiver<Arc<RegionsConfig>> {
+        self.config.subscribe()
+    }
+
+    async fn refresh(&self, trigger: RefreshTrigger, _selected: Option<&str>) {
+        let name = match trigger {
+            RefreshTrigger::FirstReady => "first_ready",
+            RefreshTrigger::RegionsRev(_) => "regions_rev",
+            RefreshTrigger::Manual => "manual",
+        };
+        self.refreshes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(name);
+    }
+
+    async fn measure_latency(&self) {
+        self.measured.fetch_add(1, Ordering::SeqCst);
+    }
 }

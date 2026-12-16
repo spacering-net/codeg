@@ -97,6 +97,26 @@ impl MigrationTrait for Migration {
                     // only says where the device was last seen, and a removed
                     // relay must not take the device with it.
                     .col(ColumnDef::new(RelayDevice::LastRelayId).text().null())
+                    // Hours this Host ran with relay access on while the
+                    // device stayed away; a connection zeroes it, and the
+                    // device is removed at 90 days' worth. Counting only the
+                    // hours the Host was up keeps a computer that was off for
+                    // months from dropping every device when it comes back.
+                    .col(
+                        ColumnDef::new(RelayDevice::InactiveHours)
+                            .integer()
+                            .not_null()
+                            .default(0),
+                    )
+                    // The last hour (since the Unix epoch) counted into
+                    // `inactive_hours`, so two runtimes scanning in the same
+                    // hour count it once.
+                    .col(
+                        ColumnDef::new(RelayDevice::CountedHour)
+                            .big_integer()
+                            .not_null()
+                            .default(0),
+                    )
                     .to_owned(),
             )
             .await?;
@@ -123,10 +143,116 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
+        // relay_push_subscription: the Web Push subscription of a paired
+        // device, one per device (a new subscription replaces the old). The
+        // push service's keys are the browser's, not a credential to this
+        // Host. Removing the device removes its subscription.
+        manager
+            .create_table(
+                Table::create()
+                    .table(RelayPushSubscription::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::Id)
+                            .integer()
+                            .not_null()
+                            .auto_increment()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::DeviceId)
+                            .integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::Endpoint)
+                            .text()
+                            .not_null(),
+                    )
+                    // Base64url of the browser's P-256 key and auth secret.
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::P256dh)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::Auth)
+                            .text()
+                            .not_null(),
+                    )
+                    // JSON array of the event names to push.
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::Events)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::HideContent)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::CreatedAt)
+                            .timestamp_with_time_zone()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::LastOkAt)
+                            .timestamp_with_time_zone()
+                            .null(),
+                    )
+                    // The push service's status or the network error of the
+                    // last failed push.
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::LastError)
+                            .text()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::LastErrorAt)
+                            .timestamp_with_time_zone()
+                            .null(),
+                    )
+                    // Set when the push service said the subscription is gone
+                    // (404/410): nothing is sent to it any more.
+                    .col(
+                        ColumnDef::new(RelayPushSubscription::ExpiredAt)
+                            .timestamp_with_time_zone()
+                            .null(),
+                    )
+                    .foreign_key(
+                        ForeignKey::create()
+                            .name("fk_relay_push_subscription_device_id")
+                            .from(
+                                RelayPushSubscription::Table,
+                                RelayPushSubscription::DeviceId,
+                            )
+                            .to(RelayDevice::Table, RelayDevice::Id)
+                            .on_delete(ForeignKeyAction::Cascade),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name("idx_relay_push_subscription_device_id")
+                    .table(RelayPushSubscription::Table)
+                    .col(RelayPushSubscription::DeviceId)
+                    .unique()
+                    .to_owned(),
+            )
+            .await?;
+
         Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(Table::drop().table(RelayPushSubscription::Table).to_owned())
+            .await?;
         manager
             .drop_table(Table::drop().table(RelayDevice::Table).to_owned())
             .await?;
@@ -159,4 +285,24 @@ enum RelayDevice {
     CreatedAt,
     LastSeenAt,
     LastRelayId,
+    InactiveHours,
+    CountedHour,
+}
+
+#[derive(DeriveIden)]
+enum RelayPushSubscription {
+    Table,
+    Id,
+    DeviceId,
+    Endpoint,
+    #[sea_orm(iden = "p256dh")]
+    P256dh,
+    Auth,
+    Events,
+    HideContent,
+    CreatedAt,
+    LastOkAt,
+    LastError,
+    LastErrorAt,
+    ExpiredAt,
 }

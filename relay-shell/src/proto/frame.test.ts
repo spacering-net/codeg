@@ -213,6 +213,8 @@ describe("CTRL", () => {
     { t: "auth.fail", reason: "unknown_device" },
     { t: "relays.update", relays: [] },
     { t: "bye", reason: "revoked" },
+    { t: "presence", visible: true },
+    { t: "presence", visible: false },
   ]
 
   it.each(messages)("round-trips $t", (msg) => {
@@ -226,5 +228,9 @@ describe("CTRL", () => {
     expect(() => parseCtrl(utf8Encode(`{"t":"nope"}`))).toThrow(ProtoError)
     expect(() => parseCtrl(utf8Encode(`{"t":"ready"}`))).toThrow(ProtoError)
     expect(() => parseCtrl(utf8Encode(`[]`))).toThrow(ProtoError)
+    const presence = (text: string) => () => parseCtrl(utf8Encode(text))
+    expect(presence(`{"t":"presence"}`)).toThrow(ProtoError)
+    expect(presence(`{"t":"presence","visible":1}`)).toThrow(ProtoError)
+    expect(presence(`{"t":"presence","visible":"true"}`)).toThrow(ProtoError)
   })
 })

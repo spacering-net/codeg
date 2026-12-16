@@ -4758,7 +4758,6 @@
       "viaThis": "You're using it right now",
       "tokenLabel": "Access token",
       "copyToken": "Copy access token",
-      "tokenShared": "Every browser on direct access shares this one token; regenerating it makes them all enter the new one.",
       "lockedWhileRunning": "Turn direct access off to change this.",
       "autoStart": "Start with Codeg",
       "autoStartHint": "Turn on direct access whenever Codeg opens",
@@ -4789,7 +4788,9 @@
       "bindHostAll": "All interfaces (0.0.0.0)",
       "bindHostLocal": "This computer only (127.0.0.1)",
       "bindHostAllHint": "Devices on your local network can reach the service with the access token.",
-      "bindHostLocalHint": "Only this computer can reach the service — for example behind a reverse proxy or Tailscale Serve."
+      "bindHostLocalHint": "Only this computer can reach the service — for example behind a reverse proxy or Tailscale Serve.",
+      "tokenHint": "Sign in on a new browser with it; that browser then gets its own device token, which you can remove under Devices below.",
+      "tokenOnComputer": "View the access token on this computer"
     },
     "relay": {
       "title": "Relay access",
@@ -4874,6 +4875,31 @@
         "resetDescription": "Every device paired by QR code is disconnected and has to pair again. Direct access is not affected.",
         "resetConfirm": "Reset",
         "resetDone": "Remote access identity reset"
+      },
+      "region": {
+        "label": "Region",
+        "selectLabel": "SpaceRing region",
+        "placeholder": "Choose a region",
+        "rtt": "{ms} ms",
+        "unreachable": "Unreachable",
+        "retiring": "Retiring soon",
+        "refresh": "Refresh",
+        "latencyNote": "Latency is measured from this computer to each region. Choose one close to you and your devices.",
+        "status": {
+          "switching": "Switching to {name}…",
+          "switchFailed": "Couldn't switch; still using {name}",
+          "switchFailedTo": "Couldn't switch to {name}",
+          "retired": "{name} will stop service soon. Choose another region.",
+          "missing": "The selected region is no longer in service. Choose another region.",
+          "refreshFailed": "Couldn't get the latest region list; using the saved one."
+        },
+        "dialogTitle": "Choose a region",
+        "dialogDescription": "Choose a region close to you and your devices. You can change it at any time; paired devices follow automatically.",
+        "dialogLatencyNote": "Latency is measured from this computer to each region.",
+        "measuring": "Measuring latency…",
+        "recommended": "Recommended",
+        "empty": "No regions are available right now. Try again later.",
+        "confirm": "Turn on"
       }
     },
     "devices": {
@@ -4892,16 +4918,25 @@
         "rename": "Rename",
         "remove": "Remove",
         "onlyVia": "Only via {relays}: over the device limit of {excluded}",
-        "noRelayRoom": "Over the device limit of {excluded}; can't connect for now"
+        "noRelayRoom": "Over the device limit of {excluded}; can't connect for now",
+        "pushBadge": "Push"
       },
       "direct": {
         "title": "Browsers on direct access",
-        "count": "{count, plural, one {# browser on direct access now} other {# browsers on direct access now}}",
-        "countUnknown": "Couldn't count the browsers on direct access",
-        "explain": "These browsers share the access token and can't be managed one by one; to shut one out, regenerate the token.",
-        "explainServed": "These browsers share the access token and can't be managed one by one. The token is set where the server is started (CODEG_TOKEN).",
-        "regenerate": "Regenerate token"
-      }
+        "current": "This device",
+        "online": "Online",
+        "lastUsed": "Last used {time}",
+        "neverUsed": "Not used yet",
+        "addedAt": "Added {date}",
+        "remove": "Remove",
+        "removeAll": "Remove all",
+        "empty": "No browsers added through direct access yet.",
+        "unavailable": "Couldn't read the direct-access devices.",
+        "selfRemoved": "This browser was removed too. Enter the access token again to keep using it.",
+        "tokenExplain": "The access token is only for adding devices. If you think it has leaked, regenerate it and remove any device you don't recognize.",
+        "tokenExplainServed": "The access token is only for adding devices. If you think it has leaked, replace it on the computer and remove any device you don't recognize."
+      },
+      "autoRemove": "Devices unused for 90 days are removed automatically (only the time this computer is on counts)."
     },
     "dialogs": {
       "cancel": "Cancel",
@@ -4923,8 +4958,18 @@
       },
       "rotateToken": {
         "title": "Regenerate the access token?",
-        "description": "Every browser on direct access is disconnected at once and has to enter the new token. Devices paired by QR code are not affected.",
-        "confirm": "Regenerate"
+        "confirm": "Regenerate",
+        "body": "The old token stops working at once; add new devices with the new one. Devices already added are not affected — to shut one out, remove it under Devices."
+      },
+      "removeDirectDevice": {
+        "title": "Remove “{name}”?",
+        "description": "It is disconnected at once and has to enter the access token again to come back.",
+        "confirm": "Remove"
+      },
+      "removeAllDirect": {
+        "title": "Remove all direct-access devices?",
+        "description": "These browsers are disconnected at once and have to enter the access token again to come back. Devices paired by QR code are not affected.",
+        "confirm": "Remove all"
       }
     },
     "errors": {
@@ -4969,8 +5014,9 @@
       "address": "Address:",
       "copyAddress": "Copy address",
       "copyToken": "Copy access token",
-      "directShared": "Direct access needs no pairing, but every device shares one token, and it stops working once the device leaves this network (unless you set up your own domain).",
-      "directLoopback": "Direct access only listens on this computer ({address}), so other devices can't reach it. Change the listen address to all network interfaces in Settings."
+      "directLoopback": "Direct access only listens on this computer ({address}), so other devices can't reach it. Change the listen address to all network interfaces in Settings.",
+      "directNote": "Direct access needs no pairing: a device signs in once with the access token, then gets its own token that you can remove in Settings. It stops working once the device leaves this network (unless you set up your own domain).",
+      "tokenOnComputer": "View the access token on this computer"
     },
     "approval": {
       "title": "A new device wants access",
@@ -6025,6 +6071,31 @@
   },
   "RelayApp": {
     "uploadTooLarge": "Files larger than 512 MB can't be uploaded over relay access."
+  },
+  "RelayPushSettings": {
+    "title": "Push to this device",
+    "description": "Get notified on this device even when this page is closed. While push is on, the events it carries alert only through push, not as this page's own notifications.",
+    "loadFailed": "Couldn't read the push status: {error}",
+    "enableFailed": "Couldn't turn on push",
+    "disableFailed": "Couldn't turn off push",
+    "saveFailed": "Couldn't save the push settings",
+    "permissionDenied": "Notifications are blocked for this page. Allow them in the browser's settings, then try again.",
+    "permissionDismissed": "Notification permission wasn't granted.",
+    "noServiceWorker": "This page has no service worker to receive pushes. Reload it and try again.",
+    "eventsTitle": "Events to push",
+    "eventsHint": "Which agent events this device is notified about.",
+    "hideContent": "Hide notification contents",
+    "hideContentHint": "Notifications say what happened, without the conversation title or the agent.",
+    "testTitle": "Test push",
+    "testHint": "Sends a notification to this device now, to check that push gets through.",
+    "sendTest": "Send a test push",
+    "testOk": "Sent; the push service accepted it.",
+    "testFailed": "Not sent: {reason}",
+    "statusOnly": "the push service answered {status}",
+    "networkError": "the push service couldn't be reached",
+    "lastFailure": "Last push failed: {time} · {reason}",
+    "expired": "The subscription has expired. Turn push on again.",
+    "limitations": "iOS needs 16.4 or later, with this page added to the Home Screen first. Chrome receives push through FCM, which the computer must be able to reach; on networks in mainland China it usually can't."
   },
   "LiveFeedback": {
     "placeholder": "Send a note to {agent} while it works…",

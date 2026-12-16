@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use codeg_relay_proto::{
-    b64u_decode, b64u_decode_array, close, code, host_id_from_pk, verify_pop, Credential,
+    b64u_decode, b64u_decode_array, close, code, host_id_from_pk, sha256, verify_pop, Credential,
     DeviceEntry, HostToRelay, Limits, RelayToHost, TokenError, PAIR_GATE_MAX_TTL_SECS,
     PROTOCOL_VERSION,
 };
@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant, MissedTickBehavior};
 
-use crate::hub::{CtlCmd, LimitsError, RegisterError, SyncOutcome};
+use crate::hub::{CtlCmd, LimitsError, NewSession, RegisterError, SessionEnd, SyncOutcome};
 use crate::limits::PreAuthPermit;
 use crate::metrics::{host_tag, LOGINS, REPLACED};
 use crate::ws::{close_ws, error_and_close, read_frame, send_json, Inbound};
@@ -28,6 +28,8 @@ const MAX_TAG_LEN: usize = 64;
 /// Close code when the relay cannot check SRN tokens yet (no JWKS): the
 /// standard "try again later".
 const TRY_AGAIN_LATER: u16 = 1013;
+/// The standard close code of a Host that stops on purpose.
+const NORMAL_CLOSURE: u16 = 1000;
 
 /// Why a login failed.
 enum LoginFail {
@@ -127,6 +129,8 @@ struct Login {
     sub: Option<String>,
     /// SRN: token `exp`.
     expires_at: Option<i64>,
+    /// SHA-256 of the continuation key (`auth.cont`).
+    cont: Option<[u8; 32]>,
 }
 
 async fn read_json<T: DeserializeOwned>(
@@ -165,9 +169,14 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
         return Err(LoginFail::Gone);
     }
 
-    let HostToRelay::Auth { sig, cred } = read_json::<HostToRelay>(ws, within).await? else {
+    let HostToRelay::Auth { sig, cred, cont } = read_json::<HostToRelay>(ws, within).await? else {
         return Err(LoginFail::Protocol("expected auth"));
     };
+    // Only the hash is kept: comparing it is all a later login needs.
+    let cont = cont
+        .map(|cont| b64u_decode_array::<32>(&cont).map(|bytes| sha256(&bytes)))
+        .transpose()
+        .map_err(|_| LoginFail::Protocol("cont is not 32 bytes of b64u"))?;
     let sig = b64u_decode(&sig).map_err(|_| LoginFail::BadSignature)?;
     if !verify_pop(&pk, &relay.public_origin, &nonce, &sig) {
         return Err(LoginFail::BadSignature);
@@ -183,6 +192,7 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
                 limits: relay.caps,
                 sub: None,
                 expires_at: None,
+                cont,
             })
         }
         (Auth::Srn { .. }, Credential::Srn { token }) => {
@@ -195,6 +205,7 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
                 limits: relay.cap_limits(claims.lim),
                 sub: Some(claims.sub),
                 expires_at: Some(claims.exp),
+                cont,
             })
         }
         (Auth::AccessKey { .. }, Credential::Srn { .. }) => Err(LoginFail::BadKey),
@@ -235,12 +246,15 @@ pub(crate) async fn control_socket(relay: Arc<Relay>, mut ws: WebSocket, permit:
     let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
     let registered = relay.hub.register(
         &login.host_id,
-        login.limits,
-        login.sub.clone(),
-        ctl_tx,
+        NewSession {
+            limits: login.limits,
+            sub: login.sub.clone(),
+            cont: login.cont,
+            ctl: ctl_tx,
+        },
         relay.is_draining(),
     );
-    let (session, replaced) = match registered {
+    let registered = match registered {
         Ok(registered) => registered,
         Err(RegisterError::HostLimit) => {
             relay.metrics.inc(LOGINS, &[("result", code::HOST_LIMIT)]);
@@ -266,19 +280,93 @@ pub(crate) async fn control_socket(relay: Arc<Relay>, mut ws: WebSocket, permit:
         }
     };
     drop(permit);
+    let session = registered.session;
     relay.metrics.inc(LOGINS, &[("result", "ok")]);
-    if replaced {
+    if registered.replaced {
         relay.metrics.inc(REPLACED, &[]);
     }
     let tag = host_tag(&login.host_id);
-    tracing::info!(target: "codeg_relay::control", host = %tag, replaced, "host online");
+    tracing::info!(
+        target: "codeg_relay::control",
+        host = %tag,
+        replaced = registered.replaced,
+        adopted = registered.adopted,
+        "host online"
+    );
 
-    run_session(&relay, &mut ws, &login, session, ctl_rx).await;
+    let mut state = SessionState {
+        login: &login,
+        session,
+        expires_at: login.expires_at,
+    };
+    let ended = run_session(&relay, &mut ws, &mut state, ctl_rx).await;
 
-    relay
-        .hub
-        .end_session(&login.host_id, session, relay.is_draining());
-    tracing::info!(target: "codeg_relay::control", host = %tag, "host offline");
+    let end = if relay.is_draining() {
+        SessionEnd::Drain
+    } else {
+        match ended {
+            Ended::Clean => SessionEnd::Close,
+            Ended::Unexpected => SessionEnd::Grace {
+                until: grace_deadline(&relay, state.expires_at),
+            },
+        }
+    };
+    match relay.hub.end_session(&login.host_id, session, end) {
+        Some(until) => {
+            tracing::info!(
+                target: "codeg_relay::control",
+                host = %tag,
+                "host offline; keeping its connections for a re-login"
+            );
+            let relay = Arc::clone(&relay);
+            let host_id = login.host_id.clone();
+            tokio::spawn(async move {
+                sleep_until(until).await;
+                relay.hub.expire_kept(&host_id, session);
+            });
+        }
+        None => tracing::info!(target: "codeg_relay::control", host = %tag, "host offline"),
+    }
+}
+
+/// How a control session ended, as far as its spliced connections care.
+enum Ended {
+    /// The Host closed normally (1000), or its credential or limits ended
+    /// the session: the connections go with it.
+    Clean,
+    /// Anything else (dropped socket, timeout, protocol error): the link
+    /// may come back, so the connections wait for it a little.
+    Unexpected,
+}
+
+impl Ended {
+    /// By the close code the Host sent or the relay closed with.
+    fn by_code(code: u16) -> Ended {
+        match code {
+            NORMAL_CLOSURE | close::BAD_CREDENTIAL | close::REFUSED | close::OVER_LIMIT => {
+                Ended::Clean
+            }
+            _ => Ended::Unexpected,
+        }
+    }
+}
+
+/// Spliced connections of an unexpectedly ended session stay for
+/// `host_grace`, but never past the session's token expiry.
+fn grace_deadline(relay: &Relay, expires_at: Option<i64>) -> Instant {
+    let now = Instant::now();
+    let grace = now + relay.tuning.host_grace;
+    match expires_at {
+        None => grace,
+        Some(exp) => {
+            let left = exp.saturating_sub(unix_now());
+            if left <= 0 {
+                now
+            } else {
+                grace.min(now + Duration::from_secs(left as u64))
+            }
+        }
+    }
 }
 
 /// A fatal error on an established control connection.
@@ -307,10 +395,10 @@ struct SessionState<'a> {
 async fn run_session(
     relay: &Relay,
     ws: &mut WebSocket,
-    login: &Login,
-    session: u64,
+    state: &mut SessionState<'_>,
     mut ctl_rx: mpsc::UnboundedReceiver<CtlCmd>,
-) {
+) -> Ended {
+    let login = state.login;
     let ready = RelayToHost::Ready {
         host_id: login.host_id.clone(),
         limits: login.limits,
@@ -318,7 +406,7 @@ async fn run_session(
         expires_at: login.expires_at,
     };
     if !send_frame(relay, ws, &ready).await {
-        return;
+        return Ended::Unexpected;
     }
 
     let tuning = &relay.tuning;
@@ -329,11 +417,6 @@ async fn run_session(
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut ping_n: u64 = 0;
     let mut last_rx = Instant::now();
-    let mut state = SessionState {
-        login,
-        session,
-        expires_at: login.expires_at,
-    };
 
     loop {
         let expiry = expiry_deadline(relay, state.expires_at);
@@ -345,34 +428,38 @@ async fn run_session(
                         let result = if text.len() > codeg_relay_proto::MAX_CONTROL_FRAME {
                             Err(Fatal::protocol("control frame too large"))
                         } else {
-                            handle_frame(relay, &mut state, text.as_str()).await
+                            handle_frame(relay, state, text.as_str()).await
                         };
                         match result {
                             Ok(replies) => {
                                 for reply in &replies {
                                     if !send_frame(relay, ws, reply).await {
-                                        return;
+                                        return Ended::Unexpected;
                                     }
                                 }
                             }
                             Err(fatal) => {
                                 error_and_close(ws, fatal.code, &fatal.message, fatal.close).await;
-                                return;
+                                return Ended::by_code(fatal.close);
                             }
                         }
                     }
                     Some(Ok(Message::Binary(_))) => {
                         error_and_close(ws, code::PROTOCOL, "binary frame on the control connection", close::PROTOCOL).await;
-                        return;
+                        return Ended::by_code(close::PROTOCOL);
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                    // A close without a code is not a normal closure.
+                    Some(Ok(Message::Close(frame))) => {
+                        return frame.map_or(Ended::Unexpected, |frame| Ended::by_code(frame.code));
+                    }
+                    Some(Err(_)) | None => return Ended::Unexpected,
                 }
             }
             command = ctl_rx.recv() => match command {
                 Some(CtlCmd::Send(frame)) => {
                     if !send_frame(relay, ws, &frame).await {
-                        return;
+                        return Ended::Unexpected;
                     }
                 }
                 Some(CtlCmd::Close { code, error }) => {
@@ -380,26 +467,27 @@ async fn run_session(
                         Some((error_code, message)) => error_and_close(ws, error_code, &message, code).await,
                         None => close_ws(ws, code, "").await,
                     }
-                    return;
+                    return Ended::by_code(code);
                 }
+                // The hub dropped this session's slot: nothing to keep.
                 None => {
                     close_ws(ws, close::GOING_AWAY, "").await;
-                    return;
+                    return Ended::Clean;
                 }
             },
             _ = ping.tick() => {
                 ping_n += 1;
                 if !send_frame(relay, ws, &RelayToHost::Ping { n: ping_n }).await {
-                    return;
+                    return Ended::Unexpected;
                 }
             }
             _ = sleep_until(last_rx + tuning.control_idle_timeout) => {
                 close_ws(ws, close::TIMEOUT, "no frame received in time").await;
-                return;
+                return Ended::Unexpected;
             }
             _ = sleep_until(expiry), if state.expires_at.is_some() => {
                 error_and_close(ws, code::TOKEN_EXPIRED, "the relay token expired without a refresh", close::BAD_CREDENTIAL).await;
-                return;
+                return Ended::Clean;
             }
         }
     }
@@ -536,5 +624,32 @@ async fn handle_frame(
         }
         HostToRelay::Ping { n } => Ok(vec![RelayToHost::Pong { n }]),
         HostToRelay::Pong { .. } => Ok(Vec::new()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_clean_ends_skip_the_grace_period() {
+        for code in [
+            NORMAL_CLOSURE,
+            close::BAD_CREDENTIAL,
+            close::REFUSED,
+            close::OVER_LIMIT,
+        ] {
+            assert!(matches!(Ended::by_code(code), Ended::Clean), "{code}");
+        }
+        for code in [
+            1001,
+            1005,
+            1006,
+            close::PROTOCOL,
+            close::TIMEOUT,
+            close::REPLACED,
+        ] {
+            assert!(matches!(Ended::by_code(code), Ended::Unexpected), "{code}");
+        }
     }
 }

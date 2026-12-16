@@ -15,6 +15,7 @@ import {
   codegAuthHeaders,
   getCodegToken,
   hasCodegCredentials,
+  pendingDeviceTokenExchange,
   probeProxyAuthentication,
   unauthorizedSource,
   type UnauthorizedSource,
@@ -478,6 +479,16 @@ export class WebTransport implements Transport {
   // dead-end). Returns true once a socket has been created.
   private connectWs(): boolean {
     if (!hasCodegCredentials()) return false
+    // A browser still holding the shared access token exchanges it for its own
+    // device token first (`web-auth.ts`): the server ties each socket to the
+    // device that opened it.
+    const exchange = pendingDeviceTokenExchange()
+    if (exchange) {
+      void exchange.then(() => {
+        if (!this.destroyed && !this.ws) this.connectWs()
+      })
+      return true
+    }
     // Empty when a proxy signed this browser in: the socket then carries only
     // the event protocol, and the proxy's assertion rides on the upgrade.
     const token = getToken()

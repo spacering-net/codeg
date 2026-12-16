@@ -73,6 +73,8 @@ mod tests {
             created_at: Utc.timestamp_opt(created, 0).unwrap(),
             last_seen_at: seen.map(|s| Utc.timestamp_opt(s, 0).unwrap()),
             last_relay_id: None,
+            inactive_hours: 0,
+            counted_hour: 0,
         }
     }
 

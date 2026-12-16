@@ -1,10 +1,14 @@
 // @vitest-environment node
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { b64uDecode, b64uEncode, randomBytes } from "../proto/bytes.ts"
-import { ctrlFrame, Op, parseCtrl } from "../proto/frame.ts"
-import { generateX25519, type X25519KeyPair } from "../proto/keys.ts"
+import { ctrlFrame, Op, parseCtrl, pongFrame } from "../proto/frame.ts"
+import {
+  generateEd25519,
+  generateX25519,
+  type X25519KeyPair,
+} from "../proto/keys.ts"
 import {
   pairingGate,
   pairingPsk,
@@ -22,10 +26,14 @@ import {
 } from "../store/devices.ts"
 import {
   clientTimings,
+  directoryRelays,
   pair,
   PairingError,
+  probe,
+  resetClientState,
   resume,
   ResumeError,
+  setPageVisible,
   type Tunnel,
 } from "./client.ts"
 import { closeCodeToError, setWebSocketFactory } from "./connect.ts"
@@ -34,7 +42,11 @@ import {
   FakeWebSocket,
   HostPeer,
   hostHandshake,
+  nextCtrl,
+  sleep,
   TEST_HOST_ID,
+  testMsg2,
+  type CloseState,
   type HostHandshake,
 } from "./test-support.ts"
 
@@ -61,7 +73,11 @@ beforeEach(() => {
     return ws
   })
   clientTimings.staggerMs = 200
-  clientTimings.tunnel = { pingIntervalMs: 3_600_000 }
+  clientTimings.tunnel = {
+    pingIntervalMs: 3_600_000,
+    visiblePingIntervalMs: 3_600_000,
+  }
+  resetClientState()
 })
 
 afterEach(() => {
@@ -70,6 +86,8 @@ afterEach(() => {
   setWebSocketFactory(null)
   setKvBackend(null)
   resetDeviceKeyCache()
+  resetClientState()
+  vi.unstubAllGlobals()
 })
 
 interface Accepted extends HostHandshake {
@@ -83,6 +101,7 @@ async function accept(
     pattern: NoisePattern
     staticKey: X25519KeyPair
     psk?: Uint8Array
+    msg2?: Record<string, unknown>
   }
 ): Promise<Accepted> {
   const connId = b64uEncode(randomBytes(16))
@@ -128,6 +147,18 @@ async function testHost(
         exp: Math.floor(Date.now() / 1000) + expiresIn,
       },
     },
+  }
+}
+
+function storedRecord(h: TestHost, relays = [RELAY_A]): HostRecord {
+  return {
+    hostId: TEST_HOST_ID,
+    hostNoisePk: h.link.payload.hostNoisePk,
+    hostName: "Studio",
+    tag: "tag-1",
+    token: b64uEncode(randomBytes(32)),
+    relays,
+    pairedAt: 1,
   }
 }
 
@@ -315,27 +346,91 @@ describe("pair", () => {
     expect(parseCtrl(bye.payload)).toEqual({ t: "bye", reason: "shutdown" })
     expect((await host.peer.waitClosed()).code).toBe(1000)
   })
+
+  describe("host identity in msg2", () => {
+    /** A Host that would go on: the Device must not get that far. */
+    async function acceptPending(
+      ws: FakeWebSocket,
+      opts: Parameters<typeof accept>[1]
+    ): Promise<Accepted> {
+      const a = await accept(ws, opts)
+      await a.peer.send(ctrlFrame({ t: "pair.pending" }))
+      return a
+    }
+
+    async function pairWithMsg2(
+      h: TestHost,
+      msg2: Record<string, unknown>
+    ): Promise<{ err: unknown; sasShown: boolean; peer: HostPeer }> {
+      const psk = await pairingPsk(h.secret)
+      const hostSide = deferred<Accepted>()
+      relay = (ws) => {
+        acceptPending(ws, {
+          pattern: "IKpsk1",
+          staticKey: h.staticKey,
+          psk,
+          msg2,
+        }).then(hostSide.resolve, hostSide.reject)
+      }
+      let sasShown = false
+      const err = await pair(h.link, {
+        deviceName: "Phone",
+        onSas: () => {
+          sasShown = true
+        },
+      }).catch((e: unknown) => e)
+      return { err, sasShown, peer: (await hostSide.promise).peer }
+    }
+
+    it("refuses an identity that is not the link's hostId", async () => {
+      const h = await testHost([RELAY_A])
+      const other = await generateEd25519()
+      const msg2 = await testMsg2(h.staticKey.publicKey, other)
+      const { err, sasShown, peer } = await pairWithMsg2(h, msg2)
+      expect(err).toBeInstanceOf(PairingError)
+      expect(err).toMatchObject({ code: "host_identity" })
+      expect(sasShown).toBe(false)
+      expect(await loadHost()).toBeNull()
+      expect((await peer.waitClosed()).code).toBe(4400)
+    })
+
+    it("refuses a signature over another Noise key", async () => {
+      const h = await testHost([RELAY_A])
+      const otherNoise = await generateX25519()
+      const msg2 = await testMsg2(otherNoise.publicKey)
+      const { err, sasShown } = await pairWithMsg2(h, msg2)
+      expect(err).toMatchObject({ code: "host_identity" })
+      expect(sasShown).toBe(false)
+      expect(await loadHost()).toBeNull()
+    })
+
+    it("refuses a signature that does not verify", async () => {
+      const h = await testHost([RELAY_A])
+      const msg2 = await testMsg2(h.staticKey.publicKey)
+      msg2.noiseSig = b64uEncode(randomBytes(64))
+      const { err, sasShown } = await pairWithMsg2(h, msg2)
+      expect(err).toMatchObject({ code: "host_identity" })
+      expect(sasShown).toBe(false)
+    })
+
+    it("checks the identity against the stored record on resume", async () => {
+      const h = await testHost()
+      const other = await generateEd25519()
+      const msg2 = await testMsg2(h.staticKey.publicKey, other)
+      relay = (ws) => {
+        void accept(ws, { pattern: "IK", staticKey: h.staticKey, msg2 })
+      }
+      const err = await resume(storedRecord(h)).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(ResumeError)
+      expect(err).toMatchObject({ code: "protocol" })
+    })
+  })
 })
 
 describe("resume", () => {
-  async function storedRecord(
-    h: TestHost,
-    relays = [RELAY_A]
-  ): Promise<HostRecord> {
-    return {
-      hostId: TEST_HOST_ID,
-      hostNoisePk: h.link.payload.hostNoisePk,
-      hostName: "Studio",
-      tag: "tag-1",
-      token: b64uEncode(randomBytes(32)),
-      relays,
-      pairedAt: 1,
-    }
-  }
-
   it("resumes with IK and waits for ready", async () => {
     const h = await testHost()
-    const record = await storedRecord(h)
+    const record = storedRecord(h)
     const hellos: Hello[] = []
     const hostSide = deferred<Accepted>()
     relay = (ws, hello) => {
@@ -362,7 +457,7 @@ describe("resume", () => {
   it("reports unknown_device when the relay refuses the device", async () => {
     const h = await testHost()
     relay = (ws) => ws.server.close(4403, "unknown_device")
-    const err = await resume(await storedRecord(h)).catch((e: unknown) => e)
+    const err = await resume(storedRecord(h)).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ResumeError)
     expect(err).toMatchObject({ code: "unknown_device", closeCode: 4403 })
   })
@@ -379,7 +474,7 @@ describe("resume", () => {
         }
       )
     }
-    const err = await resume(await storedRecord(h)).catch((e: unknown) => e)
+    const err = await resume(storedRecord(h)).catch((e: unknown) => e)
     expect(err).toMatchObject({ code: "unknown_device", fromHost: true })
   })
 
@@ -387,11 +482,318 @@ describe("resume", () => {
     const h = await testHost()
     relay = (ws) =>
       ws.server.close(ws.relayHost === "relay-a.example" ? 4403 : 1006, "")
-    const err = await resume(await storedRecord(h, [RELAY_A, RELAY_B])).catch(
+    const err = await resume(storedRecord(h, [RELAY_A, RELAY_B])).catch(
       (e: unknown) => e
     )
     expect(sockets).toHaveLength(2)
     expect(err).toMatchObject({ code: "unreachable" })
+  })
+})
+
+/** Resumes through a Host that answers on every relay; returns both ends. */
+async function connected(
+  h: TestHost
+): Promise<{ tunnel: Tunnel; peer: HostPeer }> {
+  const hostSide = deferred<Accepted>()
+  relay = (ws) => {
+    accept(ws, { pattern: "IK", staticKey: h.staticKey }).then(async (a) => {
+      await a.peer.send(READY)
+      hostSide.resolve(a)
+    }, hostSide.reject)
+  }
+  const tunnel = await resume(storedRecord(h))
+  tunnels.push(tunnel)
+  const { peer } = await hostSide.promise
+  // Sent right after `ready`.
+  expect(await nextCtrl(peer)).toEqual({ t: "presence", visible: true })
+  return { tunnel, peer }
+}
+
+describe("liveness", () => {
+  beforeEach(() => {
+    clientTimings.tunnel = { ...clientTimings.tunnel, probeTimeoutMs: 100 }
+  })
+
+  it("reports visibility and probes when the page comes back", async () => {
+    const { tunnel, peer } = await connected(await testHost())
+    const closed = deferred<CloseState>()
+    tunnel.onclose = closed.resolve
+    setPageVisible(false)
+    expect(await nextCtrl(peer)).toEqual({ t: "presence", visible: false })
+    setPageVisible(false)
+    setPageVisible(true)
+    expect(await nextCtrl(peer)).toEqual({ t: "presence", visible: true })
+    expect((await peer.next()).op).toBe(Op.PING)
+    // The Host stays silent: the tunnel closes so its owner reconnects now
+    // rather than after the idle timeout.
+    expect((await closed.promise).code).toBe(4408)
+  })
+
+  it("keeps a tunnel that answers the probe", async () => {
+    const { tunnel, peer } = await connected(await testHost())
+    probe()
+    const ping = await peer.next()
+    expect(ping.op).toBe(Op.PING)
+    await peer.send(pongFrame(ping))
+    await sleep(250)
+    expect(tunnel.isReady).toBe(true)
+  })
+
+  it("cancels the probe when the page is hidden again", async () => {
+    const { tunnel } = await connected(await testHost())
+    setPageVisible(false)
+    setPageVisible(true)
+    setPageVisible(false)
+    await sleep(250)
+    expect(tunnel.isReady).toBe(true)
+  })
+
+  it("caps host-offline retries for a while after a drop", async () => {
+    clientTimings.dropRetryWindowMs = 400
+    const h = await testHost()
+    const { tunnel, peer } = await connected(h)
+    const closed = deferred<CloseState>()
+    tunnel.onclose = closed.resolve
+    peer.close(1001, "going away")
+    await closed.promise
+
+    relay = (ws) => ws.server.close(4404, "host_offline")
+    const offline = await resume(storedRecord(h)).catch((e: unknown) => e)
+    expect(offline).toMatchObject({ code: "host_offline", retryCapMs: 5_000 })
+    relay = (ws) => ws.server.close(1006, "")
+    const unreachable = await resume(storedRecord(h)).catch((e: unknown) => e)
+    expect(unreachable).toMatchObject({ code: "unreachable", retryCapMs: null })
+
+    await sleep(450)
+    relay = (ws) => ws.server.close(4404, "host_offline")
+    const later = await resume(storedRecord(h)).catch((e: unknown) => e)
+    expect(later).toMatchObject({ code: "host_offline", retryCapMs: null })
+  })
+
+  it("does not cap retries after the owner closed the tunnel", async () => {
+    const h = await testHost()
+    const { tunnel } = await connected(h)
+    tunnel.close()
+    relay = (ws) => ws.server.close(4404, "host_offline")
+    const err = await resume(storedRecord(h)).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: "host_offline", retryCapMs: null })
+  })
+})
+
+describe("relay directory", () => {
+  const PARENT = "relay.example.com"
+  const PAGE_HOST = `${TEST_HOST_ID}.cn.${PARENT}`
+  const PAGE_ORIGIN = `https://${PAGE_HOST}`
+  const LISTED = { id: "srn-cn-1", url: `https://cn-1.${PARENT}` }
+
+  interface DirNode {
+    id: string
+    url: string
+  }
+
+  function node(id: string): DirNode {
+    return { id, url: `https://${id}.${PARENT}` }
+  }
+
+  function directory(regions: [string, DirNode[]][]): unknown {
+    return {
+      v: 1,
+      rev: 1,
+      regions: regions.map(([id, nodes]) => ({
+        id,
+        name: id,
+        api: "https://example.com",
+        shellDomain: `${id}.${PARENT}`,
+        nodes,
+      })),
+    }
+  }
+
+  function stubDirectory(doc: unknown, status = 200) {
+    const fetchMock = vi.fn((url: string) => {
+      void url
+      return Promise.resolve(new Response(JSON.stringify(doc), { status }))
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    return fetchMock
+  }
+
+  /** The Host is reachable on `host` only; every other relay says 4404. */
+  function hostOnlyOn(h: TestHost, host: string): void {
+    relay = (ws) => {
+      if (ws.relayHost !== host) {
+        ws.server.close(4404, "host_offline")
+        return
+      }
+      void accept(ws, { pattern: "IK", staticKey: h.staticKey }).then(
+        async (a) => {
+          await a.peer.send(READY)
+        }
+      )
+    }
+  }
+
+  function tried(): string[] {
+    return sockets.map((s) => s.relayHost)
+  }
+
+  it("tries the unlisted nodes in batches, own region first", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory(
+      directory([
+        ["jp", [node("jp-1"), node("jp-2"), node("jp-3")]],
+        ["cn", [node("cn-1"), node("cn-2"), node("cn-3"), node("cn-4")]],
+      ])
+    )
+    hostOnlyOn(h, `jp-2.${PARENT}`)
+    const tunnel = await resume(storedRecord(h, [LISTED]), {
+      pageOrigin: PAGE_ORIGIN,
+    })
+    tunnels.push(tunnel)
+    expect(tunnel.isReady).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0][0]).toBe(`${PAGE_ORIGIN}/__relay/regions`)
+    // cn-1 was the stored relay; the first batch (4) fails; the second
+    // finds the Host on its first node and stops there.
+    const expected = ["cn-1", "cn-2", "cn-3", "cn-4", "jp-1", "jp-2"]
+    expect(tried()).toEqual(expected.map((id) => `${id}.${PARENT}`))
+  })
+
+  it("asks at most once a minute", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory(
+      directory([["cn", [node("cn-1"), node("cn-2")]]])
+    )
+    relay = (ws) => ws.server.close(4404, "host_offline")
+    const opts = { pageOrigin: PAGE_ORIGIN }
+    const err = await resume(storedRecord(h, [LISTED]), opts).catch(
+      (e: unknown) => e
+    )
+    expect(err).toMatchObject({ code: "host_offline" })
+    expect(tried()).toEqual([`cn-1.${PARENT}`, `cn-2.${PARENT}`])
+    await resume(storedRecord(h, [LISTED]), opts).catch(() => undefined)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sockets).toHaveLength(3)
+  })
+
+  it("does not look when every relay refuses the device", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory(directory([["cn", [node("cn-2")]]]))
+    relay = (ws) => ws.server.close(4403, "unknown_device")
+    const err = await resume(storedRecord(h, [LISTED, RELAY_B]), {
+      pageOrigin: PAGE_ORIGIN,
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: "unknown_device" })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("does not look when the Host answers auth.fail", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory(directory([["cn", [node("cn-2")]]]))
+    relay = (ws) => {
+      void accept(ws, { pattern: "IK", staticKey: h.staticKey }).then(
+        async (a) => {
+          await a.peer.send(
+            ctrlFrame({ t: "auth.fail", reason: "unknown_device" })
+          )
+          a.peer.close(4403, "unknown_device")
+        }
+      )
+    }
+    const err = await resume(storedRecord(h, [LISTED]), {
+      pageOrigin: PAGE_ORIGIN,
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: "unknown_device", fromHost: true })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("looks when an own relay refuses and a node says offline", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory(
+      directory([["cn", [node("cn-1"), node("cn-2")]]])
+    )
+    const hostRelay = `cn-2.${PARENT}`
+    relay = (ws) => {
+      if (ws.relayHost === "relay-b.example") {
+        ws.server.close(4403, "unknown_device")
+        return
+      }
+      if (ws.relayHost !== hostRelay) {
+        ws.server.close(4404, "host_offline")
+        return
+      }
+      void accept(ws, { pattern: "IK", staticKey: h.staticKey }).then(
+        async (a) => {
+          await a.peer.send(READY)
+        }
+      )
+    }
+    const tunnel = await resume(storedRecord(h, [RELAY_B, LISTED]), {
+      pageOrigin: PAGE_ORIGIN,
+    })
+    tunnels.push(tunnel)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(tried()).toEqual(["relay-b.example", `cn-1.${PARENT}`, hostRelay])
+  })
+
+  it("does not look on a page that is not a per-host page", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory(directory([["cn", [node("cn-2")]]]))
+    relay = (ws) => ws.server.close(4404, "host_offline")
+    for (const pageOrigin of [`https://cn.${PARENT}`, undefined]) {
+      const err = await resume(storedRecord(h, [LISTED]), {
+        pageOrigin,
+      }).catch((e: unknown) => e)
+      expect(err).toMatchObject({ code: "host_offline" })
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it("carries on as before without a directory", async () => {
+    const h = await testHost()
+    const fetchMock = stubDirectory({ error: "not_found" }, 404)
+    relay = (ws) => ws.server.close(4404, "host_offline")
+    const err = await resume(storedRecord(h, [LISTED]), {
+      pageOrigin: PAGE_ORIGIN,
+    }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ code: "host_offline" })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(sockets).toHaveLength(1)
+  })
+
+  it("keeps only https nodes under the page's parent domain", () => {
+    const doc = directory([
+      [
+        "jp",
+        [
+          node("jp-1"),
+          { id: "plain", url: `http://plain.${PARENT}` },
+          { id: "ws", url: `wss://ws.${PARENT}` },
+          { id: "far", url: "https://far.other.example" },
+          { id: "glued", url: `https://glued${PARENT}` },
+          { id: "path", url: `https://path.${PARENT}/x` },
+          { id: "upper", url: `https://UPPER.${PARENT}` },
+          node("jp-1"),
+        ],
+      ],
+      ["cn", [node("cn-1")]],
+    ])
+    expect(directoryRelays(doc, PAGE_HOST)).toEqual([
+      { id: "srn-cn-1", url: `https://cn-1.${PARENT}` },
+      { id: "srn-jp-1", url: `https://jp-1.${PARENT}` },
+    ])
+  })
+
+  it("takes at most 64 nodes", () => {
+    const many = Array.from({ length: 70 }, (_, i) => node(`n${i}`))
+    const relays = directoryRelays(directory([["jp", many]]), PAGE_HOST)
+    expect(relays).toHaveLength(64)
+  })
+
+  it("needs a page host under a parent domain", () => {
+    const doc = directory([["cn", [node("cn-1")]]])
+    expect(directoryRelays(doc, `${TEST_HOST_ID}.example`)).toEqual([])
+    expect(directoryRelays(null, PAGE_HOST)).toEqual([])
   })
 })
 

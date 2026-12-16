@@ -26,6 +26,7 @@ import { isDesktop, isRemoteDesktopMode } from "@/lib/transport"
 import {
   getDirectAccessClients,
   getRelayStatus,
+  listDirectDevices,
   listRelayApprovals,
   listRelayDevices,
 } from "./api"
@@ -36,6 +37,7 @@ import {
   RELAY_DEVICES_CHANGED_EVENT,
   RELAY_STATUS_CHANGED_EVENT,
   type DirectAccessClients,
+  type DirectDevice,
   type RelayApprovalRequest,
   type RelayDevice,
   type RelayStatus,
@@ -197,6 +199,18 @@ export function useRelayDevices(): {
 }
 
 const CLIENT_EVENTS = [DIRECT_ACCESS_CLIENTS_CHANGED_EVENT] as const
+
+/** Browsers holding their own direct-access device token. A browser
+ *  connecting or leaving (`online`) is announced as a client count change,
+ *  and so is a removal (its sockets close); a read failure keeps the last
+ *  list, `null` when the first read failed. `undefined` until known. */
+export function useDirectDevices(): {
+  devices: DirectDevice[] | null | undefined
+  refresh: () => Promise<void>
+} {
+  const { value, refresh } = useFollowedRead(CLIENT_EVENTS, listDirectDevices)
+  return { devices: value, refresh }
+}
 
 /** Browsers using direct access right now; `undefined` until known. The
  *  broadcast carries the count itself. */

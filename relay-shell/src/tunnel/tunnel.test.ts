@@ -19,6 +19,7 @@ import {
   parseWsClose,
   parseWsOpen,
   pingFrame,
+  pongFrame,
   rekeyFrame,
   resetFrame,
   respOpenFrame,
@@ -36,6 +37,7 @@ import { createMemoryBackend, setKvBackend } from "../store/db.ts"
 import { loadHost, saveHost } from "../store/devices.ts"
 import {
   deferred,
+  nextCtrl,
   openTestTunnel,
   patternBytes,
   sleep,
@@ -55,7 +57,7 @@ import {
 
 const opened: Tunnel[] = []
 
-async function setup(timings: TunnelTimings = {}) {
+async function setup(timings: TunnelTimings & { visible?: boolean } = {}) {
   const t = await openTestTunnel(timings)
   opened.push(t.tunnel)
   return t
@@ -796,9 +798,10 @@ describe("transport", () => {
   })
 
   it("answers PING and closes after the idle timeout", async () => {
+    // Visible page (the default): the visible cadence applies.
     const { tunnel, host } = await setup({
-      pingIntervalMs: 30,
-      idleTimeoutMs: 250,
+      visiblePingIntervalMs: 30,
+      visibleIdleTimeoutMs: 250,
     })
     await host.send(pingFrame(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])))
     let pong: Frame | null = null
@@ -893,5 +896,106 @@ describe("transport", () => {
     // The store write runs in the background.
     await sleep(20)
     expect((await loadHost())?.relays).toEqual(relays)
+  })
+})
+
+describe("liveness", () => {
+  /** PINGs the Host end receives within `ms` (other frames are dropped). */
+  async function countPings(host: HostPeer, ms: number): Promise<number> {
+    let pings = 0
+    const until = Date.now() + ms
+    while (Date.now() < until) {
+      const f = await host.tryNext(Math.max(until - Date.now(), 1))
+      if (!f && host.closed) break
+      if (f?.op === Op.PING) pings++
+    }
+    return pings
+  }
+
+  const FAST = { pingIntervalMs: 30, idleTimeoutMs: 250 }
+  const SLOW = { pingIntervalMs: 3_600_000, idleTimeoutMs: 3_600_000 }
+
+  it("uses the visible cadence while the page is visible", async () => {
+    const { tunnel, host } = await setup({
+      visiblePingIntervalMs: FAST.pingIntervalMs,
+      visibleIdleTimeoutMs: FAST.idleTimeoutMs,
+      ...SLOW,
+    })
+    const closed = deferred<CloseState>()
+    tunnel.onclose = closed.resolve
+    expect(await countPings(host, 150)).toBeGreaterThan(0)
+    expect((await closed.promise).code).toBe(4408)
+  })
+
+  it("uses the hidden cadence while the page is hidden", async () => {
+    const { tunnel, host } = await setup({
+      visible: false,
+      visiblePingIntervalMs: SLOW.pingIntervalMs,
+      visibleIdleTimeoutMs: SLOW.idleTimeoutMs,
+      ...FAST,
+    })
+    const closed = deferred<CloseState>()
+    tunnel.onclose = closed.resolve
+    expect(await countPings(host, 150)).toBeGreaterThan(0)
+    expect((await closed.promise).code).toBe(4408)
+  })
+
+  it("switches the cadence with the page", async () => {
+    const { tunnel, host } = await setup({
+      visiblePingIntervalMs: FAST.pingIntervalMs,
+      visibleIdleTimeoutMs: FAST.idleTimeoutMs,
+      ...SLOW,
+    })
+    tunnel.setVisible(false)
+    expect(await nextCtrl(host)).toEqual({ t: "presence", visible: false })
+    // Hidden: neither pings nor an idle close within the fast timings.
+    expect(await countPings(host, 400)).toBe(0)
+    expect(tunnel.isReady).toBe(true)
+
+    const closed = deferred<CloseState>()
+    tunnel.onclose = closed.resolve
+    tunnel.setVisible(true)
+    expect(await nextCtrl(host)).toEqual({ t: "presence", visible: true })
+    expect((await closed.promise).code).toBe(4408)
+  })
+
+  it("sends presence on every change only", async () => {
+    const { tunnel, host } = await setup()
+    tunnel.setVisible(true)
+    tunnel.setVisible(false)
+    tunnel.setVisible(false)
+    tunnel.setVisible(true)
+    expect(await nextCtrl(host)).toEqual({ t: "presence", visible: false })
+    expect(await nextCtrl(host)).toEqual({ t: "presence", visible: true })
+    expect(await host.tryNext(50)).toBeNull()
+  })
+
+  it("closes when a probe is not answered in time", async () => {
+    const { tunnel, host } = await setup({ probeTimeoutMs: 100 })
+    const closed = deferred<CloseState>()
+    tunnel.onclose = closed.resolve
+    tunnel.probe()
+    expect((await host.next()).op).toBe(Op.PING)
+    // The Host stays silent.
+    expect((await closed.promise).code).toBe(4408)
+  })
+
+  it("keeps the tunnel when a probe is answered", async () => {
+    const { tunnel, host } = await setup({ probeTimeoutMs: 100 })
+    tunnel.probe()
+    const ping = await host.next()
+    expect(ping.op).toBe(Op.PING)
+    await host.send(pongFrame(ping))
+    await sleep(200)
+    expect(tunnel.isReady).toBe(true)
+  })
+
+  it("cancels a probe when the page is hidden again", async () => {
+    const { tunnel, host } = await setup({ probeTimeoutMs: 100 })
+    tunnel.probe()
+    expect((await host.next()).op).toBe(Op.PING)
+    tunnel.setVisible(false)
+    await sleep(200)
+    expect(tunnel.isReady).toBe(true)
   })
 })

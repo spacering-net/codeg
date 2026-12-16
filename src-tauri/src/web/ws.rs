@@ -4,12 +4,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use axum::extract::ws::{Message, WebSocket};
 use axum::{
     extract::{Extension, WebSocketUpgrade},
-    response::IntoResponse,
+    http::StatusCode,
+    response::{IntoResponse, Response},
 };
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use super::auth::{unauthorized, AuthKind};
+use super::direct_devices::{DeviceConnection, DirectDevices};
 use super::event_bridge::{emit_event, EventEmitter};
 use super::relay_guard::RequestChannel;
 use super::shutdown::ShutdownSignal;
@@ -118,11 +121,36 @@ pub async fn ws_handler(
     Extension(state): Extension<Arc<AppState>>,
     Extension(shutdown_signal): Extension<Arc<ShutdownSignal>>,
     channel: Option<Extension<RequestChannel>>,
-) -> impl IntoResponse {
+    auth: Option<Extension<AuthKind>>,
+) -> Response {
     // Every router inserts the channel; a bare router (tests) is direct.
     let channel = channel.map_or(RequestChannel::Direct, |Extension(channel)| channel);
+    // A direct-access device's socket is let in only once its row is marked
+    // as seen (none left to mark: it was removed), and stays registered
+    // under the device so removing it closes the socket.
+    let device = match auth.and_then(|Extension(kind)| kind.device_id()) {
+        None => None,
+        Some(id) => match DirectDevices::global()
+            .admit_connection(&state.db.conn, id)
+            .await
+        {
+            Ok(Some(connection)) => Some(connection),
+            Ok(None) => return unauthorized("Invalid or missing token"),
+            Err(err) => {
+                tracing::warn!("[WS][WARN] could not record a direct device's socket: {err}");
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Authentication is temporarily unavailable",
+                )
+                    .into_response();
+            }
+        },
+    };
     ws.protocols([super::auth::WS_EVENT_PROTOCOL])
-        .on_upgrade(move |socket| handle_ws_connection(socket, state, shutdown_signal, channel))
+        .on_upgrade(move |socket| {
+            handle_ws_connection(socket, state, shutdown_signal, channel, device)
+        })
+        .into_response()
 }
 
 async fn handle_ws_connection(
@@ -130,6 +158,7 @@ async fn handle_ws_connection(
     state: Arc<AppState>,
     shutdown_signal: Arc<ShutdownSignal>,
     channel: RequestChannel,
+    device: Option<DeviceConnection<'static>>,
 ) {
     // Late handshake guard: if shutdown already fired before this task
     // even started, exit before subscribing to anything else.
@@ -137,6 +166,10 @@ async fn handle_ws_connection(
         let _ = socket.send(Message::Close(None)).await;
         return;
     }
+
+    // Fires when the device this socket belongs to is removed. `device`
+    // stays registered until this function returns.
+    let removed = device.as_ref().map(DeviceConnection::closed);
 
     // Counted until this function returns, however it returns.
     let _direct_client =
@@ -218,6 +251,19 @@ async fn handle_ws_connection(
                         let _ = socket.send(Message::Text(text.into())).await;
                     }
                 }
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
+
+            // The device was removed (here, or found gone by the recheck):
+            // its credential no longer counts, so neither does this socket.
+            // The client's reconnect then meets a 401 and goes to the login.
+            _ = async {
+                match &removed {
+                    Some(removed) => removed.cancelled().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
                 let _ = socket.send(Message::Close(None)).await;
                 break;
             }
@@ -469,6 +515,80 @@ mod tests {
             "stale cleanup must not evict the freshly re-attached handle"
         );
         assert_eq!(subs.get("sub-A").unwrap().epoch, 2);
+    }
+
+    /// A direct-access device's event socket closes the moment the device is
+    /// removed, and a removed device's next socket is refused.
+    #[tokio::test]
+    async fn removing_a_device_closes_its_event_socket() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        use crate::commands::direct_devices::{
+            direct_devices_register_core, direct_devices_remove_core,
+        };
+        use crate::db::test_helpers::fresh_in_memory_db;
+
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let static_dir = dir.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(static_dir.join("index.html"), "<html></html>").unwrap();
+        let state = Arc::new(AppState::new_for_test(db, dir.path().join("app")));
+        let router = crate::web::router::build_router(
+            state.clone(),
+            "shared".to_string(),
+            static_dir,
+            Arc::new(ShutdownSignal::new()),
+        );
+        let server = axum_test::TestServer::builder()
+            .http_transport()
+            .build(router)
+            .unwrap();
+
+        let registry = DirectDevices::global();
+        let device = direct_devices_register_core(
+            &state.db.conn,
+            registry,
+            AuthKind::SharedToken,
+            Some("Phone"),
+            "UA",
+        )
+        .await
+        .unwrap();
+        let protocols = format!(
+            "{}, codeg-token.{}",
+            super::super::auth::WS_EVENT_PROTOCOL,
+            URL_SAFE_NO_PAD.encode(&device.token)
+        );
+
+        let mut socket = server
+            .get_websocket("/ws/events")
+            .add_header("sec-websocket-protocol", protocols.clone())
+            .await
+            .into_websocket()
+            .await;
+        let ready = socket.receive_text().await;
+        assert!(ready.contains(WS_READY_CHANNEL), "{ready}");
+        assert!(registry.is_online(device.id));
+
+        direct_devices_remove_core(&state.db.conn, registry, AuthKind::DesktopApp, device.id)
+            .await
+            .unwrap();
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let axum_test::WsMessage::Close(_) = socket.receive_message().await {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "the socket must close on removal");
+
+        server
+            .get("/ws/events")
+            .add_header("sec-websocket-protocol", protocols)
+            .await
+            .assert_status_unauthorized();
     }
 
     #[tokio::test]

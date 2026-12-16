@@ -81,6 +81,17 @@ export type ShellToAppMessage =
       message: string
     }
 
+/**
+ * What the Shell tells the app as a whole rather than about one socket or
+ * upload, so these carry no `id`. `open-conversation` is a tapped push
+ * notification: the Shell has already checked it names the Host this tunnel
+ * reaches, so the id is one of this Host's conversations.
+ */
+export type ShellEventMessage = {
+  type: "open-conversation"
+  conversationId: number
+}
+
 /** The app's end of the port the Shell answered the hello on. */
 export interface RelayShellLink {
   /** Codeg version of the Host behind the tunnel, as the Shell reported it. */
@@ -93,6 +104,12 @@ export interface RelayShellLink {
    * id; the returned function removes it.
    */
   listen(id: string, listener: (message: ShellToAppMessage) => void): () => void
+  /**
+   * Receive the Shell's messages about the app as a whole. Events that came
+   * before any listener are handed to the first one; the returned function
+   * removes it.
+   */
+  onEvent(listener: (message: ShellEventMessage) => void): () => void
 }
 
 const SHELL_MESSAGE_TYPES = new Set<string>([
@@ -116,6 +133,27 @@ function isShellMessage(value: unknown): value is ShellToAppMessage {
   )
 }
 
+/** Whether `value` is a well-formed {@link ShellEventMessage}. */
+export function isShellEvent(value: unknown): value is ShellEventMessage {
+  if (!value || typeof value !== "object") return false
+  const { type, conversationId } = value as {
+    type?: unknown
+    conversationId?: unknown
+  }
+  return (
+    type === "open-conversation" &&
+    typeof conversationId === "number" &&
+    Number.isSafeInteger(conversationId) &&
+    conversationId > 0
+  )
+}
+
+// Events kept for a listener that has not subscribed yet. The Shell forwards
+// a queued "open conversation" as soon as any part of the app said hello,
+// which can be the event socket before the component that handles it has
+// mounted. Only the newest few matter: they are taps on notifications.
+const PENDING_EVENTS_MAX = 4
+
 interface HelloAck {
   type: "hello-ack"
   v: number
@@ -137,6 +175,10 @@ class PortLink implements RelayShellLink {
     string,
     (message: ShellToAppMessage) => void
   >()
+  private readonly eventListeners = new Set<
+    (message: ShellEventMessage) => void
+  >()
+  private pendingEvents: ShellEventMessage[] = []
 
   constructor(port: MessagePort, ack: HelloAck) {
     this.port = port
@@ -145,9 +187,23 @@ class PortLink implements RelayShellLink {
     this.hostName = typeof ack.hostName === "string" ? ack.hostName : ""
     port.addEventListener("message", (event: MessageEvent) => {
       const data: unknown = event.data
-      if (!isShellMessage(data)) return
-      this.listeners.get(data.id)?.(data)
+      if (isShellMessage(data)) {
+        this.listeners.get(data.id)?.(data)
+        return
+      }
+      if (isShellEvent(data)) this.dispatchEvent(data)
     })
+  }
+
+  private dispatchEvent(message: ShellEventMessage): void {
+    if (this.eventListeners.size === 0) {
+      this.pendingEvents.push(message)
+      if (this.pendingEvents.length > PENDING_EVENTS_MAX) {
+        this.pendingEvents.shift()
+      }
+      return
+    }
+    for (const listener of [...this.eventListeners]) listener(message)
   }
 
   post(message: AppToShellMessage): void {
@@ -167,8 +223,20 @@ class PortLink implements RelayShellLink {
     }
   }
 
+  onEvent(listener: (message: ShellEventMessage) => void): () => void {
+    this.eventListeners.add(listener)
+    const pending = this.pendingEvents
+    this.pendingEvents = []
+    for (const message of pending) listener(message)
+    return () => {
+      this.eventListeners.delete(listener)
+    }
+  }
+
   close(): void {
     this.listeners.clear()
+    this.eventListeners.clear()
+    this.pendingEvents = []
     this.port.close()
   }
 }

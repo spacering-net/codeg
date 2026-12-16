@@ -389,8 +389,16 @@ export function DirectAccessCard({
       </Field>
     ) : null
 
-  const tokenField = (
-    <Field label={t("tokenLabel")} hint={t("tokenShared")}>
+  // A browser signed in with its own device token is not shown the shared
+  // token (it would let anyone holding this browser add more devices).
+  const tokenField = direct.tokenHidden ? (
+    <Field label={t("tokenLabel")}>
+      <p className="pt-2 text-sm text-muted-foreground">
+        {t("tokenOnComputer")}
+      </p>
+    </Field>
+  ) : (
+    <Field label={t("tokenLabel")} hint={t("tokenHint")}>
       <TokenField
         value={direct.token}
         onChange={served || running ? undefined : direct.setToken}

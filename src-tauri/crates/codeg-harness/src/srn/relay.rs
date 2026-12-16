@@ -6,7 +6,10 @@
 //! The requests themselves are `SrnApi::relay_register` and
 //! `SrnApi::relay_token`; the account (`AccountService::relay_register`,
 //! `AccountService::relay_token`) adds its token and reads their failures
-//! into [`RelayApiError`]. Neither is ever retried here: the caller decides.
+//! into [`RelayApiError`]. Both go to the selected relay region's entry
+//! first and to the main site when that entry does not answer or answers
+//! 5xx (`SrnApi::relay_origins`); beyond that, neither is ever retried here:
+//! the caller decides.
 
 use serde::{Deserialize, Serialize};
 
@@ -55,19 +58,6 @@ pub struct RelayLimits {
     pub bps: u64,
 }
 
-/// A relay SpaceRing runs, as its token answer lists it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SrnRelay {
-    pub id: String,
-    /// The relay's origin, as SpaceRing wrote it: the relay runtime
-    /// normalizes it and checks it is one of SpaceRing's before it sends a
-    /// token there.
-    pub url: String,
-    pub name: String,
-    #[serde(default)]
-    pub region: Option<String>,
-}
-
 /// `POST /api/client/v1/relay/token`'s answer.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RelayTokenResponse {
@@ -79,7 +69,10 @@ pub struct RelayTokenResponse {
     /// `free` or `paid`.
     pub tier: String,
     pub limits: RelayLimits,
-    pub relays: Vec<SrnRelay>,
+    /// The revision of the relay region config SpaceRing serves now, when
+    /// it said: a newer one than the Host has makes it fetch the config.
+    /// The relays themselves come from that config, never from here.
+    pub regions_rev: Option<u64>,
 }
 
 impl std::fmt::Debug for RelayTokenResponse {
@@ -89,7 +82,7 @@ impl std::fmt::Debug for RelayTokenResponse {
             .field("expires_at", &self.expires_at)
             .field("tier", &self.tier)
             .field("limits", &self.limits)
-            .field("relays", &self.relays)
+            .field("regions_rev", &self.regions_rev)
             .finish()
     }
 }
@@ -237,7 +230,7 @@ mod tests {
                 conns: 4,
                 bps: 2_097_152,
             },
-            relays: Vec::new(),
+            regions_rev: Some(3),
         };
         assert!(!format!("{answer:?}").contains("aaa.bbb.ccc"));
     }

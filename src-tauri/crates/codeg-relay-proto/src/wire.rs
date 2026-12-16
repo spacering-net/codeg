@@ -96,6 +96,13 @@ pub enum HostToRelay {
         /// b64u Ed25519 signature over [`crate::pop_message`].
         sig: String,
         cred: Credential,
+        /// Continuation key: b64u of 32 random bytes, fixed for the lifetime
+        /// of one physical link (one runner on one relay, across its
+        /// reconnects). After an unexpected disconnect only a login carrying
+        /// the same key takes over the connections the relay kept; the relay
+        /// stores the SHA-256 of the decoded bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cont: Option<String>,
     },
     #[serde(rename = "pair.arm")]
     PairArm {
@@ -289,6 +296,7 @@ mod tests {
                     cred: Credential::AccessKey {
                         key: "crk_x".into(),
                     },
+                    cont: None,
                 },
                 json!({"t":"auth","sig":"s","cred":{"type":"access-key","key":"crk_x"}}),
             ),
@@ -296,8 +304,9 @@ mod tests {
                 HostToRelay::Auth {
                     sig: "s".into(),
                     cred: Credential::Srn { token: "j".into() },
+                    cont: Some("c".into()),
                 },
-                json!({"t":"auth","sig":"s","cred":{"type":"srn","token":"j"}}),
+                json!({"t":"auth","sig":"s","cred":{"type":"srn","token":"j"},"cont":"c"}),
             ),
             (
                 HostToRelay::PairArm {

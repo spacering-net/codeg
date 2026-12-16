@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { takeRateLimited } from "./sw-link.ts"
+import { takeRateLimited, unsubscribePush } from "./sw-link.ts"
 
 const KEY = "codeg-relay:test-step"
 
@@ -35,5 +35,32 @@ describe("takeRateLimited", () => {
     })
     expect(takeRateLimited(KEY, 1_000, 10_000)).toBe(false)
     expect(takeRateLimited(KEY, 1_000, 20_000)).toBe(false)
+  })
+})
+
+describe("unsubscribePush", () => {
+  it("ends an existing subscription", async () => {
+    const unsubscribe = vi.fn(async () => true)
+    const subscription = { unsubscribe } as unknown as PushSubscription
+    const getSubscription = vi.fn(async () => subscription)
+    const registration = { pushManager: { getSubscription } }
+    expect(await unsubscribePush(registration)).toBe(true)
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+  })
+
+  it("does nothing without a subscription or without push", async () => {
+    const getSubscription = vi.fn(async () => null)
+    const registration = { pushManager: { getSubscription } }
+    expect(await unsubscribePush(registration)).toBe(false)
+    expect(await unsubscribePush({})).toBe(false)
+    expect(await unsubscribePush(null)).toBe(false)
+  })
+
+  it("swallows a failure", async () => {
+    const getSubscription = vi.fn(async () => {
+      throw new Error("denied")
+    })
+    const registration = { pushManager: { getSubscription } }
+    expect(await unsubscribePush(registration)).toBe(false)
   })
 })

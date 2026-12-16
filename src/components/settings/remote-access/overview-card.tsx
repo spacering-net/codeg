@@ -5,12 +5,13 @@
 // that matters most, "Connect a device".
 
 import { Plus } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 
 import { Button } from "@/components/ui/button"
 import type { RelayStatus } from "@/lib/remote-access/types"
 
 import { StatusDot, useLooseT } from "./parts"
+import { selectedRegionName } from "./region-text"
 import {
   linkStateText,
   linkTone,
@@ -56,6 +57,7 @@ export function OverviewCard({
 }) {
   const t = useTranslations("RemoteAccessSettings.overview")
   const lt = useLooseT()
+  const locale = useLocale()
 
   const chips: OverviewChip[] = []
   if (directOn) {
@@ -86,12 +88,11 @@ export function OverviewCard({
           label: t("needsScope", { name }),
         })
       } else if (srn.state === "online") {
+        const region = selectedRegionName(relayStatus.srnRegion, locale)
         chips.push({
           key: srn.id,
           tone: "ok",
-          label: srn.region
-            ? t("withDetail", { name, detail: srn.region })
-            : name,
+          label: region ? t("withDetail", { name, detail: region }) : name,
         })
       } else {
         chips.push({

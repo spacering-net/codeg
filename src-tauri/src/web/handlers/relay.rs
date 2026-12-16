@@ -22,6 +22,12 @@ pub struct EnabledParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SrnRegionParams {
+    pub region_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AddOwnParams {
     pub link: String,
     #[serde(default)]
@@ -86,6 +92,20 @@ pub async fn relay_set_srn_enabled(
     Json(params): Json<EnabledParams>,
 ) -> Result<Json<RelayStatus>, AppCommandError> {
     commands::relay_set_srn_enabled_core(&*require_runtime()?, params.enabled)
+        .await
+        .map(Json)
+}
+
+pub async fn relay_set_srn_region(
+    Json(params): Json<SrnRegionParams>,
+) -> Result<Json<RelayStatus>, AppCommandError> {
+    commands::relay_set_srn_region_core(&*require_runtime()?, &params.region_id)
+        .await
+        .map(Json)
+}
+
+pub async fn relay_refresh_srn_regions() -> Result<Json<RelayStatus>, AppCommandError> {
+    commands::relay_refresh_srn_regions_core(&*require_runtime()?)
         .await
         .map(Json)
 }

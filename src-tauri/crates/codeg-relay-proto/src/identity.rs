@@ -1,5 +1,5 @@
 //! The Host's long-term identity: an Ed25519 key (relay login proof, SRN
-//! registration) and an X25519 key (Noise static key).
+//! registration, Noise key binding) and an X25519 key (Noise static key).
 //!
 //! Secret serialization ([`HostIdentity::to_secret_bytes`]) is a fixed
 //! 65-byte layout:
@@ -15,7 +15,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 
 use crate::codec::host_id_from_pk;
-use crate::consts::{POP_CONTEXT, REGISTER_CONTEXT};
+use crate::consts::{NOISE_BINDING_CONTEXT, POP_CONTEXT, REGISTER_CONTEXT};
 use crate::noise::x25519_public_key;
 
 pub const IDENTITY_SECRET_VERSION: u8 = 1;
@@ -127,6 +127,15 @@ impl HostIdentity {
             .sign(&register_message(srn, &self.host_id(), ts))
             .to_bytes()
     }
+
+    /// `noiseSig` of msg2: binds the Noise static key `host_noise_pk` (this
+    /// identity's [`Self::noise_pk`]) to the Ed25519 key `hostId` is derived
+    /// from.
+    pub fn sign_noise_binding(&self, host_noise_pk: &[u8; 32]) -> [u8; 64] {
+        self.signing
+            .sign(&noise_binding_message(host_noise_pk))
+            .to_bytes()
+    }
 }
 
 /// `UTF8("codeg-relay/1\n" + origin + "\n") || nonce`.
@@ -142,6 +151,20 @@ pub fn pop_message(origin: &str, nonce: &[u8]) -> Vec<u8> {
 /// `UTF8("codeg-relay/register\n" + srn + "\n" + host_id + "\n" + ts)`.
 pub fn register_message(srn: u64, host_id: &str, ts: i64) -> Vec<u8> {
     format!("{REGISTER_CONTEXT}{srn}\n{host_id}\n{ts}").into_bytes()
+}
+
+/// `UTF8("codeg-relay/noise\n") || host_noise_pk`.
+pub fn noise_binding_message(host_noise_pk: &[u8; 32]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(NOISE_BINDING_CONTEXT.len() + host_noise_pk.len());
+    msg.extend_from_slice(NOISE_BINDING_CONTEXT.as_bytes());
+    msg.extend_from_slice(host_noise_pk);
+    msg
+}
+
+/// Checks msg2's `noiseSig`: `host_pk` signed `host_noise_pk`. The caller
+/// still checks `host_id_from_pk(host_pk)` against the expected `hostId`.
+pub fn verify_noise_binding(host_pk: &[u8; 32], host_noise_pk: &[u8; 32], sig: &[u8; 64]) -> bool {
+    verify_ed25519(host_pk, &noise_binding_message(host_noise_pk), sig)
 }
 
 /// Checks a relay login proof (strict Ed25519: no small-order keys or `R`,
@@ -245,6 +268,28 @@ mod tests {
         assert!(verify_register(&pk, 1234, &host_id, 1_700_000_000, &sig));
         assert!(!verify_register(&pk, 1235, &host_id, 1_700_000_000, &sig));
         assert!(!verify_register(&pk, 1234, &host_id, 1_700_000_001, &sig));
+    }
+
+    #[test]
+    fn noise_binding_sign_and_verify() {
+        let id = fixed();
+        let noise_pk = id.noise_pk();
+        let mut expected = b"codeg-relay/noise\n".to_vec();
+        expected.extend_from_slice(&noise_pk);
+        assert_eq!(noise_binding_message(&noise_pk), expected);
+
+        let sig = id.sign_noise_binding(&noise_pk);
+        let pk = id.ed25519_pk();
+        assert!(verify_noise_binding(&pk, &noise_pk, &sig));
+        // Another Noise key, another identity, a tampered signature.
+        let other = HostIdentity::from_parts([4u8; 32], [5u8; 32]).unwrap();
+        assert!(!verify_noise_binding(&pk, &other.noise_pk(), &sig));
+        assert!(!verify_noise_binding(&other.ed25519_pk(), &noise_pk, &sig));
+        let mut bad = sig;
+        bad[63] ^= 1;
+        assert!(!verify_noise_binding(&pk, &noise_pk, &bad));
+        // Not interchangeable with a login proof over the same bytes.
+        assert!(!verify_pop(&pk, "", &noise_pk, &sig));
     }
 
     #[test]

@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use super::state::Consume;
-use super::{push_data, Inner};
+use super::{push_data, Inner, RelayDeviceId};
 use crate::web::relay_guard::RELAY_HOST;
 
 /// Request headers passed on to the router; everything else is dropped.
@@ -108,11 +108,13 @@ fn latin1_bytes(value: &str) -> Option<Vec<u8>> {
 
 /// Builds the request an `HTTP_OPEN` describes, or the status to refuse it
 /// with: malformed method, target or headers, and any `Upgrade` (WebSockets
-/// go through `WS_OPEN`), answer 400.
+/// go through `WS_OPEN`), answer 400. The request carries `device` as an
+/// extension.
 pub(super) fn prepare(
     open: &HttpOpen,
     has_body: bool,
     bearer: &HeaderValue,
+    device: RelayDeviceId,
 ) -> Result<Prepared, StatusCode> {
     let bad = StatusCode::BAD_REQUEST;
     let method = Method::from_bytes(open.method.as_bytes()).map_err(|_| bad)?;
@@ -174,6 +176,7 @@ pub(super) fn prepare(
     *request.uri_mut() = uri;
     *request.version_mut() = Version::HTTP_11;
     *request.headers_mut() = headers;
+    request.extensions_mut().insert(device);
     Ok(Prepared {
         request,
         content_length,

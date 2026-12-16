@@ -14,6 +14,9 @@
 //   __relay/sw.js       <- relay-shell/src/sw.ts   (classic script, the SW)
 //   __relay/shell.css   <- relay-shell/static/shell.css
 //   __relay/icon.svg    <- relay-shell/static/icon.svg
+//   __relay/*.png       <- relay-shell/static/*.png (home screen and
+//                          manifest icons; the manifest itself is generated
+//                          by the relay, which puts the computer's name in)
 //
 // esbuild transpiles without typechecking; `pnpm relay:shell:types` runs tsc
 // over the same sources.
@@ -81,6 +84,10 @@ const outputs = new Map([
   ["__relay/sw.js", await bundle("src/sw.ts", "iife")],
   ["__relay/shell.css", copy("static/shell.css")],
   ["__relay/icon.svg", copy("static/icon.svg")],
+  ...readdirSync(resolve(shellSrc, "static"))
+    .filter((name) => name.endsWith(".png"))
+    .sort()
+    .map((name) => [`__relay/${name}`, copy(`static/${name}`)]),
 ])
 
 function listFiles(dir) {
@@ -135,7 +142,7 @@ if (check) {
     }
     const kb = (n) => `${(n / 1024).toFixed(1)} KB`
     console.log(
-      `${name.padEnd(18)} ${kb(built.length).padStart(9)}` +
+      `${name.padEnd(32)} ${kb(built.length).padStart(9)}` +
         `  (gzip ${kb(gzipSync(built).length)})`
     )
   }

@@ -9,12 +9,23 @@ import { keepHarnessLinkForLogin } from "@/lib/harness-link"
 import { isRelayEmbedded } from "@/lib/relay/embedded"
 import { keepSrnResultForLogin } from "@/lib/srn-account/web-result"
 
+// The browser's credential: its own device token (`cdt_…`, see
+// `web/direct_devices.rs`) or, until it is exchanged, the shared access token.
 const TOKEN_KEY = "codeg_token"
 // Set when the server admitted this browser without a token: a proxy in front
 // of it vouched for the user (`CODEG_AUTH=proxy-jwt` on codeg-server).
 const PROXY_AUTH_KEY = "codeg_proxy_auth"
 // As long as the transport's own health probe waits (`web-transport.ts`).
 const PROBE_TIMEOUT_MS = 8_000
+
+const DEVICE_TOKEN_PREFIX = "cdt_"
+// One exchange at a time across this origin's tabs: the Web Locks name, or,
+// where Web Locks are missing, a localStorage marker `<ms>:<random>` that
+// counts as held for a while after it was written.
+const EXCHANGE_LOCK_NAME = "codeg-device-token-exchange"
+const EXCHANGE_MARKER_KEY = "codeg_token_exchange"
+const EXCHANGE_MARKER_TTL_MS = 15_000
+const EXCHANGE_MARKER_POLL_MS = 100
 
 // Codeg marks its own 401 with this bearer challenge (`web/auth.rs`). A 401
 // without it came from something in front of Codeg — typically an
@@ -111,6 +122,213 @@ export function getCodegToken(): string {
   // only travel further than it needs to.
   if (isRelayEmbedded()) return ""
   return localStorage.getItem(TOKEN_KEY) ?? ""
+}
+
+// ── Device token ─────────────────────────────────────────────────────────
+//
+// Every browser that reaches Codeg directly gets a token of its own, so it
+// can be removed alone. The shared access token only adds browsers: once this
+// browser holds it (the login form), it registers itself and keeps the device
+// token instead. A browser that stored the shared token before device tokens
+// existed exchanges it the same way, before its first WebSocket, without
+// noticing. A failed exchange keeps the shared token, which still works, and
+// is tried again on the next page load.
+
+/** Whether `token` is a device token rather than the shared access token. */
+export function isDeviceToken(token: string): boolean {
+  return (
+    token.length > DEVICE_TOKEN_PREFIX.length &&
+    token.startsWith(DEVICE_TOKEN_PREFIX)
+  )
+}
+
+function detectPlatform(ua: string): string {
+  if (/iPhone/.test(ua)) return "iPhone"
+  if (/iPad/.test(ua)) return "iPad"
+  if (/Android/.test(ua)) return "Android"
+  if (/CrOS/.test(ua)) return "ChromeOS"
+  if (/Macintosh|Mac OS X/.test(ua)) return "Mac"
+  if (/Windows/.test(ua)) return "Windows"
+  if (/Linux/.test(ua)) return "Linux"
+  return ""
+}
+
+function detectBrowser(ua: string): string {
+  // Order matters: Edge and Opera carry "Chrome", Chrome carries "Safari",
+  // and iOS browsers use their own tokens on top of WebKit.
+  if (/EdgiOS|EdgA|Edg\//.test(ua)) return "Edge"
+  if (/OPR\/|Opera/.test(ua)) return "Opera"
+  if (/FxiOS|Firefox\//.test(ua)) return "Firefox"
+  if (/CriOS|Chrome\//.test(ua)) return "Chrome"
+  if (/Safari\//.test(ua)) return "Safari"
+  return ""
+}
+
+/**
+ * The name a browser registers under, as relay devices are named:
+ * `"Chrome on Mac"`, `"Safari on iPhone"`, … or `"Browser"`.
+ */
+export function deviceNameFromUserAgent(ua: string): string {
+  const browser = detectBrowser(ua)
+  const platform = detectPlatform(ua)
+  if (browser && platform) return `${browser} on ${platform}`
+  return browser || platform || "Browser"
+}
+
+function storedToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? ""
+}
+
+// The exchange in flight, and the shared tokens already tried on this page
+// load (a failure waits for the next load rather than repeating).
+let exchange: Promise<void> | null = null
+const attempted = new Set<string>()
+
+function needsExchange(): boolean {
+  if (typeof window === "undefined" || isRelayEmbedded()) return false
+  const token = storedToken()
+  return token !== "" && !isDeviceToken(token) && !attempted.has(token)
+}
+
+/**
+ * Exchanges a stored shared access token for this browser's device token.
+ * Resolves when done, whatever the outcome; never rejects. Nothing to do for
+ * a device token, no token, or inside the relay Shell.
+ */
+export function ensureDeviceToken(): Promise<void> {
+  if (!needsExchange()) return exchange ?? Promise.resolve()
+  const shared = storedToken()
+  attempted.add(shared)
+  const run: Promise<void> = runExclusive(() => exchangeSharedToken(shared))
+    .catch(() => {
+      // Kept the shared token; the next page load tries again.
+    })
+    .finally(() => {
+      if (exchange === run) exchange = null
+    })
+  exchange = run
+  return run
+}
+
+/**
+ * The exchange a WebSocket has to wait for, or `null` when there is none
+ * and it may open at once. The server ties a socket to the device that
+ * opened it, so none opens with the shared token while it can still be
+ * exchanged.
+ */
+export function pendingDeviceTokenExchange(): Promise<void> | null {
+  if (needsExchange()) return ensureDeviceToken()
+  return exchange
+}
+
+/**
+ * Signs this browser in with the shared access token (the login form):
+ * stores it and exchanges it for a device token right away.
+ */
+export async function signInWithAccessToken(token: string): Promise<void> {
+  localStorage.setItem(TOKEN_KEY, token)
+  await ensureDeviceToken()
+}
+
+async function exchangeSharedToken(shared: string): Promise<void> {
+  // Another tab finished first (it stored the device token), or the user
+  // signed in afresh meanwhile: nothing left to exchange.
+  if (storedToken() !== shared) return
+  const token = await registerDevice(shared)
+  if (token && storedToken() === shared) {
+    localStorage.setItem(TOKEN_KEY, token)
+  }
+}
+
+/** The device token the server hands out, or `null` on any failure. */
+async function registerDevice(shared: string): Promise<string | null> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
+  try {
+    const res = await fetch("/api/direct_devices_register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...codegAuthHeaders(shared),
+      },
+      body: JSON.stringify({
+        name: deviceNameFromUserAgent(
+          typeof navigator === "undefined" ? "" : navigator.userAgent
+        ),
+      }),
+      signal: controller.signal,
+    })
+    // 5xx and network errors are passing; a 401 is the transport's to
+    // report, and a full device list (409) the settings page's. Either way
+    // the shared token keeps working.
+    if (!res.ok) return null
+    const body: unknown = await res.json()
+    const token =
+      body && typeof body === "object" && "token" in body
+        ? (body as { token: unknown }).token
+        : null
+    return typeof token === "string" && isDeviceToken(token) ? token : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+function runExclusive(task: () => Promise<void>): Promise<void> {
+  const locks =
+    typeof navigator !== "undefined" && "locks" in navigator
+      ? navigator.locks
+      : undefined
+  if (!locks) return withExchangeMarker(task)
+  const granted: Promise<unknown> = locks.request(EXCHANGE_LOCK_NAME, task)
+  return granted.then(() => undefined)
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function markerIsFresh(marker: string): boolean {
+  const writtenAt = Number(marker.split(":")[0])
+  return (
+    Number.isFinite(writtenAt) &&
+    Date.now() - writtenAt < EXCHANGE_MARKER_TTL_MS
+  )
+}
+
+// Without Web Locks: localStorage has no compare-and-set, so a tab writes its
+// marker, waits a moment and checks it is still its own; of two tabs writing
+// at once, the later write wins and the other waits. A marker left by a tab
+// that closed mid-exchange stops counting after a while.
+async function withExchangeMarker(task: () => Promise<void>): Promise<void> {
+  const tab = Math.random().toString(36).slice(2)
+  const giveUpAt = Date.now() + EXCHANGE_MARKER_TTL_MS
+  let mine = ""
+  for (;;) {
+    const held = localStorage.getItem(EXCHANGE_MARKER_KEY)
+    if (!held || !markerIsFresh(held) || Date.now() >= giveUpAt) {
+      mine = `${Date.now()}:${tab}`
+      localStorage.setItem(EXCHANGE_MARKER_KEY, mine)
+      await sleep(EXCHANGE_MARKER_POLL_MS)
+      if (localStorage.getItem(EXCHANGE_MARKER_KEY) === mine) break
+    } else {
+      await sleep(EXCHANGE_MARKER_POLL_MS)
+    }
+  }
+  try {
+    await task()
+  } finally {
+    if (localStorage.getItem(EXCHANGE_MARKER_KEY) === mine) {
+      localStorage.removeItem(EXCHANGE_MARKER_KEY)
+    }
+  }
+}
+
+/** Test-only: forget this page load's exchange state, as a reload would. */
+export function __resetDeviceTokenExchangeForTests(): void {
+  exchange = null
+  attempted.clear()
 }
 
 export function redirectToCodegLogin(): void {

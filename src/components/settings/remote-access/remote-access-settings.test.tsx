@@ -10,7 +10,9 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { WebServerInfo, WebServiceConfig } from "@/lib/api"
+import { srnRegion, srnRegionStatus } from "@/lib/remote-access/testing"
 import type {
+  DirectDevice,
   RelayDevice,
   RelayLinkStatus,
   RelayStatus,
@@ -41,6 +43,10 @@ const relayApi = vi.hoisted(() => ({
   resetRelayIdentity: vi.fn<() => Promise<unknown>>(),
   renameRelayDevice: vi.fn<(id: number, name: string) => Promise<unknown>>(),
   removeRelayDevice: vi.fn<(id: number) => Promise<void>>(),
+  setSrnRegion: vi.fn<(regionId: string) => Promise<unknown>>(),
+  refreshSrnRegions: vi.fn<() => Promise<unknown>>(),
+  removeDirectDevice: vi.fn<(id: number) => Promise<void>>(),
+  removeAllDirectDevices: vi.fn<() => Promise<unknown>>(),
 }))
 vi.mock("@/lib/remote-access/api", () => relayApi)
 
@@ -50,9 +56,11 @@ const env = vi.hoisted(() => ({
   embedded: false,
   relayStatus: undefined as RelayStatus | null | undefined,
   devices: [] as RelayDevice[],
+  directDevices: [] as DirectDevice[] | null | undefined,
   clients: 0 as number | undefined,
   refreshRelay: vi.fn(async () => {}),
   refreshDevices: vi.fn(async () => {}),
+  refreshDirectDevices: vi.fn(async () => {}),
 }))
 vi.mock("@/lib/remote-access/use-remote-access", () => ({
   hasRemoteAccessUi: () => env.ui,
@@ -63,6 +71,10 @@ vi.mock("@/lib/remote-access/use-remote-access", () => ({
   useRelayDevices: () => ({
     devices: env.devices,
     refresh: env.refreshDevices,
+  }),
+  useDirectDevices: () => ({
+    devices: env.directDevices,
+    refresh: env.refreshDirectDevices,
   }),
   useDirectAccessClients: () => env.clients,
 }))
@@ -160,6 +172,7 @@ function relay(overrides: Partial<RelayStatus> = {}): RelayStatus {
     maxOwnRelays: 5,
     onlineDevices: 0,
     pairing: null,
+    srnRegion: srnRegionStatus(),
     ...overrides,
   }
 }
@@ -184,6 +197,7 @@ beforeEach(() => {
   env.embedded = false
   env.relayStatus = relay({ enabled: false })
   env.devices = []
+  env.directDevices = []
   env.clients = 0
   api.getWebServerStatus.mockResolvedValue(null)
   api.getWebServiceConfig.mockResolvedValue(config())
@@ -256,20 +270,29 @@ describe("RemoteAccessSettings — relay access", () => {
         srnLink({
           enabled: true,
           state: "online",
-          region: "Tokyo",
           tier: "free",
-          url: "https://relay.spacering.net",
+          url: "https://jp-1.relay.spacering.net",
           limits: { hosts: 2, devices: 4, conns: 8, bps: 0 },
         }),
       ],
       onlineDevices: 1,
+      srnRegion: srnRegionStatus({
+        selected: "jp",
+        selectedState: "ok",
+        node: "jp-1",
+        regions: [
+          srnRegion({ id: "jp", name: "Japan", names: {}, rttMs: 82 }),
+        ],
+      }),
     })
     mount()
 
     expect(switchNamed("SpaceRing relay")).toBeChecked()
     expect(
-      screen.getByText("Online · Tokyo · Free: 2 computers, 4 devices each")
+      screen.getByText("Online · Free: 2 computers, 4 devices each")
     ).toBeInTheDocument()
+    expect(screen.getByText("SpaceRing relay · Japan")).toBeInTheDocument()
+    expect(screen.queryByText(/jp-1/)).not.toBeInTheDocument()
     expect(
       screen.getByText("Reachable through 1 channel · 1 device online")
     ).toBeInTheDocument()
@@ -336,6 +359,7 @@ describe("RemoteAccessSettings — relay access", () => {
         viaRelayId: "own-1",
         lastRelayId: null,
         excludedFrom: [{ relayId: "srn", reason: "over_limit" }],
+        push: false,
       },
     ]
     mount()
@@ -514,14 +538,14 @@ describe("RemoteAccessSettings — direct access", () => {
     )
   })
 
-  it("asks before a new token drops the browsers, then restarts with it", async () => {
+  it("asks before a new token replaces the old one, then restarts with it", async () => {
     api.getWebServerStatus.mockResolvedValue(info())
-    env.clients = 2
     mount()
-    await screen.findByText("2 browsers on direct access now")
+    await waitFor(() => expect(switchNamed("Direct access")).toBeChecked())
 
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate token" }))
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
     const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("Devices already added are not affected")
     fireEvent.click(within(dialog).getByRole("button", { name: "Regenerate" }))
 
     await waitFor(() =>
@@ -554,6 +578,20 @@ describe("RemoteAccessSettings — where it runs", () => {
       screen.getByText("Reachable through 1 channel · 2 devices online")
     ).toBeInTheDocument()
     expect(api.getWebServiceConfig).not.toHaveBeenCalled()
+  })
+
+  it("served to a device-token browser: the token is seen on the computer", async () => {
+    env.desktop = false
+    // The backend leaves the field out, not empty.
+    const withoutToken: Partial<WebServerInfo> = info()
+    delete withoutToken.token
+    api.getWebServerStatus.mockResolvedValue(withoutToken as WebServerInfo)
+    mount()
+
+    expect(
+      await screen.findByText("View the access token on this computer")
+    ).toBeInTheDocument()
+    expect(screen.queryByLabelText("Access token")).not.toBeInTheDocument()
   })
 
   it("inside a relay's Shell: says to manage it on the computer", () => {

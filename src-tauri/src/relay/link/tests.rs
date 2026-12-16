@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use codeg_relay_proto::{
-    b64u_encode, AccessKey, ConnKind, Credential, DeviceEntry, HostIdentity, HostToRelay, Limits,
-    RelayToHost,
+    b64u_decode_array, b64u_encode, AccessKey, ConnKind, Credential, DeviceEntry, HostIdentity,
+    HostToRelay, Limits, RelayToHost,
 };
 use tokio::sync::mpsc;
 
@@ -12,7 +12,7 @@ use super::fake_relay::{closed_origin, not_found_server, v1_body, Auth, FakeRela
 use super::probe::parse_info;
 use super::*;
 use crate::relay::srn::testing::{token_answer, FakeAccount};
-use crate::relay::srn::{unix_now, SrnTokenSource, TOKEN_REFRESH_LEAD_SECS};
+use crate::relay::srn::{unix_now, SrnTokenSource};
 use crate::srn::RelayApiError;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -125,6 +125,7 @@ async fn a_rejected_key_stops_the_link() {
         unreachable!()
     };
     assert_eq!(error.code, error_code::KEY_REJECTED);
+    assert_eq!(error.status, Some(codeg_relay_proto::close::BAD_CREDENTIAL));
     assert!(error.is_terminal());
     // Longer than the first backoff: no second attempt.
     tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -142,6 +143,7 @@ async fn reconnects_after_the_relay_closes() {
     let state = next_state(&mut events).await;
     let error = connecting_error(&state).expect("connecting with the reason");
     assert_eq!(error.code, error_code::UNREACHABLE);
+    assert_eq!(error.status, Some(1001));
     assert!(is_online(&next_state(&mut events).await));
     assert_eq!(relay.logins(), 2);
     assert_eq!(
@@ -163,6 +165,7 @@ async fn a_replaced_link_stops() {
     };
     assert_eq!(error.code, error_code::OTHER);
     assert_eq!(error.message, REPLACED_MESSAGE);
+    assert_eq!(error.status, Some(codeg_relay_proto::close::REPLACED));
     // Longer than the first backoff: no second login.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(relay.logins(), 1);
@@ -348,7 +351,10 @@ async fn drain_reconnects_at_once() {
     let (_link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
     wait_state(&mut events, is_online).await;
     relay.send(&RelayToHost::Drain { grace_ms: 30_000 });
-    assert_eq!(next_state(&mut events).await, LinkState::Draining);
+    assert_eq!(
+        next_state(&mut events).await,
+        LinkState::Draining { grace_ms: 30_000 }
+    );
     // No backoff in between: straight back online.
     assert!(is_online(&next_state(&mut events).await));
     assert_eq!(relay.logins(), 2);
@@ -373,10 +379,10 @@ async fn a_server_that_is_no_relay_keeps_retrying() {
     let (origin, _server) = not_found_server().await;
     let (link, mut events) = spawn_link(&origin, LinkCredential::AccessKey(new_key()));
     let state = wait_state(&mut events, |state| connecting_error(state).is_some()).await;
-    assert_eq!(
-        connecting_error(&state).unwrap().code,
-        error_code::NOT_A_RELAY
-    );
+    let error = connecting_error(&state).unwrap();
+    assert_eq!(error.code, error_code::NOT_A_RELAY);
+    // The refused upgrade's HTTP status.
+    assert_eq!(error.status, Some(404));
     drop(link);
 }
 
@@ -385,10 +391,10 @@ async fn an_unreachable_relay_keeps_retrying() {
     let origin = closed_origin().await;
     let (_link, mut events) = spawn_link(&origin, LinkCredential::AccessKey(new_key()));
     let state = wait_state(&mut events, |state| connecting_error(state).is_some()).await;
-    assert_eq!(
-        connecting_error(&state).unwrap().code,
-        error_code::UNREACHABLE
-    );
+    let error = connecting_error(&state).unwrap();
+    assert_eq!(error.code, error_code::UNREACHABLE);
+    // Nothing answered: no relay status.
+    assert_eq!(error.status, None);
     // Still trying: a second failure follows.
     let state = wait_state(&mut events, |state| connecting_error(state).is_some()).await;
     assert_eq!(
@@ -412,6 +418,91 @@ async fn plain_http_is_refused_for_a_remote_relay() {
         .is_err());
 }
 
+#[tokio::test]
+async fn a_draining_close_reconnects_without_a_grace_period() {
+    let key = new_key();
+    let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
+    let (_link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
+    wait_state(&mut events, is_online).await;
+    relay.close(codeg_relay_proto::close::DRAINING);
+    assert_eq!(
+        next_state(&mut events).await,
+        LinkState::Draining { grace_ms: 0 }
+    );
+    assert!(is_online(&next_state(&mut events).await));
+}
+
+#[tokio::test]
+async fn a_rate_limited_close_keeps_its_status() {
+    let key = new_key();
+    let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
+    let (_link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
+    wait_state(&mut events, is_online).await;
+    relay.close(codeg_relay_proto::close::RATE_LIMITED);
+    let state = next_state(&mut events).await;
+    let error = connecting_error(&state).expect("reconnecting");
+    // Folded into `other` for the person, told apart for the scheduler.
+    assert_eq!(error.code, error_code::OTHER);
+    assert_eq!(error.status, Some(codeg_relay_proto::close::RATE_LIMITED));
+    assert!(is_online(&next_state(&mut events).await));
+}
+
+#[tokio::test]
+async fn finished_turns_true_once_the_task_returns() {
+    // Cancelled.
+    let key = new_key();
+    let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
+    let (link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
+    wait_state(&mut events, is_online).await;
+    let mut finished = link.finished();
+    assert!(!*finished.borrow());
+    link.shutdown();
+    tokio::time::timeout(WAIT, finished.wait_for(|done| *done))
+        .await
+        .expect("finished in time")
+        .expect("finished is reported");
+
+    // Stopped on its own.
+    let relay = FakeRelay::start(Auth::AccessKey(new_key())).await;
+    let (link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(new_key()));
+    wait_state(&mut events, |state| matches!(state, LinkState::Error(_))).await;
+    let mut finished = link.finished();
+    tokio::time::timeout(WAIT, finished.wait_for(|done| *done))
+        .await
+        .expect("finished in time")
+        .expect("finished is reported");
+
+    // Never started.
+    let (link, _events) = spawn_link(
+        "http://relay.example.com",
+        LinkCredential::AccessKey(new_key()),
+    );
+    assert!(*link.finished().borrow());
+}
+
+#[tokio::test]
+async fn the_continuation_key_is_kept_across_reconnects_and_differs_between_links() {
+    let key = new_key();
+    let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
+    let (link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key.clone()));
+    wait_state(&mut events, is_online).await;
+    relay.close(1001);
+    wait_state(&mut events, is_online).await;
+    let (other, mut other_events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
+    wait_state(&mut other_events, is_online).await;
+
+    let conts = relay.conts();
+    assert_eq!(conts.len(), 3);
+    let first = conts[0].clone().expect("a continuation key");
+    assert!(b64u_decode_array::<32>(&first).is_ok(), "{first}");
+    assert_eq!(conts[1].as_deref(), Some(first.as_str()));
+    let second = conts[2].clone().expect("a continuation key");
+    assert!(b64u_decode_array::<32>(&second).is_ok(), "{second}");
+    assert_ne!(second, first);
+    drop(other);
+    drop(link);
+}
+
 fn srn_link(
     relay: &FakeRelay,
     account: Arc<FakeAccount>,
@@ -429,12 +520,14 @@ fn srn_link(
 }
 
 #[tokio::test]
-async fn an_srn_login_is_refreshed_before_it_expires() {
+async fn an_srn_login_is_refreshed_at_the_tokens_refresh_time() {
     let mut relay = FakeRelay::start(Auth::Srn).await;
     let account = Arc::new(FakeAccount::signed_in(1234));
-    let exp = unix_now() + TOKEN_REFRESH_LEAD_SECS + 2;
-    account.push_token(Ok(token_answer("tok-1", exp, &relay.origin)));
-    account.set_fallback(token_answer("tok-2", unix_now() + 900, &relay.origin));
+    // A token living 4 s is due for refresh halfway through (about 2 s from
+    // now); an hour before its expiry would have been at once.
+    let exp = unix_now() + 4;
+    account.push_token(Ok(token_answer("tok-1", exp)));
+    account.set_fallback(token_answer("tok-2", unix_now() + 900));
     relay.set_expires_at(Some(exp));
     let (link, mut events, source) = srn_link(&relay, account.clone());
     assert!(link.is_srn());
@@ -457,16 +550,21 @@ async fn an_srn_login_is_refreshed_before_it_expires() {
             token: "tok-2".into()
         }
     );
-    assert!(online_at.elapsed() >= Duration::from_millis(500));
+    let waited = online_at.elapsed();
+    assert!(waited >= Duration::from_millis(500), "{waited:?}");
     assert_eq!(account.token_calls(), 2);
     assert_eq!(source.current().unwrap().token, "tok-2");
 
+    // Confirmed: the next refresh follows tok-2's own schedule (minutes
+    // away), not one from the confirmed expiry.
     let later = unix_now() + 900;
     relay.send(&RelayToHost::AuthOk { expires_at: later });
     match next_state(&mut events).await {
         LinkState::Online { expires_at, .. } => assert_eq!(expires_at, Some(later)),
         other => panic!("expected online, got {other:?}"),
     }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(account.token_calls(), 2);
 }
 
 #[tokio::test]
@@ -487,18 +585,22 @@ async fn an_srn_sign_out_stops_before_dialing() {
 }
 
 #[tokio::test]
-async fn an_srn_token_goes_only_to_a_listed_relay() {
+async fn an_srn_token_goes_only_to_a_spacering_relay() {
     let relay = FakeRelay::start(Auth::Srn).await;
     let account = Arc::new(FakeAccount::signed_in(1234));
-    // Listed, allowed by the suffix, but another relay than the link's.
-    account.set_fallback(token_answer(
-        "tok-1",
-        unix_now() + 900,
-        "http://127.0.0.1:1",
-    ));
-    let (link, mut events, _source) = srn_link(&relay, account);
+    account.set_fallback(token_answer("tok-1", unix_now() + 900));
+    // The link's loopback relay is outside this suffix.
+    let source = Arc::new(
+        SrnTokenSource::with_account(account.clone(), new_identity(), "Mac", false)
+            .with_relay_suffix("relay.test"),
+    );
+    let (link, mut events) = spawn_link(&relay.origin, LinkCredential::Srn(source));
     let state = wait_state(&mut events, |state| connecting_error(state).is_some()).await;
-    assert_eq!(connecting_error(&state).unwrap().code, error_code::OTHER);
+    let error = connecting_error(&state).unwrap();
+    assert_eq!(error.code, error_code::OTHER);
+    assert_eq!(error.status, None);
+    // Neither SpaceRing was asked nor the relay dialed.
+    assert_eq!(account.token_calls(), 0);
     assert_eq!(relay.logins(), 0);
     link.shutdown();
 }
@@ -507,11 +609,13 @@ async fn an_srn_token_goes_only_to_a_listed_relay() {
 async fn a_refused_srn_token_is_fetched_again() {
     let mut relay = FakeRelay::start(Auth::AccessKey(new_key())).await;
     let account = Arc::new(FakeAccount::signed_in(1234));
-    account.set_fallback(token_answer("tok", unix_now() + 900, &relay.origin));
+    account.set_fallback(token_answer("tok", unix_now() + 900));
     let (_link, mut events, _source) = srn_link(&relay, account.clone());
     // This relay wants access keys: it refuses the token with bad_token.
     let state = wait_state(&mut events, |state| connecting_error(state).is_some()).await;
-    assert_eq!(connecting_error(&state).unwrap().code, error_code::OTHER);
+    let error = connecting_error(&state).unwrap();
+    assert_eq!(error.code, error_code::OTHER);
+    assert_eq!(error.status, Some(codeg_relay_proto::close::BAD_CREDENTIAL));
     relay.wait_seen(|seen| matches!(seen, Seen::Login(_))).await;
     relay.wait_seen(|seen| matches!(seen, Seen::Login(_))).await;
     assert!(account.token_calls() >= 2);
@@ -529,6 +633,8 @@ async fn probe_accepts_a_working_relay() {
     assert!(ok.shell);
     assert_eq!(ok.version, "0.1.0-test");
     assert_eq!(relay.logins(), 1);
+    // A throw-away login has nothing to take over later.
+    assert_eq!(relay.conts(), vec![None]);
 }
 
 #[tokio::test]
@@ -661,6 +767,7 @@ fn closed(code: Option<u16>, relay_error: Option<&str>) -> Fail {
 fn closes_read_as_link_errors() {
     let (error, retry) = closed(Some(4401), Some("bad_key")).for_link(CredKind::AccessKey, false);
     assert_eq!((error.code, retry), (error_code::KEY_REJECTED, Retry::Stop));
+    assert_eq!(error.status, Some(4401));
     let (error, retry) = closed(Some(4401), None).for_link(CredKind::AccessKey, false);
     assert_eq!((error.code, retry), (error_code::KEY_REJECTED, Retry::Stop));
 
@@ -668,6 +775,7 @@ fn closes_read_as_link_errors() {
     assert!(refused_token.rejects_token());
     let (error, retry) = refused_token.for_link(CredKind::Srn, true);
     assert_eq!((error.code, retry), (error_code::OTHER, Retry::Backoff));
+    assert_eq!(error.status, Some(4401));
     assert!(closed(Some(4401), None).rejects_token());
     assert!(!closed(Some(4401), Some("bad_signature")).rejects_token());
     assert!(!closed(Some(4409), None).rejects_token());
@@ -686,12 +794,17 @@ fn closes_read_as_link_errors() {
     let (error, retry) = closed(Some(4409), None).for_link(CredKind::AccessKey, true);
     assert_eq!((error.code, retry), (error_code::OTHER, Retry::Stop));
     assert_eq!(error.message, REPLACED_MESSAGE);
+    assert_eq!(error.status, Some(4409));
     let (error, retry) = closed(Some(1000), Some("replaced")).for_link(CredKind::Srn, true);
     assert_eq!((error.code, retry), (error_code::OTHER, Retry::Stop));
     let (_, retry) = closed(Some(4400), Some("rate_limited")).for_link(CredKind::Srn, true);
     assert_eq!(retry, Retry::Backoff);
+    let (error, retry) = closed(Some(4429), None).for_link(CredKind::Srn, true);
+    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Backoff));
+    assert_eq!(error.status, Some(4429));
     let (error, _) = closed(None, None).for_link(CredKind::AccessKey, true);
     assert_eq!(error.code, error_code::UNREACHABLE);
+    assert_eq!(error.status, None);
 }
 
 #[test]
@@ -740,6 +853,14 @@ fn dial_failures_read_as_link_errors_and_probe_problems() {
     for (fail, code, problem) in cases {
         let (error, retry) = fail.for_link(CredKind::AccessKey, false);
         assert_eq!(error.code, code, "{fail:?}");
+        let status = match &fail {
+            Fail::Dial {
+                failure: DialFailure::HttpStatus(status),
+                ..
+            } => Some(*status),
+            _ => None,
+        };
+        assert_eq!(error.status, status, "{fail:?}");
         assert_eq!(retry, Retry::Backoff, "{fail:?}");
         assert_eq!(fail.for_probe(), problem, "{fail:?}");
     }
@@ -784,6 +905,9 @@ fn websocket_urls_and_loopback() {
 fn link_errors_and_credentials_do_not_print_secrets() {
     let credential = LinkCredential::AccessKey("crk_secret".into());
     assert!(!format!("{credential:?}").contains("crk_secret"));
+    let error = LinkError::new(error_code::OTHER, "detail");
+    assert_eq!(error.status, None);
+    assert_eq!(error.with_status(4429).status, Some(4429));
     let error = LinkError::new(error_code::OTHER, "detail");
     assert_eq!(error.to_string(), "other: detail");
     assert_eq!(LinkError::new(error_code::OTHER, "").to_string(), "other");

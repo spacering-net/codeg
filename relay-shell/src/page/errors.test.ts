@@ -8,6 +8,7 @@ import {
   isTransient,
   pairingErrorKind,
   resumeErrorKind,
+  retryCap,
 } from "./errors.ts"
 
 describe("errorCode", () => {
@@ -28,6 +29,7 @@ describe("pairingErrorKind", () => {
       "timeout",
       "expired",
       "gate_rejected",
+      "host_identity",
     ]
     for (const code of codes) {
       expect(pairingErrorKind(code, false)).toBe(code)
@@ -79,5 +81,16 @@ describe("backoffDelay", () => {
     expect(backoffDelay(0, () => 0)).toBe(800)
     expect(backoffDelay(0, () => 1)).toBe(1_200)
     expect(backoffDelay(-3, middle)).toBe(1_000)
+  })
+})
+
+describe("retryCap", () => {
+  it("reads the cap a resume failure carries", () => {
+    expect(retryCap({ code: "host_offline", retryCapMs: 5_000 })).toBe(5_000)
+    expect(retryCap({ code: "host_offline", retryCapMs: null })).toBeNull()
+    expect(retryCap({ code: "host_offline" })).toBeNull()
+    expect(retryCap({ retryCapMs: -1 })).toBeNull()
+    expect(retryCap({ retryCapMs: Number.NaN })).toBeNull()
+    expect(retryCap(null)).toBeNull()
   })
 })

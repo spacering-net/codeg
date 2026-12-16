@@ -16,6 +16,12 @@ export interface Action {
   kind?: "primary" | "secondary" | "ghost"
 }
 
+/** The "add to Home Screen" offer under the pairing screens (iOS). */
+export interface InstallOffer {
+  /** Copies the pairing link; false when the browser refused. */
+  onCopy: () => Promise<boolean>
+}
+
 export type Screen =
   | { kind: "starting" }
   | {
@@ -23,12 +29,22 @@ export type Screen =
       /** The computer this device is still paired with, if any. */
       storedHostName: string | null
       onConnectStored: () => void
+      /** A pasted pairing link; returns why it was refused, or null. */
+      onPaste: (link: string) => string | null
     }
   | {
       kind: "pair-form"
       hostName: string
       deviceName: string
+      install: InstallOffer | null
       onSubmit: (deviceName: string) => void
+      onCancel: () => void
+    }
+  | {
+      kind: "replace"
+      /** The computer stored at this address now. */
+      storedHostName: string
+      onContinue: () => void
       onCancel: () => void
     }
   | { kind: "connecting"; hostName: string; onCancel: (() => void) | null }
@@ -38,6 +54,7 @@ export type Screen =
       sas: string
       /** `Date.now()` value at which the Host stops waiting. */
       deadline: number
+      install: InstallOffer | null
       onCancel: () => void
     }
   | { kind: "takeover"; onTakeover: () => void }
@@ -49,13 +66,18 @@ export type Screen =
       /** The Shell keeps retrying by itself. */
       retrying: boolean
       actions: Action[]
+      /** A further line under the actions. */
+      note?: string | null
     }
 
 type PairFormScreen = Extract<Screen, { kind: "pair-form" }>
+type LandingScreen = Extract<Screen, { kind: "landing" }>
 
 export interface Banner {
   text: string
   actions: Action[]
+  /** A further line under the status. */
+  note?: string | null
 }
 
 interface ErrorCopy {
@@ -123,6 +145,21 @@ const ERROR_KEYS: Record<ShellErrorKind, ErrorCopy> = {
   unsupported: {
     title: "error.unsupported.title",
     body: "error.unsupported.body",
+    icon: "alert",
+  },
+  outdated: {
+    title: "error.outdated.title",
+    body: "error.outdated.body",
+    icon: "alert",
+  },
+  wrong_host: {
+    title: "error.wrongHost.title",
+    body: "error.wrongHost.body",
+    icon: "scan",
+  },
+  host_identity: {
+    title: "error.hostIdentity.title",
+    body: "error.hostIdentity.body",
     icon: "alert",
   },
 }
@@ -208,7 +245,12 @@ export class ShellView {
     }
     const text = h("span", { class: "banner-text", text: banner.text })
     const buttons = banner.actions.map(bannerButton)
+    const note = banner.note
+      ? h("span", { class: "banner-note", text: banner.note })
+      : null
+    this.banner.classList.toggle("banner-wide", note !== null)
     this.banner.replaceChildren(smallSpinner(), text, ...buttons)
+    if (note) this.banner.append(note)
     this.banner.hidden = false
   }
 
@@ -277,6 +319,7 @@ export class ShellView {
           t("landing.title"),
           t("landing.body"),
           steps,
+          this.pasteForm(screen),
           this.actions(connect),
           note
         )
@@ -287,8 +330,27 @@ export class ShellView {
           "laptop",
           t("pair.title", { host: screen.hostName }),
           t("pair.body"),
-          this.pairForm(screen)
+          this.pairForm(screen),
+          this.installOffer(screen.install, screen.hostName)
         )
+
+      case "replace": {
+        const cancel: Action = {
+          label: t("action.cancel"),
+          onClick: screen.onCancel,
+        }
+        const replace: Action = {
+          label: t("action.continue"),
+          onClick: screen.onContinue,
+          kind: "primary",
+        }
+        return this.card(
+          "laptop",
+          t("replace.title"),
+          t("replace.body", { host: screen.storedHostName }),
+          this.actions([replace, cancel])
+        )
+      }
 
       case "connecting": {
         const cancel: Action[] = []
@@ -312,7 +374,8 @@ export class ShellView {
           t("sas.title"),
           t("sas.body"),
           this.sasBlock(screen.sas, screen.deadline),
-          this.actions([cancel])
+          this.actions([cancel]),
+          this.installOffer(screen.install, screen.hostName)
         )
       }
 
@@ -348,12 +411,16 @@ export class ShellView {
         const keys = ERROR_KEYS[screen.error]
         const body = t(keys.body, { host: screen.hostName })
         const retrying = screen.retrying ? this.retryingNote() : null
+        const note = screen.note
+          ? h("p", { class: "card-note", text: screen.note })
+          : null
         return this.card(
           keys.icon,
           t(keys.title),
           body,
           retrying,
-          this.actions(screen.actions)
+          this.actions(screen.actions),
+          note
         )
       }
     }
@@ -394,6 +461,76 @@ export class ShellView {
       screen.onSubmit(input.value)
     })
     return form
+  }
+
+  /** "Paste a pairing link": what a Home Screen app pairs with. */
+  private pasteForm(screen: LandingScreen): HTMLElement {
+    const input = h("input", {
+      class: "input",
+      attrs: {
+        id: "pairing-link",
+        type: "url",
+        autocomplete: "off",
+        autocapitalize: "off",
+        spellcheck: "false",
+        enterkeyhint: "go",
+        placeholder: this.t("paste.placeholder"),
+        "aria-label": this.t("paste.placeholder"),
+      },
+    })
+    const submit = h("button", {
+      class: "btn btn-primary",
+      text: this.t("paste.submit"),
+      attrs: { type: "submit" },
+    })
+    const error = h("p", { class: "form-error", attrs: { role: "alert" } })
+    error.hidden = true
+    const buttons = h("div", { class: "actions" }, submit)
+    const form = h("form", { class: "form" }, input, error, buttons)
+    form.addEventListener("submit", (event) => {
+      event.preventDefault()
+      const refused = screen.onPaste(input.value)
+      error.textContent = refused ?? ""
+      error.hidden = refused === null
+    })
+    return form
+  }
+
+  /**
+   * The secondary "add to Home Screen" link and, opened in place, how to do
+   * it: the pairing screen underneath stays as it is.
+   */
+  private installOffer(
+    offer: InstallOffer | null,
+    hostName: string
+  ): HTMLElement | null {
+    if (!offer) return null
+    const t = this.t
+    const steps = h(
+      "ol",
+      { class: "steps" },
+      h("li", { text: t("install.step1") }),
+      h("li", { text: t("install.step2") }),
+      h("li", { text: t("install.step3", { host: hostName }) }),
+      h("li", { text: t("install.step4") })
+    )
+    const note = h("p", { class: "card-note", text: t("install.note") })
+    const copy = h("button", {
+      class: "btn btn-secondary",
+      text: t("install.copy"),
+      attrs: { type: "button" },
+    })
+    copy.addEventListener("click", () => {
+      void offer.onCopy().then((ok) => {
+        copy.textContent = t(ok ? "install.copied" : "install.copyFailed")
+      })
+    })
+    const actions = h("div", { class: "actions" }, copy)
+    const summary = h("summary", {
+      class: "install-link",
+      text: t("install.link"),
+    })
+    return h("details", { class: "install" }, summary, steps, note, actions)
   }
 
   private sasBlock(sas: string, deadline: number): HTMLElement {

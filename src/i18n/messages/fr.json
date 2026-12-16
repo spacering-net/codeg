@@ -4758,7 +4758,6 @@
       "viaThis": "Vous l’utilisez en ce moment",
       "tokenLabel": "Jeton d’accès",
       "copyToken": "Copier le jeton d’accès",
-      "tokenShared": "Tous les navigateurs en accès direct partagent ce jeton unique ; le régénérer les oblige tous à saisir le nouveau.",
       "lockedWhileRunning": "Désactivez l’accès direct pour modifier ceci.",
       "autoStart": "Démarrer avec Codeg",
       "autoStartHint": "Activer l’accès direct à chaque ouverture de Codeg",
@@ -4789,7 +4788,9 @@
       "bindHostAll": "Toutes les interfaces (0.0.0.0)",
       "bindHostLocal": "Cet ordinateur uniquement (127.0.0.1)",
       "bindHostAllHint": "Les appareils de votre réseau local peuvent accéder au service avec le jeton d’accès.",
-      "bindHostLocalHint": "Seul cet ordinateur peut accéder au service — par exemple derrière un proxy inverse ou Tailscale Serve."
+      "bindHostLocalHint": "Seul cet ordinateur peut accéder au service — par exemple derrière un proxy inverse ou Tailscale Serve.",
+      "tokenHint": "Connectez-vous avec dans un nouveau navigateur ; ce navigateur reçoit alors son propre jeton d’appareil, que vous pouvez retirer dans Appareils ci-dessous.",
+      "tokenOnComputer": "Consultez le jeton d’accès sur cet ordinateur"
     },
     "relay": {
       "title": "Accès par relais",
@@ -4874,6 +4875,31 @@
         "resetDescription": "Tous les appareils associés par code QR sont déconnectés et devront être associés à nouveau. L’accès direct n’est pas concerné.",
         "resetConfirm": "Réinitialiser",
         "resetDone": "Identité d’accès à distance réinitialisée"
+      },
+      "region": {
+        "label": "Région",
+        "selectLabel": "Région SpaceRing",
+        "placeholder": "Choisir une région",
+        "rtt": "{ms} ms",
+        "unreachable": "Injoignable",
+        "retiring": "Bientôt retirée",
+        "refresh": "Actualiser",
+        "latencyNote": "La latence est mesurée de cet ordinateur vers chaque région. Choisissez-en une proche de vous et de vos appareils.",
+        "status": {
+          "switching": "Passage à {name}…",
+          "switchFailed": "Changement impossible ; toujours sur {name}",
+          "switchFailedTo": "Impossible de passer à {name}",
+          "retired": "{name} sera bientôt hors service. Choisissez une autre région.",
+          "missing": "La région sélectionnée n’est plus en service. Choisissez une autre région.",
+          "refreshFailed": "Impossible d’obtenir la dernière liste des régions ; la liste enregistrée est utilisée."
+        },
+        "dialogTitle": "Choisir une région",
+        "dialogDescription": "Choisissez une région proche de vous et de vos appareils. Vous pouvez la changer à tout moment ; les appareils associés suivent automatiquement.",
+        "dialogLatencyNote": "La latence est mesurée de cet ordinateur vers chaque région.",
+        "measuring": "Mesure de la latence…",
+        "recommended": "Recommandée",
+        "empty": "Aucune région n’est disponible pour le moment. Réessayez plus tard.",
+        "confirm": "Activer"
       }
     },
     "devices": {
@@ -4892,16 +4918,25 @@
         "rename": "Renommer",
         "remove": "Retirer",
         "onlyVia": "Uniquement via {relays} : au-delà de la limite d’appareils de {excluded}",
-        "noRelayRoom": "Au-delà de la limite d’appareils de {excluded} ; connexion impossible pour l’instant"
+        "noRelayRoom": "Au-delà de la limite d’appareils de {excluded} ; connexion impossible pour l’instant",
+        "pushBadge": "Push"
       },
       "direct": {
         "title": "Navigateurs en accès direct",
-        "count": "{count, plural, one {# navigateur en accès direct actuellement} other {# navigateurs en accès direct actuellement}}",
-        "countUnknown": "Impossible de compter les navigateurs en accès direct",
-        "explain": "Ces navigateurs partagent le jeton d’accès et ne peuvent pas être gérés un par un ; pour en exclure un, régénérez le jeton.",
-        "explainServed": "Ces navigateurs partagent le jeton d’accès et ne peuvent pas être gérés un par un. Le jeton est défini là où le serveur est démarré (CODEG_TOKEN).",
-        "regenerate": "Régénérer le jeton"
-      }
+        "current": "Cet appareil",
+        "online": "En ligne",
+        "lastUsed": "Dernière utilisation {time}",
+        "neverUsed": "Pas encore utilisé",
+        "addedAt": "Ajouté le {date}",
+        "remove": "Retirer",
+        "removeAll": "Tout retirer",
+        "empty": "Aucun navigateur ajouté par accès direct pour l’instant.",
+        "unavailable": "Impossible de lire les appareils en accès direct.",
+        "selfRemoved": "Ce navigateur a aussi été retiré. Saisissez à nouveau le jeton d’accès pour continuer à l’utiliser.",
+        "tokenExplain": "Le jeton d’accès sert uniquement à ajouter des appareils. Si vous pensez qu’il a fuité, régénérez-le et retirez les appareils que vous ne reconnaissez pas.",
+        "tokenExplainServed": "Le jeton d’accès sert uniquement à ajouter des appareils. Si vous pensez qu’il a fuité, remplacez-le sur l’ordinateur et retirez les appareils que vous ne reconnaissez pas."
+      },
+      "autoRemove": "Les appareils inutilisés depuis 90 jours sont retirés automatiquement (seul compte le temps où cet ordinateur est allumé)."
     },
     "dialogs": {
       "cancel": "Annuler",
@@ -4923,8 +4958,18 @@
       },
       "rotateToken": {
         "title": "Régénérer le jeton d’accès ?",
-        "description": "Tous les navigateurs en accès direct sont déconnectés immédiatement et devront saisir le nouveau jeton. Les appareils associés par code QR ne sont pas concernés.",
-        "confirm": "Régénérer"
+        "confirm": "Régénérer",
+        "body": "L’ancien jeton cesse de fonctionner immédiatement ; ajoutez les nouveaux appareils avec le nouveau. Les appareils déjà ajoutés ne sont pas concernés — pour en exclure un, retirez-le dans Appareils."
+      },
+      "removeDirectDevice": {
+        "title": "Retirer « {name} » ?",
+        "description": "Il est déconnecté immédiatement et devra saisir à nouveau le jeton d’accès pour revenir.",
+        "confirm": "Retirer"
+      },
+      "removeAllDirect": {
+        "title": "Retirer tous les appareils en accès direct ?",
+        "description": "Ces navigateurs sont déconnectés immédiatement et devront saisir à nouveau le jeton d’accès pour revenir. Les appareils associés par code QR ne sont pas concernés.",
+        "confirm": "Tout retirer"
       }
     },
     "errors": {
@@ -4969,8 +5014,9 @@
       "address": "Adresse :",
       "copyAddress": "Copier l’adresse",
       "copyToken": "Copier le jeton d’accès",
-      "directShared": "L’accès direct ne demande pas d’association, mais tous les appareils partagent un même jeton, et il cesse de fonctionner dès que l’appareil quitte ce réseau (sauf si vous configurez votre propre domaine).",
-      "directLoopback": "L’accès direct n’écoute que sur cet ordinateur ({address}) : les autres appareils ne peuvent donc pas le joindre. Dans les paramètres, changez l’adresse d’écoute pour toutes les interfaces réseau."
+      "directLoopback": "L’accès direct n’écoute que sur cet ordinateur ({address}) : les autres appareils ne peuvent donc pas le joindre. Dans les paramètres, changez l’adresse d’écoute pour toutes les interfaces réseau.",
+      "directNote": "L’accès direct ne demande pas d’association : un appareil se connecte une fois avec le jeton d’accès, puis reçoit son propre jeton, que vous pouvez retirer dans les paramètres. Il cesse de fonctionner dès que l’appareil quitte ce réseau (sauf si vous configurez votre propre domaine).",
+      "tokenOnComputer": "Consultez le jeton d’accès sur cet ordinateur"
     },
     "approval": {
       "title": "Un nouvel appareil demande l’accès",
@@ -6025,6 +6071,31 @@
   },
   "RelayApp": {
     "uploadTooLarge": "Les fichiers de plus de 512 Mo ne peuvent pas être envoyés via l’accès par relais."
+  },
+  "RelayPushSettings": {
+    "title": "Notifications push sur cet appareil",
+    "description": "Recevez des notifications sur cet appareil même quand cette page est fermée. Tant que le push est activé, les événements qu’il prend en charge ne sont signalés que par push, et non par les notifications de cette page.",
+    "loadFailed": "Impossible de lire l’état du push : {error}",
+    "enableFailed": "Impossible d’activer le push",
+    "disableFailed": "Impossible de désactiver le push",
+    "saveFailed": "Impossible d’enregistrer les paramètres du push",
+    "permissionDenied": "Les notifications sont bloquées pour cette page. Autorisez-les dans les paramètres du navigateur, puis réessayez.",
+    "permissionDismissed": "L’autorisation de notification n’a pas été accordée.",
+    "noServiceWorker": "Cette page n’a pas de service worker pour recevoir les notifications push. Rechargez-la et réessayez.",
+    "eventsTitle": "Événements à envoyer",
+    "eventsHint": "Les événements d’agent pour lesquels cet appareil est notifié.",
+    "hideContent": "Masquer le contenu des notifications",
+    "hideContentHint": "Les notifications indiquent ce qui s’est passé, sans le titre de la conversation ni l’agent.",
+    "testTitle": "Test du push",
+    "testHint": "Envoie maintenant une notification à cet appareil pour vérifier que le push passe.",
+    "sendTest": "Envoyer un push de test",
+    "testOk": "Envoyé ; le service push l’a accepté.",
+    "testFailed": "Non envoyé : {reason}",
+    "statusOnly": "le service push a répondu {status}",
+    "networkError": "le service push est injoignable",
+    "lastFailure": "Dernier échec du push : {time} · {reason}",
+    "expired": "L’abonnement a expiré. Réactivez le push.",
+    "limitations": "iOS nécessite la version 16.4 ou ultérieure, et cette page doit d’abord être ajoutée à l’écran d’accueil. Chrome reçoit le push via FCM, que l’ordinateur doit pouvoir joindre ; sur les réseaux de Chine continentale, ce n’est généralement pas le cas."
   },
   "LiveFeedback": {
     "placeholder": "Envoyez une note à {agent} pendant qu'il travaille…",

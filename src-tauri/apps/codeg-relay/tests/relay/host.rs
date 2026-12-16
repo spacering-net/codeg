@@ -259,6 +259,48 @@ async fn replacement_closes_the_old_control_and_its_connections() {
 }
 
 #[tokio::test]
+async fn pings_keep_the_control_connection_alive() {
+    let mut config = config();
+    config.tuning.control_idle_timeout = Duration::from_millis(600);
+    let relay = start(config).await;
+    let mut host = login(&relay).await;
+    // A ping well inside the idle timeout, many times over: never treated
+    // as abuse, and every one is answered.
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        host.sync().await;
+    }
+    // Silence ends it.
+    expect_close(&mut host.ws, close::TIMEOUT).await;
+}
+
+#[tokio::test]
+async fn devices_wait_for_the_first_device_list() {
+    let relay = start(config()).await;
+    let cred = access_key_cred(&relay);
+    let mut host = login_unsynced(&relay, identity(), cred, None).await;
+    let secret = codeg_relay_proto::PairingSecret::generate();
+    host.arm(&secret, unix_now() + 60).await;
+    let token = [6u8; 32];
+
+    // Before the first `devices.sync` nobody is refused for good.
+    let mut resume = device_resume(&relay, &host.host_id, "tag", &token).await;
+    expect_close(&mut resume, close::HOST_OFFLINE).await;
+    let mut pair = device_pair(&relay, &host.host_id, &secret).await;
+    expect_close(&mut pair, close::HOST_OFFLINE).await;
+
+    // An empty list is still a list: unknown devices are refused now.
+    host.first_sync().await;
+    let mut resume = device_resume(&relay, &host.host_id, "tag", &token).await;
+    expect_close(&mut resume, close::REFUSED).await;
+    // The gate was not used up by the early attempt.
+    let _pair = device_pair(&relay, &host.host_id, &secret).await;
+    host.expect_conn_open().await;
+}
+
+/// Without a continuation key there is no grace period: nobody could take
+/// the connections over.
+#[tokio::test]
 async fn host_close_ends_its_device_connections() {
     let relay = start(config()).await;
     let mut host = login(&relay).await;

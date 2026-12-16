@@ -98,6 +98,53 @@ export interface RelayStatus {
   /** Devices paired through a relay that are connected right now. */
   onlineDevices: number
   pairing: RelayPairing | null
+  /** The SpaceRing region. Present even while SpaceRing is off, so the
+   *  region dialog shown when it is first turned on has the list and the
+   *  latencies to offer. */
+  srnRegion: RelaySrnRegionStatus
+}
+
+/** How the selected SpaceRing region stands in the current region config.
+ *  `retired`: still served, but about to stop. `missing`: gone from the
+ *  config (the SpaceRing links are stopped). `unset`: never chosen. */
+export type SrnRegionState = "ok" | "retired" | "missing" | "unset"
+
+/** One SpaceRing region, with this computer's latency to it. */
+export interface RelaySrnRegion {
+  id: string
+  /** English name; `names` has the translations by app locale. */
+  name: string
+  names: Record<string, string>
+  /** `null` until measured, or when unreachable. */
+  rttMs: number | null
+  /** `null` until measured. */
+  reachable: boolean | null
+  /** About to stop: offered only while it is the selected one. */
+  retired: boolean
+}
+
+export interface RelaySrnRegionStatus {
+  selected: string | null
+  selectedState: SrnRegionState
+  /** A switch in progress. */
+  switching: { to: string } | null
+  /** How the last switch ended (`at`: Unix seconds). `from` is `null` when
+   *  no region was selected before. */
+  lastSwitch: {
+    from: string | null
+    to: string
+    ok: boolean
+    at: number
+  } | null
+  /** The node in use; for diagnostics only, never shown. */
+  node: string | null
+  regions: RelaySrnRegion[]
+  /** `rev` of the region config in effect. */
+  rev: number
+  /** Unix seconds of the last successful fetch of the region config. */
+  refreshedAt: number | null
+  /** Why the last fetch failed; cleared by the next success. */
+  refreshError: string | null
 }
 
 export interface RelayPairingLink {
@@ -139,6 +186,8 @@ export interface RelayDevice {
   lastRelayId: string | null
   /** Relays this device is excluded from (per-relay device quota). */
   excludedFrom: RelayDeviceExclusion[]
+  /** The device has a live (not expired) push subscription. */
+  push: boolean
 }
 
 export interface RelayApprovalRequest {
@@ -172,6 +221,27 @@ export type OwnRelayProblem =
 /** Online browsers using direct access right now. */
 export interface DirectAccessClients {
   online: number
+}
+
+/** A browser that got in through direct access and holds its own device
+ *  token (exchanged for the shared access token on first sign-in). */
+export interface DirectDevice {
+  id: number
+  name: string
+  userAgent: string
+  /** Unix ms. */
+  createdAt: number
+  /** Unix ms, `null` if never seen since it was added. */
+  lastSeenAt: number | null
+  online: boolean
+  /** The device making this call. */
+  current: boolean
+}
+
+export interface DirectDevicesRemoved {
+  /** The calling browser was one of them: it has to enter the access token
+   *  again. */
+  removedSelf: boolean
 }
 
 /** Broadcast whenever anything in `RelayStatus` changes; carries nothing,

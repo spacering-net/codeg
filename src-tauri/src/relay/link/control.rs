@@ -100,10 +100,33 @@ impl Fail {
         Fail::Dial { failure, detail }
     }
 
+    /// What the relay itself answered with: its close code, or the HTTP
+    /// status of a refused upgrade.
+    pub(super) fn status(&self) -> Option<u16> {
+        match self {
+            Fail::Dial {
+                failure: DialFailure::HttpStatus(status),
+                ..
+            } => Some(*status),
+            Fail::Closed {
+                code: close_code, ..
+            } => *close_code,
+            _ => None,
+        }
+    }
+
     /// The link's reading. `logged_in`: the failure ended a session that had
     /// reached `ready` (a protocol slip then is the relay's, not a sign that
-    /// it is no relay at all).
+    /// it is no relay at all). The error carries [`Fail::status`].
     pub(super) fn for_link(&self, cred: CredKind, logged_in: bool) -> (LinkError, Retry) {
+        let (error, retry) = self.reading(cred, logged_in);
+        match self.status() {
+            Some(status) => (error.with_status(status), retry),
+            None => (error, retry),
+        }
+    }
+
+    fn reading(&self, cred: CredKind, logged_in: bool) -> (LinkError, Retry) {
         match self {
             Fail::Dial { failure, detail } => {
                 let code = match failure {
@@ -285,17 +308,19 @@ pub(super) async fn dial(url: &str, config: WebSocketConfig) -> Result<DataSocke
 }
 
 /// Dials `ws_url` (`<origin as ws(s)>/v1/host`) and logs in as `identity`,
-/// proving possession for `origin` (normalized).
+/// proving possession for `origin` (normalized). `cont` is the link's
+/// continuation key (none for a throw-away login).
 pub(super) async fn login(
     ws_url: &str,
     origin: &str,
     identity: &HostIdentity,
     cred: Credential,
+    cont: Option<String>,
 ) -> Result<(DataSocket, LoginOk), Fail> {
     let mut socket = dial(ws_url, control_config()).await?;
     match tokio::time::timeout(
         LOGIN_TIMEOUT,
-        handshake(&mut socket, origin, identity, cred),
+        handshake(&mut socket, origin, identity, cred, cont),
     )
     .await
     {
@@ -315,6 +340,7 @@ async fn handshake(
     origin: &str,
     identity: &HostIdentity,
     cred: Credential,
+    cont: Option<String>,
 ) -> Result<LoginOk, Fail> {
     send(
         socket,
@@ -342,6 +368,7 @@ async fn handshake(
         &HostToRelay::Auth {
             sig: b64u_encode(sig),
             cred,
+            cont,
         },
     )
     .await?;
