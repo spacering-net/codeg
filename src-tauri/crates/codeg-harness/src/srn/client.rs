@@ -618,12 +618,20 @@ impl SrnApi {
         let status = response.status();
         let content_type = http::media_type(response.headers());
         let retry_after = header_text(response.headers(), RETRY_AFTER);
-        let body = http::read_capped(response, MAX_ANSWER_BYTES)
-            .await
-            .map_err(|error| match error {
-                crate::harness::HarnessError::Network(text) => SrnError::Network(text),
-                _ => SrnError::InvalidResponse("the answer is larger than Codeg accepts"),
-            })?;
+        let body = match http::read_capped(response, MAX_ANSWER_BYTES).await {
+            Ok(body) => body,
+            Err(crate::harness::HarnessError::Network(text)) => {
+                return Err(SrnError::Network(text))
+            }
+            // A server error's page is not read anyway: its status is what
+            // counts (it moves a relay request on to the next address).
+            Err(_) if status.is_server_error() => Vec::new(),
+            Err(_) => {
+                return Err(SrnError::InvalidResponse(
+                    "the answer is larger than Codeg accepts",
+                ))
+            }
+        };
         Ok(Answer {
             status,
             content_type,
@@ -888,6 +896,32 @@ mod tests {
         // the region's entry is the main site: asked once
         assert_eq!(api.relay_origins(Some(&origin())), vec![origin()]);
         assert_eq!(api.relay_origins(None), vec![origin()]);
+    }
+
+    #[tokio::test]
+    async fn a_server_error_too_large_to_read_still_moves_on() {
+        let main = MockSrn::start().await;
+        let region = MockSrn::start().await;
+        let api = main.api();
+        let token = AccessToken::parse(&"t".repeat(43)).unwrap();
+        main.script_relay_token(Reply::Json(relay_token_json(5)));
+        let page = "x".repeat(MAX_ANSWER_BYTES as usize + 1);
+        region.script_relay_token(Reply::Text(502, "text/html", page.clone()));
+        let issued = api
+            .relay_token(&token, "host1", Some(region.origin()))
+            .await
+            .unwrap();
+        assert_eq!(issued.regions_rev, Some(5));
+        assert_eq!(main.count(RELAY_TOKEN), 1);
+
+        // the last address's is the answer, by its status
+        main.script_relay_token(Reply::Text(503, "text/html", page));
+        assert!(matches!(
+            api.relay_token(&token, "host1", Some(region.origin()))
+                .await
+                .unwrap_err(),
+            SrnError::Status { status: 503, .. }
+        ));
     }
 
     #[tokio::test]
