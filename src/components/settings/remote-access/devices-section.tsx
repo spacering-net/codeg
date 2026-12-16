@@ -31,6 +31,7 @@ import type {
   RelayStatus,
 } from "@/lib/remote-access/types"
 import { formatTimeAgo } from "@/lib/relative-time"
+import { deviceRegistrationRefusedFull } from "@/lib/transport/web-auth"
 import { useNow } from "@/lib/usage-limits/use-now"
 
 import {
@@ -293,6 +294,9 @@ function DirectDeviceRow({
   )
 }
 
+/** The server's limit on direct-access devices (`DIRECT_DEVICES_MAX`). */
+const DIRECT_DEVICES_MAX = 64
+
 function DirectDevicesGroup({
   devices,
   refresh,
@@ -327,6 +331,17 @@ function DirectDevicesGroup({
     } finally {
       setBusy(false)
     }
+  }
+
+  // This browser was turned away when it signed in: it says why. Otherwise a
+  // full list warns that the next browser will be.
+  const refusedHere = served && deviceRegistrationRefusedFull()
+  const full = (devices?.length ?? 0) >= DIRECT_DEVICES_MAX
+  let limitNote: string | null = null
+  if (refusedHere) {
+    limitNote = t("refusedFull", { max: DIRECT_DEVICES_MAX })
+  } else if (full) {
+    limitNote = t("full", { max: DIRECT_DEVICES_MAX })
   }
 
   let body: React.ReactNode
@@ -379,6 +394,14 @@ function DirectDevicesGroup({
           className="mx-4 my-1 rounded-md bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400"
         >
           {t("selfRemoved")}
+        </p>
+      ) : null}
+      {limitNote && !selfRemoved ? (
+        <p
+          role="alert"
+          className="mx-4 my-1 rounded-md bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400"
+        >
+          {limitNote}
         </p>
       ) : null}
       {body}

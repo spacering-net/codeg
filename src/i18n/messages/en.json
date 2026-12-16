@@ -4933,6 +4933,8 @@
         "empty": "No browsers added through direct access yet.",
         "unavailable": "Couldn't read the direct-access devices.",
         "selfRemoved": "This browser was removed too. Enter the access token again to keep using it.",
+        "full": "The list is full ({max} browsers). A new browser can still enter with the access token, but it isn't listed or removable on its own until you remove some here.",
+        "refusedFull": "This browser couldn't be added: at most {max} browsers can be. Remove some below, then reload this page.",
         "tokenExplain": "The access token is only for adding devices. If you think it has leaked, regenerate it and remove any device you don't recognize.",
         "tokenExplainServed": "The access token is only for adding devices. If you think it has leaked, replace it on the computer and remove any device you don't recognize."
       },

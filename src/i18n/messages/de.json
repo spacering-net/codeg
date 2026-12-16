@@ -4933,6 +4933,8 @@
         "empty": "Noch keine Browser über Direktzugriff hinzugefügt.",
         "unavailable": "Die Geräte mit Direktzugriff konnten nicht gelesen werden.",
         "selfRemoved": "Dieser Browser wurde ebenfalls entfernt. Gib das Zugriffstoken erneut ein, um ihn weiter zu nutzen.",
+        "full": "Die Liste ist voll ({max} Browser). Ein neuer Browser kommt weiterhin mit dem Zugriffstoken hinein, wird aber erst einzeln aufgeführt und entfernbar, wenn du hier welche entfernst.",
+        "refusedFull": "Dieser Browser konnte nicht hinzugefügt werden: Höchstens {max} Browser sind möglich. Entferne unten einige und lade diese Seite dann neu.",
         "tokenExplain": "Das Zugriffstoken dient nur zum Hinzufügen von Geräten. Wenn du glaubst, dass es durchgesickert ist, generiere es neu und entferne alle Geräte, die du nicht kennst.",
         "tokenExplainServed": "Das Zugriffstoken dient nur zum Hinzufügen von Geräten. Wenn du glaubst, dass es durchgesickert ist, ersetze es auf dem Computer und entferne alle Geräte, die du nicht kennst."
       },

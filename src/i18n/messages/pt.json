@@ -4933,6 +4933,8 @@
         "empty": "Nenhum navegador adicionado pelo acesso direto ainda.",
         "unavailable": "Não foi possível ler os dispositivos do acesso direto.",
         "selfRemoved": "Este navegador também foi removido. Digite o token de acesso de novo para continuar usando.",
+        "full": "A lista está cheia ({max} navegadores). Um navegador novo ainda pode entrar com o token de acesso, mas não aparece nem pode ser removido sozinho até você remover alguns aqui.",
+        "refusedFull": "Não foi possível adicionar este navegador: no máximo {max} navegadores. Remova alguns abaixo e recarregue esta página.",
         "tokenExplain": "O token de acesso serve só para adicionar dispositivos. Se achar que ele vazou, gere-o de novo e remova os dispositivos que você não reconhece.",
         "tokenExplainServed": "O token de acesso serve só para adicionar dispositivos. Se achar que ele vazou, substitua-o no computador e remova os dispositivos que você não reconhece."
       },

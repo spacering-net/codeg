@@ -4933,6 +4933,8 @@
         "empty": "Aucun navigateur ajouté par accès direct pour l’instant.",
         "unavailable": "Impossible de lire les appareils en accès direct.",
         "selfRemoved": "Ce navigateur a aussi été retiré. Saisissez à nouveau le jeton d’accès pour continuer à l’utiliser.",
+        "full": "La liste est pleine ({max} navigateurs). Un nouveau navigateur peut toujours entrer avec le jeton d'accès, mais il n'est ni listé ni supprimable à part tant que vous n'en retirez pas ici.",
+        "refusedFull": "Impossible d'ajouter ce navigateur : {max} navigateurs au maximum. Retirez-en quelques-uns ci-dessous, puis rechargez cette page.",
         "tokenExplain": "Le jeton d’accès sert uniquement à ajouter des appareils. Si vous pensez qu’il a fuité, régénérez-le et retirez les appareils que vous ne reconnaissez pas.",
         "tokenExplainServed": "Le jeton d’accès sert uniquement à ajouter des appareils. Si vous pensez qu’il a fuité, remplacez-le sur l’ordinateur et retirez les appareils que vous ne reconnaissez pas."
       },

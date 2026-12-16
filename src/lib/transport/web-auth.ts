@@ -183,6 +183,17 @@ function storedToken(): string {
 // load (a failure waits for the next load rather than repeating).
 let exchange: Promise<void> | null = null
 const attempted = new Set<string>()
+// The server refused this page load's registration: its device list is full.
+let refusedFull = false
+
+/**
+ * Whether this page load's registration was refused because the list of
+ * direct-access devices is full: the browser goes on with the shared token
+ * until some are removed and the page is loaded again.
+ */
+export function deviceRegistrationRefusedFull(): boolean {
+  return refusedFull
+}
 
 function needsExchange(): boolean {
   if (typeof window === "undefined" || isRelayEmbedded()) return false
@@ -261,6 +272,7 @@ async function registerDevice(shared: string): Promise<string | null> {
     // 5xx and network errors are passing; a 401 is the transport's to
     // report, and a full device list (409) the settings page's. Either way
     // the shared token keeps working.
+    if (res.status === 409) refusedFull = true
     if (!res.ok) return null
     const body: unknown = await res.json()
     const token =
@@ -332,6 +344,7 @@ async function withExchangeMarker(task: () => Promise<void>): Promise<void> {
 export function __resetDeviceTokenExchangeForTests(): void {
   exchange = null
   attempted.clear()
+  refusedFull = false
 }
 
 export function redirectToCodegLogin(): void {

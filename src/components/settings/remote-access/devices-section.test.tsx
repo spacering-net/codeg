@@ -24,6 +24,11 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/remote-access/api", () => api)
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
 vi.mock("sonner", () => ({ toast }))
+const auth = vi.hoisted(() => ({ refusedFull: false }))
+vi.mock("@/lib/transport/web-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/transport/web-auth")>()),
+  deviceRegistrationRefusedFull: () => auth.refusedFull,
+}))
 
 import { DevicesSection } from "./devices-section"
 import enMessages from "@/i18n/messages/en.json"
@@ -101,6 +106,7 @@ const OFFICE = direct({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  auth.refusedFull = false
   api.removeDirectDevice.mockResolvedValue(undefined)
   api.removeAllDirectDevices.mockResolvedValue({ removedSelf: false })
 })
@@ -208,6 +214,31 @@ describe("DevicesSection", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "This browser was removed too. Enter the access token again to keep using it."
     )
+  })
+
+  it("warns when the list is full, and tells a browser turned away why", () => {
+    const many = Array.from({ length: 64 }, (_, i) => direct({ id: i + 1 }))
+    const { unmount } = mount({ directDevices: many })
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "The list is full (64 browsers)."
+    )
+    unmount()
+
+    // Room left: no word of it.
+    const second = mount({ directDevices: many.slice(1) })
+    expect(screen.queryByRole("alert")).toBeNull()
+    second.unmount()
+
+    // This browser was refused when it signed in (served through direct
+    // access only).
+    auth.refusedFull = true
+    const third = mount({ served: true, directDevices: many })
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This browser couldn't be added: at most 64 browsers can be. Remove some below, then reload this page."
+    )
+    third.unmount()
+    mount({ served: false, directDevices: many.slice(1) })
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("served, points at the computer for a leaked token", () => {

@@ -13,6 +13,7 @@ import {
   __resetDeviceTokenExchangeForTests,
   codegAuthHeaders,
   deviceNameFromUserAgent,
+  deviceRegistrationRefusedFull,
   ensureDeviceToken,
   hasCodegCredentials,
   isDeviceToken,
@@ -310,7 +311,11 @@ describe("device token exchange", () => {
       )
       await ensureDeviceToken()
       expect(localStorage.getItem("codeg_token")).toBe("shared")
+      // Only a full device list is for the settings page to explain.
+      expect(deviceRegistrationRefusedFull()).toBe(status === 409)
     }
+    __resetDeviceTokenExchangeForTests()
+    expect(deviceRegistrationRefusedFull()).toBe(false)
   })
 
   it("ignores an answer that is not a device token", async () => {
