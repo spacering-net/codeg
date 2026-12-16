@@ -460,9 +460,10 @@ acme.sh --issue --dns dns_cf \
   -d '*.relay.spacering.net' -d '*.cn.relay.spacering.net' -d cn.spacering.net
 ```
 
-The Cloudflare API token needs only **Zone → DNS → Edit** on the
-`spacering.net` zone. Keep it in the node's environment, out of the
-repository. The relay does not look at the `Host` header, so it needs no
+The Cloudflare API token needs **Zone → Zone → Read** and **Zone → DNS →
+Edit**, both limited to the `spacering.net` zone (Caddy's plugin looks the
+zone up first); limiting it to the node's address as well costs nothing.
+Keep it in the node's `.env`, out of the repository. The relay does not look at the `Host` header, so it needs no
 change for any of these names.
 
 ### Deploying a node
