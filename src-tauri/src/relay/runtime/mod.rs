@@ -830,7 +830,7 @@ impl RelayRuntime {
         // The old region's link, stopped once its tunnels had a moment to
         // pass the new list on.
         let mut retired: Option<Slot> = None;
-        let mut old_tunnels: Vec<Arc<dyn TunnelControl>> = Vec::new();
+        let mut old_tunnels: Vec<u64> = Vec::new();
         let switched = {
             let mut state = self.state();
             let ours = state
@@ -870,21 +870,17 @@ impl RelayRuntime {
                 sync_slot(&mut state, SRN_LINK_ID);
                 refresh_pairing_view(&mut state, &self.deps.host_name);
                 // The Devices hear of the new region before their tunnels
-                // in the old one close; those are forgotten now and closed
-                // a moment later, once the list had time to go out.
+                // in the old one close a moment later, once the list had
+                // time to go out. They stay registered meanwhile: removing a
+                // device or SpaceRing still closes them at once.
                 push_relays_update(&mut state);
-                let ids: Vec<u64> = state
+                old_tunnels = state
                     .tunnels
                     .iter()
                     .filter(|(_, tunnel)| {
                         tunnel.link_id == SRN_LINK_ID && tunnel.generation != keep
                     })
                     .map(|(id, _)| *id)
-                    .collect();
-                old_tunnels = ids
-                    .into_iter()
-                    .filter_map(|id| state.tunnels.remove(&id))
-                    .map(|tunnel| tunnel.control)
                     .collect();
                 true
             } else {
@@ -895,10 +891,17 @@ impl RelayRuntime {
             // Closing a tunnel cancels a write under way, and stopping the
             // link logs it out of its relay, which then drops the tunnels at
             // once: both wait until the list has had time to pass.
+            let runtime = self.me.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(OLD_REGION_FLUSH).await;
-                for tunnel in old_tunnels {
-                    tunnel.close(close::GOING_AWAY, reason::SHUTDOWN);
+                if let Some(runtime) = runtime.upgrade() {
+                    let mut state = runtime.state();
+                    // Those not closed meanwhile (a device removed, say).
+                    for id in old_tunnels {
+                        if let Some(tunnel) = state.tunnels.remove(&id) {
+                            tunnel.control.close(close::GOING_AWAY, reason::SHUTDOWN);
+                        }
+                    }
                 }
                 if let Some(mut old) = retired {
                     old.stop();
