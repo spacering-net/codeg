@@ -338,21 +338,32 @@ impl SrnRegions {
             return;
         }
         let config = self.current();
-        let backend = &self.backend;
-        let measured: Vec<(String, RegionLatency)> = stream::iter(config.regions.iter())
-            .map(|region| async move {
+        // Owned targets and backend handles: a closure over borrowed regions
+        // makes this future not `Send` for every lifetime (async-trait).
+        let targets: Vec<(String, String)> = config
+            .regions
+            .iter()
+            .map(|region| {
                 let url = format!("https://{}/v1/ping", region.shell_domain);
-                let mut best: Option<Duration> = None;
-                for _ in 0..PING_TRIES {
-                    if let Some(rtt) = backend.ping(url.clone(), PING_TIMEOUT).await {
-                        best = Some(best.map_or(rtt, |best| best.min(rtt)));
+                (region.id.clone(), url)
+            })
+            .collect();
+        let measured: Vec<(String, RegionLatency)> = stream::iter(targets)
+            .map(|(id, url)| {
+                let backend = Arc::clone(&self.backend);
+                async move {
+                    let mut best: Option<Duration> = None;
+                    for _ in 0..PING_TRIES {
+                        if let Some(rtt) = backend.ping(url.clone(), PING_TIMEOUT).await {
+                            best = Some(best.map_or(rtt, |best| best.min(rtt)));
+                        }
                     }
+                    let latency = RegionLatency {
+                        rtt_ms: best.map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
+                        reachable: Some(best.is_some()),
+                    };
+                    (id, latency)
                 }
-                let latency = RegionLatency {
-                    rtt_ms: best.map(|rtt| u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)),
-                    reachable: Some(best.is_some()),
-                };
-                (region.id.clone(), latency)
             })
             .buffer_unordered(PING_PARALLEL)
             .collect()

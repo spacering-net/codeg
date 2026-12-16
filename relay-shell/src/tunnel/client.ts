@@ -966,9 +966,7 @@ async function resumeViaDirectory(
   if (signal?.aborted) throw abortReason(signal)
   if (doc === null) return null
   const tried = new Set(record.relays.map((r) => originKey(r.url)))
-  const relays = directoryRelays(doc, pageHost).filter(
-    (r) => !tried.has(r.url)
-  )
+  const relays = directoryRelays(doc, pageHost).filter((r) => !tried.has(r.url))
   for (let i = 0; i < relays.length; i += DIRECTORY_BATCH) {
     const race = await raceRelays(
       relays.slice(i, i + DIRECTORY_BATCH),

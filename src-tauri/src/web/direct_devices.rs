@@ -674,7 +674,7 @@ mod tests {
     }
 
     async fn make_stale(db: &DatabaseConnection, id: i32) {
-        db.execute(Statement::from_sql_and_values(
+        db.execute(&Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "UPDATE direct_device SET inactive_hours = 2160, last_seen_at = NULL WHERE id = ?",
             [id.into()],

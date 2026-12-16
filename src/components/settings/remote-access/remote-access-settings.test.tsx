@@ -280,9 +280,7 @@ describe("RemoteAccessSettings — relay access", () => {
         selected: "jp",
         selectedState: "ok",
         node: "jp-1",
-        regions: [
-          srnRegion({ id: "jp", name: "Japan", names: {}, rttMs: 82 }),
-        ],
+        regions: [srnRegion({ id: "jp", name: "Japan", names: {}, rttMs: 82 })],
       }),
     })
     mount()
