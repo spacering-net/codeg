@@ -304,6 +304,12 @@ fn check_origin<'a>(url: &'a str, rules: &RegionRules) -> Result<CheckedOrigin<'
             if !is_canonical_port(port) {
                 return Err(format!("{url:?} has an invalid port"));
             }
+            // Written out, the default port makes a second spelling of the
+            // same origin.
+            let default = if scheme == "https" { "443" } else { "80" };
+            if port == default {
+                return Err(format!("{url:?} must not spell out the default port"));
+            }
         }
         return Ok(CheckedOrigin {
             host,
@@ -360,8 +366,10 @@ fn is_canonical_port(text: &str) -> bool {
 }
 
 /// A lowercase DNS host name: dot-separated labels of 1–63 `[a-z0-9-]`
-/// characters not starting or ending with `-`, at most 253 characters, and
-/// a last label that is not all digits (that would be an IPv4 address).
+/// characters not starting or ending with `-`, at most 253 characters, a
+/// last label that is not all digits (that would be an IPv4 address), and
+/// spelled as a URL parser writes it (an `xn--` label must be valid
+/// punycode).
 fn is_hostname(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
         return false;
@@ -376,7 +384,9 @@ fn is_hostname(host: &str) -> bool {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     });
     let last = host.rsplit('.').next().unwrap_or_default();
-    labels_ok && !last.bytes().all(|b| b.is_ascii_digit())
+    labels_ok
+        && !last.bytes().all(|b| b.is_ascii_digit())
+        && idna::domain_to_ascii(host).is_ok_and(|ascii| ascii == host)
 }
 
 /// The suffix rule: with a leading dot, a strict subdomain; without one, the
@@ -693,6 +703,9 @@ mod tests {
             "https://cn-1.relay.example.com",
             "https://spacering.net",
             "https://evilspacering.net",
+            // Not valid punycode: a URL parser refuses or rewrites it.
+            "https://xn--a.relay.spacering.net",
+            "https://xn--.relay.spacering.net",
             "https://127.0.0.1",
             "https://[::1]",
             "cn-1.relay.spacering.net",
@@ -826,6 +839,9 @@ mod tests {
             "http://localhost:07600",
             "http://localhost:65536",
             "http://localhost:7600/",
+            // The default port spelled out: a second spelling of an origin.
+            "http://localhost:80",
+            "https://localhost:443",
             "http://[::1]x",
             "ws://localhost:7600",
         ] {
