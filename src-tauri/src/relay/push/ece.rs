@@ -65,7 +65,8 @@ pub(crate) fn encrypt_with(
     auth_secret: &[u8; AUTH_SECRET_LEN],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, EceError> {
-    if plaintext.len() + RECORD_OVERHEAD > RECORD_SIZE as usize {
+    // RFC 8291 §4: the record size must be greater than the sealed record.
+    if plaintext.len() + RECORD_OVERHEAD >= RECORD_SIZE as usize {
         return Err(EceError::TooLarge);
     }
     let as_public = ephemeral
@@ -275,5 +276,13 @@ mod tests {
             encrypt(&array(UA_PUBLIC), &array(AUTH_SECRET), &big),
             Err(EceError::TooLarge)
         );
+        // The record size must exceed the sealed record, not just equal it.
+        let exact = vec![b'a'; RECORD_SIZE as usize - RECORD_OVERHEAD];
+        assert_eq!(
+            encrypt(&array(UA_PUBLIC), &array(AUTH_SECRET), &exact),
+            Err(EceError::TooLarge)
+        );
+        let fits = vec![b'a'; RECORD_SIZE as usize - RECORD_OVERHEAD - 1];
+        assert!(encrypt(&array(UA_PUBLIC), &array(AUTH_SECRET), &fits).is_ok());
     }
 }

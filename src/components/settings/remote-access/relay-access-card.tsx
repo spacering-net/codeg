@@ -238,7 +238,9 @@ function SrnRelayRow({
         aria-label={t("switchLabel")}
       />
     )
-    if (enabled) {
+    // Off with a region chosen, too: turning on may have failed in that
+    // region, and the switch alone would only try it again.
+    if (enabled || status.srnRegion.selectedState !== "unset") {
       picker = <SrnRegionPicker status={status} refresh={refresh} />
     }
   }

@@ -613,45 +613,80 @@ pub async fn list_push_subscriptions(
         .await?)
 }
 
-/// The push service accepted a push: records when, and clears the last
-/// error, which only describes the latest push.
+/// The device's subscription as it was when it subscribed at `created_at`:
+/// subscribing again replaces the row in place with a new `created_at`, so a
+/// push sent to the previous subscription no longer matches.
+fn same_push_subscription(device_id: i32, created_at: DateTime<Utc>) -> Condition {
+    Condition::all()
+        .add(relay_push_subscription::Column::DeviceId.eq(device_id))
+        .add(relay_push_subscription::Column::CreatedAt.eq(created_at))
+}
+
+/// Whether the subscription the device made at `created_at` is still the
+/// one pushes go to: not replaced, removed or expired since.
 #[codeg_macros::boxed_async]
-pub async fn record_push_ok(conn: &DatabaseConnection, device_id: i32) -> Result<(), DbError> {
-    relay_push_subscription::Entity::update_many()
+pub async fn push_subscription_is_current(
+    conn: &DatabaseConnection,
+    device_id: i32,
+    created_at: DateTime<Utc>,
+) -> Result<bool, DbError> {
+    Ok(relay_push_subscription::Entity::find()
+        .filter(same_push_subscription(device_id, created_at))
+        .filter(relay_push_subscription::Column::ExpiredAt.is_null())
+        .one(conn)
+        .await?
+        .is_some())
+}
+
+/// The push service accepted a push to the subscription the device made at
+/// `created_at`: records when, and clears the last error, which only
+/// describes the latest push. `false` (nothing written) when that
+/// subscription has since been replaced or removed.
+#[codeg_macros::boxed_async]
+pub async fn record_push_ok(
+    conn: &DatabaseConnection,
+    device_id: i32,
+    created_at: DateTime<Utc>,
+) -> Result<bool, DbError> {
+    let result = relay_push_subscription::Entity::update_many()
         .set(relay_push_subscription::ActiveModel {
             last_ok_at: Set(Some(Utc::now())),
             last_error: Set(None),
             last_error_at: Set(None),
             ..Default::default()
         })
-        .filter(relay_push_subscription::Column::DeviceId.eq(device_id))
+        .filter(same_push_subscription(device_id, created_at))
         .exec(conn)
         .await?;
-    Ok(())
+    Ok(result.rows_affected > 0)
 }
 
-/// A push finally failed with `error` (status or network error summary).
-/// `expired` (404/410) also marks the subscription gone: nothing is sent to
-/// it until the device subscribes again, and the error stays to say why.
+/// A push to the subscription the device made at `created_at` finally
+/// failed with `error` (status or network error summary). `expired`
+/// (404/410) also marks the subscription gone: nothing is sent to it until
+/// the device subscribes again, and the error stays to say why. `false`
+/// (nothing written) when that subscription has since been replaced or
+/// removed.
 #[codeg_macros::boxed_async]
 pub async fn record_push_error(
     conn: &DatabaseConnection,
     device_id: i32,
+    created_at: DateTime<Utc>,
     error: &str,
     expired: bool,
-) -> Result<(), DbError> {
+) -> Result<bool, DbError> {
     let now = Utc::now();
-    relay_push_subscription::Entity::update_many()
+    let result = relay_push_subscription::Entity::update_many()
         .set(relay_push_subscription::ActiveModel {
             last_error: Set(Some(error.to_string())),
             last_error_at: Set(Some(now)),
             expired_at: if expired { Set(Some(now)) } else { NotSet },
             ..Default::default()
         })
-        .filter(relay_push_subscription::Column::DeviceId.eq(device_id))
+        .filter(same_push_subscription(device_id, created_at))
         .exec(conn)
         .await?;
-    Ok(())
+    Ok(result.rows_affected > 0)
 }
 
 /// The devices with a subscription pushes go to (not expired), ascending.
@@ -1153,9 +1188,11 @@ mod tests {
         assert_eq!(changed.endpoint, sub.endpoint);
 
         // A failure that is not the end of the subscription: still pushed to.
-        record_push_error(&db.conn, phone.id, "HTTP 503", false)
-            .await
-            .unwrap();
+        assert!(
+            record_push_error(&db.conn, phone.id, sub.created_at, "HTTP 503", false)
+                .await
+                .unwrap()
+        );
         let failed = get_push_subscription(&db.conn, phone.id)
             .await
             .unwrap()
@@ -1165,7 +1202,9 @@ mod tests {
         assert_eq!(failed.expired_at, None);
         assert_eq!(list_push_subscriptions(&db.conn).await.unwrap().len(), 1);
 
-        record_push_ok(&db.conn, phone.id).await.unwrap();
+        assert!(record_push_ok(&db.conn, phone.id, sub.created_at)
+            .await
+            .unwrap());
         let ok = get_push_subscription(&db.conn, phone.id)
             .await
             .unwrap()
@@ -1174,9 +1213,11 @@ mod tests {
         assert_eq!((ok.last_error, ok.last_error_at), (None, None));
 
         // Gone at the push service: kept with its error, no longer pushed to.
-        record_push_error(&db.conn, phone.id, "HTTP 410", true)
-            .await
-            .unwrap();
+        assert!(
+            record_push_error(&db.conn, phone.id, sub.created_at, "HTTP 410", true)
+                .await
+                .unwrap()
+        );
         let expired = get_push_subscription(&db.conn, phone.id)
             .await
             .unwrap()
@@ -1231,6 +1272,68 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, DbError::NotFound(_)), "{err:?}");
         assert!(list_push_subscriptions(&db.conn).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_late_push_result_leaves_a_replacement_alone() {
+        let db = fresh_in_memory_db().await;
+        let phone = insert_relay_device(&db.conn, device(1)).await.unwrap();
+        let old = upsert_push_subscription(&db.conn, subscription(phone.id))
+            .await
+            .unwrap();
+        assert!(
+            push_subscription_is_current(&db.conn, phone.id, old.created_at)
+                .await
+                .unwrap()
+        );
+
+        // The device subscribes again while a push to the old one is out.
+        let renewed = upsert_push_subscription(
+            &db.conn,
+            NewPushSubscription {
+                endpoint: "https://updates.push.services.mozilla.com/wpush/v2/x".into(),
+                ..subscription(phone.id)
+            },
+        )
+        .await
+        .unwrap();
+        assert_ne!(renewed.created_at, old.created_at);
+        assert!(
+            !push_subscription_is_current(&db.conn, phone.id, old.created_at)
+                .await
+                .unwrap()
+        );
+
+        // The old endpoint's answers do not touch the new subscription.
+        assert!(
+            !record_push_error(&db.conn, phone.id, old.created_at, "HTTP 410", true)
+                .await
+                .unwrap()
+        );
+        assert!(!record_push_ok(&db.conn, phone.id, old.created_at)
+            .await
+            .unwrap());
+        assert_eq!(
+            get_push_subscription(&db.conn, phone.id).await.unwrap(),
+            Some(renewed.clone())
+        );
+        assert_eq!(push_device_ids(&db.conn).await.unwrap(), vec![phone.id]);
+
+        // An expired or removed subscription is no longer current.
+        assert!(
+            record_push_error(&db.conn, phone.id, renewed.created_at, "HTTP 410", true)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !push_subscription_is_current(&db.conn, phone.id, renewed.created_at)
+                .await
+                .unwrap()
+        );
+        delete_push_subscription(&db.conn, phone.id).await.unwrap();
+        assert!(!record_push_ok(&db.conn, phone.id, renewed.created_at)
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

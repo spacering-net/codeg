@@ -156,6 +156,12 @@ pub async fn push_test(
         .await
         .map_err(db_error)?
         .ok_or_else(not_subscribed)?;
+    if row.expired_at.is_some() {
+        return Err(AppCommandError::not_found(
+            "This device's push subscription has expired; turn push notifications on again",
+        )
+        .with_detail("push_expired"));
+    }
     let runtime = require_runtime()?;
     let host_id = runtime.host_id().ok_or_else(|| {
         AppCommandError::configuration_missing("Relay access has no identity yet")

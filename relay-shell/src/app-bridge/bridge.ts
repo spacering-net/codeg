@@ -456,11 +456,13 @@ export class AppBridge {
   /**
    * Asks the App to open conversation `conversationId` of computer `hostId`
    * (a click on a push notification). Kept until an App document has said
-   * hello (on a cold start the frame is created only after the tunnel is
-   * ready, and a request sent earlier would be lost); a newer request
-   * replaces a waiting one. Dropped if, when it is due, the tunnel is not
-   * connected to `hostId`: conversation ids are local to each computer, and
-   * the worker's idea of this origin's computer may lag behind a pairing.
+   * hello and the tunnel is connected (on a cold start the frame is created
+   * only after the tunnel is ready; a backgrounded page may be reconnecting
+   * when the notification is tapped), so a request sent earlier is not
+   * lost; a newer request replaces a waiting one. Dropped if, when it is
+   * due, the tunnel is connected to another computer: conversation ids are
+   * local to each computer, and the worker's idea of this origin's computer
+   * may lag behind a pairing.
    */
   requestOpenConversation(hostId: string, conversationId: number): void {
     if (hostId === "") return
@@ -469,12 +471,20 @@ export class AppBridge {
     this.forwardOpen()
   }
 
+  /** The tunnel is (again) connected: a waiting open request is due. */
+  tunnelReady(): void {
+    this.forwardOpen()
+  }
+
   private forwardOpen(): void {
     const session = this.session
     const request = this.pendingOpen
     if (!session || !request) return
+    const connected = this.options.hostId()
+    // Not connected yet: wait for `tunnelReady`.
+    if (connected === null) return
     this.pendingOpen = null
-    if (request.hostId !== this.options.hostId()) return
+    if (request.hostId !== connected) return
     session.openConversation(request.conversationId)
   }
 

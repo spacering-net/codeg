@@ -171,12 +171,19 @@ pub fn status_summary(status: u16) -> String {
     }
 }
 
-/// Posts `request`, retrying per `policy`.
-pub async fn deliver(
+/// Posts `request`, retrying per `policy` while `still_current` says the
+/// subscription is still the one to push to (a device that subscribed
+/// again or unsubscribed meanwhile gets no more tries).
+pub async fn deliver<F, Fut>(
     transport: &dyn PushTransport,
     request: &PushRequest,
     policy: RetryPolicy,
-) -> Delivery {
+    mut still_current: F,
+) -> Delivery
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
     let mut retry = 0;
     loop {
         match classify(transport.post(request).await) {
@@ -186,6 +193,9 @@ pub async fn deliver(
                     return delivery;
                 }
                 tokio::time::sleep(policy.wait(retry)).await;
+                if !still_current().await {
+                    return delivery;
+                }
                 retry += 1;
             }
         }
@@ -224,7 +234,8 @@ pub fn endpoint_origin(endpoint: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
-/// Builds, posts and records one push.
+/// Builds, posts and records one push. The outcome is written only to this
+/// very subscription: a replacement made meanwhile is left alone.
 pub async fn send(
     transport: &dyn PushTransport,
     db: &DatabaseConnection,
@@ -235,27 +246,49 @@ pub async fn send(
     policy: RetryPolicy,
 ) -> Delivery {
     let now = chrono::Utc::now().timestamp();
+    let (device_id, created_at) = (subscription.device_id, subscription.created_at);
+    // A failed check does not show the subscription was replaced.
+    let still_current = move || async move {
+        relay_service::push_subscription_is_current(db, device_id, created_at)
+            .await
+            .unwrap_or(true)
+    };
     let delivery = match build_request(subscription, payload, urgent, subject, now).await {
-        Ok(request) => deliver(transport, &request, policy).await,
+        Ok(request) => deliver(transport, &request, policy, still_current).await,
         Err(error) => Delivery::Failed {
             status: None,
             error,
         },
     };
-    record(db, subscription.device_id, &delivery).await;
+    record(db, subscription, &delivery).await;
     delivery
 }
 
-/// Writes the outcome to the subscription: `last_ok_at`, or `last_error`
-/// (and `expired_at` for a gone subscription).
-pub async fn record(db: &DatabaseConnection, device_id: i32, delivery: &Delivery) {
+/// Writes the outcome to the subscription it was sent to: `last_ok_at`, or
+/// `last_error` (and `expired_at` for a gone subscription). Nothing when the
+/// device has since subscribed again or unsubscribed.
+pub async fn record(
+    db: &DatabaseConnection,
+    subscription: &relay_push_subscription::Model,
+    delivery: &Delivery,
+) {
+    let (device_id, created_at) = (subscription.device_id, subscription.created_at);
     let result = match delivery {
-        Delivery::Delivered { .. } => relay_service::record_push_ok(db, device_id).await,
+        Delivery::Delivered { .. } => {
+            relay_service::record_push_ok(db, device_id, created_at).await
+        }
         Delivery::Expired { status } => {
-            relay_service::record_push_error(db, device_id, &status_summary(*status), true).await
+            relay_service::record_push_error(
+                db,
+                device_id,
+                created_at,
+                &status_summary(*status),
+                true,
+            )
+            .await
         }
         Delivery::Failed { error, .. } => {
-            relay_service::record_push_error(db, device_id, error, false).await
+            relay_service::record_push_error(db, device_id, created_at, error, false).await
         }
     };
     if let Err(error) = result {
@@ -315,10 +348,14 @@ mod tests {
         base: Duration::ZERO,
     };
 
+    async fn current() -> bool {
+        true
+    }
+
     #[tokio::test]
     async fn created_is_delivered() {
         let transport = Scripted::new(vec![Ok(201)]);
-        let delivery = deliver(&transport, &request(), FAST).await;
+        let delivery = deliver(&transport, &request(), FAST, current).await;
         assert_eq!(delivery, Delivery::Delivered { status: 201 });
         assert_eq!(delivery.error(), None);
         assert_eq!(transport.posts(), 1);
@@ -328,7 +365,7 @@ mod tests {
     async fn gone_expires_at_once() {
         for status in [404, 410] {
             let transport = Scripted::new(vec![Ok(status)]);
-            let delivery = deliver(&transport, &request(), FAST).await;
+            let delivery = deliver(&transport, &request(), FAST, current).await;
             assert_eq!(delivery, Delivery::Expired { status });
             assert_eq!(delivery.status(), Some(status));
             assert!(delivery
@@ -342,7 +379,7 @@ mod tests {
     #[tokio::test]
     async fn temporary_refusals_are_retried_three_times() {
         let transport = Scripted::new(vec![Ok(429), Ok(503), Ok(500), Ok(502)]);
-        let delivery = deliver(&transport, &request(), FAST).await;
+        let delivery = deliver(&transport, &request(), FAST, current).await;
         assert_eq!(
             delivery,
             Delivery::Failed {
@@ -353,13 +390,13 @@ mod tests {
         assert_eq!(transport.posts(), 4);
 
         let transport = Scripted::new(vec![Ok(503), Ok(429), Ok(201)]);
-        let delivery = deliver(&transport, &request(), FAST).await;
+        let delivery = deliver(&transport, &request(), FAST, current).await;
         assert_eq!(delivery, Delivery::Delivered { status: 201 });
         assert_eq!(transport.posts(), 3);
 
         // A gone subscription met while retrying ends it.
         let transport = Scripted::new(vec![Ok(500), Ok(410)]);
-        let delivery = deliver(&transport, &request(), FAST).await;
+        let delivery = deliver(&transport, &request(), FAST, current).await;
         assert_eq!(delivery, Delivery::Expired { status: 410 });
         assert_eq!(transport.posts(), 2);
     }
@@ -368,7 +405,7 @@ mod tests {
     async fn other_refusals_and_network_errors_are_not_retried() {
         for answer in [Ok(400), Ok(403), Ok(413), Ok(301)] {
             let transport = Scripted::new(vec![answer.clone()]);
-            let delivery = deliver(&transport, &request(), FAST).await;
+            let delivery = deliver(&transport, &request(), FAST, current).await;
             assert!(matches!(
                 delivery,
                 Delivery::Failed {
@@ -379,7 +416,7 @@ mod tests {
             assert_eq!(transport.posts(), 1, "{answer:?}");
         }
         let transport = Scripted::new(vec![Err("could not connect".into())]);
-        let delivery = deliver(&transport, &request(), FAST).await;
+        let delivery = deliver(&transport, &request(), FAST, current).await;
         assert_eq!(
             delivery,
             Delivery::Failed {
@@ -391,9 +428,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_replaced_subscription_is_not_retried() {
+        let transport = Scripted::new(vec![Ok(503)]);
+        let delivery = deliver(&transport, &request(), FAST, || async { false }).await;
+        assert_eq!(delivery.status(), Some(503));
+        assert_eq!(transport.posts(), 1);
+    }
+
+    #[tokio::test]
     async fn the_test_push_tries_once() {
         let transport = Scripted::new(vec![Ok(503)]);
-        let delivery = deliver(&transport, &request(), RetryPolicy::ONCE).await;
+        let delivery = deliver(&transport, &request(), RetryPolicy::ONCE, current).await;
         assert_eq!(delivery.status(), Some(503));
         assert_eq!(transport.posts(), 1);
     }

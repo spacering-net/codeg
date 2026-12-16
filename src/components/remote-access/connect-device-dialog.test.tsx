@@ -376,6 +376,39 @@ describe("ConnectDeviceDialog", () => {
     ).toBeInTheDocument()
   })
 
+  /** A browser still trading the shared token for its own asks only after:
+   *  asked with the shared token, the answer would carry it. */
+  it("reads the server's status only once the device token exchange is done", async () => {
+    runtime.desktop = false
+    localStorage.setItem("codeg_token", "shared")
+    const register: { answer?: (value: unknown) => void } = {}
+    const fetchMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          register.answer = resolve
+        })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    relayApi.getRelayStatus.mockResolvedValue(relayStatus({ enabled: false }))
+    try {
+      mount()
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+      await flush()
+      expect(api.getWebServerStatus).not.toHaveBeenCalled()
+
+      register.answer?.({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 1, token: "cdt_device" }),
+      })
+      await waitFor(() => expect(api.getWebServerStatus).toHaveBeenCalled())
+      expect(localStorage.getItem("codeg_token")).toBe("cdt_device")
+    } finally {
+      vi.unstubAllGlobals()
+      localStorage.clear()
+    }
+  })
+
   it("explains a direct-access tab that is off", async () => {
     mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))

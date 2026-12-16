@@ -50,6 +50,7 @@ import {
   startRelayPairing,
 } from "@/lib/remote-access/api"
 import { sharedTokenOf } from "@/lib/remote-access/direct-token"
+import { ensureDeviceToken } from "@/lib/transport/web-auth"
 import type { RelayPairing, RelayStatus } from "@/lib/remote-access/types"
 import {
   toLocalDeadline,
@@ -462,7 +463,10 @@ function useDirectInfo(server: boolean): MaybeInfo {
   useEffect(() => {
     if (!server) return
     let alive = true
-    getWebServerStatus()
+    // Asked with the shared token while it is being exchanged, the answer
+    // would carry it, and it would stay on screen after the exchange.
+    ensureDeviceToken()
+      .then(() => getWebServerStatus())
       .then((info) => {
         if (alive) setServerInfo(info)
       })

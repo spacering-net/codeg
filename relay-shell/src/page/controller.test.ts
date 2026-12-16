@@ -9,7 +9,7 @@ import { buildPairingLink } from "../proto/pairing.ts"
 import { createMemoryBackend, setKvBackend } from "../store/db.ts"
 import { loadHost, saveHost, type HostRecord } from "../store/devices.ts"
 import { fakeChannel } from "../testing/fake-port.ts"
-import type { Ctrl, Tunnel } from "../tunnel/client.ts"
+import type { Ctrl, PairOptions, Tunnel } from "../tunnel/client.ts"
 import type { Action, Banner, Screen, ShellView } from "../ui/view.ts"
 import type { ControllerEnv } from "./controller.ts"
 import { MANIFEST_URL } from "./install.ts"
@@ -251,6 +251,7 @@ describe("forget", () => {
     view.action("action.forget").onClick()
     await vi.waitFor(() => expect(view.last()?.kind).toBe("landing"))
     expect(await loadHost()).toBeNull()
+    expect(swMocks.unsubscribePush).toHaveBeenCalledTimes(1)
   })
 
   it("leaves a pairing another tab made since", async () => {
@@ -261,6 +262,7 @@ describe("forget", () => {
     await vi.waitFor(() => expect(view.last()?.kind).toBe("landing"))
     expect(await loadHost()).toEqual(repaired)
     expect(view.last()).toMatchObject({ storedHostName: "Studio 2" })
+    expect(swMocks.unsubscribePush).not.toHaveBeenCalled()
   })
 
   it("forgets the pairing its screen showed, not one a retry read since", async () => {
@@ -335,13 +337,17 @@ describe("pairing another computer at this address", () => {
   it("replaces it on continue and ends the old push subscription", async () => {
     history.replaceState(null, "", `/${pairingFragment(OTHER_HOST)}`)
     const replaced = { ...RECORD, hostId: OTHER_HOST, hostName: "Laptop" }
-    tunnelMocks.pair.mockImplementationOnce(async () => {
-      await saveHost(replaced)
-      return {
-        record: replaced,
-        tunnel: { ...fakeTunnel(), hostName: "Laptop" },
+    tunnelMocks.pair.mockImplementationOnce(
+      async (_link: unknown, opts: PairOptions) => {
+        expect(opts.replaces).toEqual({ hostId: RECORD.hostId, tag: "tag-1" })
+        await saveHost(replaced)
+        opts.onReplaced?.(RECORD)
+        return {
+          record: replaced,
+          tunnel: { ...fakeTunnel(), hostName: "Laptop" },
+        }
       }
-    })
+    )
     const { view, started } = startController()
     await started
     view.current("replace").onContinue()
@@ -350,6 +356,59 @@ describe("pairing another computer at this address", () => {
     await vi.waitFor(() => expect(view.frames).toHaveLength(1))
     expect(swMocks.unsubscribePush).toHaveBeenCalledTimes(1)
     expect(await loadHost()).toEqual(replaced)
+  })
+
+  it("ends the old push subscription once stored, even if pairing fails then", async () => {
+    history.replaceState(null, "", `/${pairingFragment(OTHER_HOST)}`)
+    tunnelMocks.pair.mockImplementationOnce(
+      async (_link: unknown, opts: PairOptions) => {
+        opts.onReplaced?.(RECORD)
+        throw Object.assign(new Error("lost"), { code: "unreachable" })
+      }
+    )
+    const { view, started } = startController()
+    await started
+    view.current("replace").onContinue()
+    await vi.waitFor(() => expect(view.last()?.kind).toBe("pair-form"))
+    view.current("pair-form").onSubmit("Phone")
+    await vi.waitFor(() => expect(view.last()?.kind).toBe("error"))
+    expect(swMocks.unsubscribePush).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks about a computer another tab paired since this one started", async () => {
+    setKvBackend(createMemoryBackend())
+    const { view, started } = startController()
+    await started
+    view.current("landing")
+    await saveHost(RECORD)
+    const link = `${location.origin}/${pairingFragment(OTHER_HOST)}`
+    expect(view.current("landing").onPaste(link)).toBeNull()
+    await vi.waitFor(() => expect(view.last()?.kind).toBe("replace"))
+    expect(view.current("replace").storedHostName).toBe("Studio")
+  })
+
+  it("asks again when another tab paired during the approval", async () => {
+    setKvBackend(createMemoryBackend())
+    history.replaceState(null, "", `/${pairingFragment(OTHER_HOST)}`)
+    const answer = vi.fn()
+    tunnelMocks.pair.mockImplementationOnce(
+      async (_link: unknown, opts: PairOptions) => {
+        expect(opts.replaces).toBeNull()
+        const yes = await opts.confirmReplace!(RECORD)
+        answer(yes)
+        if (!yes) throw opts.signal?.reason
+        throw new Error("unexpected")
+      }
+    )
+    const { view, started } = startController()
+    await started
+    view.current("pair-form").onSubmit("Phone")
+    await vi.waitFor(() => expect(view.last()?.kind).toBe("replace"))
+    expect(view.current("replace").storedHostName).toBe("Studio")
+    view.current("replace").onCancel()
+    await vi.waitFor(() => expect(view.last()?.kind).toBe("landing"))
+    expect(answer).toHaveBeenCalledWith(false)
+    expect(view.current("landing").storedHostName).toBe("Studio")
   })
 
   it("pairs the same computer again without asking", async () => {

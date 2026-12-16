@@ -340,6 +340,23 @@ describe("SpaceRing first turned on", () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 
+  it("offers another region while off once one was chosen", async () => {
+    const view = mount(fresh())
+    expect(
+      screen.queryByRole("combobox", { name: "SpaceRing region" })
+    ).not.toBeInTheDocument()
+    view.unmount()
+
+    // Turning on failed in the chosen region: SpaceRing stays off.
+    mount(relay({}, { enabled: false, state: "off" }))
+    fireEvent.click(
+      within(openRegionMenu()).getByRole("option", { name: "Japan · 82 ms" })
+    )
+    await waitFor(() =>
+      expect(relayApi.setSrnRegion).toHaveBeenCalledWith("jp")
+    )
+  })
+
   it("keeps the dialog when the region could not be saved", async () => {
     relayApi.setSrnRegion.mockRejectedValue(new Error("boom"))
     mount(fresh())

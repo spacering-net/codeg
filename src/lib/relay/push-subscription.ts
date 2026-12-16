@@ -99,6 +99,9 @@ async function getRegistration(): Promise<ServiceWorkerRegistration> {
 export async function enablePush(options: {
   events: PushEventId[]
   hideContent: boolean
+  /** The Host found the current subscription expired: the browser may still
+   *  hand back that same dead endpoint, so drop it and subscribe afresh. */
+  renew?: boolean
 }): Promise<PushStatus> {
   // Asked for alongside the prompt rather than after it, so the subscribe
   // that follows the user's answer is not one more round trip away from it.
@@ -118,9 +121,13 @@ export async function enablePush(options: {
 
   // A subscription made under another key (the Host's VAPID key changed, or
   // another Host used this origin before) cannot be reused, and subscribing
-  // over it fails; an identical one is simply returned again.
+  // over it fails; an identical one is simply returned again, which is only
+  // wanted while it still delivers.
   const existing = await registration.pushManager.getSubscription()
-  if (existing && !sameBytes(existing.options.applicationServerKey, key)) {
+  if (
+    existing &&
+    (options.renew || !sameBytes(existing.options.applicationServerKey, key))
+  ) {
     await existing.unsubscribe()
   }
 

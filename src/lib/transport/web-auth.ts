@@ -291,23 +291,26 @@ function sleep(ms: number): Promise<void> {
 
 function markerIsFresh(marker: string): boolean {
   const writtenAt = Number(marker.split(":")[0])
+  // A marker dated far ahead (the clock was set back) is not waited on
+  // forever either.
   return (
     Number.isFinite(writtenAt) &&
-    Date.now() - writtenAt < EXCHANGE_MARKER_TTL_MS
+    Math.abs(Date.now() - writtenAt) < EXCHANGE_MARKER_TTL_MS
   )
 }
 
 // Without Web Locks: localStorage has no compare-and-set, so a tab writes its
 // marker, waits a moment and checks it is still its own; of two tabs writing
 // at once, the later write wins and the other waits. A marker left by a tab
-// that closed mid-exchange stops counting after a while.
+// that closed mid-exchange stops counting after a while; a fresh one is
+// always waited on, however long this tab has waited already, or two tabs
+// would both register.
 async function withExchangeMarker(task: () => Promise<void>): Promise<void> {
   const tab = Math.random().toString(36).slice(2)
-  const giveUpAt = Date.now() + EXCHANGE_MARKER_TTL_MS
   let mine = ""
   for (;;) {
     const held = localStorage.getItem(EXCHANGE_MARKER_KEY)
-    if (!held || !markerIsFresh(held) || Date.now() >= giveUpAt) {
+    if (!held || !markerIsFresh(held)) {
       mine = `${Date.now()}:${tab}`
       localStorage.setItem(EXCHANGE_MARKER_KEY, mine)
       await sleep(EXCHANGE_MARKER_POLL_MS)

@@ -81,6 +81,9 @@ pub const SRN_LINK_ID: &str = "srn";
 /// What the status calls SpaceRing's relay.
 const SRN_LINK_NAME: &str = "SpaceRing";
 const OWN_LINK_PREFIX: &str = "own-";
+/// After a region switch, how long the old region's link stays up so its
+/// tunnels can send the new relay list and their close first.
+const OLD_REGION_FLUSH: Duration = Duration::from_millis(500);
 
 pub fn own_link_id(endpoint_id: i32) -> String {
     format!("{OWN_LINK_PREFIX}{endpoint_id}")
@@ -824,6 +827,9 @@ impl RelayRuntime {
             .current()
             .region(&to)
             .map(|region| region.api.clone());
+        // The old region's link, stopped once its tunnels had a moment to
+        // pass the new list on.
+        let mut retired: Option<Slot> = None;
         let switched = {
             let mut state = self.state();
             let ours = state
@@ -841,9 +847,14 @@ impl RelayRuntime {
                 let SrnSwitch { from, to, slot, .. } = switch;
                 let keep = slot.generation;
                 let online = slot.online();
-                if let Some(mut old) = state.slots.remove(SRN_LINK_ID) {
-                    old.stop();
-                }
+                // Out of the slots, its generation is refused from now on;
+                // its driver stops at once, its link a moment later.
+                retired = state.slots.remove(SRN_LINK_ID).map(|mut old| {
+                    if let Some(starter) = old.starter.take() {
+                        starter.abort();
+                    }
+                    old
+                });
                 state.slots.insert(SRN_LINK_ID.to_string(), slot);
                 state.srn_region = Some(to.clone());
                 state.last_switch = Some(RegionSwitchResult {
@@ -858,7 +869,8 @@ impl RelayRuntime {
                 sync_slot(&mut state, SRN_LINK_ID);
                 refresh_pairing_view(&mut state, &self.deps.host_name);
                 // The Devices hear of the new region before their tunnels
-                // in the old one close.
+                // in the old one close: each tunnel sends what it has queued
+                // before its close.
                 push_relays_update(&mut state);
                 close_tunnels(&mut state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
                     tunnel.link_id == SRN_LINK_ID && tunnel.generation != keep
@@ -868,6 +880,14 @@ impl RelayRuntime {
                 false
             }
         };
+        if let Some(mut old) = retired {
+            // Stopping the link logs it out of its relay, which then drops
+            // the tunnels at once, the list maybe not yet passed on.
+            tokio::spawn(async move {
+                tokio::time::sleep(OLD_REGION_FLUSH).await;
+                old.stop();
+            });
+        }
         if switched {
             self.deps.srn.set_region_api(api);
         }
@@ -1863,21 +1883,26 @@ impl RelayRuntime {
     /// Records a connection of the device. Being seen moves it up in every
     /// quota, so each relay whose kept devices change hears of it. `false`
     /// when the device's row is gone (§13: removed meanwhile, the resume is
-    /// refused); a write that failed is not a removal.
-    pub(crate) async fn touch_device(&self, id: i32, relay_id: &str) -> bool {
-        match relay_service::touch_relay_device(&self.deps.db, id, relay_id).await {
-            Ok(true) => {}
-            Ok(false) => return false,
-            Err(error) => {
-                tracing::debug!(target: "codeg_lib::relay", "[RELAY] last-seen of device {id} not written: {error}");
-            }
+    /// refused). A write that failed is an error, not a removal: the device
+    /// is not let in without its inactivity reset, or a cleanup could remove
+    /// it while it is connected.
+    pub(crate) async fn touch_device(
+        &self,
+        id: i32,
+        relay_id: &str,
+    ) -> Result<bool, AppCommandError> {
+        if !relay_service::touch_relay_device(&self.deps.db, id, relay_id)
+            .await
+            .map_err(db_error)?
+        {
+            return Ok(false);
         }
         if let Err(error) = self.reload_devices().await {
             tracing::debug!(target: "codeg_lib::relay", "[RELAY] device list unreadable: {}", error.message);
-            return true;
+            return Ok(true);
         }
         self.emit_devices();
-        true
+        Ok(true)
     }
 
     // ─── Tunnels ────────────────────────────────────────────────────────
@@ -2806,6 +2831,9 @@ impl SrnDriver {
                             deadline = None;
                             token = None;
                             *round = 0;
+                            // Online ends the round: a node that failed in it
+                            // may be back by the time this one is left.
+                            chooser.new_round();
                             self.online().await?;
                         }
                         LinkState::Connecting { last_error } => {
@@ -2858,7 +2886,13 @@ impl SrnDriver {
                     // slot.
                     let nodes = self.nodes()?;
                     chooser.set_nodes(host_id, &nodes);
-                    if !chooser.contains(&node.id) {
+                    // A node now at another address is left like a removed
+                    // one: the Devices are told the new address, so the link
+                    // follows it. Another weight alone changes nothing.
+                    let kept = nodes
+                        .iter()
+                        .any(|listed| listed.id == node.id && listed.url == node.url);
+                    if !kept {
                         return Some(Leave::Removed);
                     }
                 }

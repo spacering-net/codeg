@@ -120,9 +120,14 @@ async function openNow(conversationId: number): Promise<void> {
     // The tab needs its folder in the workspace.
     await workspace.addFolderToWorkspaceById(summary.folder_id)
   }
-  const { useTabStore } = await import("@/stores/tab-store")
-  // Activating the tab also brings the conversations to the front (the
-  // workbench's route follows the active tab).
+  const [{ useTabStore }, { useWorkbenchRouteStore }] = await Promise.all([
+    import("@/stores/tab-store"),
+    import("@/stores/workbench-route-store"),
+  ])
+  // Brought to the front explicitly, as the deep-link and focus openers do:
+  // the route follows a newly activated tab, but the tab may already be the
+  // active one behind another view (the assistants, the automations).
+  useWorkbenchRouteStore.getState().openConversations?.()
   useTabStore
     .getState()
     .openTab(summary.folder_id, summary.id, summary.agent_type, true)

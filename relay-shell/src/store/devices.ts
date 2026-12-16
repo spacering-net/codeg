@@ -76,27 +76,66 @@ export async function saveHost(r: HostRecord): Promise<void> {
   await (await kvBackend()).put("host", HOST_KEY, copyRecord(r))
 }
 
+/** A pairing as one tab saw it: the Host and the tag it gave this device. */
+export interface PairingRef {
+  hostId: string
+  tag: string
+}
+
+function isPairing(value: HostRecord, pairing: PairingRef | null): boolean {
+  return (
+    pairing !== null &&
+    value.hostId === pairing.hostId &&
+    value.tag === pairing.tag
+  )
+}
+
+/**
+ * Stores `r` unless the stored pairing is another computer's that
+ * `replaces` does not name (one transaction): another tab may have paired
+ * since this one looked. `previous` is what was stored before; when
+ * `stored` is false it is the pairing that kept `r` out.
+ */
+export async function saveHostReplacing(
+  r: HostRecord,
+  replaces: PairingRef | null
+): Promise<{ stored: boolean; previous: HostRecord | null }> {
+  let result: { stored: boolean; previous: HostRecord | null } = {
+    stored: false,
+    previous: null,
+  }
+  await (
+    await kvBackend()
+  ).update("host", HOST_KEY, (value) => {
+    const previous = isHostRecord(value) ? copyRecord(value) : null
+    const stored =
+      previous === null ||
+      previous.hostId === r.hostId ||
+      isPairing(previous, replaces)
+    result = { stored, previous }
+    return stored ? copyRecord(r) : undefined
+  })
+  return result
+}
+
 /**
  * Drops the Host record; the device key stays for the next pairing. With
  * `pairing`, only while the stored record is still that pairing (one
  * transaction): another tab may have paired again since this one read it.
+ * Resolves with whether a record was dropped.
  */
-export async function forgetHost(pairing?: {
-  hostId: string
-  tag: string
-}): Promise<void> {
+export async function forgetHost(pairing?: PairingRef): Promise<boolean> {
   const kv = await kvBackend()
   if (!pairing) {
     await kv.delete("host", HOST_KEY)
-    return
+    return true
   }
-  await kv.update("host", HOST_KEY, (value) =>
-    isHostRecord(value) &&
-    value.hostId === pairing.hostId &&
-    value.tag === pairing.tag
-      ? null
-      : undefined
-  )
+  let dropped = false
+  await kv.update("host", HOST_KEY, (value) => {
+    dropped = isHostRecord(value) && isPairing(value, pairing)
+    return dropped ? null : undefined
+  })
+  return dropped
 }
 
 /**

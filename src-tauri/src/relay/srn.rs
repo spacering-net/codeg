@@ -38,13 +38,22 @@ pub const RELAY_SUFFIX_ENV: &str = "CODEG_SRN_RELAY_SUFFIX";
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// One sign-in: the account's SRN number and the account generation it is
+/// signed in under. Signing out and back in to the same account is another
+/// sign-in, whose tokens and requests are its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignIn {
+    pub srn: u64,
+    pub generation: u64,
+}
+
 /// What the token source needs of the SpaceRing account; implemented by
 /// [`AccountService`], and by stand-ins in tests. `region` is the selected
 /// relay region's entry, asked before the main site.
 pub trait RelayAccount: Send + Sync + 'static {
     /// Resolves once the stored sign-in has been read.
     fn wait_loaded(&self) -> BoxFuture<'_, ()>;
-    fn current_srn(&self) -> Option<u64>;
+    fn current_sign_in(&self) -> Option<SignIn>;
     fn relay_scope_granted(&self) -> bool;
     fn relay_register<'a>(
         &'a self,
@@ -63,8 +72,8 @@ impl RelayAccount for AccountService {
         Box::pin(AccountService::wait_loaded(self))
     }
 
-    fn current_srn(&self) -> Option<u64> {
-        AccountService::current_srn(self)
+    fn current_sign_in(&self) -> Option<SignIn> {
+        AccountService::current_sign_in(self).map(|(srn, generation)| SignIn { srn, generation })
     }
 
     fn relay_scope_granted(&self) -> bool {
@@ -156,20 +165,20 @@ impl SrnToken {
     }
 }
 
-/// A token and the SRN number of the account it was given to.
+/// A token and the sign-in it was given to.
 struct CachedToken {
-    srn: u64,
+    sign_in: SignIn,
     token: SrnToken,
 }
 
 /// What a request in flight ends with; `None` until it has.
 type Answer = Option<Result<SrnToken, LinkError>>;
 
-/// The SpaceRing request in flight, which every caller of the same account
+/// The SpaceRing request in flight, which every caller of the same sign-in
 /// waits for.
 struct Inflight {
     id: u64,
-    srn: u64,
+    sign_in: SignIn,
     answer: watch::Receiver<Answer>,
 }
 
@@ -190,7 +199,7 @@ struct Inner {
     region_api: Mutex<Option<Origin>>,
     /// Told when a token names a newer region config.
     regions: Mutex<Option<Arc<SrnRegions>>>,
-    /// Used only while the same account is signed in.
+    /// Used only during the same sign-in.
     cache: Mutex<Option<CachedToken>>,
     inflight: Mutex<Option<Inflight>>,
     next_request: AtomicU64,
@@ -279,12 +288,15 @@ impl SrnTokenSource {
         srn_relay_allowed(origin, &self.relay_suffix)
     }
 
-    /// The last token SpaceRing gave the account signed in now (it may have
+    /// The last token SpaceRing gave the sign-in in effect now (it may have
     /// expired since): tier and limits for the status.
     pub fn current(&self) -> Option<SrnToken> {
-        let srn = self.inner.account.current_srn();
+        let sign_in = self.inner.account.current_sign_in();
         let mut cache = lock(&self.inner.cache);
-        if cache.as_ref().is_some_and(|cached| Some(cached.srn) != srn) {
+        if cache
+            .as_ref()
+            .is_some_and(|cached| Some(cached.sign_in) != sign_in)
+        {
             *cache = None;
         }
         cache.as_ref().map(|cached| cached.token.clone())
@@ -314,20 +326,20 @@ impl SrnTokenSource {
     async fn token_where(&self, newer_than: Option<i64>) -> Result<SrnToken, LinkError> {
         let inner = &self.inner;
         inner.account.wait_loaded().await;
-        let Some(srn) = inner.account.current_srn() else {
+        let Some(sign_in) = inner.account.current_sign_in() else {
             self.invalidate();
             return Err(relay_api_error(&RelayApiError::SignedOut));
         };
         let cached = lock(&inner.cache)
             .as_ref()
-            .filter(|cached| cached.srn == srn)
+            .filter(|cached| cached.sign_in == sign_in)
             .map(|cached| cached.token.clone());
         if let Some(cached) = cached {
             if cached.usable(unix_now()) && newer_than.is_none_or(|than| cached.expires_at > than) {
                 return Ok(cached);
             }
         }
-        let mut request = Inner::request(inner, srn);
+        let mut request = Inner::request(inner, sign_in);
         let answer = match request.wait_for(Option::is_some).await {
             Ok(answer) => (*answer).clone(),
             Err(_) => None,
@@ -345,7 +357,7 @@ impl SrnTokenSource {
     /// already has is a success.
     pub async fn ensure_registered(&self, name: &str) -> Result<(), LinkError> {
         self.set_host_name(name);
-        self.inner.register(name).await?;
+        self.inner.register(name, None).await?;
         self.invalidate();
         Ok(())
     }
@@ -364,17 +376,21 @@ impl Inner {
         lock(&self.region_api).clone()
     }
 
-    /// The request in flight for `srn`, or a new one.
-    fn request(self: &Arc<Self>, srn: u64) -> watch::Receiver<Answer> {
+    /// The request in flight for `sign_in`, or a new one. A request of an
+    /// earlier sign-in is not joined: its answer is that sign-in's.
+    fn request(self: &Arc<Self>, sign_in: SignIn) -> watch::Receiver<Answer> {
         let mut inflight = lock(&self.inflight);
-        if let Some(running) = inflight.as_ref().filter(|running| running.srn == srn) {
+        if let Some(running) = inflight
+            .as_ref()
+            .filter(|running| running.sign_in == sign_in)
+        {
             return running.answer.clone();
         }
         let id = self.next_request.fetch_add(1, Ordering::SeqCst);
         let (sender, answer) = watch::channel(None);
         *inflight = Some(Inflight {
             id,
-            srn,
+            sign_in,
             answer: answer.clone(),
         });
         drop(inflight);
@@ -386,20 +402,20 @@ impl Inner {
                 inner: Arc::clone(&inner),
                 id,
             };
-            let result = inner.fetch(srn).await;
+            let result = inner.fetch(sign_in).await;
             let _ = sender.send(Some(result));
         });
         answer
     }
 
-    /// Asks SpaceRing for a token for `srn`'s account and caches it.
-    async fn fetch(&self, srn: u64) -> Result<SrnToken, LinkError> {
+    /// Asks SpaceRing for a token for `sign_in` and caches it under it.
+    async fn fetch(&self, sign_in: SignIn) -> Result<SrnToken, LinkError> {
         let host_id = self.identity.host_id();
         let region = self.region_api();
         let answer = match self.account.relay_token(&host_id, region.as_ref()).await {
             Err(RelayApiError::HostNotRegistered) if self.register_allowed() => {
                 let name = lock(&self.host_name).clone();
-                self.register(&name).await?;
+                self.register(&name, Some(sign_in)).await?;
                 self.account.relay_token(&host_id, region.as_ref()).await
             }
             other => other,
@@ -407,17 +423,13 @@ impl Inner {
         let answer = answer.map_err(|error| relay_api_error(&error))?;
         let jitter = rand::thread_rng().gen_range(0..=AUTH_REFRESH_JITTER_SECS);
         let token = SrnToken::new(answer, unix_now(), jitter);
-        if self.account.current_srn() != Some(srn) {
-            // The account changed while asking: the answer may be the
-            // previous account's.
-            self.invalidate();
-            return Err(LinkError::new(
-                error_code::OTHER,
-                "the SpaceRing account changed while getting a relay token",
-            ));
+        if self.account.current_sign_in() != Some(sign_in) {
+            // Signed out (or in again) while asking: the answer is not the
+            // sign-in now in effect's.
+            return Err(account_changed());
         }
         *lock(&self.cache) = Some(CachedToken {
-            srn,
+            sign_in,
             token: token.clone(),
         });
         self.note_regions_rev(token.regions_rev);
@@ -453,12 +465,19 @@ impl Inner {
         });
     }
 
-    async fn register(&self, name: &str) -> Result<(), LinkError> {
+    /// Registers this Host with the account signed in now; `expected`: only
+    /// while that sign-in is still the one in effect (a token request
+    /// registering on the way).
+    async fn register(&self, name: &str, expected: Option<SignIn>) -> Result<(), LinkError> {
         self.account.wait_loaded().await;
-        let srn = self
+        let sign_in = self
             .account
-            .current_srn()
+            .current_sign_in()
             .ok_or_else(|| relay_api_error(&RelayApiError::SignedOut))?;
+        if expected.is_some_and(|expected| expected != sign_in) {
+            return Err(account_changed());
+        }
+        let srn = sign_in.srn;
         if !self.account.relay_scope_granted() {
             return Err(relay_api_error(&RelayApiError::InsufficientScope));
         }
@@ -476,6 +495,13 @@ impl Inner {
         );
         Ok(())
     }
+}
+
+fn account_changed() -> LinkError {
+    LinkError::new(
+        error_code::OTHER,
+        "the SpaceRing account changed while getting a relay token",
+    )
 }
 
 /// Empties the in-flight slot when its request ends.
@@ -612,12 +638,13 @@ pub mod testing {
         RelayRegisterStatus, RelayTokenResponse,
     };
 
-    use super::{BoxFuture, RelayAccount};
+    use super::{BoxFuture, RelayAccount, SignIn};
 
     /// Answers `relay_token` from a queue (then from `fallback`), records
     /// registrations and the region entry each request named.
     pub struct FakeAccount {
-        srn: Mutex<Option<u64>>,
+        /// The SRN number signed in, and the sign-in's generation.
+        sign_in: Mutex<(Option<u64>, u64)>,
         pub scope_granted: bool,
         tokens: Mutex<VecDeque<Result<RelayTokenResponse, RelayApiError>>>,
         fallback: Mutex<Option<RelayTokenResponse>>,
@@ -631,7 +658,7 @@ pub mod testing {
     impl FakeAccount {
         pub fn signed_in(srn: u64) -> Self {
             FakeAccount {
-                srn: Mutex::new(Some(srn)),
+                sign_in: Mutex::new((Some(srn), 0)),
                 scope_granted: true,
                 tokens: Mutex::new(VecDeque::new()),
                 fallback: Mutex::new(None),
@@ -643,9 +670,11 @@ pub mod testing {
             }
         }
 
-        /// Signs in as `srn` (`None`: signs out).
+        /// Signs in as `srn` (`None`: signs out); each call is a new
+        /// sign-in, even to the same account.
         pub fn set_srn(&self, srn: Option<u64>) {
-            *self.srn.lock().unwrap() = srn;
+            let mut sign_in = self.sign_in.lock().unwrap();
+            *sign_in = (srn, sign_in.1 + 1);
         }
 
         /// The next `relay_token` answer.
@@ -702,8 +731,9 @@ pub mod testing {
             Box::pin(async {})
         }
 
-        fn current_srn(&self) -> Option<u64> {
-            *self.srn.lock().unwrap()
+        fn current_sign_in(&self) -> Option<SignIn> {
+            let (srn, generation) = *self.sign_in.lock().unwrap();
+            srn.map(|srn| SignIn { srn, generation })
         }
 
         fn relay_scope_granted(&self) -> bool {
@@ -943,6 +973,29 @@ mod tests {
         assert_eq!(source.current().unwrap().token, "background");
         assert_eq!(source.token().await.unwrap().token, "background");
         assert_eq!(account.token_calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_request_of_an_earlier_sign_in_is_not_joined() {
+        let account = Arc::new(FakeAccount::signed_in(SRN));
+        account.set_token_delay(Duration::from_millis(200));
+        account.push_token(Ok(token_answer("before", unix_now() + 21_600)));
+        account.push_token(Ok(token_answer("after", unix_now() + 21_600)));
+        let source = Arc::new(source(account.clone(), false));
+        let early = tokio::spawn({
+            let source = source.clone();
+            async move { source.token().await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Signed out and back in to the same account while it is asked.
+        account.set_srn(None);
+        account.set_srn(Some(SRN));
+        assert_eq!(source.token().await.unwrap().token, "after");
+        assert_eq!(account.token_calls(), 2);
+        // The earlier sign-in's answer is neither handed out nor cached.
+        assert_eq!(early.await.unwrap().unwrap_err().code, error_code::OTHER);
+        assert_eq!(source.current().unwrap().token, "after");
     }
 
     #[tokio::test]

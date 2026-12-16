@@ -9,6 +9,7 @@ import {
   loadHost,
   resetDeviceKeyCache,
   saveHost,
+  saveHostReplacing,
   updateHostName,
   updateHostRelays,
   type HostRecord,
@@ -74,8 +75,38 @@ describe("host record", () => {
     expect(await loadHost()).toEqual(repaired)
     await forgetHost({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", tag: "tag-2" })
     expect(await loadHost()).toEqual(repaired)
-    await forgetHost({ hostId: RECORD.hostId, tag: "tag-2" })
+    expect(await forgetHost({ hostId: RECORD.hostId, tag: "tag-2" })).toBe(true)
     expect(await loadHost()).toBeNull()
+    expect(await forgetHost({ hostId: RECORD.hostId, tag: "tag-2" })).toBe(
+      false
+    )
+  })
+
+  it("replaces another computer's pairing only when it was named", async () => {
+    const other = { ...RECORD, hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    expect(await saveHostReplacing(RECORD, null)).toEqual({
+      stored: true,
+      previous: null,
+    })
+    // Another tab paired a different computer since this one looked.
+    expect(await saveHostReplacing(other, null)).toEqual({
+      stored: false,
+      previous: RECORD,
+    })
+    expect(
+      await saveHostReplacing(other, { hostId: RECORD.hostId, tag: "tag-2" })
+    ).toMatchObject({ stored: false })
+    expect(await loadHost()).toEqual(RECORD)
+    expect(
+      await saveHostReplacing(other, { hostId: RECORD.hostId, tag: RECORD.tag })
+    ).toEqual({ stored: true, previous: RECORD })
+    expect(await loadHost()).toEqual(other)
+    // The same computer paired again needs no consent.
+    const repaired = { ...other, tag: "tag-2" }
+    expect(await saveHostReplacing(repaired, null)).toMatchObject({
+      stored: true,
+    })
+    expect(await loadHost()).toEqual(repaired)
   })
 })
 

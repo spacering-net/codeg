@@ -22,6 +22,7 @@ import {
   getDeviceKey,
   loadHost,
   resetDeviceKeyCache,
+  saveHost,
   type HostRecord,
 } from "../store/devices.ts"
 import {
@@ -345,6 +346,77 @@ describe("pair", () => {
     expect(bye.op).toBe(Op.CTRL)
     expect(parseCtrl(bye.payload)).toEqual({ t: "bye", reason: "shutdown" })
     expect((await host.peer.waitClosed()).code).toBe(1000)
+  })
+
+  describe("over another computer's pairing", () => {
+    const OTHER: HostRecord = {
+      hostId: "bbbbbbbbbbbbbbbbbbbbbbbbba",
+      hostNoisePk: "pk",
+      hostName: "Laptop",
+      tag: "tag-9",
+      token: "token",
+      relays: [RELAY_B],
+      pairedAt: 1,
+    }
+
+    async function approvedHost(h: TestHost) {
+      const psk = await pairingPsk(h.secret)
+      const hostSide = deferred<Accepted>()
+      relay = (ws) => {
+        accept(ws, { pattern: "IKpsk1", staticKey: h.staticKey, psk }).then(
+          async (a) => {
+            await a.peer.send(ctrlFrame({ t: "pair.pending" }))
+            await a.peer.send(
+              ctrlFrame({ t: "pair.ok", tag: "tag-1", relays: [RELAY_A] })
+            )
+            hostSide.resolve(a)
+          },
+          hostSide.reject
+        )
+      }
+      return hostSide.promise
+    }
+
+    it("replaces the agreed one and reports it before `ready`", async () => {
+      await saveHost(OTHER)
+      const h = await testHost([RELAY_A])
+      const hostSide = approvedHost(h)
+      const onReplaced = vi.fn()
+      const pairing = pair(h.link, {
+        deviceName: "Phone",
+        onSas: noSas,
+        replaces: { hostId: OTHER.hostId, tag: OTHER.tag },
+        onReplaced,
+      }).catch((e: unknown) => e)
+      // The connection drops after `pair.ok`, before `ready`.
+      const host = await hostSide
+      await vi.waitFor(() => expect(onReplaced).toHaveBeenCalledWith(OTHER))
+      host.peer.close(1000, "")
+      expect(await pairing).toBeInstanceOf(PairingError)
+      expect(await loadHost()).toMatchObject({
+        hostId: TEST_HOST_ID,
+        tag: "tag-1",
+      })
+    })
+
+    it("asks again for one stored meanwhile and keeps it on no", async () => {
+      await saveHost(OTHER)
+      const h = await testHost([RELAY_A])
+      void approvedHost(h)
+      const confirmReplace = vi.fn(async () => false)
+      const onReplaced = vi.fn()
+      const err = await pair(h.link, {
+        deviceName: "Phone",
+        onSas: noSas,
+        replaces: null,
+        confirmReplace,
+        onReplaced,
+      }).catch((e: unknown) => e)
+      expect(confirmReplace).toHaveBeenCalledWith(OTHER)
+      expect(err).toBeInstanceOf(PairingError)
+      expect(onReplaced).not.toHaveBeenCalled()
+      expect(await loadHost()).toEqual(OTHER)
+    })
   })
 
   describe("host identity in msg2", () => {

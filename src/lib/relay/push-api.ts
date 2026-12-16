@@ -84,8 +84,8 @@ export async function sendTestPush(): Promise<PushTestResult> {
 
 /**
  * Read this device's push status into the desktop-notification gate. A
- * failed read keeps what was known: the gate must not flip to delivering
- * twice because one request failed.
+ * failed read keeps what was known (or that nothing is known yet): the gate
+ * must not flip to delivering twice because one request failed.
  */
 export async function refreshRelayPushStatus(): Promise<void> {
   try {

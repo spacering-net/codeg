@@ -32,6 +32,7 @@ import {
 } from "@/lib/api"
 import { subscribe } from "@/lib/platform"
 import { sharedTokenOf } from "@/lib/remote-access/direct-token"
+import { ensureDeviceToken } from "@/lib/transport/web-auth"
 import { asWebServiceHost } from "@/lib/web-service/hosts"
 import {
   useWebServerStartErrorMessage,
@@ -145,6 +146,10 @@ export function useDirectAccess(
     const savesAtStart = saveSeqRef.current
     if (mode === "served") {
       try {
+        // Asked with the shared token while it is being exchanged, the
+        // answer would carry it, and it would stay on screen after the
+        // exchange.
+        await ensureDeviceToken()
         const info = await getWebServerStatus()
         if (!aliveRef.current || seq !== fetchSeqRef.current) return
         setStatus(info)

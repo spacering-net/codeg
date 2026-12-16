@@ -22,6 +22,7 @@ import {
   loadHost,
   updateHostName,
   type HostRecord,
+  type PairingRef,
 } from "../store/devices.ts"
 import {
   currentUserAgent,
@@ -115,7 +116,7 @@ export interface ControllerEnv {
   hostname(): string
   /** WebCrypto has X25519 and Ed25519. */
   cryptoSupported(): Promise<boolean>
-  /** Offer "add to Home Screen" under the pairing screens (iOS Safari). */
+  /** Offer "add to Home Screen" under the pairing form (iOS Safari). */
   offersInstall(): boolean
   /** Copies text; false when the browser refused. */
   copyText(text: string): Promise<boolean>
@@ -307,25 +308,29 @@ export class ShellController {
       return
     }
     // One computer per address (a self-hosted relay's): replacing the one
-    // stored here is the user's call.
-    const stored = this.record
+    // stored here is the user's call. Read again: another tab may have
+    // paired since this one looked.
+    const stored = await loadHost().catch(() => this.record)
+    this.record = stored
     if (stored && stored.hostId !== payload.hostId) {
       this.phase = "pairing"
+      const replaces = { hostId: stored.hostId, tag: stored.tag }
       this.view.show({
         kind: "replace",
         storedHostName: stored.hostName,
-        onContinue: () => void this.showPairForm(fragment, payload, true),
+        onContinue: () => void this.showPairForm(fragment, payload, replaces),
         onCancel: () => this.showLanding(),
       })
       return
     }
-    await this.showPairForm(fragment, payload, false)
+    await this.showPairForm(fragment, payload, null)
   }
 
+  /** `replaces`: the other computer's pairing the user agreed to replace. */
   private async showPairForm(
     fragment: string,
     payload: PairingLinkPayload,
-    replacing: boolean
+    replaces: PairingRef | null
   ): Promise<void> {
     const ua = currentUserAgent()
     const deviceName = await loadDeviceName().catch(() => defaultDeviceName(ua))
@@ -338,7 +343,7 @@ export class ShellController {
       hostName: payload.name || this.t("common.computer"),
       deviceName,
       install: this.installOffer(link),
-      onSubmit: (name) => void this.runPairing(payload, name, link, replacing),
+      onSubmit: (name) => void this.runPairing(payload, name, replaces),
       onCancel: () => this.showLanding(),
     })
   }
@@ -363,8 +368,7 @@ export class ShellController {
   private async runPairing(
     payload: PairingLinkPayload,
     rawName: string,
-    link: string,
-    replacing: boolean
+    replaces: PairingRef | null
   ): Promise<void> {
     if (isPairingLinkExpired(payload, nowSeconds())) {
       this.showPairingError("expired")
@@ -395,10 +399,16 @@ export class ShellController {
               hostName,
               sas,
               deadline: Date.now() + PAIR_APPROVAL_TIMEOUT_MS,
-              install: this.installOffer(link),
               onCancel: cancel,
             })
           },
+          replaces,
+          confirmReplace: (stored) =>
+            this.confirmReplace(stored, attempt, hostName),
+          // This browser's push subscription was made for the replaced
+          // computer, which would keep sending to it. Right when the new
+          // pairing is stored: it stays even if `ready` never comes.
+          onReplaced: () => this.endPushSubscription(),
         }
       )
     } catch (err) {
@@ -418,11 +428,45 @@ export class ShellController {
     this.attempt = null
     // `pair()` stored the record already.
     this.record = result.record
-    // This browser's push subscription was made for the replaced computer,
-    // which would keep sending to it.
-    if (replacing) void this.sw.unsubscribePush().catch(() => undefined)
     this.adoptTunnel(result.tunnel)
     await this.acquire(result.record.hostId, false)
+  }
+
+  /**
+   * Another tab stored `stored` (another computer) while this pairing was
+   * approved: the user decides again. Cancelling ends the attempt.
+   */
+  private confirmReplace(
+    stored: HostRecord,
+    attempt: AbortController,
+    hostName: string
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!this.isCurrent(attempt)) {
+        resolve(false)
+        return
+      }
+      // What a cancel goes back to.
+      this.record = stored
+      attempt.signal.addEventListener("abort", () => resolve(false), {
+        once: true,
+      })
+      const cancel = () => attempt.abort()
+      this.view.show({
+        kind: "replace",
+        storedHostName: stored.hostName,
+        onContinue: () => {
+          if (!this.isCurrent(attempt)) return
+          this.view.show({ kind: "connecting", hostName, onCancel: cancel })
+          resolve(true)
+        },
+        onCancel: cancel,
+      })
+    })
+  }
+
+  private endPushSubscription(): void {
+    void this.sw.unsubscribePush().catch(() => undefined)
   }
 
   // -------------------------------------------------------------------------
@@ -670,6 +714,8 @@ export class ShellController {
     if (open) {
       this.bridge.requestOpenConversation(open.hostId, open.conversationId)
     }
+    // A notification tapped while reconnecting waited for this.
+    this.bridge.tunnelReady()
   }
 
   private renameStoredHost(record: HostRecord): void {
@@ -765,8 +811,9 @@ export class ShellController {
   ): Promise<void> {
     this.teardown()
     // Only the pairing this tab showed: another tab may have paired again.
-    if (shown) {
-      await forgetHost(shown).catch(() => undefined)
+    // The push subscription was made for that pairing.
+    if (shown && (await forgetHost(shown).catch(() => false))) {
+      this.endPushSubscription()
     }
     this.record = await loadHost().catch(() => null)
     this.hostName = ""

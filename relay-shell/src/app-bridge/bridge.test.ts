@@ -574,11 +574,35 @@ describe("open conversation", () => {
     expect(app.received.slice(1)).toEqual([open(7)])
   })
 
-  it("drops a request while no tunnel is connected", async () => {
+  it("keeps a request made while reconnecting until the tunnel is ready", async () => {
     const h = harness()
     const { app } = hello(h)
     h.state.hostId = null
     h.bridge.requestOpenConversation("host-a", 7)
+    await flush()
+    expect(app.types()).toEqual(["hello-ack"])
+
+    h.state.hostId = "host-a"
+    h.bridge.tunnelReady()
+    await flush()
+    expect(app.received.slice(1)).toEqual([open(7)])
+
+    // Forwarded once.
+    h.bridge.tunnelReady()
+    await flush()
+    expect(app.types()).toEqual(["hello-ack", "open-conversation"])
+  })
+
+  it("drops a request made while reconnecting if another computer connects", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    h.state.hostId = null
+    h.bridge.requestOpenConversation("host-a", 7)
+
+    h.state.hostId = "host-b"
+    h.bridge.tunnelReady()
+    h.state.hostId = "host-a"
+    h.bridge.tunnelReady()
     await flush()
     expect(app.types()).toEqual(["hello-ack"])
   })

@@ -16,7 +16,7 @@ export interface Action {
   kind?: "primary" | "secondary" | "ghost"
 }
 
-/** The "add to Home Screen" offer under the pairing screens (iOS). */
+/** The "add to Home Screen" offer under the pairing form (iOS). */
 export interface InstallOffer {
   /** Copies the pairing link; false when the browser refused. */
   onCopy: () => Promise<boolean>
@@ -54,7 +54,6 @@ export type Screen =
       sas: string
       /** `Date.now()` value at which the Host stops waiting. */
       deadline: number
-      install: InstallOffer | null
       onCancel: () => void
     }
   | { kind: "takeover"; onTakeover: () => void }
@@ -374,8 +373,7 @@ export class ShellView {
           t("sas.title"),
           t("sas.body"),
           this.sasBlock(screen.sas, screen.deadline),
-          this.actions([cancel]),
-          this.installOffer(screen.install, screen.hostName)
+          this.actions([cancel])
         )
       }
 

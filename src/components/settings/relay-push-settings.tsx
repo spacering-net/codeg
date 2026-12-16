@@ -152,6 +152,7 @@ export function RelayPushSettingsSection() {
                 ? pushEvents(status)
                 : [...PUSH_EVENT_IDS],
             hideContent: status?.hideContent ?? false,
+            renew: status?.expired ?? false,
           })
         : disablePush()
       void action

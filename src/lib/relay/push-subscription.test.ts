@@ -179,6 +179,16 @@ describe("enablePush", () => {
     expect(push.current()).toBe(existing)
   })
 
+  it("replaces a same-key subscription the Host found expired", async () => {
+    const expired = push.seed(VAPID_BYTES)
+
+    await enablePush({ events: ["error"], hideContent: false, renew: true })
+
+    expect(expired.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(push.current()).not.toBe(expired)
+    expect(push.current()).not.toBeNull()
+  })
+
   it("fails instead of hanging when no service worker serves the page", async () => {
     vi.useFakeTimers()
     Object.defineProperty(navigator, "serviceWorker", {

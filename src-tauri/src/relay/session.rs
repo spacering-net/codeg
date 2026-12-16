@@ -298,7 +298,10 @@ impl Session {
             self.runtime.discard_device(row.id).await;
             return;
         }
-        self.runtime.touch_device(row.id, &self.link_id).await;
+        // Just stored, it is as fresh as can be either way.
+        if let Err(error) = self.runtime.touch_device(row.id, &self.link_id).await {
+            tracing::debug!(target: "codeg_lib::relay", "[RELAY] connection of device {} not recorded: {}", row.id, error.message);
+        }
         wait_closed(closed).await;
         self.runtime.unregister_tunnel(tunnel_id);
     }
@@ -384,13 +387,23 @@ impl Session {
         };
         // Recorded before it is let in (§13): a row gone by now was
         // removed, and the cleanup cannot remove one recorded since.
-        if !self.runtime.touch_device(device.id, &self.link_id).await {
-            self.runtime.unregister_tunnel(tunnel_id);
-            tunnel.send_ctrl(Ctrl::AuthFail {
-                reason: reason::UNKNOWN_DEVICE.into(),
-            });
-            tunnel.close(close::REFUSED, reason::UNKNOWN_DEVICE);
-            return;
+        match self.runtime.touch_device(device.id, &self.link_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                self.runtime.unregister_tunnel(tunnel_id);
+                tunnel.send_ctrl(Ctrl::AuthFail {
+                    reason: reason::UNKNOWN_DEVICE.into(),
+                });
+                tunnel.close(close::REFUSED, reason::UNKNOWN_DEVICE);
+                return;
+            }
+            // Not recorded: the Device tries again later.
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::relay", "[RELAY] connection of device {} not recorded: {}", device.id, error.message);
+                self.runtime.unregister_tunnel(tunnel_id);
+                tunnel.close(INTERNAL_ERROR, "host error");
+                return;
+            }
         }
         let first = FirstCtrls::Resume {
             ready: self.ready(&router),

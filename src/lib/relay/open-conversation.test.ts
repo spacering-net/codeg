@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   openTab: vi.fn(),
   addFolderToWorkspaceById: vi.fn(),
   call: vi.fn(),
+  readyCallbacks: new Set<() => void>(),
 }))
 
 vi.mock("@/lib/api", () => ({
@@ -26,6 +27,10 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({
     call: (...args: unknown[]) => h.call(...args),
+    onReady: (callback: () => void) => {
+      h.readyCallbacks.add(callback)
+      return () => h.readyCallbacks.delete(callback)
+    },
   }),
 }))
 // The real stores pull in the whole workspace; the opener only reads these.
@@ -94,7 +99,7 @@ beforeEach(() => {
     expired: false,
   })
   assign = vi.spyOn(appNavigation, "assign").mockImplementation(() => {})
-  useWorkbenchRouteStore.setState({ route: null })
+  useWorkbenchRouteStore.setState({ route: null, openConversations: null })
   useTabStore.setState({ tabsHydrated: false })
   useAppWorkspaceStore.setState({ foldersHydrated: false, folders: [] })
   window.history.replaceState({}, "", "/workspace")
@@ -117,6 +122,22 @@ describe("openConversationFromShell", () => {
     expect(h.openTab).toHaveBeenCalledWith(3, 42, "claude_code", true)
     expect(h.addFolderToWorkspaceById).not.toHaveBeenCalled()
     expect(assign).not.toHaveBeenCalled()
+  })
+
+  it("brings the conversations to the front even for the active tab", async () => {
+    workspaceReady()
+    const openConversations = vi.fn()
+    // The tab is already active behind the assistants view: activating it
+    // again changes nothing the route follows.
+    useWorkbenchRouteStore.setState({
+      route: "personalAgent",
+      openConversations,
+    })
+
+    await openConversationFromShell(42)
+
+    expect(openConversations).toHaveBeenCalledTimes(1)
+    expect(h.openTab).toHaveBeenCalledWith(3, 42, "claude_code", true)
   })
 
   it("waits for the workspace to come up on a cold start", async () => {
@@ -213,6 +234,34 @@ describe("useRelayShellBridge", () => {
 
     await vi.waitFor(() => expect(relayPushHandles("turn_complete")).toBe(true))
     expect(h.call).toHaveBeenCalledWith("push_get_status")
+  })
+
+  it("leaves pushed events to the push until a read succeeds, retrying when the transport is ready", async () => {
+    enterRelayShell(new FakeShellLink())
+    h.call.mockRejectedValueOnce(new Error("offline"))
+
+    const { unmount } = renderHook(() => useRelayShellBridge())
+    await vi.waitFor(() => expect(h.call).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Unknown: a device that takes push must not alert twice.
+    expect(relayPushHandles("turn_complete")).toBe(true)
+
+    h.call.mockResolvedValueOnce({
+      subscribed: false,
+      events: [],
+      hideContent: false,
+      lastOkAt: null,
+      lastError: null,
+      expired: false,
+    })
+    for (const callback of h.readyCallbacks) callback()
+    await vi.waitFor(() =>
+      expect(relayPushHandles("turn_complete")).toBe(false)
+    )
+    expect(h.call).toHaveBeenCalledTimes(2)
+
+    unmount()
+    expect(h.readyCallbacks.size).toBe(0)
   })
 
   it("stops listening when unmounted", async () => {

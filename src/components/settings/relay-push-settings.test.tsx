@@ -20,6 +20,7 @@ vi.mock("sonner", () => ({
 import enMessages from "@/i18n/messages/en.json"
 import type { PushStatus, PushTestResult } from "@/lib/relay/push-api"
 import { resetRelayPushStateForTests } from "@/lib/relay/push-state"
+import { base64UrlDecode } from "@/lib/relay/push-subscription"
 import {
   FAKE_ENDPOINT,
   installFakePush,
@@ -297,6 +298,8 @@ describe("RelayPushSettingsSection", () => {
       expired: true,
       lastError: { message: "410", at },
     }
+    // The browser still holds the dead subscription under the same key.
+    const dead = push.seed(base64UrlDecode(VAPID_KEY))
     renderSection()
 
     expect(
@@ -315,5 +318,7 @@ describe("RelayPushSettingsSection", () => {
       "push_subscribe",
       expect.objectContaining({ events: ALL_EVENTS })
     )
+    expect(dead.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(push.current()).not.toBe(dead)
   })
 })

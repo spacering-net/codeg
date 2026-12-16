@@ -636,9 +636,10 @@ SpaceRing does not run.
 2. Wait at least 6 hours: each online Host notices the new list at its next
    token refresh (about every 5 hours) and moves off the node by itself. In
    a hurry, go straight to step 3.
-3. Stop it (`docker compose … stop`), which drains: the Hosts still on it
-   move to their next node at once, their open tunnels stay 30 seconds, and
-   devices resume on the new node without pairing again.
+3. Stop the relay alone (`docker compose … stop codeg-relay`, not Caddy,
+   which has to keep passing the drain through), which drains: the Hosts
+   still on it move to their next node at once, their open tunnels stay 30
+   seconds, and devices resume on the new node without pairing again.
 4. Delete its own DNS record.
 
 **Retiring a region**
@@ -712,14 +713,16 @@ that Codeg ignore every production list until production's `rev` passed it.
 
 ### Drain on SIGTERM
 
-`docker compose stop` / `up -d` with a new image sends `SIGTERM`. The relay
-sends `drain {graceMs: 30000}` to every Host, closes new device connections
-with 4503, keeps spliced tunnels for 30 seconds, then exits. Hosts move to
-the next node of their region right away (they skip the draining node for at
-least 2 minutes), and devices resume there. In a region with a single node,
-Hosts and devices reconnect once the new container is up (a few seconds).
-Keep `stop_grace_period` above 30 seconds, or Docker kills the relay
-mid-drain.
+`docker compose stop codeg-relay` / `up -d` with a new image sends `SIGTERM`.
+The relay sends `drain {graceMs: 30000}` to every Host, closes new device
+connections with 4503, keeps spliced tunnels for 30 seconds, then exits.
+Hosts move to the next node of their region right away (they skip the
+draining node for at least 2 minutes), and devices resume there. In a region
+with a single node, Hosts wait out those 2 minutes before they dial the node
+again, so devices there are offline for about 2 minutes. Stop the relay
+alone: a plain `docker compose stop` stops Caddy first, which cuts the
+tunnels and may cut the `drain` before it reaches the Hosts. Keep
+`stop_grace_period` above 30 seconds, or Docker kills the relay mid-drain.
 
 ### Monitoring
 

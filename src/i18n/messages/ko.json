@@ -4947,12 +4947,12 @@
         "save": "저장"
       },
       "removeDevice": {
-        "title": "'{name}'을(를) 제거할까요?",
+        "title": "“{name}”을(를) 제거할까요?",
         "description": "즉시 연결이 끊기며, 다시 들어오려면 QR 코드로 다시 페어링해야 합니다.",
         "confirm": "제거"
       },
       "removeRelay": {
-        "title": "릴레이 '{name}'을(를) 삭제할까요?",
+        "title": "릴레이 “{name}”을(를) 삭제할까요?",
         "description": "기기가 더 이상 이 릴레이로 연결하지 않습니다. 다른 릴레이를 쓸 수 있는 기기는 계속 작동합니다.",
         "confirm": "삭제"
       },
@@ -4962,7 +4962,7 @@
         "body": "이전 토큰은 즉시 무효가 되며, 이후 기기를 추가할 때는 새 토큰을 사용합니다. 이미 추가된 기기에는 영향이 없습니다. 특정 기기를 차단하려면 '기기'에서 제거하세요."
       },
       "removeDirectDevice": {
-        "title": "'{name}'을(를) 제거할까요?",
+        "title": "“{name}”을(를) 제거할까요?",
         "description": "즉시 연결이 끊기며, 다시 들어오려면 액세스 토큰을 다시 입력해야 합니다.",
         "confirm": "제거"
       },
@@ -7804,9 +7804,9 @@
     "reopenItem": "다시 열기",
     "reopenItemHint": "원격 저장소에서 #{number} 다시 열기",
     "closeConfirmTitle": "이 항목을 닫을까요?",
-    "closeConfirmBody": "'{title}'이(가) 원격 저장소에서 닫힙니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다. 나중에 여기서 다시 열 수 있습니다.",
+    "closeConfirmBody": "“{title}”이(가) 원격 저장소에서 닫힙니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다. 나중에 여기서 다시 열 수 있습니다.",
     "reopenConfirmTitle": "이 항목을 다시 열까요?",
-    "reopenConfirmBody": "'{title}'이(가) 원격 저장소에서 다시 열립니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
+    "reopenConfirmBody": "“{title}”이(가) 원격 저장소에서 다시 열립니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
     "stateChanging": "처리 중…",
     "changeRefresh": "변경 상세 새로 고침",
     "mergesInto": "병합 대상",
@@ -7837,7 +7837,7 @@
     "mergeBlockedDraft": "초안입니다. 병합하기 전에 검토 가능 상태로 표시하세요.",
     "mergeBlockedConflicts": "먼저 대상 브랜치와의 충돌을 해결하세요.",
     "mergeConfirmTitle": "이 변경을 병합할까요?",
-    "mergeConfirmBody": "'{title}'이(가) 원격 저장소에서 {base}(으)로 병합됩니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
+    "mergeConfirmBody": "“{title}”이(가) 원격 저장소에서 {base}(으)로 병합됩니다. 이를 지켜보는 모든 사람에게 변경 사항이 보입니다.",
     "merging": "병합 중…",
     "mergeDone": "병합됨",
     "filesChanged": "파일 {count}개",

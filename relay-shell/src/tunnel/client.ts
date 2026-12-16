@@ -47,9 +47,10 @@ import {
 } from "../proto/wire.ts"
 import {
   getDeviceKey,
-  saveHost,
+  saveHostReplacing,
   updateHostName,
   type HostRecord,
+  type PairingRef,
 } from "../store/devices.ts"
 import { currentUserAgent } from "../store/meta.ts"
 import {
@@ -149,6 +150,20 @@ export interface PairOptions {
   onSas: (sas: string) => void
   signal?: AbortSignal
   onPhase?: (phase: TunnelPhase) => void
+  /**
+   * The stored pairing with another computer that the new one may replace
+   * (the user agreed). Any other computer's pairing stored by then (another
+   * tab paired meanwhile) is only replaced after `confirmReplace`.
+   */
+  replaces?: PairingRef | null
+  /**
+   * Asks whether to replace `stored`, another computer's pairing that
+   * appeared while this one was approved. Without it, or on false, the
+   * pairing fails and `stored` stays.
+   */
+  confirmReplace?: (stored: HostRecord) => Promise<boolean>
+  /** The new pairing was stored over another computer's `previous`. */
+  onReplaced?: (previous: HostRecord) => void
 }
 
 export interface ResumeOptions {
@@ -622,7 +637,28 @@ export async function pair(
       relays: decision.relays.length > 0 ? decision.relays : payload.relays,
       pairedAt: Date.now(),
     }
-    await saveHost(record)
+    let replaces = opts.replaces ?? null
+    for (;;) {
+      const { stored, previous } = await saveHostReplacing(record, replaces)
+      if (stored) {
+        if (previous && previous.hostId !== record.hostId) {
+          try {
+            opts.onReplaced?.(previous)
+          } catch (e) {
+            console.error("[relay-shell] onReplaced failed", e)
+          }
+        }
+        break
+      }
+      const confirmed = previous
+        ? ((await opts.confirmReplace?.(previous)) ?? false)
+        : false
+      if (signal?.aborted) throw abortReason(signal)
+      if (!confirmed) {
+        throw new PairingError("denied", "another pairing is stored here")
+      }
+      replaces = previous
+    }
 
     const ready = await tunnel.nextControl(clientTimings.readyTimeoutMs)
     if (ready.t !== "ready") throw unexpected(ready)

@@ -13,7 +13,7 @@ use codeg_relay_proto::{
     close, feature, reason, AccessKey, Ctrl, DeviceEntry, HostIdentity, Limits, Region,
     DEVICE_RELAYS_MAX,
 };
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -1048,7 +1048,7 @@ async fn a_device_seen_again_moves_up_on_the_relays_it_now_fits() {
 
     // The tablet connects through the larger relay: now the most recent
     // device, it takes the smaller relay's only place.
-    assert!(h.runtime.touch_device(tablet.id, &big).await);
+    assert!(h.runtime.touch_device(tablet.id, &big).await.unwrap());
     assert_eq!(small_link.last_sync(), Some(vec![tablet.tag.clone()]));
     assert_eq!(
         big_link.sync_count(),
@@ -1071,7 +1071,7 @@ async fn a_device_seen_again_moves_up_on_the_relays_it_now_fits() {
 
     // Seen again, still first: no relay has anything new to hear.
     let small_syncs = small_link.sync_count();
-    assert!(h.runtime.touch_device(tablet.id, &big).await);
+    assert!(h.runtime.touch_device(tablet.id, &big).await.unwrap());
     assert_eq!(small_link.sync_count(), small_syncs);
     assert_eq!(big_link.sync_count(), big_syncs);
 }
@@ -1103,8 +1103,21 @@ async fn a_device_list_read_first_still_tells_the_relays_what_changed() {
     assert_eq!(small_link.last_sync(), Some(vec![tablet.tag.clone()]));
 
     let syncs = small_link.sync_count();
-    assert!(h.runtime.touch_device(tablet.id, &small).await);
+    assert!(h.runtime.touch_device(tablet.id, &small).await.unwrap());
     assert_eq!(small_link.sync_count(), syncs, "nothing new to hear");
+}
+
+#[tokio::test]
+async fn a_connection_that_cannot_be_recorded_is_an_error_not_a_removal() {
+    let h = harness().await;
+    let phone = h.add_device("Phone").await;
+    h.db.execute_raw(Statement::from_string(
+        DbBackend::Sqlite,
+        "DROP TABLE relay_device".to_owned(),
+    ))
+    .await
+    .unwrap();
+    assert!(h.runtime.touch_device(phone.id, "own-1").await.is_err());
 }
 
 #[tokio::test]
@@ -1140,7 +1153,7 @@ async fn removing_a_device_ends_its_tunnels() {
     let link = h.links.latest(&id);
     assert_eq!(link.last_sync(), Some(vec![tablet.tag.clone()]));
     // A resume that looked the device up before it went is refused.
-    assert!(!h.runtime.touch_device(phone.id, &id).await);
+    assert!(!h.runtime.touch_device(phone.id, &id).await.unwrap());
 
     // A tunnel closed meanwhile never becomes ready.
     h.runtime.unregister_tunnel(t2);
@@ -1863,6 +1876,67 @@ async fn a_node_gone_from_the_config_is_left_and_its_tunnels_close() {
 }
 
 #[tokio::test]
+async fn a_node_at_a_new_address_is_left_for_it_and_a_new_weight_changes_nothing() {
+    let h = harness().await;
+    let first = h.srn_online("cn").await;
+    let order = h.node_order("cn");
+    let device = h.add_device("Phone").await;
+    let (_, tunnel) = h.ready_tunnel(SRN_LINK_ID, device.id);
+    let current = order[0].id.clone();
+
+    h.regions.set(revised(&h.regions.current(), |regions| {
+        for node in &mut regions[0].nodes {
+            if node.id == current {
+                node.weight = 5;
+            }
+        }
+    }));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!first.stopped());
+    assert_eq!(h.links.count(SRN_LINK_ID), 1);
+
+    let moved = "https://moved.nodes.spacering.net";
+    h.regions.set(revised(&h.regions.current(), |regions| {
+        for node in &mut regions[0].nodes {
+            if node.id == current {
+                node.url = moved.to_string();
+            }
+        }
+    }));
+    wait_until("the node at its new address", || {
+        h.links.count(SRN_LINK_ID) == 2
+    })
+    .await;
+    assert!(first.stopped());
+    assert_eq!(h.links.latest(SRN_LINK_ID).origin, moved);
+    assert_eq!(
+        tunnel.closed(),
+        Some((close::GOING_AWAY, reason::SHUTDOWN.to_string()))
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_failed_is_back_in_the_running_once_another_was_online() {
+    let h = harness_with(QUICK, test_regions()).await;
+    h.srn_on("jp").await;
+    let order = h.node_order("jp");
+    // The first node never comes online; the second does.
+    wait_until("the second node", || h.links.count(SRN_LINK_ID) == 2).await;
+    let second = h.links.latest(SRN_LINK_ID);
+    assert_eq!(second.origin, order[1].url);
+    second.online(3, true);
+    wait_until("online", || {
+        h.link_state(SRN_LINK_ID) == RelayLinkState::Online
+    })
+    .await;
+
+    // The second drains: the first is tried at once, not after the drain.
+    second.send(LinkState::Draining { grace_ms: 0 });
+    wait_until("the first node again", || h.links.count(SRN_LINK_ID) == 3).await;
+    assert_eq!(h.links.latest(SRN_LINK_ID).origin, order[0].url);
+}
+
+#[tokio::test]
 async fn the_next_node_is_dialed_only_once_the_old_link_has_ended() {
     let h = harness().await;
     h.links.hold.store(true, Ordering::SeqCst);
@@ -1911,7 +1985,10 @@ async fn switching_regions_connects_the_new_one_before_leaving_the_old() {
         h.region_status().selected.as_deref() == Some("jp")
     })
     .await;
-    assert!(cn.stopped());
+    // The old region's link stays a moment: logging it out first would let
+    // the relay drop its tunnels before they pass the new list on.
+    assert!(!cn.stopped());
+    wait_until("the old region's link stopped", || cn.stopped()).await;
     let region = h.region_status();
     assert_eq!(region.switching, None);
     let last = region.last_switch.expect("a switch result");
@@ -2007,7 +2084,7 @@ async fn the_last_region_chosen_wins() {
         h.region_status().selected.as_deref() == Some("kr")
     })
     .await;
-    assert!(cn.stopped());
+    wait_until("the old region's link stopped", || cn.stopped()).await;
     let last = h.region_status().last_switch.unwrap();
     assert_eq!((last.from.as_deref(), last.ok), (Some("cn"), true));
 }

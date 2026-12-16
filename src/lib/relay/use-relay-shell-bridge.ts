@@ -11,6 +11,8 @@
 
 import { useEffect } from "react"
 
+import { onTransportReady } from "@/lib/platform"
+
 import { connectRelayShell, isRelayEmbedded } from "./embedded"
 import { openConversationFromShell } from "./open-conversation"
 import { refreshRelayPushStatus } from "./push-api"
@@ -22,6 +24,9 @@ export function useRelayShellBridge(): void {
     let stop: (() => void) | undefined
 
     void refreshRelayPushStatus()
+    // Read again whenever the link to the Host is back: a start-up read that
+    // failed leaves the status unknown, and it may have changed meanwhile.
+    const offReady = onTransportReady(() => void refreshRelayPushStatus())
     connectRelayShell()
       .then((link) => {
         if (cancelled) return
@@ -38,6 +43,7 @@ export function useRelayShellBridge(): void {
 
     return () => {
       cancelled = true
+      offReady?.()
       stop?.()
     }
   }, [])

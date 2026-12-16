@@ -180,6 +180,11 @@ export class WebTransport implements Transport {
   // reconnect would still race the broadcaster's `receiver_count == 0`
   // guard. Awaiting this directly before such HTTP calls closes that gap.
   async waitForReady(): Promise<void> {
+    // The socket opens only once a device token exchange settles
+    // (`connectWs`), which can take longer than the bound itself: the clock
+    // starts after it.
+    const exchange = pendingDeviceTokenExchange()
+    if (exchange) await exchange
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     const timeoutPromise = new Promise<"timeout">((resolve) => {
       timeoutId = setTimeout(() => resolve("timeout"), READY_TIMEOUT_MS)

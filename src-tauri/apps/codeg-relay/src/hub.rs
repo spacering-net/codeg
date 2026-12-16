@@ -51,12 +51,6 @@ pub(crate) async fn killed(kill: &mut KillRx) -> u16 {
     }
 }
 
-fn fire_all(kills: &[KillTx], code: u16) {
-    for kill in kills {
-        kill.send_replace(Some(code));
-    }
-}
-
 /// Two continuation key hashes match only when both logins sent one.
 fn same_cont(a: Option<&[u8; 32]>, b: Option<&[u8; 32]>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if ct_eq(a, b))
@@ -71,10 +65,9 @@ struct ArmedGate {
 struct HostSlot {
     session: u64,
     ctl: mpsc::UnboundedSender<CtlCmd>,
+    /// Carried over from the earlier session when this one adopted its
+    /// spliced connections, so they end with this session.
     kill: KillTx,
-    /// Kill switches of earlier sessions whose spliced connections this
-    /// session adopted: they now end with this session.
-    adopted: Vec<KillTx>,
     limits: Limits,
     sub: Option<String>,
     /// SHA-256 of the login's continuation key.
@@ -98,7 +91,7 @@ struct Kept {
     session: u64,
     cont: [u8; 32],
     active: HashSet<String>,
-    kills: Vec<KillTx>,
+    kill: KillTx,
     bucket: Arc<TokenBucket>,
     until: Instant,
 }
@@ -106,7 +99,7 @@ struct Kept {
 /// What a new session takes over from an earlier one of the same link.
 struct Adopted {
     active: HashSet<String>,
-    kills: Vec<KillTx>,
+    kill: KillTx,
     bucket: Arc<TokenBucket>,
 }
 
@@ -220,7 +213,6 @@ impl HubInner {
         let HostSlot {
             session,
             kill,
-            adopted,
             cont,
             pending,
             active,
@@ -231,11 +223,10 @@ impl HubInner {
             // Dropping the sender wakes the waiting Device, which closes.
             self.pending.remove(conn_id);
         }
-        let kills: Vec<KillTx> = std::iter::once(kill).chain(adopted).collect();
         if !active.is_empty() {
             match end {
                 SessionEnd::Drain => {
-                    self.lingering.extend(kills);
+                    self.lingering.push(kill);
                     return None;
                 }
                 // Without a continuation key no login could adopt them.
@@ -245,12 +236,12 @@ impl HubInner {
                             session,
                             cont,
                             active,
-                            kills,
+                            kill,
                             bucket,
                             until,
                         };
                         if let Some(old) = self.kept.insert(host_id.to_owned(), kept) {
-                            fire_all(&old.kills, close::GOING_AWAY);
+                            old.kill.send_replace(Some(close::GOING_AWAY));
                         }
                         return Some(until);
                     }
@@ -258,7 +249,7 @@ impl HubInner {
                 SessionEnd::Close => {}
             }
         }
-        fire_all(&kills, close::GOING_AWAY);
+        kill.send_replace(Some(close::GOING_AWAY));
         None
     }
 
@@ -270,7 +261,7 @@ impl HubInner {
         }
         Adopted {
             active: slot.active,
-            kills: std::iter::once(slot.kill).chain(slot.adopted).collect(),
+            kill: slot.kill,
             bucket: slot.bucket,
         }
     }
@@ -335,35 +326,34 @@ impl Hub {
             if adopted.is_none() && now < kept.until && same_link {
                 adopted = Some(Adopted {
                     active: kept.active,
-                    kills: kept.kills,
+                    kill: kept.kill,
                     bucket: kept.bucket,
                 });
             } else {
-                fire_all(&kept.kills, close::GOING_AWAY);
+                kept.kill.send_replace(Some(close::GOING_AWAY));
             }
         }
-        // Adopted connections count against the new session's limits and
-        // keep pacing through the bucket their splices already hold.
-        let (active, adopted_kills, bucket) = match adopted {
+        // Adopted connections count against the new session's limits, keep
+        // pacing through the bucket their splices already hold and keep
+        // listening on the kill switch they already subscribed to.
+        let (active, kill, bucket) = match adopted {
             Some(adopted) => {
                 adopted.bucket.set_rate(new.limits.bps);
-                (adopted.active, adopted.kills, adopted.bucket)
+                (adopted.active, adopted.kill, adopted.bucket)
             }
             None => (
                 HashSet::new(),
-                Vec::new(),
+                watch::channel(None).0,
                 Arc::new(TokenBucket::new(new.limits.bps, now)),
             ),
         };
         let adopted_count = active.len();
-        let (kill, _) = watch::channel(None);
         inner.hosts.insert(
             host_id.to_owned(),
             HostSlot {
                 session,
                 ctl: new.ctl,
                 kill,
-                adopted: adopted_kills,
                 limits: new.limits,
                 sub: new.sub,
                 cont: new.cont,
@@ -410,7 +400,7 @@ impl Hub {
             .is_some_and(|kept| kept.session == session)
         {
             if let Some(kept) = inner.kept.remove(host_id) {
-                fire_all(&kept.kills, close::GOING_AWAY);
+                kept.kill.send_replace(Some(close::GOING_AWAY));
             }
         }
     }
@@ -657,7 +647,7 @@ impl Hub {
             .is_some_and(|kept| kept.active.remove(conn_id) && kept.active.is_empty());
         if kept_empty {
             // Nothing left to adopt; no live connection holds its kill
-            // switches any more.
+            // switch any more.
             inner.kept.remove(host_id);
         }
         // Connection ids are random and unique, so whichever slot holds the
@@ -695,12 +685,12 @@ impl Hub {
                 )),
             });
             slot.kill.send_replace(Some(close::DRAINING));
-            fire_all(&slot.adopted, close::DRAINING);
         }
-        fire_all(&inner.lingering, close::DRAINING);
-        inner.lingering.clear();
+        for kill in inner.lingering.drain(..) {
+            kill.send_replace(Some(close::DRAINING));
+        }
         for (_, kept) in inner.kept.drain() {
-            fire_all(&kept.kills, close::DRAINING);
+            kept.kill.send_replace(Some(close::DRAINING));
         }
     }
 
@@ -719,7 +709,7 @@ impl Hub {
             inner.retire(&host_id, slot, SessionEnd::Close);
         }
         for (_, kept) in inner.kept.drain() {
-            fire_all(&kept.kills, close::GOING_AWAY);
+            kept.kill.send_replace(Some(close::GOING_AWAY));
         }
     }
 
@@ -1264,6 +1254,31 @@ mod tests {
         let (third, _rx3) = register_cont(&hub, limits(4, 4), Some([6u8; 32]));
         assert!(third.replaced);
         assert_eq!(third.adopted, 0);
+        assert_eq!(fired(&kept), Some(close::GOING_AWAY));
+    }
+
+    #[test]
+    fn repeated_takeovers_reuse_one_kill_switch() {
+        let hub = Hub::default();
+        let cont = Some([5u8; 32]);
+        let (first, mut rx) = register_cont(&hub, limits(4, 4), cont);
+        let kept = splice_one(&hub, first.session, &mut rx);
+        let mut session = first.session;
+        // Alternate grace re-logins and live replacements.
+        for round in 0..20 {
+            if round % 2 == 0 {
+                hub.end_session(HOST, session, grace());
+            }
+            let (next, _rx) = register_cont(&hub, limits(4, 4), cont);
+            assert_eq!(next.adopted, 1);
+            session = next.session;
+            // The adopting session holds the very channel the connection
+            // listens on, not one more switch per reconnect.
+            let inner = hub.lock();
+            assert!(inner.hosts[HOST].kill.subscribe().same_channel(&kept.kill));
+        }
+        assert_eq!(fired(&kept), None);
+        hub.end_session(HOST, session, SessionEnd::Close);
         assert_eq!(fired(&kept), Some(close::GOING_AWAY));
     }
 

@@ -1516,6 +1516,17 @@ impl AccountService {
         self.lock().session().map(|session| session.user.srn)
     }
 
+    /// The signed-in account's SRN number and the account generation it is
+    /// signed in under: signing out and back in to the same account gives
+    /// another generation, so work begun for one sign-in can tell it apart
+    /// from a later one.
+    pub fn current_sign_in(&self) -> Option<(u64, u64)> {
+        let inner = self.lock();
+        inner
+            .session()
+            .map(|session| (session.user.srn, inner.account_generation))
+    }
+
     /// Whether the sign-in includes `relay:host`. Signed in without it (a
     /// sign-in from before the relay), signing in again grants it.
     pub fn relay_scope_granted(&self) -> bool {

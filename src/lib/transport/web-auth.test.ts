@@ -371,6 +371,37 @@ describe("device token exchange", () => {
     expect(localStorage.getItem("codeg_token_exchange")).toBeNull()
   })
 
+  it("waits on a fresh marker however long a tab has waited already", async () => {
+    vi.useFakeTimers()
+    try {
+      // Left by a tab that closed mid-exchange: it stops counting just before
+      // either tab has waited the marker's lifetime.
+      localStorage.setItem("codeg_token_exchange", `${Date.now() - 1_000}:x`)
+      localStorage.setItem("codeg_token", "shared")
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) =>
+            setTimeout(() => resolve(registered("cdt_device")), 5_000)
+          )
+      )
+      vi.stubGlobal("fetch", fetchMock)
+      const tabA = await anotherTab()
+      const tabB = await anotherTab()
+
+      const both = Promise.all([
+        tabA.ensureDeviceToken(),
+        tabB.ensureDeviceToken(),
+      ])
+      await vi.advanceTimersByTimeAsync(30_000)
+      await both
+
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(localStorage.getItem("codeg_token")).toBe("cdt_device")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("signs in with the access token and keeps the device token", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(registered("cdt_new")))
     await signInWithAccessToken("shared")
