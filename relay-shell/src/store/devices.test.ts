@@ -9,6 +9,7 @@ import {
   loadHost,
   resetDeviceKeyCache,
   saveHost,
+  updateHostName,
   updateHostRelays,
   type HostRecord,
 } from "./devices.ts"
@@ -63,6 +64,37 @@ describe("host record", () => {
     expect((await loadHost())?.relays).toEqual(RECORD.relays)
     await updateHostRelays(RECORD.hostId, relays)
     expect(await loadHost()).toEqual({ ...RECORD, relays })
+  })
+
+  it("forgets a given pairing only while it is the stored one", async () => {
+    const repaired = { ...RECORD, tag: "tag-2" }
+    await saveHost(repaired)
+    // A tab still holding the old pairing forgets it late.
+    await forgetHost({ hostId: RECORD.hostId, tag: RECORD.tag })
+    expect(await loadHost()).toEqual(repaired)
+    await forgetHost({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", tag: "tag-2" })
+    expect(await loadHost()).toEqual(repaired)
+    await forgetHost({ hostId: RECORD.hostId, tag: "tag-2" })
+    expect(await loadHost()).toBeNull()
+  })
+})
+
+describe("host name update", () => {
+  it("renames the pairing it was read from", async () => {
+    await saveHost(RECORD)
+    await updateHostName(RECORD.hostId, RECORD.tag, "Studio 2")
+    expect((await loadHost())?.hostName).toBe("Studio 2")
+  })
+
+  it("leaves a newer pairing or a forgotten Host alone", async () => {
+    const repaired = { ...RECORD, tag: "tag-2", hostName: "Studio" }
+    await saveHost(repaired)
+    // A tab that resumed the old pairing reports a rename late.
+    await updateHostName(RECORD.hostId, RECORD.tag, "Old name")
+    expect(await loadHost()).toEqual(repaired)
+    await forgetHost()
+    await updateHostName(RECORD.hostId, "tag-2", "Gone")
+    expect(await loadHost()).toBeNull()
   })
 })
 

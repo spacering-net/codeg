@@ -9,7 +9,9 @@
  *   for one device and five minutes; the backend arms a fresh one after a
  *   scan or on expiry (and announces it), which replaces the code here. If
  *   none comes, the expired code offers to make a new one. Closing the
- *   dialog withdraws the secret.
+ *   dialog withdraws the secret, unless another window has armed its own
+ *   since (there is one armed secret for the whole computer); a dialog whose
+ *   secret was withdrawn elsewhere arms a new one.
  * - Direct access: the address as a QR code, and the access token every
  *   direct-access browser shares.
  *
@@ -44,6 +46,7 @@ import { getWebServerStatus, type WebServerInfo } from "@/lib/api"
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import {
   cancelRelayPairing,
+  getRelayStatus,
   setRelayEnabled,
   startRelayPairing,
 } from "@/lib/remote-access/api"
@@ -202,6 +205,57 @@ interface Armed {
   pairing: RelayPairing
   /** `pairing.expiresAt` on this window's clock. */
   deadline: number
+  /** The backend's status has been seen holding `pairing`. */
+  confirmed: boolean
+}
+
+function samePairing(a: RelayPairing, b: RelayPairing): boolean {
+  return a.link === b.link && a.expiresAt === b.expiresAt
+}
+
+/**
+ * `armed` as the backend's live pairing has it now. A newer secret (armed
+ * after a scan, on expiry, or by another window) takes over, its deadline
+ * moved onto this clock by the offset learned from ours. Once the status
+ * has shown ours, its disappearance (or an older one in its place) means it
+ * was withdrawn: `null`. Before that, the status has just not caught up.
+ */
+function followLive(armed: Armed, live: RelayPairing | null): Armed | null {
+  if (live && samePairing(live, armed.pairing)) {
+    return armed.confirmed ? armed : { ...armed, confirmed: true }
+  }
+  if (live && live.expiresAt > armed.pairing.expiresAt) {
+    return {
+      pairing: live,
+      deadline: live.expiresAt + (armed.deadline - armed.pairing.expiresAt),
+      confirmed: true,
+    }
+  }
+  return armed.confirmed ? null : armed
+}
+
+/**
+ * Withdraws the armed pairing if it is still `mine` — another window may
+ * have armed its own since, which stays. With none showing, the backend may
+ * still hold ours waiting for a relay; that goes too. Nothing goes once
+ * `superseded` says this dialog has started arming again (its new secret
+ * replaces the old one anyway).
+ */
+async function withdrawIfMine(
+  mine: RelayPairing | null,
+  superseded: () => boolean
+): Promise<void> {
+  // Nothing shown yet: an arming still in flight withdraws itself when its
+  // answer lands (see `arm`).
+  if (!mine) return
+  try {
+    const current = (await getRelayStatus()).pairing
+    if (current && !samePairing(current, mine)) return
+    if (superseded()) return
+    await cancelRelayPairing()
+  } catch {
+    // Left armed; it expires on its own.
+  }
 }
 
 function RelayTab({
@@ -217,9 +271,13 @@ function RelayTab({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [via, setVia] = useState("")
+  /** Bumped each time the backend withdraws the pairing shown here. */
+  const [withdrawals, setWithdrawals] = useState(0)
   /** The arming session of the current open stretch; dropped answers from
    *  an earlier one land nowhere. */
   const sessionRef = useRef({ alive: false })
+  /** The pairing shown, for withdrawing it on close. */
+  const shownRef = useRef<RelayPairing | null>(null)
 
   // Answers land in `.then` callbacks, never synchronously: the effect below
   // arms on open.
@@ -227,9 +285,14 @@ function RelayTab({
     (session: { alive: boolean }): Promise<void> =>
       startRelayPairing().then(
         (pairing) => {
-          if (!session.alive) return
+          if (!session.alive) {
+            // Armed after the dialog closed: withdraw it, unless another
+            // window has armed its own since.
+            void withdrawIfMine(pairing, () => sessionRef.current !== session)
+            return
+          }
           const deadline = toLocalDeadline(pairing.expiresAt, Date.now())
-          setArmed({ pairing, deadline })
+          setArmed({ pairing, deadline, confirmed: false })
           setError(null)
         },
         (e: unknown) => {
@@ -256,21 +319,39 @@ function RelayTab({
     void arm(session)
     return () => {
       session.alive = false
-      cancelRelayPairing().catch(() => {})
+      void withdrawIfMine(
+        shownRef.current,
+        () => sessionRef.current !== session
+      )
     }
   }, [canPair, arm])
 
-  // A secret the backend armed after ours (after a scan, or on expiry)
-  // replaces it. Its deadline is moved onto this clock by the offset learned
-  // from ours.
+  // Follow the backend's live pairing (see `followLive`).
   const live = status?.pairing ?? null
-  let pairing = armed?.pairing ?? null
-  let deadline = armed?.deadline ?? null
-  if (armed && live && live.expiresAt > armed.pairing.expiresAt) {
-    pairing = live
-    deadline = live.expiresAt + (armed.deadline - armed.pairing.expiresAt)
+  const followed = armed ? followLive(armed, live) : null
+  if (followed !== armed) {
+    setArmed(followed)
+    if (followed === null) {
+      setVia("")
+      setWithdrawals((n) => n + 1)
+    }
   }
-  const secondsLeft = useSecondsLeft(deadline)
+
+  const armRef = useRef(arm)
+  useEffect(() => {
+    shownRef.current = followed?.pairing ?? null
+    armRef.current = arm
+  })
+
+  // Withdrawn elsewhere (another window's dialog closed): arm a new one.
+  useEffect(() => {
+    const session = sessionRef.current
+    if (withdrawals === 0 || !session.alive) return
+    void armRef.current(session)
+  }, [withdrawals])
+
+  const pairing = followed?.pairing ?? null
+  const secondsLeft = useSecondsLeft(followed?.deadline ?? null)
   const expired = pairing !== null && secondsLeft === 0
 
   const regenerate = async () => {

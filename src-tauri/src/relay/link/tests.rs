@@ -7,7 +7,7 @@ use codeg_relay_proto::{
 };
 use tokio::sync::mpsc;
 
-use super::control::{CredKind, DialFailure, Fail, Retry};
+use super::control::{CredKind, DialFailure, Fail, Retry, REPLACED_MESSAGE};
 use super::fake_relay::{closed_origin, not_found_server, v1_body, Auth, FakeRelay, Seen};
 use super::probe::parse_info;
 use super::*;
@@ -148,6 +148,25 @@ async fn reconnects_after_the_relay_closes() {
         relay.wait_seen(|seen| *seen == Seen::Closed).await,
         Seen::Closed
     );
+}
+
+#[tokio::test]
+async fn a_replaced_link_stops() {
+    let key = new_key();
+    let relay = FakeRelay::start(Auth::AccessKey(key.clone())).await;
+    let (link, mut events) = spawn_link(&relay.origin, LinkCredential::AccessKey(key));
+    wait_state(&mut events, is_online).await;
+    relay.close(codeg_relay_proto::close::REPLACED);
+    let state = next_state(&mut events).await;
+    let LinkState::Error(error) = state else {
+        panic!("expected an error state, got {state:?}");
+    };
+    assert_eq!(error.code, error_code::OTHER);
+    assert_eq!(error.message, REPLACED_MESSAGE);
+    // Longer than the first backoff: no second login.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(relay.logins(), 1);
+    assert_eq!(link.state(), LinkState::Error(error));
 }
 
 #[tokio::test]
@@ -662,8 +681,15 @@ fn closes_read_as_link_errors() {
     assert_eq!((error.code, retry), (error_code::OTHER, Retry::Backoff));
     let (_, retry) = closed(Some(4503), None).for_link(CredKind::AccessKey, true);
     assert_eq!(retry, Retry::Immediate);
+    // Replaced by another login of the same identity: no fight over the
+    // relay's one control connection.
     let (error, retry) = closed(Some(4409), None).for_link(CredKind::AccessKey, true);
-    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Backoff));
+    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Stop));
+    assert_eq!(error.message, REPLACED_MESSAGE);
+    let (error, retry) = closed(Some(1000), Some("replaced")).for_link(CredKind::Srn, true);
+    assert_eq!((error.code, retry), (error_code::OTHER, Retry::Stop));
+    let (_, retry) = closed(Some(4400), Some("rate_limited")).for_link(CredKind::Srn, true);
+    assert_eq!(retry, Retry::Backoff);
     let (error, _) = closed(None, None).for_link(CredKind::AccessKey, true);
     assert_eq!(error.code, error_code::UNREACHABLE);
 }

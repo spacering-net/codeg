@@ -39,7 +39,12 @@ import {
   type DeviceHello,
   type Msg2,
 } from "../proto/wire.ts"
-import { getDeviceKey, saveHost, type HostRecord } from "../store/devices.ts"
+import {
+  getDeviceKey,
+  saveHost,
+  updateHostName,
+  type HostRecord,
+} from "../store/devices.ts"
 import { currentUserAgent } from "../store/meta.ts"
 import {
   abortReason,
@@ -493,7 +498,7 @@ export async function pair(
     tunnel.markReady(ready)
     if (ready.hostName !== "" && ready.hostName !== record.hostName) {
       record.hostName = ready.hostName
-      await saveHost(record)
+      await updateHostName(record.hostId, record.tag, ready.hostName)
     }
     opts.onPhase?.("ready")
     return { record, tunnel }
@@ -627,8 +632,8 @@ export async function resume(
   const tunnel = race.value
   if (tunnel.hostName !== "" && tunnel.hostName !== record.hostName) {
     // Best effort: a renamed Host shows its new name next time.
-    saveHost({ ...record, hostName: tunnel.hostName }).catch((e: unknown) =>
-      console.error("[relay-shell] saving the host failed", e)
+    updateHostName(record.hostId, record.tag, tunnel.hostName).catch(
+      (e: unknown) => console.error("[relay-shell] saving the host failed", e)
     )
   }
   opts.onPhase?.("ready")

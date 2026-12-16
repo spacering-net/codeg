@@ -13,8 +13,9 @@ pub struct Model {
     /// The name shown in the relay list.
     #[sea_orm(column_type = "Text")]
     pub name: String,
-    /// The relay's normalized origin (`https://relay.example.com`).
-    #[sea_orm(column_type = "Text")]
+    /// The relay's normalized origin (`https://relay.example.com`); a relay
+    /// is in the list once.
+    #[sea_orm(unique, column_type = "Text")]
     pub url: String,
     pub enabled: bool,
     /// Place in the relay list, ascending.

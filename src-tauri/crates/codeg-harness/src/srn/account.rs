@@ -1088,6 +1088,27 @@ impl AccountService {
             self.announce(&inner);
             (generation, before, web)
         };
+        // On a task of its own: the page's request going away (the browser
+        // closed, the connection dropped) must not stop the exchange and the
+        // keychain write halfway, with the flow left completing.
+        let this = Arc::clone(self);
+        tokio::spawn(async move { this.finish_web_sign_in(generation, before, code, web).await })
+            .await
+            .unwrap_or_else(|error| {
+                Err(Problem::Internal {
+                    detail: format!("the sign-in task did not finish: {error}"),
+                })
+            })
+    }
+
+    /// The rest of [`Self::complete_web_sign_in`], once its code was taken.
+    async fn finish_web_sign_in(
+        self: &Arc<Self>,
+        generation: u64,
+        before: u64,
+        code: AuthCode,
+        web: WebReturn,
+    ) -> Result<SrnAccountState, Problem> {
         // Once, whatever happens to the answer: a code presented again ends
         // the connection it opened.
         let exchanged = self
@@ -1535,14 +1556,26 @@ impl AccountService {
 
     /// What a relay request's answer means for the account: a 401 ends the
     /// sign-in here, as the online check's does; `insufficient_scope` says
-    /// the sign-in does not have the scope after all.
+    /// the sign-in does not have the scope after all. A success counts only
+    /// while the account is still the one the request was made for: signed
+    /// out (or signed in again) meanwhile, what it got is not this account's
+    /// to use.
     async fn relay_answer<T>(
         &self,
         generation: u64,
         answer: Result<T, SrnError>,
     ) -> Result<T, RelayApiError> {
         let error = match answer {
-            Ok(value) => return Ok(value),
+            Ok(value) => {
+                let inner = self.lock();
+                if inner.account_generation != generation || inner.session().is_none() {
+                    return Err(RelayApiError::SignedOut);
+                }
+                if !inner.fully_signed_in() {
+                    return Err(RelayApiError::InsufficientScope);
+                }
+                return Ok(value);
+            }
             Err(error) => RelayApiError::from_srn(error),
         };
         match error {

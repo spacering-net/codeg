@@ -388,6 +388,30 @@
         "expect": "bad_audience"
       },
       {
+        "name": "array-aud",
+        "claims": { "aud": ["codeg-relay"] },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "sub-leading-zero",
+        "claims": { "sub": "01234" },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "hid-not-host-id",
+        "claims": { "hid": "abcdefghijklmnopqrstuvwxyz" },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "valid-unknown-tier",
+        "claims": { "tier": "team" },
+        "now": 1797292900,
+        "expect": null
+      },
+      {
         "name": "wrong-iss",
         "claims": { "iss": "https://evil.example" },
         "now": 1797292900,

@@ -96,6 +96,13 @@ impl FakeLink {
         })
     }
 
+    fn sync_count(&self) -> usize {
+        self.calls()
+            .iter()
+            .filter(|call| matches!(call, Call::Sync(_)))
+            .count()
+    }
+
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
@@ -783,6 +790,59 @@ async fn each_relay_gets_the_most_recent_devices_it_admits() {
         link.last_sync().is_some_and(|tags| tags.len() == 2)
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_device_seen_again_moves_up_on_the_relays_it_now_fits() {
+    let h = harness().await;
+    let phone = h.add_device("Phone").await;
+    let tablet = h.add_device("Tablet").await;
+    relay_service::touch_relay_device(&h.db, phone.id, "own-1")
+        .await
+        .unwrap();
+    let (_, small) = h.add_endpoint("https://relay.one").await;
+    let (_, big) = h.add_endpoint("https://relay.two").await;
+    h.runtime.set_enabled(true).await.unwrap();
+    let small_link = h.links.latest(&small);
+    let big_link = h.links.latest(&big);
+    small_link.online(1, true);
+    big_link.online(2, true);
+    wait_until("both relays online", || {
+        h.link_state(&small) == RelayLinkState::Online
+            && h.link_state(&big) == RelayLinkState::Online
+    })
+    .await;
+    assert_eq!(small_link.last_sync(), Some(vec![phone.tag.clone()]));
+    let big_syncs = big_link.sync_count();
+
+    // The tablet connects through the larger relay: now the most recent
+    // device, it takes the smaller relay's only place.
+    h.runtime.touch_device(tablet.id, &big).await;
+    assert_eq!(small_link.last_sync(), Some(vec![tablet.tag.clone()]));
+    assert_eq!(
+        big_link.sync_count(),
+        big_syncs,
+        "the larger relay keeps both either way"
+    );
+    let devices = h.runtime.list_devices().await.unwrap();
+    let excluded = |id: i32| -> Vec<String> {
+        devices
+            .iter()
+            .find(|device| device.id == id)
+            .unwrap()
+            .excluded_from
+            .iter()
+            .map(|exclusion| exclusion.relay_id.clone())
+            .collect()
+    };
+    assert_eq!(excluded(phone.id), vec![small.clone()]);
+    assert!(excluded(tablet.id).is_empty());
+
+    // Seen again, still first: no relay has anything new to hear.
+    let small_syncs = small_link.sync_count();
+    h.runtime.touch_device(tablet.id, &big).await;
+    assert_eq!(small_link.sync_count(), small_syncs);
+    assert_eq!(big_link.sync_count(), big_syncs);
 }
 
 #[tokio::test]

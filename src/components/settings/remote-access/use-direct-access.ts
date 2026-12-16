@@ -6,7 +6,9 @@
 // Desktop: the service has three writers — this page, the status-bar toggle
 // and auto-start at launch — and each start/stop is announced on
 // `web-service://status-changed`, so this follows them. The form (port, bind
-// host, token, auto-start) is saved as it is edited.
+// host, token, auto-start) is saved as it is edited: typing shortly after it
+// stops (and at the latest when the page goes), a new token or the auto-start
+// switch at once.
 //
 // Served (a browser talking to codeg-server, or to a desktop's direct access):
 // the service is the one carrying this page. Its values are read once and only
@@ -52,6 +54,13 @@ export function generateAccessToken(): string {
 export function parsePort(value: string): number | null {
   const n = parseInt(value, 10)
   return Number.isFinite(n) && n >= 1 && n <= 65535 ? n : null
+}
+
+interface DirectAccessForm {
+  port: string
+  host: WebServiceHost
+  token: string
+  autoStart: boolean
 }
 
 export interface DirectAccessController {
@@ -199,12 +208,7 @@ export function useDirectAccess(
   }, [mode, fetchStatus])
 
   const persist = useCallback(
-    async (next: {
-      port: string
-      host: WebServiceHost
-      token: string
-      autoStart: boolean
-    }) => {
+    async (next: DirectAccessForm) => {
       const portNum = parsePort(next.port)
       if (portNum === null) return
       try {
@@ -221,16 +225,41 @@ export function useDirectAccess(
     [t]
   )
 
+  /** The form as last edited, while its debounced save is still due. */
+  const unsavedRef = useRef<DirectAccessForm | null>(null)
+
   // Save edits of the form shortly after they stop (typing a port fires a
   // change per key).
   useEffect(() => {
-    if (mode !== "desktop" || !configLoaded) return
-    if (parsePort(port) === null) return
+    if (mode !== "desktop" || !configLoaded || parsePort(port) === null) {
+      unsavedRef.current = null
+      return
+    }
+    const values = { port, host, token, autoStart }
+    unsavedRef.current = values
     const timeout = window.setTimeout(() => {
-      void persist({ port, host, token, autoStart })
+      unsavedRef.current = null
+      void persist(values)
     }, 500)
     return () => window.clearTimeout(timeout)
   }, [mode, configLoaded, persist, port, host, token, autoStart])
+
+  // Leaving the page before the save was due: save now.
+  useEffect(
+    () => () => {
+      const values = unsavedRef.current
+      unsavedRef.current = null
+      if (values) void persist(values)
+    },
+    [persist]
+  )
+
+  /** Saves the form with `changes` right away (a deliberate choice, not
+   *  typing). */
+  const saveNow = (changes: Partial<DirectAccessForm>) => {
+    if (mode !== "desktop" || !configLoaded) return
+    void persist({ port, host, token, autoStart, ...changes })
+  }
 
   const markEdited = () => {
     editSeqRef.current += 1
@@ -249,10 +278,11 @@ export function useDirectAccess(
     editSeqRef.current += 1
     setTokenState(value)
   }, [])
-  const setAutoStart = useCallback((value: boolean) => {
-    editSeqRef.current += 1
+  const setAutoStart = (value: boolean) => {
+    markEdited()
     setAutoStartState(value)
-  }, [])
+    saveNow({ autoStart: value })
+  }
 
   const start = async () => {
     if (mode !== "desktop") return
@@ -310,6 +340,8 @@ export function useDirectAccess(
     markEdited()
     if (!status) {
       setTokenState(next)
+      // The next start uses the saved token: save the new one at once.
+      saveNow({ token: next })
       return
     }
     // The token is fixed while the service listens: restart it on the same

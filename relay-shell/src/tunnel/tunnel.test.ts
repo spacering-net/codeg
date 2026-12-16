@@ -1,6 +1,6 @@
 // @vitest-environment node
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   bytesEqual,
@@ -208,6 +208,84 @@ describe("fetch", () => {
     expect(tunnel.isClosed).toBe(false)
   })
 
+  it("credits unread chunks when a completed response is cancelled", async () => {
+    const { tunnel, host } = await setup()
+    const p = tunnel.fetch(getRequest("/api/done"))
+    const open = await host.next()
+    await host.send(
+      respOpenFrame(open.stream, { status: 200, headers: [] }, false)
+    )
+    const res = await p
+    await host.send(dataFrame(open.stream, patternBytes(1000), 0))
+    await host.send(dataFrame(open.stream, patternBytes(3000), Flags.FIN))
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader()
+    expect(((await reader.read()).value as Uint8Array).length).toBe(1000)
+    let f = await host.next()
+    expect([f.op, decodeCredit(f.payload)]).toEqual([Op.CREDIT, 1000])
+    // Let the FIN arrive: the stream is released before the cancel.
+    await sleep(30)
+    await reader.cancel()
+    f = await host.next()
+    expect([f.op, f.stream, decodeCredit(f.payload)]).toEqual([
+      Op.CREDIT,
+      open.stream,
+      3000,
+    ])
+    expect(await host.tryNext(100)).toBeNull()
+
+    // An unfinished response is reset instead, and nothing is credited.
+    const p2 = tunnel.fetch(getRequest("/api/more"))
+    const open2 = await host.next()
+    await host.send(
+      respOpenFrame(open2.stream, { status: 200, headers: [] }, false)
+    )
+    const res2 = await p2
+    await host.send(dataFrame(open2.stream, patternBytes(500), 0))
+    await sleep(30)
+    await (res2.body as ReadableStream<Uint8Array>).cancel()
+    f = await host.next()
+    expect([f.op, f.stream]).toEqual([Op.RESET, open2.stream])
+    expect(await host.tryNext(100)).toBeNull()
+  })
+
+  it("rejects a locked request body without opening a stream", async () => {
+    const { tunnel, host } = await setup()
+    const body = new ReadableStream<Uint8Array>()
+    body.getReader()
+    await expect(
+      tunnel.fetch({ ...getRequest("/api/save"), method: "POST", body })
+    ).rejects.toMatchObject({ code: "bad_request" })
+    expect(await host.tryNext(50)).toBeNull()
+    void tunnel.fetch(getRequest("/api/next")).catch(() => undefined)
+    expect((await host.next()).stream).toBe(1)
+  })
+
+  it("stops reading the request body when the response ends first", async () => {
+    const { tunnel, host } = await setup()
+    const cancelled = deferred<unknown>()
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(utf8Encode("head"))
+      },
+      cancel: (reason) => cancelled.resolve(reason),
+    })
+    const p = tunnel.fetch({ ...getRequest("/api/save"), method: "POST", body })
+    const open = await host.next()
+    const data = await host.next()
+    expect([data.op, utf8Decode(data.payload)]).toEqual([Op.DATA, "head"])
+    await host.send(
+      respOpenFrame(open.stream, { status: 413, headers: [] }, false)
+    )
+    await host.send(dataFrame(open.stream, utf8Encode("too big"), Flags.FIN))
+    const reset = await host.nextStreamFrame()
+    expect([reset.op, reset.stream]).toEqual([Op.RESET, open.stream])
+    expect(await cancelled.promise).toBeInstanceOf(TunnelError)
+    // The response that already arrived stays readable.
+    const res = await p
+    expect(res.status).toBe(413)
+    expect(await new Response(res.body).text()).toBe("too big")
+  })
+
   it("closes the tunnel when credit stalls", async () => {
     const { tunnel } = await setup({ creditStallTimeoutMs: 100 })
     const closed = deferred<CloseState>()
@@ -357,6 +435,51 @@ describe("WebSocket", () => {
     await sleep(30)
     expect(tunnel.isClosed).toBe(false)
   })
+
+  it("waits for the Host's close only once its own close is sent", async () => {
+    const { tunnel, host } = await setup({ wsCloseTimeoutMs: 100 })
+    const closes: [number, boolean][] = []
+    const accepted = deferred<void>()
+    const sock = tunnel.openWebSocket("/ws/events", "", [])
+    sock.onaccept = () => accepted.resolve()
+    sock.onclose = (code, _reason, clean) => closes.push([code, clean])
+    const open = await host.next()
+    await host.send(wsAcceptFrame(open.stream, { protocol: null }))
+    await accepted.promise
+
+    const message = patternBytes(400_000)
+    sock.send(message.slice().buffer as ArrayBuffer)
+    sock.close(1000, "bye")
+    // The message stalls on the stream window for longer than the close
+    // timeout; the socket must neither be reset nor closed meanwhile.
+    let sent = 0
+    for (;;) {
+      const f = await host.tryNext(250)
+      if (!f) break
+      expect([f.op, f.flags & Flags.FIN]).toEqual([Op.DATA, 0])
+      sent += f.payload.length
+    }
+    expect(sent).toBeLessThan(message.length)
+    expect(closes).toEqual([])
+
+    await host.send(creditFrame(open.stream, sent))
+    for (;;) {
+      const f = await host.next()
+      expect(f.op).toBe(Op.DATA)
+      sent += f.payload.length
+      if (f.flags & Flags.FIN) break
+    }
+    expect(sent).toBe(message.length)
+    const close = await host.next()
+    expect(close.op).toBe(Op.WS_CLOSE)
+    expect(parseWsClose(close.payload)).toEqual({ code: 1000, reason: "bye" })
+
+    // No answer: the close wait now runs out.
+    const reset = await host.next()
+    expect([reset.op, reset.stream]).toEqual([Op.RESET, open.stream])
+    await waitFor(() => closes.length === 1)
+    expect(closes).toEqual([[1006, false]])
+  })
 })
 
 describe("upload", () => {
@@ -448,6 +571,55 @@ describe("upload", () => {
     expect(await host.tryNext(50)).toBeNull()
   })
 
+  it("assembles the response from many frames and rejects if that fails", async () => {
+    const { tunnel, host } = await setup()
+    const start = () =>
+      tunnel.upload({
+        path: "/api/upload_attachment",
+        fields: [["kind", "note"]],
+        files: [],
+        onProgress: () => undefined,
+        signal: new AbortController().signal,
+      })
+    const respond = async (stream: number, parts: Uint8Array[]) => {
+      await readBody(host, stream)
+      await host.send(
+        respOpenFrame(stream, { status: 200, headers: [] }, false)
+      )
+      for (let i = 0; i < parts.length; i++) {
+        const fin = i === parts.length - 1 ? Flags.FIN : 0
+        await host.send(dataFrame(stream, parts[i], fin))
+      }
+    }
+
+    // A multi-byte character split across frames survives.
+    const json = utf8Encode('{"name":"résumé"}')
+    const parts = Array.from(json, (b) => new Uint8Array([b]))
+    const ok = start()
+    await respond((await host.nextStreamFrame()).stream, parts)
+    expect(await ok).toMatchObject({ body: '{"name":"résumé"}' })
+
+    // A failure while assembling rejects instead of leaving it pending.
+    const failing = start().catch((e: unknown) => e)
+    const open = await host.nextStreamFrame()
+    vi.stubGlobal(
+      "TextDecoder",
+      class {
+        decode(): string {
+          throw new RangeError("decoding failed")
+        }
+      }
+    )
+    try {
+      await respond(open.stream, [utf8Encode("{}")])
+      const err = await failing
+      expect(err).toBeInstanceOf(UploadError)
+      expect(err).toMatchObject({ code: "tunnel" })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("aborts with RESET", async () => {
     const { tunnel, host } = await setup()
     const controller = new AbortController()
@@ -471,6 +643,120 @@ describe("upload", () => {
     expect(await p).toMatchObject({ code: "aborted" })
     const reset = await host.next()
     expect([reset.op, reset.stream]).toEqual([Op.RESET, open.stream])
+  })
+})
+
+describe("stream limit", () => {
+  function uploadRequest(signal: AbortSignal) {
+    return {
+      path: "/api/upload_attachment",
+      fields: [["kind", "note"]] as [string, string][],
+      files: [],
+      onProgress: () => undefined,
+      signal,
+    }
+  }
+
+  it("holds opens beyond the limit until a stream is released", async () => {
+    const { tunnel, host } = await setup({ maxStreams: 2 })
+    const a = tunnel.fetch(getRequest("/api/a"))
+    const b = tunnel.fetch(getRequest("/api/b"))
+    const sock = tunnel.openWebSocket("/ws/events", "", [])
+    const rejected = deferred<number>()
+    sock.onreject = rejected.resolve
+    const d = tunnel.fetch(getRequest("/api/d"))
+    const first = [await host.next(), await host.next()]
+    expect(first.map((f) => [f.op, f.stream])).toEqual([
+      [Op.HTTP_OPEN, 1],
+      [Op.HTTP_OPEN, 3],
+    ])
+    expect(await host.tryNext(100)).toBeNull()
+
+    // A finished exchange frees its slot: the socket opens next.
+    await host.send(respOpenFrame(1, { status: 204, headers: [] }, true))
+    expect((await a).status).toBe(204)
+    const ws = await host.next()
+    expect([ws.op, ws.stream]).toEqual([Op.WS_OPEN, 5])
+    expect(await host.tryNext(100)).toBeNull()
+
+    // So does a rejected socket.
+    await host.send(wsRejectFrame(5, { status: 403 }))
+    expect(await rejected.promise).toBe(403)
+    const open = await host.next()
+    expect([open.op, open.stream]).toEqual([Op.HTTP_OPEN, 7])
+    await host.send(respOpenFrame(3, { status: 200, headers: [] }, true))
+    await host.send(respOpenFrame(7, { status: 200, headers: [] }, true))
+    expect((await b).status).toBe(200)
+    expect((await d).status).toBe(200)
+  })
+
+  it("drops aborted waiting opens without sending anything", async () => {
+    const { tunnel, host } = await setup({ maxStreams: 1 })
+    const running = new AbortController()
+    const a = tunnel
+      .fetch({ ...getRequest("/api/a"), signal: running.signal })
+      .catch((e: unknown) => e)
+    expect((await host.next()).stream).toBe(1)
+
+    const waiting = new AbortController()
+    const b = tunnel
+      .fetch({ ...getRequest("/api/b"), signal: waiting.signal })
+      .catch((e: unknown) => e)
+    const uploading = new AbortController()
+    const c = tunnel
+      .upload(uploadRequest(uploading.signal))
+      .catch((e: unknown) => e)
+    const closes: number[] = []
+    const sock = tunnel.openWebSocket("/ws/events", "", [])
+    sock.onclose = (code) => closes.push(code)
+    const d = tunnel.fetch(getRequest("/api/d"))
+
+    waiting.abort()
+    uploading.abort()
+    sock.close(1000, "")
+    const errB = await b
+    expect(errB).toBeInstanceOf(TunnelError)
+    expect(errB).toMatchObject({ code: "reset" })
+    const errC = await c
+    expect(errC).toBeInstanceOf(UploadError)
+    expect(errC).toMatchObject({ code: "aborted" })
+    await waitFor(() => closes.length === 1)
+    expect(closes).toEqual([1006])
+    expect(await host.tryNext(100)).toBeNull()
+
+    // Aborting the running fetch resets it before the next open goes out,
+    // and the dropped opens never took a stream id.
+    running.abort()
+    expect(await a).toMatchObject({ code: "reset" })
+    const reset = await host.next()
+    expect([reset.op, reset.stream]).toEqual([Op.RESET, 1])
+    const open = await host.next()
+    expect([open.op, open.stream]).toEqual([Op.HTTP_OPEN, 3])
+    expect(parseHttpOpen(open.payload).path).toBe("/api/d")
+    await host.send(respOpenFrame(3, { status: 204, headers: [] }, true))
+    expect((await d).status).toBe(204)
+  })
+
+  it("fails waiting opens when the tunnel closes", async () => {
+    const { tunnel, host } = await setup({ maxStreams: 1 })
+    const a = tunnel.fetch(getRequest("/api/a")).catch((e: unknown) => e)
+    expect((await host.next()).stream).toBe(1)
+    const b = tunnel.fetch(getRequest("/api/b")).catch((e: unknown) => e)
+    const c = tunnel
+      .upload(uploadRequest(new AbortController().signal))
+      .catch((e: unknown) => e)
+    const closed = deferred<[number, boolean]>()
+    const sock = tunnel.openWebSocket("/ws/events", "", [])
+    sock.onclose = (code, _reason, clean) => closed.resolve([code, clean])
+    expect(await host.tryNext(100)).toBeNull()
+
+    host.close(1001, "going away")
+    expect(await a).toMatchObject({ code: "closed", closeCode: 1001 })
+    expect(await b).toMatchObject({ code: "closed", closeCode: 1001 })
+    const errC = await c
+    expect(errC).toBeInstanceOf(UploadError)
+    expect(errC).toMatchObject({ code: "tunnel" })
+    expect(await closed.promise).toEqual([1006, false])
   })
 })
 

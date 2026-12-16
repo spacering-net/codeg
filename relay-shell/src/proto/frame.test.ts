@@ -115,6 +115,22 @@ describe("frame decoding errors", () => {
     encoded.fill(0xee, 12)
     expect(decodeFrame(encoded).payload).toEqual(Uint8Array.of(1, 2))
   })
+
+  it("requires the exact padded size for the declared length", () => {
+    const encoded = encodeFrame(dataFrame(3, Uint8Array.of(1, 2, 3)))
+    // Unpadded, one byte short of the bucket, and padded to a larger bucket.
+    for (const size of [13, 255, 1024]) {
+      const bytes = new Uint8Array(size)
+      bytes.set(encoded.subarray(0, Math.min(size, encoded.length)))
+      expect(() => decodeFrame(bytes)).toThrow(ProtoError)
+    }
+    // 246 bytes fit the 256 bucket, so a 1024-byte plaintext cannot carry it.
+    const shrunk = encodeFrame(dataFrame(3, new Uint8Array(247)))
+    shrunk.set(Uint8Array.of(0, 0, 0, 246), 6)
+    expect(() => decodeFrame(shrunk)).toThrow(ProtoError)
+    shrunk.set(Uint8Array.of(0, 0, 0, 247), 6)
+    expect(decodeFrame(shrunk).payload).toHaveLength(247)
+  })
 })
 
 describe("fixed payload helpers", () => {

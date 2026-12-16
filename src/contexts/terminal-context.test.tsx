@@ -294,6 +294,40 @@ describe("TerminalProvider reload recovery", () => {
     }
   })
 
+  it("still opens terminals inside a Shell whose tab it cannot read, without reload recovery", () => {
+    enterRelayShell(null)
+    // A parent on another origin throws on any property read.
+    Object.defineProperty(window, "parent", {
+      value: {
+        postMessage: () => {},
+        get name(): string {
+          throw new DOMException("cross-origin", "SecurityError")
+        },
+      },
+      configurable: true,
+      writable: true,
+    })
+    try {
+      const first = render(
+        <TerminalProvider>
+          <Probe />
+        </TerminalProvider>
+      )
+      fireEvent.click(screen.getByRole("button", { name: "Run" }))
+      expect(screen.getByTestId("tabs")).toHaveTextContent("1")
+      first.unmount()
+
+      render(
+        <TerminalProvider>
+          <Probe />
+        </TerminalProvider>
+      )
+      expect(screen.getByTestId("tabs")).toHaveTextContent("0")
+    } finally {
+      leaveRelayShell()
+    }
+  })
+
   it("does not auto-attach a copied opener session in a new tab", () => {
     const first = render(
       <TerminalProvider>

@@ -158,10 +158,14 @@ export class FetchServer {
       )
     }
 
+    // Withdraws the request while it waits for a stream slot or its head.
+    const opening = new AbortController()
     const exchange: Exchange = {
       abort: () => {
-        if (state === "head") send({ type: "fail", reason: "tunnel" })
-        else if (state === "body") send({ type: "error" })
+        if (state === "head") {
+          opening.abort()
+          send({ type: "fail", reason: "tunnel" })
+        } else if (state === "body") send({ type: "error" })
         reader?.cancel().catch(() => {})
         finish()
       },
@@ -192,6 +196,7 @@ export class FetchServer {
           return
         case "cancel":
           // The browser dropped the response, or the worker gave up.
+          if (state === "head") opening.abort()
           reader?.cancel().catch(() => {})
           finish()
           return
@@ -206,6 +211,7 @@ export class FetchServer {
       query: message.query,
       headers: message.headers,
       body,
+      signal: opening.signal,
     }
     tunnel.fetch(request).then(
       (response) => {

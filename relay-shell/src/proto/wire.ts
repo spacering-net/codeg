@@ -29,6 +29,8 @@ export const STREAM_WINDOW = 262_144
 export const CONN_WINDOW = 4_194_304
 /** A sender blocked on credit this long closes the tunnel. */
 export const CREDIT_STALL_TIMEOUT_MS = 30_000
+/** Streams one tunnel may have open at once; the Host refuses any beyond. */
+export const MAX_STREAMS = 128
 
 /** Largest reassembled WebSocket message (64 MiB). */
 export const MAX_WS_MESSAGE = 67_108_864

@@ -10,6 +10,7 @@ import {
   utf8Decode,
   utf8Encode,
 } from "./bytes.ts"
+import { isHostId } from "./codec.ts"
 import { ed25519Sign, ed25519Verify } from "./keys.ts"
 import { isObject, type JsonObject } from "./wire.ts"
 
@@ -43,10 +44,12 @@ export interface RelayLimits {
 export interface RelayClaims {
   iss: string
   aud: string
-  /** SpaceRing number as a decimal string. */
+  /** SpaceRing number as a canonical decimal u64 (no sign, no leading 0). */
   sub: string
+  /** A well-formed host id. */
   hid: string
-  tier: "free" | "paid"
+  /** `free` or `paid` today; other values pass through unchanged. */
+  tier: string
   lim: RelayLimits
   iat: number
   exp: number
@@ -57,7 +60,8 @@ export interface RelayClaims {
  * Failure reasons, checked in this order: `malformed` (not three b64u parts
  * of JSON objects), `bad_header` (alg ≠ EdDSA, missing kid, `crit`, typ other
  * than JWT), `unknown_kid`, `bad_signature`, `bad_claims` (missing or
- * mistyped claims), `bad_issuer`, `bad_audience`, `lifetime`
+ * mistyped claims, `aud` not a single string, `sub` not a canonical decimal
+ * u64, `hid` not a host id), `bad_issuer`, `bad_audience`, `lifetime`
  * (`exp - iat > 3600`), `not_yet_valid` (`now < iat - 60`), `expired`
  * (`now >= exp + 60`).
  */
@@ -90,14 +94,23 @@ function isUint(v: unknown): v is number {
   return typeof v === "number" && Number.isSafeInteger(v) && v >= 0
 }
 
+const U64_MAX = BigInt("18446744073709551615")
+
+/** A SpaceRing number: canonical decimal (no sign, no leading zeros), u64. */
+function isSubject(v: unknown): v is string {
+  return (
+    typeof v === "string" && /^(0|[1-9][0-9]*)$/.test(v) && BigInt(v) <= U64_MAX
+  )
+}
+
 function parseClaims(o: JsonObject): RelayClaims | null {
   const { iss, aud, sub, hid, tier, lim, iat, exp, jti } = o
   if (
     typeof iss !== "string" ||
     typeof aud !== "string" ||
-    typeof sub !== "string" ||
-    typeof hid !== "string" ||
-    (tier !== "free" && tier !== "paid") ||
+    !isSubject(sub) ||
+    !isHostId(hid) ||
+    typeof tier !== "string" ||
     !isObject(lim) ||
     !isUint(iat) ||
     !isUint(exp) ||
@@ -114,7 +127,7 @@ function parseClaims(o: JsonObject): RelayClaims | null {
     aud,
     sub,
     hid,
-    tier: tier as RelayClaims["tier"],
+    tier,
     lim: { hosts, devices, conns, bps },
     iat,
     exp,

@@ -49,6 +49,10 @@ const MAX_CLOSE_REASON: usize = 123;
 const INTERNAL_ERROR: u16 = 1011;
 /// Close code recorded when the socket ended without a close frame.
 const ABNORMAL: u16 = 1006;
+/// Streams a Device may have open at once in one tunnel. Each holds up to a
+/// stream window of response data queued on the Host, so this bounds what a
+/// tunnel buffers; a stream opened beyond it is refused, not the tunnel.
+const MAX_STREAMS: usize = 128;
 
 /// Who the tunnel is for, used in logs.
 #[derive(Debug, Clone)]
@@ -74,10 +78,13 @@ struct TunnelConfig {
     ping_interval: Duration,
     idle_timeout: Duration,
     credit_stall: Duration,
+    /// How long one socket write may take before the tunnel is given up.
+    write_timeout: Duration,
     rekey_after_bytes: u64,
     rekey_after: Duration,
     max_ws_message: usize,
     max_reassembly: usize,
+    max_streams: usize,
 }
 
 impl Default for TunnelConfig {
@@ -86,10 +93,14 @@ impl Default for TunnelConfig {
             ping_interval: Duration::from_secs(TUNNEL_PING_INTERVAL_SECS),
             idle_timeout: Duration::from_secs(TUNNEL_IDLE_TIMEOUT_SECS),
             credit_stall: Duration::from_secs(CREDIT_STALL_SECS),
+            // A socket that takes nothing for as long as a credit stall
+            // lasts is just as stuck.
+            write_timeout: Duration::from_secs(CREDIT_STALL_SECS),
             rekey_after_bytes: REKEY_AFTER_BYTES,
             rekey_after: Duration::from_secs(REKEY_AFTER_SECS),
             max_ws_message: MAX_WS_MESSAGE,
             max_reassembly: MAX_TUNNEL_REASSEMBLY,
+            max_streams: MAX_STREAMS,
         }
     }
 }
@@ -258,6 +269,7 @@ where
             consumed_tx,
             config.max_ws_message,
             config.max_reassembly,
+            config.max_streams,
         )),
         opts,
         config,
@@ -508,12 +520,15 @@ impl Inner {
             (None, None)
         };
         let cancel = self.cancel.child_token();
-        lock(&self.state).open_stream(
+        let admitted = lock(&self.state).open_stream(
             id,
             StreamKind::Http(HttpIn { body: body_tx }),
             cancel.clone(),
             !has_body,
         )?;
+        if !admitted {
+            return Ok(());
+        }
         let head = prepared.as_ref().is_ok_and(|prepared| prepared.head);
         let request = prepared.map(|prepared| prepared.into_request(body_rx));
         tokio::spawn(http::run(
@@ -539,7 +554,9 @@ impl Inner {
         let cancel = self.cancel.child_token();
         {
             let mut state = lock(&self.state);
-            state.open_stream(id, StreamKind::ws(), cancel.clone(), false)?;
+            if !state.open_stream(id, StreamKind::ws(), cancel.clone(), false)? {
+                return Ok(());
+            }
             if !ALLOWED_WS_PATHS.contains(&open.path.as_str()) {
                 state.ws_reject(id, 404);
                 return Ok(());
@@ -718,19 +735,30 @@ async fn write_loop<W>(
     close_socket(&inner, &mut sink, &mut clock).await;
 }
 
-/// Sends one encrypted message unless the tunnel starts closing first;
-/// `false` ends the writer.
+/// Sends one encrypted message unless the tunnel starts closing first or
+/// the socket takes nothing for the write timeout; `false` ends the writer.
 async fn send_or_cancel<W>(inner: &Inner, sink: &mut W, message: Vec<u8>) -> bool
 where
     W: Sink<Message, Error = WsError> + Unpin,
 {
+    let send = tokio::time::timeout(
+        inner.config.write_timeout,
+        sink.send(Message::Binary(message.into())),
+    );
     tokio::select! {
         _ = inner.cancel.cancelled() => false,
-        result = sink.send(Message::Binary(message.into())) => match result {
-            Ok(()) => true,
-            Err(err) => {
+        result = send => match result {
+            Ok(Ok(())) => true,
+            Ok(Err(err)) => {
                 tracing::debug!("[RELAY] tunnel {}: send failed: {err}", inner.opts.conn_id);
                 inner.remote_closed(ABNORMAL, String::new());
+                false
+            }
+            Err(_) => {
+                inner.fail(Fail {
+                    code: close::TIMEOUT,
+                    reason: "send timed out",
+                });
                 false
             }
         },

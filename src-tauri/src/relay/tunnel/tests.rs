@@ -19,15 +19,18 @@ use axum::{Json, Router};
 use codeg_relay_proto::{
     generate_x25519_private_key, prologue, x25519_public_key, Ctrl, Flags, Frame, HttpOpen,
     NoiseInitiator, NoiseResponder, NoiseTransport, Op, RespOpen, WsAccept, WsClose, WsOpen,
-    WsReject, STREAM_WINDOW,
+    WsReject, CONN_WINDOW, MAX_TUNNEL_REASSEMBLY, MAX_WS_MESSAGE, STREAM_WINDOW,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::io::DuplexStream;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
+use tokio_util::sync::CancellationToken;
 
+use super::state::{Consumed, HttpIn, Pick, State, StreamKind};
 use super::{spawn_with_config, Tunnel, TunnelConfig, TunnelOptions, DATA_CHUNK};
 
 const TOKEN: &str = "internal-test-token";
@@ -365,7 +368,13 @@ struct Harness {
 }
 
 async fn start(config: TunnelConfig, ready: bool) -> Harness {
-    let (host_io, device_io) = tokio::io::duplex(1 << 20);
+    start_with_buffer(config, ready, 1 << 20).await
+}
+
+/// `buffer`: what each direction of the in-memory socket holds before a
+/// write waits for the other side to read.
+async fn start_with_buffer(config: TunnelConfig, ready: bool, buffer: usize) -> Harness {
+    let (host_io, device_io) = tokio::io::duplex(buffer);
     let host = WebSocketStream::from_raw_socket(host_io, Role::Client, None).await;
     let device = WebSocketStream::from_raw_socket(device_io, Role::Server, None).await;
     let (host_noise, device_noise) = noise_pair();
@@ -629,6 +638,124 @@ async fn a_device_reset_abandons_the_stream_only() {
     t.device.send(Frame::credit(1, 10)).await;
     t.device.http(5, "GET", "/api/hello", &[], None).await;
     assert_eq!(t.device.response(5).await.0.status, 200);
+}
+
+#[tokio::test]
+async fn a_socket_that_takes_nothing_closes_the_tunnel() {
+    let config = TunnelConfig {
+        write_timeout: Duration::from_millis(300),
+        ..TunnelConfig::default()
+    };
+    let mut t = start_with_buffer(config, true, 4096).await;
+    t.device.http(1, "GET", "/api/big", &[], None).await;
+    // The Device never reads: the Host's writes back up and time out (the
+    // close frame cannot go out either, so this waits out the close flush).
+    let closed = tokio::time::timeout(WAIT, t.tunnel.closed())
+        .await
+        .expect("the tunnel stayed open");
+    assert_eq!((closed.code, closed.remote), (4408, false));
+}
+
+#[tokio::test]
+async fn streams_over_the_limit_are_refused_and_the_tunnel_goes_on() {
+    let config = TunnelConfig {
+        max_streams: 2,
+        ..TunnelConfig::default()
+    };
+    let mut t = start(config, true).await;
+    // Two responses held open by their windows, never credited.
+    t.device.dropped.extend([1, 3]);
+    t.device.http(1, "GET", "/api/big", &[], None).await;
+    t.device.http(3, "GET", "/api/big", &[], None).await;
+
+    // HTTP over the limit is reset; its request DATA is still credited.
+    t.device
+        .http(5, "POST", "/api/echo", &[], Some(&b"abc"[..]))
+        .await;
+    let reset = t.device.frame().await;
+    assert_eq!((reset.op, reset.stream), (Op::Reset, 5));
+    t.device.wait_credits(5, 3).await;
+
+    // A WebSocket over the limit is rejected with 503.
+    let answer = t.device.open_ws(7, "/ws/events", &["codeg-events"]).await;
+    assert_eq!(answer.op, Op::WsReject);
+    assert_eq!(answer.parse_json::<WsReject>().unwrap().status, 503);
+
+    // A released stream frees its place.
+    t.device.reset(1).await;
+    t.device.http(9, "GET", "/api/hello", &[], None).await;
+    let (head, body) = t.device.response(9).await;
+    assert_eq!(head.status, 200);
+    assert_eq!(body, b"hello");
+}
+
+fn bare_state(consumed: mpsc::UnboundedSender<Consumed>) -> State {
+    State::new(consumed, MAX_WS_MESSAGE, MAX_TUNNEL_REASSEMBLY, 16)
+}
+
+fn http_kind() -> StreamKind {
+    StreamKind::Http(HttpIn { body: None })
+}
+
+#[test]
+fn progress_on_another_stream_does_not_hide_a_stall() {
+    let limit = Duration::from_secs(30);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut state = bare_state(tx);
+    assert!(state
+        .open_stream(1, http_kind(), CancellationToken::new(), true)
+        .unwrap());
+    // Four 60 000-byte frames fit the stream window, the fifth does not.
+    for _ in 0..5 {
+        assert!(state.push(1, Frame::data(1, Flags::NONE, vec![0; 60_000]), None, false));
+    }
+    let t0 = Instant::now();
+    for _ in 0..4 {
+        assert!(matches!(state.pick(t0, limit), Pick::Send(frame) if frame.stream == 1));
+    }
+    assert!(matches!(
+        state.pick(t0, limit),
+        Pick::Wait(Some(deadline)) if deadline == t0 + limit
+    ));
+
+    // Another stream keeps sending; stream 1's stall goes on regardless.
+    assert!(state
+        .open_stream(3, http_kind(), CancellationToken::new(), true)
+        .unwrap());
+    for _ in 0..2 {
+        assert!(state.push(3, Frame::data(3, Flags::NONE, vec![0; 10]), None, false));
+    }
+    assert!(matches!(
+        state.pick(t0 + limit / 2, limit),
+        Pick::Send(frame) if frame.stream == 3
+    ));
+    // Stream 3 could still send, but stream 1 has waited the whole limit.
+    assert!(matches!(state.pick(t0 + limit, limit), Pick::Stalled));
+}
+
+#[test]
+fn credit_owed_by_a_released_stream_survives_many_resets() {
+    let limit = Duration::from_secs(30);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut state = bare_state(tx);
+    assert!(state
+        .open_stream(1, http_kind(), CancellationToken::new(), true)
+        .unwrap());
+    assert!(state.push(1, Frame::data(1, Flags::FIN, vec![0; 100]), None, true));
+    assert!(matches!(
+        state.pick(Instant::now(), limit),
+        Pick::Send(frame) if frame.stream == 1
+    ));
+    // Both directions are done: the stream is released, 100 bytes owed.
+    assert_eq!(state.conn_window(), CONN_WINDOW - 100);
+    for id in (3..20_000u32).step_by(2) {
+        assert!(state
+            .open_stream(id, http_kind(), CancellationToken::new(), true)
+            .unwrap());
+        assert!(state.reset_stream(id));
+    }
+    state.on_credit(1, 100).unwrap();
+    assert_eq!(state.conn_window(), CONN_WINDOW);
 }
 
 // ---------------------------------------------------------------- WebSocket

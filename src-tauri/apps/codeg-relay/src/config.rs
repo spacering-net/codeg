@@ -19,6 +19,8 @@ pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSP
 /// Default `--max-devices` and `--max-conns`.
 pub const DEFAULT_MAX_DEVICES: u32 = 64;
 pub const DEFAULT_MAX_CONNS: u32 = 64;
+/// Default [`Tuning::control_write_timeout`], in seconds.
+const CONTROL_WRITE_TIMEOUT_SECS: u64 = 5;
 
 /// How Hosts are admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,6 +65,9 @@ pub struct Tuning {
     pub control_ping_interval: Duration,
     /// A control connection that received nothing for this long closes 4408.
     pub control_idle_timeout: Duration,
+    /// A frame to the Host that cannot be written within this (the Host
+    /// stopped reading) ends the control connection like an idle timeout.
+    pub control_write_timeout: Duration,
     /// `graceMs` announced in `drain`, and how long spliced connections are
     /// kept after a shutdown signal.
     pub drain_grace: Duration,
@@ -91,6 +96,7 @@ impl Default for Tuning {
             ticket_ttl: Duration::from_secs(TICKET_TTL_SECS),
             control_ping_interval: Duration::from_secs(CONTROL_PING_INTERVAL_SECS),
             control_idle_timeout: Duration::from_secs(CONTROL_IDLE_TIMEOUT_SECS),
+            control_write_timeout: Duration::from_secs(CONTROL_WRITE_TIMEOUT_SECS),
             drain_grace: Duration::from_millis(u64::from(DRAIN_GRACE_MS)),
             preauth_concurrent_per_ip: PREAUTH_MAX_CONCURRENT_PER_IP,
             preauth_new_per_minute_per_ip: PREAUTH_MAX_NEW_PER_MINUTE_PER_IP,

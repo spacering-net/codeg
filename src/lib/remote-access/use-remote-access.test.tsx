@@ -51,6 +51,7 @@ import {
   DIRECT_ACCESS_CLIENTS_CHANGED_EVENT,
   RELAY_APPROVAL_REQUESTED_EVENT,
   RELAY_APPROVAL_RESOLVED_EVENT,
+  RELAY_DEVICES_CHANGED_EVENT,
   RELAY_STATUS_CHANGED_EVENT,
 } from "./types"
 
@@ -231,6 +232,38 @@ describe("useRelayApprovals", () => {
     emit(RELAY_APPROVAL_RESOLVED_EVENT, { id: "a" })
     await act(async () => resolveList([approval("a"), approval("b")]))
     expect(result.current.map((r) => r.id)).toEqual(["b"])
+  })
+
+  /** Whether a request can be allowed follows the devices and relays: the
+   *  re-read list's answer replaces the old one; the deadline stays. */
+  it("re-reads pending requests when devices or relays change", async () => {
+    const first = approval("a", { noCapacity: true })
+    api.listRelayApprovals.mockResolvedValue([first])
+    const { result } = renderHook(() => useRelayApprovals())
+    await waitFor(() => expect(result.current).toHaveLength(1))
+    expect(result.current[0].noCapacity).toBe(true)
+
+    api.listRelayApprovals.mockResolvedValue([
+      approval("a", { expiresAt: first.expiresAt + 5_000 }),
+    ])
+    emit(RELAY_DEVICES_CHANGED_EVENT, null)
+    await waitFor(() => expect(result.current[0].noCapacity).toBe(false))
+    expect(result.current[0].expiresAt).toBe(first.expiresAt)
+
+    api.listRelayApprovals.mockResolvedValue([
+      approval("a", { noCapacity: true }),
+    ])
+    emit(RELAY_STATUS_CHANGED_EVENT, null)
+    await waitFor(() => expect(result.current[0].noCapacity).toBe(true))
+  })
+
+  it("asks nothing on device or relay changes with no request pending", async () => {
+    renderHook(() => useRelayApprovals())
+    await waitFor(() => expect(api.listRelayApprovals).toHaveBeenCalled())
+    emit(RELAY_DEVICES_CHANGED_EVENT, null)
+    emit(RELAY_STATUS_CHANGED_EVENT, null)
+    await act(async () => {})
+    expect(api.listRelayApprovals).toHaveBeenCalledTimes(1)
   })
 
   it("drops a request once its deadline passes", async () => {

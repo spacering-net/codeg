@@ -108,7 +108,8 @@ pub async fn get_relay_endpoint(
 /// Adds a self-hosted relay, enabled, at the end of the list. `url` is the
 /// relay's normalized origin. A relay already in the list is refused
 /// (`Conflict`): the Host would log in to it twice with the same identity,
-/// and each login replaces the other.
+/// and each login replaces the other. The unique index on `url` refuses one
+/// added by another request between the check and the insert.
 #[codeg_macros::boxed_async]
 pub async fn insert_relay_endpoint(
     conn: &DatabaseConnection,
@@ -142,7 +143,8 @@ pub async fn insert_relay_endpoint(
         created_at: Set(Utc::now()),
     }
     .insert(conn)
-    .await?;
+    .await
+    .map_err(|e| conflict_or(e, &format!("relay {url} is already added")))?;
     Ok(model)
 }
 
@@ -389,6 +391,20 @@ mod tests {
         let err = insert_relay_endpoint(&db.conn, "Again", "https://relay.example.com")
             .await
             .unwrap_err();
+        assert!(matches!(err, DbError::Conflict(_)), "{err:?}");
+        // one written by another request after the check: the index refuses it
+        let raced = relay_endpoint::ActiveModel {
+            id: NotSet,
+            name: Set("Raced".into()),
+            url: Set("https://relay.example.com".into()),
+            enabled: Set(true),
+            position: Set(1),
+            created_at: Set(Utc::now()),
+        }
+        .insert(&db.conn)
+        .await
+        .unwrap_err();
+        let err = conflict_or(raced, "relay is already added");
         assert!(matches!(err, DbError::Conflict(_)), "{err:?}");
         assert_eq!(list_relay_endpoints(&db.conn).await.unwrap().len(), 1);
     }

@@ -5,7 +5,7 @@
 //! Everything here is synchronous and runs under one mutex that is never
 //! held across an `.await`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use axum::body::Bytes;
 use codeg_relay_proto::{
@@ -19,9 +19,11 @@ use tokio_util::sync::CancellationToken;
 use super::http::BodyChunk;
 use super::truncate_reason;
 
-/// Released streams remembered so that a `CREDIT`, `RESET` or `DATA` racing
-/// the release is told apart from a frame on a stream that never existed.
+/// Reset streams remembered so that `DATA` or `WS_CLOSE` racing the reset is
+/// told apart from a frame on a stream that never existed.
 const MAX_RELEASED: usize = 4096;
+/// The status a WebSocket over the concurrent-stream limit is rejected with.
+const SERVICE_UNAVAILABLE: u16 = 503;
 
 /// Why the tunnel has to close: the WebSocket close code and a short reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,15 +167,22 @@ struct StreamEntry {
     /// The Device finished its direction.
     remote_done: bool,
     cancel: CancellationToken,
+    /// Since when the `DATA` at the front of the queue has been waiting for
+    /// window; only this stream sending `DATA` clears it.
+    stalled_since: Option<Instant>,
 }
 
-struct Released {
-    /// Bytes the Device has not credited yet (normal release only).
-    outstanding: u32,
-    /// Released by a `RESET` from either side: the window was restored on
-    /// the spot, `DATA` still in flight is credited and dropped, `CREDIT`
-    /// ignored.
-    reset: bool,
+impl StreamEntry {
+    /// The frame at the front of the queue is `DATA` that one of the windows
+    /// does not hold.
+    fn front_blocked(&self, conn_window: u32) -> bool {
+        self.queue.front().is_some_and(|front| {
+            front.frame.op == Op::Data && {
+                let n = front.frame.payload.len() as u32;
+                n > self.window || n > conn_window
+            }
+        })
+    }
 }
 
 /// The writer's next step.
@@ -188,11 +197,19 @@ pub(super) enum Pick {
 
 pub(super) struct State {
     pub closing: Option<CloseInfo>,
-    /// Frames sent ahead of every stream's queue: CTRL, CREDIT, PING, PONG
-    /// and RESET.
+    /// Frames sent ahead of every stream's queue: CTRL, CREDIT, PING, PONG,
+    /// RESET and the `WS_REJECT` of a stream refused at the limit.
     priority: VecDeque<Frame>,
     streams: BTreeMap<u32, StreamEntry>,
-    released: BTreeMap<u32, Released>,
+    /// The most recent streams released by a `RESET` (from either side, or
+    /// refused at the limit): the window was restored on the spot, `DATA`
+    /// still in flight is credited and dropped, `CREDIT` ignored.
+    reset_released: BTreeSet<u32>,
+    /// Streams released normally whose `DATA` the Device has not credited in
+    /// full: the bytes a racing `CREDIT` still restores to the connection
+    /// window. Never evicted; every entry holds at least one byte of the
+    /// connection window, which bounds the map.
+    owed: BTreeMap<u32, u32>,
     /// Highest stream id the Device opened.
     max_opened: u32,
     /// Host → Device connection window.
@@ -201,12 +218,13 @@ pub(super) struct State {
     recv_outstanding: u32,
     /// Bytes of WebSocket messages held for reassembly or delivery.
     reassembly: usize,
-    stall_since: Option<Instant>,
     /// Last stream served, for round-robin between streams.
     cursor: u32,
     consumed_tx: mpsc::UnboundedSender<Consumed>,
     max_ws_message: usize,
     max_reassembly: usize,
+    /// Streams open at once; the Device's next one is refused.
+    max_streams: usize,
 }
 
 impl State {
@@ -214,21 +232,23 @@ impl State {
         consumed_tx: mpsc::UnboundedSender<Consumed>,
         max_ws_message: usize,
         max_reassembly: usize,
+        max_streams: usize,
     ) -> State {
         State {
             closing: None,
             priority: VecDeque::new(),
             streams: BTreeMap::new(),
-            released: BTreeMap::new(),
+            reset_released: BTreeSet::new(),
+            owed: BTreeMap::new(),
             max_opened: 0,
             conn_window: CONN_WINDOW,
             recv_outstanding: 0,
             reassembly: 0,
-            stall_since: None,
             cursor: 0,
             consumed_tx,
             max_ws_message,
             max_reassembly,
+            max_streams,
         }
     }
 
@@ -260,17 +280,44 @@ impl State {
         id % 2 == 1 && id <= self.max_opened
     }
 
+    /// Admits a stream the Device opened. `Ok(false)` when as many streams
+    /// as allowed are open already: this one is refused on the spot (`RESET`,
+    /// or `WS_REJECT 503` for a WebSocket) and the tunnel goes on.
     pub fn open_stream(
         &mut self,
         id: u32,
         kind: StreamKind,
         cancel: CancellationToken,
         remote_done: bool,
-    ) -> Result<(), Fail> {
+    ) -> Result<bool, Fail> {
         if id.is_multiple_of(2) || id <= self.max_opened {
             return Err(Fail::protocol("bad stream id"));
         }
         self.max_opened = id;
+        if self.streams.len() >= self.max_streams {
+            let reject = match kind {
+                StreamKind::Ws(_) => Frame::json(
+                    Op::WsReject,
+                    Flags::NONE,
+                    id,
+                    &WsReject {
+                        status: SERVICE_UNAVAILABLE,
+                    },
+                )
+                .ok(),
+                StreamKind::Http(_) => None,
+            };
+            match reject {
+                Some(frame) => self.push_priority(frame),
+                None => {
+                    // Request `DATA` already in flight is credited and
+                    // dropped.
+                    self.remember_reset(id);
+                    self.push_priority(Frame::reset(id));
+                }
+            }
+            return Ok(false);
+        }
         self.streams.insert(
             id,
             StreamEntry {
@@ -281,9 +328,17 @@ impl State {
                 local_done: false,
                 remote_done,
                 cancel,
+                stalled_since: None,
             },
         );
-        Ok(())
+        Ok(true)
+    }
+
+    fn remember_reset(&mut self, id: u32) {
+        self.reset_released.insert(id);
+        while self.reset_released.len() > MAX_RELEASED {
+            self.reset_released.pop_first();
+        }
     }
 
     /// Ends a stream. A reset restores the connection window by whatever the
@@ -306,24 +361,9 @@ impl State {
                 .conn_window
                 .saturating_add(outstanding)
                 .min(CONN_WINDOW);
-            self.released.insert(
-                id,
-                Released {
-                    outstanding: 0,
-                    reset: true,
-                },
-            );
+            self.remember_reset(id);
         } else if outstanding > 0 {
-            self.released.insert(
-                id,
-                Released {
-                    outstanding,
-                    reset: false,
-                },
-            );
-        }
-        while self.released.len() > MAX_RELEASED {
-            self.released.pop_first();
+            self.owed.insert(id, outstanding);
         }
         true
     }
@@ -350,11 +390,7 @@ impl State {
         let n = u32::try_from(payload.len()).map_err(|_| Fail::protocol("oversized DATA"))?;
         let fin = flags.is_fin();
         let Some(entry) = self.streams.get_mut(&id) else {
-            if self
-                .released
-                .get(&id)
-                .is_some_and(|released| released.reset)
-            {
+            if self.reset_released.contains(&id) {
                 // In flight when the stream was reset: credit it so the
                 // Device's connection window stays whole, and drop it.
                 if n > 0 && self.closing.is_none() {
@@ -454,11 +490,7 @@ impl State {
 
     pub fn on_ws_close(&mut self, id: u32, close: WsClose) -> Result<(), Fail> {
         let Some(entry) = self.streams.get_mut(&id) else {
-            if self
-                .released
-                .get(&id)
-                .is_some_and(|released| released.reset)
-            {
+            if self.reset_released.contains(&id) {
                 return Ok(());
             }
             return Err(Fail::protocol("WS_CLOSE on an unknown or released stream"));
@@ -511,12 +543,12 @@ impl State {
         }
         // A credit racing the release: it still restores the connection
         // window, up to what the stream had outstanding.
-        if let Some(released) = self.released.get_mut(&id) {
-            let restored = n.min(released.outstanding);
-            released.outstanding -= restored;
+        if let Some(outstanding) = self.owed.get_mut(&id) {
+            let restored = n.min(*outstanding);
+            *outstanding -= restored;
             self.conn_window = self.conn_window.saturating_add(restored).min(CONN_WINDOW);
-            if released.outstanding == 0 && !released.reset {
-                self.released.remove(&id);
+            if *outstanding == 0 {
+                self.owed.remove(&id);
             }
         }
         Ok(())
@@ -661,6 +693,18 @@ impl State {
         if let Some(frame) = self.priority.pop_front() {
             return Pick::Send(frame);
         }
+        let conn_window = self.conn_window;
+        // A stream blocked for the whole limit ends the tunnel even while
+        // other streams keep sending.
+        let overdue = self.streams.values().any(|entry| {
+            entry
+                .stalled_since
+                .is_some_and(|since| now.duration_since(since) >= stall_limit)
+                && entry.front_blocked(conn_window)
+        });
+        if overdue {
+            return Pick::Stalled;
+        }
         let cursor = self.cursor;
         let pending: Vec<u32> = self
             .streams
@@ -669,19 +713,16 @@ impl State {
             .filter(|(_, entry)| !entry.queue.is_empty())
             .map(|(id, _)| *id)
             .collect();
-        let mut blocked = false;
+        let mut oldest_stall: Option<Instant> = None;
         let mut chosen = None;
         for id in pending {
-            let Some(front) = self.streams.get(&id).and_then(|entry| entry.queue.front()) else {
+            let Some(entry) = self.streams.get_mut(&id) else {
                 continue;
             };
-            if front.frame.op == Op::Data {
-                let n = front.frame.payload.len() as u32;
-                let window = self.streams.get(&id).map_or(0, |entry| entry.window);
-                if n > window || n > self.conn_window {
-                    blocked = true;
-                    continue;
-                }
+            if entry.front_blocked(conn_window) {
+                let since = *entry.stalled_since.get_or_insert(now);
+                oldest_stall = Some(oldest_stall.map_or(since, |oldest| oldest.min(since)));
+                continue;
             }
             chosen = Some(id);
             break;
@@ -696,7 +737,7 @@ impl State {
                         let n = queued.frame.payload.len() as u32;
                         entry.window -= n;
                         self.conn_window -= n;
-                        self.stall_since = None;
+                        entry.stalled_since = None;
                     }
                     if queued.last {
                         entry.local_done = true;
@@ -712,15 +753,19 @@ impl State {
                 return Pick::Send(frame);
             }
         }
-        if !blocked {
-            self.stall_since = None;
+        let Some(since) = oldest_stall else {
             return Pick::Wait(None);
-        }
-        let since = *self.stall_since.get_or_insert(now);
+        };
         if now.duration_since(since) >= stall_limit {
             Pick::Stalled
         } else {
             Pick::Wait(Some(since + stall_limit))
         }
+    }
+
+    /// The Host → Device connection window.
+    #[cfg(test)]
+    pub fn conn_window(&self) -> u32 {
+        self.conn_window
     }
 }

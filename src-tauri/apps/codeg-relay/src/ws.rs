@@ -81,7 +81,9 @@ pub(crate) async fn close_ws(ws: &mut WebSocket, code: u16, reason: &str) {
     .await;
 }
 
-/// Sends `{"t":"error",…}` on a control connection, then closes it.
+/// Sends `{"t":"error",…}` on a control connection, then closes it. A peer
+/// that does not take the error frame within [`CLOSE_LINGER`] is left
+/// without it.
 pub(crate) async fn error_and_close(
     ws: &mut WebSocket,
     code: &str,
@@ -92,7 +94,7 @@ pub(crate) async fn error_and_close(
         code: code.to_owned(),
         message: message.to_owned(),
     };
-    if send_json(ws, &frame).await {
+    if let Ok(true) = tokio::time::timeout(CLOSE_LINGER, send_json(ws, &frame)).await {
         close_ws(ws, close_code, code).await;
     }
 }

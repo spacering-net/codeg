@@ -96,7 +96,7 @@ connections stay until `graceMs` elapses.
 | H→R | `{"t":"devices.sync","rev":u64,"devices":[{"tag":"…","tokenHash":"…"}]}` | Full replacement. Sent after every `ready` and on every change. |
 | R→H | `{"t":"devices.synced","rev":u64}` | Accepted. |
 | R→H | `{"t":"devices.rejected","rev":u64,"code":"device_limit","max":u32}` | List longer than `limits.devices`; relay keeps the previous list. Host trims to `max` and resends. |
-| H→R | `{"t":"auth.refresh","token":"<JWS>"}` | SRN only, sent ≥ 3 min before `expiresAt`. The new token must carry the same `hid` and `sub`, else close 4401. Relay answers `{"t":"auth.ok","expiresAt":…}`. Token expiry without refresh → close 4401. |
+| H→R | `{"t":"auth.refresh","token":"<JWS>"}` | SRN only, sent ≥ 3 min before `expiresAt`. The new token must carry the same `hid` and `sub`, else close 4401. New limits below current use (more of the account's Hosts online than `lim.hosts`, or a synced device list longer than `lim.devices`) → `error` `host_limit` / `device_limit` and close 4413; connections above a lowered `conns` finish normally. Relay answers `{"t":"auth.ok","expiresAt":…}`. Token expiry without refresh → close 4401. |
 | R→H | `{"t":"conn.open","connId":"…","ticket":"…","kind":"pair"\|"resume","tag":"…"?}` | A Device passed the gate; `tag` present for `resume`. The Host opens a data connection within 10 s. |
 | R→H | `{"t":"conn.gone","connId":"…"}` | The Device side closed before or after splicing. |
 | R→H | `{"t":"drain","graceMs":u32}` | The relay is going down; see §7. |
@@ -183,8 +183,10 @@ Compact JWS. Header: `{"alg":"EdDSA","kid":"…","typ":"JWT"}`; any other
 ```
 
 Valid iff signature verifies with the JWKS key `kid`, `iss` equals the
-configured issuer, `aud == "codeg-relay"`, `iat - 60 ≤ now < exp + 60`, and
-`exp - iat ≤ 3600`. JWKS: `GET https://spacering.net/.well-known/codeg-relay/jwks.json`
+configured issuer, `aud == "codeg-relay"` (a single string; an array is
+rejected), `sub` is a canonical decimal u64 (no sign, no leading zeros), `hid`
+is a well-formed hostId, `iat - 60 ≤ now < exp + 60`, and `exp - iat ≤ 3600`.
+`tier` is informational: unknown values are accepted. JWKS: `GET https://spacering.net/.well-known/codeg-relay/jwks.json`
 → `{"keys":[{"kty":"OKP","crv":"Ed25519","x":"<b64u>","kid":"…","alg":"EdDSA","use":"sig"}]}`.
 The relay caches it 10 min, refetches at most once a minute on an unknown
 `kid`, keeps the cache on fetch failure, and refuses new Host logins while the
@@ -287,7 +289,8 @@ Each Noise transport plaintext is exactly one frame:
 
 The plaintext length (header + payload + padding) is the smallest of
 `{256, 1024, 4096, 16384, 65519}` that fits; `len ≤ 65509`. Receivers ignore
-padding content but reject `len` larger than the remaining bytes.
+padding content but reject `len` larger than the remaining bytes and a
+plaintext whose length is not exactly that size for `len`.
 
 | op | hex | stream | payload |
 |---|---|---|---|
@@ -311,6 +314,10 @@ Flags: `FIN = 0x01`, `BINARY = 0x02`; other bits must be zero.
 
 - Only the Device opens streams, with odd ids 1, 3, 5, … (strictly
   increasing). Stream 0 carries CTRL, REKEY, PING, PONG.
+- At most 128 streams of a tunnel are open at once (opened and not yet
+  released). The Device queues further opens; the Host answers an open
+  beyond the limit with `RESET` (HTTP) or `WS_REJECT` 503 (WebSocket) and
+  keeps the tunnel.
 - HTTP: `HTTP_OPEN` (with `FIN` = no request body) → request `DATA*` (last
   one with `FIN`; an empty `DATA` with `FIN` is allowed) → `RESP_OPEN` (with
   `FIN` = no response body) → response `DATA*` with `FIN`. The stream is
@@ -325,7 +332,10 @@ Flags: `FIN = 0x01`, `BINARY = 0x02`; other bits must be zero.
   bytes. A sender may send `DATA` of `n` bytes only if both windows are ≥ `n`
   and decrements both. The receiver, **for each DATA frame it consumes**,
   sends `CREDIT` on that stream with the frame's `n`, which restores both
-  windows. A sender blocked with data pending for 30 s closes the tunnel.
+  windows. A stream whose `DATA` has been blocked by a window for 30 s
+  closes the tunnel (counted per stream: progress on other streams does not
+  reset it), as does a transport write that makes no progress for 30 s
+  (close 4408).
   `CTRL`, `CREDIT`, `REKEY`, `PING`, `PONG` are never flow-controlled and are
   sent ahead of queued `DATA`.
 - Reassembly limits: one WS message ≤ 64 MiB; all partial messages of a

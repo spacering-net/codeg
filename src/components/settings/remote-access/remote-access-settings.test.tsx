@@ -402,6 +402,53 @@ describe("RemoteAccessSettings — direct access", () => {
     await waitFor(() => expect(switchNamed("Direct access")).not.toBeChecked())
   })
 
+  /** A start from elsewhere (the status bar, auto-start) uses the saved
+   *  token: a new one is saved at once, not after a typing pause the page
+   *  may not live to see. */
+  it("saves a new token at once while stopped", async () => {
+    const view = mount()
+    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    api.updateWebServiceConfig.mockClear()
+
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        token: expect.stringMatching(/^[0-9a-f]{32}$/),
+      })
+    )
+    view.unmount()
+    expect(api.startWebServer).not.toHaveBeenCalled()
+  })
+
+  it("saves the auto-start switch at once", async () => {
+    mount()
+    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    api.updateWebServiceConfig.mockClear()
+
+    fireEvent.click(switchNamed("Start with Codeg"))
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
+      port: 3080,
+      token: "secret",
+      autoStart: true,
+      host: "0.0.0.0",
+    })
+  })
+
+  it("saves an edit still waiting for its save when the page goes", async () => {
+    const view = mount()
+    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    api.updateWebServiceConfig.mockClear()
+
+    fireEvent.change(screen.getByLabelText("Port"), {
+      target: { value: "4100" },
+    })
+    expect(api.updateWebServiceConfig).not.toHaveBeenCalled()
+    view.unmount()
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ port: 4100 })
+    )
+  })
+
   it("asks before a new token drops the browsers, then restarts with it", async () => {
     api.getWebServerStatus.mockResolvedValue(info())
     env.clients = 2

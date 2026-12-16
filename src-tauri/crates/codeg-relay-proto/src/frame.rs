@@ -5,7 +5,8 @@
 //! ```
 //!
 //! The plaintext is padded to the smallest of [`FRAME_PAD_BUCKETS`] that
-//! fits, so the relay sees only a coarse size class.
+//! fits, so the relay sees only a coarse size class. A decoder accepts only
+//! that exact size for the payload length it reads.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ pub enum FrameError {
     LengthOverflow { len: usize, remaining: usize },
     #[error("frame payload of {0} bytes exceeds the maximum")]
     PayloadTooLarge(usize),
+    #[error("{plaintext}-byte frame is not the padded size for a {len}-byte payload")]
+    BadPadding { len: usize, plaintext: usize },
     #[error("{op:?} frame on stream {stream}")]
     BadStream { op: Op, stream: u32 },
     #[error("{op:?} frame with a {len}-byte payload")]
@@ -305,7 +308,8 @@ pub fn encode_frame(frame: &Frame) -> Result<Vec<u8>, FrameError> {
     Ok(out)
 }
 
-/// Decodes one frame from a decrypted plaintext. Padding content is ignored.
+/// Decodes one frame from a decrypted plaintext. The plaintext must be
+/// exactly [`padded_len`] of the payload length; padding content is ignored.
 pub fn decode_frame(plaintext: &[u8]) -> Result<Frame, FrameError> {
     if plaintext.len() > MAX_FRAME_PLAINTEXT {
         return Err(FrameError::PlaintextTooLarge(plaintext.len()));
@@ -321,6 +325,12 @@ pub fn decode_frame(plaintext: &[u8]) -> Result<Frame, FrameError> {
     let remaining = plaintext.len() - FRAME_HEADER_LEN;
     if len > remaining {
         return Err(FrameError::LengthOverflow { len, remaining });
+    }
+    if padded_len(len) != Some(plaintext.len()) {
+        return Err(FrameError::BadPadding {
+            len,
+            plaintext: plaintext.len(),
+        });
     }
     let frame = Frame {
         op,
@@ -512,9 +522,48 @@ mod tests {
         let mut encoded = encode_frame(&data(3)).unwrap();
         encoded[200] = 0xff;
         assert_eq!(decode_frame(&encoded).unwrap(), data(3));
-        // Unpadded input is accepted too: only `len` matters.
+    }
+
+    #[test]
+    fn plaintext_must_be_the_padded_size() {
         let encoded = encode_frame(&data(3)).unwrap();
-        assert_eq!(decode_frame(&encoded[..13]).unwrap(), data(3));
+        // Unpadded.
+        assert_eq!(
+            decode_frame(&encoded[..13]),
+            Err(FrameError::BadPadding {
+                len: 3,
+                plaintext: 13
+            })
+        );
+        // One byte short of the bucket.
+        assert_eq!(
+            decode_frame(&encoded[..255]),
+            Err(FrameError::BadPadding {
+                len: 3,
+                plaintext: 255
+            })
+        );
+        // Padded to a larger bucket than needed.
+        let mut oversized = encoded;
+        oversized.resize(1024, 0);
+        assert_eq!(
+            decode_frame(&oversized),
+            Err(FrameError::BadPadding {
+                len: 3,
+                plaintext: 1024
+            })
+        );
+        // A 247-byte payload needs the 1024 bucket; claiming 246 bytes in it
+        // is rejected even though the payload fits.
+        let mut shrunk = encode_frame(&data(247)).unwrap();
+        shrunk[6..10].copy_from_slice(&246u32.to_be_bytes());
+        assert_eq!(
+            decode_frame(&shrunk),
+            Err(FrameError::BadPadding {
+                len: 246,
+                plaintext: 1024
+            })
+        );
     }
 
     #[test]

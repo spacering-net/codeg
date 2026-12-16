@@ -11,8 +11,8 @@ use axum::routing::get;
 use axum::{Json, Router};
 use codeg_relay::{AuthMode, Config, LocalRelay};
 use codeg_relay_proto::{
-    close, sign_relay_token, Audience, Credential, HostIdentity, HostToRelay, Jwk, Jwks, Limits,
-    RelayClaims, RelayToHost,
+    close, sign_relay_token, Audience, Credential, DeviceEntry, HostIdentity, HostToRelay, Jwk,
+    Jwks, Limits, RelayClaims, RelayToHost,
 };
 use ed25519_dalek::SigningKey;
 
@@ -304,6 +304,109 @@ async fn refresh_for_another_host_closes_4401() {
     )
     .await;
     expect_error(&mut host.ws, "bad_token", close::BAD_CREDENTIAL).await;
+}
+
+/// Waits until the relay counts `n` Hosts online.
+async fn wait_hosts_online(relay: &LocalRelay, n: usize) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+    let want = format!("codeg_relay_hosts_online {n}\n");
+    let deadline = tokio::time::Instant::now() + STEP;
+    loop {
+        let text = client
+            .get(relay.http_url("/metrics"))
+            .send()
+            .await
+            .expect("metrics")
+            .text()
+            .await
+            .expect("body");
+        if text.contains(&want) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never {n} hosts online: {text}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn refresh_below_online_hosts_closes_4413() {
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let relay = start(srn_config(server.url())).await;
+    let first = identity();
+    let first_id = first.host_id();
+    let mut first = login_as(&relay, first, srn(token(&claims(&first_id, "42")))).await;
+    let second = identity();
+    let second_id = second.host_id();
+    let mut second = login_as(&relay, second, srn(token(&claims(&second_id, "42")))).await;
+
+    // The plan drops to one Host: the first to refresh is over the limit.
+    let one = |host_id: &str, jti: &str| {
+        let mut c = claims(host_id, "42");
+        c.lim.hosts = 1;
+        c.jti = jti.into();
+        token(&c)
+    };
+    send(
+        &mut first.ws,
+        &HostToRelay::AuthRefresh {
+            token: one(first_id.as_str(), "first-1"),
+        },
+    )
+    .await;
+    expect_error(&mut first.ws, "host_limit", close::OVER_LIMIT).await;
+    expect_end(&mut first.ws).await;
+    wait_hosts_online(&relay, 1).await;
+
+    // The remaining Host fits the new plan.
+    send(
+        &mut second.ws,
+        &HostToRelay::AuthRefresh {
+            token: one(second_id.as_str(), "second-1"),
+        },
+    )
+    .await;
+    match recv_relay(&mut second.ws).await {
+        RelayToHost::AuthOk { .. } => {}
+        other => panic!("expected auth.ok, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn refresh_below_synced_devices_closes_4413() {
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let relay = start(srn_config(server.url())).await;
+    let id = identity();
+    let host_id = id.host_id();
+    let mut host = login_as(&relay, id, srn(token(&claims(&host_id, "9")))).await;
+    let entry = |n: u8| DeviceEntry {
+        tag: format!("tag{n}"),
+        token_hash: codeg_relay_proto::token_hash(&[n; 32]),
+    };
+    match host
+        .sync_devices(1, vec![entry(1), entry(2), entry(3)])
+        .await
+    {
+        RelayToHost::DevicesSynced { rev } => assert_eq!(rev, 1),
+        other => panic!("expected devices.synced, got {other:?}"),
+    }
+
+    let mut fewer = claims(&host_id, "9");
+    fewer.lim.devices = 2;
+    fewer.jti = "fewer".into();
+    send(
+        &mut host.ws,
+        &HostToRelay::AuthRefresh {
+            token: token(&fewer),
+        },
+    )
+    .await;
+    expect_error(&mut host.ws, "device_limit", close::OVER_LIMIT).await;
 }
 
 #[tokio::test]

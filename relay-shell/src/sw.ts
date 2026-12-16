@@ -67,7 +67,6 @@
 import { SW_MAX_REQUEST_BODY } from "./proto/wire.ts"
 import { headerPairs, planRequestBody, setHeaderPair } from "./sw/body.ts"
 import {
-  SHELL_CACHE,
   isCacheableStatic,
   isStorableStatic,
   nextCacheName,
@@ -94,6 +93,11 @@ import {
   type SwRevokedMessage,
 } from "./sw/protocol.ts"
 import { SHELL_ASSETS, SHELL_DOCUMENT, classifyRequest } from "./sw/routing.ts"
+import {
+  precacheShell,
+  serveShellAsset,
+  type ShellCacheDeps,
+} from "./sw/shell-cache.ts"
 import {
   emptyPersistedState,
   loadPersistedState,
@@ -166,38 +170,31 @@ function shellRequest(asset: string): Request {
   })
 }
 
-function isCacheableShellResponse(response: Response): boolean {
-  return response.ok && !response.redirected && response.type === "basic"
-}
-
-async function precacheShell(): Promise<void> {
-  const cache = await caches.open(SHELL_CACHE)
-  await Promise.all(
-    SHELL_ASSETS.map(async (asset) => {
-      try {
-        const response = await fetch(shellRequest(asset))
-        if (isCacheableShellResponse(response)) {
-          await cache.put(asset, response)
-        }
-      } catch {
-        // Served from the network on first use instead.
-      }
-    })
-  )
+const shellCacheDeps: ShellCacheDeps = {
+  caches,
+  fetch: (request) => fetch(request),
+  request: shellRequest,
 }
 
 self.addEventListener("install", (event) => {
   // A new Shell takes over at once: mobile tabs are rarely all closed, so a
   // waiting worker would wait forever. The page↔worker protocol is versioned
   // and the state lives in IndexedDB, so a running page keeps working.
-  event.waitUntil(precacheShell().then(() => self.skipWaiting()))
+  // Precaching never fails the install: the files are fetched on first use.
+  event.waitUntil(
+    precacheShell(SHELL_ASSETS, shellCacheDeps).then(() => self.skipWaiting())
+  )
 })
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
-      const names = await caches.keys()
-      await Promise.all(staleShellCaches(names).map((n) => caches.delete(n)))
+      try {
+        const names = await caches.keys()
+        await Promise.all(staleShellCaches(names).map((n) => caches.delete(n)))
+      } catch {
+        // Old caches are dropped by a later version.
+      }
       await self.clients.claim()
     })()
   )
@@ -220,39 +217,19 @@ self.addEventListener("fetch", (event) => {
   )
   if (route.kind === "network") return
   if (route.kind === "shell") {
-    event.respondWith(serveShellAsset(route.asset, event))
+    event.respondWith(
+      serveShellAsset(route.asset, {
+        ...shellCacheDeps,
+        waitUntil: (promise) => event.waitUntil(promise),
+        offline: () => relayResponse(503, "offline"),
+      })
+    )
     return
   }
   event.respondWith(
     forwardFetch(event).catch(() => relayResponse(502, "shell-error"))
   )
 })
-
-async function serveShellAsset(
-  asset: string,
-  event: FetchEvent
-): Promise<Response> {
-  const cache = await caches.open(SHELL_CACHE)
-  const cached = await cache.match(asset, {
-    ignoreSearch: true,
-    ignoreVary: true,
-  })
-  const refresh = fetch(shellRequest(asset)).then(async (response) => {
-    if (isCacheableShellResponse(response)) {
-      await cache.put(asset, response.clone())
-    }
-    return response
-  })
-  if (cached) {
-    event.waitUntil(refresh.catch(() => undefined))
-    return cached
-  }
-  try {
-    return await refresh
-  } catch {
-    return relayResponse(503, "offline")
-  }
-}
 
 async function forwardFetch(event: FetchEvent): Promise<Response> {
   const request = event.request

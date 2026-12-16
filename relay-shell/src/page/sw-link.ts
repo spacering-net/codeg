@@ -13,6 +13,8 @@ import {
 
 /** Wait this long for the worker to control the page, then reload once. */
 const CONTROL_TIMEOUT_MS = 5_000
+/** Registering and activating the worker (it precaches the Shell first). */
+const ACTIVATE_TIMEOUT_MS = 30_000
 const REPLY_TIMEOUT_MS = 10_000
 /** A claim may navigate other tabs away first. */
 const CLAIM_TIMEOUT_MS = 20_000
@@ -47,6 +49,23 @@ function writeFlag(key: string, value: string | null): void {
   }
 }
 
+/**
+ * Whether an automatic step this tab allows itself once per `intervalMs`
+ * may run now; if it may, the run is recorded. Survives reloads of the tab.
+ */
+export function takeRateLimited(
+  key: string,
+  intervalMs: number,
+  now: number = Date.now()
+): boolean {
+  const last = Number(readFlag(key) ?? Number.NaN)
+  if (Number.isFinite(last) && last <= now && now - last < intervalMs) {
+    return false
+  }
+  writeFlag(key, String(now))
+  return true
+}
+
 /** Reads and clears a one-shot flag set by this tab before a navigation. */
 export function takeFlag(key: string): boolean {
   const set = readFlag(key) !== null
@@ -72,6 +91,15 @@ function waitForController(
     const timer = setTimeout(() => done(false), timeoutMs)
     container.addEventListener("controllerchange", onChange)
   })
+}
+
+/** `promise`, or `null` when it takes longer than `timeoutMs`. */
+function within<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
 function isReply(value: unknown): value is SwReply {
@@ -137,7 +165,8 @@ export class SwLink {
   /**
    * Registers the worker and waits until it controls this page, so that the
    * App frame created later is served by it. A page that stays uncontrolled
-   * (a hard reload, a worker that activated late) is reloaded once.
+   * (a hard reload, a worker that activated late) is reloaded once. A
+   * worker that does not activate in time counts as a failure.
    */
   async start(): Promise<StartResult> {
     const container = navigator.serviceWorker
@@ -147,8 +176,14 @@ export class SwLink {
     container.startMessages()
     // A classic script (no `type: "module"`), scope `/`: the relay serves it
     // with `Service-Worker-Allowed: /`.
-    this.registration = await container.register(SW_SCRIPT_URL, { scope: "/" })
-    const ready = await container.ready
+    const ready = await within(
+      container.register(SW_SCRIPT_URL, { scope: "/" }).then((registration) => {
+        this.registration = registration
+        return container.ready
+      }),
+      ACTIVATE_TIMEOUT_MS
+    )
+    if (!ready) return "failed"
     if (!container.controller) {
       const claim: PageToSw = { type: "claim-clients", v: 1 }
       ready.active?.postMessage(claim)

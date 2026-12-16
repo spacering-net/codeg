@@ -1427,13 +1427,29 @@ impl RelayRuntime {
             .map_err(db_error)
     }
 
+    /// Records a connection of the device. Being seen moves it up in every
+    /// quota, so each relay whose kept devices change hears of it.
     pub(crate) async fn touch_device(&self, id: i32, relay_id: &str) {
         if let Err(error) = relay_service::touch_relay_device(&self.deps.db, id, relay_id).await {
             tracing::debug!(target: "codeg_lib::relay", "[RELAY] last-seen of device {id} not written: {error}");
         }
-        if let Ok(devices) = relay_service::list_relay_devices(&self.deps.db).await {
-            self.state().devices = devices;
+        let Ok(devices) = relay_service::list_relay_devices(&self.deps.db).await else {
+            return;
+        };
+        {
+            let mut state = self.state();
+            let before = kept_by_slot(&state);
+            state.devices = devices;
+            let changed: Vec<String> = kept_by_slot(&state)
+                .into_iter()
+                .filter(|(slot_id, kept)| before.get(slot_id) != Some(kept))
+                .map(|(slot_id, _)| slot_id)
+                .collect();
+            for slot_id in changed {
+                sync_slot(&mut state, &slot_id);
+            }
         }
+        self.emit_devices();
     }
 
     // ─── Tunnels ────────────────────────────────────────────────────────
@@ -1612,6 +1628,21 @@ fn sync_slot(state: &mut State, slot_id: &str) {
             devices::entries_for(&state.devices, slot.device_limit()),
         );
     }
+}
+
+/// The devices each relay is sent, by slot: what [`sync_slot`] sends and
+/// the settings view's exclusions both follow.
+fn kept_by_slot(state: &State) -> HashMap<String, HashSet<i32>> {
+    state
+        .slots
+        .iter()
+        .map(|(id, slot)| {
+            (
+                id.clone(),
+                devices::kept_ids(&state.devices, slot.device_limit()),
+            )
+        })
+        .collect()
 }
 
 fn sync_all(state: &mut State) {

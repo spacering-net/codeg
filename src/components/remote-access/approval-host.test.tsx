@@ -162,6 +162,33 @@ describe("RemoteAccessApprovalHost", () => {
     expect(api.openSettingsWindow).toHaveBeenCalledWith("remote-access")
   })
 
+  /** The dialog cannot be dismissed, so it would block the very device
+   *  list it points at: going there sets the request aside until a relay
+   *  has room. */
+  it("sets a request aside while devices are managed, then brings it back", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([
+      approval("a", { noCapacity: true }),
+    ])
+    mount()
+    await screen.findByText("Phone a")
+    fireEvent.click(screen.getByRole("button", { name: "Manage devices" }))
+    await waitFor(() => expect(screen.queryByText("Phone a")).toBeNull())
+
+    // Still full after a change elsewhere: stays aside.
+    await act(async () => {
+      handlers.get("relay://status-changed")?.(null)
+    })
+    expect(screen.queryByText("Phone a")).toBeNull()
+
+    // A device was removed: the backend now has room for this one.
+    relayApi.listRelayApprovals.mockResolvedValue([approval("a")])
+    await act(async () => {
+      handlers.get("relay://devices-changed")?.(null)
+    })
+    expect(await screen.findByText("Phone a")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Allow" })).toBeInTheDocument()
+  })
+
   it("stays out of other routes", async () => {
     runtime.pathname = "/pet"
     relayApi.listRelayApprovals.mockResolvedValue([approval("a")])

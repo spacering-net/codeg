@@ -20,6 +20,9 @@ pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
 /// WebSocket close code for an ordinary end.
 pub(super) const NORMAL_CLOSE: u16 = 1000;
+/// The detail of a link that another login of the same Host identity
+/// replaced on its relay.
+pub(super) const REPLACED_MESSAGE: &str = "another connection with this computer's relay identity took over on this relay; turn this relay off and on again to reconnect here";
 /// How long a polite close may take before the socket is just dropped.
 pub(super) const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -215,6 +218,17 @@ fn closed_for_link(
     };
     let relay_code = relay_error.map(|(code, _)| code.as_str());
     let error = |code: &'static str| LinkError::new(code, detail.clone());
+
+    // Another login of this Host identity took the relay's one control
+    // connection. Logging in again would take it back and drop that login's
+    // devices, and the two would go on replacing each other: stay stopped
+    // until the link is started again.
+    if relay_code == Some(code::REPLACED) || close_code == Some(close::REPLACED) {
+        return (
+            LinkError::new(error_code::OTHER, REPLACED_MESSAGE),
+            Retry::Stop,
+        );
+    }
 
     // The `error` frame says more than the close code; read it first.
     match relay_code {

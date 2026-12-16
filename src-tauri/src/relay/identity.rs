@@ -61,18 +61,18 @@ impl SecretBackend for KeyringBackend {
 /// cached once read.
 pub struct IdentityStore {
     backend: Arc<dyn SecretBackend>,
-    cached: Mutex<Option<Arc<HostIdentity>>>,
+    cached: Arc<Mutex<Option<Arc<HostIdentity>>>>,
     /// Serializes load-or-create and reset, so two callers never make two
     /// identities.
-    op: tokio::sync::Mutex<()>,
+    op: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl IdentityStore {
     pub fn new(backend: Arc<dyn SecretBackend>) -> Self {
         IdentityStore {
             backend,
-            cached: Mutex::new(None),
-            op: tokio::sync::Mutex::new(()),
+            cached: Arc::new(Mutex::new(None)),
+            op: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -85,10 +85,7 @@ impl IdentityStore {
     }
 
     fn set_cached(&self, identity: Option<Arc<HostIdentity>>) {
-        *self
-            .cached
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = identity;
+        store_cached(&self.cached, identity);
     }
 
     /// The stored identity, without making one (`Ok(None)`: relay access was
@@ -132,14 +129,26 @@ impl IdentityStore {
     }
 
     /// Replaces the identity with a new one (stored before it is used).
+    ///
+    /// Once the write has started it finishes, and the cache follows it,
+    /// even if the caller stops waiting: the store and the cache never hold
+    /// two different identities.
     pub async fn reset(&self) -> Result<Arc<HostIdentity>, String> {
-        let _op = self.op.lock().await;
+        let op = self.op.clone().lock_owned().await;
         let identity = Arc::new(new_identity()?);
-        self.blocking_set(IDENTITY_SECRET.to_string(), encode_identity(&identity))
-            .await?;
-        tracing::info!(host_id = %identity.host_id(), "[relay] reset the relay identity");
-        self.set_cached(Some(identity.clone()));
-        Ok(identity)
+        let backend = self.backend.clone();
+        let cached = self.cached.clone();
+        let write = tokio::task::spawn_blocking(move || -> Result<Arc<HostIdentity>, String> {
+            // Held until the cache is updated.
+            let _op = op;
+            backend.set(IDENTITY_SECRET, &encode_identity(&identity))?;
+            tracing::info!(host_id = %identity.host_id(), "[relay] reset the relay identity");
+            store_cached(&cached, Some(identity.clone()));
+            Ok(identity)
+        });
+        write
+            .await
+            .map_err(|error| format!("secret store task failed: {error}"))?
     }
 
     /// The access key of the self-hosted relay `endpoint_id`.
@@ -173,6 +182,12 @@ impl IdentityStore {
             .await
             .map_err(|error| format!("secret store task failed: {error}"))?
     }
+}
+
+fn store_cached(cached: &Mutex<Option<Arc<HostIdentity>>>, identity: Option<Arc<HostIdentity>>) {
+    *cached
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = identity;
 }
 
 fn new_identity() -> Result<HostIdentity, String> {
@@ -326,6 +341,68 @@ mod tests {
         assert_eq!(store.cached().unwrap().host_id(), second.host_id());
         let reread = IdentityStore::new(backend).load().await.unwrap().unwrap();
         assert_eq!(reread.host_id(), second.host_id());
+    }
+
+    /// A [`MemoryBackend`] whose writes wait until the test lets them go.
+    struct GatedBackend {
+        inner: MemoryBackend,
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl SecretBackend for GatedBackend {
+        fn get(&self, name: &str) -> Result<Option<String>, String> {
+            self.inner.get(name)
+        }
+
+        fn set(&self, name: &str, value: &str) -> Result<(), String> {
+            let _ = self.entered.lock().unwrap().send(());
+            let _ = self.release.lock().unwrap().recv();
+            self.inner.set(name, value)
+        }
+
+        fn delete(&self, name: &str) -> Result<(), String> {
+            self.inner.delete(name)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_whose_caller_stops_waiting_still_updates_the_cache() {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let backend = Arc::new(GatedBackend {
+            inner: MemoryBackend::default(),
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release_rx),
+        });
+        let first = new_identity().unwrap();
+        backend
+            .inner
+            .set(IDENTITY_SECRET, &encode_identity(&first))
+            .unwrap();
+        let store = IdentityStore::new(backend.clone());
+        let loaded = store.load().await.unwrap().unwrap();
+        assert_eq!(loaded.host_id(), first.host_id());
+
+        {
+            let mut reset = std::pin::pin!(store.reset());
+            let entered = tokio::task::spawn_blocking(move || entered_rx.recv());
+            tokio::select! {
+                _ = &mut reset => panic!("the reset finished before its write was let go"),
+                _ = entered => {}
+            }
+            // The caller gives up while the write is pending.
+        }
+        release_tx.send(()).unwrap();
+
+        // The write finishes and the cache follows it.
+        let _op = store.op.lock().await;
+        let cached = store.cached().unwrap();
+        assert_ne!(cached.host_id(), first.host_id());
+        assert_eq!(
+            backend.inner.value(IDENTITY_SECRET),
+            Some(encode_identity(&cached))
+        );
     }
 
     #[tokio::test]

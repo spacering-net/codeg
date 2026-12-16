@@ -35,7 +35,12 @@ function ApprovalQueue() {
   /** Answered here: hidden at once, before the backend's resolution
    *  arrives. */
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set())
-  const queue = requests.filter((r) => !answered.has(r.id))
+  /** Set aside while the person makes room in the device list (the dialog
+   *  would block it). Back as soon as a relay has room for the device. */
+  const [deferred, setDeferred] = useState<ReadonlySet<string>>(() => new Set())
+  const queue = requests.filter(
+    (r) => !answered.has(r.id) && !(r.noCapacity && deferred.has(r.id))
+  )
   const head = queue[0]
   if (!head) return null
   return (
@@ -44,6 +49,7 @@ function ApprovalQueue() {
       request={head}
       queued={queue.length - 1}
       onDecided={(id) => setAnswered((prev) => new Set(prev).add(id))}
+      onManageDevices={(id) => setDeferred((prev) => new Set(prev).add(id))}
     />
   )
 }

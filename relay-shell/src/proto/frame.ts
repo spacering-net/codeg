@@ -127,8 +127,9 @@ export function encodeFrame(frame: Frame): Uint8Array {
 }
 
 /**
- * Decodes one frame. Padding content is ignored; the payload is a copy, so
- * it stays valid when the caller reuses the plaintext buffer.
+ * Decodes one frame. The plaintext must be exactly the padded size for the
+ * payload length it declares; padding content is ignored. The payload is a
+ * copy, so it stays valid when the caller reuses the plaintext buffer.
  */
 export function decodeFrame(plaintext: Uint8Array): Frame {
   if (plaintext.length < FRAME_HEADER_LEN) {
@@ -143,6 +144,9 @@ export function decodeFrame(plaintext: Uint8Array): Frame {
   const len = readU32be(plaintext, 6)
   if (len > plaintext.length - FRAME_HEADER_LEN) {
     throw new ProtoError("bad_frame", "length beyond the plaintext")
+  }
+  if (plaintext.length !== paddedLength(len)) {
+    throw new ProtoError("bad_frame", "plaintext is not the padded size")
   }
   checkFrame(op, flags, stream, len)
   return {

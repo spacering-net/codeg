@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant, MissedTickBehavior};
 
-use crate::hub::{CtlCmd, RegisterError, SyncOutcome};
+use crate::hub::{CtlCmd, LimitsError, RegisterError, SyncOutcome};
 use crate::limits::PreAuthPermit;
 use crate::metrics::{host_tag, LOGINS, REPLACED};
 use crate::ws::{close_ws, error_and_close, read_frame, send_json, Inbound};
@@ -158,7 +158,10 @@ async fn login(relay: &Relay, ws: &mut WebSocket) -> Result<Login, LoginFail> {
     let challenge = RelayToHost::Challenge {
         nonce: codeg_relay_proto::b64u_encode(nonce),
     };
-    if !send_json(ws, &challenge).await {
+    if !matches!(
+        tokio::time::timeout(within, send_json(ws, &challenge)).await,
+        Ok(true)
+    ) {
         return Err(LoginFail::Gone);
     }
 
@@ -314,7 +317,7 @@ async fn run_session(
         features: relay.features(),
         expires_at: login.expires_at,
     };
-    if !send_json(ws, &ready).await {
+    if !send_frame(relay, ws, &ready).await {
         return;
     }
 
@@ -347,7 +350,7 @@ async fn run_session(
                         match result {
                             Ok(replies) => {
                                 for reply in &replies {
-                                    if !send_json(ws, reply).await {
+                                    if !send_frame(relay, ws, reply).await {
                                         return;
                                     }
                                 }
@@ -368,7 +371,7 @@ async fn run_session(
             }
             command = ctl_rx.recv() => match command {
                 Some(CtlCmd::Send(frame)) => {
-                    if !send_json(ws, &frame).await {
+                    if !send_frame(relay, ws, &frame).await {
                         return;
                     }
                 }
@@ -386,7 +389,7 @@ async fn run_session(
             },
             _ = ping.tick() => {
                 ping_n += 1;
-                if !send_json(ws, &RelayToHost::Ping { n: ping_n }).await {
+                if !send_frame(relay, ws, &RelayToHost::Ping { n: ping_n }).await {
                     return;
                 }
             }
@@ -398,6 +401,20 @@ async fn run_session(
                 error_and_close(ws, code::TOKEN_EXPIRED, "the relay token expired without a refresh", close::BAD_CREDENTIAL).await;
                 return;
             }
+        }
+    }
+}
+
+/// Writes one frame to the Host within `control_write_timeout`; a Host that
+/// stopped reading is closed like an idle one. `false` when the session is
+/// over.
+async fn send_frame(relay: &Relay, ws: &mut WebSocket, frame: &RelayToHost) -> bool {
+    match tokio::time::timeout(relay.tuning.control_write_timeout, send_json(ws, frame)).await {
+        Ok(sent) => sent,
+        Err(_) => {
+            tracing::debug!(target: "codeg_relay::control", "control write timed out");
+            close_ws(ws, close::TIMEOUT, "frame not taken in time").await;
+            false
         }
     }
 }
@@ -492,10 +509,27 @@ async fn handle_frame(
                     close: close::BAD_CREDENTIAL,
                 });
             }
-            state.expires_at = Some(claims.exp);
+            // Limits lowered below current use end the session like an
+            // over-limit login (4413).
             relay
                 .hub
-                .update_limits(host_id, session, relay.cap_limits(claims.lim));
+                .update_limits(host_id, session, relay.cap_limits(claims.lim))
+                .map_err(|error| match error {
+                    LimitsError::HostLimit => Fatal {
+                        code: code::HOST_LIMIT,
+                        message: "this account has more hosts online than its limits now allow"
+                            .into(),
+                        close: close::OVER_LIMIT,
+                    },
+                    LimitsError::DeviceLimit { max } => Fatal {
+                        code: code::DEVICE_LIMIT,
+                        message: format!(
+                            "this host has more devices than its limits now allow (max {max})"
+                        ),
+                        close: close::OVER_LIMIT,
+                    },
+                })?;
+            state.expires_at = Some(claims.exp);
             Ok(vec![RelayToHost::AuthOk {
                 expires_at: claims.exp,
             }])

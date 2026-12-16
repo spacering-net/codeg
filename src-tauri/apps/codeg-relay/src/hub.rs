@@ -101,6 +101,13 @@ pub(crate) enum RegisterError {
     Draining,
 }
 
+/// Refreshed limits below what a session already uses.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LimitsError {
+    HostLimit,
+    DeviceLimit { max: u32 },
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AdmitError {
     Offline,
@@ -281,12 +288,45 @@ impl Hub {
         .unwrap_or(SyncOutcome::Stale)
     }
 
-    /// New limits after `auth.refresh`.
-    pub fn update_limits(&self, host_id: &str, session: u64, limits: Limits) {
-        self.with_slot(host_id, session, |slot| {
+    /// New limits after `auth.refresh`. Refused, with nothing changed, when
+    /// the account already has more Hosts online or this Host more synced
+    /// devices than the new limits allow (connections above a lower `conns`
+    /// just finish).
+    pub fn update_limits(
+        &self,
+        host_id: &str,
+        session: u64,
+        limits: Limits,
+    ) -> Result<(), LimitsError> {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let Some(slot) = inner
+            .hosts
+            .get(host_id)
+            .filter(|slot| slot.session == session)
+        else {
+            return Ok(());
+        };
+        if let Some(sub) = slot.sub.as_deref().filter(|_| limits.hosts > 0) {
+            let online = inner
+                .hosts
+                .values()
+                .filter(|other| other.sub.as_deref() == Some(sub))
+                .count();
+            if online > limits.hosts as usize {
+                return Err(LimitsError::HostLimit);
+            }
+        }
+        if slot.devices.len() > limits.devices as usize {
+            return Err(LimitsError::DeviceLimit {
+                max: limits.devices,
+            });
+        }
+        if let Some(slot) = inner.hosts.get_mut(host_id) {
             slot.limits = limits;
             slot.bucket.set_rate(limits.bps);
-        });
+        }
+        Ok(())
     }
 
     /// Checks a Device's first frame against the Host's gate or device list
@@ -715,6 +755,55 @@ mod tests {
                 false
             )
             .is_ok());
+    }
+
+    #[test]
+    fn lower_limits_are_refused_above_current_use() {
+        let hub = Hub::default();
+        let lim = Limits {
+            hosts: 2,
+            devices: 4,
+            conns: 4,
+            bps: 0,
+        };
+        let other = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (first, _) = hub
+            .register(HOST, lim, Some("7".into()), tx, false)
+            .unwrap();
+        let (tx, _rx2) = mpsc::unbounded_channel();
+        let (second, _) = hub
+            .register(other, lim, Some("7".into()), tx, false)
+            .unwrap();
+        let one_host = Limits { hosts: 1, ..lim };
+        assert_eq!(
+            hub.update_limits(HOST, first, one_host),
+            Err(LimitsError::HostLimit)
+        );
+        hub.end_session(HOST, first, false);
+        assert_eq!(hub.update_limits(other, second, one_host), Ok(()));
+
+        let token = [1u8; 32];
+        let two = (0..2)
+            .map(|n| DeviceEntry {
+                tag: format!("t{n}"),
+                token_hash: token_hash(&token),
+            })
+            .collect();
+        assert_eq!(hub.sync_devices(other, second, two), SyncOutcome::Synced);
+        let one_device = Limits {
+            devices: 1,
+            ..one_host
+        };
+        assert_eq!(
+            hub.update_limits(other, second, one_device),
+            Err(LimitsError::DeviceLimit { max: 1 })
+        );
+        let two_devices = Limits {
+            devices: 2,
+            ..one_host
+        };
+        assert_eq!(hub.update_limits(other, second, two_devices), Ok(()));
     }
 
     #[tokio::test]

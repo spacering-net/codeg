@@ -57,6 +57,7 @@ import {
   CREDIT_STALL_TIMEOUT_MS,
   MAX_FRAME_PAYLOAD,
   MAX_REASSEMBLY,
+  MAX_STREAMS,
   MAX_WS_MESSAGE,
   REKEY_AFTER_BYTES,
   REKEY_AFTER_MS,
@@ -89,6 +90,8 @@ export interface TunnelRequest {
   query: string
   headers: [string, string][]
   body: ReadableStream<Uint8Array> | null
+  /** Aborting rejects the fetch (or fails its body) and resets the stream. */
+  signal?: AbortSignal
 }
 
 export interface TunnelResponse {
@@ -182,6 +185,8 @@ export interface TunnelTimings {
   wsCloseTimeoutMs?: number
   rekeyAfterBytes?: number
   rekeyAfterMs?: number
+  /** Streams open at once; further opens wait for one to be released. */
+  maxStreams?: number
 }
 
 export interface TunnelOptions extends TunnelTimings {
@@ -211,6 +216,8 @@ interface HttpHandlers {
   head(status: number, headers: HeaderList, fin: boolean): void
   data(payload: Uint8Array, fin: boolean): void
   fail(err: TunnelError): void
+  /** We reset the stream: stop reading the request body (if any). */
+  stopRequest(): void
 }
 
 interface StreamBase {
@@ -266,6 +273,13 @@ interface CreditWaiter {
   resolve: () => void
   reject: (err: unknown) => void
   timer: Timer
+}
+
+/** A stream open waiting for a free slot (see `MAX_STREAMS`). */
+interface PendingOpen {
+  start(): void
+  /** The tunnel closed while the open was still waiting. */
+  fail(err: TunnelError): void
 }
 
 interface CtrlWaiter {
@@ -375,7 +389,8 @@ interface BodyController {
  */
 function createBody(
   onConsumed: (n: number) => void,
-  onCancel: () => void
+  /** `discarded`: bytes that arrived but were never handed out. */
+  onCancel: (discarded: number) => void
 ): BodyController {
   const queue: Uint8Array[] = []
   let ended = false
@@ -419,11 +434,13 @@ function createBody(
       },
       cancel() {
         finished = true
+        let discarded = 0
+        for (const chunk of queue) discarded += chunk.length
         queue.length = 0
         const w = wake
         wake = null
         if (w) w()
-        onCancel()
+        onCancel(discarded)
       },
     },
     { highWaterMark: 0 }
@@ -491,6 +508,10 @@ class Socket implements TunnelSocket {
   }
 }
 
+function fetchAbortedError(): TunnelError {
+  return new TunnelError("reset", "request aborted")
+}
+
 function notOpenError(): Error {
   return new DOMException("WebSocket is not open", "InvalidStateError")
 }
@@ -522,7 +543,9 @@ export class Tunnel {
   private readonly wsCloseTimeoutMs: number
   private readonly rekeyAfterBytes: number
   private readonly rekeyAfterMs: number
+  private readonly maxStreams: number
 
+  /** Every stream from its open until it is released: the Host's count. */
   private readonly streams = new Map<number, Stream>()
   private readonly released = new Map<number, Released>()
   private nextStreamId = 1
@@ -530,6 +553,8 @@ export class Tunnel {
   private connRecvOutstanding = 0
   private reassembly = 0
   private creditWaiters: CreditWaiter[] = []
+  /** Opens waiting for a stream slot, in order. */
+  private readonly openQueue: PendingOpen[] = []
 
   private readonly urgent: Frame[] = []
   private readonly schedule: Stream[] = []
@@ -568,6 +593,7 @@ export class Tunnel {
     this.wsCloseTimeoutMs = opts.wsCloseTimeoutMs ?? WS_CLOSE_TIMEOUT_MS
     this.rekeyAfterBytes = opts.rekeyAfterBytes ?? REKEY_AFTER_BYTES
     this.rekeyAfterMs = opts.rekeyAfterMs ?? REKEY_AFTER_MS
+    this.maxStreams = opts.maxStreams ?? MAX_STREAMS
 
     this.pingTimer = setInterval(
       () => this.sendUrgent(pingFrame()),
@@ -691,12 +717,30 @@ export class Tunnel {
         new TunnelError("too_large", "request head over one frame")
       )
     }
+    const signal = req.signal
+    if (signal?.aborted) return Promise.reject(fetchAbortedError())
+    // Before the stream exists: a locked body must not leave one behind.
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+    if (reqBody !== null) {
+      try {
+        reader = reqBody.getReader()
+      } catch {
+        return Promise.reject(
+          new TunnelError("bad_request", "request body is locked")
+        )
+      }
+    }
+    const cancelReader = (reason: unknown) => {
+      reader?.cancel(reason).catch(() => undefined)
+    }
 
     return new Promise<TunnelResponse>((resolve, reject) => {
       let settled = false
       let body: BodyController | null = null
       let headTimer: Timer | null = null
-      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
+      // Assigned once the open leaves the queue (see `pending`).
+      let st!: HttpStream
+      let started = false
       const clearHeadTimer = () => {
         if (headTimer !== null) clearTimeout(headTimer)
         headTimer = null
@@ -714,7 +758,7 @@ export class Tunnel {
           if (!nullBody) {
             body = createBody(
               (n) => this.credit(st, n),
-              () => this.cancelResponse(st)
+              (discarded) => this.cancelResponse(st, discarded)
             )
           }
           resolve({ status, headers, body: body ? body.stream : null })
@@ -725,7 +769,7 @@ export class Tunnel {
         },
         fail: (err) => {
           clearHeadTimer()
-          reader?.cancel(err).catch(() => undefined)
+          cancelReader(err)
           if (!settled) {
             settled = true
             reject(err)
@@ -733,6 +777,9 @@ export class Tunnel {
             body?.fail(err)
           }
         },
+        // The response (if one arrived) stays readable.
+        stopRequest: () =>
+          cancelReader(new TunnelError("reset", "stream ended")),
       }
       const armHeadTimer = () => {
         if (settled || st.released) return
@@ -743,24 +790,41 @@ export class Tunnel {
         }, this.headTimeoutMs)
       }
 
-      const st = this.openHttp(open, handlers)
-      if (reqBody === null) {
-        armHeadTimer()
-        return
+      const pending: PendingOpen = {
+        start: () => {
+          started = true
+          st = this.openHttp(open, handlers)
+          if (reader === null) {
+            armHeadTimer()
+            return
+          }
+          this.pipeBody(st, reader).then(armHeadTimer, (err: unknown) => {
+            cancelReader(err)
+            if (st.released || this.state === "closed") return
+            // The request body itself failed: abandon the exchange.
+            this.resetStream(st)
+            handlers.fail(
+              err instanceof TunnelError
+                ? err
+                : new TunnelError("bad_request", "request body failed")
+            )
+          })
+        },
+        fail: (err) => handlers.fail(err),
       }
-      const r = reqBody.getReader()
-      reader = r
-      this.pipeBody(st, r).then(armHeadTimer, (err: unknown) => {
-        r.cancel(err).catch(() => undefined)
-        if (st.released || this.state === "closed") return
-        // The request body itself failed: abandon the exchange.
-        this.resetStream(st)
-        handlers.fail(
-          err instanceof TunnelError
-            ? err
-            : new TunnelError("bad_request", "request body failed")
-        )
-      })
+      signal?.addEventListener(
+        "abort",
+        () => {
+          if (this.unqueueOpen(pending)) {
+            handlers.fail(fetchAbortedError())
+          } else if (started && !st.released) {
+            this.resetStream(st)
+            handlers.fail(fetchAbortedError())
+          }
+        },
+        { once: true }
+      )
+      this.whenSlot(pending)
     })
   }
 
@@ -777,6 +841,9 @@ export class Tunnel {
       },
       (code, reason) => {
         if (st) this.wsClose(st, code, reason)
+        // Closed while waiting for a slot: ends like a close before the
+        // accept, with nothing sent.
+        else if (this.unqueueOpen(pending)) fail(null)
       }
     )
     const fail = (status: number | null) => {
@@ -794,25 +861,36 @@ export class Tunnel {
       protocols,
     })
     if (open.payload.length > MAX_FRAME_PAYLOAD) return fail(414)
-    const id = this.allocStreamId()
-    if (id === null) return fail(null)
-    const ws: WsStream = {
-      ...this.streamBase(id),
-      kind: "ws",
-      socket,
-      state: "opening",
-      closeSent: false,
-      closeReceived: false,
-      partial: null,
-      partialSize: 0,
-      partialBinary: false,
-      sendChain: Promise.resolve(),
-      closeTimer: null,
-      notified: false,
+    const pending: PendingOpen = {
+      start: () => {
+        const id = this.allocStreamId()
+        if (id === null) {
+          fail(null)
+          return
+        }
+        const ws: WsStream = {
+          ...this.streamBase(id),
+          kind: "ws",
+          socket,
+          state: "opening",
+          closeSent: false,
+          closeReceived: false,
+          partial: null,
+          partialSize: 0,
+          partialBinary: false,
+          sendChain: Promise.resolve(),
+          closeTimer: null,
+          notified: false,
+        }
+        st = ws
+        this.streams.set(id, ws)
+        this.enqueue(ws, { ...open, stream: id })
+      },
+      fail: () => {
+        fail(null)
+      },
     }
-    st = ws
-    this.streams.set(id, ws)
-    this.enqueue(ws, { ...open, stream: id })
+    this.whenSlot(pending)
     return socket
   }
 
@@ -861,14 +939,25 @@ export class Tunnel {
       let size = 0
       const finish = (err: UploadError | null) => {
         if (settled) return
+        let text = ""
+        if (!err) {
+          try {
+            const decoder = new TextDecoder()
+            for (const chunk of chunks) {
+              text += decoder.decode(chunk, { stream: true })
+            }
+            text += decoder.decode()
+          } catch (e) {
+            err = new UploadError(
+              "tunnel",
+              e instanceof Error ? e.message : "reading the response failed"
+            )
+          }
+        }
         settled = true
         req.signal.removeEventListener("abort", onAbort)
-        if (err) {
-          reject(err)
-          return
-        }
-        const text = new TextDecoder().decode(concatBytes(...chunks))
-        resolve({ status, headers, body: text })
+        if (err) reject(err)
+        else resolve({ status, headers, body: text })
       }
       const handlers: HttpHandlers = {
         head: (s, h, fin) => {
@@ -890,26 +979,37 @@ export class Tunnel {
         fail: (err) => {
           finish(new UploadError("tunnel", err.message))
         },
+        // writeMultipart() stops by itself once the stream is released.
+        stopRequest: () => undefined,
       }
       const onAbort = () => {
         if (settled) return
-        this.resetStream(st)
+        // Still queued: nothing was sent, there is no stream to reset.
+        if (!this.unqueueOpen(pending)) this.resetStream(st)
         finish(new UploadError("aborted", "upload cancelled"))
       }
-      req.signal.addEventListener("abort", onAbort)
-      const st = this.openHttp(open, handlers)
-      this.writeMultipart(st, segments, total, req.onProgress).catch(
-        (err: unknown) => {
-          if (settled || st.released || this.state === "closed") return
-          this.resetStream(st)
-          finish(
-            new UploadError(
-              "tunnel",
-              err instanceof Error ? err.message : "reading the file failed"
-            )
+      // Assigned once the open leaves the queue (see `pending`).
+      let st!: HttpStream
+      const pending: PendingOpen = {
+        start: () => {
+          st = this.openHttp(open, handlers)
+          this.writeMultipart(st, segments, total, req.onProgress).catch(
+            (err: unknown) => {
+              if (settled || st.released || this.state === "closed") return
+              this.resetStream(st)
+              finish(
+                new UploadError(
+                  "tunnel",
+                  err instanceof Error ? err.message : "reading the file failed"
+                )
+              )
+            }
           )
-        }
-      )
+        },
+        fail: (err) => handlers.fail(err),
+      }
+      req.signal.addEventListener("abort", onAbort)
+      this.whenSlot(pending)
     })
   }
 
@@ -956,6 +1056,34 @@ export class Tunnel {
     this.streams.set(id, st)
     this.enqueue(st, { ...open, stream: id })
     return st
+  }
+
+  /**
+   * Runs `p` now if a stream slot is free and no earlier open is waiting,
+   * else queues it until a stream is released.
+   */
+  private whenSlot(p: PendingOpen): void {
+    if (this.openQueue.length === 0 && this.streams.size < this.maxStreams) {
+      p.start()
+    } else {
+      this.openQueue.push(p)
+    }
+  }
+
+  /** Drops a waiting open; false if it already started (or failed). */
+  private unqueueOpen(p: PendingOpen): boolean {
+    const i = this.openQueue.indexOf(p)
+    if (i < 0) return false
+    this.openQueue.splice(i, 1)
+    return true
+  }
+
+  private startQueuedOpens(): void {
+    while (this.state === "ready" && this.streams.size < this.maxStreams) {
+      const next = this.openQueue.shift()
+      if (!next) return
+      next.start()
+    }
   }
 
   /** Streams a request body as DATA, then an empty DATA with FIN. */
@@ -1043,16 +1171,18 @@ export class Tunnel {
     const announce = st.openSent && this.state !== "closed"
     this.release(st, true)
     if (announce) this.sendUrgent(resetFrame(st.id))
+    if (st.kind === "http") st.handlers.stopRequest()
   }
 
-  /** The consumer cancelled a response body. */
-  private cancelResponse(st: HttpStream): void {
-    if (st.released) return
-    if (st.recvState === "done") {
-      // Everything already arrived; only the request side may be open.
-      if (!st.finQueued) this.resetStream(st)
+  /** The consumer cancelled a response body, dropping `discarded` bytes. */
+  private cancelResponse(st: HttpStream, discarded: number): void {
+    if (st.released || (st.recvState === "done" && st.finQueued)) {
+      // The response is complete and its accounting stays normal: credit
+      // what was never read (a no-op after a reset or teardown).
+      this.credit(st, discarded)
       return
     }
+    // A reset settles the stream's receive accounting by itself.
     this.resetStream(st)
   }
 
@@ -1086,6 +1216,11 @@ export class Tunnel {
       this.serviceWaiters()
     } else if (outstanding > 0) {
       this.remember(st.id, { outstanding, reset: false })
+    }
+    // Later, so that a RESET our caller is about to queue is sent before
+    // the next open (the Host must have released this stream by then).
+    if (this.openQueue.length > 0) {
+      queueMicrotask(() => this.startQueuedOpens())
     }
   }
 
@@ -1225,6 +1360,7 @@ export class Tunnel {
     } else if (frame.op === Op.WS_CLOSE) {
       st.closeSent = true
       if (st.closeReceived) this.release(st, false)
+      else this.armWsCloseTimer(st)
     }
   }
 
@@ -1553,7 +1689,15 @@ export class Tunnel {
       code: code & 0xffff,
       reason: truncateReason(reason),
     })
+    // Messages queued before it are still sent (governed by the credit
+    // stall timeout); the wait for the Host's reply starts once the close
+    // is on the wire (see onDequeued).
     st.sendChain = st.sendChain.then(() => this.enqueue(st, frame))
+  }
+
+  /** Our WS_CLOSE was sent: give the Host a while to answer it. */
+  private armWsCloseTimer(st: WsStream): void {
+    if (st.closeTimer !== null) clearTimeout(st.closeTimer)
     st.closeTimer = setTimeout(() => {
       st.closeTimer = null
       if (st.released) return
@@ -1691,6 +1835,7 @@ export class Tunnel {
         this.notifyWsClose(st, 1006, "", false)
       }
     }
+    for (const p of this.openQueue.splice(0)) p.fail(err)
 
     if (closeLink) {
       const link = this.link

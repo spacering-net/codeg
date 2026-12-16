@@ -46,6 +46,19 @@ impl MigrationTrait for Migration {
                     .to_owned(),
             )
             .await?;
+        // A relay is in the list once: the Host would log in to it twice
+        // with the same identity, and each login would replace the other.
+        manager
+            .create_index(
+                Index::create()
+                    .if_not_exists()
+                    .name("idx_relay_endpoint_url")
+                    .table(RelayEndpoint::Table)
+                    .col(RelayEndpoint::Url)
+                    .unique()
+                    .to_owned(),
+            )
+            .await?;
 
         // relay_device: the devices paired through a relay. A device is found
         // by its Noise static key when it reconnects to the Host, and by its

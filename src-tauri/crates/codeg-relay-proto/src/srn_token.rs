@@ -9,7 +9,7 @@ use ed25519_dalek::VerifyingKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::codec::{b64u_decode, b64u_decode_array};
+use crate::codec::{b64u_decode, b64u_decode_array, is_valid_host_id};
 use crate::consts::{
     MAX_TOKEN_LEN, SRN_TOKEN_AUDIENCE, TOKEN_CLOCK_SKEW_SECS, TOKEN_MAX_LIFETIME_SECS,
 };
@@ -135,7 +135,9 @@ impl Jwks {
     }
 }
 
-/// `aud`: a string or an array of strings.
+/// `aud` as JWT allows it: a string or an array of strings. A relay token
+/// must carry the single string `codeg-relay`; an array is rejected as
+/// malformed claims even when it contains that value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Audience {
@@ -143,24 +145,16 @@ pub enum Audience {
     Many(Vec<String>),
 }
 
-impl Audience {
-    pub fn contains(&self, audience: &str) -> bool {
-        match self {
-            Audience::One(value) => value == audience,
-            Audience::Many(values) => values.iter().any(|value| value == audience),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayClaims {
     pub iss: String,
     pub aud: Audience,
-    /// The SpaceRing account, as a decimal string.
+    /// The SpaceRing account, as a canonical decimal `u64` (no sign, no
+    /// leading zeros).
     pub sub: String,
-    /// The `hostId` the token was issued for.
+    /// The `hostId` the token was issued for; must be a well-formed `hostId`.
     pub hid: String,
-    /// `free` or `paid`.
+    /// `free` or `paid` today; other values pass through unchanged.
     pub tier: String,
     pub lim: Limits,
     pub iat: i64,
@@ -204,8 +198,15 @@ pub fn token_kid(token: &str) -> Option<String> {
     parts.header.get("kid")?.as_str().map(str::to_owned)
 }
 
+/// Whether `sub` is a SpaceRing number in canonical decimal form.
+fn is_valid_subject(sub: &str) -> bool {
+    sub.parse::<u64>()
+        .is_ok_and(|number| number.to_string() == sub)
+}
+
 /// Verifies an SRN relay token (protocol §8.2): EdDSA signature by the JWKS
-/// key `kid`, `iss == issuer`, `aud` contains `codeg-relay`,
+/// key `kid`, well-formed claims (`sub` a canonical decimal, `hid` a valid
+/// `hostId`, `aud` a single string), `iss == issuer`, `aud == "codeg-relay"`,
 /// `iat - 60 ≤ now < exp + 60` and `0 < exp - iat ≤ 3600`. The caller still
 /// checks `hid` against the authenticated `hostId`.
 pub fn verify_relay_token(
@@ -241,10 +242,16 @@ pub fn verify_relay_token(
     let payload = b64u_decode(parts.payload_b64).map_err(|_| TokenError::BadClaims)?;
     let claims: RelayClaims =
         serde_json::from_slice(&payload).map_err(|_| TokenError::BadClaims)?;
+    let Audience::One(aud) = &claims.aud else {
+        return Err(TokenError::BadClaims);
+    };
+    if !is_valid_subject(&claims.sub) || !is_valid_host_id(&claims.hid) {
+        return Err(TokenError::BadClaims);
+    }
     if claims.iss != issuer {
         return Err(TokenError::BadIssuer);
     }
-    if !claims.aud.contains(SRN_TOKEN_AUDIENCE) {
+    if aud.as_str() != SRN_TOKEN_AUDIENCE {
         return Err(TokenError::BadAudience);
     }
     if claims.exp <= claims.iat {
@@ -325,7 +332,7 @@ mod tests {
             iss: ISSUER.into(),
             aud: Audience::One("codeg-relay".into()),
             sub: "1234".into(),
-            hid: "abcdefghijklmnopqrstuvwxyz".into(),
+            hid: "fvyrmqvxe2yeialcpsu7xlbs6u".into(),
             tier: "free".into(),
             lim: Limits {
                 hosts: 2,
@@ -353,10 +360,11 @@ mod tests {
         assert_eq!(verify(&token), Ok(claims()));
         assert_eq!(token_kid(&token).as_deref(), Some("k1"));
 
-        let mut array_aud = claims();
-        array_aud.aud = Audience::Many(vec!["other".into(), "codeg-relay".into()]);
-        let token = sign_relay_token(&array_aud, "k1", &key());
-        assert_eq!(verify(&token), Ok(array_aud));
+        // `tier` is opaque.
+        let mut team = claims();
+        team.tier = "team".into();
+        let token = sign_relay_token(&team, "k1", &key());
+        assert_eq!(verify(&token), Ok(team));
 
         // `typ` is optional.
         let token = with_header(json!({"alg":"EdDSA","kid":"k1"}));
@@ -400,9 +408,56 @@ mod tests {
         wrong_aud.aud = Audience::One("codeg".into());
         let token = sign_relay_token(&wrong_aud, "k1", &key());
         assert_eq!(verify(&token), Err(TokenError::BadAudience));
-        wrong_aud.aud = Audience::Many(vec![]);
-        let token = sign_relay_token(&wrong_aud, "k1", &key());
-        assert_eq!(verify(&token), Err(TokenError::BadAudience));
+        // `aud` must be the single string, not an array containing it.
+        for many in [
+            vec![],
+            vec!["codeg-relay".to_owned()],
+            vec!["other".to_owned(), "codeg-relay".to_owned()],
+        ] {
+            wrong_aud.aud = Audience::Many(many);
+            let token = sign_relay_token(&wrong_aud, "k1", &key());
+            assert_eq!(verify(&token), Err(TokenError::BadClaims));
+        }
+    }
+
+    #[test]
+    fn subject_and_host_id() {
+        for sub in ["0", "1", "18446744073709551615"] {
+            let mut c = claims();
+            c.sub = sub.into();
+            let token = sign_relay_token(&c, "k1", &key());
+            assert_eq!(verify(&token), Ok(c), "{sub}");
+        }
+        for sub in [
+            "",
+            "01",
+            "+1",
+            "-1",
+            " 1",
+            "1.0",
+            "1e3",
+            "12a",
+            "18446744073709551616",
+        ] {
+            let mut c = claims();
+            c.sub = sub.into();
+            let token = sign_relay_token(&c, "k1", &key());
+            assert_eq!(verify(&token), Err(TokenError::BadClaims), "{sub:?}");
+        }
+        for hid in [
+            "",
+            "FVYRMQVXE2YEIALCPSU7XLBS6U",
+            "fvyrmqvxe2yeialcpsu7xlbs6",
+            "fvyrmqvxe2yeialcpsu7xlbs6ua",
+            "fvyrmqvxe2yeialcpsu7xlbs61",
+            // Non-zero trailing bits: not the canonical encoding of 16 bytes.
+            "fvyrmqvxe2yeialcpsu7xlbs6v",
+        ] {
+            let mut c = claims();
+            c.hid = hid.into();
+            let token = sign_relay_token(&c, "k1", &key());
+            assert_eq!(verify(&token), Err(TokenError::BadClaims), "{hid:?}");
+        }
     }
 
     #[test]

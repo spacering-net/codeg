@@ -10,7 +10,8 @@
  * then); the dialog cannot be dismissed any other way than by answering, so
  * a request is never left hanging behind a stray Esc. When no relay has room
  * for another device, allowing is impossible, and the dialog says so and
- * points at the device list instead.
+ * points at the device list instead; going there sets the request aside
+ * (see `approval-host.tsx`) so the list can be used.
  */
 
 import { useState, type ReactNode } from "react"
@@ -49,12 +50,16 @@ export function ApprovalDialog({
   request,
   queued,
   onDecided,
+  onManageDevices,
 }: {
   request: RelayApprovalRequest
   /** Further requests waiting behind this one. */
   queued: number
   /** The answer went through: show the next request, if any. */
   onDecided: (id: string) => void
+  /** The person went to the device list to make room: set the request
+   *  aside meanwhile. */
+  onManageDevices: (id: string) => void
 }) {
   const t = useTranslations("RemoteAccess.approval")
   const secondsLeft = useSecondsLeft(request.expiresAt)
@@ -160,7 +165,13 @@ export function ApprovalDialog({
             {t("deny")}
           </Button>
           {request.noCapacity ? (
-            <Button type="button" onClick={openRemoteAccessSettings}>
+            <Button
+              type="button"
+              onClick={() => {
+                onManageDevices(request.id)
+                openRemoteAccessSettings()
+              }}
+            >
               {t("manageDevices")}
             </Button>
           ) : (

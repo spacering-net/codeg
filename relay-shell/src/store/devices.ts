@@ -76,9 +76,46 @@ export async function saveHost(r: HostRecord): Promise<void> {
   await (await kvBackend()).put("host", HOST_KEY, copyRecord(r))
 }
 
-/** Drops the Host record; the device key stays for the next pairing. */
-export async function forgetHost(): Promise<void> {
-  await (await kvBackend()).delete("host", HOST_KEY)
+/**
+ * Drops the Host record; the device key stays for the next pairing. With
+ * `pairing`, only while the stored record is still that pairing (one
+ * transaction): another tab may have paired again since this one read it.
+ */
+export async function forgetHost(pairing?: {
+  hostId: string
+  tag: string
+}): Promise<void> {
+  const kv = await kvBackend()
+  if (!pairing) {
+    await kv.delete("host", HOST_KEY)
+    return
+  }
+  await kv.update("host", HOST_KEY, (value) =>
+    isHostRecord(value) &&
+    value.hostId === pairing.hostId &&
+    value.tag === pairing.tag
+      ? null
+      : undefined
+  )
+}
+
+/**
+ * Changes fields of the stored pairing in one transaction, and only while
+ * it is still the pairing `hostId` / `tag` name: another tab may have paired
+ * again (or forgotten the Host) since this one read it.
+ */
+async function patchHost(
+  hostId: string,
+  tag: string | null,
+  patch: Partial<Pick<HostRecord, "hostName" | "relays">>
+): Promise<void> {
+  await (
+    await kvBackend()
+  ).update("host", HOST_KEY, (value) => {
+    if (!isHostRecord(value) || value.hostId !== hostId) return undefined
+    if (tag !== null && value.tag !== tag) return undefined
+    return copyRecord({ ...value, ...patch })
+  })
 }
 
 /**
@@ -89,9 +126,18 @@ export async function updateHostRelays(
   hostId: string,
   relays: { id: string; url: string }[]
 ): Promise<void> {
-  const current = await loadHost()
-  if (!current || current.hostId !== hostId) return
-  await saveHost({ ...current, relays })
+  await patchHost(hostId, null, {
+    relays: relays.map((x) => ({ id: x.id, url: x.url })),
+  })
+}
+
+/** Stores the Host's new name, for the pairing `tag` names only. */
+export async function updateHostName(
+  hostId: string,
+  tag: string,
+  hostName: string
+): Promise<void> {
+  await patchHost(hostId, tag, { hostName })
 }
 
 interface StoredDeviceKey {

@@ -9,8 +9,9 @@
 //! page that started it:
 //!
 //! - `srn_instance_begin_login {origin, locale?}` → `{authorizeUrl}`: the
-//!   page passes its own `window.location.origin`; SpaceRing sends the
-//!   browser back to `<origin>/srn-callback/` with the code in the fragment.
+//!   page passes its own `window.location.origin`, which must be the
+//!   request's own origin; SpaceRing sends the browser back to
+//!   `<origin>/srn-callback/` with the code in the fragment.
 //! - `srn_instance_complete {code, state}` → the account: that page hands
 //!   the code and state over, with this browser's normal credential.
 //!
@@ -20,6 +21,7 @@
 
 use std::sync::Arc;
 
+use axum::http::{header, HeaderMap};
 use axum::{extract::Extension, Json};
 use serde::Deserialize;
 
@@ -114,13 +116,38 @@ pub async fn srn_sign_out(
     ))
 }
 
-/// Starts a sign-in that returns to the page at `origin`. codeg-server only:
-/// the desktop app signs in on the computer it runs on
-/// (`signInOnComputer`).
+/// Whether `origin` is where this request came from: the browser's `Origin`
+/// (a reverse proxy passes it on as the browser sent it), or — for a client
+/// that sends none — this listener's scheme and `Host`. SpaceRing sends the
+/// code to that origin, so it may not name any other.
+fn origin_is_the_requests(headers: &HeaderMap, origin: &str) -> bool {
+    if let Some(sent) = headers.get(header::ORIGIN) {
+        return sent.to_str().is_ok_and(|sent| sent == origin);
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    // The listener speaks plain HTTP; https only through a proxy that says so.
+    let https = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+    let scheme = if https { "https" } else { "http" };
+    origin == format!("{scheme}://{}", host.trim().to_ascii_lowercase())
+}
+
+/// Starts a sign-in that returns to the page at `origin`, which must be the
+/// origin the request came from. codeg-server only: the desktop app signs in
+/// on the computer it runs on (`signInOnComputer`).
 pub async fn srn_instance_begin_login(
     Extension(state): Extension<Arc<AppState>>,
+    headers: HeaderMap,
     Json(params): Json<BeginLoginParams>,
 ) -> Result<Json<WebSignIn>, AppCommandError> {
+    if !origin_is_the_requests(&headers, &params.origin) {
+        return Err(Problem::OriginRefused.into());
+    }
     let language = page_language(&state, params.locale).await;
     Ok(Json(
         service()?
@@ -169,5 +196,52 @@ mod tests {
             .unwrap()
             .trigger
             .is_none());
+    }
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for &(name, value) in pairs {
+            headers.insert(name, axum::http::HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    /// A sign-in returns only to the origin the request came from.
+    #[test]
+    fn a_sign_in_returns_only_to_the_requests_own_origin() {
+        let page = "http://192.168.1.5:3080";
+        let browser = headers(&[("host", "192.168.1.5:3080"), ("origin", page)]);
+        assert!(origin_is_the_requests(&browser, page));
+        assert!(!origin_is_the_requests(&browser, "https://other.example"));
+        // behind a proxy the browser's origin is what counts, not `Host`
+        let proxied = headers(&[
+            ("host", "127.0.0.1:3080"),
+            ("origin", "https://codeg.example.com"),
+        ]);
+        assert!(origin_is_the_requests(
+            &proxied,
+            "https://codeg.example.com"
+        ));
+        assert!(!origin_is_the_requests(&proxied, "http://127.0.0.1:3080"));
+        // no `Origin`: the listener's own scheme and `Host`
+        let bare = headers(&[("host", "Codeg.Example.com:3080")]);
+        assert!(origin_is_the_requests(
+            &bare,
+            "http://codeg.example.com:3080"
+        ));
+        assert!(!origin_is_the_requests(
+            &bare,
+            "https://codeg.example.com:3080"
+        ));
+        assert!(!origin_is_the_requests(&bare, "http://other.example"));
+        let forwarded = headers(&[
+            ("host", "codeg.example.com"),
+            ("x-forwarded-proto", "https"),
+        ]);
+        assert!(origin_is_the_requests(
+            &forwarded,
+            "https://codeg.example.com"
+        ));
+        assert!(!origin_is_the_requests(&headers(&[]), page));
     }
 }

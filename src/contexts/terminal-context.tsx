@@ -141,13 +141,18 @@ function pageNameHolder(): Window {
  */
 function currentPageId(): string | null {
   if (typeof window === "undefined") return null
-  const holder = pageNameHolder()
-  // Do not overwrite a host/application-assigned window name. Those windows
-  // keep their normal terminal behavior, but opt out of reload recovery.
-  if (!holder.name) holder.name = `${PAGE_NAME_PREFIX}${randomUUID()}`
-  if (!holder.name.startsWith(PAGE_NAME_PREFIX)) return null
-  const id = holder.name.slice(PAGE_NAME_PREFIX.length)
-  return UUID_V4.test(id) ? id : null
+  try {
+    const holder = pageNameHolder()
+    // Do not overwrite a host/application-assigned window name. Those windows
+    // keep their normal terminal behavior, but opt out of reload recovery.
+    if (!holder.name) holder.name = `${PAGE_NAME_PREFIX}${randomUUID()}`
+    if (!holder.name.startsWith(PAGE_NAME_PREFIX)) return null
+    const id = holder.name.slice(PAGE_NAME_PREFIX.length)
+    return UUID_V4.test(id) ? id : null
+  } catch {
+    // A parent on another origin cannot be read: no reload recovery.
+    return null
+  }
 }
 
 function readTerminalSession(): {

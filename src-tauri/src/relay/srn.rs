@@ -129,6 +129,12 @@ impl SrnToken {
     }
 }
 
+/// A token and the SRN number of the account it was given to.
+struct CachedToken {
+    srn: u64,
+    token: SrnToken,
+}
+
 /// SpaceRing relay tokens for one Host identity.
 pub struct SrnTokenSource {
     account: Arc<dyn RelayAccount>,
@@ -136,7 +142,8 @@ pub struct SrnTokenSource {
     host_name: Mutex<String>,
     register_allowed: AtomicBool,
     relay_suffix: String,
-    cache: Mutex<Option<SrnToken>>,
+    /// Used only while the same account is signed in.
+    cache: Mutex<Option<CachedToken>>,
     /// One SpaceRing request at a time: a login and a refresh asking at
     /// once share the answer.
     fetch: tokio::sync::Mutex<()>,
@@ -192,10 +199,15 @@ impl SrnTokenSource {
         self.register_allowed.store(allowed, Ordering::SeqCst);
     }
 
-    /// The last token SpaceRing gave (it may have expired since): tier,
-    /// limits and relays for the status.
+    /// The last token SpaceRing gave the account signed in now (it may have
+    /// expired since): tier, limits and relays for the status.
     pub fn current(&self) -> Option<SrnToken> {
-        lock(&self.cache).clone()
+        let srn = self.account.current_srn();
+        let mut cache = lock(&self.cache);
+        if cache.as_ref().is_some_and(|cached| Some(cached.srn) != srn) {
+            *cache = None;
+        }
+        cache.as_ref().map(|cached| cached.token.clone())
     }
 
     /// Forget the cached token (a relay refused it).
@@ -217,8 +229,16 @@ impl SrnTokenSource {
 
     async fn token_where(&self, newer_than: Option<i64>) -> Result<SrnToken, LinkError> {
         let _fetch = self.fetch.lock().await;
+        self.account.wait_loaded().await;
+        let Some(srn) = self.account.current_srn() else {
+            self.invalidate();
+            return Err(relay_api_error(&RelayApiError::SignedOut));
+        };
         let now = unix_now();
-        let cached = lock(&self.cache).clone();
+        let cached = lock(&self.cache)
+            .as_ref()
+            .filter(|cached| cached.srn == srn)
+            .map(|cached| cached.token.clone());
         if let Some(cached) = cached {
             if cached.usable(now) && newer_than.is_none_or(|than| cached.expires_at > than) {
                 return Ok(cached);
@@ -235,7 +255,19 @@ impl SrnTokenSource {
         };
         let answer = answer.map_err(|error| relay_api_error(&error))?;
         let token = accept_token(answer, &self.relay_suffix)?;
-        *lock(&self.cache) = Some(token.clone());
+        if self.account.current_srn() != Some(srn) {
+            // The account changed while asking: the answer may be the
+            // previous account's.
+            self.invalidate();
+            return Err(LinkError::new(
+                error_code::OTHER,
+                "the SpaceRing account changed while getting a relay token",
+            ));
+        }
+        *lock(&self.cache) = Some(CachedToken {
+            srn,
+            token: token.clone(),
+        });
         Ok(token)
     }
 
@@ -430,7 +462,7 @@ pub mod testing {
     /// Answers `relay_token` from a queue (then from `fallback`), records
     /// registrations.
     pub struct FakeAccount {
-        pub srn: Option<u64>,
+        srn: Mutex<Option<u64>>,
         pub scope_granted: bool,
         tokens: Mutex<VecDeque<Result<RelayTokenResponse, RelayApiError>>>,
         fallback: Mutex<Option<RelayTokenResponse>>,
@@ -442,7 +474,7 @@ pub mod testing {
     impl FakeAccount {
         pub fn signed_in(srn: u64) -> Self {
             FakeAccount {
-                srn: Some(srn),
+                srn: Mutex::new(Some(srn)),
                 scope_granted: true,
                 tokens: Mutex::new(VecDeque::new()),
                 fallback: Mutex::new(None),
@@ -450,6 +482,11 @@ pub mod testing {
                 registered: Mutex::new(Vec::new()),
                 token_calls: AtomicUsize::new(0),
             }
+        }
+
+        /// Signs in as `srn` (`None`: signs out).
+        pub fn set_srn(&self, srn: Option<u64>) {
+            *self.srn.lock().unwrap() = srn;
         }
 
         /// The next `relay_token` answer.
@@ -502,7 +539,7 @@ pub mod testing {
         }
 
         fn current_srn(&self) -> Option<u64> {
-            self.srn
+            *self.srn.lock().unwrap()
         }
 
         fn relay_scope_granted(&self) -> bool {
@@ -658,6 +695,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cached_token_belongs_to_the_account_it_was_given_to() {
+        let account = Arc::new(FakeAccount::signed_in(SRN));
+        let url = "https://relay.spacering.net";
+        account.push_token(Ok(token_answer("for-a", unix_now() + 900, url)));
+        account.push_token(Ok(token_answer("for-b", unix_now() + 900, url)));
+        let source = source(account.clone(), false);
+        assert_eq!(source.token().await.unwrap().token, "for-a");
+
+        // Another account signs in: the first one's token is not used.
+        account.set_srn(Some(SRN + 1));
+        assert!(source.current().is_none());
+        assert_eq!(source.token().await.unwrap().token, "for-b");
+        assert_eq!(account.token_calls(), 2);
+
+        // Signed out: nothing cached is used and SpaceRing is not asked.
+        account.set_srn(None);
+        let error = source.token().await.unwrap_err();
+        assert_eq!(error.code, error_code::SRN_SIGNED_OUT);
+        assert_eq!(account.token_calls(), 2);
+        assert!(source.current().is_none());
+
+        // Signing back in as the first account does not bring its old
+        // token back either.
+        account.set_srn(Some(SRN));
+        assert!(source.current().is_none());
+    }
+
+    #[tokio::test]
     async fn an_unknown_host_is_registered_only_with_permission() {
         let url = "https://relay.spacering.net";
         let account = Arc::new(FakeAccount::signed_in(SRN));
@@ -726,9 +791,8 @@ mod tests {
             .unwrap();
         assert_eq!(account.registered()[0].name, "Renamed");
 
-        let mut signed_out = FakeAccount::signed_in(SRN);
-        signed_out.srn = None;
-        let signed_out = Arc::new(signed_out);
+        let signed_out = Arc::new(FakeAccount::signed_in(SRN));
+        signed_out.set_srn(None);
         let error = source(signed_out.clone(), true)
             .ensure_registered("Mac")
             .await

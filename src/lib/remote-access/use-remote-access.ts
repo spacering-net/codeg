@@ -242,6 +242,10 @@ export function useDirectAccessClients(): number | undefined {
 const APPROVAL_EVENTS = [
   RELAY_APPROVAL_REQUESTED_EVENT,
   RELAY_APPROVAL_RESOLVED_EVENT,
+  // Whether a request can be allowed (`noCapacity`) follows the devices and
+  // the relays online; the backend works it out anew on every list read.
+  RELAY_DEVICES_CHANGED_EVENT,
+  RELAY_STATUS_CHANGED_EVENT,
 ] as const
 
 function isApprovalRequest(value: unknown): value is RelayApprovalRequest {
@@ -264,6 +268,12 @@ export function useRelayApprovals(): RelayApprovalRequest[] {
   /** Every request announced resolved: a list read that was in flight when
    *  it went must not bring it back. (A handful of ids a session.) */
   const resolvedRef = useRef(new Set<string>())
+  /** Whether any request is pending, for the capacity re-reads below. */
+  const pendingRef = useRef(false)
+
+  useEffect(() => {
+    pendingRef.current = requests.length > 0
+  }, [requests])
 
   useEffect(() => {
     aliveRef.current = true
@@ -298,8 +308,9 @@ export function useRelayApprovals(): RelayApprovalRequest[] {
       for (const r of fresh) {
         if (ids.has(r.id)) continue
         const known = prev.find((p) => p.id === r.id)
-        // A request this window already counts down keeps its deadline.
-        merged.push(known ?? r)
+        // A request this window already counts down keeps its deadline;
+        // the rest (`noCapacity`) is the backend's latest word.
+        merged.push(known ? { ...r, expiresAt: known.expiresAt } : r)
       }
       return merged
     })
@@ -309,6 +320,15 @@ export function useRelayApprovals(): RelayApprovalRequest[] {
     enabled,
     APPROVAL_EVENTS,
     (event, payload) => {
+      if (
+        event === RELAY_DEVICES_CHANGED_EVENT ||
+        event === RELAY_STATUS_CHANGED_EVENT
+      ) {
+        // Says nothing about the requests themselves: only re-read whether
+        // the pending ones can be allowed now.
+        if (pendingRef.current) void refresh()
+        return
+      }
       seqRef.current++
       if (event === RELAY_APPROVAL_REQUESTED_EVENT) {
         if (!isApprovalRequest(payload)) return

@@ -111,8 +111,18 @@ describe("FetchServer", () => {
       query: "q=1",
       headers: [["accept", "*/*"]],
       body: null,
+      signal: expect.any(AbortSignal),
     })
+    expect(h.tunnel.calls[0].request.signal?.aborted).toBe(false)
     expect(h.server.pending).toBe(1)
+  })
+
+  it("withdraws a request the worker cancels before its head", () => {
+    const h = harness()
+    h.server.handle(fetchMessage(), h.page)
+    const signal = h.tunnel.calls[0].request.signal
+    h.server.abortAll()
+    expect(signal?.aborted).toBe(true)
   })
 
   it("answers a response without a body with its head only", async () => {

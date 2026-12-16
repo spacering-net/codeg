@@ -28,6 +28,16 @@ export interface KvBackend {
    * whatever is stored afterwards. Atomic across tabs (one transaction).
    */
   putIfAbsent<T>(store: StoreName, key: string, value: T): Promise<T>
+  /**
+   * Reads the value and writes `change(current)` in one transaction (atomic
+   * across tabs); `undefined` from `change` leaves the value as it is and
+   * `null` deletes it. `change` must be synchronous.
+   */
+  update(
+    store: StoreName,
+    key: string,
+    change: (current: unknown) => unknown
+  ): Promise<void>
 }
 
 export function createMemoryBackend(): KvBackend {
@@ -56,6 +66,12 @@ export function createMemoryBackend(): KvBackend {
       if (s.has(key)) return s.get(key) as T
       s.set(key, value)
       return value
+    },
+    async update(store, key, change) {
+      const s = storeOf(store)
+      const next = change(s.get(key))
+      if (next === null) s.delete(key)
+      else if (next !== undefined) s.set(key, next)
     },
   }
 }
@@ -123,6 +139,29 @@ function createIndexedDbBackend(db: IDBDatabase): KvBackend {
       }
       await transactionDone(tx)
       return stored
+    },
+    async update(store, key, change) {
+      const tx = db.transaction(store, "readwrite")
+      const os = tx.objectStore(store)
+      const req = os.get(key)
+      let failure: unknown = null
+      // As in `putIfAbsent`: the write is issued from the callback so it
+      // stays inside the transaction.
+      req.onsuccess = () => {
+        try {
+          const next = change(req.result)
+          if (next === null) os.delete(key)
+          else if (next !== undefined) os.put(next, key)
+        } catch (e) {
+          failure = e
+          tx.abort()
+        }
+      }
+      try {
+        await transactionDone(tx)
+      } catch (e) {
+        throw failure ?? e
+      }
     },
   }
 }

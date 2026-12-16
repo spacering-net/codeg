@@ -2058,3 +2058,70 @@ async fn a_relay_401_signs_the_account_out() {
         RelayApiError::SignedOut
     );
 }
+
+#[tokio::test]
+async fn a_relay_answer_that_comes_after_signing_out_is_not_used() {
+    let rig = rig().await;
+    rig.seed();
+    rig.account.startup().await;
+    // SpaceRing answers each only after this Codeg has signed out
+    rig.srn.script_relay_hosts(Reply::Late(
+        Duration::from_millis(500),
+        Box::new(Reply::Json(
+            json!({ "host_id": "host1", "status": "created" }),
+        )),
+    ));
+    rig.srn.script_relay_token(Reply::Late(
+        Duration::from_millis(500),
+        Box::new(Reply::Json(json!({
+            "token": "eyJhbGciOiJFZERTQSJ9.eyJoaWQiOiJ4In0.c2ln",
+            "expires_at": 1_700_000_900,
+            "tier": "free",
+            "limits": { "hosts": 2, "devices": 4, "conns": 4, "bps": 2_097_152 },
+            "relays": [],
+        }))),
+    ));
+    let account = rig.account.clone();
+    let registering =
+        tokio::spawn(async move { account.relay_register(registration("host1")).await });
+    let account = rig.account.clone();
+    let asking = tokio::spawn(async move { account.relay_token("host1").await });
+    until("both are asked for", || {
+        rig.srn.count("/api/client/v1/relay/hosts") == 1
+            && rig.srn.count("/api/client/v1/relay/token") == 1
+    })
+    .await;
+    rig.account
+        .sign_out(None, PageLanguage::English)
+        .await
+        .unwrap();
+    assert_eq!(
+        registering.await.unwrap().unwrap_err(),
+        RelayApiError::SignedOut
+    );
+    assert_eq!(asking.await.unwrap().unwrap_err(), RelayApiError::SignedOut);
+    assert_eq!(rig.state()["status"], "signedOut");
+}
+
+#[tokio::test]
+async fn a_web_sign_in_whose_page_stops_waiting_still_finishes() {
+    let rig = web_rig().await;
+    rig.account.startup().await;
+    rig.account
+        .begin_web_sign_in(PAGE, PageLanguage::English)
+        .await
+        .unwrap();
+    rig.srn.script_me(Reply::Slow(Duration::from_millis(300)));
+    let (code, state) = rig.srn.approve_web_nth(0);
+    // the page's request goes away while the sign-in is being confirmed
+    tokio::select! {
+        _ = rig.account.complete_web_sign_in(&code, &state) => {
+            panic!("finished before /me answered")
+        }
+        () = until("/me is asked", || rig.srn.count(ME) == 1) => {}
+    }
+    let signed = rig.until_status("signedIn").await;
+    assert_eq!(signed["account"]["srn"], USER_SRN);
+    let tokens = rig.srn.tokens();
+    assert_eq!(rig.kept_token().as_deref(), Some(tokens[0].as_str()));
+}

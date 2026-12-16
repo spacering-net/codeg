@@ -43,7 +43,10 @@ export type RelayErrorCode =
   | "not_a_relay"
   /** TLS, DNS or connect failure (still retrying). */
   | "unreachable"
-  /** Anything else (still retrying). */
+  /**
+   * Anything else. Usually still retrying; a link replaced by another Host
+   * (close 4409) stops instead and says so in its message.
+   */
   | "other"
 
 export interface RelayLinkError {

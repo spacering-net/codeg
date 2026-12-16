@@ -11,6 +11,7 @@ import { APP_FRAME_NAME, AppBridge } from "../app-bridge/bridge.ts"
 import type { Translate } from "../i18n/index.ts"
 import { normalizeOrigin } from "../proto/codec.ts"
 import {
+  isPairingFragment,
   isPairingLinkExpired,
   parsePairingFragment,
   type PairingLinkPayload,
@@ -19,7 +20,7 @@ import { PAIR_APPROVAL_TIMEOUT_MS } from "../proto/wire.ts"
 import {
   forgetHost,
   loadHost,
-  saveHost,
+  updateHostName,
   type HostRecord,
 } from "../store/devices.ts"
 import {
@@ -48,12 +49,23 @@ import {
 } from "./errors.ts"
 import { FetchServer } from "./fetch-server.ts"
 import { takePairingFragment } from "./fragment.ts"
-import { SwLink, setFlag, takeFlag, type ClaimResult } from "./sw-link.ts"
+import {
+  SwLink,
+  setFlag,
+  takeFlag,
+  takeRateLimited,
+  type ClaimResult,
+} from "./sw-link.ts"
 
 /** Set by the "switched" page's "open here": take over without asking. */
 const TAKEOVER_FLAG = "codeg-relay:takeover"
 /** After the Host said goodbye (restart, update), give it a moment. */
 const BYE_RETRY_DELAY_MS = 1_500
+/** When this tab last reloaded because the Host asked for a newer Shell. */
+const SHELL_UPDATE_FLAG = "codeg-relay:shell-update"
+/** At most one such reload per tab in this long: an update that changed
+ *  nothing would otherwise reload, resume and be asked again forever. */
+const SHELL_UPDATE_INTERVAL_MS = 10 * 60_000
 
 type Phase =
   | "boot"
@@ -78,15 +90,13 @@ function shellOrigin(): string {
   }
 }
 
-/** Updates the stored name of `hostId`, keeping the rest as stored. */
-async function storeHostName(hostId: string, hostName: string): Promise<void> {
-  try {
-    const stored = await loadHost()
-    if (!stored || stored.hostId !== hostId) return
-    await saveHost({ ...stored, hostName })
-  } catch {
-    // Only the name shown until the next connection.
-  }
+export interface ControllerEnv {
+  /** Reloads the Shell page. */
+  reload(): void
+}
+
+const browserEnv: ControllerEnv = {
+  reload: () => location.reload(),
 }
 
 export class ShellController {
@@ -95,12 +105,15 @@ export class ShellController {
   private readonly sw: SwLink
   private readonly bridge: AppBridge
   private readonly fetches: FetchServer
+  private readonly env: ControllerEnv
 
   private phase: Phase = "boot"
   private record: HostRecord | null = null
   private tunnel: Tunnel | null = null
   private gen: number | null = null
   private frame: HTMLIFrameElement | null = null
+  /** The App in `frame` sent its hello (§12): it handles reconnects itself. */
+  private frameGreeted = false
   private buildId: string | null = null
   private hostVersion = ""
   private hostName = ""
@@ -110,9 +123,10 @@ export class ShellController {
   private lastFailure: ShellErrorKind | null = null
   private byeReason: string | null = null
 
-  constructor(view: ShellView, t: Translate) {
+  constructor(view: ShellView, t: Translate, env: ControllerEnv = browserEnv) {
     this.view = view
     this.t = t
+    this.env = env
     this.fetches = new FetchServer({
       tunnel: () => this.tunnel,
       gen: () => this.gen,
@@ -137,6 +151,11 @@ export class ShellController {
     // First of all, before anything can fail or wait: the pairing secret
     // leaves the address bar.
     const fragment = takePairingFragment(location, history)
+    // A pairing link opened in this tab while it runs only changes the
+    // fragment: start again so it is consumed like one opened fresh.
+    window.addEventListener("hashchange", () => {
+      if (isPairingFragment(location.hash)) this.env.reload()
+    })
     const forceTakeover = takeFlag(TAKEOVER_FLAG)
     if (location.pathname === SWITCHED_PATH) {
       this.showSwitched()
@@ -179,12 +198,13 @@ export class ShellController {
 
   private listen(): void {
     window.addEventListener("message", (event) => {
-      this.bridge.handleWindowMessage({
+      const hello = this.bridge.handleWindowMessage({
         source: event.source,
         origin: event.origin,
         data: event.data,
         ports: event.ports,
       })
+      if (hello) this.frameGreeted = true
     })
     window.addEventListener("online", () => this.wake())
     window.addEventListener("pageshow", (event) => {
@@ -455,14 +475,19 @@ export class ShellController {
     this.phase = "app"
     this.lastFailure = null
     this.view.setBanner(null)
-    if (!this.frame || rebuilt) this.openFrame()
+    // A frame whose App never said hello did not start (its first page
+    // failed with the tunnel, say) and would never reconnect by itself.
+    if (!this.frame || rebuilt || !this.frameGreeted) this.openFrame()
     else this.view.showApp(this.frame)
   }
 
   private renameStoredHost(record: HostRecord): void {
     const hostName = this.hostName
     this.record = { ...record, hostName }
-    void storeHostName(record.hostId, hostName)
+    // Best effort: only the name shown until the next connection.
+    void updateHostName(record.hostId, record.tag, hostName).catch(
+      () => undefined
+    )
   }
 
   private openFrame(): void {
@@ -477,6 +502,7 @@ export class ShellController {
     frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen")
     frame.src = "/"
     this.frame = frame
+    this.frameGreeted = false
     this.view.showApp(frame)
   }
 
@@ -495,7 +521,12 @@ export class ShellController {
       return
     }
     if (bye === "update_shell") {
-      void this.sw.update().finally(() => location.reload())
+      if (takeRateLimited(SHELL_UPDATE_FLAG, SHELL_UPDATE_INTERVAL_MS)) {
+        void this.sw.update().finally(() => this.env.reload())
+      } else {
+        // Updated a moment ago and still not what the Host wants.
+        this.fail("protocol")
+      }
       return
     }
     this.lastFailure = null
@@ -523,6 +554,7 @@ export class ShellController {
     this.fetches.abortAll()
     this.frame?.remove()
     this.frame = null
+    this.frameGreeted = false
     this.buildId = null
     this.view.clearApp()
     this.view.setBanner(null)
@@ -534,9 +566,15 @@ export class ShellController {
   }
 
   private async forget(): Promise<void> {
+    const record = this.record
     this.teardown()
-    await forgetHost().catch(() => undefined)
-    this.record = null
+    // Only the pairing this tab knows: another tab may have paired again.
+    if (record) {
+      await forgetHost({ hostId: record.hostId, tag: record.tag }).catch(
+        () => undefined
+      )
+    }
+    this.record = await loadHost().catch(() => null)
     this.hostName = ""
     this.lastFailure = null
     this.showLanding()
@@ -608,7 +646,7 @@ export class ShellController {
     if (kind === "unsupported") {
       actions.push({
         label: this.t("action.reload"),
-        onClick: () => location.reload(),
+        onClick: () => this.env.reload(),
       })
     } else {
       actions.push({
