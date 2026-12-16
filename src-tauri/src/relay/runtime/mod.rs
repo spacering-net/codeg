@@ -278,6 +278,9 @@ struct State {
     pairing: PairingArbiter,
     /// The person has the "Connect a device" dialog open: keep a secret armed.
     pairing_open: bool,
+    /// Who keeps the pairing open (one per open dialog) and until when
+    /// (Unix seconds) unless renewed; the pairing closes once none is left.
+    pairing_holders: HashMap<String, i64>,
     pairing_view: Option<RelayPairing>,
     approvals: HashMap<String, Approval>,
     tunnels: HashMap<u64, LiveTunnel>,
@@ -322,6 +325,7 @@ impl RelayRuntime {
                 next_generation: 0,
                 pairing: PairingArbiter::default(),
                 pairing_open: false,
+                pairing_holders: HashMap::new(),
                 pairing_view: None,
                 approvals: HashMap::new(),
                 tunnels: HashMap::new(),
@@ -1005,6 +1009,7 @@ impl RelayRuntime {
         state.tunnels.clear();
         let approvals = state.approvals.drain().map(|(id, _)| id).collect();
         state.pairing_open = false;
+        state.pairing_holders.clear();
         state.pairing.disarm();
         state.pairing_view = None;
         for slot in state.slots.values_mut() {
@@ -1130,9 +1135,15 @@ impl RelayRuntime {
 
     // ─── Pairing ────────────────────────────────────────────────────────
 
-    /// Arms a fresh pairing secret on every online relay and keeps one armed
-    /// until [`RelayRuntime::cancel_pairing`].
-    pub fn start_pairing(&self) -> Result<RelayPairing, AppCommandError> {
+    /// Opens pairing for `holder` (one per "Connect a device" dialog) or
+    /// renews its lease: a fresh secret on every online relay when pairing
+    /// was closed, the current one otherwise (every holder shows the same
+    /// code). Pairing stays open until the last holder cancels or lets its
+    /// lease lapse.
+    pub fn start_pairing(&self, holder: &str) -> Result<RelayPairing, AppCommandError> {
+        if !valid_pairing_holder(holder) {
+            return Err(AppCommandError::invalid_input("Invalid pairing holder"));
+        }
         let mut state = self.state();
         if !state.enabled || state.identity.is_none() {
             return Err(
@@ -1140,8 +1151,13 @@ impl RelayRuntime {
                     .with_detail("relay_off"),
             );
         }
-        state.pairing_open = true;
-        self.arm_new(&mut state);
+        state
+            .pairing_holders
+            .insert(holder.to_string(), now_secs() + PAIR_GATE_MAX_TTL_SECS);
+        if !(state.pairing_open && state.pairing.armed().is_some()) {
+            state.pairing_open = true;
+            self.arm_new(&mut state);
+        }
         match state.pairing_view.clone() {
             Some(view) => {
                 drop(state);
@@ -1149,7 +1165,11 @@ impl RelayRuntime {
                 Ok(view)
             }
             None => {
-                self.close_pairing(&mut state);
+                state.pairing_holders.remove(holder);
+                // The status showed no pairing before and shows none now.
+                if state.pairing_holders.is_empty() {
+                    self.close_pairing(&mut state);
+                }
                 Err(AppCommandError::configuration_missing(
                     "No relay that can open the pairing link is online",
                 )
@@ -1158,9 +1178,13 @@ impl RelayRuntime {
         }
     }
 
-    pub fn cancel_pairing(&self) {
+    /// `holder` no longer needs pairing; it closes when no holder is left.
+    pub fn cancel_pairing(&self, holder: &str) {
         let mut state = self.state();
-        if !state.pairing_open && state.pairing.armed().is_none() {
+        state.pairing_holders.remove(holder);
+        if !state.pairing_holders.is_empty()
+            || (!state.pairing_open && state.pairing.armed().is_none())
+        {
             return;
         }
         self.close_pairing(&mut state);
@@ -1170,6 +1194,7 @@ impl RelayRuntime {
 
     fn close_pairing(&self, state: &mut State) {
         state.pairing_open = false;
+        state.pairing_holders.clear();
         state.pairing.disarm();
         state.pairing_view = None;
         for slot in state.slots.values() {
@@ -1195,17 +1220,28 @@ impl RelayRuntime {
         let me = self.me.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(PAIR_GATE_MAX_TTL_SECS as u64)).await;
-            let Some(runtime) = me.upgrade() else {
-                return;
-            };
-            let mut state = runtime.state();
-            let current = state.pairing.armed().map(|(g, _, _)| g);
-            if state.pairing_open && current == Some(generation) {
-                runtime.arm_new(&mut state);
-                drop(state);
-                runtime.emit_status();
+            if let Some(runtime) = me.upgrade() {
+                runtime.pairing_expired(generation, now_secs());
             }
         });
+    }
+
+    /// The secret of `generation` expired at `now`: re-armed while a holder's
+    /// lease still runs, pairing closed otherwise.
+    fn pairing_expired(&self, generation: u64, now: i64) {
+        let mut state = self.state();
+        let current = state.pairing.armed().map(|(g, _, _)| g);
+        if !state.pairing_open || current != Some(generation) {
+            return;
+        }
+        prune_pairing_holders(&mut state.pairing_holders, now);
+        if state.pairing_holders.is_empty() {
+            self.close_pairing(&mut state);
+        } else {
+            self.arm_new(&mut state);
+        }
+        drop(state);
+        self.emit_status();
     }
 
     /// The secrets a pairing msg1 arriving now may prove.
@@ -1670,6 +1706,20 @@ fn push_relays_update(state: &mut State) {
             relays: relays.clone(),
         });
     }
+}
+
+/// A pairing holder id: 1–64 URL-safe characters.
+fn valid_pairing_holder(holder: &str) -> bool {
+    !holder.is_empty()
+        && holder.len() <= 64
+        && holder
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Drops the holders whose lease ran out by `now`.
+fn prune_pairing_holders(holders: &mut HashMap<String, i64>, now: i64) {
+    holders.retain(|_, expires| *expires > now);
 }
 
 /// Recomputes the QR link and its alternatives from the armed secret and

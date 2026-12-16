@@ -11,8 +11,8 @@ import type {
 
 const relayApi = vi.hoisted(() => ({
   getRelayStatus: vi.fn<() => Promise<RelayStatus>>(),
-  startRelayPairing: vi.fn<() => Promise<RelayPairing>>(),
-  cancelRelayPairing: vi.fn<() => Promise<void>>(),
+  startRelayPairing: vi.fn<(holder: string) => Promise<RelayPairing>>(),
+  cancelRelayPairing: vi.fn<(holder: string) => Promise<void>>(),
   setRelayEnabled: vi.fn<(enabled: boolean) => Promise<RelayStatus>>(),
   listRelayDevices: vi.fn(async () => []),
   listRelayApprovals: vi.fn(async () => []),
@@ -150,49 +150,84 @@ describe("ConnectDeviceDialog", () => {
     ).toBeInTheDocument()
   })
 
-  it("withdraws the pairing when closed", async () => {
+  it("lets go of pairing when closed, under the holder it started with", async () => {
     const view = mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
+    const holder = relayApi.startRelayPairing.mock.calls[0][0]
+    expect(holder).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
     view.setOpen(false)
     await waitFor(() =>
       expect(relayApi.cancelRelayPairing).toHaveBeenCalledTimes(1)
     )
+    expect(relayApi.cancelRelayPairing).toHaveBeenCalledWith(holder)
   })
 
-  it("withdraws its pairing when the backend still holds it", async () => {
-    const ours = pairing()
-    relayApi.startRelayPairing.mockResolvedValue(ours)
+  /** Pairing is one for the whole computer: dialogs in several windows hold
+   *  it under their own ids and share its code; it closes with the last. */
+  it("shares one pairing between dialogs; only the last close ends it", async () => {
+    const shared = pairing()
+    const holders = new Set<string>()
+    relayApi.startRelayPairing.mockImplementation(async (holder) => {
+      holders.add(holder)
+      return shared
+    })
+    relayApi.cancelRelayPairing.mockImplementation(async (holder) => {
+      holders.delete(holder)
+    })
+    const first = mount()
+    const second = mount()
+    await waitFor(() => expect(screen.getAllByTestId("qr")).toHaveLength(2))
+    expect(
+      screen.getAllByTestId("qr").map((qr) => qr.getAttribute("data-value"))
+    ).toEqual([LINK, LINK])
+    const [[a], [b]] = relayApi.startRelayPairing.mock.calls
+    expect(a).not.toBe(b)
+    expect(holders).toEqual(new Set([a, b]))
+
+    first.setOpen(false)
+    await waitFor(() =>
+      expect(relayApi.cancelRelayPairing).toHaveBeenCalledWith(a)
+    )
+    expect(holders).toEqual(new Set([b]))
+    expect(qrValue()).toBe(LINK)
+
+    second.setOpen(false)
+    await waitFor(() => expect(holders.size).toBe(0))
+    expect(relayApi.cancelRelayPairing).toHaveBeenCalledTimes(2)
+  })
+
+  it("renews its hold while open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const shared = pairing()
+    relayApi.startRelayPairing.mockResolvedValue(shared)
     const view = mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
-    relayApi.getRelayStatus.mockResolvedValue(relayStatus({ pairing: ours }))
+    const holder = relayApi.startRelayPairing.mock.calls[0][0]
+
+    await act(async () => {
+      vi.advanceTimersByTime(120_000)
+    })
+    expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(2)
+    expect(relayApi.startRelayPairing).toHaveBeenLastCalledWith(holder)
+    expect(qrValue()).toBe(LINK)
+
     view.setOpen(false)
     await waitFor(() =>
-      expect(relayApi.cancelRelayPairing).toHaveBeenCalledTimes(1)
+      expect(relayApi.cancelRelayPairing).toHaveBeenCalledWith(holder)
     )
+    await act(async () => {
+      vi.advanceTimersByTime(240_000)
+    })
+    expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(2)
   })
 
-  /** One pairing is armed for the whole computer: a dialog in another
-   *  window that armed its own since keeps it when this one closes. */
-  it("leaves a pairing another window armed since", async () => {
-    const view = mount()
-    await waitFor(() => expect(qrValue()).toBe(LINK))
-    const calls = relayApi.getRelayStatus.mock.calls.length
-    relayApi.getRelayStatus.mockResolvedValue(
-      relayStatus({ pairing: pairing({ link: NEXT_LINK }) })
-    )
-    view.setOpen(false)
-    await waitFor(() =>
-      expect(relayApi.getRelayStatus.mock.calls.length).toBeGreaterThan(calls)
-    )
-    await flush()
-    expect(relayApi.cancelRelayPairing).not.toHaveBeenCalled()
-  })
-
-  it("arms a new code once its pairing is withdrawn elsewhere", async () => {
+  it("opens pairing again when the status says it closed", async () => {
     const ours = pairing()
     relayApi.startRelayPairing
       .mockResolvedValueOnce(ours)
-      .mockResolvedValue(pairing({ link: NEXT_LINK }))
+      .mockResolvedValue(
+        pairing({ link: NEXT_LINK, expiresAt: ours.expiresAt + 1_000 })
+      )
     mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
 
@@ -204,7 +239,6 @@ describe("ConnectDeviceDialog", () => {
     expect(qrValue()).toBe(LINK)
     expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(1)
 
-    // Another window's dialog closed and withdrew it.
     relayApi.getRelayStatus.mockResolvedValue(relayStatus())
     await act(async () => {
       handlers.get("relay://status-changed")?.(null)
@@ -213,29 +247,30 @@ describe("ConnectDeviceDialog", () => {
     expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(2)
   })
 
-  it("withdraws a pairing armed after it closed", async () => {
-    const late = pairing()
+  it("lets go again when a start answers after it closed", async () => {
     let resolveStart!: (p: RelayPairing) => void
     relayApi.startRelayPairing.mockImplementation(
       () => new Promise((resolve) => (resolveStart = resolve))
     )
     const view = mount()
     await waitFor(() => expect(relayApi.startRelayPairing).toHaveBeenCalled())
-    // The backend armed it already: the status read on close sees it, but
-    // the dialog has not been told it is its own yet.
-    relayApi.getRelayStatus.mockResolvedValue(relayStatus({ pairing: late }))
+    const holder = relayApi.startRelayPairing.mock.calls[0][0]
     view.setOpen(false)
-    await flush()
-    expect(relayApi.cancelRelayPairing).not.toHaveBeenCalled()
-
-    await act(async () => resolveStart(late))
     await waitFor(() =>
       expect(relayApi.cancelRelayPairing).toHaveBeenCalledTimes(1)
     )
+
+    await act(async () => resolveStart(pairing()))
+    await waitFor(() =>
+      expect(relayApi.cancelRelayPairing).toHaveBeenCalledTimes(2)
+    )
+    expect(relayApi.cancelRelayPairing).toHaveBeenNthCalledWith(2, holder)
   })
 
   it("counts down, then offers a new code once expired", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
+    // Renewals answer with the same pairing.
+    relayApi.startRelayPairing.mockResolvedValue(pairing())
     mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
 
@@ -252,9 +287,10 @@ describe("ConnectDeviceDialog", () => {
     relayApi.startRelayPairing.mockImplementation(async () =>
       pairing({ link: NEXT_LINK })
     )
+    const calls = relayApi.startRelayPairing.mock.calls.length
     fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
     await waitFor(() => expect(qrValue()).toBe(NEXT_LINK))
-    expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(2)
+    expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(calls + 1)
     expect(screen.queryByText("QR code expired")).toBeNull()
   })
 

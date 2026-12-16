@@ -434,6 +434,44 @@ describe("RemoteAccessSettings — direct access", () => {
     })
   })
 
+  /** A port still being typed (here invalid) is not saved, and does not
+   *  keep a new token or the auto-start switch from being saved. */
+  it("saves a new token at once despite an invalid port draft", async () => {
+    mount()
+    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    fireEvent.change(screen.getByLabelText("Port"), {
+      target: { value: "99999" },
+    })
+    api.updateWebServiceConfig.mockClear()
+
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
+    expect(api.updateWebServiceConfig).toHaveBeenCalledTimes(1)
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
+      port: 3080,
+      token: expect.stringMatching(/^[0-9a-f]{32}$/),
+      autoStart: false,
+      host: "0.0.0.0",
+    })
+  })
+
+  it("saves the auto-start switch at once despite an invalid port draft", async () => {
+    mount()
+    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    fireEvent.change(screen.getByLabelText("Port"), {
+      target: { value: "" },
+    })
+    api.updateWebServiceConfig.mockClear()
+
+    fireEvent.click(switchNamed("Start with Codeg"))
+    expect(api.updateWebServiceConfig).toHaveBeenCalledTimes(1)
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
+      port: 3080,
+      token: "secret",
+      autoStart: true,
+      host: "0.0.0.0",
+    })
+  })
+
   it("saves an edit still waiting for its save when the page goes", async () => {
     const view = mount()
     await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())

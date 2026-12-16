@@ -116,6 +116,10 @@ export function useDirectAccess(
    *  debounced save would then persist the old ones). */
   const editSeqRef = useRef(0)
   const aliveRef = useRef(true)
+  /** The configuration as last read or saved: what a single change saved at
+   *  once (a new token, the auto-start switch) goes onto, so a port still
+   *  being typed (maybe invalid) neither blocks it nor rides along. */
+  const savedRef = useRef<DirectAccessForm | null>(null)
 
   const probePort = useCallback(async (portNum: number) => {
     try {
@@ -159,6 +163,14 @@ export function useDirectAccess(
       ])
       if (!aliveRef.current || seq !== fetchSeqRef.current) return
       const savedConfig = configResult.config
+      if (configResult.ok) {
+        savedRef.current = {
+          port: String(savedConfig.port ?? DEFAULT_DIRECT_ACCESS_PORT),
+          host: asWebServiceHost(savedConfig.host),
+          token: savedConfig.token ?? "",
+          autoStart: savedConfig.autoStart ?? false,
+        }
+      }
       const edited = editSeqRef.current !== editsAtStart
       setStatus(info)
       if (!edited) setAutoStartState(savedConfig.autoStart ?? false)
@@ -211,6 +223,7 @@ export function useDirectAccess(
     async (next: DirectAccessForm) => {
       const portNum = parsePort(next.port)
       if (portNum === null) return
+      savedRef.current = next
       try {
         await updateWebServiceConfig({
           port: portNum,
@@ -254,11 +267,13 @@ export function useDirectAccess(
     [persist]
   )
 
-  /** Saves the form with `changes` right away (a deliberate choice, not
-   *  typing). */
+  /** Saves `changes` right away (a deliberate choice, not typing), onto the
+   *  saved configuration: the rest of the form follows with its debounced
+   *  save, once valid. */
   const saveNow = (changes: Partial<DirectAccessForm>) => {
-    if (mode !== "desktop" || !configLoaded) return
-    void persist({ port, host, token, autoStart, ...changes })
+    const saved = savedRef.current
+    if (mode !== "desktop" || !configLoaded || !saved) return
+    void persist({ ...saved, ...changes })
   }
 
   const markEdited = () => {

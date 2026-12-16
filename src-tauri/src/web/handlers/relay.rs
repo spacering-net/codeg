@@ -30,6 +30,12 @@ pub struct AddOwnParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PairingHolderParams {
+    pub holder: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateOwnParams {
     pub id: String,
     #[serde(default)]
@@ -108,12 +114,16 @@ pub async fn relay_remove_own(
         .map(Json)
 }
 
-pub async fn relay_start_pairing() -> Result<Json<RelayPairing>, AppCommandError> {
-    commands::relay_start_pairing_core(&*require_runtime()?).map(Json)
+pub async fn relay_start_pairing(
+    Json(params): Json<PairingHolderParams>,
+) -> Result<Json<RelayPairing>, AppCommandError> {
+    commands::relay_start_pairing_core(&*require_runtime()?, &params.holder).map(Json)
 }
 
-pub async fn relay_cancel_pairing() -> Result<Json<()>, AppCommandError> {
-    commands::relay_cancel_pairing_core(&*require_runtime()?);
+pub async fn relay_cancel_pairing(
+    Json(params): Json<PairingHolderParams>,
+) -> Result<Json<()>, AppCommandError> {
+    commands::relay_cancel_pairing_core(&*require_runtime()?, &params.holder);
     Ok(Json(()))
 }
 

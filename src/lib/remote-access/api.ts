@@ -59,13 +59,19 @@ export async function removeOwnRelay(id: string): Promise<void> {
   return getTransport().call("relay_remove_own", { id })
 }
 
-/** Arm a pairing secret on every online relay (replacing any armed one). */
-export async function startRelayPairing(): Promise<RelayPairing> {
-  return getTransport().call("relay_start_pairing")
+/**
+ * Keep pairing open for `holder` (one id per open dialog) and return the
+ * armed pairing: a fresh secret if none was open, the shared one otherwise.
+ * Calling again with the same holder renews its lease (it lapses after the
+ * pairing secret's five minutes).
+ */
+export async function startRelayPairing(holder: string): Promise<RelayPairing> {
+  return getTransport().call("relay_start_pairing", { holder })
 }
 
-export async function cancelRelayPairing(): Promise<void> {
-  return getTransport().call("relay_cancel_pairing")
+/** `holder` no longer needs pairing; it closes once no holder is left. */
+export async function cancelRelayPairing(holder: string): Promise<void> {
+  return getTransport().call("relay_cancel_pairing", { holder })
 }
 
 export async function listRelayDevices(): Promise<RelayDevice[]> {

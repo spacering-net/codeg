@@ -55,12 +55,15 @@ pub async fn relay_remove_own_core(
     runtime.remove_own(id).await
 }
 
-pub fn relay_start_pairing_core(runtime: &RelayRuntime) -> Result<RelayPairing, AppCommandError> {
-    runtime.start_pairing()
+pub fn relay_start_pairing_core(
+    runtime: &RelayRuntime,
+    holder: &str,
+) -> Result<RelayPairing, AppCommandError> {
+    runtime.start_pairing(holder)
 }
 
-pub fn relay_cancel_pairing_core(runtime: &RelayRuntime) {
-    runtime.cancel_pairing();
+pub fn relay_cancel_pairing_core(runtime: &RelayRuntime, holder: &str) {
+    runtime.cancel_pairing(holder);
 }
 
 pub async fn relay_list_devices_core(
@@ -142,13 +145,13 @@ pub async fn relay_remove_own(id: String) -> Result<(), AppCommandError> {
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn relay_start_pairing() -> Result<RelayPairing, AppCommandError> {
-    relay_start_pairing_core(&*require_runtime()?)
+pub async fn relay_start_pairing(holder: String) -> Result<RelayPairing, AppCommandError> {
+    relay_start_pairing_core(&*require_runtime()?, &holder)
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn relay_cancel_pairing() -> Result<(), AppCommandError> {
-    relay_cancel_pairing_core(&*require_runtime()?);
+pub async fn relay_cancel_pairing(holder: String) -> Result<(), AppCommandError> {
+    relay_cancel_pairing_core(&*require_runtime()?, &holder);
     Ok(())
 }
 

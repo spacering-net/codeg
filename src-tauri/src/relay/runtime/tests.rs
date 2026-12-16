@@ -950,19 +950,19 @@ async fn ready_tunnels_hear_of_a_new_relay() {
 #[tokio::test]
 async fn pairing_needs_relay_access_and_an_online_shell_relay() {
     let h = harness().await;
-    let error = h.runtime.start_pairing().unwrap_err();
+    let error = h.runtime.start_pairing("dialog").unwrap_err();
     assert_eq!(detail(&error), Some("relay_off"));
 
     let (_, id) = h.add_endpoint("https://relay.one").await;
     h.runtime.set_enabled(true).await.unwrap();
-    let error = h.runtime.start_pairing().unwrap_err();
+    let error = h.runtime.start_pairing("dialog").unwrap_err();
     assert_eq!(detail(&error), Some("no_online_relay"));
     assert!(h.runtime.status().pairing.is_none());
 
     // Online, but without the Shell: no link to open either.
     h.links.latest(&id).online(10, false);
     wait_until("online", || h.link_state(&id) == RelayLinkState::Online).await;
-    let error = h.runtime.start_pairing().unwrap_err();
+    let error = h.runtime.start_pairing("dialog").unwrap_err();
     assert_eq!(detail(&error), Some("no_online_relay"));
 }
 
@@ -972,7 +972,7 @@ async fn pairing_arms_a_secret_and_re_arms_after_each_use() {
     let (_, id) = h.online_relay(10, true).await;
     let link = h.links.latest(&id);
 
-    let pairing = h.runtime.start_pairing().unwrap();
+    let pairing = h.runtime.start_pairing("dialog").unwrap();
     assert!(pairing.link.starts_with("https://relay.one/#"));
     assert!(pairing.alternatives.is_empty());
     assert!(pairing.expires_at > chrono::Utc::now().timestamp_millis());
@@ -995,7 +995,7 @@ async fn pairing_arms_a_secret_and_re_arms_after_each_use() {
     assert_eq!(h.runtime.claim_pairing(generation), Claim::Superseded);
     assert_eq!(h.runtime.claim_pairing(generation + 100), Claim::Unknown);
 
-    h.runtime.cancel_pairing();
+    h.runtime.cancel_pairing("dialog");
     assert!(h.runtime.status().pairing.is_none());
     assert_eq!(link.calls().last(), Some(&Call::Disarm));
     assert_eq!(
@@ -1014,7 +1014,7 @@ async fn a_relay_coming_online_while_pairing_gets_the_current_secret() {
         .update_own(&second, None, Some(true))
         .await
         .unwrap();
-    let pairing = h.runtime.start_pairing().unwrap();
+    let pairing = h.runtime.start_pairing("dialog").unwrap();
     let gate = h.links.latest(&first).arms().pop().unwrap();
     assert!(h.links.latest(&second).arms().is_empty(), "not online yet");
 
@@ -1037,6 +1037,78 @@ async fn a_relay_coming_online_while_pairing_gets_the_current_secret() {
     assert_eq!(now.expires_at, pairing.expires_at);
     assert_eq!(now.alternatives[0].relay_id, second);
     assert!(now.alternatives[0].url.starts_with("https://relay.two/#"));
+}
+
+#[tokio::test]
+async fn a_pairing_holder_must_be_a_short_url_safe_id() {
+    let h = harness().await;
+    h.online_relay(10, true).await;
+    for holder in ["", "a b", "x/y", "a".repeat(65).as_str()] {
+        let error = h.runtime.start_pairing(holder).unwrap_err();
+        assert!(
+            matches!(error.code, AppErrorCode::InvalidInput),
+            "{holder:?}"
+        );
+    }
+    assert!(h.runtime.status().pairing.is_none());
+    h.runtime.start_pairing(&"a".repeat(64)).unwrap();
+}
+
+#[tokio::test]
+async fn pairing_holders_share_one_code_until_the_last_one_cancels() {
+    let h = harness().await;
+    let (_, id) = h.online_relay(10, true).await;
+    let link = h.links.latest(&id);
+
+    let first = h.runtime.start_pairing("window-a").unwrap();
+    let arms = link.arms().len();
+    // A second dialog, and a renewal, show the same code without re-arming.
+    assert_eq!(h.runtime.start_pairing("window-b").unwrap(), first);
+    assert_eq!(h.runtime.start_pairing("window-a").unwrap(), first);
+    assert_eq!(link.arms().len(), arms);
+
+    h.runtime.cancel_pairing("window-a");
+    assert_eq!(h.runtime.status().pairing, Some(first.clone()));
+    assert_ne!(link.calls().last(), Some(&Call::Disarm));
+    // Cancelling an unknown or already-gone holder changes nothing.
+    h.runtime.cancel_pairing("window-a");
+    h.runtime.cancel_pairing("stranger");
+    assert_eq!(h.runtime.status().pairing, Some(first));
+
+    h.runtime.cancel_pairing("window-b");
+    assert!(h.runtime.status().pairing.is_none());
+    assert_eq!(link.calls().last(), Some(&Call::Disarm));
+}
+
+#[test]
+fn pruning_drops_only_lapsed_pairing_leases() {
+    let mut holders = HashMap::from([("old".to_string(), 100), ("new".to_string(), 200)]);
+    prune_pairing_holders(&mut holders, 100);
+    assert!(holders.len() == 1 && holders.contains_key("new"));
+    prune_pairing_holders(&mut holders, 200);
+    assert!(holders.is_empty());
+}
+
+#[tokio::test]
+async fn an_expiring_secret_re_arms_only_while_a_lease_runs() {
+    let h = harness().await;
+    let (_, id) = h.online_relay(10, true).await;
+    let link = h.links.latest(&id);
+
+    let pairing = h.runtime.start_pairing("dialog").unwrap();
+    let generation = h.runtime.pairing_candidates()[0].generation;
+    // The lease still runs: a new secret replaces the expired one.
+    h.runtime.pairing_expired(generation, now_secs());
+    let renewed = h.runtime.status().pairing.expect("still open");
+    assert_ne!(renewed.link, pairing.link);
+
+    // The dialog went away without cancelling: its lease lapses and the
+    // next expiry closes pairing instead of re-arming.
+    let generation = h.runtime.pairing_candidates()[0].generation;
+    h.runtime
+        .pairing_expired(generation, now_secs() + PAIR_GATE_MAX_TTL_SECS + 1);
+    assert!(h.runtime.status().pairing.is_none());
+    assert_eq!(link.calls().last(), Some(&Call::Disarm));
 }
 
 // ─── Approvals ──────────────────────────────────────────────────────────
@@ -1106,7 +1178,7 @@ async fn turning_relay_access_off_ends_tunnels_and_approvals() {
     let tunnel = Arc::new(FakeTunnel::default());
     let t = h.runtime.register_tunnel(&id, tunnel.clone()).unwrap();
     assert!(h.runtime.tunnel_ready(t, device.id));
-    h.runtime.start_pairing().unwrap();
+    h.runtime.start_pairing("dialog").unwrap();
     let (_, decision) = h.runtime.raise_approval("Tablet", "ua", &id, "123456");
 
     h.runtime.set_enabled(false).await.unwrap();
