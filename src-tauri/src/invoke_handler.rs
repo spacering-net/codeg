@@ -680,6 +680,8 @@ mod group_15 {
         crate::commands::acp::opencode_remove_plugin,
         crate::commands::acp::codex_request_device_code,
         crate::commands::acp::codex_poll_device_code,
+        crate::commands::acp::conversation_rollback_preview,
+        crate::commands::acp::conversation_rollback_execute,
     }
 }
 
