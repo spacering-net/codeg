@@ -1,8 +1,8 @@
 //! What relay access keeps in the database: the self-hosted relays
 //! (`relay_endpoint`), the devices paired through a relay (`relay_device`),
 //! their Web Push subscriptions (`relay_push_subscription`) and the
-//! settings in `app_metadata` (`relay_enabled`, `relay_srn_enabled`,
-//! `relay_srn_region`, the cached region list). Keys and tokens never come
+//! settings in `app_metadata` (`relay_srn_enabled`, `relay_srn_region`,
+//! the cached region list). Keys and tokens never come
 //! here in the clear: a relay's access key lives in the system keyring, a
 //! device's reconnect token arrives already hashed.
 
@@ -18,8 +18,6 @@ use crate::db::entities::{relay_device, relay_endpoint, relay_push_subscription}
 use crate::db::error::DbError;
 use crate::db::service::app_metadata_service;
 
-/// `app_metadata` key of the master switch "Access through a relay".
-pub const RELAY_ENABLED_KEY: &str = "relay_enabled";
 /// `app_metadata` key of the SpaceRing-hosted relay's switch.
 pub const RELAY_SRN_ENABLED_KEY: &str = "relay_srn_enabled";
 /// `app_metadata` key of the selected SpaceRing region's id. Independent of
@@ -72,17 +70,6 @@ async fn get_switch(conn: &DatabaseConnection, key: &str) -> Result<bool, DbErro
 
 async fn set_switch(conn: &DatabaseConnection, key: &str, on: bool) -> Result<(), DbError> {
     app_metadata_service::upsert_value(conn, key, if on { "true" } else { "false" }).await
-}
-
-/// Whether relay access as a whole is on. Off until the user turns it on.
-#[codeg_macros::boxed_async]
-pub async fn get_relay_enabled(conn: &DatabaseConnection) -> Result<bool, DbError> {
-    get_switch(conn, RELAY_ENABLED_KEY).await
-}
-
-#[codeg_macros::boxed_async]
-pub async fn set_relay_enabled(conn: &DatabaseConnection, enabled: bool) -> Result<(), DbError> {
-    set_switch(conn, RELAY_ENABLED_KEY, enabled).await
 }
 
 /// Whether the SpaceRing-hosted relay is on. Off until the user turns it
@@ -720,21 +707,15 @@ mod tests {
     #[tokio::test]
     async fn switches_are_off_until_turned_on() {
         let db = fresh_in_memory_db().await;
-        assert!(!get_relay_enabled(&db.conn).await.unwrap());
-        assert!(!get_relay_srn_enabled(&db.conn).await.unwrap());
-
-        set_relay_enabled(&db.conn, true).await.unwrap();
-        assert!(get_relay_enabled(&db.conn).await.unwrap());
         assert!(!get_relay_srn_enabled(&db.conn).await.unwrap());
 
         set_relay_srn_enabled(&db.conn, true).await.unwrap();
         assert!(get_relay_srn_enabled(&db.conn).await.unwrap());
 
-        set_relay_enabled(&db.conn, false).await.unwrap();
-        assert!(!get_relay_enabled(&db.conn).await.unwrap());
-        assert!(get_relay_srn_enabled(&db.conn).await.unwrap());
+        set_relay_srn_enabled(&db.conn, false).await.unwrap();
+        assert!(!get_relay_srn_enabled(&db.conn).await.unwrap());
         assert_eq!(
-            app_metadata_service::get_value(&db.conn, RELAY_ENABLED_KEY)
+            app_metadata_service::get_value(&db.conn, RELAY_SRN_ENABLED_KEY)
                 .await
                 .unwrap()
                 .as_deref(),

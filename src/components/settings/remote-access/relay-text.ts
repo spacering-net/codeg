@@ -1,6 +1,6 @@
 // Pure helpers for the Remote access page: which words describe a relay
-// link, a failed relay call or a device's per-relay quota, and how the
-// overview counts what is reachable. Kept free of React so the rules are
+// link, a failed relay call or a device's per-relay quota, and what stands
+// in SpaceRing's way. Kept free of React so the rules are
 // tested on their own.
 
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
@@ -12,7 +12,7 @@ import type {
   RelayStatus,
 } from "@/lib/remote-access/types"
 
-/** Status dot tones, shared by the overview chips and the rows. */
+/** Status dot tones, shared by the status card and the rows. */
 export type StatusTone = "ok" | "warn" | "busy" | "error" | "off"
 
 export const OWN_RELAY_PROBLEMS: readonly OwnRelayProblem[] = [
@@ -84,8 +84,7 @@ export function ownLinksOf(
   return status?.links.filter((link) => link.kind === "own") ?? []
 }
 
-/** Relays that can take a device right now: relay access on, the link on
- *  and logged in. */
+/** Relays that can take a device right now: the link on and logged in. */
 export function onlineRelayLinks(
   status: RelayStatus | null | undefined
 ): RelayLinkStatus[] {
@@ -158,21 +157,85 @@ export function deviceQuotaNote(
     : t("devices.paired.noRelayRoom", { excluded: excluded.join(separator) })
 }
 
-/** A tier and its limits, e.g. "Free: 2 computers, 4 devices each". */
-export function tierText(link: RelayLinkStatus, t: Translate): string | null {
-  if (!link.tier) return null
-  const tierName =
-    link.tier === "free"
-      ? t("relay.hosted.tierFree")
-      : link.tier === "paid"
-        ? t("relay.hosted.tierPaid")
-        : link.tier
-  if (!link.limits) return tierName
-  return t("relay.hosted.tierLimits", {
-    tier: tierName,
-    hosts: link.limits.hosts,
-    devices: link.limits.devices,
-  })
+/** The SpaceRing account as the expanded SpaceRing row words it, e.g.
+ *  "xggz · Free · Up to 2 computers, 4 devices each" — the parts it has. */
+export function srnAccountText(
+  status: RelayStatus,
+  link: RelayLinkStatus | null,
+  t: Translate
+): string | null {
+  const parts: string[] = []
+  const name = status.srn.displayName?.trim()
+  if (name) parts.push(name)
+  if (link?.tier) {
+    parts.push(
+      link.tier === "free"
+        ? t("relay.hosted.tierFree")
+        : link.tier === "paid"
+          ? t("relay.hosted.tierPaid")
+          : link.tier
+    )
+  }
+  if (link?.limits) {
+    parts.push(
+      t("relay.hosted.limits", {
+        hosts: link.limits.hosts,
+        devices: link.limits.devices,
+      })
+    )
+  }
+  return parts.length > 0 ? parts.join(" · ") : null
+}
+
+/**
+ * What stops SpaceRing, switched on, from carrying devices until the user
+ * acts — and so what the status card and the SpaceRing row put first:
+ * signed out, the sign-in lacking the relay scope, the region gone from the
+ * service, or SpaceRing having stopped this computer's link (removed in the
+ * console, over the account's computers, registered elsewhere). `null` when
+ * SpaceRing is off or merely connecting.
+ */
+export type SrnIssue =
+  | { kind: "signIn" }
+  | { kind: "scope" }
+  | { kind: "region" }
+  | {
+      kind: "stopped"
+      code: "srn_host_removed" | "srn_host_limit" | "srn_host_taken"
+    }
+
+export function srnIssueOf(
+  status: RelayStatus | null | undefined
+): SrnIssue | null {
+  const link = srnLinkOf(status)
+  if (!status || !link?.enabled) return null
+  const code = link.error?.code
+  if (!status.srn.signedIn || code === "srn_signed_out") {
+    return { kind: "signIn" }
+  }
+  if (status.srn.needsScope || code === "srn_needs_scope") {
+    return { kind: "scope" }
+  }
+  if (status.srnRegion.selectedState === "missing") return { kind: "region" }
+  if (
+    link.state === "error" &&
+    (code === "srn_host_removed" ||
+      code === "srn_host_limit" ||
+      code === "srn_host_taken")
+  ) {
+    return { kind: "stopped", code }
+  }
+  return null
+}
+
+/** The host of a relay or direct-access address (`relay.example.com`,
+ *  `192.168.1.10:3080`), or the address itself if it is not a URL. */
+export function hostOf(address: string): string {
+  try {
+    return new URL(address).host || address
+  } catch {
+    return address
+  }
 }
 
 /** A guess at the kind of device from its user agent, for the row icon. */

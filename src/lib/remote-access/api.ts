@@ -18,12 +18,8 @@ export async function getRelayStatus(): Promise<RelayStatus> {
   return getTransport().call("relay_get_status")
 }
 
-/** Master switch. Turning it on creates the relay identity if needed. */
-export async function setRelayEnabled(enabled: boolean): Promise<RelayStatus> {
-  return getTransport().call("relay_set_enabled", { enabled })
-}
-
-/** The SpaceRing hosted relay. Turning it on registers this computer with
+/** The SpaceRing hosted relay. Relay access is on while it or any
+ *  self-hosted relay is. Turning it on registers this computer with
  *  SpaceRing when needed (errors: `srn_signed_out`, `srn_needs_scope`,
  *  `srn_host_limit`, `srn_host_removed` as `AppCommandError` detail codes). */
 export async function setRelaySrnEnabled(

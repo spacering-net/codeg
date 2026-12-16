@@ -4,11 +4,11 @@
 // desktop, the form that configures it.
 //
 // Desktop: the service has three writers — this page, the status-bar toggle
-// and auto-start at launch — and each start/stop is announced on
+// and the restart at launch (it comes back on whenever it was on when Codeg
+// quit; the backend keeps that itself) — and each start/stop is announced on
 // `web-service://status-changed`, so this follows them. The form (port, bind
-// host, token, auto-start) is saved as it is edited: typing shortly after it
-// stops (and at the latest when the page goes), a new token or the auto-start
-// switch at once.
+// host, token) is saved as it is edited: typing shortly after it stops (and
+// at the latest when the page goes), a new token at once.
 //
 // Served (a browser talking to codeg-server, or to a desktop's direct access):
 // the service is the one carrying this page. Its values are read once and only
@@ -62,7 +62,6 @@ interface DirectAccessForm {
   port: string
   host: WebServiceHost
   token: string
-  autoStart: boolean
 }
 
 export interface DirectAccessController {
@@ -75,8 +74,6 @@ export interface DirectAccessController {
   setHost: (value: WebServiceHost) => void
   token: string
   setToken: (value: string) => void
-  autoStart: boolean
-  setAutoStart: (value: boolean) => void
   /** A listener found on the configured port while stopped. */
   portProbe: WebServicePortProbe | null
   /** Served to a browser signed in with its own device token: the backend
@@ -108,7 +105,6 @@ export function useDirectAccess(
     DEFAULT_WEB_SERVICE_HOST
   )
   const [token, setTokenState] = useState("")
-  const [autoStart, setAutoStartState] = useState(false)
   const [configLoaded, setConfigLoaded] = useState(false)
   const [portProbe, setPortProbe] = useState<WebServicePortProbe | null>(null)
   const [tokenHidden, setTokenHidden] = useState(false)
@@ -124,8 +120,7 @@ export function useDirectAccess(
   const editSeqRef = useRef(0)
   const aliveRef = useRef(true)
   /** The configuration as last read or saved: the port a change saved at
-   *  once (a new token, the auto-start switch) keeps while the port being
-   *  typed is not valid. */
+   *  once (a new token) keeps while the port being typed is not valid. */
   const savedRef = useRef<DirectAccessForm | null>(null)
   /** Bumped by every save, so a read begun before it cannot put the old
    *  configuration back into `savedRef`. */
@@ -169,7 +164,6 @@ export function useDirectAccess(
       const fallbackConfig = {
         token: null,
         port: null,
-        autoStart: false,
         host: null,
       }
       const [info, configResult] = await Promise.all([
@@ -185,12 +179,10 @@ export function useDirectAccess(
           port: String(savedConfig.port ?? DEFAULT_DIRECT_ACCESS_PORT),
           host: asWebServiceHost(savedConfig.host),
           token: savedConfig.token ?? "",
-          autoStart: savedConfig.autoStart ?? false,
         }
       }
       const edited = editSeqRef.current !== editsAtStart
       setStatus(info)
-      if (!edited) setAutoStartState(savedConfig.autoStart ?? false)
       if (info) {
         setPortState(String(info.port))
         setHostState(asWebServiceHost(info.bindHost))
@@ -216,7 +208,8 @@ export function useDirectAccess(
     let disposed = false
     let unsubscribe: (() => void) | undefined
     if (mode === "desktop") {
-      // Follow starts and stops made elsewhere (the status bar, auto-start)
+      // Follow starts and stops made elsewhere (the status bar, the restart
+      // at launch)
       // so this page never shows a stale running/stopped.
       subscribe<{ running: boolean }>(WEB_SERVICE_STATUS_CHANGED_EVENT, () => {
         void fetchStatus()
@@ -246,7 +239,6 @@ export function useDirectAccess(
         await updateWebServiceConfig({
           port: portNum,
           token: next.token.trim() || null,
-          autoStart: next.autoStart,
           host: next.host,
         })
       } catch {
@@ -266,14 +258,14 @@ export function useDirectAccess(
       unsavedRef.current = null
       return
     }
-    const values = { port, host, token, autoStart }
+    const values = { port, host, token }
     unsavedRef.current = values
     const timeout = window.setTimeout(() => {
       unsavedRef.current = null
       void persist(values)
     }, 500)
     return () => window.clearTimeout(timeout)
-  }, [mode, configLoaded, persist, port, host, token, autoStart])
+  }, [mode, configLoaded, persist, port, host, token])
 
   // Leaving the page before the save was due: save now.
   useEffect(
@@ -291,7 +283,7 @@ export function useDirectAccess(
   const saveNow = (changes: Partial<DirectAccessForm>) => {
     const saved = savedRef.current
     if (mode !== "desktop" || !configLoaded || !saved) return
-    const next = { port, host, token, autoStart, ...changes }
+    const next = { port, host, token, ...changes }
     if (parsePort(next.port) === null) next.port = saved.port
     void persist(next)
   }
@@ -313,11 +305,6 @@ export function useDirectAccess(
     editSeqRef.current += 1
     setTokenState(value)
   }, [])
-  const setAutoStart = (value: boolean) => {
-    markEdited()
-    setAutoStartState(value)
-    saveNow({ autoStart: value })
-  }
 
   const start = async () => {
     if (mode !== "desktop") return
@@ -397,7 +384,6 @@ export function useDirectAccess(
         port: String(info.port),
         host: target.host,
         token: info.token,
-        autoStart,
       })
       void fetchStatus()
     } catch (e: unknown) {
@@ -418,8 +404,6 @@ export function useDirectAccess(
     setHost,
     token,
     setToken,
-    autoStart,
-    setAutoStart,
     portProbe,
     tokenHidden,
     busy,

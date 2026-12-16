@@ -6786,10 +6786,14 @@ export async function getWebServerStatus(): Promise<WebServerInfo | null> {
   return getTransport().call("get_web_server_status")
 }
 
+/** Direct access's saved settings. */
 export interface WebServiceConfig {
   token: string | null
   port: number | null
-  autoStart: boolean
+  /** Read only: direct access was left on, so it reopens when Codeg
+   *  starts. The backend records it on every start and stop and ignores it
+   *  on update (see {@link WebServiceConfigUpdate}). */
+  readonly autoStart: boolean
   /** Saved bind host; `null`/absent means never chosen (the default). */
   host?: WebServiceHost | null
 }
@@ -6822,8 +6826,11 @@ export async function installCliTool(): Promise<CliToolStatus> {
   return getShellTransport().call("cli_tool_install")
 }
 
+/** What an update sends: the settings without whether it is on. */
+export type WebServiceConfigUpdate = Omit<WebServiceConfig, "autoStart">
+
 export async function updateWebServiceConfig(
-  config: WebServiceConfig
+  config: WebServiceConfigUpdate
 ): Promise<WebServiceConfig> {
   return getTransport().call("update_web_service_config", { config })
 }

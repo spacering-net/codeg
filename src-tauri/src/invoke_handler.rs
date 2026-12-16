@@ -1080,7 +1080,6 @@ mod extensions {
 mod relay {
     command_group! {
         crate::commands::relay::relay_get_status,
-        crate::commands::relay::relay_set_enabled,
         crate::commands::relay::relay_set_srn_enabled,
         crate::commands::relay::relay_set_srn_region,
         crate::commands::relay::relay_refresh_srn_regions,

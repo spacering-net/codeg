@@ -4,11 +4,15 @@
  * Remote access, bottom-right of the workspace: whether other devices can
  * reach this Codeg right now, by direct access (the web service) or through
  * a relay, and how many are using it. A passive signal first — the glyph is
- * green while either method is up, yellow while one is switched on but
- * needs attention (its port taken, SpaceRing wanting a sign-in, a relay
- * refusing its key, no relay reachable), and the number beside it counts
- * the devices in remote use. The popover switches each method, lists the
- * devices, and opens "Connect a device" and Settings.
+ * green while some method is up, amber (with a dot) while one is switched on
+ * but needs attention (its port taken, SpaceRing wanting a sign-in, a relay
+ * refusing its key, no relay reachable), and the number beside it counts the
+ * devices in remote use.
+ *
+ * The popover says in one line how far this Codeg reaches, offers the fix
+ * for a problem right where it is said (signing in to SpaceRing happens in
+ * place), lists the devices in use, and switches each method on its own —
+ * SpaceRing, every self-hosted relay and direct access, as Settings does.
  *
  * Shown in the desktop's own windows and, since codeg-server has relays and
  * devices too, to a browser on codeg-server's direct access (which cannot
@@ -20,19 +24,21 @@
  * the access token. A loopback-only start, and every stop, just happen.
  */
 
-import { useEffect, useState, type ReactNode } from "react"
-import { useTranslations } from "next-intl"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useLocale, useTranslations } from "next-intl"
 import {
-  AppWindow,
   Check,
   Copy,
   Laptop,
-  Plus,
-  RadioTower,
+  MonitorSmartphone,
+  QrCode,
+  Server,
   Settings2,
   Smartphone,
+  TriangleAlert,
   Wifi,
 } from "lucide-react"
+import { toast } from "sonner"
 
 import {
   AlertDialog,
@@ -55,13 +61,27 @@ import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-d
 import { openRemoteAccessSettings } from "@/components/remote-access/helpers"
 import {
   isLoopbackAddress,
-  linkTone,
+  linkProblem,
   preferredAddress,
+  relayProblem,
   summarizeRemoteAccess,
   type DirectAccessState,
-  type LinkTone,
-  type RemoteAccessTone,
+  type RemoteAccessSummary,
 } from "@/components/remote-access/summary"
+import {
+  isRegionUnsetError,
+  regionName,
+} from "@/components/settings/remote-access/region-text"
+import {
+  deviceKind,
+  linkStateText,
+  linkTone,
+  relayCommandErrorMessage,
+  type StatusTone,
+  type Translate,
+} from "@/components/settings/remote-access/relay-text"
+import { useSrnSwitch } from "@/components/settings/remote-access/use-srn-switch"
+import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { useCopiedFlag } from "@/hooks/use-copied-flag"
 import {
   getWebServiceConfig,
@@ -72,16 +92,18 @@ import {
   type WebServiceConfig,
   type WebServiceHost,
 } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
-import { setRelayEnabled } from "@/lib/remote-access/api"
+import { formatTimeAgo } from "@/lib/relative-time"
+import { setRelaySrnEnabled, updateOwnRelay } from "@/lib/remote-access/api"
 import type { RelayLinkStatus, RelayStatus } from "@/lib/remote-access/types"
 import {
   hasRemoteAccessUi,
   useDirectAccessClients,
+  useDirectDevices,
   useRelayDevices,
   useRelayStatus,
 } from "@/lib/remote-access/use-remote-access"
 import { isDesktop } from "@/lib/transport"
+import { useNow } from "@/lib/usage-limits/use-now"
 import { asWebServiceHost, isLoopbackHost } from "@/lib/web-service/hosts"
 import {
   useWebServerStartErrorMessage,
@@ -92,18 +114,18 @@ import { copyTextToClipboard, cn } from "@/lib/utils"
 
 const DEFAULT_PORT = 3080
 
-const TONE_CLASS: Record<RemoteAccessTone, string> = {
-  online: "text-emerald-600 dark:text-emerald-400",
-  warning: "text-amber-500 dark:text-amber-400",
+const TRIGGER_TONE: Record<RemoteAccessSummary["tone"], string> = {
+  online: "text-emerald-700 dark:text-emerald-400",
+  warning: "text-amber-700 dark:text-amber-400",
   idle: "hover:text-foreground",
 }
 
-const DOT_CLASS: Record<LinkTone, string> = {
+const DOT_CLASS: Record<StatusTone, string> = {
   ok: "bg-emerald-500",
-  busy: "bg-sky-500",
+  busy: "animate-pulse bg-sky-500",
   warn: "bg-amber-500",
   error: "bg-red-500",
-  off: "bg-muted-foreground/50",
+  off: "bg-muted-foreground/45",
 }
 
 /** Where a start from here binds — decided once, from a fresh read of the
@@ -120,6 +142,16 @@ interface StartFailure {
   port: number
 }
 
+/** What the problem note says and which fix it offers. */
+type Problem =
+  | { kind: "srn_sign_in" }
+  | { kind: "srn_scope" }
+  /** A relay stopped (or never came up) for a reason only Settings fixes. */
+  | { kind: "relay"; link: RelayLinkStatus }
+  /** Relays switched on, none usable, and no link says why. */
+  | { kind: "no_relay" }
+  | { kind: "direct"; reason: StartFailure["reason"]; port: number }
+
 function directState(
   server: boolean,
   status: WebServerInfo | null | undefined,
@@ -135,7 +167,42 @@ function directState(
   return { kind: "problem", reason: "port_in_use", port: blockedPort }
 }
 
-function Dot({ tone }: { tone: LinkTone }) {
+/** The one problem the note shows: SpaceRing first (fixable in place), then
+ *  the self-hosted relays, then direct access. */
+function primaryProblem(
+  relay: RelayStatus | null | undefined,
+  direct: DirectAccessState
+): Problem | null {
+  if (relay) {
+    for (const link of relay.links) {
+      const problem = linkProblem(link, relay)
+      if (problem === "srn_sign_in") return { kind: "srn_sign_in" }
+      if (problem === "srn_scope") return { kind: "srn_scope" }
+      if (problem) return { kind: "relay", link }
+    }
+    if (relayProblem(relay) === "no_relay") {
+      const failing = relay.links.find((l) => l.enabled && l.error !== null)
+      return failing ? { kind: "relay", link: failing } : { kind: "no_relay" }
+    }
+  }
+  if (direct.kind === "problem") {
+    return { kind: "direct", reason: direct.reason, port: direct.port }
+  }
+  return null
+}
+
+/** `RemoteAccessSettings` with a key built at run time, for the relay
+ *  helpers shared with the settings page. */
+function useSettingsT(): Translate {
+  const t = useTranslations("RemoteAccessSettings")
+  return useCallback(
+    (key: string, values?: Record<string, string | number>) =>
+      t(key as Parameters<typeof t>[0], values),
+    [t]
+  )
+}
+
+function Dot({ tone }: { tone: StatusTone }) {
   return (
     <span
       aria-hidden="true"
@@ -145,136 +212,207 @@ function Dot({ tone }: { tone: LinkTone }) {
   )
 }
 
+/** The 32px icon box of a popover row, with an optional status dot on its
+ *  corner. */
+function IconBox({ children, dot }: { children: ReactNode; dot?: boolean }) {
+  return (
+    <span className="relative grid size-8 shrink-0 place-items-center rounded-[9px] bg-muted text-muted-foreground [&>svg:not([class*='size-'])]:size-3.5">
+      {children}
+      {dot ? (
+        <span
+          aria-hidden="true"
+          className="absolute -right-0.5 -bottom-0.5 size-1.5 rounded-full bg-emerald-500 ring-2 ring-popover"
+        />
+      ) : null}
+    </span>
+  )
+}
+
+function Row({
+  icon,
+  title,
+  children,
+  control,
+}: {
+  icon: ReactNode
+  title: ReactNode
+  children: ReactNode
+  control?: ReactNode
+}) {
+  return (
+    <div className="flex min-h-[34px] items-center gap-2.5 py-0.5">
+      {icon}
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] leading-[18px] font-medium">
+          {title}
+        </div>
+        <div className="flex min-w-0 items-center gap-[5px] text-[11.5px] leading-4 text-muted-foreground">
+          {children}
+        </div>
+      </div>
+      {control ? (
+        <div className="flex shrink-0 items-center">{control}</div>
+      ) : null}
+    </div>
+  )
+}
+
+function Section({
+  caption,
+  meta,
+  children,
+}: {
+  caption: string
+  meta?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <div className="grid gap-1 border-t px-3.5 py-2.5">
+      <div className="mb-0.5 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+        <span>{caption}</span>
+        {meta !== undefined ? (
+          <span className="tabular-nums">{meta}</span>
+        ) : null}
+      </div>
+      {children}
+    </div>
+  )
+}
+
 function CopyAddress({ address }: { address: string }) {
   const t = useTranslations("Folder.statusBar.remoteAccess")
   const [copied, markCopied] = useCopiedFlag()
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon-xs"
+      className="size-5 shrink-0 text-muted-foreground"
       onClick={async () => {
         if (await copyTextToClipboard(address)) markCopied()
       }}
       aria-label={t("copyAddress")}
       title={t("copyAddress")}
-      className="text-muted-foreground transition-colors hover:text-foreground"
     >
       {copied ? (
-        <Check className="size-3 text-green-500" />
+        <Check className="size-3 text-emerald-500" />
       ) : (
         <Copy className="size-3" />
       )}
-    </button>
+    </Button>
   )
-}
-
-function MethodRow({
-  icon,
-  title,
-  children,
-  action,
-}: {
-  icon: ReactNode
-  title: string
-  children: ReactNode
-  action?: ReactNode
-}) {
-  return (
-    <div className="flex items-center gap-2.5 rounded-lg px-1 py-1.5">
-      <span className="text-muted-foreground [&_svg]:size-3.5">{icon}</span>
-      <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium">{title}</div>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-muted-foreground">
-          {children}
-        </div>
-      </div>
-      {action}
-    </div>
-  )
-}
-
-/** "SpaceRing" for the hosted relay, the saved name for a self-hosted one. */
-function useLinkLabel() {
-  const t = useTranslations("Folder.statusBar.remoteAccess")
-  const tr = useTranslations("RemoteAccess")
-  return (link: RelayLinkStatus, status: RelayStatus) => {
-    if (link.kind !== "srn") return link.name
-    const name = tr("spaceRing")
-    if (!link.enabled) return name
-    if (!status.srn.signedIn) return t("srnSignIn", { name })
-    if (status.srn.needsScope) return t("srnScope", { name })
-    return name
-  }
 }
 
 function DeviceIcon({ userAgent }: { userAgent: string }) {
-  const className = "size-3.5 shrink-0 text-muted-foreground"
-  return /iphone|ipad|ipod|android|mobile/i.test(userAgent) ? (
-    <Smartphone className={className} />
-  ) : (
-    <Laptop className={className} />
+  return (
+    <IconBox dot>
+      {deviceKind(userAgent) === "phone" ? <Smartphone /> : <Laptop />}
+    </IconBox>
   )
 }
 
-/** Devices in remote use right now. Mounted only while the popover is open,
- *  so the device list is read only when someone looks. */
+/** Devices in remote use right now, or nothing when none is. Mounted only
+ *  while the popover is open, so the device lists are read only when
+ *  someone looks. */
 function DevicesInUse({
   relay,
+  directOnline,
   directClients,
 }: {
   relay: RelayStatus | null | undefined
+  directOnline: boolean
   directClients: number
 }) {
   const t = useTranslations("Folder.statusBar.remoteAccess")
-  const tr = useTranslations("RemoteAccess")
-  const { devices } = useRelayDevices()
-  const online = relay?.enabled ? (devices ?? []).filter((d) => d.online) : []
+  const locale = useLocale()
+  const now = useNow(60_000)
+  const { devices: relayDevices } = useRelayDevices()
+  const { devices: directDevices } = useDirectDevices()
+
+  const ago = (at: number | null) =>
+    at === null ? null : formatTimeAgo(at, now, locale)
+  const line = (...parts: Array<string | null>) =>
+    parts.filter((part): part is string => Boolean(part)).join(" · ")
   const relayName = (id: string | null) => {
     const link = relay?.links.find((l) => l.id === id)
     if (!link) return null
-    return link.kind === "srn" ? tr("spaceRing") : link.name
+    return link.kind === "srn" ? t("spaceRing") : link.name
   }
 
-  if (online.length === 0 && directClients === 0) {
-    return (
-      <p className="px-1 text-2xs text-muted-foreground">{t("noDevices")}</p>
-    )
-  }
-  return (
-    <ul className="grid gap-0.5">
-      {online.map((device) => {
-        const via = relayName(device.viaRelayId)
-        return (
-          <li
-            key={device.id}
-            className="flex items-center gap-2 px-1 py-0.5 text-xs"
-          >
-            <DeviceIcon userAgent={device.userAgent} />
-            <span className="min-w-0 flex-1 truncate">{device.name}</span>
-            {via && (
-              <span className="shrink-0 text-2xs text-muted-foreground">
-                {t("viaRelay", { relay: via })}
-              </span>
+  const rows: ReactNode[] = []
+  let count = 0
+  if (relay?.enabled) {
+    for (const device of relayDevices ?? []) {
+      if (!device.online) continue
+      const via = relayName(device.viaRelayId)
+      count += 1
+      rows.push(
+        <Row
+          key={`relay-${device.id}`}
+          icon={<DeviceIcon userAgent={device.userAgent} />}
+          title={<span className="truncate">{device.name}</span>}
+        >
+          <span className="truncate">
+            {line(
+              via ? t("viaRelay", { relay: via }) : null,
+              ago(device.lastSeenAt)
             )}
-          </li>
-        )
-      })}
-      {directClients > 0 && (
-        <li className="flex items-center gap-2 px-1 py-0.5 text-xs">
-          <AppWindow className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">
-            {t("browsers", { count: directClients })}
           </span>
-          <span className="shrink-0 text-2xs text-muted-foreground">
-            {t("direct")}
+        </Row>
+      )
+    }
+  }
+  if (directOnline) {
+    const online = (directDevices ?? []).filter((d) => d.online)
+    for (const device of online) {
+      count += 1
+      rows.push(
+        <Row
+          key={`direct-${device.id}`}
+          icon={<DeviceIcon userAgent={device.userAgent} />}
+          title={<span className="truncate">{device.name}</span>}
+        >
+          <span className="truncate">
+            {line(
+              t("direct"),
+              device.current ? t("thisDevice") : ago(device.lastSeenAt)
+            )}
           </span>
-        </li>
-      )}
-    </ul>
+        </Row>
+      )
+    }
+    // Browsers this Codeg does not list one by one (the list is full, or
+    // it could not be read): one row for all of them.
+    if (online.length === 0 && directClients > 0) {
+      count += directClients
+      rows.push(
+        <Row
+          key="direct-browsers"
+          icon={
+            <IconBox dot>
+              <Laptop />
+            </IconBox>
+          }
+          title={t("browsers", { count: directClients })}
+        >
+          {t("direct")}
+        </Row>
+      )
+    }
+  }
+
+  if (rows.length === 0) return null
+  return (
+    <Section caption={t("inUse")} meta={count}>
+      {rows}
+    </Section>
   )
 }
 
 export function StatusBarRemoteAccess() {
   const t = useTranslations("Folder.statusBar.remoteAccess")
+  const st = useSettingsT()
+  const locale = useLocale()
   const startErrorMessage = useWebServerStartErrorMessage()
   const [visible] = useState(hasRemoteAccessUi)
   // A browser here is on codeg-server's direct access: it is always on, and
@@ -283,22 +421,33 @@ export function StatusBarRemoteAccess() {
   const { status, refresh, mark, applySince } = useLocalWebServerStatus()
   const { status: relay, refresh: refreshRelay } = useRelayStatus()
   const directClients = useDirectAccessClients()
-  const linkLabel = useLinkLabel()
 
   const [open, setOpen] = useState(false)
   const [connectOpen, setConnectOpen] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [relayBusy, setRelayBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [srnBusy, setSrnBusy] = useState(false)
+  const [ownBusy, setOwnBusy] = useState<string | null>(null)
+  // SpaceRing sign-in started here, shared with Settings: it waits for the
+  // account, ends when the sign-in is declined or lapses, and (for "turn on
+  // with SpaceRing") switches SpaceRing on once the account is signed in.
+  const srnSwitchCtl = useSrnSwitch(relay, refreshRelay)
+  // Choosing the first region is Settings' dialog.
+  const wantsRegion = srnSwitchCtl.choosingRegion
+  const { setChoosingRegion } = srnSwitchCtl
+  useEffect(() => {
+    if (!wantsRegion) return
+    setChoosingRegion(false)
+    openRemoteAccessSettings()
+  }, [wantsRegion, setChoosingRegion])
   const [failure, setFailure] = useState<StartFailure | null>(null)
-  /** Auto-start is on but its port is taken by something else. */
+  /** Direct access was left on, but its port is taken by something else. */
   const [blockedPort, setBlockedPort] = useState<number | null>(null)
   /** The network-wide start awaiting confirmation. */
   const [pending, setPending] = useState<StartTarget | null>(null)
 
-  // Stopped while meant to start with Codeg: say so if the port is why.
-  // Re-checked each time direct access stops; a stop also settles what an
-  // earlier failed start from here said.
+  // Stopped although it was left on (so Codeg tried to start it at launch):
+  // say so if the port is why. A stop by the person clears `autoStart`, so
+  // this re-check after each stop then claims nothing.
   const stopped = !server && status === null
   useEffect(() => {
     if (!stopped) return
@@ -311,7 +460,6 @@ export function StatusBarRemoteAccess() {
         return
       }
       if (!alive) return
-      setFailure(null)
       if (!config.autoStart) {
         setBlockedPort(null)
         return
@@ -329,6 +477,10 @@ export function StatusBarRemoteAccess() {
     }
   }, [stopped])
 
+  // Direct access came up (from here, Settings or another window): an
+  // earlier failed start from here no longer says anything.
+  if (status && failure) setFailure(null)
+
   if (!visible) return null
   // The desktop waits for its first answer, so the glyph never flashes
   // grey before turning green.
@@ -337,18 +489,26 @@ export function StatusBarRemoteAccess() {
   const direct = directState(server, status, failure, blockedPort)
   const summary = summarizeRemoteAccess({ direct, relay, directClients })
   const running = status ?? null
+  const problem =
+    summary.tone === "warning" ? primaryProblem(relay, direct) : null
+  const srnLink = relay?.links.find((l) => l.kind === "srn") ?? null
+  const ownLinks = relay?.links.filter((l) => l.kind === "own") ?? []
+  const isOff = direct.kind === "off" && !summary.relayOn
+
+  const openSettings = () => {
+    setOpen(false)
+    openRemoteAccessSettings()
+  }
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next)
     if (!next) return
-    setError(null)
     void refresh()
     void refreshRelay()
   }
 
   const start = async (target: StartTarget) => {
     setBusy(true)
-    setError(null)
     const since = mark()
     try {
       // Host and port explicit (the ones just confirmed, or loopback); the
@@ -364,7 +524,7 @@ export function StatusBarRemoteAccess() {
         reason: inUse ? "port_in_use" : "start_failed",
         port: target.port,
       })
-      setError(startErrorMessage(e, target.port))
+      toast.error(startErrorMessage(e, target.port))
     } finally {
       setBusy(false)
     }
@@ -372,14 +532,13 @@ export function StatusBarRemoteAccess() {
 
   const stop = async () => {
     setBusy(true)
-    setError(null)
     const since = mark()
     try {
       await stopWebServer()
       applySince(null, since)
       setFailure(null)
     } catch {
-      setError(t("stopFailed"))
+      toast.error(t("stopFailed"))
     } finally {
       setBusy(false)
     }
@@ -387,7 +546,6 @@ export function StatusBarRemoteAccess() {
 
   const handleStart = async () => {
     setBusy(true)
-    setError(null)
     // Fresh, not what was read before: Settings may have switched the host
     // since, and a network-wide start must never slip through without its
     // confirmation.
@@ -395,7 +553,7 @@ export function StatusBarRemoteAccess() {
     try {
       saved = await getWebServiceConfig()
     } catch (e) {
-      setError(startErrorMessage(e, DEFAULT_PORT))
+      toast.error(startErrorMessage(e, DEFAULT_PORT))
       setBusy(false)
       return
     }
@@ -408,50 +566,311 @@ export function StatusBarRemoteAccess() {
     else setPending(target)
   }
 
-  const toggleRelay = async (enabled: boolean) => {
-    setRelayBusy(true)
-    setError(null)
+  /** Signs this Codeg's own account in to SpaceRing — the one the hosted
+   *  relay uses. Called straight from the click: on the web the sign-in
+   *  opens its tab within it. */
+  const signIn = () => srnSwitchCtl.signIn(false)
+
+  const toggleSrn = async (enabled: boolean) => {
+    // The first time on, a region is chosen first: Settings asks for it.
+    if (enabled && relay?.srnRegion.selectedState === "unset") {
+      openSettings()
+      return
+    }
+    setSrnBusy(true)
     try {
-      await setRelayEnabled(enabled)
+      await setRelaySrnEnabled(enabled)
     } catch (e) {
-      setError(t("relayToggleFailed", { message: toErrorMessage(e) }))
+      // The status read here may predate the region being forgotten.
+      if (enabled && isRegionUnsetError(e)) openSettings()
+      else toast.error(relayCommandErrorMessage(e, st))
     } finally {
-      setRelayBusy(false)
+      setSrnBusy(false)
       void refreshRelay()
     }
   }
 
-  // Tooltip: both methods and the device count, in a line.
-  const tooltipParts: string[] = []
-  if (summary.tone === "idle" && !summary.relayOn) {
-    tooltipParts.push(t("tooltipOff"))
-  } else {
-    tooltipParts.push(
-      summary.directOnline ? t("tooltipDirectOn") : t("tooltipDirectOff")
-    )
-    if (!summary.relayOn) tooltipParts.push(t("tooltipRelayOff"))
-    else if (summary.relayOnline) tooltipParts.push(t("tooltipRelayOnline"))
-    else tooltipParts.push(t("tooltipRelayDown"))
-    if (summary.devices > 0) {
-      tooltipParts.push(t("tooltipDevices", { count: summary.devices }))
+  const toggleOwn = async (link: RelayLinkStatus, enabled: boolean) => {
+    setOwnBusy(link.id)
+    try {
+      await updateOwnRelay({ id: link.id, enabled })
+    } catch (e) {
+      toast.error(relayCommandErrorMessage(e, st))
+    } finally {
+      setOwnBusy(null)
+      void refreshRelay()
     }
-    if (summary.tone === "warning") tooltipParts.push(t("tooltipProblem"))
   }
-  const tooltip = [t("title"), ...tooltipParts].join(" · ")
 
-  const badge = {
-    online: t("badgeOnline"),
-    warning: t("badgeWarning"),
-    idle: t("badgeIdle"),
-  }[summary.tone]
+  /** "Turn on with SpaceRing": signs in first when needed, and leaves the
+   *  region to Settings when none was chosen yet. */
+  const enableWithSrn = () => {
+    if (!relay) {
+      openSettings()
+      return
+    }
+    if (!relay.srn.signedIn || relay.srn.needsScope) {
+      srnSwitchCtl.signIn(true)
+      return
+    }
+    void toggleSrn(true)
+  }
 
-  // Direct access row.
+  // ── Head ────────────────────────────────────────────────────────────
+  const srnRegionName = (() => {
+    const region = relay?.srnRegion
+    const chosen = region?.regions.find((r) => r.id === region.selected)
+    return chosen ? regionName(chosen, locale) : (srnLink?.region ?? null)
+  })()
+
+  let headline: string
+  if (isOff) headline = t("status.off")
+  else if (summary.relayOnline) headline = t("status.anyNetwork")
+  else if (summary.directOnline) headline = t("status.directOnly")
+  else headline = t("status.unreachable")
+
+  const problemName = (() => {
+    if (!problem) return null
+    switch (problem.kind) {
+      case "srn_sign_in":
+      case "srn_scope":
+        return t("srnRelay")
+      case "relay":
+        return problem.link.kind === "srn" ? t("srnRelay") : problem.link.name
+      case "no_relay":
+        return t("relays")
+      case "direct":
+        return t("direct")
+    }
+  })()
+
+  const inUseNames: string[] = []
+  if (relay) {
+    for (const link of relay.links) {
+      if (!link.enabled || link.state !== "online") continue
+      inUseNames.push(
+        link.kind === "srn"
+          ? srnRegionName
+            ? t("srnWithRegion", { region: srnRegionName })
+            : t("spaceRing")
+          : link.name
+      )
+    }
+  }
+  if (summary.directOnline) inUseNames.push(t("direct"))
+
+  let subline: string | null
+  if (isOff) subline = t("offHint")
+  else if (problemName) subline = t("attention", { name: problemName })
+  else if (inUseNames.length > 0) subline = inUseNames.join(" · ")
+  else if (summary.relayOn) subline = t("connecting")
+  else subline = null
+
+  const headTone = problem ? "warn" : summary.tone === "online" ? "ok" : "off"
+
+  // ── Problem note ────────────────────────────────────────────────────
+  let note: { text: string; fix: ReactNode } | null = null
+  if (problem) {
+    const fixButton = (
+      label: string,
+      onClick: () => void,
+      disabled = false
+    ) => (
+      <Button
+        size="xs"
+        className="shrink-0"
+        disabled={disabled}
+        onClick={onClick}
+      >
+        {label}
+      </Button>
+    )
+    switch (problem.kind) {
+      case "srn_sign_in":
+        note = {
+          text: t("problem.srnSignedOut"),
+          fix: fixButton(t("fix.signInAgain"), signIn, srnSwitchCtl.busy),
+        }
+        break
+      case "srn_scope":
+        note = {
+          text: t("problem.srnScope"),
+          fix: fixButton(t("fix.reauthorize"), signIn, srnSwitchCtl.busy),
+        }
+        break
+      case "relay":
+        note = {
+          text: t("problem.relay", {
+            name:
+              problem.link.kind === "srn" ? t("spaceRing") : problem.link.name,
+            reason: linkStateText(problem.link, st),
+          }),
+          fix: fixButton(t("fix.openSettings"), openSettings),
+        }
+        break
+      case "no_relay":
+        note = {
+          text: t("problem.noRelay"),
+          fix: fixButton(t("fix.openSettings"), openSettings),
+        }
+        break
+      case "direct":
+        note =
+          problem.reason === "port_in_use"
+            ? {
+                text: t("problem.portInUse", { port: problem.port }),
+                fix: fixButton(t("fix.changePort"), openSettings),
+              }
+            : {
+                text: t("problem.startFailed"),
+                fix: fixButton(t("fix.openSettings"), openSettings),
+              }
+        break
+    }
+  }
+
+  // ── Methods ─────────────────────────────────────────────────────────
+  let srnRow: ReactNode = null
+  if (relay) {
+    const enabled = srnLink?.enabled ?? false
+    const { srn } = relay
+    let meta: ReactNode
+    let control: ReactNode
+    const accountButton = (label: string) => (
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={srnSwitchCtl.busy}
+        onClick={signIn}
+      >
+        {label}
+      </Button>
+    )
+    const srnSwitch = (
+      <Switch
+        aria-label={t("srnRelay")}
+        checked={enabled}
+        disabled={srnBusy}
+        onCheckedChange={(next) => void toggleSrn(next)}
+      />
+    )
+    if (isOff && !enabled) {
+      // Nothing is on yet: say what SpaceRing offers, not its state.
+      meta = <span className="truncate">{t("srnHint")}</span>
+      control = !srn.signedIn
+        ? accountButton(t("signIn"))
+        : srn.needsScope
+          ? accountButton(t("fix.reauthorize"))
+          : srnSwitch
+    } else if (!srn.signedIn) {
+      meta = (
+        <>
+          <Dot tone={enabled ? "warn" : "off"} />
+          <span className="truncate">
+            {enabled ? t("srnSignInAgain") : t("srnSignedOut")}
+          </span>
+        </>
+      )
+      // Switched on, it can still be switched off; the note offers the
+      // sign-in.
+      control = enabled ? srnSwitch : accountButton(t("signIn"))
+    } else if (srn.needsScope) {
+      meta = (
+        <>
+          <Dot tone={enabled ? "warn" : "off"} />
+          <span className="truncate">{t("srnNeedsScope")}</span>
+        </>
+      )
+      control = enabled ? srnSwitch : accountButton(t("fix.reauthorize"))
+    } else {
+      if (!srnLink || !enabled) {
+        meta = (
+          <>
+            <Dot tone="off" />
+            {t("off")}
+          </>
+        )
+      } else if (srnLink.state === "online") {
+        meta = (
+          <>
+            <Dot tone="ok" />
+            <span className="truncate">
+              {srnRegionName
+                ? t("onlineIn", { region: srnRegionName })
+                : t("online")}
+            </span>
+          </>
+        )
+      } else {
+        meta = (
+          <>
+            <Dot tone={linkTone(srnLink)} />
+            <span
+              className="truncate"
+              title={srnLink.error?.message || undefined}
+            >
+              {linkStateText(srnLink, st)}
+            </span>
+          </>
+        )
+      }
+      control = srnSwitch
+    }
+    srnRow = (
+      <Row
+        icon={
+          <IconBox>
+            <SrnRingIcon className="size-[18px]" />
+          </IconBox>
+        }
+        title={
+          <>
+            <span className="truncate">{t("srnRelay")}</span>
+            {isOff ? (
+              <span className="inline-flex h-[18px] shrink-0 items-center rounded-full bg-muted px-2 text-[11px] font-medium text-muted-foreground">
+                {t("recommended")}
+              </span>
+            ) : null}
+          </>
+        }
+        control={control}
+      >
+        {meta}
+      </Row>
+    )
+  }
+
+  const ownRows = ownLinks.map((link) => (
+    <Row
+      key={link.id}
+      icon={
+        <IconBox>
+          <Server />
+        </IconBox>
+      }
+      title={<span className="truncate">{link.name}</span>}
+      control={
+        <Switch
+          aria-label={link.name}
+          checked={link.enabled}
+          disabled={ownBusy === link.id}
+          onCheckedChange={(next) => void toggleOwn(link, next)}
+        />
+      }
+    >
+      <Dot tone={linkTone(link)} />
+      <span className="truncate" title={link.error?.message || undefined}>
+        {linkStateText(link, st)}
+      </span>
+    </Row>
+  ))
+
   let directMeta: ReactNode
   if (direct.kind === "server") {
     directMeta = (
       <>
         <Dot tone="ok" />
-        {t("directServer")}
+        <span className="truncate">{t("directServer")}</span>
       </>
     )
   } else if (direct.kind === "running" && running) {
@@ -461,20 +880,28 @@ export function StatusBarRemoteAccess() {
     directMeta = (
       <>
         <Dot tone="ok" />
-        <code className="min-w-0 truncate select-all">{address}</code>
-        {isLoopbackAddress(running.bindHost) && <span>{t("localOnly")}</span>}
+        <code className="min-w-0 truncate select-all">
+          {address.replace(/^https?:\/\//, "")}
+        </code>
+        {isLoopbackAddress(running.bindHost) ? (
+          <span className="shrink-0">{t("localOnly")}</span>
+        ) : null}
         <CopyAddress address={address} />
       </>
     )
   } else if (direct.kind === "problem") {
     directMeta = (
       <>
-        <Dot tone="error" />
-        {direct.reason === "port_in_use"
-          ? t("portInUse", { port: direct.port })
-          : t("startFailed")}
+        <Dot tone="warn" />
+        <span className="truncate">
+          {direct.reason === "port_in_use"
+            ? t("portInUse", { port: direct.port })
+            : t("startFailed")}
+        </span>
       </>
     )
+  } else if (isOff) {
+    directMeta = <span className="truncate">{t("directHint")}</span>
   } else {
     directMeta = (
       <>
@@ -484,46 +911,36 @@ export function StatusBarRemoteAccess() {
     )
   }
 
-  // Relay row: each switched-on relay with its state.
-  let relayMeta: ReactNode
-  const enabledLinks = relay?.enabled
-    ? relay.links.filter((l) => l.enabled)
-    : []
-  if (!relay?.enabled) {
-    relayMeta = (
-      <>
-        <Dot tone="off" />
-        {t("off")}
-      </>
-    )
-  } else if (enabledLinks.length === 0) {
-    relayMeta = (
-      <>
-        <Dot tone="warn" />
-        {t("noRelay")}
-      </>
-    )
-  } else {
-    relayMeta = enabledLinks.map((link, i) => (
-      <span key={link.id} className="inline-flex items-center gap-1">
-        {i > 0 && <span aria-hidden="true">·</span>}
-        <Dot tone={linkTone(link, relay)} />
-        {linkLabel(link, relay)}
-      </span>
-    ))
-  }
+  const directRow = (
+    <Row
+      icon={
+        <IconBox>
+          <Wifi />
+        </IconBox>
+      }
+      title={t("direct")}
+      control={
+        server ? null : (
+          <Switch
+            aria-label={t("direct")}
+            checked={running !== null}
+            disabled={busy}
+            onCheckedChange={(next) => void (next ? handleStart() : stop())}
+          />
+        )
+      }
+    >
+      {directMeta}
+    </Row>
+  )
 
-  let directSwitch: ReactNode = null
-  if (!server) {
-    directSwitch = (
-      <Switch
-        aria-label={t("direct")}
-        checked={running !== null}
-        disabled={busy}
-        onCheckedChange={(next) => void (next ? handleStart() : stop())}
-      />
-    )
+  // ── Trigger tooltip ─────────────────────────────────────────────────
+  const tooltipParts = [t("title"), headline]
+  if (summary.devices > 0) {
+    tooltipParts.push(t("tooltipDevices", { count: summary.devices }))
   }
+  if (summary.tone === "warning") tooltipParts.push(t("tooltipProblem"))
+  const tooltip = tooltipParts.join(" · ")
 
   const canConnect = summary.directOnline || summary.relayOnline
 
@@ -537,106 +954,145 @@ export function StatusBarRemoteAccess() {
             title={tooltip}
             data-tone={summary.tone}
             className={cn(
-              "flex items-center gap-1 transition-colors",
-              TONE_CLASS[summary.tone]
+              "relative flex items-center gap-1 rounded-md px-[5px] py-0.5 transition-colors hover:bg-muted",
+              TRIGGER_TONE[summary.tone]
             )}
           >
-            <RadioTower className="size-3.5" />
+            <MonitorSmartphone className="size-3.5" />
             {summary.devices > 0 && (
               <span
                 data-testid="remote-access-device-count"
-                className="text-2xs tabular-nums"
+                className="text-[11px] tabular-nums"
               >
                 {summary.devices}
               </span>
             )}
+            {summary.tone === "warning" && (
+              <span
+                aria-hidden="true"
+                data-testid="remote-access-problem-dot"
+                className="absolute top-0 right-px size-1.5 rounded-full bg-amber-500"
+              />
+            )}
           </button>
         </PopoverTrigger>
-        <PopoverContent side="top" align="end" className="w-80 gap-2 p-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-xs font-medium">{t("title")}</span>
+        <PopoverContent
+          side="top"
+          align="end"
+          className="w-[348px] gap-0 overflow-hidden rounded-2xl p-0"
+        >
+          <div className="flex items-start gap-2.5 px-3.5 pt-3.5 pb-3">
             <span
+              data-tone={headTone}
               className={cn(
-                "flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-3xs font-medium",
-                summary.tone === "online" &&
-                  "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-                summary.tone === "warning" &&
-                  "bg-amber-500/10 text-amber-600 dark:text-amber-400",
-                summary.tone === "idle" && "bg-muted text-muted-foreground"
+                "grid size-9 shrink-0 place-items-center rounded-[10px]",
+                headTone === "ok" &&
+                  "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+                headTone === "warn" &&
+                  "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+                headTone === "off" && "bg-muted text-muted-foreground"
               )}
             >
-              {badge}
+              {problem ? (
+                <TriangleAlert className="size-[18px]" />
+              ) : (
+                <MonitorSmartphone className="size-[18px]" />
+              )}
             </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] leading-5 font-semibold">
+                {headline}
+              </div>
+              {subline ? (
+                <div
+                  className={cn(
+                    "mt-px text-xs text-muted-foreground",
+                    isOff ? "leading-[18px]" : "truncate leading-[18px]"
+                  )}
+                >
+                  {subline}
+                </div>
+              ) : null}
+            </div>
+            {isOff ? null : (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="-mt-0.5 -mr-1 shrink-0 text-muted-foreground"
+                aria-label={t("settings")}
+                title={t("settings")}
+                onClick={openSettings}
+              >
+                <Settings2 className="size-3.5" />
+              </Button>
+            )}
           </div>
 
-          <div className="grid gap-0.5">
-            <MethodRow
-              icon={<Wifi />}
-              title={t("direct")}
-              action={directSwitch}
-            >
-              {directMeta}
-            </MethodRow>
-            <MethodRow
-              icon={<RadioTower />}
-              title={t("relay")}
-              action={
-                <Switch
-                  aria-label={t("relay")}
-                  checked={relay?.enabled === true}
-                  disabled={relayBusy || !relay}
-                  onCheckedChange={(next) => void toggleRelay(next)}
+          {note ? (
+            <div className="px-3.5 pb-3">
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs leading-[18px] text-amber-700 dark:text-amber-400"
+              >
+                <TriangleAlert
+                  className="mt-0.5 size-3.5 shrink-0"
+                  aria-hidden="true"
                 />
-              }
-            >
-              {relayMeta}
-            </MethodRow>
-          </div>
-
-          {error && (
-            <div
-              role="alert"
-              className="rounded-md border border-red-500/30 bg-red-500/5 px-2 py-1.5 text-2xs break-words text-red-400"
-            >
-              {error}
+                <span className="min-w-0 flex-1">{note.text}</span>
+                {note.fix}
+              </div>
             </div>
-          )}
+          ) : null}
 
-          <div className="border-t pt-2">
-            <div className="mb-1 px-1 text-2xs font-medium text-muted-foreground">
-              {t("inUse")}
-            </div>
+          {isOff ? null : (
             <DevicesInUse
               relay={relay}
+              directOnline={summary.directOnline}
               directClients={summary.directOnline ? (directClients ?? 0) : 0}
             />
-          </div>
+          )}
 
-          <div className="flex gap-2 pt-1">
-            <Button
-              size="sm"
-              className="flex-1"
-              disabled={!canConnect}
-              onClick={() => {
-                setOpen(false)
-                setConnectOpen(true)
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("connect")}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="flex-1"
-              onClick={() => {
-                setOpen(false)
-                openRemoteAccessSettings()
-              }}
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-              {t("settings")}
-            </Button>
+          <Section caption={t("methods")}>
+            {srnRow}
+            {ownRows}
+            {directRow}
+          </Section>
+
+          <div className="flex gap-2 border-t px-3.5 pt-2.5 pb-3.5">
+            {isOff ? (
+              <>
+                <Button
+                  className="flex-1"
+                  disabled={srnBusy || srnSwitchCtl.busy}
+                  onClick={enableWithSrn}
+                >
+                  <SrnRingIcon className="size-4" />
+                  {t("enableWithSrn")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="shrink-0"
+                  aria-label={t("settings")}
+                  title={t("settings")}
+                  onClick={openSettings}
+                >
+                  <Settings2 className="size-3.5" />
+                </Button>
+              </>
+            ) : (
+              <Button
+                className="flex-1"
+                disabled={!canConnect}
+                onClick={() => {
+                  setOpen(false)
+                  setConnectOpen(true)
+                }}
+              >
+                <QrCode className="size-3.5" />
+                {t("addDevice")}
+              </Button>
+            )}
           </div>
         </PopoverContent>
       </Popover>

@@ -299,6 +299,10 @@ fn parse_bool_metadata(value: Option<String>) -> bool {
 pub struct WebServiceConfig {
     pub token: Option<String>,
     pub port: Option<u16>,
+    /// Whether direct access was left running, so the next launch brings it
+    /// back. Not a setting: written only by the person's own start and stop
+    /// ([`remember_web_service_running`]); an update ignores it.
+    #[serde(default)]
     pub auto_start: bool,
     /// Desktop bind host, one of [`WEB_SERVICE_HOST_CANDIDATES`]. `None` on
     /// load means "never chosen" (the default applies); `None` on update
@@ -344,7 +348,6 @@ pub async fn update_web_service_config_core(
 ) -> Result<WebServiceConfig, AppCommandError> {
     let token = config.token.unwrap_or_default().trim().to_string();
     let port = config.port.unwrap_or(DEFAULT_WEB_SERVICE_PORT);
-    let auto_start = if config.auto_start { "true" } else { "false" }.to_string();
     let port_str = port.to_string();
     let host = match config.host {
         Some(raw) => {
@@ -359,9 +362,6 @@ pub async fn update_web_service_config_core(
                 .await
                 .map_err(AppCommandError::from)?;
             app_metadata_service::upsert_value(txn, WEB_SERVICE_PORT_KEY, &port_str)
-                .await
-                .map_err(AppCommandError::from)?;
-            app_metadata_service::upsert_value(txn, WEB_SERVICE_AUTO_START_KEY, &auto_start)
                 .await
                 .map_err(AppCommandError::from)?;
             if let Some(host) = host {
@@ -382,6 +382,20 @@ pub async fn update_web_service_config_core(
     })?;
 
     load_web_service_config(conn).await
+}
+
+/// Records whether direct access was left running (`auto_start`), so the
+/// next launch brings it back as it was. Called only where the person
+/// starts or stops it: the launch-time start and the app-exit stop leave
+/// the record alone. A failure is logged, not returned: the service itself
+/// did start or stop.
+pub(crate) async fn remember_web_service_running(conn: &DatabaseConnection, running: bool) {
+    let value = if running { "true" } else { "false" };
+    if let Err(err) =
+        app_metadata_service::upsert_value(conn, WEB_SERVICE_AUTO_START_KEY, value).await
+    {
+        tracing::warn!("[WEB] could not remember whether direct access is on: {err}");
+    }
 }
 
 /// Stable i18n-key prefixes — the frontend maps these to localized text.
@@ -953,11 +967,14 @@ fn emit_web_service_status_changed(app: &tauri::AppHandle, running: bool) {
 pub async fn start_web_server(
     app: tauri::AppHandle,
     state: tauri::State<'_, WebServerState>,
+    db: tauri::State<'_, crate::db::AppDatabase>,
     port: Option<u16>,
     host: Option<String>,
     token: Option<String>,
 ) -> Result<WebServerInfo, AppCommandError> {
-    do_start_web_server_tauri(app, &state, port, host, token).await
+    let info = do_start_web_server_tauri(app, &state, port, host, token).await?;
+    remember_web_service_running(&db.conn, true).await;
+    Ok(info)
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -965,8 +982,10 @@ pub async fn start_web_server(
 pub async fn stop_web_server(
     app: tauri::AppHandle,
     state: tauri::State<'_, WebServerState>,
+    db: tauri::State<'_, crate::db::AppDatabase>,
 ) -> Result<(), AppCommandError> {
     do_stop_web_server(&state).await;
+    remember_web_service_running(&db.conn, false).await;
     // After the listener is released, so a window reacting to this already
     // finds the service gone. (The app-exit stop does not announce: nothing
     // is left to listen.)
@@ -1136,9 +1155,9 @@ mod local_address_tests {
 #[cfg(test)]
 mod web_service_host_tests {
     use super::{
-        load_web_service_config, persist_web_service_config, resolve_web_service_host,
-        update_web_service_config_core, WebServiceConfig, DEFAULT_WEB_SERVICE_HOST,
-        ERR_INVALID_ADDRESS, WEB_SERVICE_HOST_KEY,
+        load_web_service_config, persist_web_service_config, remember_web_service_running,
+        resolve_web_service_host, update_web_service_config_core, WebServiceConfig,
+        DEFAULT_WEB_SERVICE_HOST, ERR_INVALID_ADDRESS, WEB_SERVICE_HOST_KEY,
     };
     use crate::db::service::app_metadata_service;
     use crate::db::test_helpers::fresh_in_memory_db;
@@ -1189,14 +1208,41 @@ mod web_service_host_tests {
         let wire: WebServiceConfig = serde_json::from_value(serde_json::json!({
             "token": null,
             "port": 3080,
-            "autoStart": true,
         }))
         .unwrap();
         let saved = update_web_service_config_core(&db.conn, wire)
             .await
             .unwrap();
         assert_eq!(saved.host.as_deref(), Some("127.0.0.1"));
-        assert!(saved.auto_start);
+    }
+
+    /// Whether direct access comes back at launch follows the last start or
+    /// stop, never a settings update (whatever `autoStart` it carries).
+    #[tokio::test]
+    async fn only_a_start_or_stop_records_whether_direct_access_comes_back() {
+        let db = fresh_in_memory_db().await;
+        assert!(!load_web_service_config(&db.conn).await.unwrap().auto_start);
+
+        remember_web_service_running(&db.conn, true).await;
+        assert!(load_web_service_config(&db.conn).await.unwrap().auto_start);
+
+        let wire: WebServiceConfig = serde_json::from_value(serde_json::json!({
+            "token": "tok",
+            "port": 3080,
+            "autoStart": false,
+        }))
+        .unwrap();
+        let saved = update_web_service_config_core(&db.conn, wire)
+            .await
+            .unwrap();
+        assert!(saved.auto_start, "an update leaves the record alone");
+
+        remember_web_service_running(&db.conn, false).await;
+        assert!(!load_web_service_config(&db.conn).await.unwrap().auto_start);
+        let mut on = config(None);
+        on.auto_start = true;
+        let saved = update_web_service_config_core(&db.conn, on).await.unwrap();
+        assert!(!saved.auto_start, "an update leaves the record alone");
     }
 
     #[tokio::test]

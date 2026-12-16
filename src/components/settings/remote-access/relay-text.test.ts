@@ -15,7 +15,9 @@ import {
   onlineRelayLinks,
   ownRelayProblemOf,
   relayCommandErrorMessage,
-  tierText,
+  hostOf,
+  srnAccountText,
+  srnIssueOf,
 } from "./relay-text"
 
 const t = (key: string, values?: Record<string, string | number>) =>
@@ -127,15 +129,63 @@ describe("relay-text", () => {
     expect(deviceKind("Mozilla/5.0 (Windows NT 10.0)")).toBe("computer")
   })
 
-  it("words a plan with its limits", () => {
-    expect(tierText(link(), t)).toBe(null)
+  it("words the account with the parts it has", () => {
+    expect(srnAccountText(status([]), link(), t)).toBe(null)
     const free = link({
       kind: "srn",
       tier: "free",
       limits: { hosts: 2, devices: 4, conns: 8, bps: 0 },
     })
-    expect(tierText(free, t)).toBe(
-      'relay.hosted.tierLimits:{"tier":"relay.hosted.tierFree","hosts":2,"devices":4}'
+    const named = {
+      ...status([free]),
+      srn: { signedIn: true, needsScope: false, displayName: "xggz" },
+    }
+    expect(srnAccountText(named, free, t)).toBe(
+      'xggz · relay.hosted.tierFree · relay.hosted.limits:{"hosts":2,"devices":4}'
     )
+  })
+
+  it("puts first what stops SpaceRing until the user acts", () => {
+    const srn = (overrides: Partial<RelayLinkStatus> = {}) =>
+      link({ id: "srn", kind: "srn", name: "SpaceRing", ...overrides })
+    const off = status([srn({ enabled: false })])
+    expect(srnIssueOf({ ...off, srn: { ...off.srn, signedIn: false } })).toBe(
+      null
+    )
+    const on = status([srn()])
+    expect(srnIssueOf(on)).toBe(null)
+    expect(srnIssueOf({ ...on, srn: { ...on.srn, signedIn: false } })).toEqual({
+      kind: "signIn",
+    })
+    expect(srnIssueOf({ ...on, srn: { ...on.srn, needsScope: true } })).toEqual(
+      { kind: "scope" }
+    )
+    expect(
+      srnIssueOf({
+        ...on,
+        srnRegion: srnRegionStatus({
+          selected: "xx",
+          selectedState: "missing",
+        }),
+      })
+    ).toEqual({ kind: "region" })
+    const removed = status([
+      srn({ state: "error", error: { code: "srn_host_removed", message: "" } }),
+    ])
+    expect(srnIssueOf(removed)).toEqual({
+      kind: "stopped",
+      code: "srn_host_removed",
+    })
+    // Still retrying: not the user's to fix.
+    const retrying = status([
+      srn({ state: "connecting", error: { code: "unreachable", message: "" } }),
+    ])
+    expect(srnIssueOf(retrying)).toBe(null)
+  })
+
+  it("shows an address by its host", () => {
+    expect(hostOf("https://relay.example.com")).toBe("relay.example.com")
+    expect(hostOf("http://192.168.1.10:3080")).toBe("192.168.1.10:3080")
+    expect(hostOf("not a url")).toBe("not a url")
   })
 })

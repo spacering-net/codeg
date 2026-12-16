@@ -2106,10 +2106,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         // relay (`relay_guard::RELAY_FORBIDDEN_ROUTES`).
         .route("/relay_get_status", post(handlers::relay::relay_get_status))
         .route(
-            "/relay_set_enabled",
-            post(handlers::relay::relay_set_enabled),
-        )
-        .route(
             "/relay_set_srn_enabled",
             post(handlers::relay::relay_set_srn_enabled),
         )

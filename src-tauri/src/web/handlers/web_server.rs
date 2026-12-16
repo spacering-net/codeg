@@ -10,8 +10,8 @@ use crate::web::auth::{AuthKind, SHARED_TOKEN_REQUIRED_DETAIL};
 use crate::web::ws::{direct_clients, DirectClients};
 use crate::web::{
     do_get_web_server_status, do_probe_web_service_port, do_stop_web_server,
-    load_web_service_config, update_web_service_config_core, WebServerInfo, WebServiceConfig,
-    WebServicePortProbe,
+    load_web_service_config, remember_web_service_running, update_web_service_config_core,
+    WebServerInfo, WebServiceConfig, WebServicePortProbe,
 };
 
 /// Whether the caller came in with a direct-access device token. Such a
@@ -133,6 +133,10 @@ pub async fn stop_web_server(
             "Cannot stop web server from within web mode",
         ));
     }
+    // The person turned direct access off (from a browser of the desktop's
+    // own service): it stays off at the next launch. Recorded first, since
+    // stopping may take this very request's connection with it.
+    remember_web_service_running(&state.db.conn, false).await;
     do_stop_web_server(&state.web_server_state).await;
     Ok(Json(()))
 }

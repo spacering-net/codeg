@@ -85,7 +85,7 @@ export interface RelaySrnAccount {
 }
 
 export interface RelayStatus {
-  /** Master switch for "Access through a relay". */
+  /** Some relay is switched on (SpaceRing or a self-hosted relay). */
   enabled: boolean
   /** This Host's relay identity, `null` until first enabled. */
   hostId: string | null

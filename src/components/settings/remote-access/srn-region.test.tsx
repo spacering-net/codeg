@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
+import { useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { srnRegion, srnRegionStatus } from "@/lib/remote-access/testing"
@@ -17,7 +18,6 @@ import type {
 } from "@/lib/remote-access/types"
 
 const relayApi = vi.hoisted(() => ({
-  setRelayEnabled: vi.fn<(enabled: boolean) => Promise<unknown>>(),
   setRelaySrnEnabled: vi.fn<(enabled: boolean) => Promise<unknown>>(),
   setSrnRegion: vi.fn<(regionId: string) => Promise<unknown>>(),
   refreshSrnRegions: vi.fn<() => Promise<unknown>>(),
@@ -27,12 +27,22 @@ const relayApi = vi.hoisted(() => ({
   resetRelayIdentity: vi.fn<() => Promise<unknown>>(),
 }))
 vi.mock("@/lib/remote-access/api", () => relayApi)
-vi.mock("@/lib/platform", () => ({ openUrl: vi.fn() }))
+vi.mock("@/lib/platform", () => ({
+  openUrl: vi.fn(),
+  subscribe: vi.fn(() => Promise.resolve(() => {})),
+}))
+vi.mock("@/lib/api", () => ({ getSrnInstanceAccount: vi.fn() }))
+vi.mock("@/lib/srn-account/instance", () => ({
+  startInstanceSignIn: vi.fn(),
+  reopenInstanceSignIn: vi.fn(),
+}))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }))
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }))
 vi.mock("sonner", () => ({ toast }))
 
-import { RelayAccessCard } from "./relay-access-card"
+import { SrnRelayRow } from "./relay-access-card"
+import { SrnRegionDialog } from "./srn-region"
+import { useSrnSwitch } from "./use-srn-switch"
 import enMessages from "@/i18n/messages/en.json"
 
 const CN = srnRegion({ id: "cn", name: "Mainland China" })
@@ -90,10 +100,35 @@ function relay(
 
 const refresh = vi.fn(async () => {})
 
+/** The SpaceRing row as the page wires it, expanded: its switch, and the
+ *  region dialog the page mounts when it is asked for. */
+function Row({ status }: { status: RelayStatus }) {
+  const srn = useSrnSwitch(status, refresh)
+  const [open, setOpen] = useState(true)
+  return (
+    <>
+      <SrnRelayRow
+        status={status}
+        refresh={refresh}
+        srn={srn}
+        open={open}
+        onOpenChange={setOpen}
+      />
+      {srn.choosingRegion ? (
+        <SrnRegionDialog
+          status={status}
+          onOpenChange={srn.setChoosingRegion}
+          onDone={() => void refresh()}
+        />
+      ) : null}
+    </>
+  )
+}
+
 function card(status: RelayStatus) {
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <RelayAccessCard status={status} refresh={refresh} />
+      <Row status={status} />
     </NextIntlClientProvider>
   )
 }
@@ -134,8 +169,11 @@ describe("SpaceRing region picker", () => {
     mount(relay())
     expect(regionTrigger()).toHaveTextContent("Mainland China · 35 ms")
     expect(
+      screen.getByText("Online · Mainland China · 35 ms")
+    ).toBeInTheDocument()
+    expect(
       screen.getByText(
-        "Latency is measured from this computer to each region. Choose one close to you and your devices."
+        "Choose one close to you and your devices; paired devices follow when you change it"
       )
     ).toBeInTheDocument()
     expect(screen.queryByText(/cn-2/)).not.toBeInTheDocument()
@@ -340,15 +378,28 @@ describe("SpaceRing first turned on", () => {
     expect(toast.error).not.toHaveBeenCalled()
   })
 
-  it("offers another region while off once one was chosen", async () => {
+  it("offers another region while off when the chosen one failed", async () => {
     const view = mount(fresh())
     expect(
       screen.queryByRole("combobox", { name: "SpaceRing region" })
     ).not.toBeInTheDocument()
     view.unmount()
 
-    // Turning on failed in the chosen region: SpaceRing stays off.
-    mount(relay({}, { enabled: false, state: "off" }))
+    // Off with a region chosen and nothing wrong: only the switch.
+    const quiet = mount(relay({}, { enabled: false, state: "off" }))
+    expect(
+      screen.queryByRole("combobox", { name: "SpaceRing region" })
+    ).not.toBeInTheDocument()
+    quiet.unmount()
+
+    // Turning on failed in the chosen region: SpaceRing stays off, and
+    // another region can be chosen before trying again.
+    mount(
+      relay(
+        { lastSwitch: { from: "cn", to: "jp", ok: false, at: 1_765_000_000 } },
+        { enabled: false, state: "off" }
+      )
+    )
     fireEvent.click(
       within(openRegionMenu()).getByRole("option", { name: "Japan · 82 ms" })
     )

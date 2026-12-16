@@ -18,13 +18,6 @@ pub fn relay_get_status_core(runtime: &RelayRuntime) -> RelayStatus {
     runtime.status()
 }
 
-pub async fn relay_set_enabled_core(
-    runtime: &RelayRuntime,
-    enabled: bool,
-) -> Result<RelayStatus, AppCommandError> {
-    runtime.set_enabled(enabled).await
-}
-
 pub async fn relay_set_srn_enabled_core(
     runtime: &RelayRuntime,
     enabled: bool,
@@ -124,11 +117,6 @@ pub async fn relay_reset_identity_core(
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_get_status() -> Result<RelayStatus, AppCommandError> {
     Ok(relay_get_status_core(&*require_runtime()?))
-}
-
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn relay_set_enabled(enabled: bool) -> Result<RelayStatus, AppCommandError> {
-    relay_set_enabled_core(&*require_runtime()?, enabled).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]

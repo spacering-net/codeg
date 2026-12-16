@@ -80,14 +80,6 @@ pub async fn relay_get_status() -> Result<Json<RelayStatus>, AppCommandError> {
     Ok(Json(commands::relay_get_status_core(&*require_runtime()?)))
 }
 
-pub async fn relay_set_enabled(
-    Json(params): Json<EnabledParams>,
-) -> Result<Json<RelayStatus>, AppCommandError> {
-    commands::relay_set_enabled_core(&*require_runtime()?, params.enabled)
-        .await
-        .map(Json)
-}
-
 pub async fn relay_set_srn_enabled(
     Json(params): Json<EnabledParams>,
 ) -> Result<Json<RelayStatus>, AppCommandError> {

@@ -1,9 +1,9 @@
 "use client"
 
-// The SpaceRing region: the picker under the SpaceRing switch (the region
-// in use and this computer's latency to each, a refresh, one status line)
-// and the dialog that asks for a region the first time SpaceRing is turned
-// on. Only regions are shown; which node of a region carries the link is
+// The SpaceRing region: the setting in the expanded SpaceRing row (the
+// region in use and this computer's latency to each, a refresh, one status
+// line) and the dialog that asks for a region the first time SpaceRing is
+// turned on. Only regions are shown; which node of a region carries the link is
 // the backend's business.
 
 import { useEffect, useRef, useState } from "react"
@@ -39,7 +39,9 @@ import type {
   RelayStatus,
 } from "@/lib/remote-access/types"
 
-import { StatusDot, useLooseT } from "./parts"
+import { cn } from "@/lib/utils"
+
+import { StatusDot, SubRow, useLooseT, WARN_TEXT } from "./parts"
 import {
   fastestRegion,
   REGION_REFRESH_MIN_INTERVAL_MS,
@@ -98,7 +100,13 @@ function optionLabel(
   return latency ? `${name} · ${latency}` : name
 }
 
-export function SrnRegionPicker({
+/**
+ * The region setting of the expanded SpaceRing row: the region in use and
+ * this computer's latency to each, a refresh, and — instead of the usual
+ * hint — the one status line when a switch is under way or the region
+ * needs attention.
+ */
+export function SrnRegionSubRow({
   status,
   refresh,
 }: {
@@ -133,60 +141,60 @@ export function SrnRegionPicker({
     }
   }
 
+  const hint = line ? (
+    <span
+      role="status"
+      data-kind={line.kind}
+      className={cn(
+        "inline-flex items-center gap-1.5",
+        line.tone === "busy" ? "text-muted-foreground" : WARN_TEXT
+      )}
+    >
+      <StatusDot tone={line.tone === "error" ? "warn" : line.tone} />
+      {line.text}
+    </span>
+  ) : (
+    t("hint")
+  )
+
   return (
-    <div className="space-y-1.5 pb-2.5 pl-11">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium text-muted-foreground">
-          {t("label")}
-        </span>
-        <Select value={value} onValueChange={(id) => void choose(id)}>
-          <SelectTrigger
-            size="sm"
-            className="min-w-44"
-            aria-label={t("selectLabel")}
-          >
-            <SelectValue placeholder={t("placeholder")} />
-          </SelectTrigger>
-          <SelectContent align="start">
-            {options.map((r) => (
-              <SelectItem
-                key={r.id}
-                value={r.id}
-                badge={r.retired ? t("retiring") : null}
-              >
-                {optionLabel(r, locale, regionLatencyText(r, lt))}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Button
+    <SubRow label={t("label")} hint={hint}>
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className="size-7"
+        aria-label={t("refresh")}
+        title={t("refreshHint")}
+        disabled={regionRefresh.disabled}
+        onClick={() => void regionRefresh.run()}
+      >
+        {regionRefresh.running ? (
+          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+        ) : (
+          <RefreshCw className="size-3.5" aria-hidden="true" />
+        )}
+      </Button>
+      <Select value={value} onValueChange={(id) => void choose(id)}>
+        <SelectTrigger
           size="sm"
-          variant="outline"
-          disabled={regionRefresh.disabled}
-          onClick={() => void regionRefresh.run()}
+          className="h-[30px] w-60 text-[12.5px]"
+          aria-label={t("selectLabel")}
         >
-          {regionRefresh.running ? (
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-          ) : (
-            <RefreshCw className="size-3.5" aria-hidden="true" />
-          )}
-          {t("refresh")}
-        </Button>
-      </div>
-      <p className="text-xs leading-5 text-muted-foreground">
-        {t("latencyNote")}
-      </p>
-      {line ? (
-        <p
-          role="status"
-          data-kind={line.kind}
-          className="flex items-center gap-1.5 text-xs leading-5"
-        >
-          <StatusDot tone={line.tone} />
-          {line.text}
-        </p>
-      ) : null}
-    </div>
+          <SelectValue placeholder={t("placeholder")} />
+        </SelectTrigger>
+        <SelectContent align="end">
+          {options.map((r) => (
+            <SelectItem
+              key={r.id}
+              value={r.id}
+              badge={r.retired ? t("retiring") : null}
+            >
+              {optionLabel(r, locale, regionLatencyText(r, lt))}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </SubRow>
   )
 }
 

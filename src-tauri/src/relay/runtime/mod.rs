@@ -382,6 +382,8 @@ enum Leave {
 }
 
 struct State {
+    /// Some relay is switched on (SpaceRing or a self-hosted one); derived
+    /// in `reconcile`.
     enabled: bool,
     srn_enabled: bool,
     identity: Option<Arc<HostIdentity>>,
@@ -511,7 +513,7 @@ impl RelayRuntime {
 
     /// Self-hosted relays configured outside the app (`CODEG_RELAY_LINKS`,
     /// for a server without a screen): each link's relay is added, or its
-    /// stored key replaced, and enabled; relay access is switched on. Not
+    /// stored key replaced, and enabled, which switches relay access on. Not
     /// checked online: the link reports its own state. A link that cannot
     /// be used is logged and skipped. Before [`RelayRuntime::start`].
     pub async fn provision(&self, links: &[String]) {
@@ -519,7 +521,6 @@ impl RelayRuntime {
             return;
         }
         let _config = self.config_lock.lock().await;
-        let db = &self.deps.db;
         for link in links {
             let Ok((origin, key)) = codeg_relay_proto::AccessKey::parse_relay_link(link) else {
                 tracing::warn!(target: "codeg_lib::relay", "[RELAY] CODEG_RELAY_LINKS: skipped an entry that is not a relay access link");
@@ -532,9 +533,6 @@ impl RelayRuntime {
             if let Err(error) = self.provision_one(&origin, key.as_str()).await {
                 tracing::warn!(target: "codeg_lib::relay", "[RELAY] CODEG_RELAY_LINKS: {origin} not added: {}", error.message);
             }
-        }
-        if let Err(error) = relay_service::set_relay_enabled(db, true).await {
-            tracing::warn!(target: "codeg_lib::relay", "[RELAY] CODEG_RELAY_LINKS: relay access not switched on: {error}");
         }
     }
 
@@ -636,20 +634,6 @@ impl RelayRuntime {
     }
 
     // ─── Configuration ──────────────────────────────────────────────────
-
-    /// The master switch. Turning it on makes the host identity if there is
-    /// none yet.
-    pub async fn set_enabled(&self, enabled: bool) -> Result<RelayStatus, AppCommandError> {
-        let _config = self.config_lock.lock().await;
-        if enabled {
-            self.identity_or_create().await?;
-        }
-        relay_service::set_relay_enabled(&self.deps.db, enabled)
-            .await
-            .map_err(db_error)?;
-        self.reconcile().await?;
-        Ok(self.status())
-    }
 
     /// SpaceRing's relay. Turning it on needs a region (`detail:
     /// srn_region_unset` otherwise) and a sign-in with `relay:host`, and
@@ -1189,15 +1173,15 @@ impl RelayRuntime {
     /// installing them.
     async fn reconcile(&self) -> Result<(), AppCommandError> {
         let db = &self.deps.db;
-        let enabled = relay_service::get_relay_enabled(db)
-            .await
-            .map_err(db_error)?;
         let srn_enabled = relay_service::get_relay_srn_enabled(db)
             .await
             .map_err(db_error)?;
         let endpoints = relay_service::list_relay_endpoints(db)
             .await
             .map_err(db_error)?;
+        // Relay access has no switch of its own: it is on while SpaceRing or
+        // any self-hosted relay is.
+        let enabled = srn_enabled || endpoints.iter().any(|endpoint| endpoint.enabled);
         // Kept across sign-outs and while SpaceRing is off: the status
         // shows it either way.
         let srn_region = relay_service::get_relay_srn_region(db)
@@ -2058,7 +2042,7 @@ impl RelayRuntime {
             .map(|identity| identity.host_id())
     }
 
-    /// Relay access is switched on.
+    /// Some relay is switched on (SpaceRing or a self-hosted one).
     pub(crate) fn relay_enabled(&self) -> bool {
         self.state().enabled
     }

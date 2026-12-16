@@ -233,7 +233,7 @@ mod tests {
             .server
             .post("/api/update_web_service_config")
             .authorization_bearer(&token)
-            .json(&json!({ "config": { "token": "mine-now", "port": 3080, "autoStart": false } }))
+            .json(&json!({ "config": { "token": "mine-now", "port": 3080 } }))
             .await;
         assert_eq!(res.status_code(), StatusCode::FORBIDDEN);
 
@@ -242,7 +242,7 @@ mod tests {
             .server
             .post("/api/update_web_service_config")
             .authorization_bearer(&token)
-            .json(&json!({ "config": { "port": 3090, "autoStart": true } }))
+            .json(&json!({ "config": { "port": 3090 } }))
             .await;
         res.assert_status_ok();
         let saved: Value = res.json();
@@ -258,7 +258,7 @@ mod tests {
             .server
             .post("/api/update_web_service_config")
             .authorization_bearer("shared")
-            .json(&json!({ "config": { "token": "rotated", "port": 3090, "autoStart": true } }))
+            .json(&json!({ "config": { "token": "rotated", "port": 3090 } }))
             .await
             .assert_status_ok();
         direct

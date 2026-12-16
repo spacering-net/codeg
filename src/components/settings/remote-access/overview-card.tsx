@@ -1,166 +1,248 @@
 "use client"
 
-// The top of the Remote access page: can anything reach this computer right
-// now, through what, and how many devices are using it — and the one button
-// that matters most, "Connect a device".
+// The status card at the top of the Remote access page: can anything reach
+// this computer right now, through what, and how many devices are using it
+// — with the one or two buttons that matter most next to it ("Add device",
+// or what fixes SpaceRing). It shares the list rows' grid, so its text
+// column lines up with theirs. The devices in use are not listed here; the
+// list below has their dots.
 
-import { Plus } from "lucide-react"
+import { AlertTriangle, Loader2, MonitorSmartphone, QrCode } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 
+import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { Button } from "@/components/ui/button"
 import type { RelayStatus } from "@/lib/remote-access/types"
+import { cn } from "@/lib/utils"
 
-import { StatusDot, useLooseT } from "./parts"
+import { ROW_GRID, useLooseT } from "./parts"
 import { selectedRegionName } from "./region-text"
 import {
-  linkStateText,
-  linkTone,
   onlineRelayLinks,
   ownLinksOf,
-  relayDisplayName,
+  srnIssueOf,
   srnLinkOf,
-  type StatusTone,
 } from "./relay-text"
+import type { SrnSwitchController } from "./use-srn-switch"
 
-export interface OverviewChip {
-  key: string
-  tone: StatusTone
-  label: string
-  /** Shown in monospace after the label (an address). */
-  detail?: string
+type Tone = "ok" | "warn" | "off"
+
+const ICON_TONE: Record<Tone, string> = {
+  ok: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+  warn: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+  off: "bg-muted text-muted-foreground",
 }
 
-/** The address part of `http://192.168.1.10:3080` (`192.168.1.10:3080`). */
-function hostPort(address: string): string {
-  try {
-    return new URL(address).host
-  } catch {
-    return address
-  }
-}
-
-export function OverviewCard({
+export function StatusCard({
   directOn,
-  directPortBusy,
-  directAddress,
   relayStatus,
-  directClients,
-  onConnect,
+  devicesInUse,
+  devicesAdded,
+  srn,
+  onAdd,
+  onUseDirect,
+  onChooseRegion,
 }: {
+  /** Direct access is on (served: it carries this page). */
   directOn: boolean
-  /** Direct access is off because its port is held by something else. */
-  directPortBusy: boolean
-  directAddress: string | null
+  /** `undefined` while loading; `null` when it could not be read. */
   relayStatus: RelayStatus | null | undefined
-  directClients: number | undefined
-  onConnect: () => void
+  /** Devices connected right now. */
+  devicesInUse: number
+  /** Devices in the list below. */
+  devicesAdded: number
+  srn: SrnSwitchController
+  onAdd: () => void
+  onUseDirect: () => void
+  /** Opens the SpaceRing row's region setting. */
+  onChooseRegion: () => void
 }) {
-  const t = useTranslations("RemoteAccessSettings.overview")
+  const t = useTranslations("RemoteAccessSettings.status")
   const lt = useLooseT()
   const locale = useLocale()
 
-  const chips: OverviewChip[] = []
-  if (directOn) {
-    chips.push({
-      key: "direct",
-      tone: "ok",
-      label: lt("direct.title"),
-      detail: directAddress ? hostPort(directAddress) : undefined,
-    })
-  } else if (directPortBusy) {
-    chips.push({ key: "direct", tone: "error", label: t("directPortBusy") })
+  const srnLink = srnLinkOf(relayStatus)
+  const srnOn = srnLink?.enabled ?? false
+  const ownOn = ownLinksOf(relayStatus).some((link) => link.enabled)
+  const online = onlineRelayLinks(relayStatus)
+  const issue = srnIssueOf(relayStatus)
+  const anyOn = directOn || srnOn || ownOn
+
+  /** SpaceRing on, signed in first when needed. */
+  const turnOnSrn = () => {
+    if (relayStatus?.srn.signedIn && !relayStatus.srn.needsScope) {
+      void srn.setEnabled(true)
+    } else {
+      srn.signIn(true)
+    }
   }
-  if (relayStatus?.enabled) {
-    const srn = srnLinkOf(relayStatus)
-    if (srn?.enabled) {
-      const name = relayDisplayName(srn, lt)
-      const account = relayStatus.srn
-      if (!account.signedIn) {
-        chips.push({
-          key: srn.id,
-          tone: "warn",
-          label: t("needsSignIn", { name }),
-        })
-      } else if (account.needsScope) {
-        chips.push({
-          key: srn.id,
-          tone: "warn",
-          label: t("needsScope", { name }),
-        })
-      } else if (srn.state === "online") {
-        const region = selectedRegionName(relayStatus.srnRegion, locale)
-        chips.push({
-          key: srn.id,
-          tone: "ok",
-          label: region ? t("withDetail", { name, detail: region }) : name,
-        })
+  const srnSpinner =
+    srn.busy || srn.signingIn ? (
+      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+    ) : (
+      <SrnRingIcon className="size-4" />
+    )
+
+  const addButton = (variant: "default" | "outline") => (
+    <Button key="add" variant={variant} onClick={onAdd}>
+      <QrCode className="size-4" aria-hidden="true" />
+      {t("add")}
+    </Button>
+  )
+
+  if (!anyOn) {
+    return (
+      <section
+        aria-label={t("label")}
+        className={cn(ROW_GRID, "rounded-xl border bg-card")}
+      >
+        <span
+          className={cn(
+            "grid size-9 place-items-center rounded-[10px]",
+            ICON_TONE.off
+          )}
+        >
+          <MonitorSmartphone className="size-[18px]" aria-hidden="true" />
+        </span>
+        <div className="col-span-2 flex min-w-0 flex-col gap-1">
+          <h2 className="text-[13.5px] leading-5 font-semibold">
+            {t("offTitle")}
+          </h2>
+          <p className="text-xs leading-[18px] text-muted-foreground">
+            {t("offDescription")}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button
+              disabled={relayStatus === null || srn.busy}
+              onClick={turnOnSrn}
+            >
+              {srnSpinner}
+              {t("turnOnSrn")}
+            </Button>
+            <Button variant="outline" onClick={onUseDirect}>
+              {t("useDirect")}
+            </Button>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
+  const using =
+    devicesInUse > 0
+      ? t("inUse", { count: devicesInUse })
+      : devicesAdded > 0
+        ? t("noneInUse")
+        : t("noneAdded")
+
+  let tone: Tone = "ok"
+  let title = ""
+  let line = ""
+  const actions: React.ReactNode[] = []
+  if (issue) {
+    tone = "warn"
+    switch (issue.kind) {
+      case "signIn":
+        title = t("issue.signInTitle")
+        line = t("issue.signIn")
+        break
+      case "scope":
+        title = t("issue.scopeTitle")
+        line = t("issue.scope")
+        break
+      case "region":
+        title = t("issue.regionTitle")
+        line = lt("relay.region.status.missing")
+        break
+      case "stopped":
+        title = t("issue.stoppedTitle")
+        line = lt(`relay.linkError.${issue.code}`)
+        break
+    }
+    let fix: React.ReactNode = null
+    if (issue.kind === "signIn" || issue.kind === "scope") {
+      fix = (
+        <Button key="fix" onClick={() => srn.signIn(true)}>
+          {srn.signingIn ? (
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          ) : null}
+          {issue.kind === "signIn" ? t("signInAgain") : t("reauthorize")}
+        </Button>
+      )
+    } else if (issue.kind === "region") {
+      fix = (
+        <Button key="fix" onClick={onChooseRegion}>
+          {t("chooseRegion")}
+        </Button>
+      )
+    }
+    actions.push(addButton(fix ? "outline" : "default"))
+    if (fix) actions.push(fix)
+  } else if (online.length > 0) {
+    title = t("anyNetworkTitle")
+    const via: string[] = []
+    for (const link of online) {
+      if (link.kind === "srn") {
+        const region = selectedRegionName(relayStatus?.srnRegion, locale)
+        via.push(
+          region ? t("viaSrnRegion", { region }) : lt("relay.hosted.shortName")
+        )
       } else {
-        chips.push({
-          key: srn.id,
-          tone: linkTone(srn),
-          label: t("withDetail", { name, detail: linkStateText(srn, lt) }),
-        })
+        via.push(link.name)
       }
     }
-    for (const link of ownLinksOf(relayStatus)) {
-      chips.push({
-        key: link.id,
-        tone: linkTone(link),
-        label: link.enabled
-          ? link.name
-          : t("withDetail", {
-              name: link.name,
-              detail: lt("relay.linkState.off"),
-            }),
-      })
+    if (directOn) via.push(lt("direct.title"))
+    line = t("via", { methods: via.join(lt("listSeparator")) })
+    actions.push(addButton("default"))
+  } else if (directOn) {
+    title = t("directOnlyTitle")
+    line = t("directOnly")
+    if (!srnOn) {
+      actions.push(
+        <Button
+          key="srn"
+          variant="outline"
+          disabled={relayStatus === null || srn.busy}
+          onClick={turnOnSrn}
+        >
+          {srnSpinner}
+          {t("turnOnSrnShort")}
+        </Button>
+      )
     }
+    actions.push(addButton("default"))
+  } else {
+    tone = "off"
+    title = t("unreachableTitle")
+    line = t("connecting")
+    actions.push(addButton("default"))
   }
 
-  const channels = (directOn ? 1 : 0) + onlineRelayLinks(relayStatus).length
-  const devices =
-    (relayStatus?.onlineDevices ?? 0) + (directOn ? (directClients ?? 0) : 0)
-  const reachable = channels > 0
-
   return (
-    <section className="flex flex-col gap-4 rounded-xl border bg-card p-4 sm:flex-row sm:items-center">
-      <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <StatusDot tone={reachable ? "ok" : "off"} />
-          {reachable ? t("reachable", { channels, devices }) : t("unreachable")}
-        </div>
-        {chips.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            {chips.map((chip) => (
-              <span
-                key={chip.key}
-                className="inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-xs"
-              >
-                <StatusDot tone={chip.tone} />
-                {chip.label}
-                {chip.detail ? (
-                  <code className="text-muted-foreground">{chip.detail}</code>
-                ) : null}
-              </span>
-            ))}
-          </div>
+    <section
+      aria-label={t("label")}
+      className={cn(ROW_GRID, "rounded-xl border bg-card")}
+    >
+      <span
+        className={cn(
+          "grid size-9 place-items-center rounded-[10px]",
+          ICON_TONE[tone]
+        )}
+      >
+        {tone === "warn" ? (
+          <AlertTriangle className="size-[18px]" aria-hidden="true" />
         ) : (
-          <p className="text-xs text-muted-foreground">{t("noMethodHint")}</p>
+          <MonitorSmartphone className="size-[18px]" aria-hidden="true" />
         )}
+      </span>
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <h2 className="text-[13.5px] leading-5 font-semibold">{title}</h2>
+        <p className="text-xs leading-[18px] text-muted-foreground">
+          {line} · {using}
+        </p>
       </div>
-      <div className="flex shrink-0 flex-col items-start gap-1 sm:items-end">
-        <Button
-          onClick={onConnect}
-          disabled={!reachable}
-          title={reachable ? undefined : t("connectDisabledReason")}
-        >
-          <Plus className="size-4" />
-          {t("connect")}
-        </Button>
-        {reachable ? null : (
-          <span className="text-2xs text-muted-foreground">
-            {t("connectDisabledReason")}
-          </span>
-        )}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {actions}
       </div>
     </section>
   )

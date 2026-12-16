@@ -23,7 +23,6 @@ import {
   Server,
   Settings,
   SlidersHorizontal,
-  UserRound,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { usePathname } from "next/navigation"
@@ -53,7 +52,6 @@ interface SettingsNavItem {
     | "version_control"
     | "chat_channels"
     | "system"
-    | "account"
     | "remote_access"
     | "logs"
   icon: ComponentType<{ className?: string }>
@@ -114,11 +112,6 @@ const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     href: "/settings/chat-channels",
     labelKey: "chat_channels",
     icon: SendHorizontal,
-  },
-  {
-    href: "/settings/account",
-    labelKey: "account",
-    icon: UserRound,
   },
   {
     href: "/settings/remote-access",

@@ -1,32 +1,30 @@
 "use client"
 
-// "Direct access" (the former Web service): the browser opens this
+// The "Direct access" row (the former Web service): the browser opens this
 // computer's Codeg itself — on the local network, or through the user's own
 // domain, reverse proxy or Tailscale — and gets in with the shared access
 // token.
 //
 // Desktop: a switch starts and stops it; starting on every interface asks
 // first (it puts the terminals and agents within reach of the network). The
-// port and bind host are fixed while it listens. Served (codeg-server, or a
-// browser on a desktop's direct access): the page is being carried by it,
-// so there is nothing to switch, and its values are only shown.
+// port and bind host are fixed while it listens. Whatever the switch is left
+// at, Codeg comes back to at its next start. Served (codeg-server, or a
+// browser on a desktop's direct access): the page is being carried by it, so
+// there is nothing to switch, and its values are only shown.
 
 import { useEffect, useState, type ReactNode } from "react"
 import {
-  AlertTriangle,
   Check,
+  ChevronDown,
   Copy,
   ExternalLink,
   Eye,
   EyeOff,
-  QrCode,
   RefreshCw,
   Wifi,
 } from "lucide-react"
-import { QRCodeSVG } from "qrcode.react"
 import { useTranslations } from "next-intl"
 
-import { SettingsError } from "@/components/shared/settings-section"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -37,12 +35,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { Button } from "@/components/ui/button"
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -57,7 +57,18 @@ import { openUrl } from "@/lib/platform"
 import { copyTextToClipboard } from "@/lib/utils"
 import { asWebServiceHost, isLoopbackHost } from "@/lib/web-service/hosts"
 
-import { MethodCard, StatePill } from "./parts"
+import {
+  ExpandButton,
+  IconBox,
+  ItemRow,
+  Pill,
+  Slot,
+  StatusDot,
+  SubRow,
+  SubRows,
+  WARN_TEXT,
+} from "./parts"
+import { hostOf } from "./relay-text"
 import {
   DEFAULT_DIRECT_ACCESS_PORT,
   parsePort,
@@ -87,10 +98,21 @@ function readSavedDisplayHost(): string | null {
   }
 }
 
+/** The first address off this machine, else the first: the one another
+ *  device can use. */
+function preferredAddress(addresses: string[]): string | null {
+  const remote = addresses.find((addr) => {
+    const host = addressHost(addr)
+    return !isLoopbackHost(host) && host !== "localhost"
+  })
+  return remote ?? addresses[0] ?? null
+}
+
 /**
  * Which reachable address to show and open: a still-listed prior choice,
- * else the remembered host, else the first entry. Display only — a wildcard
- * bind is reachable on every listed address, a loopback bind lists one.
+ * else the remembered host, else the first one off this machine. Display
+ * only — a wildcard bind is reachable on every listed address, a loopback
+ * bind lists one.
  */
 export function useSelectedAddress(addresses: string[]) {
   const [selected, setSelected] = useState<string | null>(null)
@@ -109,7 +131,7 @@ export function useSelectedAddress(addresses: string[]) {
       const matched = savedHost
         ? list.find((addr) => addressHost(addr) === savedHost)
         : undefined
-      return matched ?? list[0]
+      return matched ?? preferredAddress(list)
     })
   }, [key])
 
@@ -125,37 +147,17 @@ export function useSelectedAddress(addresses: string[]) {
     }
   }
 
-  return [selected ?? addresses[0] ?? null, select] as const
+  return [selected ?? preferredAddress(addresses), select] as const
 }
 
-const ICON_BUTTON_CLASS =
-  "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-input text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-40"
+/** The 20px icon buttons beside the address in the row's line. */
+const MINI_BUTTON = "size-5 text-muted-foreground [&_svg]:size-3"
+/** The 24px icon buttons inside the token field. */
+const FIELD_BUTTON = "size-6 text-muted-foreground [&_svg]:size-3.5"
 
-function Field({
-  label,
-  hint,
-  children,
-}: {
-  label: ReactNode
-  hint?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <div className="grid gap-1.5 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3">
-      <div className="text-xs font-medium text-muted-foreground sm:pt-2.5">
-        {label}
-      </div>
-      <div className="min-w-0 space-y-1.5">
-        {children}
-        {hint ? (
-          <p className="text-xs leading-5 text-muted-foreground">{hint}</p>
-        ) : null}
-      </div>
-    </div>
-  )
-}
-
-function AddressBar({
+/** The address in the row's line — a menu of the others when there are
+ *  several — with copy and open beside it. */
+function AddressLine({
   address,
   addresses,
   onSelect,
@@ -166,85 +168,70 @@ function AddressBar({
 }) {
   const t = useTranslations("RemoteAccessSettings.direct")
   const [copied, markCopied] = useCopiedFlag()
-  const [qrOpen, setQrOpen] = useState(false)
 
   return (
     <>
-      <div className="flex items-center gap-2">
-        {addresses.length > 1 ? (
-          <Select value={address} onValueChange={onSelect}>
-            <SelectTrigger className="min-w-0 flex-1 font-mono">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="start">
+      <StatusDot tone="ok" />
+      {addresses.length > 1 ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex min-w-0 items-center gap-0.5 rounded hover:text-foreground"
+              aria-label={t("addressSwitch")}
+              title={t("addressSwitchHint")}
+            >
+              <code className="truncate">{hostOf(address)}</code>
+              <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start">
+            <DropdownMenuRadioGroup value={address} onValueChange={onSelect}>
               {addresses.map((addr) => (
-                <SelectItem key={addr} value={addr} className="font-mono">
+                <DropdownMenuRadioItem
+                  key={addr}
+                  value={addr}
+                  className="font-mono text-xs"
+                >
                   {addr}
-                </SelectItem>
+                </DropdownMenuRadioItem>
               ))}
-            </SelectContent>
-          </Select>
-        ) : (
-          <div className="flex h-9 min-w-0 flex-1 items-center rounded-4xl border border-input bg-input/30 px-3">
-            <code className="truncate text-sm select-all">{address}</code>
-          </div>
-        )}
-        <button
-          type="button"
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <code className="truncate">{hostOf(address)}</code>
+      )}
+      <span className="inline-flex items-center">
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          className={MINI_BUTTON}
+          aria-label={t("copy")}
+          title={t("copy")}
           onClick={async () => {
             if (await copyTextToClipboard(address)) markCopied()
           }}
-          className={ICON_BUTTON_CLASS}
-          aria-label={t("copy")}
-          title={t("copy")}
         >
-          {copied ? (
-            <Check className="h-4 w-4 text-green-500" />
-          ) : (
-            <Copy className="h-4 w-4" />
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => setQrOpen(true)}
-          className={ICON_BUTTON_CLASS}
-          aria-label={t("qrcode")}
-          title={t("qrcode")}
-        >
-          <QrCode className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => void openUrl(address)}
-          className={ICON_BUTTON_CLASS}
+          {copied ? <Check className="text-emerald-500" /> : <Copy />}
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          className={MINI_BUTTON}
           aria-label={t("open")}
           title={t("open")}
+          onClick={() => void openUrl(address)}
         >
-          <ExternalLink className="h-4 w-4" />
-        </button>
-      </div>
-      <Dialog open={qrOpen} onOpenChange={setQrOpen}>
-        <DialogContent className="sm:max-w-xs">
-          <DialogHeader>
-            <DialogTitle>{t("qrcodeTitle")}</DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-col items-center gap-4 py-2">
-            <div className="rounded-lg bg-white p-3">
-              <QRCodeSVG value={address} size={208} marginSize={0} />
-            </div>
-            <code className="text-center text-xs break-all text-muted-foreground select-all">
-              {address}
-            </code>
-            <p className="text-center text-xs text-muted-foreground">
-              {t("qrcodeHint")}
-            </p>
-          </div>
-        </DialogContent>
-      </Dialog>
+          <ExternalLink />
+        </Button>
+      </span>
     </>
   )
 }
 
+/** The access token as one field: masked text, show/hide, copy, and —
+ *  past a hairline — regenerate. */
 function TokenField({
   value,
   onChange,
@@ -263,8 +250,8 @@ function TokenField({
   const [revealed, setRevealed] = useState(false)
 
   return (
-    <div className="flex items-center gap-2">
-      <Input
+    <div className="flex h-[30px] w-60 items-center gap-0.5 rounded-full border border-input bg-background pr-1 pl-3">
+      <input
         type={revealed ? "text" : "password"}
         aria-label={t("tokenLabel")}
         value={value}
@@ -273,82 +260,62 @@ function TokenField({
         placeholder={t("tokenPlaceholder")}
         spellCheck={false}
         autoComplete="off"
-        className="min-w-0 flex-1 font-mono"
+        className="min-w-0 flex-1 bg-transparent font-mono text-xs tracking-wider text-muted-foreground outline-none placeholder:tracking-normal"
       />
-      <button
-        type="button"
-        onClick={() => setRevealed((v) => !v)}
-        className={ICON_BUTTON_CLASS}
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        className={FIELD_BUTTON}
         aria-label={revealed ? t("hide") : t("show")}
         title={revealed ? t("hide") : t("show")}
+        onClick={() => setRevealed((v) => !v)}
       >
-        {revealed ? (
-          <EyeOff className="h-4 w-4" />
-        ) : (
-          <Eye className="h-4 w-4" />
-        )}
-      </button>
-      <button
-        type="button"
+        {revealed ? <EyeOff /> : <Eye />}
+      </Button>
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        className={FIELD_BUTTON}
+        aria-label={t("copyToken")}
+        title={t("copyToken")}
+        disabled={!value}
         onClick={async () => {
           if (value && (await copyTextToClipboard(value))) markCopied()
         }}
-        disabled={!value}
-        className={ICON_BUTTON_CLASS}
-        aria-label={t("copyToken")}
-        title={t("copyToken")}
       >
-        {copied ? (
-          <Check className="h-4 w-4 text-green-500" />
-        ) : (
-          <Copy className="h-4 w-4" />
-        )}
-      </button>
+        {copied ? <Check className="text-emerald-500" /> : <Copy />}
+      </Button>
       {onRegenerate ? (
-        <button
-          type="button"
-          onClick={onRegenerate}
-          disabled={regenerateDisabled}
-          className={ICON_BUTTON_CLASS}
-          aria-label={t("regenerate")}
-          title={t("regenerate")}
-        >
-          <RefreshCw className="h-4 w-4" />
-        </button>
+        <>
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            className={FIELD_BUTTON}
+            aria-label={t("regenerate")}
+            title={t("regenerateHint")}
+            disabled={regenerateDisabled}
+            onClick={onRegenerate}
+          >
+            <RefreshCw />
+          </Button>
+        </>
       ) : null}
     </div>
   )
 }
 
-export function DirectAccessCard({
-  direct,
-  onRequestRotateToken,
-}: {
-  direct: DirectAccessController
-  /** The page asks before dropping every browser on the old token. */
-  onRequestRotateToken: () => void
-}) {
+/**
+ * Turning direct access on or off. On, listening on every interface asks
+ * first; the dialog is the caller's to mount.
+ */
+export function useDirectToggle(direct: DirectAccessController): {
+  toggle: (on: boolean) => void
+  dialog: ReactNode
+} {
   const t = useTranslations("RemoteAccessSettings.direct")
-  const served = direct.mode === "served"
-  const status = direct.status
-  const running = status !== null && status !== undefined
-  const [address, selectAddress] = useSelectedAddress(status?.addresses ?? [])
   /** The network-wide start awaiting confirmation (`host:port`). */
   const [pending, setPending] = useState<string | null>(null)
-
-  const portProbe = direct.portProbe
-  const staleBanner =
-    !served &&
-    !running &&
-    portProbe !== null &&
-    (portProbe.state === "occupied" || portProbe.state === "unknown")
-
-  let state: ReactNode = null
-  if (running) {
-    state = <StatePill tone="ok">{t("running")}</StatePill>
-  } else if (!served && (staleBanner || direct.error)) {
-    state = <StatePill tone="warn">{t("notRunning")}</StatePill>
-  }
 
   const toggle = (on: boolean) => {
     direct.clearError()
@@ -364,85 +331,149 @@ export function DirectAccessCard({
     setPending(`${direct.host}:${port}`)
   }
 
-  const control = served ? (
-    <StatePill tone="ok">{t("viaThis")}</StatePill>
-  ) : (
-    <Switch
-      checked={running}
-      disabled={direct.busy || status === undefined}
-      onCheckedChange={toggle}
-      aria-label={t("switchLabel")}
-    />
+  const dialog = (
+    <AlertDialog
+      open={pending !== null}
+      onOpenChange={(next) => {
+        if (!next) setPending(null)
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("confirmTitle")}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t("confirmDescription", { address: pending ?? "" })}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+          <AlertDialogAction
+            onClick={() => {
+              setPending(null)
+              void direct.start()
+            }}
+          >
+            {t("confirmStart")}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 
-  const addressField =
-    running && address ? (
-      <Field
-        label={t("addressLabel")}
-        hint={status.addresses.length > 1 ? t("addressSwitchHint") : null}
-      >
-        <AddressBar
-          address={address}
-          addresses={status.addresses}
-          onSelect={selectAddress}
-        />
-      </Field>
-    ) : null
+  return { toggle, dialog }
+}
+
+export function DirectAccessRow({
+  direct,
+  onToggle,
+  onRequestRotateToken,
+}: {
+  direct: DirectAccessController
+  onToggle: (on: boolean) => void
+  /** The page asks before dropping every browser on the old token. */
+  onRequestRotateToken: () => void
+}) {
+  const t = useTranslations("RemoteAccessSettings.direct")
+  const served = direct.mode === "served"
+  const status = direct.status
+  const running = status !== null && status !== undefined
+  const [address, selectAddress] = useSelectedAddress(status?.addresses ?? [])
+  const [open, setOpen] = useState(false)
+
+  const portProbe = direct.portProbe
+  const portBusy =
+    !served &&
+    !running &&
+    portProbe !== null &&
+    (portProbe.state === "occupied" || portProbe.state === "unknown")
+
+  let line: ReactNode = null
+  if (!served && direct.error) {
+    line = (
+      <>
+        <StatusDot tone="warn" />
+        <span className={WARN_TEXT}>{direct.error}</span>
+      </>
+    )
+  } else if (running && address) {
+    line = (
+      <AddressLine
+        address={address}
+        addresses={status.addresses}
+        onSelect={selectAddress}
+      />
+    )
+  } else if (served) {
+    // Carrying this page, whether or not its status could be read.
+    line = (
+      <>
+        <StatusDot tone="ok" />
+        <span>{t("onLine")}</span>
+      </>
+    )
+  } else if (portBusy && portProbe) {
+    line = (
+      <>
+        <StatusDot tone="warn" />
+        <span className={WARN_TEXT}>
+          {portProbe.state === "occupied"
+            ? t("stalePortOccupiedTitle", { port: portProbe.port })
+            : t("stalePortUnknownTitle", { port: portProbe.port })}
+        </span>
+      </>
+    )
+  } else if (status === null) {
+    line = (
+      <>
+        <StatusDot tone="off" />
+        <span>{t("offLine")}</span>
+      </>
+    )
+  }
 
   // A browser signed in with its own device token is not shown the shared
   // token (it would let anyone holding this browser add more devices).
-  const tokenField = direct.tokenHidden ? (
-    <Field label={t("tokenLabel")}>
-      <p className="pt-2 text-sm text-muted-foreground">
-        {t("tokenOnComputer")}
-      </p>
-    </Field>
-  ) : (
-    <Field label={t("tokenLabel")} hint={t("tokenHint")}>
-      <TokenField
-        value={direct.token}
-        onChange={served || running ? undefined : direct.setToken}
-        onRegenerate={served ? undefined : onRequestRotateToken}
-        regenerateDisabled={direct.busy}
-      />
-    </Field>
+  const tokenRow = (
+    <SubRow
+      label={t("tokenLabel")}
+      hint={direct.tokenHidden ? t("tokenOnComputer") : t("tokenHint")}
+    >
+      {direct.tokenHidden ? null : (
+        <TokenField
+          value={direct.token}
+          onChange={served || running ? undefined : direct.setToken}
+          onRegenerate={served ? undefined : onRequestRotateToken}
+          regenerateDisabled={direct.busy}
+        />
+      )}
+    </SubRow>
   )
 
-  let body: ReactNode
-  if (served) {
-    body = status ? (
-      <>
-        {addressField}
-        {tokenField}
-        <Field label={t("listen")} hint={t("listenServerHint")}>
-          <code className="block pt-2 text-sm text-muted-foreground">
+  let detail: ReactNode = null
+  if (open && served) {
+    detail = status ? (
+      <SubRows>
+        {tokenRow}
+        <SubRow label={t("listen")} hint={t("listenServerHint")}>
+          <code className="w-60 text-right text-xs text-muted-foreground">
             {status.bindHost}:{status.port}
           </code>
-        </Field>
-      </>
+        </SubRow>
+      </SubRows>
     ) : null
-  } else if (status !== undefined) {
-    body = (
-      <>
-        {staleBanner && portProbe ? (
-          <div className="flex items-start gap-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-3">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <div className="space-y-1 text-sm">
-              <div className="font-medium text-amber-700 dark:text-amber-300">
-                {portProbe.state === "occupied"
-                  ? t("stalePortOccupiedTitle", { port: portProbe.port })
-                  : t("stalePortUnknownTitle", { port: portProbe.port })}
-              </div>
-              <div className="text-muted-foreground">{t("stalePortHint")}</div>
-            </div>
-          </div>
-        ) : null}
-        {direct.error ? <SettingsError>{direct.error}</SettingsError> : null}
-        {addressField}
-        {tokenField}
-        <Field
+  } else if (open && status !== undefined) {
+    detail = (
+      <SubRows>
+        {tokenRow}
+        <SubRow
           label={t("port")}
-          hint={running ? t("lockedWhileRunning") : null}
+          hint={
+            running
+              ? t("lockedWhileRunning")
+              : portBusy
+                ? t("stalePortHint")
+                : t("portDefault", { port: DEFAULT_DIRECT_ACCESS_PORT })
+          }
         >
           <Input
             type="number"
@@ -452,10 +483,10 @@ export function DirectAccessCard({
             disabled={running || direct.busy}
             min={1024}
             max={65535}
-            className="w-32 font-mono"
+            className="h-[30px] w-60 font-mono text-[12.5px]"
           />
-        </Field>
-        <Field
+        </SubRow>
+        <SubRow
           label={t("bindHost")}
           hint={
             direct.host === "127.0.0.1"
@@ -469,82 +500,53 @@ export function DirectAccessCard({
             disabled={running || direct.busy}
           >
             <SelectTrigger
-              className="w-full max-w-sm"
+              size="sm"
+              className="h-[30px] w-60 text-[12.5px]"
               aria-label={t("bindHost")}
             >
               <SelectValue />
             </SelectTrigger>
-            <SelectContent align="start">
+            <SelectContent align="end">
               <SelectItem value="0.0.0.0">{t("bindHostAll")}</SelectItem>
               <SelectItem value="127.0.0.1">{t("bindHostLocal")}</SelectItem>
             </SelectContent>
           </Select>
-        </Field>
-        <Field label={t("autoStart")}>
-          <div className="flex min-h-9 items-center gap-3">
-            <Switch
-              checked={direct.autoStart}
-              onCheckedChange={direct.setAutoStart}
-              aria-label={t("autoStart")}
-            />
-            <span className="text-xs text-muted-foreground">
-              {t("autoStartHint")}
-            </span>
-          </div>
-        </Field>
-      </>
+        </SubRow>
+      </SubRows>
     )
   }
 
   return (
-    <>
-      <MethodCard
-        icon={Wifi}
-        title={t("title")}
-        state={state}
-        description={t("description")}
-        tags={[t("tagLan"), t("tagDomain"), t("tagToken")]}
-        control={control}
-      >
-        {body}
-      </MethodCard>
-
-      <AlertDialog
-        open={pending !== null}
-        onOpenChange={(next) => {
-          if (!next) setPending(null)
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("confirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("confirmDescription", { address: pending ?? "" })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setPending(null)
-                void direct.start()
-              }}
-            >
-              {t("confirmStart")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+    <ItemRow
+      icon={
+        <IconBox>
+          <Wifi className="size-[18px]" aria-hidden="true" />
+        </IconBox>
+      }
+      title={t("title")}
+      line={line}
+      controls={
+        <>
+          <Slot>
+            <ExpandButton
+              open={open}
+              onOpenChange={setOpen}
+              label={t("details")}
+            />
+          </Slot>
+          {served ? (
+            <Pill>{t("viaThis")}</Pill>
+          ) : (
+            <Switch
+              checked={running}
+              disabled={direct.busy || status === undefined}
+              onCheckedChange={onToggle}
+              aria-label={t("switchLabel")}
+            />
+          )}
+        </>
+      }
+      detail={detail}
+    />
   )
-}
-
-/** The address a QR code or a chip should show for direct access: the
- *  first one off this machine, else the first. */
-export function preferredDirectAddress(addresses: string[]): string | null {
-  const remote = addresses.find((addr) => {
-    const host = addressHost(addr)
-    return !isLoopbackHost(host) && host !== "localhost"
-  })
-  return remote ?? addresses[0] ?? null
 }

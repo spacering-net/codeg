@@ -309,12 +309,7 @@ impl Host {
             timing: Timing::default(),
         });
         runtime.start().await;
-        let status = runtime
-            .set_enabled(true)
-            .await
-            .expect("relay access switches on");
-        assert!(status.enabled);
-        assert!(status.host_id.is_some(), "turning it on makes the identity");
+        // Relay access comes on with the first relay switched on (added).
         Host {
             runtime,
             state,
@@ -1339,18 +1334,23 @@ async fn removing_a_device_closes_its_tunnel_and_the_relay_refuses_its_resume() 
 async fn switching_relay_access_off_closes_tunnels_but_not_direct_access() {
     let relay = start_relay().await;
     let mut host = Host::start().await;
-    host.add_relay(&relay, "Relay A").await;
+    let link_id = host.add_relay(&relay, "Relay A").await;
+    assert!(
+        host.runtime.status().host_id.is_some(),
+        "switching a relay on makes the identity"
+    );
     let device = Device::new("E2E Phone");
     let (_paired, mut tunnel) = pair_device(&mut host, &device).await;
     // A live socket of the relay router, which turning off ends too.
     let (_, accept) = tunnel.open_ws(WS_PATH_EVENTS, &[EVENTS_PROTOCOL]).await;
     assert_eq!(accept.op, Op::WsAccept);
 
-    let status = host
-        .runtime
-        .set_enabled(false)
+    // Switching the only relay off switches relay access off.
+    host.runtime
+        .update_own(&link_id, None, Some(false))
         .await
-        .expect("relay access switches off");
+        .expect("the relay switches off");
+    let status = host.runtime.status();
     assert!(!status.enabled);
     assert!(status
         .links

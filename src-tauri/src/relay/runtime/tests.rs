@@ -624,16 +624,23 @@ impl Harness {
         channels
     }
 
-    /// Relay access on with one self-hosted relay online.
+    /// One self-hosted relay switched on and online.
     async fn online_relay(&self, devices: u32, shell: bool) -> (i32, String) {
         let (endpoint, id) = self.add_endpoint("https://relay.one").await;
-        self.runtime.set_enabled(true).await.unwrap();
+        self.switch_on(&id).await;
         self.links.latest(&id).online(devices, shell);
         wait_until("the relay online", || {
             self.link_state(&id) == RelayLinkState::Online
         })
         .await;
         (endpoint, id)
+    }
+
+    /// Switches the self-hosted relay `id` on, as the person does. The
+    /// runtime reads every relay again then, so this also starts the others
+    /// `add_endpoint` stored switched on.
+    async fn switch_on(&self, id: &str) {
+        self.runtime.update_own(id, None, Some(true)).await.unwrap();
     }
 
     fn host_id(&self) -> String {
@@ -650,11 +657,10 @@ impl Harness {
             .collect()
     }
 
-    /// Relay access and SpaceRing's relay on in `region`, signed in; its
-    /// first link started, not online yet.
+    /// SpaceRing's relay on in `region`, signed in; its first link
+    /// started, not online yet.
     async fn srn_on(&self, region: &str) -> Arc<FakeLink> {
         self.srn.sign_in(true);
-        self.runtime.set_enabled(true).await.unwrap();
         self.runtime.set_srn_region(region).await.unwrap();
         self.runtime.set_srn_enabled(true).await.unwrap();
         wait_until("the SpaceRing link", || self.links.count(SRN_LINK_ID) >= 1).await;
@@ -714,7 +720,7 @@ fn detail(error: &AppCommandError) -> Option<&str> {
 // ─── Switches and links ─────────────────────────────────────────────────
 
 #[tokio::test]
-async fn the_master_switch_starts_and_stops_the_links() {
+async fn relay_access_is_on_while_some_relay_is() {
     let h = harness().await;
     let (endpoint, id) = h.add_endpoint("https://relay.one").await;
     let status = h.runtime.status();
@@ -724,10 +730,11 @@ async fn the_master_switch_starts_and_stops_the_links() {
         "no identity before relay access is on"
     );
     // The endpoint went straight into the database: the runtime reads the
-    // list when relay access is turned on, so no link exists yet.
+    // list on the next change made through it, so no link exists yet.
     assert_eq!(h.links.count(&id), 0);
 
-    let status = h.runtime.set_enabled(true).await.unwrap();
+    h.switch_on(&id).await;
+    let status = h.runtime.status();
     assert!(status.enabled);
     assert!(status.host_id.is_some());
     assert_eq!(h.link_state(&id), RelayLinkState::Connecting);
@@ -738,7 +745,6 @@ async fn the_master_switch_starts_and_stops_the_links() {
         h.identity.relay_key(endpoint).await.unwrap(),
         "the link logs in with the stored key"
     );
-    assert!(relay_service::get_relay_enabled(&h.db).await.unwrap());
 
     link.online(10, true);
     wait_until("online", || h.link_state(&id) == RelayLinkState::Online).await;
@@ -746,18 +752,29 @@ async fn the_master_switch_starts_and_stops_the_links() {
     assert!(status.shell);
     assert_eq!(status.limits.map(|limits| limits.devices), Some(10));
 
-    let status = h.runtime.set_enabled(false).await.unwrap();
+    // The last relay switched off: everything stops, the identity stays.
+    let host_id = h.runtime.status().host_id;
+    h.runtime.update_own(&id, None, Some(false)).await.unwrap();
+    let status = h.runtime.status();
     assert!(!status.enabled);
+    assert!(!h.runtime.relay_enabled());
+    assert_eq!(status.host_id, host_id);
     assert!(link.stopped());
     assert_eq!(h.link_state(&id), RelayLinkState::Off);
-    assert!(!relay_service::get_relay_enabled(&h.db).await.unwrap());
+
+    // One switched on again: relay access is back.
+    h.switch_on(&id).await;
+    assert!(h.runtime.status().enabled);
+    assert_eq!(h.runtime.status().host_id, host_id);
+    assert_eq!(h.links.count(&id), 2);
+    assert_eq!(h.link_state(&id), RelayLinkState::Connecting);
 }
 
 #[tokio::test]
 async fn events_of_a_replaced_link_are_ignored() {
     let h = harness().await;
     let (_, id) = h.add_endpoint("https://relay.one").await;
-    h.runtime.set_enabled(true).await.unwrap();
+    h.switch_on(&id).await;
     let first = h.links.latest(&id);
 
     // Switched off and on again: a new link, the old one stopped.
@@ -779,7 +796,7 @@ async fn events_of_a_replaced_link_are_ignored() {
 async fn a_terminal_link_error_shows_until_the_relay_is_switched_on_again() {
     let h = harness().await;
     let (_, id) = h.add_endpoint("https://relay.one").await;
-    h.runtime.set_enabled(true).await.unwrap();
+    h.switch_on(&id).await;
     h.links.latest(&id).send(LinkState::Error(LinkError::new(
         error_code::KEY_REJECTED,
         "bad key",
@@ -836,7 +853,13 @@ async fn adding_a_self_hosted_relay_checks_the_link() {
     assert_eq!(added.kind, RelayKind::Own);
     assert_eq!(added.name, "127.0.0.1:9000", "no name given: its host");
     assert_eq!(added.url.as_deref(), Some("http://127.0.0.1:9000"));
-    assert_eq!(added.state, RelayLinkState::Off, "relay access is off");
+    assert!(added.enabled);
+    assert_eq!(
+        added.state,
+        RelayLinkState::Connecting,
+        "added switched on: relay access is on"
+    );
+    assert!(h.runtime.status().enabled);
     let endpoint = parse_own_link_id(&added.id).unwrap();
     assert_eq!(
         h.identity.relay_key(endpoint).await.unwrap().as_deref(),
@@ -903,7 +926,6 @@ async fn relay_links_from_the_environment_are_added_and_switched_on() {
         0,
         "not checked online"
     );
-    assert!(relay_service::get_relay_enabled(&h.db).await.unwrap());
 
     h.runtime.start().await;
     let id = own_link_id(endpoints[0].id);
@@ -1033,7 +1055,8 @@ async fn a_device_seen_again_moves_up_on_the_relays_it_now_fits() {
         .unwrap();
     let (_, small) = h.add_endpoint("https://relay.one").await;
     let (_, big) = h.add_endpoint("https://relay.two").await;
-    h.runtime.set_enabled(true).await.unwrap();
+    // Starts both: they went into the database switched on.
+    h.switch_on(&small).await;
     let small_link = h.links.latest(&small);
     let big_link = h.links.latest(&big);
     small_link.online(1, true);
@@ -1085,7 +1108,7 @@ async fn a_device_list_read_first_still_tells_the_relays_what_changed() {
         .await
         .unwrap();
     let (_, small) = h.add_endpoint("https://relay.one").await;
-    h.runtime.set_enabled(true).await.unwrap();
+    h.switch_on(&small).await;
     let small_link = h.links.latest(&small);
     small_link.online(1, true);
     wait_until("relay online", || {
@@ -1322,7 +1345,7 @@ async fn pairing_needs_relay_access_and_an_online_shell_relay() {
     assert_eq!(detail(&error), Some("relay_off"));
 
     let (_, id) = h.add_endpoint("https://relay.one").await;
-    h.runtime.set_enabled(true).await.unwrap();
+    h.switch_on(&id).await;
     let error = h.runtime.start_pairing("dialog").unwrap_err();
     assert_eq!(detail(&error), Some("no_online_relay"));
     assert!(h.runtime.status().pairing.is_none());
@@ -1564,7 +1587,8 @@ async fn turning_relay_access_off_ends_tunnels_and_approvals() {
     h.runtime.start_pairing("dialog").unwrap();
     let (_, decision) = h.runtime.raise_approval("Tablet", "ua", &id, "123456");
 
-    h.runtime.set_enabled(false).await.unwrap();
+    // Its only relay switched off.
+    h.runtime.update_own(&id, None, Some(false)).await.unwrap();
     assert_eq!(
         tunnel.closed(),
         Some((close::GOING_AWAY, reason::SHUTDOWN.to_string()))
@@ -1609,7 +1633,6 @@ async fn resetting_the_identity_forgets_every_device() {
 async fn the_spacering_relay_needs_a_region_first() {
     let h = harness().await;
     h.srn.sign_in(true);
-    h.runtime.set_enabled(true).await.unwrap();
 
     let error = h.runtime.set_srn_enabled(true).await.unwrap_err();
     assert_eq!(detail(&error), Some("srn_region_unset"));
@@ -1624,7 +1647,6 @@ async fn the_spacering_relay_needs_a_region_first() {
 #[tokio::test]
 async fn the_spacering_relay_needs_a_sign_in_with_relay_access() {
     let h = harness().await;
-    h.runtime.set_enabled(true).await.unwrap();
     h.runtime.set_srn_region("cn").await.unwrap();
 
     let error = h.runtime.set_srn_enabled(true).await.unwrap_err();
@@ -1702,18 +1724,24 @@ async fn the_spacering_relay_follows_the_account() {
 }
 
 #[tokio::test]
-async fn the_spacering_switch_stays_off_while_relay_access_is_off() {
+async fn the_spacering_switch_alone_turns_relay_access_on_and_off() {
     let h = harness().await;
     h.srn.sign_in(true);
     h.runtime.set_srn_region("cn").await.unwrap();
-    let status = h.runtime.set_srn_enabled(true).await.unwrap();
-    assert!(!status.enabled);
-    assert_eq!(h.link(SRN_LINK_ID).state, RelayLinkState::Off);
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(h.links.count(SRN_LINK_ID), 0);
+    assert!(!h.runtime.status().enabled);
+    assert_eq!(h.runtime.status().host_id, None);
 
-    h.runtime.set_enabled(true).await.unwrap();
+    let status = h.runtime.set_srn_enabled(true).await.unwrap();
+    assert!(status.enabled);
+    assert!(status.host_id.is_some());
     wait_until("the SpaceRing link", || h.links.count(SRN_LINK_ID) == 1).await;
+    let link = h.links.latest(SRN_LINK_ID);
+
+    let status = h.runtime.set_srn_enabled(false).await.unwrap();
+    assert!(!status.enabled);
+    assert!(status.host_id.is_some(), "the identity stays");
+    assert!(link.stopped());
+    assert_eq!(h.link(SRN_LINK_ID).state, RelayLinkState::Off);
 }
 
 // ─── Choosing the node and failing over (§5.3) ──────────────────────────

@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -25,6 +26,7 @@ const api = vi.hoisted(() => ({
   startWebServer: vi.fn<(p?: unknown) => Promise<WebServerInfo>>(),
   stopWebServer: vi.fn<() => Promise<void>>(),
   probeWebServicePort: vi.fn(async () => ({ port: 3080, state: "free" })),
+  getSrnInstanceAccount: vi.fn(async () => ({ status: "signedOut" })),
 }))
 vi.mock("@/lib/api", () => ({
   ...api,
@@ -35,7 +37,6 @@ vi.mock("@/lib/api", () => ({
 
 // Unanswered calls resolve to `undefined`, which the page only awaits.
 const relayApi = vi.hoisted(() => ({
-  setRelayEnabled: vi.fn<(enabled: boolean) => Promise<unknown>>(),
   setRelaySrnEnabled: vi.fn<(enabled: boolean) => Promise<unknown>>(),
   addOwnRelay: vi.fn<(p: { link: string }) => Promise<unknown>>(),
   updateOwnRelay: vi.fn<(p: unknown) => Promise<unknown>>(),
@@ -49,6 +50,12 @@ const relayApi = vi.hoisted(() => ({
   removeAllDirectDevices: vi.fn<() => Promise<unknown>>(),
 }))
 vi.mock("@/lib/remote-access/api", () => relayApi)
+
+const signIn = vi.hoisted(() => ({
+  startInstanceSignIn: vi.fn(async () => null),
+  reopenInstanceSignIn: vi.fn(async () => null),
+}))
+vi.mock("@/lib/srn-account/instance", () => signIn)
 
 const env = vi.hoisted(() => ({
   desktop: true,
@@ -177,16 +184,35 @@ function relay(overrides: Partial<RelayStatus> = {}): RelayStatus {
   }
 }
 
-function mount() {
-  return render(
+function page() {
+  return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <RemoteAccessSettings />
     </NextIntlClientProvider>
   )
 }
 
-function switchNamed(name: string) {
-  return screen.getByRole("switch", { name })
+function mount() {
+  return render(page())
+}
+
+/** The status card at the top. */
+function statusCard() {
+  return screen.getByRole("region", { name: "Remote access status" })
+}
+
+/** Opens a row's details (its chevron). */
+function expand(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }))
+}
+
+/** Waits until direct access's status is known (its switch usable). */
+async function directKnown() {
+  await waitFor(() =>
+    expect(
+      screen.getByRole("switch", { name: "Direct access" })
+    ).not.toBeDisabled()
+  )
 }
 
 beforeEach(() => {
@@ -203,49 +229,139 @@ beforeEach(() => {
   api.getWebServiceConfig.mockResolvedValue(config())
   api.startWebServer.mockResolvedValue(info())
   api.stopWebServer.mockResolvedValue(undefined)
+  api.probeWebServicePort.mockResolvedValue({ port: 3080, state: "free" })
 })
 
-describe("RemoteAccessSettings — relay access", () => {
-  it("with relay access off, waits for the switch and nothing is reachable", async () => {
+describe("RemoteAccessSettings — status card", () => {
+  it("with nothing on, offers SpaceRing and direct access", async () => {
     mount()
-    await waitFor(() => expect(api.getWebServerStatus).toHaveBeenCalled())
+    await directKnown()
 
-    expect(switchNamed("Relay access")).not.toBeChecked()
+    const card = statusCard()
+    expect(card).toHaveTextContent("Remote access isn't on yet")
     expect(
-      screen.getByText(
-        "Turn on Relay access to pair a phone or another computer by scanning a code."
-      )
-    ).toBeInTheDocument()
-    expect(
-      screen.getByText("Other devices can't reach this computer right now")
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: "Connect a device" })
-    ).toBeDisabled()
+      within(card).queryByRole("button", { name: "Add device" })
+    ).not.toBeInTheDocument()
 
-    fireEvent.click(switchNamed("Relay access"))
-    await waitFor(() =>
-      expect(relayApi.setRelayEnabled).toHaveBeenCalledWith(true)
+    fireEvent.click(
+      within(card).getByRole("button", { name: "Use direct access" })
     )
-    await waitFor(() => expect(env.refreshRelay).toHaveBeenCalled())
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }))
+    await waitFor(() => expect(api.startWebServer).toHaveBeenCalled())
   })
 
-  it("signed out of SpaceRing, offers sign-in through the account settings", () => {
+  it("with nothing on, turns SpaceRing on by asking for a region first", async () => {
+    relayApi.refreshSrnRegions.mockResolvedValue(relay())
+    mount()
+    await directKnown()
+
+    fireEvent.click(
+      within(statusCard()).getByRole("button", {
+        name: "Turn on with SpaceRing relay",
+      })
+    )
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Choose a region"
+    )
+    expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
+  })
+
+  it("online through SpaceRing, says through what and how many devices", async () => {
     env.relayStatus = relay({
-      srn: { signedIn: false, needsScope: false, displayName: null },
+      links: [srnLink({ enabled: true, state: "online" })],
+      onlineDevices: 1,
+      srnRegion: srnRegionStatus({
+        selected: "jp",
+        selectedState: "ok",
+        regions: [srnRegion({ id: "jp", name: "Japan", names: {}, rttMs: 82 })],
+      }),
     })
     mount()
+    await directKnown()
 
+    const card = statusCard()
+    expect(card).toHaveTextContent("Reachable from any network")
+    expect(card).toHaveTextContent(
+      "Through SpaceRing relay (Japan) · 1 device in use"
+    )
+    fireEvent.click(within(card).getByRole("button", { name: "Add device" }))
+    expect(screen.getByTestId("connect-dialog")).toHaveAttribute(
+      "data-tab",
+      "relay"
+    )
+  })
+
+  it("on direct access only, offers SpaceRing next to Add device", async () => {
+    api.getWebServerStatus.mockResolvedValue(info())
+    env.clients = 2
+    mount()
+    await waitFor(() =>
+      expect(statusCard()).toHaveTextContent(
+        "Only reachable through direct access"
+      )
+    )
+    expect(statusCard()).toHaveTextContent("2 devices in use")
     expect(
-      screen.getByText("Sign in to your SpaceRing account to use it")
+      within(statusCard()).getByRole("button", {
+        name: "Turn on SpaceRing relay",
+      })
     ).toBeInTheDocument()
+    fireEvent.click(
+      within(statusCard()).getByRole("button", { name: "Add device" })
+    )
+    expect(screen.getByTestId("connect-dialog")).toHaveAttribute(
+      "data-tab",
+      "direct"
+    )
+  })
+
+  it("puts a SpaceRing sign-in that lapsed first, and signs in from there", async () => {
+    env.relayStatus = relay({
+      srn: { signedIn: false, needsScope: false, displayName: null },
+      links: [srnLink({ enabled: true, state: "error" })],
+    })
+    mount()
+    await directKnown()
+
+    const card = statusCard()
+    expect(card).toHaveTextContent("SpaceRing relay needs you to sign in again")
+    fireEvent.click(within(card).getByRole("button", { name: "Sign in again" }))
+    expect(signIn.startInstanceSignIn).toHaveBeenCalledTimes(1)
+    // The row offers the same fix instead of its switch.
     expect(
       screen.queryByRole("switch", { name: "SpaceRing relay" })
     ).not.toBeInTheDocument()
-    fireEvent.click(
-      screen.getByRole("button", { name: "Sign in to SpaceRing" })
+  })
+})
+
+describe("RemoteAccessSettings — relays", () => {
+  it("signed out, signs in right here and then turns SpaceRing on", async () => {
+    env.relayStatus = relay({
+      srn: { signedIn: false, needsScope: false, displayName: null },
+      srnRegion: srnRegionStatus({ selected: "jp", selectedState: "ok" }),
+    })
+    const view = mount()
+
+    expect(screen.getByText("Sign in to SpaceRing to use it")).toBeVisible()
+    expect(
+      screen.queryByRole("switch", { name: "SpaceRing relay" })
+    ).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Sign in and turn on" }))
+    expect(signIn.startInstanceSignIn).toHaveBeenCalledTimes(1)
+    expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
+    expect(
+      await screen.findByText("Finish signing in in the browser")
+    ).toBeInTheDocument()
+
+    // The sign-in lands: the relay status says so.
+    env.relayStatus = relay({
+      srnRegion: srnRegionStatus({ selected: "jp", selectedState: "ok" }),
+    })
+    view.rerender(page())
+    await waitFor(() =>
+      expect(relayApi.setRelaySrnEnabled).toHaveBeenCalledWith(true)
     )
-    expect(push).toHaveBeenCalledWith("/settings/account")
   })
 
   it("signed in without the relay scope, asks to re-authorize", () => {
@@ -259,12 +375,11 @@ describe("RemoteAccessSettings — relay access", () => {
         "Signed in as xggz, but not yet authorized to use the relay"
       )
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: "Re-authorize" })
-    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Re-authorize" }))
+    expect(signIn.startInstanceSignIn).toHaveBeenCalled()
   })
 
-  it("online through SpaceRing, shows region and plan and opens pairing", async () => {
+  it("online through SpaceRing: region and account in its details, and a switch", async () => {
     env.relayStatus = relay({
       links: [
         srnLink({
@@ -275,7 +390,6 @@ describe("RemoteAccessSettings — relay access", () => {
           limits: { hosts: 2, devices: 4, conns: 8, bps: 0 },
         }),
       ],
-      onlineDevices: 1,
       srnRegion: srnRegionStatus({
         selected: "jp",
         selectedState: "ok",
@@ -285,26 +399,32 @@ describe("RemoteAccessSettings — relay access", () => {
     })
     mount()
 
-    expect(switchNamed("SpaceRing relay")).toBeChecked()
     expect(
-      screen.getByText("Online · Free: 2 computers, 4 devices each")
-    ).toBeInTheDocument()
-    expect(screen.getByText("SpaceRing relay · Japan")).toBeInTheDocument()
+      screen.getByRole("switch", { name: "SpaceRing relay" })
+    ).toBeChecked()
+    expect(screen.getByText("Online · Japan · 82 ms")).toBeInTheDocument()
     expect(screen.queryByText(/jp-1/)).not.toBeInTheDocument()
     expect(
-      screen.getByText("Reachable through 1 channel · 1 device online")
+      screen.queryByRole("combobox", { name: "SpaceRing region" })
+    ).not.toBeInTheDocument()
+
+    expand("SpaceRing relay settings")
+    expect(
+      screen.getByRole("combobox", { name: "SpaceRing region" })
+    ).toHaveTextContent("Japan · 82 ms")
+    expect(
+      screen.getByText("xggz · Free · Up to 2 computers, 4 devices each")
     ).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "Connect a device" }))
-    expect(screen.getByTestId("connect-dialog")).toHaveAttribute(
-      "data-tab",
-      "relay"
+    fireEvent.click(
+      screen.getByRole("button", { name: "Manage in System settings" })
     )
+    expect(push).toHaveBeenCalledWith("/settings/system")
 
-    fireEvent.click(switchNamed("SpaceRing relay"))
+    fireEvent.click(screen.getByRole("switch", { name: "SpaceRing relay" }))
     await waitFor(() =>
       expect(relayApi.setRelaySrnEnabled).toHaveBeenCalledWith(false)
     )
+    await waitFor(() => expect(env.refreshRelay).toHaveBeenCalled())
   })
 
   it("says in words why a self-hosted relay was not added", async () => {
@@ -313,10 +433,11 @@ describe("RemoteAccessSettings — relay access", () => {
       message: "relay rejected the key",
       detail: "key_rejected",
     })
-    env.relayStatus = relay()
     mount()
 
-    fireEvent.click(screen.getByRole("button", { name: "Add relay" }))
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add self-hosted relay" })
+    )
     fireEvent.change(screen.getByLabelText("Paste the relay link"), {
       target: { value: "https://relay.example.org/#key=crk_x" },
     })
@@ -332,7 +453,18 @@ describe("RemoteAccessSettings — relay access", () => {
     })
   })
 
-  it("shows a self-hosted relay's problem and a device's per-relay limit", () => {
+  it("can't add a self-hosted relay past the limit", () => {
+    env.relayStatus = relay({
+      links: [srnLink(), ownLink()],
+      maxOwnRelays: 1,
+    })
+    mount()
+    expect(
+      screen.getByRole("button", { name: "Add self-hosted relay" })
+    ).toBeDisabled()
+  })
+
+  it("lists each self-hosted relay on its own row, with its problem", () => {
     env.relayStatus = relay({
       links: [
         srnLink({ enabled: true, state: "online" }),
@@ -362,25 +494,68 @@ describe("RemoteAccessSettings — relay access", () => {
     ]
     mount()
 
+    expect(screen.getByRole("switch", { name: "Use Home relay" })).toBeChecked()
+    expect(screen.getAllByText("relay.example.com")).toHaveLength(2)
     expect(
       screen.getByText("Access key rejected; paste the relay link again")
     ).toBeInTheDocument()
-    expect(screen.getByText("iPhone · Safari")).toBeInTheDocument()
+    expect(screen.getByText("Online · via Home relay")).toBeInTheDocument()
     expect(
       screen.getByText(
         "Only via Home relay, Office relay: over the device limit of SpaceRing relay"
       )
     ).toBeInTheDocument()
   })
+
+  it("switches a self-hosted relay, and deletes it after asking", async () => {
+    env.relayStatus = relay({ links: [srnLink(), ownLink()] })
+    mount()
+
+    fireEvent.click(screen.getByRole("switch", { name: "Use Home relay" }))
+    await waitFor(() =>
+      expect(relayApi.updateOwnRelay).toHaveBeenCalledWith({
+        id: "own-1",
+        enabled: false,
+      })
+    )
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "More for Home relay" })
+    )
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(relayApi.removeOwnRelay).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }))
+    await waitFor(() =>
+      expect(relayApi.removeOwnRelay).toHaveBeenCalledWith("own-1")
+    )
+  })
+
+  it("resets this computer's identity after asking", async () => {
+    mount()
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset identity" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(relayApi.resetRelayIdentity).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reset" }))
+    await waitFor(() => expect(relayApi.resetRelayIdentity).toHaveBeenCalled())
+  })
+
+  it("has no identity to reset before one exists", () => {
+    env.relayStatus = relay({ hostId: null })
+    mount()
+    expect(
+      screen.queryByRole("button", { name: "Reset identity" })
+    ).not.toBeInTheDocument()
+  })
 })
 
 describe("RemoteAccessSettings — direct access", () => {
   it("asks before opening to the local network, then starts", async () => {
     mount()
-    const toggle = switchNamed("Direct access")
-    await waitFor(() => expect(toggle).not.toBeDisabled())
+    await directKnown()
 
-    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole("switch", { name: "Direct access" }))
     const dialog = await screen.findByRole("alertdialog")
     expect(
       within(dialog).getByText("Open Codeg to the local network?")
@@ -400,8 +575,13 @@ describe("RemoteAccessSettings — direct access", () => {
   it("starts a loopback-only service without asking", async () => {
     api.getWebServiceConfig.mockResolvedValue(config({ host: "127.0.0.1" }))
     mount()
-    await screen.findByText("This computer only (127.0.0.1)")
-    fireEvent.click(switchNamed("Direct access"))
+    await directKnown()
+    expand("Direct access settings")
+    expect(
+      screen.getByRole("combobox", { name: "Listen on" })
+    ).toHaveTextContent("This computer only (127.0.0.1)")
+
+    fireEvent.click(screen.getByRole("switch", { name: "Direct access" }))
     await waitFor(() =>
       expect(api.startWebServer).toHaveBeenCalledWith({
         port: 3080,
@@ -412,93 +592,60 @@ describe("RemoteAccessSettings — direct access", () => {
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
   })
 
-  it("follows a stop made in another window", async () => {
+  it("shows the address when on, and follows a stop made in another window", async () => {
     api.getWebServerStatus.mockResolvedValue(info())
     mount()
-    await waitFor(() => expect(switchNamed("Direct access")).toBeChecked())
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Direct access" })
+      ).toBeChecked()
+    )
+    expect(screen.getByText("192.168.1.10:3080")).toBeInTheDocument()
 
     api.getWebServerStatus.mockResolvedValue(null)
     await act(async () => {
       handlers.get("web-service://status-changed")?.({ running: false })
     })
-    await waitFor(() => expect(switchNamed("Direct access")).not.toBeChecked())
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Direct access" })
+      ).not.toBeChecked()
+    )
   })
 
-  /** A start from elsewhere (the status bar, auto-start) uses the saved
-   *  token: a new one is saved at once, not after a typing pause the page
-   *  may not live to see. */
+  it("says when its port is taken", async () => {
+    api.probeWebServicePort.mockResolvedValue({ port: 3080, state: "occupied" })
+    mount()
+    expect(
+      await screen.findByText("Port 3080 is held by another process")
+    ).toBeInTheDocument()
+  })
+
+  /** A start from elsewhere (the status bar, the restart at launch) uses the
+   *  saved token: a new one is saved at once, not after a typing pause the
+   *  page may not live to see. */
   it("saves a new token at once while stopped", async () => {
     const view = mount()
-    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    await directKnown()
+    expand("Direct access settings")
     api.updateWebServiceConfig.mockClear()
 
     fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
-    expect(api.updateWebServiceConfig).toHaveBeenCalledWith(
-      expect.objectContaining({
-        token: expect.stringMatching(/^[0-9a-f]{32}$/),
-      })
-    )
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
+      port: 3080,
+      token: expect.stringMatching(/^[0-9a-f]{32}$/),
+      host: "0.0.0.0",
+    })
     view.unmount()
     expect(api.startWebServer).not.toHaveBeenCalled()
   })
 
-  it("saves the auto-start switch at once", async () => {
-    mount()
-    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
-    api.updateWebServiceConfig.mockClear()
-
-    fireEvent.click(switchNamed("Start with Codeg"))
-    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
-      port: 3080,
-      token: "secret",
-      autoStart: true,
-      host: "0.0.0.0",
-    })
-  })
-
   /** A port still being typed (here invalid) is not saved, and does not
-   *  keep a new token or the auto-start switch from being saved. */
-  it("saves a new token at once despite an invalid port draft", async () => {
+   *  keep a new token — or the address chosen alongside — from being. */
+  it("saves a new token and the chosen address despite an invalid port draft", async () => {
     mount()
-    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
-    fireEvent.change(screen.getByLabelText("Port"), {
-      target: { value: "99999" },
-    })
-    api.updateWebServiceConfig.mockClear()
-
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
-    expect(api.updateWebServiceConfig).toHaveBeenCalledTimes(1)
-    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
-      port: 3080,
-      token: expect.stringMatching(/^[0-9a-f]{32}$/),
-      autoStart: false,
-      host: "0.0.0.0",
-    })
-  })
-
-  it("saves the auto-start switch at once despite an invalid port draft", async () => {
-    mount()
-    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
-    fireEvent.change(screen.getByLabelText("Port"), {
-      target: { value: "" },
-    })
-    api.updateWebServiceConfig.mockClear()
-
-    fireEvent.click(switchNamed("Start with Codeg"))
-    expect(api.updateWebServiceConfig).toHaveBeenCalledTimes(1)
-    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
-      port: 3080,
-      token: "secret",
-      autoStart: true,
-      host: "0.0.0.0",
-    })
-  })
-
-  /** Only the invalid port stays behind: the address chosen alongside is
-   *  saved with the switch, or Codeg would start on the old one. */
-  it("saves the chosen address with the switch despite an invalid port draft", async () => {
-    mount()
-    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    await directKnown()
+    expand("Direct access settings")
     fireEvent.change(screen.getByLabelText("Port"), {
       target: { value: "" },
     })
@@ -512,18 +659,19 @@ describe("RemoteAccessSettings — direct access", () => {
     )
     api.updateWebServiceConfig.mockClear()
 
-    fireEvent.click(switchNamed("Start with Codeg"))
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
+    expect(api.updateWebServiceConfig).toHaveBeenCalledTimes(1)
     expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
       port: 3080,
-      token: "secret",
-      autoStart: true,
+      token: expect.stringMatching(/^[0-9a-f]{32}$/),
       host: "127.0.0.1",
     })
   })
 
   it("saves an edit still waiting for its save when the page goes", async () => {
     const view = mount()
-    await waitFor(() => expect(switchNamed("Direct access")).not.toBeDisabled())
+    await directKnown()
+    expand("Direct access settings")
     api.updateWebServiceConfig.mockClear()
 
     fireEvent.change(screen.getByLabelText("Port"), {
@@ -531,15 +679,23 @@ describe("RemoteAccessSettings — direct access", () => {
     })
     expect(api.updateWebServiceConfig).not.toHaveBeenCalled()
     view.unmount()
-    expect(api.updateWebServiceConfig).toHaveBeenCalledWith(
-      expect.objectContaining({ port: 4100 })
-    )
+    expect(api.updateWebServiceConfig).toHaveBeenCalledWith({
+      port: 4100,
+      token: "secret",
+      host: "0.0.0.0",
+    })
   })
 
   it("asks before a new token replaces the old one, then restarts with it", async () => {
     api.getWebServerStatus.mockResolvedValue(info())
     mount()
-    await waitFor(() => expect(switchNamed("Direct access")).toBeChecked())
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Direct access" })
+      ).toBeChecked()
+    )
+    expand("Direct access settings")
+    expect(screen.getByLabelText("Port")).toBeDisabled()
 
     fireEvent.click(screen.getByRole("button", { name: "Regenerate" }))
     const dialog = await screen.findByRole("alertdialog")
@@ -564,17 +720,18 @@ describe("RemoteAccessSettings — where it runs", () => {
     api.getWebServerStatus.mockResolvedValue(info())
     mount()
 
-    expect(await screen.findByText("0.0.0.0:3080")).toBeInTheDocument()
+    expect(await screen.findByText("192.168.1.10:3080")).toBeInTheDocument()
     expect(screen.getByText("You're using it right now")).toBeInTheDocument()
     expect(
       screen.queryByRole("switch", { name: "Direct access" })
     ).not.toBeInTheDocument()
+    expect(statusCard()).toHaveTextContent("2 devices in use")
+
+    expand("Direct access settings")
+    expect(screen.getByText("0.0.0.0:3080")).toBeInTheDocument()
     expect(
-      screen.queryByRole("button", { name: "Regenerate token" })
+      screen.queryByRole("button", { name: "Regenerate" })
     ).not.toBeInTheDocument()
-    expect(
-      screen.getByText("Reachable through 1 channel · 2 devices online")
-    ).toBeInTheDocument()
     expect(api.getWebServiceConfig).not.toHaveBeenCalled()
   })
 
@@ -585,9 +742,11 @@ describe("RemoteAccessSettings — where it runs", () => {
     delete withoutToken.token
     api.getWebServerStatus.mockResolvedValue(withoutToken as WebServerInfo)
     mount()
+    await screen.findByText("192.168.1.10:3080")
+    expand("Direct access settings")
 
     expect(
-      await screen.findByText("View the access token on this computer")
+      screen.getByText("View the access token on this computer")
     ).toBeInTheDocument()
     expect(screen.queryByLabelText("Access token")).not.toBeInTheDocument()
   })

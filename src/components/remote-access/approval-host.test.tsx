@@ -40,6 +40,10 @@ vi.mock("@/lib/relay/embedded", () => ({
 vi.mock("next/navigation", () => ({ usePathname: () => runtime.pathname }))
 
 import { RemoteAccessApprovalHost, showsApprovals } from "./approval-host"
+import {
+  resetAnsweredApprovals,
+  useInlineApprovalSurface,
+} from "./approval-queue"
 import enMessages from "@/i18n/messages/en.json"
 
 function approval(
@@ -67,6 +71,12 @@ function mount() {
   )
 }
 
+/** Stands for the "Add device" dialog answering requests itself. */
+function InlineSurface({ active }: { active: boolean }) {
+  useInlineApprovalSurface(active)
+  return null
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   handlers.clear()
@@ -75,6 +85,7 @@ beforeEach(() => {
   runtime.embedded = false
   runtime.pathname = "/workspace"
   localStorage.clear()
+  resetAnsweredApprovals()
   relayApi.listRelayApprovals.mockResolvedValue([])
   relayApi.decideRelayApproval.mockResolvedValue(undefined)
 })
@@ -94,13 +105,32 @@ describe("RemoteAccessApprovalHost", () => {
   it("shows the verification code of a waiting request", async () => {
     relayApi.listRelayApprovals.mockResolvedValue([approval("a")])
     mount()
-    expect(
-      await screen.findByText("A new device wants access")
-    ).toBeInTheDocument()
+    expect(await screen.findByText("Add this device?")).toBeInTheDocument()
     expect(screen.getByTestId("relay-approval-sas")).toHaveTextContent(
       "482 913"
     )
     expect(screen.getByText("Phone a")).toBeInTheDocument()
+    expect(screen.getByText("Via SpaceRing")).toBeInTheDocument()
+    expect(screen.getByText(/Denied automatically in/)).toBeInTheDocument()
+  })
+
+  /** The "Add device" dialog answers inline while open on its relay tab:
+   *  this window's global dialog stays away meanwhile. */
+  it("stays away while an inline surface answers, and comes back after", async () => {
+    relayApi.listRelayApprovals.mockResolvedValue([approval("a")])
+    const tree = (active: boolean) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <InlineSurface active={active} />
+        <RemoteAccessApprovalHost />
+      </NextIntlClientProvider>
+    )
+    const view = render(tree(true))
+    await waitFor(() => expect(relayApi.listRelayApprovals).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByText("Phone a")).toBeNull()
+
+    view.rerender(tree(false))
+    expect(await screen.findByText("Phone a")).toBeInTheDocument()
   })
 
   it("answers the oldest request first, then shows the next", async () => {
@@ -123,7 +153,7 @@ describe("RemoteAccessApprovalHost", () => {
       expect(relayApi.decideRelayApproval).toHaveBeenCalledWith("b", false)
     )
     await waitFor(() =>
-      expect(screen.queryByText("A new device wants access")).toBeNull()
+      expect(screen.queryByText("Add this device?")).toBeNull()
     )
   })
 

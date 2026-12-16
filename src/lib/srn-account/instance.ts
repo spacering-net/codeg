@@ -1,7 +1,7 @@
 /**
  * This Codeg's own SpaceRing account — the desktop app's, or a
- * codeg-server's — as Settings → SpaceRing account and the relay settings
- * use it. Not Codeg Web's per-browser sign-in (`./web-source.ts`).
+ * codeg-server's — as the account card in Settings → System and the relay
+ * settings use it. Not Codeg Web's per-browser sign-in (`./web-source.ts`).
  *
  * How a sign-in comes back depends on where this page runs:
  *
@@ -31,8 +31,9 @@ import type { SrnAccountState } from "./types"
 
 export type InstanceSignInWay = "desktop" | "browser" | "elsewhere"
 
-/** Where the page that links back after a web sign-in lives. */
-export const SRN_ACCOUNT_SETTINGS_PATH = "/settings/account"
+/** Where the page that links back after a web sign-in lives: the account
+ *  card heads Settings → System. */
+export const SRN_ACCOUNT_SETTINGS_PATH = "/settings/system"
 
 export function instanceSignInWay(): InstanceSignInWay {
   if (isRelayEmbedded()) return "elsewhere"

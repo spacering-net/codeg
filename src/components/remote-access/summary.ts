@@ -11,7 +11,7 @@ export type DirectAccessState =
   | { kind: "off" }
   | { kind: "running"; bindHost: string; port: number }
   /** Meant to be on but not listening: a start from here failed, or
-   *  auto-start found its port taken. */
+   *  it was left on and the start at launch found its port taken. */
   | { kind: "problem"; reason: "port_in_use" | "start_failed"; port: number }
 
 /** Why relay access needs attention. */

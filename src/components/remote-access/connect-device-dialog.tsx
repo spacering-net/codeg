@@ -1,8 +1,8 @@
 "use client"
 
 /**
- * "Connect a device": how a phone or another computer gets in, by either
- * method. Opened from the status bar and from Settings → Remote access.
+ * "Add device": how a phone or another computer gets in, by either method.
+ * Opened from the status bar and from Settings → Remote access.
  *
  * - Any network (relay): keeps pairing open while the dialog is open and
  *   shows the armed secret's link as a QR code. Each dialog holds pairing
@@ -12,6 +12,10 @@
  *   minutes; the backend arms a fresh one after a scan or on expiry (and
  *   announces it), which replaces the code here. If none comes, the expired
  *   code offers to make a new one.
+ *
+ *   The scanned device's approval is answered right here: while this tab is
+ *   open, a request turns the dialog into the verification step (and the
+ *   global approval dialog of this window stays away), then into "added".
  * - Direct access: the address as a QR code, and the access token every
  *   direct-access browser shares.
  *
@@ -19,19 +23,29 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import {
   Check,
   Copy,
   Info,
-  RadioTower,
+  KeyRound,
   RefreshCw,
-  Settings2,
   TriangleAlert,
   Wifi,
 } from "lucide-react"
 import { QRCodeSVG } from "qrcode.react"
 
+import { SrnRingIcon } from "@/components/srn-ring-icon"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -40,26 +54,51 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useCopiedFlag } from "@/hooks/use-copied-flag"
-import { getWebServerStatus, type WebServerInfo } from "@/lib/api"
-import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import {
-  cancelRelayPairing,
-  setRelayEnabled,
-  startRelayPairing,
-} from "@/lib/remote-access/api"
+  getWebServerStatus,
+  getWebServiceConfig,
+  startWebServer,
+  type WebServerInfo,
+} from "@/lib/api"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
+import { cancelRelayPairing, startRelayPairing } from "@/lib/remote-access/api"
 import { sharedTokenOf } from "@/lib/remote-access/direct-token"
 import { ensureDeviceToken } from "@/lib/transport/web-auth"
-import type { RelayPairing, RelayStatus } from "@/lib/remote-access/types"
+import type {
+  RelayApprovalRequest,
+  RelayPairing,
+  RelayStatus,
+} from "@/lib/remote-access/types"
 import {
   toLocalDeadline,
   useRelayStatus,
 } from "@/lib/remote-access/use-remote-access"
 import { isDesktop } from "@/lib/transport"
 import { copyTextToClipboard, cn } from "@/lib/utils"
+import { asWebServiceHost, isLoopbackHost } from "@/lib/web-service/hosts"
+import { useWebServerStartErrorMessage } from "@/lib/web-service/start-error"
 import { useLocalWebServerStatus } from "@/lib/web-service/use-local-web-server-status"
 
+import {
+  ApprovalFooter,
+  ApprovalHeader,
+  ApprovalNotices,
+  ApprovalPane,
+  DEVICE_DIALOG_CLASS,
+  DevicePane,
+  DialogFooterBar,
+  useApprovalDecision,
+} from "./approval-dialog"
+import { useApprovalQueue, useInlineApprovalSurface } from "./approval-queue"
 import {
   formatCountdown,
   openRemoteAccessSettings,
@@ -69,7 +108,11 @@ import { isLoopbackAddress } from "./summary"
 
 export type ConnectDeviceTab = "relay" | "direct"
 
-const QR_SIZE = 184
+/** The QR code inside its 196px frame (10px padding). */
+const QR_SIZE = 176
+
+/** The port direct access starts on when none was saved. */
+const DEFAULT_DIRECT_PORT = 3080
 
 /** A relay that can open a pairing link: online and serving the Shell. */
 export function canPairThroughRelay(
@@ -79,97 +122,137 @@ export function canPairThroughRelay(
   return status.links.some((l) => l.enabled && l.state === "online" && l.shell)
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({
+  text,
+  label,
+  icon,
+}: {
+  text: string
+  label: string
+  icon?: ReactNode
+}) {
   const t = useTranslations("RemoteAccess.connect")
   const [copied, markCopied] = useCopiedFlag()
   return (
     <Button
       type="button"
-      size="xs"
+      size="sm"
       variant="outline"
       onClick={async () => {
         if (await copyTextToClipboard(text)) markCopied()
       }}
     >
-      {copied ? <Check className="text-green-500" /> : <Copy />}
+      {copied ? (
+        <Check className="text-emerald-600 dark:text-emerald-400" />
+      ) : (
+        (icon ?? <Copy />)
+      )}
       {copied ? t("copied") : label}
     </Button>
   )
 }
 
-function QrCode({ value, children }: { value: string; children?: ReactNode }) {
+/** The 196px white frame the QR code sits in. */
+function QrFrame({ children }: { children?: ReactNode }) {
   return (
-    <div className="relative shrink-0 self-center rounded-lg bg-white p-3">
-      <QRCodeSVG value={value} size={QR_SIZE} marginSize={0} />
+    <div className="relative size-[196px] rounded-[14px] bg-white p-2.5 ring-1 ring-border">
       {children}
     </div>
   )
 }
 
-/** Picks one of a few short options (relays, addresses) with small chips. */
-function ChoiceChips({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string
-  options: { value: string; label: string }[]
-  value: string
-  onChange: (value: string) => void
-}) {
+function QrCode({ value, children }: { value: string; children?: ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          aria-pressed={option.value === value}
-          onClick={() => onChange(option.value)}
-          className={cn(
-            "max-w-full truncate rounded-full border px-2 py-0.5 text-xs transition-colors",
-            option.value === value
-              ? "border-foreground/40 bg-muted text-foreground"
-              : "border-border text-muted-foreground hover:text-foreground"
-          )}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
+    <QrFrame>
+      <QRCodeSVG
+        value={value}
+        size={QR_SIZE}
+        marginSize={0}
+        className="block size-full"
+      />
+      {children}
+    </QrFrame>
   )
 }
 
-function Steps({ steps }: { steps: ReactNode[] }) {
+/** Stands where the QR code will be, while it is being made. */
+function QrPlaceholder() {
+  return <div className="size-[196px] animate-pulse rounded-[14px] bg-muted" />
+}
+
+interface Step {
+  title: ReactNode
+  detail: ReactNode
+}
+
+/**
+ * Three numbered steps beside the QR code, the first at its top edge and the
+ * last at its bottom edge, joined by a line. `current` is the step under
+ * way (-1 for none): the ones before it show as done.
+ */
+function Stepper({ steps, current }: { steps: Step[]; current: number }) {
   return (
-    <ol className="grid list-decimal gap-1 ps-4 text-sm marker:text-muted-foreground">
-      {steps.map((step, i) => (
-        <li key={i}>{step}</li>
-      ))}
+    <ol className="flex flex-col sm:h-[196px]">
+      {steps.map((step, i) => {
+        const done = i < current
+        const now = i === current
+        const last = i === steps.length - 1
+        return (
+          <li
+            key={i}
+            aria-current={now ? "step" : undefined}
+            className={cn(
+              "relative flex items-start gap-3",
+              // Every step but the last stretches down to the next one and
+              // carries the line to it, so the last sits on the bottom edge.
+              !last &&
+                "pb-3 before:absolute before:top-[23px] before:bottom-0 before:left-[11px] before:w-px before:bg-border sm:flex-1"
+            )}
+          >
+            <span
+              className={cn(
+                "grid size-[23px] shrink-0 place-items-center rounded-full border bg-background text-[11px] font-semibold text-muted-foreground",
+                now && "border-primary bg-primary text-primary-foreground",
+                done && "border-emerald-500 bg-emerald-500 text-white"
+              )}
+            >
+              {done ? <Check className="size-3" /> : i + 1}
+            </span>
+            <div className="min-w-0">
+              <div className="text-[13px] leading-[23px] font-medium">
+                {step.title}
+              </div>
+              <div className="text-xs leading-normal text-muted-foreground">
+                {step.detail}
+              </div>
+            </div>
+          </li>
+        )
+      })}
     </ol>
   )
 }
 
+/** A method that is off (or cannot be used right now): why, and the way on. */
 function Unavailable({
-  message,
+  icon,
+  title,
   detail,
   children,
 }: {
-  message: string
+  icon?: ReactNode
+  title: string
   detail?: string | null
   children?: ReactNode
 }) {
   return (
-    <div className="grid gap-3 rounded-xl border bg-muted/30 p-4">
-      <div className="flex items-start gap-2 text-sm">
-        <Info className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-        <div className="grid gap-1">
-          <p>{message}</p>
-          {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
-        </div>
+    <div className="flex flex-wrap items-center gap-3 rounded-[10px] bg-muted p-3.5 text-xs text-muted-foreground">
+      <span className="shrink-0 [&_svg]:size-[18px]">{icon ?? <Info />}</span>
+      <div className="grid min-w-0 flex-1 gap-0.5">
+        <p className="text-[13px] font-semibold text-foreground">{title}</p>
+        {detail && <p>{detail}</p>}
       </div>
-      {children && <div className="flex flex-wrap gap-2">{children}</div>}
+      {children && <div className="flex shrink-0 gap-2">{children}</div>}
     </div>
   )
 }
@@ -183,14 +266,15 @@ function SettingsButton() {
       variant="outline"
       onClick={openRemoteAccessSettings}
     >
-      <Settings2 />
       {t("openSettings")}
     </Button>
   )
 }
 
 const codeChunk = (chunks: ReactNode) => (
-  <code className="text-xs break-all">{chunks}</code>
+  <code className="font-mono text-[11.5px] break-all text-foreground">
+    {chunks}
+  </code>
 )
 
 /** The host part of a link, for naming the relay it opens through. */
@@ -199,6 +283,39 @@ function linkHost(link: string): string {
     return new URL(link).host
   } catch {
     return link
+  }
+}
+
+function originOf(link: string): string {
+  try {
+    return new URL(link).origin
+  } catch {
+    return link
+  }
+}
+
+/**
+ * What to call the relay a link opens through: "SpaceRing · <region>" for
+ * the hosted relay, a self-hosted relay's own name, else `fallback`.
+ */
+function useRelayLabel(status: RelayStatus | null | undefined) {
+  const tr = useTranslations("RemoteAccess")
+  const locale = useLocale()
+  return (relayId: string | null, link: string, fallback: string): string => {
+    const links = status?.links ?? []
+    const origin = originOf(link)
+    const found = relayId
+      ? links.find((l) => l.id === relayId)
+      : links.find((l) => l.url !== null && originOf(l.url) === origin)
+    if (found?.kind === "srn") {
+      const regions = status?.srnRegion
+      const region = regions?.regions.find((r) => r.id === regions.selected)
+      const regionName = region
+        ? region.names[locale]?.trim() || region.name
+        : null
+      return regionName ? `${tr("spaceRing")} · ${regionName}` : tr("spaceRing")
+    }
+    return found?.name || fallback
   }
 }
 
@@ -232,14 +349,12 @@ function replaces(next: RelayPairing, shown: Shown | null): boolean {
   )
 }
 
-function RelayTab({
-  status,
-  onEnable,
-}: {
-  status: RelayStatus | null | undefined
-  onEnable: () => void
-}) {
+/** The Select value standing for the QR code's own link. */
+const PRIMARY_LINK = "primary"
+
+function RelayTab({ status }: { status: RelayStatus | null | undefined }) {
   const t = useTranslations("RemoteAccess.connect")
+  const relayLabel = useRelayLabel(status)
   const canPair = canPairThroughRelay(status)
   const [holder] = useState(newPairingHolder)
   const [shown, setShown] = useState<Shown | null>(null)
@@ -282,9 +397,9 @@ function RelayTab({
             const detail = extractAppCommandError(e)?.detail?.trim()
             setError(
               detail === "relay_off"
-                ? t("relayOff")
+                ? t("relayOffTitle")
                 : detail === "no_online_relay"
-                  ? t("relayNoneOnline")
+                  ? t("relayNoneOnlineTitle")
                   : toErrorMessage(e)
             )
           }
@@ -337,7 +452,10 @@ function RelayTab({
 
   const pairing = shown?.pairing ?? null
   const secondsLeft = useSecondsLeft(shown?.deadline ?? null)
-  const expired = pairing !== null && secondsLeft === 0
+  // Relays are on, but the one the code opens through dropped: the code is
+  // dead until one is back (which arms a new one).
+  const disconnected = !canPair && pairing !== null && status?.enabled === true
+  const expired = pairing !== null && (secondsLeft === 0 || disconnected)
 
   const regenerate = async () => {
     setBusy(true)
@@ -347,22 +465,39 @@ function RelayTab({
     setBusy(false)
   }
 
+  const steps: Step[] = [
+    { title: t("relaySteps.scan.title"), detail: t("relaySteps.scan.detail") },
+    {
+      title: t("relaySteps.verify.title"),
+      detail: t("relaySteps.verify.detail"),
+    },
+    { title: t("relaySteps.done.title"), detail: t("relaySteps.done.detail") },
+  ]
+
   if (status === undefined) {
-    return <p className="text-sm text-muted-foreground">{t("loading")}</p>
-  }
-  if (!canPair) {
-    const on = status?.enabled === true
-    let detail: string | null = null
-    if (status === null) detail = t("relayUnavailable")
-    else if (on) detail = t("relayNoneOnline")
     return (
-      <Unavailable message={t("relayOff")} detail={detail}>
-        {status && !on && (
-          <Button type="button" size="sm" onClick={onEnable}>
-            <RadioTower />
-            {t("enableRelay")}
-          </Button>
-        )}
+      <>
+        <DevicePane left={<QrPlaceholder />}>
+          <Stepper steps={steps} current={0} />
+        </DevicePane>
+        <DialogFooterBar>
+          <span className="text-xs text-muted-foreground">{t("loading")}</span>
+        </DialogFooterBar>
+      </>
+    )
+  }
+  if (!canPair && !disconnected) {
+    let title = t("relayOffTitle")
+    let detail: string | null = t("relayOffDetail")
+    if (status === null) {
+      title = t("relayUnavailable")
+      detail = null
+    } else if (status.enabled) {
+      title = t("relayNoneOnlineTitle")
+      detail = t("relayNoneOnlineDetail")
+    }
+    return (
+      <Unavailable icon={<SrnRingIcon />} title={title} detail={detail}>
         <SettingsButton />
       </Unavailable>
     )
@@ -370,7 +505,7 @@ function RelayTab({
 
   if (!pairing) {
     return error ? (
-      <Unavailable message={t("pairingFailed", { message: error })}>
+      <Unavailable title={t("pairingFailed", { message: error })}>
         <Button
           type="button"
           size="sm"
@@ -382,72 +517,120 @@ function RelayTab({
         </Button>
       </Unavailable>
     ) : (
-      <p className="text-sm text-muted-foreground">{t("generating")}</p>
+      <>
+        <DevicePane left={<QrPlaceholder />}>
+          <Stepper steps={steps} current={0} />
+        </DevicePane>
+        <DialogFooterBar>
+          <span className="text-xs text-muted-foreground">
+            {t("generating")}
+          </span>
+        </DialogFooterBar>
+      </>
     )
   }
 
   const alternatives = pairing.alternatives
   const chosen = alternatives.find((a) => a.relayId === via)
   const link = chosen?.url ?? pairing.link
+  const primaryLabel = relayLabel(null, pairing.link, linkHost(pairing.link))
+  const chosenLabel = chosen
+    ? relayLabel(chosen.relayId, chosen.url, chosen.relayName)
+    : primaryLabel
+
+  let footStatus: ReactNode
+  if (error) {
+    footStatus = (
+      <span role="alert" className="min-w-0 text-xs text-destructive">
+        {t("pairingFailed", { message: error })}
+      </span>
+    )
+  } else if (disconnected) {
+    footStatus = (
+      <span className="text-xs text-amber-700 dark:text-amber-400">
+        {t("disconnected")}
+      </span>
+    )
+  } else if (expired) {
+    footStatus = (
+      <span className="text-xs text-amber-700 dark:text-amber-400">
+        {t("expired")}
+      </span>
+    )
+  } else {
+    footStatus = (
+      <>
+        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="size-1.5 animate-pulse rounded-full bg-sky-500" />
+          {t("waiting")}
+        </span>
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {t("renewsIn", { time: formatCountdown(secondsLeft) })}
+        </span>
+      </>
+    )
+  }
 
   return (
-    <div className="flex flex-col gap-4 sm:flex-row">
-      <QrCode value={link}>
-        {expired && (
-          <div className="absolute inset-0 grid place-items-center rounded-lg bg-background/90 p-2 text-center">
-            <div className="grid justify-items-center gap-2 text-sm">
-              <span>{t("expired")}</span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void regenerate()}
+    <>
+      <DevicePane
+        left={
+          <QrCode value={link}>
+            {expired && (
+              <div className="absolute inset-0 grid content-center justify-items-center gap-2 rounded-[14px] bg-white/95 p-3 text-center text-xs text-neutral-900">
+                <span>{t("expired")}</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="border-neutral-200 bg-white text-neutral-900 hover:bg-neutral-100 hover:text-neutral-900 dark:border-neutral-200 dark:bg-white dark:hover:bg-neutral-100"
+                  disabled={busy || disconnected}
+                  onClick={() => void regenerate()}
+                >
+                  <RefreshCw />
+                  {t("regenerate")}
+                </Button>
+              </div>
+            )}
+          </QrCode>
+        }
+      >
+        <Stepper steps={steps} current={0} />
+      </DevicePane>
+      <DialogFooterBar>
+        {footStatus}
+        <span className="grow" />
+        {!disconnected && (
+          <>
+            {alternatives.length > 0 && (
+              <Select
+                value={chosen ? chosen.relayId : PRIMARY_LINK}
+                onValueChange={(value) =>
+                  setVia(value === PRIMARY_LINK ? "" : value)
+                }
               >
-                <RefreshCw />
-                {t("regenerate")}
-              </Button>
-            </div>
-          </div>
+                <SelectTrigger
+                  size="sm"
+                  aria-label={t("relayChooser")}
+                  className="max-w-[220px] text-xs"
+                >
+                  <SelectValue>{t("via", { relay: chosenLabel })}</SelectValue>
+                </SelectTrigger>
+                <SelectContent position="popper" align="end">
+                  <SelectItem value={PRIMARY_LINK}>{primaryLabel}</SelectItem>
+                  {alternatives.map((a) => (
+                    <SelectItem key={a.relayId} value={a.relayId}>
+                      {relayLabel(a.relayId, a.url, a.relayName)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+            <CopyButton text={link} label={t("copyLink")} />
+          </>
         )}
-      </QrCode>
-      <div className="grid min-w-0 flex-1 content-start gap-3">
-        <Steps
-          steps={[
-            t("relaySteps.scan"),
-            t("relaySteps.approve"),
-            t("relaySteps.done"),
-          ]}
-        />
-        <p className="text-xs text-muted-foreground" aria-live="polite">
-          {expired
-            ? t("expired")
-            : t("expiresIn", { time: formatCountdown(secondsLeft) })}
-        </p>
-        {error && (
-          <p role="alert" className="text-xs text-destructive">
-            {t("pairingFailed", { message: error })}
-          </p>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <CopyButton text={link} label={t("copyLink")} />
-        </div>
-        {alternatives.length > 0 && (
-          <ChoiceChips
-            label={t("openVia")}
-            value={chosen ? chosen.relayId : ""}
-            onChange={setVia}
-            options={[
-              { value: "", label: linkHost(pairing.link) },
-              ...alternatives.map((a) => ({
-                value: a.relayId,
-                label: a.relayName,
-              })),
-            ]}
-          />
-        )}
-      </div>
-    </div>
+      </DialogFooterBar>
+    </>
   )
 }
 
@@ -455,9 +638,7 @@ function RelayTab({
 type MaybeInfo = WebServerInfo | null | undefined
 
 /** Direct access's addresses and token, as this window can know them. */
-function useDirectInfo(server: boolean): MaybeInfo {
-  // The desktop follows its own web service live.
-  const { status } = useLocalWebServerStatus()
+function useDirectInfo(server: boolean, desktopStatus: MaybeInfo): MaybeInfo {
   // A browser on codeg-server: the server is what it is talking to.
   const [serverInfo, setServerInfo] = useState<MaybeInfo>(undefined)
   useEffect(() => {
@@ -477,24 +658,127 @@ function useDirectInfo(server: boolean): MaybeInfo {
       alive = false
     }
   }, [server])
-  return server ? serverInfo : status
+  // The desktop follows its own web service live.
+  return server ? serverInfo : desktopStatus
 }
 
-function DirectTab({ server }: { server: boolean }) {
+type LocalWebServer = ReturnType<typeof useLocalWebServerStatus>
+
+interface StartTarget {
+  host: string
+  port: number
+}
+
+/** Direct access is off on this desktop: turn it on, asking first when it
+ *  would listen on every interface (as the status bar does). */
+function DirectOff({ web }: { web: LocalWebServer }) {
   const t = useTranslations("RemoteAccess.connect")
-  const info = useDirectInfo(server)
+  const startErrorMessage = useWebServerStartErrorMessage()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState<StartTarget | null>(null)
+
+  const start = async (target: StartTarget) => {
+    setBusy(true)
+    setError(null)
+    const since = web.mark()
+    try {
+      // Host and port explicit (the ones just confirmed, or loopback); the
+      // token is left to the backend, which uses the saved one.
+      web.applySince(await startWebServer(target), since)
+    } catch (e) {
+      setError(startErrorMessage(e, target.port))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const turnOn = async () => {
+    setBusy(true)
+    setError(null)
+    // Fresh, not what was read before: Settings may have switched the host
+    // since, and a network-wide start must never slip through without its
+    // confirmation.
+    let target: StartTarget
+    try {
+      const saved = await getWebServiceConfig()
+      target = {
+        host: asWebServiceHost(saved.host),
+        port: saved.port ?? DEFAULT_DIRECT_PORT,
+      }
+    } catch (e) {
+      setError(startErrorMessage(e, DEFAULT_DIRECT_PORT))
+      setBusy(false)
+      return
+    }
+    setBusy(false)
+    if (isLoopbackHost(target.host)) void start(target)
+    else setPending(target)
+  }
+
+  return (
+    <>
+      <Unavailable
+        icon={<Wifi />}
+        title={t("directOffTitle")}
+        detail={t("directOffDetail")}
+      >
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy}
+          onClick={() => void turnOn()}
+        >
+          {t("turnOn")}
+        </Button>
+      </Unavailable>
+      {error && (
+        <p role="alert" className="text-xs break-words text-destructive">
+          {error}
+        </p>
+      )}
+      <AlertDialog
+        open={pending !== null}
+        onOpenChange={(next) => {
+          if (!next) setPending(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("confirmStartTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("confirmStartDescription", {
+                address: pending ? `${pending.host}:${pending.port}` : "",
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const target = pending
+                setPending(null)
+                if (target) void start(target)
+              }}
+            >
+              {t("turnOn")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}
+
+function DirectTab({ server, web }: { server: boolean; web: LocalWebServer }) {
+  const t = useTranslations("RemoteAccess.connect")
+  const info = useDirectInfo(server, web.status)
   const [picked, setPicked] = useState("")
 
   if (!server && info === undefined) {
     return <p className="text-sm text-muted-foreground">{t("loading")}</p>
   }
-  if (!server && !info) {
-    return (
-      <Unavailable message={t("directOff")}>
-        <SettingsButton />
-      </Unavailable>
-    )
-  }
+  if (!server && !info) return <DirectOff web={web} />
 
   // On codeg-server, the address this browser opened comes first: the
   // server's own view of its interfaces may be a container's.
@@ -515,105 +799,239 @@ function DirectTab({ server }: { server: boolean }) {
   const tokenHidden = Boolean(info) && !token
 
   return (
-    <div className="flex flex-col gap-4 sm:flex-row">
-      {address && <QrCode value={address} />}
-      <div className="grid min-w-0 flex-1 content-start gap-3">
-        {loopbackOnly && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2 text-xs">
-            <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-            <span>{t("directLoopback", { address })}</span>
-          </div>
-        )}
-        <Steps
+    <>
+      {loopbackOnly && (
+        <div className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+          <span>{t("directLoopback", { address })}</span>
+        </div>
+      )}
+      <DevicePane
+        left={address ? <QrCode value={address} /> : <QrPlaceholder />}
+      >
+        <Stepper
+          current={-1}
           steps={[
-            server ? t("directSteps.networkServer") : t("directSteps.network"),
-            t.rich("directSteps.open", { address, code: codeChunk }),
-            t("directSteps.token"),
+            {
+              title: t("directSteps.network.title"),
+              detail: t("directSteps.network.detail"),
+            },
+            {
+              title: t("directSteps.open.title"),
+              detail: t.rich("directSteps.open.detail", {
+                address: linkHost(address),
+                code: codeChunk,
+              }),
+            },
+            {
+              title: t("directSteps.token.title"),
+              detail: t("directSteps.token.detail"),
+            },
           ]}
         />
+      </DevicePane>
+      <DialogFooterBar>
         {choices.length > 1 && (
-          <ChoiceChips
-            label={t("address")}
-            value={address}
-            onChange={setPicked}
-            options={choices.map((a) => ({ value: a, label: linkHost(a) }))}
-          />
+          <>
+            <span className="text-xs text-muted-foreground">
+              {t("address")}
+            </span>
+            <Select value={address} onValueChange={setPicked}>
+              <SelectTrigger
+                size="sm"
+                aria-label={t("address")}
+                className="w-[200px] font-mono text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper" align="start">
+                {choices.map((a) => (
+                  <SelectItem key={a} value={a} className="font-mono text-xs">
+                    {linkHost(a)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </>
         )}
-        <div className="flex flex-wrap gap-2">
-          {address && <CopyButton text={address} label={t("copyAddress")} />}
-          {token && <CopyButton text={token} label={t("copyToken")} />}
-        </div>
+        <span className="grow" />
+        {address && <CopyButton text={address} label={t("copyAddress")} />}
+        {token && (
+          <CopyButton text={token} label={t("copyToken")} icon={<KeyRound />} />
+        )}
         {tokenHidden && (
-          <p className="text-xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {t("tokenOnComputer")}
-          </p>
+          </span>
         )}
-        <p className="text-xs text-muted-foreground">{t("directNote")}</p>
-      </div>
-    </div>
+      </DialogFooterBar>
+    </>
   )
 }
 
-function ConnectDeviceBody({ defaultTab }: { defaultTab?: ConnectDeviceTab }) {
+/** A scanned device's request, answered inside this dialog. */
+function InlineApproval({
+  request,
+  queued,
+  onDecided,
+  onManageDevices,
+}: {
+  request: RelayApprovalRequest
+  queued: number
+  onDecided: (id: string, allowed: boolean) => void
+  onManageDevices: () => void
+}) {
+  const { busy, error, decide } = useApprovalDecision(request, onDecided)
+  return (
+    <>
+      <ApprovalHeader />
+      <ApprovalPane request={request} />
+      <ApprovalNotices request={request} error={error} />
+      <ApprovalFooter
+        request={request}
+        queued={queued}
+        busy={busy}
+        onDecide={(allow) => void decide(allow)}
+        onManageDevices={onManageDevices}
+      />
+    </>
+  )
+}
+
+function Added({
+  device,
+  onAgain,
+  onClose,
+}: {
+  device: string
+  onAgain: () => void
+  onClose: () => void
+}) {
+  const t = useTranslations("RemoteAccess.connect")
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>{t("addedTitle", { device })}</DialogTitle>
+        <DialogDescription className="text-[13px]">
+          {t("addedDescription")}
+        </DialogDescription>
+      </DialogHeader>
+      <div className="grid justify-items-center pt-2 pb-1">
+        <span className="grid size-14 place-items-center rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+          <Check className="size-6" />
+        </span>
+      </div>
+      <DialogFooterBar>
+        <span className="grow" />
+        <Button type="button" variant="outline" onClick={onAgain}>
+          {t("addAnother")}
+        </Button>
+        <Button type="button" onClick={onClose}>
+          {t("finish")}
+        </Button>
+      </DialogFooterBar>
+    </>
+  )
+}
+
+function ConnectDeviceBody({
+  defaultTab,
+  onLockChange,
+  onClose,
+}: {
+  defaultTab?: ConnectDeviceTab
+  /** A request is being answered: the dialog cannot be dismissed. */
+  onLockChange: (locked: boolean) => void
+  onClose: () => void
+}) {
   const t = useTranslations("RemoteAccess.connect")
   const [server] = useState(() => !isDesktop())
-  const { status, refresh } = useRelayStatus()
-  const { status: webStatus } = useLocalWebServerStatus()
+  const { status } = useRelayStatus()
+  const web = useLocalWebServerStatus()
   const [chosen, setChosen] = useState<ConnectDeviceTab | null>(
     defaultTab ?? null
   )
-  const [enableError, setEnableError] = useState<string | null>(null)
+  /** The device just allowed here, while "added" shows. */
+  const [added, setAdded] = useState<string | null>(null)
 
   const relayReady = canPairThroughRelay(status)
-  const directReady = server || Boolean(webStatus)
+  const directReady = server || Boolean(web.status)
   // Until a tab is picked, open the one that works (relay first).
   const tab: ConnectDeviceTab =
     chosen ?? (!relayReady && directReady ? "direct" : "relay")
 
-  const enableRelay = async () => {
-    setEnableError(null)
-    try {
-      await setRelayEnabled(true)
-    } catch (e) {
-      setEnableError(toErrorMessage(e))
-    }
-    await refresh()
-  }
+  // On the relay tab, requests are answered here rather than in the global
+  // dialog: it is where the person who just showed the code is looking.
+  const onRelay = tab === "relay"
+  useInlineApprovalSurface(onRelay)
+  const { queue, markAnswered, setAside } = useApprovalQueue()
+  const request = onRelay && added === null ? (queue[0] ?? null) : null
+  const locked = request !== null
 
-  const label = (text: string, ready: boolean) =>
-    ready ? text : `${text} · ${t("tabOff")}`
+  useEffect(() => {
+    onLockChange(locked)
+  }, [locked, onLockChange])
+  useEffect(() => () => onLockChange(false), [onLockChange])
+
+  const overlay = request !== null || added !== null
 
   return (
     <>
-      <DialogHeader>
-        <DialogTitle>{t("title")}</DialogTitle>
-        <DialogDescription>{t("description")}</DialogDescription>
-      </DialogHeader>
+      {request ? (
+        <InlineApproval
+          key={request.id}
+          request={request}
+          queued={queue.length - 1}
+          onDecided={(id, allowed) => {
+            markAnswered(id)
+            if (allowed) setAdded(request.deviceName)
+          }}
+          onManageDevices={() => {
+            // The device list is behind this dialog: set the request aside
+            // and get out of its way.
+            setAside(request.id)
+            onClose()
+          }}
+        />
+      ) : added !== null ? (
+        <Added
+          device={added}
+          onAgain={() => setAdded(null)}
+          onClose={onClose}
+        />
+      ) : (
+        <DialogHeader>
+          <DialogTitle>{t("title")}</DialogTitle>
+          <DialogDescription className="text-[13px]">
+            {t("description")}
+          </DialogDescription>
+        </DialogHeader>
+      )}
+      {/* Kept mounted (only hidden) under a request and "added", so this
+          dialog's hold on pairing carries on, and "Add another" is back on
+          the code at once. */}
       <Tabs
         value={tab}
         onValueChange={(value) => setChosen(value as ConnectDeviceTab)}
+        hidden={overlay}
         className="gap-4"
       >
         <TabsList className="w-full">
-          <TabsTrigger value="relay">
-            <RadioTower />
-            {label(t("tabRelay"), relayReady)}
+          {/* Long labels (some languages) shorten rather than overflow. */}
+          <TabsTrigger value="relay" className="min-w-0">
+            <SrnRingIcon className="size-3.5" />
+            <span className="truncate">{t("tabRelay")}</span>
           </TabsTrigger>
-          <TabsTrigger value="direct">
+          <TabsTrigger value="direct" className="min-w-0">
             <Wifi />
-            {label(t("tabDirect"), directReady)}
+            <span className="truncate">{t("tabDirect")}</span>
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="relay">
-          <RelayTab status={status} onEnable={() => void enableRelay()} />
-          {enableError && (
-            <p role="alert" className="mt-2 text-xs text-destructive">
-              {enableError}
-            </p>
-          )}
+        <TabsContent value="relay" className="flex flex-col gap-4">
+          <RelayTab status={status} />
         </TabsContent>
-        <TabsContent value="direct">
-          <DirectTab server={server} />
+        <TabsContent value="direct" className="flex flex-col gap-4">
+          <DirectTab server={server} web={web} />
         </TabsContent>
       </Tabs>
     </>
@@ -625,12 +1043,39 @@ export function ConnectDeviceDialog(props: {
   onOpenChange: (open: boolean) => void
   defaultTab?: ConnectDeviceTab
 }) {
+  const { open, onOpenChange } = props
+  /** A request is up: only an answer moves on (as in the global dialog). */
+  const [locked, setLocked] = useState(false)
+  const keepOpen = (event: Event) => {
+    if (locked) event.preventDefault()
+  }
+  const close = useCallback(() => onOpenChange(false), [onOpenChange])
+
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className="sm:max-w-xl">
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && locked) return
+        onOpenChange(next)
+      }}
+    >
+      <DialogContent
+        showCloseButton={!locked}
+        closeButtonClassName="top-3.5 right-3.5"
+        onEscapeKeyDown={keepOpen}
+        onPointerDownOutside={keepOpen}
+        onInteractOutside={keepOpen}
+        className={DEVICE_DIALOG_CLASS}
+      >
         {/* Mounted only while open: opening holds pairing open, closing
             lets go of it. */}
-        {props.open && <ConnectDeviceBody defaultTab={props.defaultTab} />}
+        {open && (
+          <ConnectDeviceBody
+            defaultTab={props.defaultTab}
+            onLockChange={setLocked}
+            onClose={close}
+          />
+        )}
       </DialogContent>
     </Dialog>
   )

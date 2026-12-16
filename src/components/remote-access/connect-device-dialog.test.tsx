@@ -1,40 +1,59 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { WebServerInfo } from "@/lib/api"
+import type { WebServerInfo, WebServiceConfig } from "@/lib/api"
 import type {
+  RelayApprovalRequest,
   RelayLinkStatus,
   RelayPairing,
   RelayStatus,
 } from "@/lib/remote-access/types"
-import { srnRegionStatus } from "@/lib/remote-access/testing"
+import { srnRegion, srnRegionStatus } from "@/lib/remote-access/testing"
 
 const relayApi = vi.hoisted(() => ({
   getRelayStatus: vi.fn<() => Promise<RelayStatus>>(),
   startRelayPairing: vi.fn<(holder: string) => Promise<RelayPairing>>(),
   cancelRelayPairing: vi.fn<(holder: string) => Promise<void>>(),
-  setRelayEnabled: vi.fn<(enabled: boolean) => Promise<RelayStatus>>(),
   listRelayDevices: vi.fn(async () => []),
-  listRelayApprovals: vi.fn(async () => []),
+  listRelayApprovals: vi.fn<() => Promise<RelayApprovalRequest[]>>(),
+  decideRelayApproval: vi.fn<(id: string, allow: boolean) => Promise<void>>(),
   getDirectAccessClients: vi.fn(async () => ({ online: 0 })),
 }))
 vi.mock("@/lib/remote-access/api", () => relayApi)
 
 const api = vi.hoisted(() => ({
   getWebServerStatus: vi.fn<() => Promise<WebServerInfo | null>>(),
+  getWebServiceConfig: vi.fn<() => Promise<WebServiceConfig>>(),
+  startWebServer: vi.fn<(p?: unknown) => Promise<WebServerInfo>>(),
   openSettingsWindow: vi.fn(async () => {}),
 }))
 vi.mock("@/lib/api", () => ({
   ...api,
   WEB_SERVICE_STATUS_CHANGED_EVENT: "web-service://status-changed",
+  WEB_SERVICE_HOSTS: ["0.0.0.0", "127.0.0.1"],
+  DEFAULT_WEB_SERVICE_HOST: "0.0.0.0",
 }))
 
-const handlers = new Map<string, (payload: unknown) => void>()
+/** Every subscriber of each event (several hooks follow the same one). */
+const handlers = new Map<string, Set<(payload: unknown) => void>>()
+function emit(event: string, payload: unknown = null) {
+  for (const handler of handlers.get(event) ?? []) handler(payload)
+}
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn((event: string, handler: (payload: unknown) => void) => {
-    handlers.set(event, handler)
-    return Promise.resolve(() => {})
+    const set = handlers.get(event) ?? new Set()
+    set.add(handler)
+    handlers.set(event, set)
+    return Promise.resolve(() => set.delete(handler))
   }),
   onTransportReconnect: () => null,
 }))
@@ -44,6 +63,7 @@ vi.mock("@/lib/transport", () => ({
   isRemoteDesktopMode: () => false,
 }))
 vi.mock("@/lib/relay/embedded", () => ({ isRelayEmbedded: () => false }))
+vi.mock("next/navigation", () => ({ usePathname: () => "/workspace" }))
 // The code itself is the library's business; what it encodes is ours.
 vi.mock("qrcode.react", () => ({
   QRCodeSVG: ({ value }: { value: string }) => (
@@ -52,6 +72,8 @@ vi.mock("qrcode.react", () => ({
 }))
 
 import { ConnectDeviceDialog } from "./connect-device-dialog"
+import { RemoteAccessApprovalHost } from "./approval-host"
+import { resetAnsweredApprovals } from "./approval-queue"
 import enMessages from "@/i18n/messages/en.json"
 
 const LINK = "https://relay.spacering.net/#pair=one"
@@ -98,20 +120,34 @@ function pairing(overrides: Partial<RelayPairing> = {}): RelayPairing {
   }
 }
 
-function mount(open = true) {
-  const view = render(
+function approval(
+  id: string,
+  overrides: Partial<RelayApprovalRequest> = {}
+): RelayApprovalRequest {
+  return {
+    id,
+    deviceName: `Phone ${id}`,
+    userAgent: "Mozilla/5.0 (iPhone)",
+    relayId: "srn",
+    relayName: "SpaceRing",
+    sas: "482913",
+    expiresAt: Date.now() + 300_000,
+    noCapacity: false,
+    ...overrides,
+  }
+}
+
+function mount(open = true, onOpenChange: (open: boolean) => void = () => {}) {
+  const tree = (next: boolean) => (
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <ConnectDeviceDialog open={open} onOpenChange={() => {}} />
+      <ConnectDeviceDialog open={next} onOpenChange={onOpenChange} />
     </NextIntlClientProvider>
   )
+  const view = render(tree(open))
   return {
     ...view,
     setOpen(next: boolean) {
-      view.rerender(
-        <NextIntlClientProvider locale="en" messages={enMessages}>
-          <ConnectDeviceDialog open={next} onOpenChange={() => {}} />
-        </NextIntlClientProvider>
-      )
+      view.rerender(tree(next))
     },
   }
 }
@@ -127,15 +163,27 @@ function qrValue() {
   return screen.getByTestId("qr").getAttribute("data-value")
 }
 
+const TITLE = "Add device"
+const ASK = "Add this device?"
+
 beforeEach(() => {
   vi.clearAllMocks()
   handlers.clear()
+  resetAnsweredApprovals()
+  localStorage.clear()
   runtime.desktop = true
   relayApi.getRelayStatus.mockResolvedValue(relayStatus())
   relayApi.startRelayPairing.mockImplementation(async () => pairing())
   relayApi.cancelRelayPairing.mockResolvedValue(undefined)
-  relayApi.setRelayEnabled.mockResolvedValue(relayStatus())
+  relayApi.listRelayApprovals.mockResolvedValue([])
+  relayApi.decideRelayApproval.mockResolvedValue(undefined)
   api.getWebServerStatus.mockResolvedValue(null)
+  api.getWebServiceConfig.mockResolvedValue({
+    token: null,
+    port: null,
+    autoStart: false,
+    host: "0.0.0.0",
+  })
 })
 
 afterEach(() => {
@@ -147,9 +195,17 @@ describe("ConnectDeviceDialog", () => {
     mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
     expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(1)
-    expect(
-      screen.getByText("Expires in 5:00 · pairs one device")
-    ).toBeInTheDocument()
+    expect(screen.getByText(TITLE)).toBeInTheDocument()
+    expect(screen.getByText("Waiting for a scan…")).toBeInTheDocument()
+    expect(screen.getByText("New code in 5:00")).toBeInTheDocument()
+    // The first step is the one under way.
+    expect(screen.getByText("Scan the QR code").closest("li")).toHaveAttribute(
+      "aria-current",
+      "step"
+    )
+    // One relay: nothing to choose.
+    expect(screen.queryByRole("combobox")).toBeNull()
+    expect(screen.getByRole("button", { name: "Copy link" })).toBeVisible()
   })
 
   it("lets go of pairing when closed, under the holder it started with", async () => {
@@ -234,17 +290,13 @@ describe("ConnectDeviceDialog", () => {
     await waitFor(() => expect(qrValue()).toBe(LINK))
 
     relayApi.getRelayStatus.mockResolvedValue(relayStatus({ pairing: ours }))
-    await act(async () => {
-      handlers.get("relay://status-changed")?.(null)
-    })
+    await act(async () => emit("relay://status-changed"))
     await flush()
     expect(qrValue()).toBe(LINK)
     expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(1)
 
     relayApi.getRelayStatus.mockResolvedValue(relayStatus())
-    await act(async () => {
-      handlers.get("relay://status-changed")?.(null)
-    })
+    await act(async () => emit("relay://status-changed"))
     await waitFor(() => expect(qrValue()).toBe(NEXT_LINK))
     expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(2)
   })
@@ -279,12 +331,14 @@ describe("ConnectDeviceDialog", () => {
     await act(async () => {
       vi.advanceTimersByTime(65_000)
     })
-    expect(screen.getByText(/Expires in 3:5\d/)).toBeInTheDocument()
+    expect(screen.getByText(/New code in 3:5\d/)).toBeInTheDocument()
 
     await act(async () => {
       vi.advanceTimersByTime(240_000)
     })
-    expect(screen.getAllByText("QR code expired").length).toBeGreaterThan(0)
+    // On the code and in the footer.
+    expect(screen.getAllByText("QR code expired")).toHaveLength(2)
+    expect(screen.queryByText("Waiting for a scan…")).toBeNull()
 
     relayApi.startRelayPairing.mockImplementation(async () =>
       pairing({ link: NEXT_LINK })
@@ -310,14 +364,32 @@ describe("ConnectDeviceDialog", () => {
         }),
       })
     )
-    await act(async () => {
-      handlers.get("relay://status-changed")?.(null)
-    })
+    await act(async () => emit("relay://status-changed"))
     await waitFor(() => expect(qrValue()).toBe(NEXT_LINK))
     expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(1)
   })
 
   it("opens the same secret through another relay", async () => {
+    const user = userEvent.setup()
+    relayApi.getRelayStatus.mockResolvedValue(
+      relayStatus({
+        links: [
+          link(),
+          link({
+            id: "own-1",
+            kind: "own",
+            name: "Office relay",
+            url: "https://relay.office.example",
+            tier: null,
+          }),
+        ],
+        srnRegion: srnRegionStatus({
+          selected: "kr",
+          selectedState: "ok",
+          regions: [srnRegion({ id: "kr", name: "Korea", names: {} })],
+        }),
+      })
+    )
     relayApi.startRelayPairing.mockImplementation(async () =>
       pairing({
         alternatives: [
@@ -327,23 +399,35 @@ describe("ConnectDeviceDialog", () => {
     )
     mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
-    fireEvent.click(screen.getByRole("button", { name: "Office relay" }))
+    const chooser = () =>
+      screen.getByRole("combobox", { name: "Relay the QR code opens through" })
+    await waitFor(() =>
+      expect(chooser()).toHaveTextContent("Via SpaceRing · Korea")
+    )
+
+    await user.click(chooser())
+    let list = await screen.findByRole("listbox")
+    await user.click(within(list).getByRole("option", { name: "Office relay" }))
     expect(qrValue()).toBe(OFFICE_LINK)
-    fireEvent.click(screen.getByRole("button", { name: "relay.spacering.net" }))
+    expect(chooser()).toHaveTextContent("Via Office relay")
+
+    await user.click(chooser())
+    list = await screen.findByRole("listbox")
+    await user.click(
+      within(list).getByRole("option", { name: "SpaceRing · Korea" })
+    )
     expect(qrValue()).toBe(LINK)
   })
 
-  it("says why relay pairing is off, and turns it on", async () => {
+  /** Relay access is on whenever some relay is switched on, which is done in
+   *  Settings. */
+  it("says relay access is off, and points to Settings", async () => {
     relayApi.getRelayStatus.mockResolvedValue(relayStatus({ enabled: false }))
     mount()
-    const enable = await screen.findByRole("button", {
-      name: "Turn on Relay access",
-    })
+    expect(await screen.findByText("Relay access is off")).toBeInTheDocument()
     expect(relayApi.startRelayPairing).not.toHaveBeenCalled()
-    fireEvent.click(enable)
-    await waitFor(() =>
-      expect(relayApi.setRelayEnabled).toHaveBeenCalledWith(true)
-    )
+    fireEvent.click(screen.getByRole("button", { name: "Open settings" }))
+    expect(api.openSettingsWindow).toHaveBeenCalledWith("remote-access")
   })
 
   it("says so when relay access is on but no relay is online", async () => {
@@ -352,11 +436,35 @@ describe("ConnectDeviceDialog", () => {
     )
     mount()
     expect(
-      await screen.findByText(
-        "Relay access is on, but no relay is online right now."
-      )
+      await screen.findByText("No relay is online right now")
     ).toBeInTheDocument()
     expect(relayApi.startRelayPairing).not.toHaveBeenCalled()
+  })
+
+  /** The relay the code opens through dropped: the code is dead (and the
+   *  hold let go) until one is back. */
+  it("marks the code dead when its relay drops, and takes a new one after", async () => {
+    mount()
+    await waitFor(() => expect(qrValue()).toBe(LINK))
+
+    relayApi.getRelayStatus.mockResolvedValue(
+      relayStatus({ links: [link({ state: "connecting" })] })
+    )
+    await act(async () => emit("relay://status-changed"))
+    expect(
+      await screen.findByText("Relay disconnected, QR code expired")
+    ).toBeInTheDocument()
+    expect(relayApi.cancelRelayPairing).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole("button", { name: "Regenerate" })).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull()
+
+    relayApi.startRelayPairing.mockImplementation(async () =>
+      pairing({ link: NEXT_LINK, expiresAt: Date.now() + 300_500 })
+    )
+    relayApi.getRelayStatus.mockResolvedValue(relayStatus())
+    await act(async () => emit("relay://status-changed"))
+    await waitFor(() => expect(qrValue()).toBe(NEXT_LINK))
+    expect(screen.getByText("Waiting for a scan…")).toBeInTheDocument()
   })
 
   /** With no relay to pair through, the dialog opens on direct access, and
@@ -374,6 +482,32 @@ describe("ConnectDeviceDialog", () => {
     expect(
       screen.getByRole("button", { name: "Copy access token" })
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Copy address" })
+    ).toBeInTheDocument()
+    expect(screen.getAllByText("192.168.1.5:3080").length).toBeGreaterThan(0)
+    // One reachable address: nothing to choose, and no step under way.
+    expect(screen.queryByRole("combobox")).toBeNull()
+    expect(document.querySelector("[aria-current=step]")).toBeNull()
+  })
+
+  it("picks among several direct-access addresses", async () => {
+    const user = userEvent.setup()
+    relayApi.getRelayStatus.mockResolvedValue(relayStatus({ enabled: false }))
+    api.getWebServerStatus.mockResolvedValue({
+      port: 3080,
+      token: "secret",
+      addresses: ["http://192.168.1.5:3080", "http://10.0.0.7:3080"],
+      bindHost: "0.0.0.0",
+    })
+    mount()
+    await waitFor(() => expect(qrValue()).toBe("http://192.168.1.5:3080"))
+    await user.click(screen.getByRole("combobox", { name: "Address" }))
+    const list = await screen.findByRole("listbox")
+    await user.click(
+      within(list).getByRole("option", { name: "10.0.0.7:3080" })
+    )
+    expect(qrValue()).toBe("http://10.0.0.7:3080")
   })
 
   /** A browser still trading the shared token for its own asks only after:
@@ -409,12 +543,166 @@ describe("ConnectDeviceDialog", () => {
     }
   })
 
-  it("explains a direct-access tab that is off", async () => {
+  it("turns direct access on from its tab, after confirming", async () => {
+    api.startWebServer.mockResolvedValue({
+      port: 3080,
+      token: "secret",
+      addresses: ["http://192.168.1.5:3080"],
+      bindHost: "0.0.0.0",
+    })
     mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
     fireEvent.mouseDown(screen.getByRole("tab", { name: /Direct access/ }))
-    expect(
-      await screen.findByText("Turn on Direct access first.")
-    ).toBeInTheDocument()
+    expect(await screen.findByText("Direct access is off")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Turn on" }))
+    const confirm = await screen.findByRole("alertdialog")
+    expect(api.startWebServer).not.toHaveBeenCalled()
+    fireEvent.click(within(confirm).getByRole("button", { name: "Turn on" }))
+    await waitFor(() =>
+      expect(api.startWebServer).toHaveBeenCalledWith({
+        host: "0.0.0.0",
+        port: 3080,
+      })
+    )
+    await waitFor(() => expect(qrValue()).toBe("http://192.168.1.5:3080"))
+  })
+
+  describe("a scanned device's request", () => {
+    async function ask(request = approval("a")) {
+      await act(async () => emit("relay://approval-requested", request))
+      return screen.findByText(ASK)
+    }
+
+    it("is answered inline: verify, allow, added, add another", async () => {
+      mount()
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask()
+      expect(screen.queryByText(TITLE)).toBeNull()
+      expect(screen.queryByRole("tab")).toBeNull()
+      expect(screen.getByTestId("relay-approval-sas")).toHaveTextContent(
+        "482 913"
+      )
+      expect(screen.getByText("Phone a")).toBeInTheDocument()
+      expect(screen.getByText("Via SpaceRing")).toBeInTheDocument()
+      expect(screen.getByText(/Denied automatically in/)).toBeInTheDocument()
+      // Only an answer moves on.
+      expect(screen.queryByRole("button", { name: "Close" })).toBeNull()
+
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+      await waitFor(() =>
+        expect(relayApi.decideRelayApproval).toHaveBeenCalledWith("a", true)
+      )
+      expect(await screen.findByText("Added Phone a")).toBeInTheDocument()
+      // Pairing was held all along.
+      expect(relayApi.cancelRelayPairing).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole("button", { name: "Add another" }))
+      expect(await screen.findByText(TITLE)).toBeInTheDocument()
+      expect(screen.getByText("Waiting for a scan…")).toBeInTheDocument()
+    })
+
+    it("closes from added with Done", async () => {
+      const onOpenChange = vi.fn()
+      mount(true, onOpenChange)
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask()
+      fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+      await screen.findByText("Added Phone a")
+      fireEvent.click(screen.getByRole("button", { name: "Done" }))
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+    })
+
+    it("cannot be dismissed while asking", async () => {
+      const onOpenChange = vi.fn()
+      mount(true, onOpenChange)
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask()
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+      expect(onOpenChange).not.toHaveBeenCalled()
+      expect(screen.getByText(ASK)).toBeInTheDocument()
+    })
+
+    it("goes back to waiting after Deny", async () => {
+      mount()
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask()
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }))
+      await waitFor(() =>
+        expect(relayApi.decideRelayApproval).toHaveBeenCalledWith("a", false)
+      )
+      expect(await screen.findByText(TITLE)).toBeInTheDocument()
+      expect(screen.queryByText(ASK)).toBeNull()
+    })
+
+    it("goes back to waiting when resolved elsewhere", async () => {
+      mount()
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask()
+      await act(async () => emit("relay://approval-resolved", { id: "a" }))
+      expect(await screen.findByText(TITLE)).toBeInTheDocument()
+      expect(screen.queryByText(ASK)).toBeNull()
+    })
+
+    /** No relay has room: the way to the device list instead of Allow; going
+     *  there sets the request aside and gets this dialog out of the way. */
+    it("points at the device list when there is no room", async () => {
+      const onOpenChange = vi.fn()
+      mount(true, onOpenChange)
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask(approval("a", { noCapacity: true }))
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull()
+      expect(
+        screen.getByText(/The relays have no room for another device/)
+      ).toBeInTheDocument()
+      fireEvent.click(screen.getByRole("button", { name: "Manage devices" }))
+      expect(api.openSettingsWindow).toHaveBeenCalledWith("remote-access")
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+      expect(localStorage.getItem("codeg:relay-approvals-set-aside")).toBe(
+        JSON.stringify(["a"])
+      )
+    })
+
+    /** On the relay tab this dialog answers; the global dialog of this
+     *  window stays away, and comes back once this one is closed. */
+    it("keeps the global approval dialog away while it answers", async () => {
+      const view = render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <RemoteAccessApprovalHost />
+          <ConnectDeviceDialog open onOpenChange={() => {}} />
+        </NextIntlClientProvider>
+      )
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask()
+      await flush()
+      expect(screen.getAllByText(ASK)).toHaveLength(1)
+      expect(screen.getAllByRole("dialog")).toHaveLength(1)
+
+      view.rerender(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <RemoteAccessApprovalHost />
+          <ConnectDeviceDialog open={false} onOpenChange={() => {}} />
+        </NextIntlClientProvider>
+      )
+      expect(await screen.findByText(ASK)).toBeInTheDocument()
+      expect(screen.getByText("Phone a")).toBeInTheDocument()
+    })
+
+    it("leaves requests to the global dialog on the direct tab", async () => {
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <RemoteAccessApprovalHost />
+          <ConnectDeviceDialog
+            open
+            defaultTab="direct"
+            onOpenChange={() => {}}
+          />
+        </NextIntlClientProvider>
+      )
+      await screen.findByText("Direct access is off")
+      await ask()
+      // The question is the global one: the dialog behind keeps its title.
+      expect(screen.getByText(TITLE)).toBeInTheDocument()
+    })
   })
 })

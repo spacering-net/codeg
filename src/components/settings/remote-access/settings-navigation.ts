@@ -3,8 +3,9 @@
 import { useCallback } from "react"
 import { useRouter } from "next/navigation"
 
-/** Where the SpaceRing account is signed in to (and re-authorized). */
-export const SRN_ACCOUNT_SETTINGS_HREF = "/settings/account"
+/** Where the SpaceRing account is managed: its card heads Settings →
+ *  System. */
+export const SRN_ACCOUNT_SETTINGS_HREF = "/settings/system"
 
 function isWindowsRuntime(): boolean {
   if (typeof navigator === "undefined") return false
