@@ -483,9 +483,10 @@
     {
       "pattern": "IKpsk1",
       "prologue": {
-        "hostId": "fvyrmqvxe2yeialcpsu7xlbs6u",
+        "hostId": "eh7ddx5bksrgcytl7bkai36se4",
         "connId": "uLw_sXQLXL_ccFW4K3VcVQ"
       },
+      "hostEd25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
       "pairingSecret": "912b5e07f38692015ca7585ba3173b460a9b079cb54f90adb6de07d1b51b8e80",
       "initStaticPriv": "76e1ade933d7da536c7329423db6b37633f8dc2e0c3b3ef240689337d184328b",
       "initEphemeralPriv": "dc181c818394219b17d53396d13c38d75202e5371e167b1b85725ad1f537627c",
@@ -539,9 +540,10 @@
     {
       "pattern": "IK",
       "prologue": {
-        "hostId": "fvyrmqvxe2yeialcpsu7xlbs6u",
+        "hostId": "eh7ddx5bksrgcytl7bkai36se4",
         "connId": "2dfiHnBl_KBcw-BeWVy_hg"
       },
+      "hostEd25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
       "pairingSecret": null,
       "initStaticPriv": "30af61b0a2fc34dd60df288ab94c7811a9a4df13dad9d1e19d8909900c3b91f5",
       "initEphemeralPriv": "1bd9650500acd087003fd10b10b801f5a94e7c81741d31a00e1b6a6cd1a38de8",

@@ -30,8 +30,12 @@ import {
   NoiseResponder,
   normalizeOrigin,
   pairingPsk,
+  parseMsg1Pair,
+  parseMsg1Resume,
+  parseMsg2,
   parsePairingLink,
   sasCode,
+  serializeMsg2,
   sha256,
   signJws,
   signNoiseBinding,
@@ -48,6 +52,7 @@ import {
   type JsonObject,
   type Jwks,
   type LinkRelay,
+  type Msg2,
   type NoisePattern,
   type OpCode,
   type PairingLinkPayload,
@@ -102,13 +107,16 @@ interface Inputs {
   noise: {
     pattern: NoisePattern
     prologue: { hostId: string; connId: string }
+    /** The Host identity; msg2 carries its public key and `noiseSig`. */
+    hostEd25519Seed: string
     pairingSecret: string | null
     initStaticPriv: string
     initEphemeralPriv: string
     respStaticPriv: string
     respEphemeralPriv: string
     msg1Payload: unknown
-    msg2Payload: unknown
+    /** msg2 without `hostPk` and `noiseSig`, which are derived. */
+    msg2Payload: Omit<Msg2, "hostPk" | "noiseSig">
     transport: {
       dir: "i2r" | "r2i"
       rekeyBefore: boolean
@@ -376,8 +384,32 @@ async function genNoise(inputs: Inputs) {
       psk,
       ephemeral: hexDecode(c.respEphemeralPriv),
     })
+    const host = await ed25519FromSeed(hexDecode(c.hostEd25519Seed))
+    check(
+      (await hostIdFromPk(host.publicKey)) === c.prologue.hostId,
+      "prologue host id is the Host identity's"
+    )
     const msg1Payload = payloadBytes(c.msg1Payload)
-    const msg2Payload = payloadBytes(c.msg2Payload)
+    const msg1Text = JSON.stringify(c.msg1Payload)
+    if (c.pattern === "IKpsk1") parseMsg1Pair(msg1Text)
+    else parseMsg1Resume(msg1Text)
+    const msg2Text = serializeMsg2({
+      ...c.msg2Payload,
+      hostPk: b64uEncode(host.publicKey),
+      noiseSig: b64uEncode(
+        await signNoiseBinding(host.privateKey, respStatic.publicKey)
+      ),
+    })
+    const msg2 = parseMsg2(msg2Text)
+    check(
+      await verifyNoiseBinding(
+        b64uDecode(msg2.hostPk),
+        respStatic.publicKey,
+        b64uDecode(msg2.noiseSig)
+      ),
+      "msg2 noiseSig"
+    )
+    const msg2Payload = utf8Encode(msg2Text)
     const msg1 = await initiator.writeMessage1(msg1Payload)
     const read1 = await responder.readMessage1(msg1)
     check(bytesEqual(read1.payload, msg1Payload), "msg1 payload")

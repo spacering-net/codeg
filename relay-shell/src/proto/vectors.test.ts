@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 import {
+  b64uDecode,
   buildPairingLink,
   decodeFrame,
   ed25519FromSeed,
@@ -21,6 +22,7 @@ import {
   NoiseInitiator,
   NoiseResponder,
   normalizeOrigin,
+  parseMsg2,
   parsePairingLink,
   sasCode,
   signNoiseBinding,
@@ -257,6 +259,15 @@ describe("shared test vectors", () => {
       expect(hexEncode(resp.message)).toBe(v.msg2)
       const init = await initiator.readMessage2(resp.message)
       expect(hexEncode(init.payload)).toBe(v.msg2Payload)
+      // A whole msg2: its identity signs the Noise key the handshake ran with.
+      const msg2 = parseMsg2(new TextDecoder().decode(init.payload))
+      expect(
+        await verifyNoiseBinding(
+          b64uDecode(msg2.hostPk),
+          respStatic.publicKey,
+          b64uDecode(msg2.noiseSig)
+        )
+      ).toBe(true)
       expect(hexEncode(init.handshakeHash)).toBe(v.handshakeHash)
       expect(hexEncode(resp.handshakeHash)).toBe(v.handshakeHash)
 

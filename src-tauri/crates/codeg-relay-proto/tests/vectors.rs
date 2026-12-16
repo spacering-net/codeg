@@ -4,10 +4,10 @@
 //! implementations cannot drift apart. A missing file is a failure.
 
 use codeg_relay_proto::{
-    decode_frame, encode_frame, hkdf_sha256, host_id_from_pk, normalize_origin, sas_code,
-    verify_noise_binding, verify_pop, verify_register, verify_relay_token, x25519_public_key,
-    Flags, Frame, HostIdentity, Jwks, NoiseInitiator, NoiseResponder, NoiseTransport, Op,
-    PairingLink, RelayClaims,
+    b64u_decode_array, decode_frame, encode_frame, hkdf_sha256, host_id_from_pk, normalize_origin,
+    sas_code, verify_noise_binding, verify_pop, verify_register, verify_relay_token,
+    x25519_public_key, Flags, Frame, HostIdentity, Jwks, Msg2, NoiseInitiator, NoiseResponder,
+    NoiseTransport, Op, PairingLink, RelayClaims,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -375,6 +375,16 @@ fn noise_vectors() {
         let msg2 = resp.write_msg2(&unhex(&v.msg2_payload)).unwrap();
         assert_eq!(hex::encode(&msg2), v.msg2);
         assert_eq!(hex::encode(init.read_msg2(&msg2).unwrap()), v.msg2_payload);
+        // A whole msg2: the identity the prologue names signs the Noise key
+        // the handshake ran with.
+        let body: Msg2 = serde_json::from_slice(&unhex(&v.msg2_payload)).unwrap();
+        let identity_pk = b64u_decode_array::<32>(&body.host_pk).unwrap();
+        let noise_sig = b64u_decode_array::<64>(&body.noise_sig).unwrap();
+        assert!(verify_noise_binding(&identity_pk, &host_pk, &noise_sig));
+        let host_id = host_id_from_pk(&identity_pk);
+        assert!(prologue
+            .windows(host_id.len())
+            .any(|window| window == host_id.as_bytes()));
         assert_eq!(
             hex::encode(resp.handshake_hash().unwrap()),
             v.handshake_hash
