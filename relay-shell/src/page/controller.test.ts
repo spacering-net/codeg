@@ -337,7 +337,10 @@ describe("pairing another computer at this address", () => {
     const replaced = { ...RECORD, hostId: OTHER_HOST, hostName: "Laptop" }
     tunnelMocks.pair.mockImplementationOnce(async () => {
       await saveHost(replaced)
-      return { record: replaced, tunnel: fakeTunnel() }
+      return {
+        record: replaced,
+        tunnel: { ...fakeTunnel(), hostName: "Laptop" },
+      }
     })
     const { view, started } = startController()
     await started
