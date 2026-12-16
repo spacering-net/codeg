@@ -9,6 +9,15 @@ import {
 } from "vitest"
 import { WebTransport } from "./web-transport"
 
+const pendingExchange = vi.hoisted(() => ({
+  current: null as Promise<void> | null,
+}))
+
+vi.mock("./web-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./web-auth")>()),
+  pendingDeviceTokenExchange: () => pendingExchange.current,
+}))
+
 // Minimal controllable WebSocket stand-in: records instances and lets the test
 // drive the lifecycle (open / __ready__ frame / drop) deterministically. The
 // real browser WS is event-driven and opaque; this exposes the transitions the
@@ -536,5 +545,46 @@ describe("WebTransport opened without any credential", () => {
     t.destroy()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("WebTransport while the device token is exchanged", () => {
+  afterEach(() => {
+    pendingExchange.current = null
+  })
+
+  it("starts the ready bound only once the exchange settles", async () => {
+    let settle!: () => void
+    pendingExchange.current = new Promise<void>((resolve) => {
+      settle = () => {
+        pendingExchange.current = null
+        resolve()
+      }
+    })
+    const t = new WebTransport("http://localhost")
+    let subscribed = false
+    void t
+      .subscribe("evt", () => {})
+      .then(() => {
+        subscribed = true
+      })
+
+    // Longer than the ready bound: still waiting, and no socket yet.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(MockWebSocket.instances).toHaveLength(0)
+    expect(subscribed).toBe(false)
+
+    settle()
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastWs()
+    expect(ws).toBeDefined()
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(subscribed).toBe(false)
+
+    ws.open()
+    ws.ready()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(subscribed).toBe(true)
+    t.destroy()
   })
 })

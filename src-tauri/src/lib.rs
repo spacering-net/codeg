@@ -70,6 +70,7 @@ pub use codeg_base::process;
 pub use codeg_core::process_tree;
 #[cfg(all(feature = "tauri-runtime", target_os = "macos"))]
 mod relaunch;
+pub mod relay;
 pub use codeg_core::runtime_lock;
 /// The skills engine: every skill link, copy, status and store write
 /// (both runtimes).
@@ -176,6 +177,9 @@ mod tauri_app {
                 crate::extensions::runtime::process::shut_down_extensions_on_exit(&host),
             );
         }
+        // Relay tunnels told and closed, the relays left, before the web
+        // service their requests run on goes down.
+        crate::relay::shut_down();
         if let Some(ws) = app.try_state::<web::WebServerState>() {
             tauri::async_runtime::block_on(web::do_stop_web_server(&ws));
         }
@@ -1125,6 +1129,10 @@ mod tauri_app {
                 // The SRN account: read the sign-in from the keychain, then
                 // check it online. Background, non-blocking; desktop only.
                 crate::srn::desktop::start(app.handle());
+
+                // Relay access: connects to the relays when it is switched on.
+                // After the SRN account above, whose changes it follows.
+                crate::relay::start_desktop(app.handle());
 
                 // Label worktree folders registered before aliases were seeded at
                 // creation with the branch they have checked out, so the sidebar

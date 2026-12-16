@@ -1,0 +1,578 @@
+{
+  "_comment": [
+    "Fixed inputs for relay-shell/scripts/gen-vectors.ts, which writes vectors.json.",
+    "Hex is lowercase. 'expect*' fields are hand-checked truths the generator asserts.",
+    "payloadRule {len:N} expands to N bytes with byte[i] = i % 251.",
+    "Noise transport entries: exactly one of hex, text (UTF-8) or ctrl (a CTRL frame, encoded and padded)."
+  ],
+  "version": 1,
+  "hostId": [
+    {
+      "ed25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "expectEd25519Pk": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    },
+    {
+      "ed25519Pk": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "ed25519Pk": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    {
+      "ed25519Pk": "e1da7dde5a561c587a32eb91a96ca7eab759b3ec67ee9b95bc6504f1cdd6295f"
+    },
+    {
+      "ed25519Seed": "4be734c7f659adf034ce32e8243e7ce6edd523fd5eb381bf684e6778c13ae79d"
+    }
+  ],
+  "hkdf": [
+    {
+      "_comment": "RFC 5869 A.3 (empty salt, empty info)",
+      "ikm": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "info": "",
+      "len": 42,
+      "expectOkm": "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+    },
+    {
+      "ikm": "084d518fe78cbcad7b064d35eaa1799f06de3f50c7420ebf6bd0d37eb2de4243",
+      "info": "codeg-relay/gate",
+      "len": 32
+    },
+    {
+      "ikm": "084d518fe78cbcad7b064d35eaa1799f06de3f50c7420ebf6bd0d37eb2de4243",
+      "info": "codeg-relay/psk",
+      "len": 32
+    },
+    {
+      "ikm": "36b5a4a1633be03f22db4456c8c8d14fca89f4c099593871703f19816f60cf29",
+      "info": "codeg-relay/sas",
+      "len": 4
+    },
+    {
+      "ikm": "36b5a4a1633be03f22db4456c8c8d14fca89f4c099593871703f19816f60cf29",
+      "info": "codeg-relay/gate",
+      "len": 100
+    }
+  ],
+  "sas": {
+    "handshakeHashes": [
+      "8efe3cc1c5d18c06de49fc27ad47bc7cfdcad570a6c5a3941a711088e9676c23",
+      "a5cb9ca1b5550117d11e01dcb560300a421c568a75a666010275fcdbb238c710",
+      "70308d317a720c8452ab974c6288227d381116921871319938be739b7127ff88"
+    ],
+    "_comment": "Also add the first SHA-256(UTF8('sas-' + i)), i = 0, 1, …, whose code starts with this many zeros.",
+    "findLeadingZeros": 2
+  },
+  "origin": {
+    "valid": [
+      {
+        "input": "WSS://Relay.Example.com:443/",
+        "expect": "https://relay.example.com"
+      },
+      {
+        "input": "https://relay.example.com",
+        "expect": "https://relay.example.com"
+      },
+      {
+        "input": "https://relay.example.com/",
+        "expect": "https://relay.example.com"
+      },
+      {
+        "input": "wss://relay.example.com",
+        "expect": "https://relay.example.com"
+      },
+      {
+        "input": "ws://relay.example.com:80",
+        "expect": "http://relay.example.com"
+      },
+      {
+        "input": "ws://relay.example.com:443",
+        "expect": "http://relay.example.com:443"
+      },
+      {
+        "input": "https://relay.example.com:80",
+        "expect": "https://relay.example.com:80"
+      },
+      {
+        "input": "https://relay.example.com:8443/",
+        "expect": "https://relay.example.com:8443"
+      },
+      { "input": "http://localhost:8080", "expect": "http://localhost:8080" },
+      {
+        "input": "HTTPS://MÜNCHEN.example",
+        "expect": "https://xn--mnchen-3ya.example"
+      },
+      {
+        "input": "https://bücher.example:8443",
+        "expect": "https://xn--bcher-kva.example:8443"
+      },
+      {
+        "input": "https://xn--bcher-kva.example",
+        "expect": "https://xn--bcher-kva.example"
+      },
+      { "input": "https://127.0.0.1:9000", "expect": "https://127.0.0.1:9000" },
+      { "input": "http://10.0.0.5:80", "expect": "http://10.0.0.5" },
+      { "input": "http://[::1]:8080", "expect": "http://[::1]:8080" },
+      { "input": "https://[2001:DB8::1]", "expect": "https://[2001:db8::1]" },
+      {
+        "input": "wss://[2001:db8::1]:443/",
+        "expect": "https://[2001:db8::1]"
+      }
+    ],
+    "invalid": [
+      "",
+      "relay.example.com",
+      "https:relay.example.com",
+      "https:/relay.example.com",
+      "https://",
+      "https:///",
+      "ftp://relay.example.com",
+      "file://relay.example.com",
+      "https://user@relay.example.com",
+      "https://user:pass@relay.example.com",
+      "https://relay.example.com/path",
+      "wss://relay.example.com/v1/connect",
+      "https://relay.example.com//",
+      "https://relay.example.com/?",
+      "https://relay.example.com?x=1",
+      "https://relay.example.com#frag",
+      "https://relay.example.com\\",
+      "https://relay.example.com:",
+      "https://relay.example.com:0",
+      "https://relay.example.com:0443",
+      "https://relay.example.com:65536",
+      "https://relay.example.com:http",
+      "https://relay example.com",
+      " https://relay.example.com",
+      "https://relay.example.com ",
+      "https://relay.example.com\t",
+      "https://re%6Cay.example.com",
+      "https://relay..example.com",
+      "https://relay.example.com.",
+      "https://127.1",
+      "https://0x7f.0.0.1",
+      "https://[::1",
+      "https://[0:0:0:0:0:0:0:1]",
+      "https://::1"
+    ]
+  },
+  "frame": [
+    {
+      "op": 1,
+      "flags": 0,
+      "stream": 0,
+      "payloadText": "{\"t\":\"pair.pending\"}",
+      "expectLength": 256
+    },
+    { "op": 7, "flags": 1, "stream": 1, "payloadHex": "", "expectLength": 256 },
+    {
+      "op": 7,
+      "flags": 1,
+      "stream": 1,
+      "payloadRule": { "len": 246 },
+      "expectLength": 256
+    },
+    {
+      "op": 7,
+      "flags": 3,
+      "stream": 3,
+      "payloadRule": { "len": 247 },
+      "expectLength": 1024
+    },
+    {
+      "op": 7,
+      "flags": 0,
+      "stream": 5,
+      "payloadRule": { "len": 1014 },
+      "expectLength": 1024
+    },
+    {
+      "op": 7,
+      "flags": 2,
+      "stream": 7,
+      "payloadRule": { "len": 1015 },
+      "expectLength": 4096
+    },
+    {
+      "op": 7,
+      "flags": 0,
+      "stream": 9,
+      "payloadRule": { "len": 4086 },
+      "expectLength": 4096
+    },
+    {
+      "op": 7,
+      "flags": 0,
+      "stream": 9,
+      "payloadRule": { "len": 4087 },
+      "expectLength": 16384
+    },
+    {
+      "op": 7,
+      "flags": 0,
+      "stream": 11,
+      "payloadRule": { "len": 16374 },
+      "expectLength": 16384
+    },
+    {
+      "op": 7,
+      "flags": 1,
+      "stream": 4294967295,
+      "payloadRule": { "len": 65509 },
+      "expectLength": 65519
+    },
+    {
+      "op": 2,
+      "flags": 1,
+      "stream": 1,
+      "payloadText": "{\"method\":\"GET\",\"path\":\"/api/health\",\"query\":\"\",\"headers\":[[\"accept\",\"application/json\"]]}",
+      "expectLength": 256
+    },
+    {
+      "op": 3,
+      "flags": 0,
+      "stream": 1,
+      "payloadText": "{\"status\":200,\"headers\":[[\"content-type\",\"application/json\"],[\"content-length\",\"2\"]]}",
+      "expectLength": 256
+    },
+    {
+      "op": 4,
+      "flags": 0,
+      "stream": 3,
+      "payloadText": "{\"path\":\"/ws/events\",\"query\":\"\",\"protocols\":[\"codeg-events\"]}",
+      "expectLength": 256
+    },
+    {
+      "op": 5,
+      "flags": 0,
+      "stream": 3,
+      "payloadText": "{\"protocol\":\"codeg-events\"}",
+      "expectLength": 256
+    },
+    {
+      "op": 6,
+      "flags": 0,
+      "stream": 5,
+      "payloadText": "{\"status\":404}",
+      "expectLength": 256
+    },
+    {
+      "op": 8,
+      "flags": 0,
+      "stream": 3,
+      "payloadText": "{\"code\":1000,\"reason\":\"\"}",
+      "expectLength": 256
+    },
+    { "op": 9, "flags": 0, "stream": 5, "payloadHex": "", "expectLength": 256 },
+    {
+      "op": 10,
+      "flags": 0,
+      "stream": 1,
+      "payloadHex": "00010000",
+      "expectLength": 256
+    },
+    { "op": 11, "flags": 0, "stream": 0, "payloadHex": "", "expectLength": 256 },
+    {
+      "op": 12,
+      "flags": 0,
+      "stream": 0,
+      "payloadHex": "0102030405060708",
+      "expectLength": 256
+    },
+    {
+      "op": 13,
+      "flags": 0,
+      "stream": 0,
+      "payloadHex": "0102030405060708",
+      "expectLength": 256
+    }
+  ],
+  "pop": [
+    {
+      "ed25519Seed": "4be734c7f659adf034ce32e8243e7ce6edd523fd5eb381bf684e6778c13ae79d",
+      "origin": "https://relay.example.com",
+      "nonce": "9e53ed853269d6e0de5aebecce9acc2901ebc2cba6abddc2b7d726eee9028554"
+    },
+    {
+      "ed25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "origin": "https://hk.relay.spacering.net",
+      "nonce": "2f3b0dc3a30433ae62bd9779324b2b98aa1855d97f54a48f6ebec767928a1a34"
+    }
+  ],
+  "register": [
+    {
+      "ed25519Seed": "4be734c7f659adf034ce32e8243e7ce6edd523fd5eb381bf684e6778c13ae79d",
+      "srn": "1234",
+      "ts": 1797292800
+    },
+    {
+      "ed25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "srn": "88888888",
+      "ts": 1700000000
+    }
+  ],
+  "noiseBinding": [
+    {
+      "ed25519Seed": "4be734c7f659adf034ce32e8243e7ce6edd523fd5eb381bf684e6778c13ae79d",
+      "hostNoiseStaticPriv": "46f8a7e38de5df9623bbab4b1dae937d58c55bd36f6e383b8e2ef21971c4b719"
+    },
+    {
+      "ed25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "hostNoiseStaticPriv": "35e3ec2e8f92f2c7c47e53447c63f44ae69aabb16f3403b9673cfbc336254d2e"
+    }
+  ],
+  "pairingLink": [
+    {
+      "shellOrigin": "https://relay.spacering.net",
+      "hostEd25519Seed": "4be734c7f659adf034ce32e8243e7ce6edd523fd5eb381bf684e6778c13ae79d",
+      "hostNoiseStaticPriv": "46f8a7e38de5df9623bbab4b1dae937d58c55bd36f6e383b8e2ef21971c4b719",
+      "s": "8ff706ed44424c5b49c1c2b8ce36fa36488f8e819d0f04ee27b0d705060c9df7",
+      "relays": [
+        { "id": "srn-hk", "url": "https://hk.relay.spacering.net" },
+        { "id": "7", "url": "https://relay.example.com:8443" }
+      ],
+      "name": "张三的 MacBook Pro",
+      "exp": 1797293100
+    },
+    {
+      "shellOrigin": "http://192.168.1.20:7600",
+      "hostEd25519Seed": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "hostNoiseStaticPriv": "35e3ec2e8f92f2c7c47e53447c63f44ae69aabb16f3403b9673cfbc336254d2e",
+      "s": "5e7484e454f5cd953d2552ad16534f0e4f2bdb96ce5d7378f754e89d8da3b010",
+      "relays": [{ "id": "1", "url": "http://192.168.1.20:7600" }],
+      "name": "Office \"build\" box / 2",
+      "exp": 0
+    }
+  ],
+  "jws": {
+    "issuer": "https://spacering.net",
+    "keys": [
+      {
+        "kid": "k1",
+        "seed": "12232baa4ea2d14870039b6e005441d154170039be748a55b78d1c1e37c2b92d"
+      },
+      {
+        "kid": "k2",
+        "seed": "97675d0b98b617237f058e951ceeb06a151e00849e0156833f8dca89c4fcb8fc"
+      }
+    ],
+    "baseHeader": { "alg": "EdDSA", "kid": "k1", "typ": "JWT" },
+    "baseClaims": {
+      "iss": "https://spacering.net",
+      "aud": "codeg-relay",
+      "sub": "1234",
+      "hid": "fvyrmqvxe2yeialcpsu7xlbs6u",
+      "tier": "free",
+      "lim": { "hosts": 2, "devices": 4, "conns": 4, "bps": 2097152 },
+      "iat": 1797292800,
+      "exp": 1797296400,
+      "jti": "rt_0001"
+    },
+    "_comment": "Each case: header/claims are merged over the base ones; signWith names the signing key (default: the header kid); tamper: signature | claims; unsigned: empty signature.",
+    "cases": [
+      { "name": "valid", "now": 1797292900, "expect": null },
+      {
+        "name": "valid-k2-paid",
+        "header": { "kid": "k2" },
+        "claims": {
+          "tier": "paid",
+          "lim": { "hosts": 10, "devices": 32, "conns": 32, "bps": 0 }
+        },
+        "now": 1797296459,
+        "expect": null
+      },
+      {
+        "name": "valid-early-skew",
+        "now": 1797292740,
+        "expect": null
+      },
+      { "name": "expired", "now": 1797296460, "expect": "expired" },
+      {
+        "name": "not-yet-valid",
+        "now": 1797292739,
+        "expect": "not_yet_valid"
+      },
+      {
+        "name": "wrong-aud",
+        "claims": { "aud": "codeg-relay-x" },
+        "now": 1797292900,
+        "expect": "bad_audience"
+      },
+      {
+        "name": "array-aud",
+        "claims": { "aud": ["codeg-relay"] },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "sub-leading-zero",
+        "claims": { "sub": "01234" },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "hid-not-host-id",
+        "claims": { "hid": "abcdefghijklmnopqrstuvwxyz" },
+        "now": 1797292900,
+        "expect": "bad_claims"
+      },
+      {
+        "name": "valid-unknown-tier",
+        "claims": { "tier": "team" },
+        "now": 1797292900,
+        "expect": null
+      },
+      {
+        "name": "wrong-iss",
+        "claims": { "iss": "https://evil.example" },
+        "now": 1797292900,
+        "expect": "bad_issuer"
+      },
+      {
+        "name": "valid-max-lifetime",
+        "claims": { "exp": 1797314400 },
+        "now": 1797292900,
+        "expect": null
+      },
+      {
+        "name": "lifetime-too-long",
+        "claims": { "exp": 1797314401 },
+        "now": 1797292900,
+        "expect": "lifetime"
+      },
+      {
+        "name": "bad-sig",
+        "tamper": "signature",
+        "now": 1797292900,
+        "expect": "bad_signature"
+      },
+      {
+        "name": "bad-sig-claims-swapped",
+        "tamper": "claims",
+        "now": 1797292900,
+        "expect": "bad_signature"
+      },
+      {
+        "name": "signed-by-other-key",
+        "signWith": "k2",
+        "now": 1797292900,
+        "expect": "bad_signature"
+      },
+      {
+        "name": "unknown-kid",
+        "header": { "kid": "k9" },
+        "signWith": "k1",
+        "now": 1797292900,
+        "expect": "unknown_kid"
+      },
+      {
+        "name": "alg-none",
+        "header": { "alg": "none", "kid": "k1", "typ": "JWT" },
+        "unsigned": true,
+        "now": 1797292900,
+        "expect": "bad_header"
+      },
+      {
+        "name": "crit",
+        "header": { "crit": ["exp"] },
+        "now": 1797292900,
+        "expect": "bad_header"
+      }
+    ]
+  },
+  "noise": [
+    {
+      "pattern": "IKpsk1",
+      "prologue": {
+        "hostId": "fvyrmqvxe2yeialcpsu7xlbs6u",
+        "connId": "uLw_sXQLXL_ccFW4K3VcVQ"
+      },
+      "pairingSecret": "912b5e07f38692015ca7585ba3173b460a9b079cb54f90adb6de07d1b51b8e80",
+      "initStaticPriv": "76e1ade933d7da536c7329423db6b37633f8dc2e0c3b3ef240689337d184328b",
+      "initEphemeralPriv": "dc181c818394219b17d53396d13c38d75202e5371e167b1b85725ad1f537627c",
+      "respStaticPriv": "35e3ec2e8f92f2c7c47e53447c63f44ae69aabb16f3403b9673cfbc336254d2e",
+      "respEphemeralPriv": "d0b8a7970df5627f267e4795de5b3f8c59a0a65b5563d5560612b1fc007f2fac",
+      "msg1Payload": {
+        "proto": [1],
+        "name": "Pixel 9",
+        "ua": "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36",
+        "tokenHash": "ony3kQv86lhaCzxX65oWY2y3NbXIchpJFv_StS4EsgI"
+      },
+      "msg2Payload": {
+        "proto": 1,
+        "hostVersion": "0.56.0",
+        "buildId": "b7f3c2a9",
+        "hostName": "张三的 MacBook Pro",
+        "caps": []
+      },
+      "transport": [
+        { "dir": "r2i", "rekeyBefore": false, "ctrl": { "t": "pair.pending" } },
+        { "dir": "i2r", "rekeyBefore": false, "text": "ping from device" },
+        {
+          "dir": "r2i",
+          "rekeyBefore": false,
+          "ctrl": {
+            "t": "pair.ok",
+            "tag": "2dfiHnBl_KBcw-BeWVy_hg",
+            "relays": [
+              { "id": "srn-hk", "url": "https://hk.relay.spacering.net" }
+            ]
+          }
+        },
+        {
+          "dir": "r2i",
+          "rekeyBefore": false,
+          "ctrl": {
+            "t": "ready",
+            "hostVersion": "0.56.0",
+            "buildId": "b7f3c2a9",
+            "hostName": "张三的 MacBook Pro"
+          }
+        },
+        { "dir": "i2r", "rekeyBefore": false, "hex": "" },
+        { "dir": "i2r", "rekeyBefore": true, "text": "first message after i2r rekey" },
+        { "dir": "r2i", "rekeyBefore": true, "text": "first message after r2i rekey" },
+        { "dir": "i2r", "rekeyBefore": false, "hex": "00ff00ff00ff" },
+        { "dir": "r2i", "rekeyBefore": true, "text": "second r2i rekey" },
+        { "dir": "i2r", "rekeyBefore": false, "text": "done" }
+      ]
+    },
+    {
+      "pattern": "IK",
+      "prologue": {
+        "hostId": "fvyrmqvxe2yeialcpsu7xlbs6u",
+        "connId": "2dfiHnBl_KBcw-BeWVy_hg"
+      },
+      "pairingSecret": null,
+      "initStaticPriv": "30af61b0a2fc34dd60df288ab94c7811a9a4df13dad9d1e19d8909900c3b91f5",
+      "initEphemeralPriv": "1bd9650500acd087003fd10b10b801f5a94e7c81741d31a00e1b6a6cd1a38de8",
+      "respStaticPriv": "5e369c9b3dbb2acc760822c1ef942e466d08da52b886eb303379a286a9367184",
+      "respEphemeralPriv": "9898686b81319bcf880b19954037a198efcce10953b9b5abfa572dab5e5dbf96",
+      "msg1Payload": { "proto": [1], "tag": "2dfiHnBl_KBcw-BeWVy_hg" },
+      "msg2Payload": {
+        "proto": 1,
+        "hostVersion": "0.56.0",
+        "buildId": "b7f3c2a9",
+        "hostName": "build-box",
+        "caps": []
+      },
+      "transport": [
+        {
+          "dir": "r2i",
+          "rekeyBefore": false,
+          "ctrl": {
+            "t": "ready",
+            "hostVersion": "0.56.0",
+            "buildId": "b7f3c2a9",
+            "hostName": "build-box"
+          }
+        },
+        { "dir": "i2r", "rekeyBefore": false, "text": "GET /" },
+        { "dir": "r2i", "rekeyBefore": false, "text": "200 OK" },
+        { "dir": "i2r", "rekeyBefore": true, "text": "after rekey (device)" },
+        { "dir": "r2i", "rekeyBefore": true, "text": "after rekey (host)" },
+        { "dir": "i2r", "rekeyBefore": false, "hex": "deadbeef" },
+        { "dir": "r2i", "rekeyBefore": false, "hex": "" }
+      ]
+    }
+  ]
+}

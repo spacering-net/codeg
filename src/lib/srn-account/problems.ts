@@ -28,6 +28,8 @@ export const SRN_PROBLEMS = [
   "openBrowser",
   "loopback",
   "internal",
+  // This Codeg's own account, signed in from a web page (codeg-server).
+  "signInOnComputer",
   // Codeg Web's own (`w2-api.md` §5).
   "notEnabled",
   "originRefused",
@@ -68,6 +70,7 @@ const NAME_OF_CODE: Readonly<Record<string, SrnProblemName>> = {
   open_browser_failed: "openBrowser",
   loopback_failed: "loopback",
   internal: "internal",
+  sign_in_on_computer: "signInOnComputer",
   not_enabled: "notEnabled",
   origin_refused: "originRefused",
   invalid_request: "invalidRequest",

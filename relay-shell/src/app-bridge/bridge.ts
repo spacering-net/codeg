@@ -1,0 +1,501 @@
+/**
+ * The Shell's end of the Shell ↔ App contract (protocol §12): the App in the
+ * frame asks for a `MessagePort` with `codeg-relay-hello`, then opens
+ * WebSockets and sends uploads over it, which this bridge maps onto the
+ * tunnel. Everything else the App does is plain HTTP through the worker.
+ * The Shell uses the same port to ask the App to open a conversation
+ * (`{type: "open-conversation", conversationId}`, after a click on a push
+ * notification).
+ */
+import { SHELL_UPLOAD_MAX_FILE } from "../proto/wire.ts"
+import { isObjectWithType, type PortLike } from "../sw/protocol.ts"
+import type {
+  TunnelSocket,
+  UploadRequest,
+  UploadResult,
+} from "../tunnel/client.ts"
+
+/** The App frame's name; its suffix is the contract version. */
+export const APP_FRAME_NAME = "codeg-relay-app/1"
+
+const CONTRACT_VERSION = 1
+
+export interface BridgeTunnel {
+  readonly hostVersion: string
+  readonly hostName: string
+  openWebSocket(path: string, query: string, protocols: string[]): TunnelSocket
+  upload(req: UploadRequest): Promise<UploadResult>
+}
+
+/** The parts of a window `MessageEvent` the bridge looks at. */
+export interface WindowMessage {
+  source: unknown
+  origin: string
+  data: unknown
+  ports: readonly PortLike[]
+}
+
+export interface BridgeOptions {
+  /** This page's origin; the App is same-origin. */
+  origin: string
+  /** The current App frame's window, or null without a frame. */
+  frameWindow(): unknown
+  /** The tunnel to use, or null while there is none. */
+  tunnel(): BridgeTunnel | null
+  /** What the hello is answered with. */
+  hostInfo(): { hostVersion: string; hostName: string }
+  /** The computer the tunnel is connected to, or null while there is none. */
+  hostId(): string | null
+}
+
+type UploadErrorCode = "too_large" | "tunnel" | "aborted"
+
+function uploadErrorCode(err: unknown): UploadErrorCode {
+  if (typeof err !== "object" || err === null) return "tunnel"
+  const code = (err as { code?: unknown }).code
+  return code === "too_large" || code === "aborted" ? code : "tunnel"
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  return Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === "string")
+}
+
+function isPairList(value: unknown): value is [string, string][] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (p) =>
+        Array.isArray(p) &&
+        p.length === 2 &&
+        typeof p[0] === "string" &&
+        typeof p[1] === "string"
+    )
+  )
+}
+
+function isFileLike(value: unknown): value is File {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Blob).size === "number" &&
+    typeof (value as Blob).slice === "function"
+  )
+}
+
+function isUploadFiles(
+  value: unknown
+): value is { field: string; file: File }[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (f) =>
+        typeof f === "object" &&
+        f !== null &&
+        typeof (f as { field?: unknown }).field === "string" &&
+        isFileLike((f as { file?: unknown }).file)
+    )
+  )
+}
+
+interface SocketEntry {
+  socket: TunnelSocket
+  accepted: boolean
+}
+
+function detach(socket: TunnelSocket): void {
+  socket.onaccept = null
+  socket.onreject = null
+  socket.onmessage = null
+  socket.onclose = null
+}
+
+/** One App document's port: its sockets and uploads. */
+class PortSession {
+  private readonly port: PortLike
+  private readonly options: BridgeOptions
+  private readonly sockets = new Map<string, SocketEntry>()
+  private readonly uploads = new Map<string, AbortController>()
+  private disposed = false
+
+  constructor(port: PortLike, options: BridgeOptions) {
+    this.port = port
+    this.options = options
+    port.onmessage = (event: MessageEvent) => this.receive(event.data)
+  }
+
+  private post(message: unknown, transfer: Transferable[] = []): void {
+    if (this.disposed) return
+    try {
+      this.port.postMessage(message, transfer)
+    } catch {
+      // The App's document is gone.
+    }
+  }
+
+  private receive(data: unknown): void {
+    if (this.disposed || !isObjectWithType(data)) return
+    const id = data.id
+    if (typeof id !== "string") return
+    switch (data.type) {
+      case "ws-open":
+        this.wsOpen(id, data.path, data.query, data.protocols)
+        return
+      case "ws-send":
+        this.wsSend(id, data.data)
+        return
+      case "ws-close":
+        this.wsClose(id, data.code, data.reason)
+        return
+      case "upload":
+        this.upload(id, data.path, data.fields, data.files)
+        return
+      case "upload-cancel":
+        this.uploadCancel(id)
+        return
+      default:
+        return
+    }
+  }
+
+  /** A socket that cannot be opened fails like a browser's: error, 1006. */
+  private failSocket(id: string): void {
+    this.post({ type: "ws-error", id })
+    this.post({
+      type: "ws-close",
+      id,
+      code: 1006,
+      reason: "",
+      wasClean: false,
+    })
+  }
+
+  private wsOpen(
+    id: string,
+    path: unknown,
+    query: unknown,
+    protocols: unknown
+  ): void {
+    if (this.sockets.has(id)) return
+    if (typeof path !== "string" || typeof query !== "string") {
+      this.failSocket(id)
+      return
+    }
+    const list = protocols === undefined ? [] : protocols
+    if (!isStringArray(list)) {
+      this.failSocket(id)
+      return
+    }
+    const tunnel = this.options.tunnel()
+    if (!tunnel) {
+      this.failSocket(id)
+      return
+    }
+    let socket: TunnelSocket
+    try {
+      // The App sends the query without `?`; tolerate one anyway.
+      socket = tunnel.openWebSocket(path, query.replace(/^\?/, ""), list)
+    } catch {
+      this.failSocket(id)
+      return
+    }
+    const entry: SocketEntry = { socket, accepted: false }
+    this.sockets.set(id, entry)
+    const current = () => this.sockets.get(id) === entry
+
+    socket.onaccept = (protocol) => {
+      if (!current()) return
+      entry.accepted = true
+      this.post({ type: "ws-accept", id, protocol: protocol ?? null })
+    }
+    socket.onreject = (status) => {
+      if (!current()) return
+      this.sockets.delete(id)
+      detach(socket)
+      this.post({ type: "ws-reject", id, status })
+    }
+    socket.onmessage = (data) => {
+      if (!current()) return
+      if (typeof data === "string") {
+        this.post({ type: "ws-message", id, data })
+      } else {
+        this.post({ type: "ws-message", id, data }, [data])
+      }
+    }
+    socket.onclose = (code, reason, wasClean) => {
+      if (!current()) return
+      this.sockets.delete(id)
+      detach(socket)
+      if (!entry.accepted) {
+        this.failSocket(id)
+        return
+      }
+      if (!wasClean) this.post({ type: "ws-error", id })
+      this.post({ type: "ws-close", id, code, reason, wasClean })
+    }
+  }
+
+  private wsSend(id: string, data: unknown): void {
+    const entry = this.sockets.get(id)
+    if (!entry || !entry.accepted) return
+    if (typeof data !== "string" && !isArrayBuffer(data)) return
+    try {
+      entry.socket.send(data)
+    } catch {
+      // Closing already; the close is reported on its own.
+    }
+  }
+
+  private wsClose(id: string, code: unknown, reason: unknown): void {
+    const entry = this.sockets.get(id)
+    if (!entry) return
+    const closeCode = typeof code === "number" ? code : 1000
+    const closeReason = typeof reason === "string" ? reason : ""
+    if (!entry.accepted) {
+      // The App already failed this socket itself; just drop the stream.
+      this.sockets.delete(id)
+      detach(entry.socket)
+    }
+    try {
+      entry.socket.close(closeCode, closeReason)
+    } catch {
+      // Already gone.
+    }
+  }
+
+  private upload(
+    id: string,
+    path: unknown,
+    fields: unknown,
+    files: unknown
+  ): void {
+    if (this.uploads.has(id)) return
+    const fail = (code: UploadErrorCode, message: string) =>
+      this.post({ type: "upload-error", id, code, message })
+    if (
+      typeof path !== "string" ||
+      !isPairList(fields) ||
+      !isUploadFiles(files)
+    ) {
+      fail("tunnel", "Malformed upload request")
+      return
+    }
+    // Refused before anything is sent (protocol §12).
+    const tooBig = files.find(({ file }) => file.size > SHELL_UPLOAD_MAX_FILE)
+    if (tooBig) {
+      fail("too_large", `${tooBig.file.name} is larger than the relay allows`)
+      return
+    }
+    const tunnel = this.options.tunnel()
+    if (!tunnel) {
+      fail("tunnel", "Not connected")
+      return
+    }
+    const controller = new AbortController()
+    this.uploads.set(id, controller)
+    const current = () => this.uploads.get(id) === controller
+    let result: Promise<UploadResult>
+    try {
+      result = tunnel.upload({
+        path,
+        fields,
+        files,
+        signal: controller.signal,
+        onProgress: (sent, total) => {
+          if (current()) this.post({ type: "upload-progress", id, sent, total })
+        },
+      })
+    } catch (err) {
+      this.uploads.delete(id)
+      fail(uploadErrorCode(err), errorMessage(err))
+      return
+    }
+    result.then(
+      (res) => {
+        if (!current()) return
+        this.uploads.delete(id)
+        this.post({
+          type: "upload-done",
+          id,
+          status: res.status,
+          headers: res.headers,
+          body: res.body,
+        })
+      },
+      (err: unknown) => {
+        if (!current()) return
+        this.uploads.delete(id)
+        fail(uploadErrorCode(err), errorMessage(err))
+      }
+    )
+  }
+
+  private uploadCancel(id: string): void {
+    const controller = this.uploads.get(id)
+    if (!controller) return
+    // The App settled the upload itself when it cancelled.
+    this.uploads.delete(id)
+    controller.abort()
+  }
+
+  /** Asks the App to open one of its conversations. */
+  openConversation(conversationId: number): void {
+    this.post({ type: "open-conversation", conversationId })
+  }
+
+  /**
+   * The tunnel is gone: every socket reports a lost connection (the App's
+   * own reconnect logic reopens them after the Shell resumes) and every
+   * upload fails.
+   */
+  tunnelLost(): void {
+    for (const [id, entry] of [...this.sockets]) {
+      this.sockets.delete(id)
+      detach(entry.socket)
+      if (entry.accepted) {
+        this.post({
+          type: "ws-close",
+          id,
+          code: 1006,
+          reason: "",
+          wasClean: false,
+        })
+      } else {
+        this.failSocket(id)
+      }
+    }
+    for (const [id, controller] of [...this.uploads]) {
+      this.uploads.delete(id)
+      controller.abort()
+      this.post({
+        type: "upload-error",
+        id,
+        code: "tunnel",
+        message: "The connection to the computer was lost",
+      })
+    }
+  }
+
+  /** The App document went away (reload, new frame): drop everything. */
+  dispose(): void {
+    if (this.disposed) return
+    for (const entry of this.sockets.values()) {
+      detach(entry.socket)
+      try {
+        entry.socket.close(1001, "")
+      } catch {
+        // Already gone.
+      }
+    }
+    this.sockets.clear()
+    for (const controller of this.uploads.values()) controller.abort()
+    this.uploads.clear()
+    this.disposed = true
+    this.port.onmessage = null
+    ;(this.port as { close?: () => void }).close?.()
+  }
+}
+
+interface OpenRequest {
+  hostId: string
+  conversationId: number
+}
+
+export class AppBridge {
+  private readonly options: BridgeOptions
+  private session: PortSession | null = null
+  /** An "open conversation" waiting for an App document to say hello. */
+  private pendingOpen: OpenRequest | null = null
+
+  constructor(options: BridgeOptions) {
+    this.options = options
+  }
+
+  /**
+   * Handles a window message if it is the App's hello; returns whether it
+   * was. Only the current frame's window on this origin is answered, so no
+   * other document (another tab, an embedded page of the App) gets a port.
+   */
+  handleWindowMessage(event: WindowMessage): boolean {
+    if (event.origin !== this.options.origin) return false
+    const frame = this.options.frameWindow()
+    if (!frame || event.source !== frame) return false
+    const data = event.data
+    if (!isObjectWithType(data) || data.type !== "codeg-relay-hello") {
+      return false
+    }
+    if (data.v !== CONTRACT_VERSION) return false
+    const port = event.ports[0]
+    if (!port) return false
+    // A new hello means a new App document in the frame (it reloaded): the
+    // old one's sockets and uploads end with it.
+    this.session?.dispose()
+    this.session = new PortSession(port, this.options)
+    const info = this.options.hostInfo()
+    try {
+      port.postMessage({
+        type: "hello-ack",
+        v: CONTRACT_VERSION,
+        hostVersion: info.hostVersion,
+        hostName: info.hostName,
+      })
+    } catch {
+      // The frame went away meanwhile.
+    }
+    this.forwardOpen()
+    return true
+  }
+
+  /**
+   * Asks the App to open conversation `conversationId` of computer `hostId`
+   * (a click on a push notification). Kept until an App document has said
+   * hello and the tunnel is connected (on a cold start the frame is created
+   * only after the tunnel is ready; a backgrounded page may be reconnecting
+   * when the notification is tapped), so a request sent earlier is not
+   * lost; a newer request replaces a waiting one. Dropped if, when it is
+   * due, the tunnel is connected to another computer: conversation ids are
+   * local to each computer, and the worker's idea of this origin's computer
+   * may lag behind a pairing.
+   */
+  requestOpenConversation(hostId: string, conversationId: number): void {
+    if (hostId === "") return
+    if (!Number.isSafeInteger(conversationId) || conversationId <= 0) return
+    this.pendingOpen = { hostId, conversationId }
+    this.forwardOpen()
+  }
+
+  /** The tunnel is (again) connected: a waiting open request is due. */
+  tunnelReady(): void {
+    this.forwardOpen()
+  }
+
+  private forwardOpen(): void {
+    const session = this.session
+    const request = this.pendingOpen
+    if (!session || !request) return
+    const connected = this.options.hostId()
+    // Not connected yet: wait for `tunnelReady`.
+    if (connected === null) return
+    this.pendingOpen = null
+    if (request.hostId !== connected) return
+    session.openConversation(request.conversationId)
+  }
+
+  /** Reports the tunnel's loss to the App (see `PortSession.tunnelLost`). */
+  tunnelLost(): void {
+    this.session?.tunnelLost()
+  }
+
+  /** Drops the current App document's port (the frame is replaced). */
+  reset(): void {
+    this.session?.dispose()
+    this.session = null
+  }
+}

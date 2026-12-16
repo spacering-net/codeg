@@ -1,0 +1,1 @@
+{"v":1,"rev":2,"regions":[{"id":"kr","name":"South Korea","names":{"ja":"韓国","ko":"한국","zh-CN":"韩国","zh-TW":"韓國"},"api":"https://spacering.net","shellDomain":"kr.relay.spacering.net","nodes":[{"id":"kr-1","url":"https://kr-1.relay.spacering.net"}]}]}

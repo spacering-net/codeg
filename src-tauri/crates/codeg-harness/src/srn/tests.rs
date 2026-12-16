@@ -9,15 +9,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::account::{AccountService, Clock, Config, Host};
-use super::client::{SrnApi, SrnUser};
+use super::account::{AccountService, Clock, Config, Host, ReturnMode};
+use super::client::{SrnApi, SrnUser, ACCOUNT_SCOPE};
 use super::environment::Environment;
 use super::error::Problem;
 use super::page::PageLanguage;
 use super::pkce::{AccessToken, FlowSecret};
+use super::relay::{RelayApiError, RelayRegisterRequest, RelayRegisterStatus};
 use super::store::{self, memory::MemoryStore};
 use super::test_support::{
-    raw_get, wait_closed, MockSrn, RawResponse, Reply, AVATAR_PATH, USER_SRN,
+    raw_get, wait_closed, MockSrn, RawResponse, Reply, AVATAR_PATH, RELAY_REGIONS_REV, USER_SRN,
 };
 use super::types::{CheckTrigger, SrnAccountChanged, SrnAccountState};
 use crate::harness::origin::Origin;
@@ -156,16 +157,27 @@ impl Rig {
 
     /// A sign-in from before: a token SpaceRing issued, in the keychain.
     fn seed(&self) -> String {
-        let token = self.srn.issue_token();
+        self.seed_scoped(Some(ACCOUNT_SCOPE))
+    }
+
+    /// A sign-in from before the relay: `profile:read`, kept by a Codeg
+    /// that did not record the scope.
+    fn seed_without_relay(&self) -> String {
+        self.seed_scoped(None)
+    }
+
+    fn seed_scoped(&self, scope: Option<&str>) -> String {
+        let token = self.srn.issue_token_scoped(scope.unwrap_or("profile:read"));
         self.store.put(
             SECRET,
-            &store::encode(
+            &store::encode_scoped(
                 &AccessToken::parse(&token).unwrap(),
                 &SrnUser {
                     srn: USER_SRN,
                     name: "Ada Lovelace".into(),
                     avatar_path: Some(AVATAR_PATH.into()),
                 },
+                scope,
                 &self.env(),
             ),
         );
@@ -1540,4 +1552,642 @@ async fn nothing_secret_is_logged() {
             "a secret in the log:\n{logged}"
         );
     }
+}
+
+// ─── Signing in from a web page (codeg-server) ──────────────────────────
+
+const PAGE: &str = "http://192.168.1.5:3080";
+
+async fn web_rig() -> Rig {
+    web_rig_with(Config::default()).await
+}
+
+async fn web_rig_with(config: Config) -> Rig {
+    rig_with(Config {
+        return_mode: ReturnMode::WebPage,
+        ..config
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_web_sign_in_returns_to_the_page_that_started_it() {
+    let rig = web_rig().await;
+    rig.account.startup().await;
+    let started = rig
+        .account
+        .begin_web_sign_in(PAGE, PageLanguage::English)
+        .await
+        .unwrap();
+    assert_eq!(
+        started.authorize_url,
+        format!(
+            "{}/authorize/#request_id={}",
+            rig.srn.origin().as_str(),
+            rig.srn.request_ids()[0]
+        )
+    );
+    // the page opens it: the server has no browser
+    assert!(rig.host.opened.lock().unwrap().is_empty());
+    let login = &rig.srn.logins()[0];
+    assert_eq!(login["redirect_uri"], format!("{PAGE}/srn-callback/"));
+    assert_eq!(login["scope"], ACCOUNT_SCOPE);
+    assert_eq!(login["code_challenge_method"], "S256");
+    // SpaceRing refuses a server's login request that names no device
+    assert!(login["device_name"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty()));
+    assert_eq!(rig.state()["status"], "pending");
+
+    let (code, state) = rig.srn.approve_web_nth(0);
+    let done = json(
+        &rig.account
+            .complete_web_sign_in(&code, &state)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(done["status"], "signedIn");
+    assert_eq!(done["account"]["srn"], USER_SRN);
+    assert_eq!(done["relayScope"], true);
+    assert!(rig.account.relay_scope_granted());
+    assert_eq!(rig.account.current_srn(), Some(USER_SRN));
+
+    // the exchange named the same redirect, with the verifier of the challenge
+    let token_request = rig
+        .srn
+        .seen()
+        .into_iter()
+        .find(|seen| seen.path == TOKEN)
+        .unwrap()
+        .json();
+    assert_eq!(
+        token_request["redirect_uri"],
+        format!("{PAGE}/srn-callback/")
+    );
+    assert_eq!(token_request["grant_type"], "authorization_code");
+    assert_eq!(token_request["client_id"], "codeg-desktop-test");
+    let tokens = rig.srn.tokens();
+    assert_eq!(rig.kept_token().as_deref(), Some(tokens[0].as_str()));
+    assert_eq!(
+        store::scope_of(&rig.store.value(SECRET).unwrap()).as_deref(),
+        Some(ACCOUNT_SCOPE)
+    );
+}
+
+#[tokio::test]
+async fn a_web_sign_in_takes_only_its_own_state_and_only_once() {
+    let rig = web_rig().await;
+    rig.account.startup().await;
+    rig.account
+        .begin_web_sign_in(PAGE, PageLanguage::English)
+        .await
+        .unwrap();
+    let (code, state) = rig.srn.approve_web_nth(0);
+
+    // another state: refused, and the sign-in still waits for its own
+    let forged = FlowSecret::generate().unwrap();
+    assert_eq!(
+        rig.account
+            .complete_web_sign_in(&code, forged.expose())
+            .await
+            .unwrap_err(),
+        Problem::InvalidCallback
+    );
+    // not a code
+    assert_eq!(
+        rig.account
+            .complete_web_sign_in("short", &state)
+            .await
+            .unwrap_err(),
+        Problem::InvalidCallback
+    );
+    assert_eq!(rig.state()["status"], "pending");
+    assert_eq!(rig.srn.count(TOKEN), 0);
+
+    rig.account
+        .complete_web_sign_in(&code, &state)
+        .await
+        .unwrap();
+    // used: the same answer again finds nothing waiting, and nothing is
+    // exchanged again
+    assert_eq!(
+        rig.account
+            .complete_web_sign_in(&code, &state)
+            .await
+            .unwrap_err(),
+        Problem::InvalidCallback
+    );
+    assert_eq!(rig.srn.count(TOKEN), 1);
+    assert_eq!(rig.state()["status"], "signedIn");
+}
+
+#[tokio::test]
+async fn a_new_web_sign_in_voids_the_one_before() {
+    let rig = web_rig().await;
+    rig.account.startup().await;
+    rig.account
+        .begin_web_sign_in(PAGE, PageLanguage::English)
+        .await
+        .unwrap();
+    rig.account
+        .begin_web_sign_in("https://codeg.example.com", PageLanguage::English)
+        .await
+        .unwrap();
+    let (old_code, old_state) = rig.srn.approve_web_nth(0);
+    assert_eq!(
+        rig.account
+            .complete_web_sign_in(&old_code, &old_state)
+            .await
+            .unwrap_err(),
+        Problem::InvalidCallback
+    );
+    assert_eq!(rig.srn.count(TOKEN), 0);
+    assert_eq!(
+        rig.srn.logins()[1]["redirect_uri"],
+        "https://codeg.example.com/srn-callback/"
+    );
+    let (code, state) = rig.srn.approve_web_nth(1);
+    let done = json(
+        &rig.account
+            .complete_web_sign_in(&code, &state)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(done["status"], "signedIn");
+}
+
+/// SpaceRing does not send a declined web sign-in back anywhere (its
+/// redirect is not registered): nothing comes, and the sign-in expires.
+#[tokio::test]
+async fn a_declined_web_sign_in_brings_nothing_back_and_expires() {
+    let rig = web_rig_with(Config {
+        flow_ttl: Duration::from_millis(300),
+        ..Config::default()
+    })
+    .await;
+    rig.account.startup().await;
+    rig.account
+        .begin_web_sign_in(PAGE, PageLanguage::English)
+        .await
+        .unwrap();
+    let state = rig.until_status("signedOut").await;
+    assert_eq!(key_of(&state["problem"]), "SrnAccount.errors.expired");
+    assert_eq!(rig.srn.count(TOKEN), 0);
+    let login_state = rig.srn.logins()[0]["state"].as_str().unwrap().to_string();
+    let code = "c".repeat(43);
+    assert_eq!(
+        rig.account
+            .complete_web_sign_in(&code, &login_state)
+            .await
+            .unwrap_err(),
+        Problem::InvalidCallback
+    );
+    assert_eq!(rig.srn.count(TOKEN), 0);
+}
+
+#[tokio::test]
+async fn each_runtime_signs_in_its_own_way() {
+    let desktop = rig().await;
+    desktop.account.startup().await;
+    assert_eq!(
+        desktop
+            .account
+            .begin_web_sign_in(PAGE, PageLanguage::English)
+            .await
+            .unwrap_err(),
+        Problem::SignInOnComputer
+    );
+
+    let server = web_rig().await;
+    server.account.startup().await;
+    assert!(matches!(
+        server.account.sign_in(PageLanguage::English).await,
+        Err(Problem::Internal { .. })
+    ));
+    for bad in [
+        "",
+        "https://codeg.example.com/settings",
+        "tauri://localhost",
+    ] {
+        assert_eq!(
+            server
+                .account
+                .begin_web_sign_in(bad, PageLanguage::English)
+                .await
+                .unwrap_err(),
+            Problem::OriginRefused,
+            "{bad}"
+        );
+    }
+    assert_eq!(desktop.srn.count(LOGIN) + server.srn.count(LOGIN), 0);
+}
+
+#[tokio::test]
+async fn a_web_sign_in_that_spacering_refuses_says_why() {
+    let rig = web_rig().await;
+    rig.account.startup().await;
+    rig.account
+        .begin_web_sign_in(PAGE, PageLanguage::English)
+        .await
+        .unwrap();
+    let (code, state) = rig.srn.approve_web_nth(0);
+    rig.srn
+        .script_token(Reply::Status(400, json!({ "error": "invalid_grant" })));
+    assert_eq!(
+        rig.account
+            .complete_web_sign_in(&code, &state)
+            .await
+            .unwrap_err(),
+        Problem::ExchangeFailed
+    );
+    let state = rig.state();
+    assert_eq!(state["status"], "signedOut");
+    assert_eq!(
+        key_of(&state["problem"]),
+        "SrnAccount.errors.exchangeFailed"
+    );
+}
+
+// ─── The relay's scope ──────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_sign_in_from_before_the_relay_is_granted_it_by_signing_in_again() {
+    let rig = rig().await;
+    let old = rig.seed_without_relay();
+    rig.account.startup().await;
+    assert_eq!(rig.state()["status"], "signedIn");
+    assert_eq!(rig.state()["relayScope"], false);
+    assert_eq!(rig.account.current_srn(), Some(USER_SRN));
+    assert!(!rig.account.relay_scope_granted());
+    // no request SpaceRing would refuse
+    assert_eq!(
+        rig.account.relay_token("host", None).await.unwrap_err(),
+        RelayApiError::InsufficientScope
+    );
+    assert_eq!(rig.srn.count("/api/client/v1/relay/token"), 0);
+
+    // signing in again is allowed, and asks for the relay
+    rig.account.sign_in(PageLanguage::English).await.unwrap();
+    assert_eq!(rig.srn.logins()[0]["scope"], ACCOUNT_SCOPE);
+    assert_eq!(rig.approve(0).await.status, 200);
+    rig.until_state("granted", |state| {
+        state["status"] == "signedIn" && state["online"]["status"] == "confirmed"
+    })
+    .await;
+    until("the relay's scope", || rig.account.relay_scope_granted()).await;
+    let kept = rig.kept_token().unwrap();
+    assert_ne!(kept, old);
+    // the sign-in it replaced is over on SpaceRing
+    until("the old connection ended", || !rig.srn.token_works(&old)).await;
+    assert!(rig.srn.token_works(&kept));
+}
+
+#[tokio::test]
+async fn a_sign_in_again_that_fails_keeps_the_one_before() {
+    let rig = rig().await;
+    let old = rig.seed_without_relay();
+    rig.account.startup().await;
+    rig.account.sign_in(PageLanguage::English).await.unwrap();
+    // SpaceRing ends the new connection before it is confirmed
+    rig.srn
+        .script_me_once(Reply::Status(401, json!({ "error": "invalid_token" })));
+    assert_eq!(rig.approve(0).await.status, 200);
+    rig.until_status("signedIn").await;
+    assert_eq!(rig.kept_token().as_deref(), Some(old.as_str()));
+    assert_eq!(rig.srn.count(TOKEN), 1);
+    assert!(!rig.account.relay_scope_granted());
+    assert!(rig.srn.token_works(&old));
+}
+
+#[tokio::test]
+async fn the_online_check_believes_the_scope_spacering_names() {
+    let rig = rig().await;
+    // a Codeg that did not record the scope, holding a relay-scoped token
+    let token = rig.srn.issue_token_scoped(ACCOUNT_SCOPE);
+    rig.store.put(
+        SECRET,
+        &store::encode_scoped(
+            &AccessToken::parse(&token).unwrap(),
+            &SrnUser {
+                srn: USER_SRN,
+                name: "Ada Lovelace".into(),
+                avatar_path: Some(AVATAR_PATH.into()),
+            },
+            None,
+            &rig.env(),
+        ),
+    );
+    rig.account.startup().await;
+    until("the scope /me named", || rig.account.relay_scope_granted()).await;
+    until("the keychain's copy", || {
+        rig.store
+            .value(SECRET)
+            .and_then(|raw| store::scope_of(&raw))
+            .as_deref()
+            == Some(ACCOUNT_SCOPE)
+    })
+    .await;
+
+    // SpaceRing names less now: believed too
+    rig.srn.script_me(Reply::Json(json!({
+        "scope": "profile:read",
+        "user": { "srn": USER_SRN, "name": "Ada Lovelace", "image": null },
+    })));
+    rig.account.check(CheckTrigger::User).await.unwrap();
+    assert!(!rig.account.relay_scope_granted());
+    assert_eq!(rig.state()["relayScope"], false);
+}
+
+// ─── The relay requests ─────────────────────────────────────────────────
+
+fn registration(host_id: &str) -> RelayRegisterRequest {
+    RelayRegisterRequest {
+        host_id: host_id.into(),
+        host_pk: "A".repeat(43),
+        name: "Ada's laptop".into(),
+        ts: 1_700_000_000,
+        sig: "B".repeat(86),
+    }
+}
+
+#[tokio::test]
+async fn a_host_is_registered_and_gets_its_tokens() {
+    let rig = rig().await;
+    let token = rig.seed();
+    rig.account.startup().await;
+    assert!(rig.account.relay_scope_granted());
+
+    let registered = rig
+        .account
+        .relay_register(registration("host1"), None)
+        .await
+        .unwrap();
+    assert_eq!(registered.host_id, "host1");
+    assert_eq!(registered.status, RelayRegisterStatus::Created);
+    let again = rig
+        .account
+        .relay_register(registration("host1"), None)
+        .await
+        .unwrap();
+    assert_eq!(again.status, RelayRegisterStatus::Existing);
+    assert_eq!(rig.srn.relay_hosts().get("host1"), Some(&USER_SRN));
+
+    let seen = rig.srn.seen();
+    let sent = seen
+        .iter()
+        .find(|seen| seen.path == "/api/client/v1/relay/hosts")
+        .unwrap();
+    assert_eq!(
+        sent.header("authorization"),
+        Some(format!("Bearer {token}").as_str())
+    );
+    assert_eq!(
+        sent.json(),
+        json!({
+            "host_id": "host1",
+            "host_pk": "A".repeat(43),
+            "name": "Ada's laptop",
+            "ts": 1_700_000_000,
+            "sig": "B".repeat(86),
+        })
+    );
+
+    let issued = rig.account.relay_token("host1", None).await.unwrap();
+    assert_eq!(issued.tier, "free");
+    assert_eq!(issued.expires_at, 1_700_000_900);
+    assert_eq!(issued.limits.devices, 4);
+    assert_eq!(issued.limits.bps, 2_097_152);
+    assert_eq!(issued.regions_rev, Some(RELAY_REGIONS_REV));
+    let sent = rig
+        .srn
+        .seen()
+        .into_iter()
+        .find(|seen| seen.path == "/api/client/v1/relay/token")
+        .unwrap();
+    assert_eq!(sent.json(), json!({ "host_id": "host1" }));
+}
+
+#[tokio::test]
+async fn relay_requests_go_through_the_region_entry_first() {
+    let rig = rig().await;
+    let token = rig.seed();
+    rig.account.startup().await;
+    // a region's entry that forwards to the same SpaceRing would answer as
+    // it does; this one is scripted
+    let entry = MockSrn::start().await;
+    entry.script_relay_hosts(Reply::Status(502, json!({ "error": "bad_gateway" })));
+    rig.account
+        .relay_register(registration("host1"), Some(entry.origin()))
+        .await
+        .unwrap();
+    assert_eq!(entry.count("/api/client/v1/relay/hosts"), 1);
+    assert_eq!(rig.srn.count("/api/client/v1/relay/hosts"), 1);
+
+    entry.script_relay_token(Reply::Json(json!({
+        "token": "eyJhbGciOiJFZERTQSJ9.eyJoaWQiOiJ4In0.c2ln",
+        "expires_at": 1_700_000_900,
+        "tier": "paid",
+        "limits": { "hosts": 2, "devices": 4, "conns": 4, "bps": 0 },
+        "regionsRev": 9,
+    })));
+    let issued = rig
+        .account
+        .relay_token("host1", Some(entry.origin()))
+        .await
+        .unwrap();
+    assert_eq!(issued.tier, "paid");
+    assert_eq!(issued.regions_rev, Some(9));
+    assert_eq!(rig.srn.count("/api/client/v1/relay/token"), 0);
+    let sent = entry
+        .seen()
+        .into_iter()
+        .find(|seen| seen.path == "/api/client/v1/relay/token")
+        .unwrap();
+    assert_eq!(
+        sent.header("authorization"),
+        Some(format!("Bearer {token}").as_str())
+    );
+
+    // a refusal there is the answer; the main site is not asked
+    entry.script_relay_token(Reply::Status(403, json!({ "error": "host_removed" })));
+    assert_eq!(
+        rig.account
+            .relay_token("host1", Some(entry.origin()))
+            .await
+            .unwrap_err(),
+        RelayApiError::HostRemoved
+    );
+    assert_eq!(rig.srn.count("/api/client/v1/relay/token"), 0);
+
+    // no answer there (nothing listens): the main site
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let unreachable = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    let issued = rig
+        .account
+        .relay_token("host1", Some(&unreachable))
+        .await
+        .unwrap();
+    assert_eq!(issued.regions_rev, Some(RELAY_REGIONS_REV));
+    assert_eq!(rig.srn.count("/api/client/v1/relay/token"), 1);
+    assert_eq!(rig.state()["status"], "signedIn");
+}
+
+#[tokio::test]
+async fn each_relay_refusal_is_told_apart() {
+    let rig = rig().await;
+    rig.seed();
+    rig.account.startup().await;
+
+    assert_eq!(
+        rig.account.relay_token("nowhere", None).await.unwrap_err(),
+        RelayApiError::HostNotRegistered
+    );
+    rig.srn.register_foreign_host("theirs");
+    assert_eq!(
+        rig.account
+            .relay_register(registration("theirs"), None)
+            .await
+            .unwrap_err(),
+        RelayApiError::HostTaken
+    );
+    rig.srn.script_relay_hosts(Reply::Status(
+        403,
+        json!({ "error": "host_limit", "hosts": [] }),
+    ));
+    assert_eq!(
+        rig.account
+            .relay_register(registration("third"), None)
+            .await
+            .unwrap_err(),
+        RelayApiError::HostLimit
+    );
+    rig.srn
+        .script_relay_token(Reply::Status(403, json!({ "error": "host_removed" })));
+    assert_eq!(
+        rig.account.relay_token("host1", None).await.unwrap_err(),
+        RelayApiError::HostRemoved
+    );
+    rig.srn.script_relay_token(Reply::Text(
+        200,
+        "application/json",
+        r#"{"token":"not a token","expires_at":1,"tier":"free","limits":{"hosts":1,"devices":1,"conns":1,"bps":0}}"#.into(),
+    ));
+    assert!(matches!(
+        rig.account.relay_token("host1", None).await.unwrap_err(),
+        RelayApiError::Other(_)
+    ));
+    rig.srn.stop();
+    assert!(matches!(
+        rig.account.relay_token("host1", None).await.unwrap_err(),
+        RelayApiError::Network(_)
+    ));
+    // none of it signed anyone out
+    assert_eq!(rig.state()["status"], "signedIn");
+}
+
+#[tokio::test]
+async fn a_relay_refusal_of_the_scope_is_believed() {
+    let rig = rig().await;
+    rig.seed();
+    rig.account.startup().await;
+    rig.srn
+        .script_relay_token(Reply::Status(403, json!({ "error": "insufficient_scope" })));
+    assert_eq!(
+        rig.account.relay_token("host1", None).await.unwrap_err(),
+        RelayApiError::InsufficientScope
+    );
+    assert!(!rig.account.relay_scope_granted());
+    assert_eq!(rig.state()["status"], "signedIn");
+}
+
+#[tokio::test]
+async fn a_relay_401_signs_the_account_out() {
+    let rig = rig().await;
+    rig.seed();
+    rig.account.startup().await;
+    rig.srn
+        .script_relay_token(Reply::Status(401, json!({ "error": "invalid_token" })));
+    assert_eq!(
+        rig.account.relay_token("host1", None).await.unwrap_err(),
+        RelayApiError::SignedOut
+    );
+    let state = rig.state();
+    assert_eq!(state["status"], "signedOut");
+    assert_eq!(key_of(&state["problem"]), "SrnAccount.errors.revoked");
+    assert_eq!(rig.store.value(SECRET), None);
+    assert_eq!(rig.account.current_srn(), None);
+    assert_eq!(
+        rig.account.relay_token("host1", None).await.unwrap_err(),
+        RelayApiError::SignedOut
+    );
+}
+
+#[tokio::test]
+async fn a_relay_answer_that_comes_after_signing_out_is_not_used() {
+    let rig = rig().await;
+    rig.seed();
+    rig.account.startup().await;
+    // SpaceRing answers each only after this Codeg has signed out
+    rig.srn.script_relay_hosts(Reply::Late(
+        Duration::from_millis(500),
+        Box::new(Reply::Json(
+            json!({ "host_id": "host1", "status": "created" }),
+        )),
+    ));
+    rig.srn.script_relay_token(Reply::Late(
+        Duration::from_millis(500),
+        Box::new(Reply::Json(json!({
+            "token": "eyJhbGciOiJFZERTQSJ9.eyJoaWQiOiJ4In0.c2ln",
+            "expires_at": 1_700_000_900,
+            "tier": "free",
+            "limits": { "hosts": 2, "devices": 4, "conns": 4, "bps": 2_097_152 },
+        }))),
+    ));
+    let account = rig.account.clone();
+    let registering =
+        tokio::spawn(async move { account.relay_register(registration("host1"), None).await });
+    let account = rig.account.clone();
+    let asking = tokio::spawn(async move { account.relay_token("host1", None).await });
+    until("both are asked for", || {
+        rig.srn.count("/api/client/v1/relay/hosts") == 1
+            && rig.srn.count("/api/client/v1/relay/token") == 1
+    })
+    .await;
+    rig.account
+        .sign_out(None, PageLanguage::English)
+        .await
+        .unwrap();
+    assert_eq!(
+        registering.await.unwrap().unwrap_err(),
+        RelayApiError::SignedOut
+    );
+    assert_eq!(asking.await.unwrap().unwrap_err(), RelayApiError::SignedOut);
+    assert_eq!(rig.state()["status"], "signedOut");
+}
+
+#[tokio::test]
+async fn a_web_sign_in_whose_page_stops_waiting_still_finishes() {
+    let rig = web_rig().await;
+    rig.account.startup().await;
+    rig.account
+        .begin_web_sign_in(PAGE, PageLanguage::English)
+        .await
+        .unwrap();
+    rig.srn.script_me(Reply::Slow(Duration::from_millis(300)));
+    let (code, state) = rig.srn.approve_web_nth(0);
+    // the page's request goes away while the sign-in is being confirmed
+    tokio::select! {
+        _ = rig.account.complete_web_sign_in(&code, &state) => {
+            panic!("finished before /me answered")
+        }
+        () = until("/me is asked", || rig.srn.count(ME) == 1) => {}
+    }
+    let signed = rig.until_status("signedIn").await;
+    assert_eq!(signed["account"]["srn"], USER_SRN);
+    let tokens = rig.srn.tokens();
+    assert_eq!(rig.kept_token().as_deref(), Some(tokens[0].as_str()));
 }

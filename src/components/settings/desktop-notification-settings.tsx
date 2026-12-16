@@ -35,6 +35,7 @@ import {
 import { toast } from "sonner"
 
 import { useNotifyEventLabel } from "@/components/settings/notify-event-labels"
+import { RelayPushSettingsSection } from "@/components/settings/relay-push-settings"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { SettingsSection } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
@@ -91,6 +92,17 @@ const PERMISSION_HINT_KEYS = {
 } as const satisfies Record<NotificationPermissionState, string>
 
 export function DesktopNotificationSettingsSection() {
+  return (
+    <>
+      <DesktopNotificationSection />
+      {/* Right under it: inside the relay Shell the push takes over some of
+          the events this section raises. Renders nothing elsewhere. */}
+      <RelayPushSettingsSection />
+    </>
+  )
+}
+
+function DesktopNotificationSection() {
   const t = useTranslations("DesktopNotificationSettings")
   const eventLabel = useNotifyEventLabel()
 

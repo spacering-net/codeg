@@ -65,6 +65,18 @@ jobs:
         # repo-wide typecheck in `pnpm build` never sees our entry point.
         run: pnpm browser:agent:types
 
+      - name: Relay Shell bundle matches its source
+        # `src-tauri/apps/codeg-relay/shell/` is committed so the relay builds
+        # without node (`include_dir!` embeds it); the crates cell below and
+        # the relay's release build would embed a stale one without noticing.
+        run: pnpm relay:shell:check
+
+      - name: Relay Shell typecheck
+        # `relay-shell/` has its own tsconfig (DOM + WebWorker, erasable
+        # syntax only) and is excluded from the app's, so `pnpm build` never
+        # typechecks it.
+        run: pnpm relay:shell:types
+
       - name: Unit tests (vitest)
         run: pnpm test
 
@@ -118,11 +130,13 @@ jobs:
           - mode: crates
             # Every other workspace member: the crates split out below the
             # app's middle layer (`crates/codeg-{base,protocol,db-schema,
-            # history}`), the extension contract (`crates/codeg-extension`)
-            # and the programs `codeg-mcp`, `codeg-cli` and
-            # `codeg-computer-helper` (`apps/`). None of them reaches the
-            # Tauri runtime, so no system libraries are needed, and the
-            # Windows cell runs these tests too. `codeg-history/test-utils`
+            # history}`), the extension contract (`crates/codeg-extension`),
+            # the relay protocol (`crates/codeg-relay-proto`) and the programs
+            # `codeg-mcp`, `codeg-cli`, `codeg-computer-helper` and
+            # `codeg-relay` (`apps/`). None of them reaches the Tauri runtime,
+            # so no system libraries are needed, and the Windows and macOS
+            # cells run these tests too (the relay ships for Linux only, but
+            # it is kept building everywhere). `codeg-history/test-utils`
             # is the parser scaffolding (`with_base_dir`) its snapshot tests
             # use; `codeg-extension/test-utils` opens the contract's doubles
             # (`codeg_extension::testing`) to its integration tests.

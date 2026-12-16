@@ -38,6 +38,9 @@
     "node_modules",
     "src-tauri",
     "browser-agent",
+    // The relay Shell: its own tsconfig (DOM + WebWorker, erasable syntax
+    // only), checked by `pnpm relay:shell:types`.
+    "relay-shell",
     // Next's dev validator has unused imports when no route handlers exist.
     ".next/dev/types/validator.ts"
   ]

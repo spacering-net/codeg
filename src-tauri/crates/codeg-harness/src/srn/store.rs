@@ -1,10 +1,12 @@
 //! The sign-in, as the keychain keeps it.
 //!
 //! One named secret (`keyring_store`'s, which on the desktop is the OS
-//! keychain; its name is the environment's, `environment.rs`) holding a small
-//! JSON record: the token, the identity it was last confirmed for — so that
-//! Codeg started offline still knows who is signed in, only not that
-//! SpaceRing agrees — and the origin and client it was issued to. Every
+//! keychain and on codeg-server the data directory's `tokens.json`, mode
+//! 0600; its name is the environment's, `environment.rs`) holding a small
+//! JSON record: the token, the scope it was granted, the identity it was
+//! last confirmed for — so that Codeg started offline still knows who is
+//! signed in, only not that SpaceRing agrees — and the origin and client it
+//! was issued to. Every
 //! development build shares one entry whatever it talks to, so a record
 //! written for another origin or client is not this build's sign-in
 //! ([`kept_for`]): its token is never sent anywhere else. The keychain is not
@@ -67,11 +69,25 @@ struct Record {
     /// The client it was issued to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client: Option<String>,
+    /// The scope SpaceRing granted (space-separated). Absent from records
+    /// written before it was kept, whose sign-ins were all `profile:read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
 }
 
 /// The record for `token`, issued to `env`'s client by its origin and
-/// signed in as `user`.
+/// signed in as `user`, with no scope named.
 pub fn encode(token: &AccessToken, user: &SrnUser, env: &Environment) -> String {
+    encode_scoped(token, user, None, env)
+}
+
+/// [`encode`], naming the scope SpaceRing granted.
+pub fn encode_scoped(
+    token: &AccessToken,
+    user: &SrnUser,
+    scope: Option<&str>,
+    env: &Environment,
+) -> String {
     serde_json::to_string(&Record {
         v: VERSION,
         token: token.expose().to_string(),
@@ -80,8 +96,14 @@ pub fn encode(token: &AccessToken, user: &SrnUser, env: &Environment) -> String 
         avatar: user.avatar_path.clone(),
         origin: Some(env.origin.as_str().to_string()),
         client: Some(env.client_id.clone()),
+        scope: scope.map(str::to_string),
     })
     .expect("a record of strings and numbers serializes")
+}
+
+/// The scope a record names, if it is a record and names one.
+pub fn scope_of(raw: &str) -> Option<String> {
+    serde_json::from_str::<Record>(raw).ok()?.scope
 }
 
 /// Whether a record that reads as one is `env`'s: issued by its origin to
@@ -252,6 +274,18 @@ mod tests {
         ));
         // what is not a record is decode's to refuse
         assert!(kept_for("not json", &here));
+    }
+
+    #[test]
+    fn a_record_keeps_the_scope_it_was_granted() {
+        let here = env("https://spacering.net", "codeg-server");
+        let token = AccessToken::parse(&"t".repeat(43)).unwrap();
+        let raw = encode_scoped(&token, &user(None), Some("profile:read relay:host"), &here);
+        assert_eq!(scope_of(&raw).as_deref(), Some("profile:read relay:host"));
+        assert!(decode(&raw, &Origin::release()).is_some());
+        // one written before the scope was kept names none
+        assert_eq!(scope_of(&encode(&token, &user(None), &here)), None);
+        assert_eq!(scope_of("not json"), None);
     }
 
     #[test]

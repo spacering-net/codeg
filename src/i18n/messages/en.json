@@ -55,7 +55,8 @@
       "version_control": "Version Control",
       "system": "System",
       "chat_channels": "Chat Channels",
-      "web_service": "Web Service",
+      "account": "SpaceRing account",
+      "remote_access": "Remote access",
       "model_providers": "Model Providers",
       "experts": "Experts",
       "science": "Science",
@@ -2058,7 +2059,7 @@
     "tokenPlaceholder": "Access Token",
     "connect": "Connect",
     "connecting": "Connecting...",
-    "helpText": "Find your token in the desktop app under Settings → Web Service",
+    "helpText": "Find your token in the desktop app under Settings → Remote access → Direct access",
     "invalidToken": "Invalid token. Please check and try again.",
     "connectionFailed": "Connection failed (HTTP {status})",
     "networkError": "Unable to connect to the server"
@@ -2723,23 +2724,42 @@
         "openSettings": "Open full settings",
         "refresh": "Refresh"
       },
-      "webService": {
-        "title": "Web service",
-        "start": "Start web service",
-        "stop": "Stop web service",
+      "remoteAccess": {
+        "title": "Remote access",
+        "tooltipOff": "off",
+        "tooltipDirectOn": "direct access on",
+        "tooltipDirectOff": "direct access off",
+        "tooltipRelayOnline": "relay online",
+        "tooltipRelayDown": "relay not connected",
+        "tooltipRelayOff": "relay off",
+        "tooltipDevices": "{count, plural, one {# device} other {# devices}} in use",
+        "tooltipProblem": "needs attention",
+        "badgeOnline": "Reachable",
+        "badgeWarning": "Needs attention",
+        "badgeIdle": "Off",
+        "direct": "Direct access",
+        "relay": "Relay access",
+        "directServer": "You're using it right now",
+        "off": "Off",
+        "localOnly": "(this computer only)",
+        "portInUse": "Port {port} is in use",
+        "startFailed": "Failed to start",
+        "noRelay": "No relay available",
+        "srnSignIn": "{name} needs sign-in",
+        "srnScope": "{name} needs re-authorization",
+        "inUse": "In remote use",
+        "noDevices": "No devices in use",
+        "viaRelay": "via {relay}",
+        "browsers": "{count, plural, one {# browser} other {# browsers}}",
+        "connect": "Connect a device",
+        "settings": "Settings",
+        "confirmDescription": "Direct access will listen on {address}. Any device on your network can then reach Codeg — including its terminals and agents — with the access token.",
+        "stopFailed": "Failed to stop direct access",
+        "relayToggleFailed": "Couldn't switch relay access: {message}",
         "cancel": "Cancel",
         "confirmStart": "Start",
         "confirmTitle": "Open Codeg to your network?",
-        "confirmDescription": "The web service will listen on {address}. Any device on your network can then reach Codeg — including its terminals and agents — with the access token.",
-        "tooltipNetwork": "Web service · listening on {address} (reachable from your network)",
-        "tooltipLocal": "Web service · listening on {address} (this computer only)",
-        "tooltipStopped": "Web service · stopped",
-        "hintNetwork": "Listening on {address}. Devices on your network can open Codeg with the access token.",
-        "hintLocal": "Listening on {address}. Only this computer can reach it.",
-        "hintStoppedNetwork": "Stopped. Starting will listen on {address}, reachable from your network.",
-        "hintStoppedLocal": "Stopped. Starting will listen on {address}, this computer only.",
-        "copyAddress": "Copy address",
-        "openSettings": "Open Web service settings"
+        "copyAddress": "Copy address"
       }
     },
     "auxPanel": {
@@ -3782,7 +3802,7 @@
           "shortcutsAuxPanel": "<shortcut>{toggleAuxPanel}</shortcut> toggles the right panel to view this session's touched files and Git changes.",
           "shortcutsTerminalSidebar": "<shortcut>{toggleTerminal}</shortcut> opens the built-in terminal, <shortcut>{toggleSidebar}</shortcut> toggles the sidebar.",
           "customShortcuts": "Every shortcut is fully remappable under Settings → Shortcuts.",
-          "webService": "Enable Settings → Web Service so teammates can reach the same codeg from a browser.",
+          "remoteAccess": "Turn on Settings → Remote access to use this computer's codeg from your phone or another computer.",
           "fusionMode": "Open a file or diff to automatically show it alongside the conversation.",
           "quickMessages": "Open the + button next to the input and pick Quick Messages to insert a saved snippet (manage them under Settings → Quick Messages).",
           "experts": "The + button has an Expert Skills menu — preload roles like Debug or Planning with one click.",
@@ -4688,49 +4708,330 @@
     }
   },
   "WebServiceSettings": {
-    "addressSwitchHint": "Switching only changes the address shown and opened here — the service listens on all interfaces and stays reachable at every address.",
-    "sectionTitle": "Web Service",
-    "sectionDescription": "Enable to access Codeg remotely via browser",
-    "port": "Port",
-    "status": "Status",
-    "autoStart": "Auto-start",
-    "autoStartHint": "Start the Web service when Codeg launches",
     "running": "Running",
     "stopped": "Stopped",
     "processing": "Processing...",
-    "start": "Start",
-    "stop": "Stop",
     "startFailed": "Failed to start",
     "stopFailed": "Failed to stop",
-    "saveConfigFailed": "Failed to save Web service settings",
-    "open": "Open",
-    "hide": "Hide",
-    "show": "Show",
-    "copy": "Copy",
-    "qrcode": "QR Code",
-    "qrcodeTitle": "Scan to Open",
-    "qrcodeHint": "Scan with your phone to open Codeg in a browser",
-    "addressLabel": "Access Address",
-    "tokenLabel": "Access Token",
-    "tokenHint": "Enter this token when accessing the Web client for the first time",
-    "tokenPlaceholder": "Leave empty to auto-generate",
-    "regenerate": "Regenerate",
-    "stalePortOccupiedTitle": "Port {port} is held by another process",
-    "stalePortUnknownTitle": "Port {port} status is unclear",
-    "stalePortHint": "Codeg can't bind here until the port is released. Change the port above, or close the process holding it.",
     "errors": {
-      "alreadyRunning": "Web service is already running",
+      "alreadyRunning": "Direct access is already running",
       "invalidAddress": "Invalid host or port format",
       "portInUse": "Port {port} is already in use. Close the process using it or choose another port.",
       "permissionDenied": "Permission denied. Try a port above 1024 or run with higher privileges.",
       "addressUnavailable": "The address is not available on this machine",
       "bindFailed": "Failed to bind address"
+    }
+  },
+  "RemoteAccessSettings": {
+    "title": "Remote access",
+    "description": "Use the Codeg on this computer from your phone or another computer. Turn on either method below, or both.",
+    "listSeparator": ", ",
+    "manageOnComputer": {
+      "title": "Manage it on the computer",
+      "embedded": "You're reaching this computer through a relay. To turn access methods on or off, or to pair or remove devices, use Codeg on the computer itself.",
+      "elsewhere": "This window is connected to another host. Manage its remote access on that host."
     },
-    "bindHost": "Listen on",
-    "bindHostAll": "All interfaces (0.0.0.0)",
-    "bindHostLocal": "This computer only (127.0.0.1)",
-    "bindHostAllHint": "Devices on your local network can reach the service with the access token.",
-    "bindHostLocalHint": "Only this computer can reach the service — for example behind a reverse proxy or Tailscale Serve."
+    "overview": {
+      "reachable": "{channels, plural, one {Reachable through # channel} other {Reachable through # channels}} · {devices, plural, one {# device online} other {# devices online}}",
+      "unreachable": "Other devices can't reach this computer right now",
+      "noMethodHint": "Turn on at least one access method below.",
+      "connect": "Connect a device",
+      "connectDisabledReason": "Turn on an access method first",
+      "directPortBusy": "Direct access · port in use",
+      "needsSignIn": "{name} · sign-in needed",
+      "needsScope": "{name} · needs re-authorization",
+      "withDetail": "{name} · {detail}"
+    },
+    "methods": {
+      "title": "Access methods",
+      "servedHint": "Server mode: direct access is always on"
+    },
+    "direct": {
+      "title": "Direct access",
+      "description": "Open the Codeg on this computer directly — on the same network, or through your own domain or reverse proxy (formerly “Web service”).",
+      "tagLan": "Same Wi-Fi / local network",
+      "tagDomain": "Your own domain, reverse proxy, Tailscale",
+      "tagToken": "Enter with the access token",
+      "switchLabel": "Direct access",
+      "running": "Running",
+      "notRunning": "Not running",
+      "viaThis": "You're using it right now",
+      "tokenLabel": "Access token",
+      "copyToken": "Copy access token",
+      "lockedWhileRunning": "Turn direct access off to change this.",
+      "autoStart": "Start with Codeg",
+      "autoStartHint": "Turn on direct access whenever Codeg opens",
+      "listen": "Listening on",
+      "listenServerHint": "Set by the server's startup settings (CODEG_PORT / CODEG_HOST).",
+      "saveConfigFailed": "Couldn't save the direct access settings",
+      "stopFailed": "Couldn't turn direct access off",
+      "confirmTitle": "Open Codeg to the local network?",
+      "confirmDescription": "Direct access will listen on {address}. Any device on the same network can reach Codeg with the access token, including its terminals and agents.",
+      "confirmStart": "Turn on",
+      "cancel": "Cancel",
+      "addressLabel": "Access Address",
+      "addressSwitchHint": "Switching only changes the address shown and opened here — the service listens on all interfaces and stays reachable at every address.",
+      "copy": "Copy",
+      "qrcode": "QR Code",
+      "qrcodeTitle": "Scan to Open",
+      "qrcodeHint": "Scan with your phone to open Codeg in a browser",
+      "open": "Open",
+      "hide": "Hide",
+      "show": "Show",
+      "regenerate": "Regenerate",
+      "tokenPlaceholder": "Leave empty to auto-generate",
+      "port": "Port",
+      "stalePortOccupiedTitle": "Port {port} is held by another process",
+      "stalePortUnknownTitle": "Port {port} status is unclear",
+      "stalePortHint": "Codeg can't bind here until the port is released. Change the port above, or close the process holding it.",
+      "bindHost": "Listen on",
+      "bindHostAll": "All interfaces (0.0.0.0)",
+      "bindHostLocal": "This computer only (127.0.0.1)",
+      "bindHostAllHint": "Devices on your local network can reach the service with the access token.",
+      "bindHostLocalHint": "Only this computer can reach the service — for example behind a reverse proxy or Tailscale Serve.",
+      "tokenHint": "Sign in on a new browser with it; that browser then gets its own device token, which you can remove under Devices below.",
+      "tokenOnComputer": "View the access token on this computer"
+    },
+    "relay": {
+      "title": "Relay access",
+      "description": "This computer connects out to a relay, so no port is opened here. Pair a phone by scanning a code, then confirm on this computer.",
+      "tagAnyNetwork": "Any network, e.g. your phone when you're out",
+      "tagE2ee": "End-to-end encrypted; the relay sees nothing",
+      "tagPerDevice": "Each device paired on its own, removable any time",
+      "switchLabel": "Relay access",
+      "online": "Online",
+      "notConnected": "Not connected",
+      "unavailable": "Couldn't read the relay status.",
+      "multiHint": "With several relays on, devices use whichever connects first; one having trouble doesn't stop them.",
+      "hosted": {
+        "title": "Hosted relay",
+        "hint": "Provided by SpaceRing — just sign in",
+        "name": "SpaceRing hosted relay",
+        "shortName": "SpaceRing relay",
+        "recommended": "Recommended",
+        "switchLabel": "SpaceRing relay",
+        "signedOut": "Sign in to your SpaceRing account to use it",
+        "signIn": "Sign in to SpaceRing",
+        "needsScope": "Signed in as {name}, but not yet authorized to use the relay",
+        "needsScopeAnonymous": "Signed in, but not yet authorized to use the relay",
+        "reauthorize": "Re-authorize",
+        "off": "Off",
+        "tierFree": "Free",
+        "tierPaid": "Paid",
+        "tierLimits": "{tier}: {hosts, plural, one {# computer} other {# computers}}, {devices, plural, one {# device} other {# devices}} each"
+      },
+      "own": {
+        "title": "Self-hosted relays",
+        "count": "({count}/{max})",
+        "add": "Add relay",
+        "empty": "Runs on your own server; your data only passes through your machines.",
+        "pasteLabel": "Paste the relay link",
+        "placeholder": "https://relay.example.org/#key=crk_…",
+        "check": "Check and add",
+        "checking": "Checking: is it a codeg-relay, its protocol version, the access key…",
+        "linkHint": "The relay prints this link the first time it starts.",
+        "deployLink": "No relay yet? Deploy one with a single Docker command →",
+        "cancel": "Cancel",
+        "rename": "Rename",
+        "remove": "Delete",
+        "switchLabel": "Use {name}",
+        "added": "Added {name}",
+        "problems": {
+          "invalid_link": "That's not a relay link. Paste the full link the relay printed when it started (with #key=…).",
+          "not_https": "A self-hosted relay must use an https:// address.",
+          "unreachable": "Can't reach that address. Check that the relay is running and reachable from this computer.",
+          "certificate": "The relay's certificate isn't trusted. A self-hosted relay needs a certificate browsers trust.",
+          "not_a_relay": "That address isn't a codeg-relay.",
+          "unsupported_version": "This relay speaks a protocol version this Codeg doesn't support. Update the relay or Codeg.",
+          "no_access_key_mode": "This relay doesn't accept access keys, so it can't be added as a self-hosted relay.",
+          "key_rejected": "The relay rejected the access key. Copy the link it printed again.",
+          "duplicate": "This relay has already been added.",
+          "too_many": "You can add at most {max} self-hosted relays."
+        }
+      },
+      "linkState": {
+        "off": "Off",
+        "connecting": "Connecting…",
+        "online": "Online",
+        "draining": "Relay shutting down, switching…"
+      },
+      "linkError": {
+        "srn_signed_out": "Sign-in to SpaceRing needed",
+        "srn_needs_scope": "SpaceRing needs re-authorization to use the relay",
+        "srn_host_removed": "This computer was removed in the SpaceRing console; turn it off and on again to register it again",
+        "srn_host_limit": "Your SpaceRing plan has no room for another computer",
+        "srn_host_taken": "This computer is registered to another SpaceRing account",
+        "key_rejected": "Access key rejected; paste the relay link again",
+        "not_a_relay": "Not a codeg-relay, or an incompatible version",
+        "unreachable": "Can't reach the relay; retrying…",
+        "other": "Connection problem; retrying…"
+      },
+      "advanced": {
+        "title": "Advanced",
+        "identity": "Remote access identity",
+        "identityHint": "Paired devices recognize this computer by it. Reset it if you suspect it leaked: every paired device has to pair again.",
+        "reset": "Reset identity",
+        "resetTitle": "Reset the remote access identity?",
+        "resetDescription": "Every device paired by QR code is disconnected and has to pair again. Direct access is not affected.",
+        "resetConfirm": "Reset",
+        "resetDone": "Remote access identity reset"
+      },
+      "region": {
+        "label": "Region",
+        "selectLabel": "SpaceRing region",
+        "placeholder": "Choose a region",
+        "rtt": "{ms} ms",
+        "unreachable": "Unreachable",
+        "retiring": "Retiring soon",
+        "refresh": "Refresh",
+        "latencyNote": "Latency is measured from this computer to each region. Choose one close to you and your devices.",
+        "status": {
+          "switching": "Switching to {name}…",
+          "switchFailed": "Couldn't switch; still using {name}",
+          "switchFailedTo": "Couldn't switch to {name}",
+          "retired": "{name} will stop service soon. Choose another region.",
+          "missing": "The selected region is no longer in service. Choose another region.",
+          "refreshFailed": "Couldn't get the latest region list; using the saved one."
+        },
+        "dialogTitle": "Choose a region",
+        "dialogDescription": "Choose a region close to you and your devices. You can change it at any time; paired devices follow automatically.",
+        "dialogLatencyNote": "Latency is measured from this computer to each region.",
+        "measuring": "Measuring latency…",
+        "recommended": "Recommended",
+        "empty": "No regions are available right now. Try again later.",
+        "confirm": "Turn on"
+      }
+    },
+    "devices": {
+      "title": "Devices",
+      "hint": "Who can reach this computer",
+      "paired": {
+        "title": "Paired by QR code · via relay",
+        "emptyOn": "No paired devices yet. Click “Connect a device” to pair one by scanning a code.",
+        "emptyOff": "Turn on Relay access to pair a phone or another computer by scanning a code.",
+        "online": "Online",
+        "onlineVia": "Online · via {relay}",
+        "lastSeen": "Last online {time}",
+        "lastSeenVia": "Last online {time} · via {relay}",
+        "neverSeen": "Not connected yet",
+        "pairedAt": "paired {date}",
+        "rename": "Rename",
+        "remove": "Remove",
+        "onlyVia": "Only via {relays}: over the device limit of {excluded}",
+        "noRelayRoom": "Over the device limit of {excluded}; can't connect for now",
+        "pushBadge": "Push"
+      },
+      "direct": {
+        "title": "Browsers on direct access",
+        "current": "This device",
+        "online": "Online",
+        "lastUsed": "Last used {time}",
+        "neverUsed": "Not used yet",
+        "addedAt": "Added {date}",
+        "remove": "Remove",
+        "removeAll": "Remove all",
+        "empty": "No browsers added through direct access yet.",
+        "unavailable": "Couldn't read the direct-access devices.",
+        "selfRemoved": "This browser was removed too. Enter the access token again to keep using it.",
+        "tokenExplain": "The access token is only for adding devices. If you think it has leaked, regenerate it and remove any device you don't recognize.",
+        "tokenExplainServed": "The access token is only for adding devices. If you think it has leaked, replace it on the computer and remove any device you don't recognize."
+      },
+      "autoRemove": "Devices unused for 90 days are removed automatically (only the time this computer is on counts)."
+    },
+    "dialogs": {
+      "cancel": "Cancel",
+      "rename": {
+        "deviceTitle": "Rename device",
+        "relayTitle": "Rename relay",
+        "label": "Name",
+        "save": "Save"
+      },
+      "removeDevice": {
+        "title": "Remove “{name}”?",
+        "description": "It's disconnected at once and has to be paired again by QR code to get back in.",
+        "confirm": "Remove"
+      },
+      "removeRelay": {
+        "title": "Delete the relay “{name}”?",
+        "description": "Devices stop connecting through it; devices that can use another relay keep working.",
+        "confirm": "Delete"
+      },
+      "rotateToken": {
+        "title": "Regenerate the access token?",
+        "confirm": "Regenerate",
+        "body": "The old token stops working at once; add new devices with the new one. Devices already added are not affected — to shut one out, remove it under Devices."
+      },
+      "removeDirectDevice": {
+        "title": "Remove “{name}”?",
+        "description": "It is disconnected at once and has to enter the access token again to come back.",
+        "confirm": "Remove"
+      },
+      "removeAllDirect": {
+        "title": "Remove all direct-access devices?",
+        "description": "These browsers are disconnected at once and have to enter the access token again to come back. Devices paired by QR code are not affected.",
+        "confirm": "Remove all"
+      }
+    },
+    "errors": {
+      "generic": "Something went wrong: {message}"
+    }
+  },
+  "RemoteAccess": {
+    "spaceRing": "SpaceRing",
+    "connect": {
+      "title": "Connect a device",
+      "description": "Choose how the device will reach this computer.",
+      "tabRelay": "Any network (scan to pair)",
+      "tabDirect": "Direct access",
+      "tabOff": "off",
+      "loading": "Loading…",
+      "relayOff": "Turn on Relay access first, with at least one relay online.",
+      "relayNoneOnline": "Relay access is on, but no relay is online right now.",
+      "relayUnavailable": "Couldn't read the relay status.",
+      "enableRelay": "Turn on Relay access",
+      "openSettings": "Open settings",
+      "generating": "Creating the QR code…",
+      "pairingFailed": "Couldn't create a pairing code: {message}",
+      "retry": "Try again",
+      "relaySteps": {
+        "scan": "Scan the QR code with your phone's camera",
+        "approve": "Check the code on this computer and click Allow",
+        "done": "Done — next time, just open it on the phone"
+      },
+      "expiresIn": "Expires in {time} · pairs one device",
+      "expired": "QR code expired",
+      "regenerate": "Regenerate",
+      "copyLink": "Copy link",
+      "copied": "Copied",
+      "openVia": "Open through another relay:",
+      "directOff": "Turn on Direct access first.",
+      "directSteps": {
+        "network": "Connect the phone to the same Wi-Fi as this computer",
+        "networkServer": "Make sure the phone can reach this address (the same network, or your own domain)",
+        "open": "Scan to open <code>{address}</code>",
+        "token": "Enter the access token the first time"
+      },
+      "address": "Address:",
+      "copyAddress": "Copy address",
+      "copyToken": "Copy access token",
+      "directLoopback": "Direct access only listens on this computer ({address}), so other devices can't reach it. Change the listen address to all network interfaces in Settings.",
+      "directNote": "Direct access needs no pairing: a device signs in once with the access token, then gets its own token that you can remove in Settings. It stops working once the device leaves this network (unless you set up your own domain).",
+      "tokenOnComputer": "View the access token on this computer"
+    },
+    "approval": {
+      "title": "A new device wants access",
+      "description": "<strong>{device}</strong> wants to use Codeg on this computer through {relay}",
+      "codeLabel": "Verification code",
+      "checkCode": "Make sure the device shows the same digits. If this isn't you, click Deny.",
+      "permission": "Once allowed, this device can use Codeg as if you were at this computer (read and change code, run agents). You can remove it under Devices at any time.",
+      "noCapacity": "The relays have no room for another device, so it can't be allowed right now. Remove a device you no longer use under Devices, then scan again.",
+      "manageDevices": "Manage devices",
+      "autoDeny": "Denied automatically in {time}",
+      "queued": "{count, plural, one {# more request} other {# more requests}}",
+      "deny": "Deny",
+      "allow": "Allow",
+      "decideFailed": "Couldn't send the answer: {message}"
+    }
   },
   "DirectoryBrowser": {
     "title": "Browse Directory",
@@ -5764,7 +6065,37 @@
     "goToLogin": "Go to login",
     "versionChangedTitle": "The server is now running Codeg {version}",
     "versionChangedDescription": "This page is still on {version}. Reload it to use the server's version.",
-    "reloadPage": "Reload"
+    "reloadPage": "Reload",
+    "relayRefusedTitle": "Connection refused",
+    "relayRefusedDescription": "Codeg on the computer refused this device. Reload to connect again; if it keeps refusing, connect this device again from the computer."
+  },
+  "RelayApp": {
+    "uploadTooLarge": "Files larger than 512 MB can't be uploaded over relay access."
+  },
+  "RelayPushSettings": {
+    "title": "Push to this device",
+    "description": "Get notified on this device even when this page is closed. While push is on, the events it carries alert only through push, not as this page's own notifications.",
+    "loadFailed": "Couldn't read the push status: {error}",
+    "enableFailed": "Couldn't turn on push",
+    "disableFailed": "Couldn't turn off push",
+    "saveFailed": "Couldn't save the push settings",
+    "permissionDenied": "Notifications are blocked for this page. Allow them in the browser's settings, then try again.",
+    "permissionDismissed": "Notification permission wasn't granted.",
+    "noServiceWorker": "This page has no service worker to receive pushes. Reload it and try again.",
+    "eventsTitle": "Events to push",
+    "eventsHint": "Which agent events this device is notified about.",
+    "hideContent": "Hide notification contents",
+    "hideContentHint": "Notifications say what happened, without the conversation title or the agent.",
+    "testTitle": "Test push",
+    "testHint": "Sends a notification to this device now, to check that push gets through.",
+    "sendTest": "Send a test push",
+    "testOk": "Sent; the push service accepted it.",
+    "testFailed": "Not sent: {reason}",
+    "statusOnly": "the push service answered {status}",
+    "networkError": "the push service couldn't be reached",
+    "lastFailure": "Last push failed: {time} · {reason}",
+    "expired": "The subscription has expired. Turn push on again.",
+    "limitations": "iOS needs 16.4 or later, with this page added to the Home Screen first. Chrome receives push through FCM, which the computer must be able to reach; on networks in mainland China it usually can't."
   },
   "LiveFeedback": {
     "placeholder": "Send a note to {agent} while it works…",
@@ -7635,7 +7966,8 @@
     "autoWebhook": "Scan on webhook events",
     "autoWebhookHint": "Scan as soon as the forge reports that an issue or pull request changed.",
     "autoWebhookUrl": "Payload URL",
-    "autoWebhookUrlUnavailable": "The desktop app receives webhooks only while its web service is running — start it under Settings → Web service.",
+    "autoWebhookUrlUnavailable": "The desktop app receives webhooks only while direct access is on — turn it on under Settings → Remote access.",
+    "autoWebhookUrlRelay": "Opened over relay access, this page can't name an address a forge could deliver webhooks to. Copy it from Codeg on the computer itself.",
     "autoWebhookSecret": "Secret",
     "autoWebhookSecretPending": "A secret is generated when you save.",
     "autoWebhookShowSecret": "Show secret",
@@ -13658,12 +13990,50 @@
       "invalidCallback": "The sign-in came back incomplete. Start again.",
       "sessionUnreadable": "This server could not read your saved sign-in. Sign in again.",
       "keyUnavailable": "The server could not open its sign-in key.",
-      "storage": "The server's database did not answer."
+      "storage": "The server's database did not answer.",
+      "signInOnComputer": "Sign in to SRN on the computer this Codeg runs on."
     },
     "errorsPlain": {
       "rateLimited": "SRN asked Codeg to wait before trying again.",
       "server": "SRN answered with an error."
     }
+  },
+  "SrnInstanceAccount": {
+    "title": "SpaceRing account",
+    "description": "The SpaceRing account this Codeg uses for SpaceRing's services, such as the hosted relay for remote access.",
+    "loading": "Reading the sign-in…",
+    "unreadable": "The stored sign-in can't be read",
+    "signedOut": "Not signed in",
+    "signedOutHint": "Sign in to use the SpaceRing relay for remote access.",
+    "pendingDesktop": "Continue in your browser",
+    "pendingBrowser": "Continue in the SpaceRing tab",
+    "completing": "Finishing sign-in…",
+    "srn": "SpaceRing No. {srn}",
+    "needsScope": "This sign-in doesn't allow the relay yet. Re-authorize to use the SpaceRing relay.",
+    "unconfirmed": "Not confirmed online; still signed in. {problem}",
+    "actions": {
+      "signIn": "Sign in to SpaceRing",
+      "reauthorize": "Re-authorize",
+      "openAgain": "Open the sign-in page again",
+      "cancel": "Cancel sign-in",
+      "checkAgain": "Check again",
+      "signOut": "Sign out",
+      "tryAgain": "Try again"
+    },
+    "manageOnComputer": {
+      "title": "Manage it on the computer",
+      "text": "The SpaceRing account of this Codeg can only be changed with a direct connection to it, such as Codeg on the computer itself."
+    }
+  },
+  "SrnCallback": {
+    "documentTitle": "SpaceRing sign-in",
+    "working": "Finishing sign-in…",
+    "success": "Signed in as {name}",
+    "successHint": "You can close this tab.",
+    "declined": "The sign-in was declined.",
+    "invalid": "This sign-in link is incomplete or has already been used. Start again from Settings.",
+    "failed": "The sign-in could not be finished.",
+    "backToSettings": "Back to settings"
   },
   "UsageLimits": {
     "tabLimits": "Limits",
@@ -14561,7 +14931,6 @@
         "usage": "Type /codeg-extension-authoring followed by what the extension should do, for example /codeg-extension-authoring a status bar item that counts today's blocked commands. In Codex, use $codeg-extension-authoring. The agent checks its work with codeg-cli extension validate and loads it with codeg-cli extension dev, which needs Command-line access on. An agent gets the skill in conversations started after you enable it.",
         "nameTaken": "A skill of yours named codeg-extension-authoring is in the way. Rename it in Skills › Codeg-managed to use the built-in one."
       }
-    },
-    "W1": {}
+    }
   }
 }
