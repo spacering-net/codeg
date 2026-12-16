@@ -14,16 +14,21 @@
 //!
 //! * `WebViewImpl::viewDidHide()` and `WebViewImpl::viewWillMoveToWindow(nil)`
 //!   do not call `resetSecureInputState()` (`~WebViewImpl()` only checks
-//!   `ASSERT(!m_inSecureInputState)` in debug builds). Hiding or removing an
-//!   embedded browser child `WKWebView` (`browser::surface_child`) while a
-//!   password field holds focus can leak a `+1` on the process's Carbon secure
-//!   event input count for the rest of the app's lifetime.
+//!   `ASSERT(!m_inSecureInputState)` in debug builds). Removing an embedded
+//!   browser child `WKWebView` (`browser::surface_child`; wry's drop calls
+//!   `removeFromSuperview`) while a password field holds focus leaks a `+1`
+//!   on the process's Carbon secure event input count for the rest of the
+//!   app's lifetime — reproduced with a standalone AppKit probe. (Hiding the
+//!   view did not leak there: AppKit moves first responder off a hidden view,
+//!   which runs `resignFirstResponder()`. It is guarded anyway.)
 //! * Neither `WebViewImpl::resetSecureInputState()` nor the inactive early
 //!   return in `updateSecureInputState()` resets `allowedInputSourceLocales`
 //!   back to `nil`, which can leave macOS Text Services Manager locked to
 //!   ASCII/Roman layouts (preventing CJK IME switching).
-//! * Hiding a Tauri window (`orderOut:`) or tearing down a window while a
-//!   password field is focused can race with WebKit's notification delivery.
+//!
+//! Window hide (`orderOut:`) and close are covered by WebKit itself
+//! (`windowDidResignKey` / `windowWillClose`); resigning first responder on
+//! those paths below is defensive.
 //!
 //! Once a process leaks `EnableSecureEventInput()`, macOS keeps
 //! `kCGSSessionSecureInputPID` pinned to that process, breaking CJK input
@@ -38,10 +43,14 @@
 //!    `resetSecureInputState()` synchronously while the window and view are
 //!    still attached, and clear `allowedInputSourceLocales` on the view's
 //!    `NSTextInputContext`.
-//! 2. **Drain leaked Carbon counts when no window is key**: Per Apple's
-//!    `CarbonEventsCore.h`, `DisableSecureEventInput()` decrements only the
-//!    calling process's own reference count and returns `paramErr` (`-50`) as a
-//!    no-op once that count reaches `0` (never affecting other processes).
+//! 2. **Drain leaked Carbon counts when no window is key**:
+//!    `DisableSecureEventInput()` decrements only the calling process's own
+//!    reference count (`CarbonEventsCore.h`: "If your application crashes,
+//!    secure event input will automatically be disabled if no other
+//!    application has enabled it"). The header does not document the status at
+//!    a zero count; observed on current macOS it returns `paramErr` (`-50`)
+//!    without going negative (a later `EnableSecureEventInput()` still turns
+//!    secure input on), which is what ends the drain loop.
 //!    After a window loses focus, is hidden/destroyed, or the application
 //!    resigns active (`NSApplicationDidResignActiveNotification`), once
 //!    `NSApp` is inactive or has no key window, no `WKWebView` in this process

@@ -48,7 +48,7 @@ describe("secure-input-guard", () => {
     }
   })
 
-  it("blurs active password input on window blur, pagehide, hidden visibility, and form submit", () => {
+  it("blurs active password input on pagehide and form submit only", () => {
     const uninstall = installSecureInputGuard()
     const form = document.createElement("form")
     const password = document.createElement("input")
@@ -60,23 +60,21 @@ describe("secure-input-guard", () => {
     document.body.appendChild(form)
 
     try {
-      // window blur
+      // Window blur and occlusion keep focus, so returning from another app
+      // (e.g. after copying a key) can paste straight into the field. WebKit
+      // drops secure input on its own when the window resigns key.
       password.focus()
       window.dispatchEvent(new Event("blur"))
-      expect(document.activeElement).not.toBe(password)
-
-      // pagehide
-      password.focus()
-      window.dispatchEvent(new Event("pagehide"))
-      expect(document.activeElement).not.toBe(password)
-
-      // visibilitychange -> hidden
-      password.focus()
+      expect(document.activeElement).toBe(password)
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
         value: "hidden",
       })
       document.dispatchEvent(new Event("visibilitychange"))
+      expect(document.activeElement).toBe(password)
+
+      // pagehide
+      window.dispatchEvent(new Event("pagehide"))
       expect(document.activeElement).not.toBe(password)
 
       // form submit (capture phase before bubbling handlers run)
@@ -91,15 +89,15 @@ describe("secure-input-guard", () => {
       )
       expect(activeDuringSubmitBubble).not.toBe(password)
 
-      // non-password input stays focused on window blur
+      // non-password input stays focused on pagehide
       text.focus()
-      window.dispatchEvent(new Event("blur"))
+      window.dispatchEvent(new Event("pagehide"))
       expect(document.activeElement).toBe(text)
 
       // cleanup stops listening
       uninstall()
       password.focus()
-      window.dispatchEvent(new Event("blur"))
+      window.dispatchEvent(new Event("pagehide"))
       expect(document.activeElement).toBe(password)
     } finally {
       uninstall()

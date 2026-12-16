@@ -1,15 +1,20 @@
 /**
- * Guards against macOS WKWebView leaving Carbon Secure Event Input
+ * Guards against macOS WKWebView keeping Carbon Secure Event Input
  * (`EnableSecureEventInput`) and Roman-only input-source locales
- * (`NSAllRomanInputSourcesLocaleIdentifier`) stuck after a focused
- * `<input type="password">` is submitted, hidden, or unloaded.
+ * (`NSAllRomanInputSourcesLocaleIdentifier`) on after a focused
+ * `<input type="password">` is disabled or hidden in place.
  *
- * WebKit's `WebViewImpl::updateSecureInputState()` tracks
- * `editorState().isInPasswordField`. When a focused password input is removed
- * from the DOM, disabled on form submit, or hidden with its window without a
- * prior `blur()`, WebKit can retain stale password-field state and re-lock CJK
- * IMEs to English. Explicitly blurring an active password input at those
- * lifecycle boundaries forces WebCore to flush `isInPasswordField = false`.
+ * WebKit's `WebViewImpl::updateSecureInputState()` follows
+ * `editorState().isInPasswordField`. Disabling a focused password input (the
+ * usual submit-in-flight pattern) or hiding it with CSS leaves that state set
+ * while the window stays key — and it comes back each time the window becomes
+ * key again — until focus moves to another field. Blurring the field before
+ * submit handlers run clears it.
+ *
+ * Window blur, occlusion and hiding need no guard: WebKit already drops secure
+ * input when its window resigns key or closes. Blurring there would also lose
+ * the field's focus for the user's return (switching apps to copy a key and
+ * pasting it back).
  */
 
 export function isPasswordInput(el: Element | null): el is HTMLInputElement {
@@ -50,18 +55,8 @@ export function installSecureInputGuard(
 ): () => void {
   if (!win || !doc) return () => {}
 
-  const onWindowBlur = () => {
-    blurActivePasswordInput(doc)
-  }
-
   const onPageHide = () => {
     blurActivePasswordInput(doc)
-  }
-
-  const onVisibilityChange = () => {
-    if (doc.visibilityState === "hidden") {
-      blurActivePasswordInput(doc)
-    }
   }
 
   // Capture phase runs before React's `onSubmit` can disable or unmount the
@@ -70,15 +65,11 @@ export function installSecureInputGuard(
     blurActivePasswordInput(doc)
   }
 
-  win.addEventListener("blur", onWindowBlur)
   win.addEventListener("pagehide", onPageHide)
-  doc.addEventListener("visibilitychange", onVisibilityChange)
   doc.addEventListener("submit", onSubmitCapture, true)
 
   return () => {
-    win.removeEventListener("blur", onWindowBlur)
     win.removeEventListener("pagehide", onPageHide)
-    doc.removeEventListener("visibilitychange", onVisibilityChange)
     doc.removeEventListener("submit", onSubmitCapture, true)
   }
 }
