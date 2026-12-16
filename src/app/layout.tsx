@@ -15,6 +15,7 @@ import {
 import { AppearanceProvider } from "@/components/appearance-provider"
 import { OverlayScrollbarsInit } from "@/components/overlay-scrollbars-init"
 import { ClipboardFallbackInit } from "@/components/clipboard-fallback-init"
+import { SecureInputGuardInit } from "@/components/secure-input-guard-init"
 import { PersonalAgentNotifier } from "@/components/personal-agent-notifier"
 import { PresenceHeartbeat } from "@/components/presence-heartbeat"
 import { ServiceWorkerInit } from "@/components/service-worker-init"
@@ -113,6 +114,7 @@ export default async function RootLayout({
             <AppearanceProvider>
               <OverlayScrollbarsInit />
               <ClipboardFallbackInit />
+              <SecureInputGuardInit />
               <PresenceHeartbeat />
               <PersonalAgentNotifier />
               <ServiceWorkerInit />
