@@ -428,7 +428,9 @@ export class ShellController {
     this.attempt = null
     // `pair()` stored the record already.
     this.record = result.record
-    this.adoptTunnel(result.tunnel)
+    // The tunnel can close while a replacement is being confirmed (a
+    // queued `ready` still lets `pair()` succeed): resume instead.
+    if (!result.tunnel.isClosed) this.adoptTunnel(result.tunnel)
     await this.acquire(result.record.hostId, false)
   }
 

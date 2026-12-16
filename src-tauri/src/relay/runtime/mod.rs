@@ -81,9 +81,9 @@ pub const SRN_LINK_ID: &str = "srn";
 /// What the status calls SpaceRing's relay.
 const SRN_LINK_NAME: &str = "SpaceRing";
 const OWN_LINK_PREFIX: &str = "own-";
-/// After a region switch, how long the old region's link stays up so its
-/// tunnels can send the new relay list and their close first.
-const OLD_REGION_FLUSH: Duration = Duration::from_millis(500);
+/// After a region switch, how long the old region's tunnels and link stay
+/// up so the tunnels can send the new relay list first.
+const OLD_REGION_FLUSH: Duration = Duration::from_secs(1);
 
 pub fn own_link_id(endpoint_id: i32) -> String {
     format!("{OWN_LINK_PREFIX}{endpoint_id}")
@@ -830,6 +830,7 @@ impl RelayRuntime {
         // The old region's link, stopped once its tunnels had a moment to
         // pass the new list on.
         let mut retired: Option<Slot> = None;
+        let mut old_tunnels: Vec<Arc<dyn TunnelControl>> = Vec::new();
         let switched = {
             let mut state = self.state();
             let ours = state
@@ -869,23 +870,39 @@ impl RelayRuntime {
                 sync_slot(&mut state, SRN_LINK_ID);
                 refresh_pairing_view(&mut state, &self.deps.host_name);
                 // The Devices hear of the new region before their tunnels
-                // in the old one close: each tunnel sends what it has queued
-                // before its close.
+                // in the old one close; those are forgotten now and closed
+                // a moment later, once the list had time to go out.
                 push_relays_update(&mut state);
-                close_tunnels(&mut state, close::GOING_AWAY, reason::SHUTDOWN, |tunnel| {
-                    tunnel.link_id == SRN_LINK_ID && tunnel.generation != keep
-                });
+                let ids: Vec<u64> = state
+                    .tunnels
+                    .iter()
+                    .filter(|(_, tunnel)| {
+                        tunnel.link_id == SRN_LINK_ID && tunnel.generation != keep
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                old_tunnels = ids
+                    .into_iter()
+                    .filter_map(|id| state.tunnels.remove(&id))
+                    .map(|tunnel| tunnel.control)
+                    .collect();
                 true
             } else {
                 false
             }
         };
-        if let Some(mut old) = retired {
-            // Stopping the link logs it out of its relay, which then drops
-            // the tunnels at once, the list maybe not yet passed on.
+        if retired.is_some() || !old_tunnels.is_empty() {
+            // Closing a tunnel cancels a write under way, and stopping the
+            // link logs it out of its relay, which then drops the tunnels at
+            // once: both wait until the list has had time to pass.
             tokio::spawn(async move {
                 tokio::time::sleep(OLD_REGION_FLUSH).await;
-                old.stop();
+                for tunnel in old_tunnels {
+                    tunnel.close(close::GOING_AWAY, reason::SHUTDOWN);
+                }
+                if let Some(mut old) = retired {
+                    old.stop();
+                }
             });
         }
         if switched {

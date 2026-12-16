@@ -411,6 +411,20 @@ describe("pairing another computer at this address", () => {
     expect(view.current("landing").storedHostName).toBe("Studio")
   })
 
+  it("resumes when the paired tunnel closed while the user decided", async () => {
+    history.replaceState(null, "", `/${pairingFragment(RECORD.hostId)}`)
+    tunnelMocks.pair.mockResolvedValueOnce({
+      record: RECORD,
+      tunnel: { ...fakeTunnel(), isClosed: true },
+    })
+    tunnelMocks.resume.mockResolvedValueOnce(fakeTunnel())
+    const { view, started } = startController()
+    await started
+    view.current("pair-form").onSubmit("Phone")
+    await vi.waitFor(() => expect(tunnelMocks.resume).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(view.frames).toHaveLength(1))
+  })
+
   it("pairs the same computer again without asking", async () => {
     history.replaceState(null, "", `/${pairingFragment(RECORD.hostId)}`)
     tunnelMocks.pair.mockResolvedValueOnce({
