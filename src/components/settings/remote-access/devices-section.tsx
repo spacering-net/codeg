@@ -339,7 +339,11 @@ function DirectDevicesGroup({
   const full = (devices?.length ?? 0) >= DIRECT_DEVICES_MAX
   let limitNote: string | null = null
   if (refusedHere) {
-    limitNote = t("refusedFull", { max: DIRECT_DEVICES_MAX })
+    // Once some were removed, a reload is all it takes.
+    limitNote =
+      devices && !full
+        ? t("refusedRoomNow")
+        : t("refusedFull", { max: DIRECT_DEVICES_MAX })
   } else if (full) {
     limitNote = t("full", { max: DIRECT_DEVICES_MAX })
   }

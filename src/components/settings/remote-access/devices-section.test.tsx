@@ -237,6 +237,12 @@ describe("DevicesSection", () => {
       "This browser couldn't be added: at most 64 browsers can be. Remove some below, then reload this page."
     )
     third.unmount()
+    // Room again: a reload is all it takes.
+    const fourth = mount({ served: true, directDevices: many.slice(1) })
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "There's room now. Reload this page to add this browser."
+    )
+    fourth.unmount()
     mount({ served: false, directDevices: many.slice(1) })
     expect(screen.queryByRole("alert")).toBeNull()
   })
