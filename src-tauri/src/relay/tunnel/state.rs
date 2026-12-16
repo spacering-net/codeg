@@ -295,6 +295,12 @@ impl State {
         }
         self.max_opened = id;
         if self.streams.len() >= self.max_streams {
+            // A Device that keeps the limit never gets here more than a
+            // race allows; one that does not would grow the refusals
+            // without bound.
+            if self.priority.len() >= self.max_streams {
+                return Err(Fail::protocol("too many streams"));
+            }
             let reject = match kind {
                 StreamKind::Ws(_) => Frame::json(
                     Op::WsReject,
@@ -690,12 +696,9 @@ impl State {
     /// The next frame to send: connection-level frames first, then the
     /// streams in turn, a `DATA` frame only when both windows hold it.
     pub fn pick(&mut self, now: Instant, stall_limit: Duration) -> Pick {
-        if let Some(frame) = self.priority.pop_front() {
-            return Pick::Send(frame);
-        }
         let conn_window = self.conn_window;
         // A stream blocked for the whole limit ends the tunnel even while
-        // other streams keep sending.
+        // other streams, or frames ahead of DATA, keep sending.
         let overdue = self.streams.values().any(|entry| {
             entry
                 .stalled_since
@@ -704,6 +707,9 @@ impl State {
         });
         if overdue {
             return Pick::Stalled;
+        }
+        if let Some(frame) = self.priority.pop_front() {
+            return Pick::Send(frame);
         }
         let cursor = self.cursor;
         let pending: Vec<u32> = self

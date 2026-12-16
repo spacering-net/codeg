@@ -565,14 +565,17 @@ export class ShellController {
     this.showResumeError(kind, false)
   }
 
-  private async forget(): Promise<void> {
-    const record = this.record
+  /**
+   * Forgets the pairing the screen was showing, taken when the button was
+   * drawn: a retry behind it may since have read another tab's new pairing.
+   */
+  private async forget(
+    shown: { hostId: string; tag: string } | null
+  ): Promise<void> {
     this.teardown()
-    // Only the pairing this tab knows: another tab may have paired again.
-    if (record) {
-      await forgetHost({ hostId: record.hostId, tag: record.tag }).catch(
-        () => undefined
-      )
+    // Only the pairing this tab showed: another tab may have paired again.
+    if (shown) {
+      await forgetHost(shown).catch(() => undefined)
     }
     this.record = await loadHost().catch(() => null)
     this.hostName = ""
@@ -675,9 +678,12 @@ export class ShellController {
   private showResumeError(kind: ShellErrorKind, retrying: boolean): void {
     if (!retrying) this.phase = "error"
     const actions: Action[] = []
+    const shown = this.record
+      ? { hostId: this.record.hostId, tag: this.record.tag }
+      : null
     const forget: Action = {
       label: this.t("action.forget"),
-      onClick: () => void this.forget(),
+      onClick: () => void this.forget(shown),
       kind: "ghost",
     }
     if (kind === "unknown_device") {

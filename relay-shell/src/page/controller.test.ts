@@ -194,6 +194,20 @@ describe("forget", () => {
     expect(await loadHost()).toEqual(repaired)
     expect(view.last()).toMatchObject({ storedHostName: "Studio 2" })
   })
+
+  it("forgets the pairing its screen showed, not one a retry read since", async () => {
+    const { view } = await failed()
+    const forget = view.action("action.forget")
+    const repaired = { ...RECORD, tag: "tag-2", hostName: "Studio 2" }
+    await saveHost(repaired)
+    // A retry picks up the new pairing and is still connecting.
+    tunnelMocks.resume.mockReturnValueOnce(new Promise(() => {}))
+    view.action("action.retry").onClick()
+    await vi.waitFor(() => expect(tunnelMocks.resume).toHaveBeenCalledTimes(2))
+    forget.onClick()
+    await vi.waitFor(() => expect(view.last()?.kind).toBe("landing"))
+    expect(await loadHost()).toEqual(repaired)
+  })
 })
 
 describe("Shell update requested by the Host", () => {

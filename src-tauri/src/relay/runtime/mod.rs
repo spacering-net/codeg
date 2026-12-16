@@ -298,6 +298,9 @@ pub struct RelayRuntime {
     deps: RuntimeDeps,
     state: Mutex<State>,
     config_lock: tokio::sync::Mutex<()>,
+    /// Held from reading the device list to installing it, so a slower
+    /// read never replaces a newer one.
+    devices_lock: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<(String, u64, LinkEvent)>,
     me: Weak<RelayRuntime>,
 }
@@ -330,6 +333,7 @@ impl RelayRuntime {
                 sent_relays: Vec::new(),
             }),
             config_lock: tokio::sync::Mutex::new(()),
+            devices_lock: tokio::sync::Mutex::new(()),
             events,
             me: me.clone(),
         });
@@ -1321,43 +1325,57 @@ impl RelayRuntime {
 
     /// Reads the devices again, tells every relay, announces the change.
     async fn devices_changed(&self) {
-        match relay_service::list_relay_devices(&self.deps.db).await {
-            Ok(devices) => {
-                let mut state = self.state();
-                state.devices = devices;
-                sync_all(&mut state);
-            }
-            Err(error) => {
-                tracing::warn!(target: "codeg_lib::relay", "[RELAY] device list unreadable: {error}")
+        {
+            let _devices = self.devices_lock.lock().await;
+            match relay_service::list_relay_devices(&self.deps.db).await {
+                Ok(devices) => {
+                    let mut state = self.state();
+                    state.devices = devices;
+                    sync_all(&mut state);
+                }
+                Err(error) => {
+                    tracing::warn!(target: "codeg_lib::relay", "[RELAY] device list unreadable: {error}")
+                }
             }
         }
         self.emit_devices();
         self.emit_status();
     }
 
-    pub async fn list_devices(&self) -> Result<Vec<RelayDevice>, AppCommandError> {
+    /// Reads the devices again. Every relay whose kept devices differ from
+    /// what it was last sent hears of it, whichever caller reads first.
+    async fn reload_devices(&self) -> Result<(), AppCommandError> {
+        let _devices = self.devices_lock.lock().await;
         let devices = relay_service::list_relay_devices(&self.deps.db)
             .await
             .map_err(db_error)?;
         let mut state = self.state();
+        let before = kept_by_slot(&state);
         state.devices = devices;
-        Ok(device_views(&state))
+        let changed: Vec<String> = kept_by_slot(&state)
+            .into_iter()
+            .filter(|(slot_id, kept)| before.get(slot_id) != Some(kept))
+            .map(|(slot_id, _)| slot_id)
+            .collect();
+        for slot_id in changed {
+            sync_slot(&mut state, &slot_id);
+        }
+        Ok(())
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<RelayDevice>, AppCommandError> {
+        self.reload_devices().await?;
+        Ok(device_views(&self.state()))
     }
 
     pub async fn rename_device(&self, id: i32, name: &str) -> Result<RelayDevice, AppCommandError> {
         relay_service::rename_relay_device(&self.deps.db, id, name)
             .await
             .map_err(db_error)?;
-        let devices = relay_service::list_relay_devices(&self.deps.db)
-            .await
-            .map_err(db_error)?;
-        let view = {
-            let mut state = self.state();
-            state.devices = devices;
-            device_views(&state)
-                .into_iter()
-                .find(|device| device.id == id)
-        };
+        self.reload_devices().await?;
+        let view = device_views(&self.state())
+            .into_iter()
+            .find(|device| device.id == id);
         self.emit_devices();
         view.ok_or_else(|| AppCommandError::not_found(format!("relay device {id}")))
     }
@@ -1433,21 +1451,9 @@ impl RelayRuntime {
         if let Err(error) = relay_service::touch_relay_device(&self.deps.db, id, relay_id).await {
             tracing::debug!(target: "codeg_lib::relay", "[RELAY] last-seen of device {id} not written: {error}");
         }
-        let Ok(devices) = relay_service::list_relay_devices(&self.deps.db).await else {
+        if let Err(error) = self.reload_devices().await {
+            tracing::debug!(target: "codeg_lib::relay", "[RELAY] device list unreadable: {}", error.message);
             return;
-        };
-        {
-            let mut state = self.state();
-            let before = kept_by_slot(&state);
-            state.devices = devices;
-            let changed: Vec<String> = kept_by_slot(&state)
-                .into_iter()
-                .filter(|(slot_id, kept)| before.get(slot_id) != Some(kept))
-                .map(|(slot_id, _)| slot_id)
-                .collect();
-            for slot_id in changed {
-                sync_slot(&mut state, &slot_id);
-            }
         }
         self.emit_devices();
     }

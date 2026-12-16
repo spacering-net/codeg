@@ -734,6 +734,54 @@ fn progress_on_another_stream_does_not_hide_a_stall() {
 }
 
 #[test]
+fn frames_ahead_of_data_do_not_hide_a_stall() {
+    let limit = Duration::from_secs(30);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut state = bare_state(tx);
+    assert!(state
+        .open_stream(1, http_kind(), CancellationToken::new(), true)
+        .unwrap());
+    for _ in 0..5 {
+        assert!(state.push(1, Frame::data(1, Flags::NONE, vec![0; 60_000]), None, false));
+    }
+    let t0 = Instant::now();
+    for _ in 0..4 {
+        assert!(matches!(state.pick(t0, limit), Pick::Send(frame) if frame.stream == 1));
+    }
+    assert!(matches!(state.pick(t0, limit), Pick::Wait(Some(_))));
+    // A steady supply of PONGs ahead of DATA.
+    state.push_priority(Frame::pong([0; 8]));
+    assert!(matches!(state.pick(t0 + limit / 2, limit), Pick::Send(frame) if frame.op == Op::Pong));
+    state.push_priority(Frame::pong([0; 8]));
+    assert!(matches!(state.pick(t0 + limit, limit), Pick::Stalled));
+}
+
+#[test]
+fn refusals_piling_up_end_the_tunnel() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut state = bare_state(tx);
+    let mut id = 1;
+    for _ in 0..16 {
+        assert!(state
+            .open_stream(id, http_kind(), CancellationToken::new(), true)
+            .unwrap());
+        id += 2;
+    }
+    // Refused while the writer has not sent the earlier refusals yet.
+    for _ in 0..16 {
+        assert!(!state
+            .open_stream(id, http_kind(), CancellationToken::new(), true)
+            .unwrap());
+        id += 2;
+    }
+    let fail = state
+        .open_stream(id, http_kind(), CancellationToken::new(), true)
+        .err()
+        .expect("a backlog as long as the limit ends the tunnel");
+    assert_eq!(fail.code, 4400);
+}
+
+#[test]
 fn credit_owed_by_a_released_stream_survives_many_resets() {
     let limit = Duration::from_secs(30);
     let (tx, _rx) = mpsc::unbounded_channel();

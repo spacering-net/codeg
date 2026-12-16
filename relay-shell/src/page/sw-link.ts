@@ -40,18 +40,21 @@ function readFlag(key: string): string | null {
   }
 }
 
-function writeFlag(key: string, value: string | null): void {
+/** Whether the flag was written; storage may be disabled or full. */
+function writeFlag(key: string, value: string | null): boolean {
   try {
     if (value === null) sessionStorage.removeItem(key)
     else sessionStorage.setItem(key, value)
+    return true
   } catch {
-    // Storage disabled: the flag only saves a reload loop.
+    return false
   }
 }
 
 /**
  * Whether an automatic step this tab allows itself once per `intervalMs`
  * may run now; if it may, the run is recorded. Survives reloads of the tab.
+ * A run that cannot be recorded is not allowed, or nothing would limit it.
  */
 export function takeRateLimited(
   key: string,
@@ -62,8 +65,7 @@ export function takeRateLimited(
   if (Number.isFinite(last) && last <= now && now - last < intervalMs) {
     return false
   }
-  writeFlag(key, String(now))
-  return true
+  return writeFlag(key, String(now))
 }
 
 /** Reads and clears a one-shot flag set by this tab before a navigation. */

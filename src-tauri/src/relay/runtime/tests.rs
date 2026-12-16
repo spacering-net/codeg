@@ -846,6 +846,37 @@ async fn a_device_seen_again_moves_up_on_the_relays_it_now_fits() {
 }
 
 #[tokio::test]
+async fn a_device_list_read_first_still_tells_the_relays_what_changed() {
+    let h = harness().await;
+    let phone = h.add_device("Phone").await;
+    let tablet = h.add_device("Tablet").await;
+    relay_service::touch_relay_device(&h.db, phone.id, "own-1")
+        .await
+        .unwrap();
+    let (_, small) = h.add_endpoint("https://relay.one").await;
+    h.runtime.set_enabled(true).await.unwrap();
+    let small_link = h.links.latest(&small);
+    small_link.online(1, true);
+    wait_until("relay online", || {
+        h.link_state(&small) == RelayLinkState::Online
+    })
+    .await;
+    assert_eq!(small_link.last_sync(), Some(vec![phone.tag.clone()]));
+
+    // The tablet's connection is stored, and the settings view reads the
+    // list before the connection's own reload gets to it.
+    relay_service::touch_relay_device(&h.db, tablet.id, &small)
+        .await
+        .unwrap();
+    h.runtime.list_devices().await.unwrap();
+    assert_eq!(small_link.last_sync(), Some(vec![tablet.tag.clone()]));
+
+    let syncs = small_link.sync_count();
+    h.runtime.touch_device(tablet.id, &small).await;
+    assert_eq!(small_link.sync_count(), syncs, "nothing new to hear");
+}
+
+#[tokio::test]
 async fn removing_a_device_ends_its_tunnels() {
     let h = harness().await;
     let (_, id) = h.online_relay(10, true).await;

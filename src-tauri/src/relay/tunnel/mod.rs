@@ -735,8 +735,9 @@ async fn write_loop<W>(
     close_socket(&inner, &mut sink, &mut clock).await;
 }
 
-/// Sends one encrypted message unless the tunnel starts closing first or
-/// the socket takes nothing for the write timeout; `false` ends the writer.
+/// Sends one encrypted message (one padded frame, at most 64 KiB) unless
+/// the tunnel starts closing first or the socket has not taken it all by
+/// the write timeout; `false` ends the writer.
 async fn send_or_cancel<W>(inner: &Inner, sink: &mut W, message: Vec<u8>) -> bool
 where
     W: Sink<Message, Error = WsError> + Unpin,

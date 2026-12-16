@@ -317,7 +317,8 @@ Flags: `FIN = 0x01`, `BINARY = 0x02`; other bits must be zero.
 - At most 128 streams of a tunnel are open at once (opened and not yet
   released). The Device queues further opens; the Host answers an open
   beyond the limit with `RESET` (HTTP) or `WS_REJECT` 503 (WebSocket) and
-  keeps the tunnel.
+  keeps the tunnel, unless as many frames as the limit are already queued
+  ahead of `DATA`: then it closes the tunnel with 4400.
 - HTTP: `HTTP_OPEN` (with `FIN` = no request body) → request `DATA*` (last
   one with `FIN`; an empty `DATA` with `FIN` is allowed) → `RESP_OPEN` (with
   `FIN` = no response body) → response `DATA*` with `FIN`. The stream is
@@ -334,8 +335,8 @@ Flags: `FIN = 0x01`, `BINARY = 0x02`; other bits must be zero.
   sends `CREDIT` on that stream with the frame's `n`, which restores both
   windows. A stream whose `DATA` has been blocked by a window for 30 s
   closes the tunnel (counted per stream: progress on other streams does not
-  reset it), as does a transport write that makes no progress for 30 s
-  (close 4408).
+  reset it), as does one transport message (a single padded frame, at most
+  64 KiB) that the socket has not finished taking after 30 s (close 4408).
   `CTRL`, `CREDIT`, `REKEY`, `PING`, `PONG` are never flow-controlled and are
   sent ahead of queued `DATA`.
 - Reassembly limits: one WS message ≤ 64 MiB; all partial messages of a
