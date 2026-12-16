@@ -849,8 +849,7 @@ fn refusals_piling_up_end_the_tunnel() {
     }
     let fail = state
         .open_stream(id, http_kind(), CancellationToken::new(), true)
-        .err()
-        .expect("a backlog as long as the limit ends the tunnel");
+        .expect_err("a backlog as long as the limit ends the tunnel");
     assert_eq!(fail.code, 4400);
 }
 

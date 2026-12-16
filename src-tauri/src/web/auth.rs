@@ -260,7 +260,7 @@ pub async fn require_auth(request: Request, next: Next, auth: WebAuth) -> Respon
     // Fail closed on a misconfigured empty token: otherwise `Bearer ` (an
     // empty bearer value) would match it and silently disable authentication.
     if !auth.token.is_empty() {
-        if tokens.iter().any(|token| *token == auth.token) {
+        if tokens.contains(&auth.token) {
             let kind = match channel {
                 RequestChannel::Direct => AuthKind::SharedToken,
                 RequestChannel::Relay => AuthKind::RelayInternal,
@@ -721,7 +721,7 @@ mod tests {
         let unknown = kinds
             .server
             .post("/api/kind")
-            .authorization_bearer(&new_device_token())
+            .authorization_bearer(new_device_token())
             .await;
         unknown.assert_status_unauthorized();
         assert_eq!(unknown.header("www-authenticate"), CODEG_CHALLENGE);
