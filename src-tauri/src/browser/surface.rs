@@ -202,7 +202,12 @@ impl BrowserSurface {
             child: |c| Ok(c.set_visible(true)?),
             // Un-hiding alone can leave the window behind its owner; showing
             // it is a request to see it.
-            window: |w| { w.show()?; w.set_focus()?; Ok(()) })
+            window: |w| {
+                w.show()?;
+                w.set_focus()?;
+                crate::secure_input::restore_webview_focus_if_empty(w);
+                Ok(())
+            })
     }
 
     pub fn set_focus(&self) -> Result<(), SurfaceError> {

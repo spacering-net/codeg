@@ -88,4 +88,30 @@ describe("Input secure-input blur guard", () => {
     unmount()
     expect(onNativeBlur).not.toHaveBeenCalled()
   })
+
+  it("supports React 19 callback refs returning a cleanup function", () => {
+    const cleanup = vi.fn()
+    const onNativeBlur = vi.fn()
+    let attached: HTMLInputElement | null = null
+
+    const { unmount } = render(
+      <Input
+        type="password"
+        ref={(node) => {
+          attached = node
+          return cleanup
+        }}
+      />
+    )
+
+    expect(attached).toBeInstanceOf(HTMLInputElement)
+    attached!.addEventListener("blur", onNativeBlur)
+    attached!.focus()
+    expect(document.activeElement).toBe(attached)
+
+    unmount()
+    expect(onNativeBlur).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).not.toBe(attached)
+  })
 })

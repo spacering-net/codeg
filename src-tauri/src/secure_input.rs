@@ -89,22 +89,23 @@ pub(crate) fn drain_with(mut disable: impl FnMut() -> i32) -> usize {
 
 /// Install the process-wide `NSApplicationDidResignActiveNotification` observer
 /// on macOS. Call once from Tauri's `setup` hook on the main thread.
-pub(crate) fn install_app_observer() {
+pub(crate) fn install_app_observer(app: &AppHandle) {
     #[cfg(target_os = "macos")]
-    imp::install_app_observer();
+    imp::install_app_observer(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 /// Handle window lifecycle events from Tauri's global `on_window_event`.
+///
+/// `CloseRequested` is intentionally not stripped here because `main` can
+/// intercept close via `api.prevent_close()` (e.g. to show the in-window
+/// `CloseRequestDialog`); callers invoke [`release_window_focus`] only on
+/// paths that actually close or hide the window.
 pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
     #[cfg(target_os = "macos")]
-    match event {
-        WindowEvent::Focused(false) | WindowEvent::Destroyed => {
-            imp::schedule_drain_if_no_key_window(window.app_handle());
-        }
-        WindowEvent::CloseRequested { .. } => {
-            imp::release_window_focus(window);
-        }
-        _ => {}
+    if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
+        imp::schedule_drain_if_no_key_window(window.app_handle());
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -125,6 +126,21 @@ pub(crate) fn release_window_focus(window: &Window) {
 pub(crate) fn release_webview_window_focus(window: &WebviewWindow) {
     #[cfg(target_os = "macos")]
     imp::release_webview_window_focus(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+/// Restore the window's host `WKWebView` as `firstResponder` after showing a
+/// previously hidden window, only when no `NSView` currently holds focus (for
+/// example after [`release_window_focus`] called `makeFirstResponder(None)`
+/// prior to `window.hide()`).
+///
+/// `WebviewWindow::set_focus()` only calls `makeKeyAndOrderFront:` on macOS
+/// and does not restore `firstResponder` to the `WKWebView`; leaving it on
+/// `NSWindow` would drop keyboard shortcuts and input until the user clicks.
+pub(crate) fn restore_webview_focus_if_empty(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    imp::restore_webview_focus_if_empty(window);
     #[cfg(not(target_os = "macos"))]
     let _ = window;
 }
@@ -171,7 +187,7 @@ mod imp {
             const { RefCell::new(None) };
     }
 
-    pub(super) fn install_app_observer() {
+    pub(super) fn install_app_observer(app: &AppHandle) {
         let Some(_mtm) = MainThreadMarker::new() else {
             return;
         };
@@ -180,16 +196,19 @@ mod imp {
             if slot.is_some() {
                 return;
             }
-            let block = RcBlock::new(|_note: *mut AnyObject| {
-                drain_if_no_key_window();
+            let app = app.clone();
+            let block = RcBlock::new(move |_note: *mut AnyObject| {
+                // Defer to the next main-loop turn so WebKit's own
+                // `NSApplicationDidResignActiveNotification` observer runs
+                // first and we only drain genuinely leaked holds.
+                schedule_drain_if_no_key_window(&app);
             });
             let name = NSString::from_str("NSApplicationDidResignActiveNotification");
             let nil: *const AnyObject = std::ptr::null();
             // SAFETY: main thread, valid NSString and block; the observer token
             // stays retained for the process lifetime in RESIGN_ACTIVE_OBSERVER.
             let observer: Option<Retained<AnyObject>> = unsafe {
-                let center: *mut AnyObject =
-                    msg_send![class!(NSNotificationCenter), defaultCenter];
+                let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
                 if center.is_null() {
                     None
                 } else {
@@ -265,6 +284,36 @@ mod imp {
         }
     }
 
+    pub(super) fn restore_webview_focus_if_empty(window: &WebviewWindow) {
+        let app = window.app_handle().clone();
+        let window = window.clone();
+        // Queue onto the event loop so this runs after preceding `show()` /
+        // `set_focus()` window messages.
+        let _ = app.run_on_main_thread(move || {
+            if MainThreadMarker::new().is_none() {
+                return;
+            }
+            let Ok(ptr) = window.ns_window() else {
+                return;
+            };
+            if ptr.is_null() {
+                return;
+            }
+            // SAFETY: main thread, live `NSWindow` pointer handed out by Tauri.
+            let ns_window = unsafe { &*(ptr as *const NSWindow) };
+            if !ns_window.isVisible() {
+                return;
+            }
+            let has_view_responder = ns_window
+                .firstResponder()
+                .is_some_and(|responder| responder.downcast::<NSView>().is_ok());
+            if !has_view_responder {
+                let webview: &tauri::Webview = window.as_ref();
+                let _ = webview.set_focus();
+            }
+        });
+    }
+
     pub(super) fn release_view_focus(view: &NSView) {
         if MainThreadMarker::new().is_none() {
             return;
@@ -272,32 +321,33 @@ mod imp {
         let Some(window) = view.window() else {
             return;
         };
-        if !view_contains_first_responder(&window, view) {
+        let Some(responder_view) = first_responder_in_view(&window, view) else {
             return;
-        }
+        };
         let _ = window.makeFirstResponder(None);
-        // SAFETY: main thread, live `NSView`.
+        // SAFETY: main thread, live `NSView` references (`responder_view` is retained).
         unsafe {
-            clear_view_input_context_locales(view);
+            clear_view_input_context_locales(&responder_view);
+            if Retained::as_ptr(&responder_view) != view as *const NSView {
+                clear_view_input_context_locales(view);
+            }
         }
     }
 
-    fn view_contains_first_responder(window: &NSWindow, target: &NSView) -> bool {
+    fn first_responder_in_view(window: &NSWindow, target: &NSView) -> Option<Retained<NSView>> {
         let target_ptr = target as *const NSView as usize;
-        let Some(Ok(mut current)) = window
+        let first = window
             .firstResponder()
-            .map(|responder| responder.downcast::<NSView>())
-        else {
-            return false;
-        };
+            .and_then(|responder| responder.downcast::<NSView>().ok())?;
+        let mut current = first.clone();
         loop {
             if Retained::as_ptr(&current) as usize == target_ptr {
-                return true;
+                return Some(first);
             }
             // SAFETY: main thread, retained `NSView`.
             match unsafe { current.superview() } {
                 Some(parent) => current = parent,
-                None => return false,
+                None => return None,
             }
         }
     }
@@ -350,8 +400,7 @@ mod imp {
 
     /// SAFETY: caller must be on the main thread.
     unsafe fn clear_current_input_context_locales() {
-        let ctx: *mut AnyObject =
-            msg_send![class!(NSTextInputContext), currentInputContext];
+        let ctx: *mut AnyObject = msg_send![class!(NSTextInputContext), currentInputContext];
         clear_allowed_input_source_locales(ctx);
     }
 

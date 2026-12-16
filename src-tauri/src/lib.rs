@@ -1713,7 +1713,7 @@ mod tauri_app {
                 ))]
                 crate::browser::surface_child::init_main_thread();
                 crate::browser::surface_window::init_main_thread();
-                crate::secure_input::install_app_observer();
+                crate::secure_input::install_app_observer(app.handle());
 
                 #[cfg(feature = "browser-smoke")]
                 crate::browser::smoke::spawn_if_enabled(app.handle().clone());
@@ -1776,8 +1776,17 @@ mod tauri_app {
                 let label = window.label().to_string();
 
                 // Guard against macOS WKWebView leaking Carbon secure event
-                // input on blur/close/destroy.
+                // input on blur/close/destroy. Skip `CloseRequested` on `main`
+                // while `!APP_QUITTING` because `main` intercepts close via
+                // `api.prevent_close()` (hiding paths release focus right
+                // before `window.hide()`, while the ask/confirm dialog must
+                // keep keyboard focus).
                 crate::secure_input::on_window_event(window, event);
+                if matches!(event, tauri::WindowEvent::CloseRequested { .. })
+                    && (label != "main" || APP_QUITTING.load(Ordering::Relaxed))
+                {
+                    crate::secure_input::release_window_focus(window);
+                }
 
                 // Which workspace windows are open, for the next launch to
                 // reopen.

@@ -17,7 +17,14 @@ function Input({
     (node: HTMLInputElement | null) => {
       internalRef.current = node
       if (typeof ref === "function") {
-        return ref(node)
+        const cleanup = ref(node)
+        if (typeof cleanup === "function") {
+          return () => {
+            internalRef.current = null
+            cleanup()
+          }
+        }
+        return
       }
       if (ref != null) {
         ref.current = node
