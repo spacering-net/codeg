@@ -299,7 +299,7 @@ function SrnRelayRowBody({
         <SubRow label={t("account")} hint={accountText}>
           <Button
             size="sm"
-            variant="ghost"
+            variant="outline"
             onClick={() => navigate(SRN_ACCOUNT_SETTINGS_HREF)}
           >
             {t("manageAccount")}
@@ -329,6 +329,7 @@ function SrnRelayRowBody({
         </>
       }
       detail={detail}
+      onToggle={expandable ? () => onOpenChange(!open) : undefined}
     />
   )
 }

@@ -8,7 +8,13 @@
 // when the row has neither) before the switch or button, so every switch
 // sits on one vertical line.
 
-import { useCallback, useState, type ReactNode } from "react"
+import {
+  useCallback,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react"
 import { ChevronDown, MoreHorizontal } from "lucide-react"
 import { useTranslations } from "next-intl"
 
@@ -127,13 +133,24 @@ export function IconBox({
   )
 }
 
+const ROW_COLUMNS =
+  "grid grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-x-3"
+
 /** The grid every row and the status card share. */
-export const ROW_GRID =
-  "grid grid-cols-[2.25rem_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 min-h-16"
+export const ROW_GRID = `${ROW_COLUMNS} px-4 py-3 min-h-16`
+
+/** What a click on a row's own controls lands in; it never toggles the row. */
+const ROW_CONTROL_SELECTOR =
+  "button, a, input, select, textarea, label, [role=switch], [role=combobox], [role=menuitem], [role=option], [role=checkbox]"
 
 /**
  * One row: icon, title (with its pills) over one line of state, controls on
  * the right, and — when expanded — settings under it from the text column.
+ *
+ * The header is a grid of its own with a fixed minimum height, so opening
+ * the settings under it never moves the icon, the text or the switch. With
+ * `onToggle`, a click anywhere on the row outside its controls and its
+ * settings expands or collapses it (the chevron stays the keyboard way).
  */
 export function ItemRow({
   icon,
@@ -141,6 +158,7 @@ export function ItemRow({
   line,
   controls,
   detail,
+  onToggle,
   className,
 }: {
   icon: ReactNode
@@ -148,23 +166,57 @@ export function ItemRow({
   line?: ReactNode
   controls?: ReactNode
   detail?: ReactNode
+  onToggle?: () => void
   className?: string
 }) {
+  const detailRef = useRef<HTMLDivElement>(null)
+
+  const onClick = onToggle
+    ? (e: MouseEvent<HTMLDivElement>) => {
+        const target = e.target as Element
+        // React bubbles clicks out of portals (menus, selects) too.
+        if (!e.currentTarget.contains(target)) return
+        if (detailRef.current?.contains(target)) return
+        if (target.closest(ROW_CONTROL_SELECTOR)) return
+        // Letting go after selecting text in the row is not a click on it.
+        const selection = window.getSelection()
+        if (
+          selection &&
+          !selection.isCollapsed &&
+          e.currentTarget.contains(selection.anchorNode)
+        ) {
+          return
+        }
+        onToggle()
+      }
+    : undefined
+
   return (
-    <div className={cn(ROW_GRID, className)}>
-      {icon}
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5 text-[13px] leading-5 font-medium">
-          {title}
-        </div>
-        {line ? (
-          <div className="mt-px flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-[18px] text-muted-foreground">
-            {line}
+    <div
+      className={cn("px-4 py-3", onToggle && "cursor-pointer", className)}
+      onClick={onClick}
+    >
+      <div className={cn(ROW_COLUMNS, "min-h-10")}>
+        {icon}
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 text-[13px] leading-5 font-medium">
+            {title}
           </div>
-        ) : null}
+          {line ? (
+            <div className="mt-px flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-[18px] text-muted-foreground">
+              {line}
+            </div>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2 justify-self-end">
+          {controls}
+        </div>
       </div>
-      <div className="flex items-center gap-2 justify-self-end">{controls}</div>
-      {detail ? <div className="col-span-2 col-start-2">{detail}</div> : null}
+      {detail ? (
+        <div ref={detailRef} className="cursor-auto ps-12">
+          {detail}
+        </div>
+      ) : null}
     </div>
   )
 }

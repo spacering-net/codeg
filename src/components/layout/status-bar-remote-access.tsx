@@ -212,11 +212,17 @@ function Dot({ tone }: { tone: StatusTone }) {
   )
 }
 
-/** The 32px icon box of a popover row, with an optional status dot on its
- *  corner. */
+/** The 32px icon box every popover row and the header share (16px glyph),
+ *  with an optional status dot on its corner. */
+const ICON_BOX =
+  "relative grid size-8 shrink-0 place-items-center rounded-[9px] [&>svg:not([class*='size-'])]:size-4"
+
+/** The padding of every block of the popover: header, sections, footer. */
+const BLOCK = "px-3.5 py-3"
+
 function IconBox({ children, dot }: { children: ReactNode; dot?: boolean }) {
   return (
-    <span className="relative grid size-8 shrink-0 place-items-center rounded-[9px] bg-muted text-muted-foreground [&>svg:not([class*='size-'])]:size-3.5">
+    <span className={cn(ICON_BOX, "bg-muted text-muted-foreground")}>
       {children}
       {dot ? (
         <span
@@ -267,7 +273,7 @@ function Section({
   children: ReactNode
 }) {
   return (
-    <div className="grid gap-1 border-t px-3.5 py-2.5">
+    <div className={cn("grid gap-1 border-t", BLOCK)}>
       <div className="mb-0.5 flex items-center justify-between text-[11px] font-medium text-muted-foreground">
         <span>{caption}</span>
         {meta !== undefined ? (
@@ -820,7 +826,7 @@ export function StatusBarRemoteAccess() {
       <Row
         icon={
           <IconBox>
-            <SrnRingIcon className="size-[18px]" />
+            <SrnRingIcon className="size-[15px]" />
           </IconBox>
         }
         title={
@@ -981,11 +987,11 @@ export function StatusBarRemoteAccess() {
           align="end"
           className="w-[348px] gap-0 overflow-hidden rounded-2xl p-0"
         >
-          <div className="flex items-start gap-2.5 px-3.5 pt-3.5 pb-3">
+          <div className={cn("flex items-center gap-2.5", BLOCK)}>
             <span
               data-tone={headTone}
               className={cn(
-                "grid size-9 shrink-0 place-items-center rounded-[10px]",
+                ICON_BOX,
                 headTone === "ok" &&
                   "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
                 headTone === "warn" &&
@@ -993,21 +999,17 @@ export function StatusBarRemoteAccess() {
                 headTone === "off" && "bg-muted text-muted-foreground"
               )}
             >
-              {problem ? (
-                <TriangleAlert className="size-[18px]" />
-              ) : (
-                <MonitorSmartphone className="size-[18px]" />
-              )}
+              {problem ? <TriangleAlert /> : <MonitorSmartphone />}
             </span>
             <div className="min-w-0 flex-1">
-              <div className="text-[13px] leading-5 font-semibold">
+              <div className="text-[13px] leading-[18px] font-semibold">
                 {headline}
               </div>
               {subline ? (
                 <div
                   className={cn(
-                    "mt-px text-xs text-muted-foreground",
-                    isOff ? "leading-[18px]" : "truncate leading-[18px]"
+                    "text-[11.5px] leading-4 text-muted-foreground",
+                    !isOff && "truncate"
                   )}
                 >
                   {subline}
@@ -1018,7 +1020,7 @@ export function StatusBarRemoteAccess() {
               <Button
                 variant="ghost"
                 size="icon-sm"
-                className="-mt-0.5 -mr-1 shrink-0 text-muted-foreground"
+                className="-mr-1 shrink-0 text-muted-foreground"
                 aria-label={t("settings")}
                 title={t("settings")}
                 onClick={openSettings}
@@ -1058,7 +1060,7 @@ export function StatusBarRemoteAccess() {
             {directRow}
           </Section>
 
-          <div className="flex gap-2 border-t px-3.5 pt-2.5 pb-3.5">
+          <div className={cn("flex gap-2 border-t", BLOCK)}>
             {isOff ? (
               <>
                 <Button

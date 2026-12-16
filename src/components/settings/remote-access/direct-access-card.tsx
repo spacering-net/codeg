@@ -547,6 +547,7 @@ export function DirectAccessRow({
         </>
       }
       detail={detail}
+      onToggle={() => setOpen((was) => !was)}
     />
   )
 }
