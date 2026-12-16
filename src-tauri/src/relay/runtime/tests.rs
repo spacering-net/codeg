@@ -2057,6 +2057,18 @@ async fn a_switch_not_online_in_time_keeps_the_old_region() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(h.region_status().selected.as_deref(), Some("cn"));
     assert_eq!(h.link_state(SRN_LINK_ID), RelayLinkState::Online);
+
+    // Offline, another region and back again: the failure is history.
+    cn.send(LinkState::Connecting { last_error: None });
+    wait_until("offline", || {
+        h.link_state(SRN_LINK_ID) != RelayLinkState::Online
+    })
+    .await;
+    h.runtime.set_srn_region("jp").await.unwrap();
+    h.runtime.set_srn_region("cn").await.unwrap();
+    let region = h.region_status();
+    assert_eq!(region.selected.as_deref(), Some("cn"));
+    assert_eq!(region.last_switch, None);
 }
 
 #[tokio::test]

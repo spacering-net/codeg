@@ -734,6 +734,9 @@ impl RelayRuntime {
         {
             let mut state = self.state();
             remove_slot(&mut state, SRN_LINK_ID);
+            // A switch that failed earlier is history once another region
+            // was chosen, even if the choice comes back to the same one.
+            state.last_switch = None;
             refresh_pairing_view(&mut state, &self.deps.host_name);
         }
         self.reconcile().await?;
