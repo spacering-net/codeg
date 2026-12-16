@@ -1,5 +1,6 @@
 //! `acp` in this crate: the parts of it that live here, and re-exports of the parts below (the module's own file is in codeg-acp).
 
+pub mod agent_family;
 pub mod binary_lookup;
 pub mod codex_model_catalog;
 pub mod custom_registry;

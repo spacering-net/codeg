@@ -516,7 +516,10 @@ pub const QODER_CLI_CMD: &str = "qodercli";
 /// `qodercli` directly launches the same CLI and never the IDE. Windows keeps
 /// `qoder`, which [`crate::acp::qoder`] resolves behind its launchers.
 pub fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
-    if agent_type == AgentType::Qoder && !cfg!(windows) {
+    // The Qoder rule is about the CLI, not about the enum arm: a custom agent
+    // that launches the `qoder` package on Linux/macOS hits the very same
+    // `qoder`-is-also-the-IDE collision (see `acp::agent_family`).
+    if crate::acp::agent_family::builtin_family(agent_type) == AgentType::Qoder && !cfg!(windows) {
         QODER_CLI_CMD
     } else {
         cmd
@@ -527,7 +530,7 @@ pub fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
 /// vendor also ships an installer of its own that puts the command where no
 /// other probe looks.
 fn npx_native_install(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
-    match agent_type {
+    match crate::acp::agent_family::builtin_family(agent_type) {
         AgentType::Grok => grok_native_install(&home_dir_or_default(), cmd),
         AgentType::Qoder if !cfg!(windows) => qoder_native_install(&home_dir_or_default()),
         _ => None,
@@ -12054,6 +12057,13 @@ pub async fn acp_cursor_list_models(
 
 /// Primary env var keys for each agent type: (api_base_url, api_key, model).
 /// Shared by runtime env resolution, model-provider cascade, and config patching.
+///
+/// Deliberately keyed on the built-in type and NOT family-resolved: every
+/// caller pairs it with `agent_local_config_path`, which has no entry for a
+/// custom agent — the cascade and the generic local-config mapping never reach
+/// one, and the same table decides model-provider binding
+/// (`acp::provider_binding`, mirrored by the frontend), which a custom agent
+/// does not take part in.
 fn agent_env_keys(agent_type: AgentType) -> (&'static str, &'static str, &'static str) {
     match agent_type {
         AgentType::ClaudeCode => (
@@ -12904,6 +12914,10 @@ pub async fn build_runtime_env_for_agent(
     let mut runtime_env =
         build_runtime_env_from_setting(agent_type, setting.as_ref(), local_config_json.as_deref());
     apply_model_provider_env(agent_type, setting.as_ref(), &mut runtime_env, &db.conn).await;
+    // Deliberately the built-in type: this REPLACES whatever the agent's env
+    // held under the launch key with the ids codeg stored, which is right for
+    // the built-in Claude panel but would silently drop a knob a custom agent's
+    // owner wrote into its own env row.
     if agent_type == AgentType::ClaudeCode {
         apply_claude_model_picker_env(setting.as_ref(), &mut runtime_env, &db.conn).await;
     }
@@ -12913,6 +12927,11 @@ pub async fn build_runtime_env_for_agent(
     // after the sign-in scrub already cleared it, silently rerouting a ClinePass
     // or ChatGPT session onto Cline's own billing. Run cline's policy last; it
     // is idempotent, so the BYO path is unchanged.
+    //
+    // Built-in only, for the same reason: this reads the agent's own
+    // `providers.json`, and a custom agent has no local config path
+    // (`agent_local_config_path`), so there is nothing to read and nothing it
+    // could legitimately clear.
     if agent_type == AgentType::Cline {
         apply_cline_launch_env(local_config_json.as_deref(), &mut runtime_env);
     }
@@ -12930,7 +12949,9 @@ pub async fn build_runtime_env_for_agent(
         }
     }
 
-    if agent_type == AgentType::OpenClaw && session_id.is_none() {
+    if crate::acp::agent_family::builtin_family(agent_type) == AgentType::OpenClaw
+        && session_id.is_none()
+    {
         runtime_env.insert("OPENCLAW_RESET_SESSION".into(), "1".into());
     }
 
