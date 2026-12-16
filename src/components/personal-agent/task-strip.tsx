@@ -66,6 +66,7 @@ const LADDERS: readonly Ladder[] = [
   "paused",
   "canceled",
   "handed_over",
+  "unknown",
 ]
 
 /** The rungs of work still under way that [Stop] stops: working, waiting
@@ -107,6 +108,9 @@ export function ladderPillTone(ladder: Ladder): PillTone {
     case "failed":
     case "checks_failed":
       return "red"
+    case "unknown":
+      // Its state cannot be read: a warning, not a verdict on the work.
+      return "amber"
     default:
       return "muted"
   }
@@ -134,6 +138,7 @@ export function LadderChip({
       data-pa-ladder={ladder}
       tone={ladderPillTone(ladder)}
       pulse={MOVING_LADDERS.has(ladder)}
+      title={ladder === "unknown" ? t("unknown_hint") : undefined}
     >
       {ladder === "waiting_checks" && pr && pr.checks_known && pr.total > 0
         ? t("waiting_checks_n", { passed: pr.passed, total: pr.total })

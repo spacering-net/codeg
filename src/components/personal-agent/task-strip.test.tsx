@@ -68,6 +68,7 @@ import {
   TaskActions,
   TaskStrip,
   WorkStopButton,
+  workStoppable,
 } from "./task-strip"
 
 function facts(patch: Partial<TaskFacts> = {}): TaskFacts {
@@ -125,6 +126,7 @@ function dispatch(patch: Partial<DispatchInfo> = {}): DispatchInfo {
     finished_at: null,
     ladder: "working",
     task: facts(),
+    task_damaged: false,
     ...patch,
   } as DispatchInfo
 }
@@ -369,6 +371,22 @@ describe("the task card", () => {
       />
     )
     expect(container.querySelector("[data-pa-task-diff]")).toBeNull()
+  })
+
+  it("says a task record it could not read is unknown, and stops nothing on it", () => {
+    const damaged = dispatch({
+      ladder: "unknown",
+      task: null,
+      task_damaged: true,
+    })
+    const { container } = draw(<LadderChip ladder="unknown" />)
+    const chip = container.querySelector("[data-pa-ladder]")
+    expect(chip?.getAttribute("data-pa-ladder")).toBe("unknown")
+    expect(chip?.textContent).toBe("Status unknown")
+    expect(chip?.getAttribute("title")).toContain("damaged")
+    // A stop cannot reach a state nobody read — even one that says running.
+    expect(workStoppable(damaged, false)).toBe(false)
+    expect(workStoppable(dispatch({ state: "running" }), false)).toBe(true)
   })
 
   it("draws each rung on its tone", () => {

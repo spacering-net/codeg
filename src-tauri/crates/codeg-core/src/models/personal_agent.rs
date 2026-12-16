@@ -542,6 +542,10 @@ pub struct DispatchInfo {
     pub ladder: super::personal_agent_overview::Ladder,
     /// The kanban task behind a task dispatch, while it exists.
     pub task: Option<super::personal_agent_overview::TaskFacts>,
+    /// Its task's row matched the read but could not be decoded (a damaged
+    /// record): `task` is then absent and `ladder` is `unknown` — the
+    /// record's state is not any of the ladder's. Nothing acts on it.
+    pub task_damaged: bool,
     /// How many of its work's questions and plan approvals its assistant
     /// answered for the owner (7.3.1).
     pub answered_for_you: u32,

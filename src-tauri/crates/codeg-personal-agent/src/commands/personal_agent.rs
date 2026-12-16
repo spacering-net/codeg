@@ -254,7 +254,10 @@ pub async fn dispatch_infos(
     rows: Vec<crate::db::entities::personal_agent_dispatch::Model>,
 ) -> Result<Vec<DispatchInfo>, AppCommandError> {
     let mut folder_names: HashMap<i32, Option<String>> = HashMap::new();
-    let tasks = crate::personal_agent::ladder::tasks_of(db, &rows).await;
+    // Read row by row: a damaged task record leaves the rest of the page
+    // readable, and its work is marked unknown rather than a made-up state.
+    let task_rows = crate::personal_agent::ladder::tasks_of(db, &rows).await;
+    let tasks = task_rows.by_id();
     // Their pull requests, as the watches read them (7.4).
     let prs = crate::personal_agent::watch::facts_of_tasks(
         db,
@@ -282,18 +285,35 @@ pub async fn dispatch_infos(
             .or_failed();
     let mut out = Vec::with_capacity(rows.len());
     for d in rows {
-        let task = d.work_task_id.and_then(|id| tasks.get(&id));
-        let pr = d.work_task_id.and_then(|id| prs.get(&id)).cloned();
-        let ladder = crate::personal_agent::acceptance::ladder_with(
-            crate::personal_agent::watch::with_pr(
-                crate::personal_agent::ladder::for_owner(
-                    crate::personal_agent::ladder::ladder_of(&d, task),
-                    answering.contains(&d.id),
+        // Its task's record could not be decoded: what it is is unknown, not
+        // any lawful state, and nothing acts on it (its facts are absent).
+        let damaged = d
+            .work_task_id
+            .is_some_and(|id| task_rows.damaged.contains(&id));
+        let task = if damaged {
+            None
+        } else {
+            d.work_task_id.and_then(|id| tasks.get(&id))
+        };
+        let pr = if damaged {
+            None
+        } else {
+            d.work_task_id.and_then(|id| prs.get(&id)).cloned()
+        };
+        let ladder = if damaged {
+            crate::models::personal_agent_overview::Ladder::Unknown
+        } else {
+            crate::personal_agent::acceptance::ladder_with(
+                crate::personal_agent::watch::with_pr(
+                    crate::personal_agent::ladder::for_owner(
+                        crate::personal_agent::ladder::ladder_of(&d, task),
+                        answering.contains(&d.id),
+                    ),
+                    pr.as_ref(),
                 ),
-                pr.as_ref(),
-            ),
-            views.get(&d.id).copied(),
-        );
+                views.get(&d.id).copied(),
+            )
+        };
         let acceptance = latest
             .get(&d.id)
             .map(|r| crate::models::personal_agent::AcceptanceInfo {
@@ -371,6 +391,7 @@ pub async fn dispatch_infos(
             ladder,
             answered_for_you,
             task,
+            task_damaged: damaged,
             handoff,
             acceptance,
             check_for: check.map(|r| r.dispatch_id),

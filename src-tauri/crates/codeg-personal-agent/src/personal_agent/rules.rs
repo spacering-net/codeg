@@ -824,7 +824,7 @@ impl EngineHost {
                 });
             }
         }
-        for t in super::overview::board(&self.db, None).await {
+        for t in super::overview::board(&self.db, None).await.rows {
             if t.status != WorkTaskStatus::Failed || t.deferred_at.is_some() {
                 continue;
             }
@@ -874,7 +874,7 @@ impl EngineHost {
 
     async fn scan_review(&self, look: &Look) -> Option<Vec<Found>> {
         let mut out = Vec::new();
-        for t in super::overview::board(&self.db, None).await {
+        for t in super::overview::board(&self.db, None).await.rows {
             if t.status != WorkTaskStatus::Review || t.deferred_at.is_some() {
                 continue;
             }
@@ -1185,6 +1185,7 @@ impl EngineHost {
         // A worktree a task is at work in is the board's.
         let busy: HashSet<i32> = super::overview::board(&self.db, None)
             .await
+            .rows
             .into_iter()
             .filter(|t| {
                 !matches!(
@@ -1327,7 +1328,7 @@ impl EngineHost {
 
     async fn scan_behind(&self, look: &Look) -> Option<Vec<Found>> {
         let mut out = Vec::new();
-        for t in super::overview::board(&self.db, None).await {
+        for t in super::overview::board(&self.db, None).await.rows {
             if t.status != WorkTaskStatus::Review || t.deferred_at.is_some() {
                 continue;
             }

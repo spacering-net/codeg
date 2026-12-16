@@ -23,6 +23,7 @@ import {
   Folder,
   GitPullRequest,
   GitPullRequestClosed,
+  HelpCircle,
   MessagesSquare,
   SquareKanban,
   Undo2,
@@ -138,6 +139,8 @@ const LADDER_MARK: Partial<Record<Ladder, CardState["mark"]>> = {
   paused: { tone: "red", icon: CirclePause },
   pr_closed: { tone: "red", icon: GitPullRequestClosed },
   canceled: { icon: CircleSlash },
+  // Its task's record is damaged: the state is unknown, not a verdict.
+  unknown: { tone: "amber", icon: HelpCircle },
 }
 
 /** A group's tone, for a card that says nothing of its own of where it
