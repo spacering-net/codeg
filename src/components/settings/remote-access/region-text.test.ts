@@ -114,9 +114,15 @@ describe("region-text", () => {
         tone: "error",
         text: 'relay.region.status.switchFailed:{"name":"Mainland China"}',
       })
-      expect(line({ lastSwitch: { ...failed, from: null } })?.text).toBe(
-        'relay.region.status.switchFailedTo:{"name":"Japan"}'
-      )
+      expect(
+        line({ selected: null, lastSwitch: { ...failed, from: null } })?.text
+      ).toBe('relay.region.status.switchFailedTo:{"name":"Japan"}')
+    })
+
+    it("forgets a failed switch once another region is selected", () => {
+      // Chosen while offline: no switch is recorded.
+      expect(line({ selected: "us", lastSwitch: failed })).toBe(null)
+      expect(line({ selected: "jp", lastSwitch: failed })).toBe(null)
     })
 
     it("asks for another region when the selected one retires", () => {
@@ -149,9 +155,18 @@ describe("region-text", () => {
         refreshError: "timeout",
         lastSwitch: failed,
       }
-      expect(line(all)?.kind).toBe("switchFailed")
+      expect(line(all)?.kind).toBe("missing")
       expect(line({ ...all, switching: { to: "jp" } })?.kind).toBe("switching")
-      expect(line({ ...all, lastSwitch: null })?.kind).toBe("missing")
+      const failedOnRetired: Partial<RelaySrnRegionStatus> = {
+        ...all,
+        selected: "eu",
+        selectedState: "retired",
+        lastSwitch: { ...failed, from: "eu" },
+      }
+      expect(line(failedOnRetired)?.kind).toBe("switchFailed")
+      expect(line({ ...failedOnRetired, lastSwitch: null })?.kind).toBe(
+        "retired"
+      )
       const onlyRefresh: Partial<RelaySrnRegionStatus> = {
         ...all,
         lastSwitch: null,

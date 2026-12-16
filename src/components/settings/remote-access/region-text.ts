@@ -110,8 +110,19 @@ export function regionStatusLine(
       text: t("relay.region.status.switching", { name: name(switchingTo) }),
     }
   }
+  // A region gone from the service needs another choice, whatever else
+  // happened before.
+  if (status.selectedState === "missing") {
+    return {
+      kind: "missing",
+      tone: "error",
+      text: t("relay.region.status.missing"),
+    }
+  }
   const last = status.lastSwitch
-  if (last && !last.ok) {
+  // Only while the region it left in place is still the selected one: a
+  // later choice (made offline, which records no switch) makes it history.
+  if (last && !last.ok && last.from === status.selected) {
     return {
       kind: "switchFailed",
       tone: "error",
@@ -125,13 +136,6 @@ export function regionStatusLine(
       kind: "retired",
       tone: "warn",
       text: t("relay.region.status.retired", { name: name(status.selected) }),
-    }
-  }
-  if (status.selectedState === "missing") {
-    return {
-      kind: "missing",
-      tone: "error",
-      text: t("relay.region.status.missing"),
     }
   }
   if (status.refreshError) {
