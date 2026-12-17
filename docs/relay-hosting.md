@@ -503,7 +503,10 @@ answer.
 
 Each node holds certificates for:
 
-- `*.relay.codeg.app`: its own name and the region entries;
+- its own name (`kr-1.relay.codeg.app`) and its region entry
+  (`kr.relay.codeg.app`), named one by one: a shared `*.relay.codeg.app`
+  would be the same set of names on every node and run into the weekly limit
+  below once a sixth node is set up;
 - `*.<region>.relay.codeg.app`: the page addresses of its region, plus
   those of any retired region it keeps serving;
 - `<region>.spacering.net`, when its region has an API entry.
@@ -547,7 +550,7 @@ COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 # The node itself (kr-1.relay.codeg.app), the region entry
 # (kr.relay.codeg.app) and the page addresses of the region. No `log`
 # directive anywhere: relay paths name host ids.
-*.relay.codeg.app, *.kr.relay.codeg.app {
+kr-1.relay.codeg.app, kr.relay.codeg.app, *.kr.relay.codeg.app {
 	tls {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 	}
@@ -824,9 +827,12 @@ at start.
 
 ## Runbook (SpaceRing nodes)
 
-Every region currently has one node, so a node down is a region down:
-its Hosts retry the same node every few seconds, and their devices are back
-as soon as it is.
+Every region currently has two nodes (`kr-1`/`kr-2`, `jp-1`/`jp-2`,
+`us-1`/`us-2`). A node that goes down moves its Hosts to the other node of
+the region (§13.2 of the protocol: 10 s without `ready`, then the next node
+in their order); their devices follow through their relay lists. Remove a
+dead node's address from the region entry and the page wildcard so that
+browsers stop trying it.
 
 ### Verification checklist
 
