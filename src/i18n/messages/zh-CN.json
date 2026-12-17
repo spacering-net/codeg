@@ -4836,6 +4836,7 @@
         "added": "已添加 {name}",
         "badge": "自建",
         "menu": "{name} 的更多操作",
+        "add": "添加",
         "addTitle": "添加自建中继",
         "linkHint": "粘贴中继首次启动时打印的链接。"
       },
@@ -5010,7 +5011,6 @@
     "methods": {
       "title": "连接方式",
       "description": "可以同时开启多种，设备会自动选能连上的那一个。",
-      "addOwn": "添加自建中继",
       "addOwnHint": "部署在你自己的服务器上，数据只经过你的机器（{count}/{max}）"
     },
     "status": {

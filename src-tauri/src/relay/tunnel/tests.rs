@@ -50,6 +50,18 @@ fn router() -> Router {
         .route("/api/big", get(big))
         .route("/api/empty", get(|| async { StatusCode::NO_CONTENT }))
         .route(
+            "/api/gzipped",
+            get(|| async {
+                (
+                    [
+                        (hdr::CONTENT_TYPE, "text/plain"),
+                        (hdr::CONTENT_ENCODING, "gzip"),
+                    ],
+                    "not really gzip",
+                )
+            }),
+        )
+        .route(
             "/api/redirect",
             get(|| async {
                 (
@@ -471,7 +483,7 @@ async fn request_headers_are_filtered_and_the_bridge_authenticates() {
         ("Accept", "application/json"),
         ("X-Codeg-Client", "shell"),
         ("Host", "evil.example"),
-        ("Accept-Encoding", "gzip, br"),
+        ("Accept-Encoding", "br"),
         ("X-Forwarded-For", "203.0.113.9"),
     ];
     t.device
@@ -500,6 +512,64 @@ async fn request_headers_are_filtered_and_the_bridge_authenticates() {
     );
     assert!(!seen.contains_key("cookie"));
     assert!(!seen.contains_key("x-forwarded-for"));
+}
+
+#[tokio::test]
+async fn the_device_may_ask_for_gzip_and_nothing_else() {
+    let mut t = start(TunnelConfig::default(), true).await;
+    let cases: [(&[(&str, &str)], &str); 5] = [
+        (&[("Accept-Encoding", "gzip, br")], "gzip"),
+        (&[("Accept-Encoding", "GZIP;q=0.5")], "gzip"),
+        (&[("Accept-Encoding", "gzip;q=0")], "identity"),
+        (&[("Accept-Encoding", "br, zstd")], "identity"),
+        // Part of an encoded body is no part of the file.
+        (
+            &[("Accept-Encoding", "gzip"), ("Range", "bytes=0-1")],
+            "identity",
+        ),
+    ];
+    for (i, (headers, expected)) in cases.into_iter().enumerate() {
+        let id = 1 + 2 * i as u32;
+        t.device
+            .http(id, "GET", "/api/headers", headers, None)
+            .await;
+        let (head, body) = t.device.response(id).await;
+        assert_eq!(head.status, 200);
+        let seen: HashMap<String, String> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            seen.get("accept-encoding").map(String::as_str),
+            Some(expected),
+            "{headers:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_gzip_encoding_passes_back_only_when_it_was_asked_for() {
+    let mut t = start(TunnelConfig::default(), true).await;
+    t.device
+        .http(
+            1,
+            "GET",
+            "/api/gzipped",
+            &[("Accept-Encoding", "gzip")],
+            None,
+        )
+        .await;
+    let (head, _) = t.device.response(1).await;
+    assert_eq!(header(&head, "content-encoding"), Some("gzip"));
+
+    t.device.http(3, "GET", "/api/gzipped", &[], None).await;
+    let (head, _) = t.device.response(3).await;
+    assert_eq!(header(&head, "content-encoding"), None);
+
+    // Only gzip, even when asked for it.
+    t.device
+        .http(5, "GET", "/api/hello", &[("Accept-Encoding", "gzip")], None)
+        .await;
+    let (head, body) = t.device.response(5).await;
+    assert_eq!(body, b"hello");
+    assert_eq!(header(&head, "content-encoding"), None);
 }
 
 #[tokio::test]

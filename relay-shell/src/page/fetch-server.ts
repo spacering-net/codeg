@@ -22,6 +22,8 @@ export interface FetchServerDeps {
   tunnel(): FetchTunnel | null
   /** The generation this page owns, or null before it owns one. */
   gen(): number | null
+  /** Response body bytes handed to the worker (progress while the App loads). */
+  onBytes?(count: number): void
 }
 
 type BodyController = ReadableStreamDefaultController<Uint8Array>
@@ -146,6 +148,7 @@ export class FetchServer {
             finish()
             return
           }
+          this.deps.onBytes?.(result.value.byteLength)
           const data = ownedBuffer(result.value)
           send({ type: "chunk", data }, [data])
         },

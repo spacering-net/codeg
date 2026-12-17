@@ -4836,6 +4836,7 @@
         "added": "{name} hinzugefügt",
         "badge": "Eigenes",
         "menu": "Mehr zu {name}",
+        "add": "Hinzufügen",
         "addTitle": "Eigenes Relay hinzufügen",
         "linkHint": "Füge den Link ein, den das Relay beim ersten Start ausgegeben hat."
       },
@@ -5010,7 +5011,6 @@
     "methods": {
       "title": "Verbindungswege",
       "description": "Mehrere lassen sich gleichzeitig einschalten; Geräte nehmen automatisch den, der durchkommt.",
-      "addOwn": "Eigenes Relay hinzufügen",
       "addOwnHint": "Läuft auf deinem eigenen Server, die Daten gehen also nur über deine Rechner ({count}/{max})"
     },
     "status": {

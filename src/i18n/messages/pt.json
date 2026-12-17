@@ -4836,6 +4836,7 @@
         "added": "{name} adicionado",
         "badge": "Próprio",
         "menu": "Mais opções de {name}",
+        "add": "Adicionar",
         "addTitle": "Adicionar relay próprio",
         "linkHint": "Cole o link que o relay exibiu na primeira vez que iniciou."
       },
@@ -5010,7 +5011,6 @@
     "methods": {
       "title": "Formas de conexão",
       "description": "Você pode ativar várias ao mesmo tempo; os dispositivos escolhem a que conseguir conectar.",
-      "addOwn": "Adicionar relay próprio",
       "addOwnHint": "Roda no seu próprio servidor, então os dados só passam pelas suas máquinas ({count}/{max})"
     },
     "status": {

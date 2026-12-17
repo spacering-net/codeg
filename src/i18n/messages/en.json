@@ -4836,6 +4836,7 @@
         "added": "Added {name}",
         "badge": "Self-hosted",
         "menu": "More for {name}",
+        "add": "Add",
         "addTitle": "Add self-hosted relay",
         "linkHint": "Paste the link the relay printed when it first started."
       },
@@ -5010,7 +5011,6 @@
     "methods": {
       "title": "Connection methods",
       "description": "Turn on several at once; devices pick whichever one can connect.",
-      "addOwn": "Add self-hosted relay",
       "addOwnHint": "Runs on your own server, so data only passes through your machines ({count}/{max})"
     },
     "status": {

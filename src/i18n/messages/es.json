@@ -4836,6 +4836,7 @@
         "added": "Se añadió {name}",
         "badge": "Propio",
         "menu": "Más opciones de {name}",
+        "add": "Añadir",
         "addTitle": "Añadir relé propio",
         "linkHint": "Pega el enlace que mostró el relé al arrancar por primera vez."
       },
@@ -5010,7 +5011,6 @@
     "methods": {
       "title": "Formas de conexión",
       "description": "Puedes activar varias a la vez; los dispositivos eligen la que pueda conectar.",
-      "addOwn": "Añadir relé propio",
       "addOwnHint": "Funciona en tu propio servidor, así que los datos solo pasan por tus máquinas ({count}/{max})"
     },
     "status": {

@@ -99,6 +99,12 @@ const SHELL_UPDATE_FLAG = "codeg-relay:shell-update"
 /** At most one such reload per tab in this long: an update that changed
  *  nothing would otherwise reload, resume and be asked again forever. */
 const SHELL_UPDATE_INTERVAL_MS = 10 * 60_000
+/**
+ * After the App frame's page loaded, how long the "opening" screen waits for
+ * the App's hello before it shows the frame anyway: a page that is not the
+ * App (an error answer, say) never says hello.
+ */
+const FRAME_LOAD_GRACE_MS = 3_000
 /** Offline this long without a break (while visible): say why it may be. */
 export const HOST_OFFLINE_HINT_MS = 10 * 60_000
 
@@ -180,6 +186,10 @@ export class ShellController {
   private frame: HTMLIFrameElement | null = null
   /** The App in `frame` sent its hello (§12): it handles reconnects itself. */
   private frameGreeted = false
+  /** The "opening" screen still covers `frame` (its App has not started). */
+  private frameCovered = false
+  /** App response bytes received since `frame` was created. */
+  private frameBytes = 0
   private buildId: string | null = null
   private hostVersion = ""
   private hostName = ""
@@ -209,6 +219,7 @@ export class ShellController {
     this.fetches = new FetchServer({
       tunnel: () => this.tunnel,
       gen: () => this.gen,
+      onBytes: (count) => this.onFrameBytes(count),
     })
     this.sw = new SwLink({
       onFetch: (message, port) => this.fetches.handle(message, port),
@@ -303,7 +314,10 @@ export class ShellController {
         data: event.data,
         ports: event.ports,
       })
-      if (hello) this.frameGreeted = true
+      if (hello) {
+        this.frameGreeted = true
+        this.revealFrame()
+      }
     })
     // A live tunnel checks itself (a probe PING) when the page comes back,
     // the network returns or the page is restored from the back/forward
@@ -848,6 +862,11 @@ export class ShellController {
     )
   }
 
+  /**
+   * A new App frame, under the "opening" screen until its App says hello:
+   * its first page and scripts come through the tunnel, which can take a
+   * while, and an empty frame meanwhile looks like nothing is happening.
+   */
   private openFrame(): void {
     this.bridge.reset()
     this.frame?.remove()
@@ -858,10 +877,32 @@ export class ShellController {
     frame.title = this.hostName
     frame.className = "app-frame"
     frame.setAttribute("allow", "clipboard-read; clipboard-write; fullscreen")
+    frame.addEventListener("load", () => {
+      setTimeout(() => {
+        if (this.frame === frame) this.revealFrame()
+      }, FRAME_LOAD_GRACE_MS)
+    })
     frame.src = "/"
     this.frame = frame
     this.frameGreeted = false
-    this.view.showApp(frame)
+    this.frameCovered = true
+    this.frameBytes = 0
+    this.view.showApp(frame, {
+      kind: "opening",
+      hostName: this.displayHostName(),
+    })
+  }
+
+  private revealFrame(): void {
+    if (!this.frameCovered) return
+    this.frameCovered = false
+    this.view.revealApp()
+  }
+
+  private onFrameBytes(count: number): void {
+    if (!this.frameCovered) return
+    this.frameBytes += count
+    this.view.setOpeningProgress(this.frameBytes)
   }
 
   private onTunnelClosed(tunnel: Tunnel): void {
@@ -918,6 +959,7 @@ export class ShellController {
     this.frame?.remove()
     this.frame = null
     this.frameGreeted = false
+    this.frameCovered = false
     this.buildId = null
     this.view.clearApp()
     this.view.setBanner(null)

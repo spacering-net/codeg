@@ -724,12 +724,17 @@ the nonce counter is not reset.
 - Request headers forwarded: `content-type`, `content-length`, `accept`,
   `accept-language`, `range`, `if-none-match`, `if-modified-since`,
   `if-range`, `x-codeg-*`. Everything else is dropped, and the bridge sets
-  `authorization: Bearer <in-process relay token>`,
-  `accept-encoding: identity`, `host: relay.invalid`.
+  `authorization: Bearer <in-process relay token>`, `host: relay.invalid`
+  and `accept-encoding`: `gzip` when the Device's own `accept-encoding`
+  takes `gzip` (not with `q=0`) and the request has no `range`, otherwise
+  `identity`. The Shell asks for `gzip` on every other request and decodes
+  the body itself (`DecompressionStream`), dropping `content-encoding` and
+  `content-length` before anything else sees the response.
 - Response headers forwarded: `content-type`, `content-length`,
   `content-disposition`, `content-range`, `accept-ranges`, `etag`,
   `last-modified`, `cache-control`, `location` (made relative when it points
-  at the Host), `x-codeg-*`. `set-cookie`, `content-encoding` and hop-by-hop
+  at the Host), `x-codeg-*`, and `content-encoding: gzip` when the request
+  asked for it. `set-cookie`, any other `content-encoding` and hop-by-hop
   headers are dropped.
 - Routes that are forbidden through a relay answer 403: relay, device and
   SRN management, direct-access device management

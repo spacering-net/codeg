@@ -30,7 +30,12 @@
     <script type="module" src="/__relay/shell.js"></script>
   </head>
   <body>
-    <div id="shell"></div>
+    <!-- Until the Shell's script runs (it replaces this). -->
+    <div id="shell">
+      <main class="screen">
+        <div class="spinner" aria-hidden="true"></div>
+      </main>
+    </div>
     <noscript>Codeg needs JavaScript.</noscript>
   </body>
 </html>

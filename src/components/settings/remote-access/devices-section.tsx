@@ -105,15 +105,13 @@ function RelayDeviceRow({
 
   let seen: React.ReactNode
   if (device.online) {
+    // The icon's corner dot already says it is online.
     seen = (
-      <>
-        <StatusDot tone="ok" />
-        <span>
-          {via
-            ? t("onlineVia", { relay: relayDisplayName(via, lt) })
-            : t("online")}
-        </span>
-      </>
+      <span>
+        {via
+          ? t("onlineVia", { relay: relayDisplayName(via, lt) })
+          : t("online")}
+      </span>
     )
   } else if (device.lastSeenAt !== null) {
     seen = (
@@ -240,12 +238,7 @@ function DirectDeviceRow({
 
   let seen: React.ReactNode
   if (device.online) {
-    seen = (
-      <>
-        <StatusDot tone="ok" />
-        <span>{t("onlineDirect")}</span>
-      </>
-    )
+    seen = <span>{t("onlineDirect")}</span>
   } else if (device.lastSeenAt !== null) {
     seen = (
       <span>

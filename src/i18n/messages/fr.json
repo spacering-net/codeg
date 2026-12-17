@@ -4836,6 +4836,7 @@
         "added": "{name} ajouté",
         "badge": "Auto-hébergé",
         "menu": "Plus d’options pour {name}",
+        "add": "Ajouter",
         "addTitle": "Ajouter un relais auto-hébergé",
         "linkHint": "Collez le lien affiché par le relais à son premier démarrage."
       },
@@ -5010,7 +5011,6 @@
     "methods": {
       "title": "Modes de connexion",
       "description": "Vous pouvez en activer plusieurs ; les appareils choisissent celui qui parvient à se connecter.",
-      "addOwn": "Ajouter un relais auto-hébergé",
       "addOwnHint": "Tourne sur votre propre serveur : les données ne passent que par vos machines ({count}/{max})"
     },
     "status": {
