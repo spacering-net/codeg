@@ -3067,10 +3067,30 @@ impl SrnDriver {
                 NextNode::Try(node) => return Some(node),
                 NextNode::RoundDone => {
                     let backoff = tokio::time::Instant::now() + backoff_delay(*round);
-                    let floor = self.round_floor.take().unwrap_or(backoff);
-                    tokio::time::sleep_until(backoff.max(floor)).await;
-                    *round = round.saturating_add(1);
-                    chooser.new_round();
+                    let until = self
+                        .round_floor
+                        .take()
+                        .map_or(backoff, |floor| floor.max(backoff));
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(until) => {
+                            *round = round.saturating_add(1);
+                            chooser.new_round();
+                        }
+                        changed = self.regions.changed() => {
+                            if changed.is_err() {
+                                tokio::time::sleep_until(until).await;
+                                *round = round.saturating_add(1);
+                                chooser.new_round();
+                            } else {
+                                // A node this round has not tried goes at
+                                // once; the nodes that failed keep the rest
+                                // of the wait.
+                                self.round_floor = Some(until);
+                                let nodes = self.nodes()?;
+                                chooser.set_nodes(host_id, &nodes);
+                            }
+                        }
+                    }
                 }
                 NextNode::WaitUntil(until) => {
                     // Only draining nodes are left; a new config may bring
