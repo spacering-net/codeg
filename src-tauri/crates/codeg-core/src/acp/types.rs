@@ -1607,6 +1607,7 @@ pub struct ConversationConnectionInfo {
 #[derive(Debug, Clone, Serialize)]
 pub struct AcpAgentInfo {
     pub agent_type: crate::models::agent::AgentType,
+    pub agent_proxy_capable: bool,
     /// Whether this agent has a codeg-known skill store — every built-in, and
     /// custom agents that declared the shared `.agents/skills` store. Gates
     /// the skills matrices frontend-side.

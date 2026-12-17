@@ -23,6 +23,7 @@ use crate::acp::types::{
 };
 #[cfg(feature = "tauri-runtime")]
 use crate::acp::types::{ConnectionInfo, ForkResultInfo, PromptInputBlock};
+use crate::app_error::AppCommandError;
 use crate::db::service::agent_setting_service;
 use crate::db::service::model_provider_service;
 use crate::db::AppDatabase;
@@ -7650,11 +7651,15 @@ async fn antigravity_runtime_env(db: &AppDatabase) -> Result<BTreeMap<String, St
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
     let local_config_json = load_agent_local_config_json(AgentType::Antigravity);
-    Ok(build_runtime_env_from_setting(
+    let mut runtime_env = build_runtime_env_from_setting(
         AgentType::Antigravity,
         setting.as_ref(),
         local_config_json.as_deref(),
-    ))
+    );
+    crate::network::agent_proxy::configure_launch(&db.conn, AgentType::Antigravity, &mut runtime_env)
+        .await
+        .map_err(|error| AcpError::protocol(error.to_string()))?;
+    Ok(runtime_env)
 }
 
 /// Start a browser-free Antigravity sign-in and hand back the link to open.
@@ -13042,6 +13047,9 @@ pub async fn build_runtime_env_for_agent(
         runtime_env.insert("OPENCLAW_RESET_SESSION".into(), "1".into());
     }
 
+    crate::network::agent_proxy::configure_launch(&db.conn, agent_type, &mut runtime_env)
+        .await
+        .map_err(|error| AcpError::protocol(error.to_string()))?;
     Ok(runtime_env)
 }
 
@@ -13164,6 +13172,52 @@ pub async fn refresh_config_staleness(
         return 0;
     }
     manager.refresh_connection_staleness(&fresh, kind).await
+}
+
+#[codeg_macros::boxed_async]
+pub async fn acp_update_agent_proxy_core(
+    agent_type: AgentType,
+    settings: crate::network::agent_proxy::AgentProxySettings,
+    db: &AppDatabase,
+    manager: &ConnectionManager,
+    data_dir: &Path,
+) -> Result<crate::network::agent_proxy::AgentProxySettings, AppCommandError> {
+    let settings = crate::network::agent_proxy::save(&db.conn, agent_type, settings).await?;
+    refresh_config_staleness(
+        manager,
+        db,
+        data_dir,
+        &[agent_type],
+        ConfigStaleKind::AgentConfig,
+    )
+    .await;
+    Ok(settings)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn acp_get_agent_proxy(
+    agent_type: AgentType,
+    db: State<'_, AppDatabase>,
+) -> Result<Option<crate::network::agent_proxy::AgentProxySettings>, AppCommandError> {
+    crate::network::agent_proxy::load(&db.conn, agent_type).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn acp_update_agent_proxy(
+    agent_type: AgentType,
+    settings: crate::network::agent_proxy::AgentProxySettings,
+    db: State<'_, AppDatabase>,
+    manager: State<'_, ConnectionManager>,
+    app: tauri::AppHandle,
+) -> Result<crate::network::agent_proxy::AgentProxySettings, AppCommandError> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map(|path| crate::paths::resolve_effective_data_dir(&path))
+        .unwrap_or_else(|_| PathBuf::from("."));
+    acp_update_agent_proxy_core(agent_type, settings, &db, &manager, &data_dir).await
 }
 
 /// `acp_update_agent_env_core` followed by a staleness refresh. Shared by the
@@ -14545,6 +14599,7 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
         };
         agents.push(AcpAgentInfo {
             agent_type,
+            agent_proxy_capable: crate::network::agent_proxy::supports(agent_type),
             registry_id: registry::registry_id_for(agent_type).to_string(),
             registry_version: meta.registry_version().map(ToString::to_string),
             supports_custom_version: meta.supports_custom_version(),
@@ -16833,8 +16888,12 @@ struct OAuthTokenResp {
 }
 
 #[codeg_macros::boxed_async]
-pub async fn codex_request_device_code_core() -> Result<CodexDeviceCodeResponse, AcpError> {
-    let client = reqwest::Client::new();
+pub async fn codex_request_device_code_core(
+    db: &AppDatabase,
+) -> Result<CodexDeviceCodeResponse, AcpError> {
+    let client = crate::network::agent_proxy::http_client(&db.conn, AgentType::Codex)
+        .await
+        .map_err(|error| AcpError::protocol(error.to_string()))?;
     let url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode");
     let body = serde_json::json!({ "client_id": CODEX_OAUTH_CLIENT_ID });
 
@@ -16871,25 +16930,33 @@ pub async fn codex_request_device_code_core() -> Result<CodexDeviceCodeResponse,
     })
 }
 
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn codex_request_device_code() -> Result<CodexDeviceCodeResponse, AcpError> {
-    codex_request_device_code_core().await
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn codex_request_device_code(
+    db: State<'_, AppDatabase>,
+) -> Result<CodexDeviceCodeResponse, AcpError> {
+    codex_request_device_code_core(&db).await
 }
 
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
 pub async fn codex_poll_device_code(
     device_auth_id: String,
     user_code: String,
+    db: State<'_, AppDatabase>,
 ) -> Result<CodexDeviceCodePollResult, AcpError> {
-    codex_poll_device_code_core(device_auth_id, user_code).await
+    codex_poll_device_code_core(&db, device_auth_id, user_code).await
 }
 
 #[codeg_macros::boxed_async]
 pub async fn codex_poll_device_code_core(
+    db: &AppDatabase,
     device_auth_id: String,
     user_code: String,
 ) -> Result<CodexDeviceCodePollResult, AcpError> {
-    let client = reqwest::Client::new();
+    let client = crate::network::agent_proxy::http_client(&db.conn, AgentType::Codex)
+        .await
+        .map_err(|error| AcpError::protocol(error.to_string()))?;
     let poll_url = format!("{CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/token");
     let poll_body = serde_json::json!({
         "device_auth_id": device_auth_id,

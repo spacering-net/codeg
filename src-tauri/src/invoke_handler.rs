@@ -651,6 +651,8 @@ mod group_15 {
         crate::commands::acp::acp_uninstall_agent,
         crate::commands::acp::acp_update_agent_preferences,
         crate::commands::acp::acp_update_agent_env,
+        crate::commands::acp::acp_get_agent_proxy,
+        crate::commands::acp::acp_update_agent_proxy,
         crate::commands::acp::acp_update_agent_config,
         crate::commands::acp::acp_update_hermes_config,
         crate::commands::acp::acp_update_claude_model_picker,
