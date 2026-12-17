@@ -338,7 +338,7 @@ mod imp {
         // SAFETY: main thread, live `NSView` references (`responder_view` is retained).
         unsafe {
             clear_view_input_context_locales(&responder_view);
-            if Retained::as_ptr(&responder_view) != view as *const NSView {
+            if !std::ptr::eq(Retained::as_ptr(&responder_view), view) {
                 clear_view_input_context_locales(view);
             }
         }
@@ -355,10 +355,7 @@ mod imp {
                 return Some(first);
             }
             // SAFETY: main thread, retained `NSView`.
-            match unsafe { current.superview() } {
-                Some(parent) => current = parent,
-                None => return None,
-            }
+            current = unsafe { current.superview() }?;
         }
     }
 
