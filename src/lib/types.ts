@@ -2418,7 +2418,8 @@ export interface AcceptanceInfo {
 export interface AcceptanceCardData {
   notice: "acceptance"
   /** open = the owner's call; changed = checked again on a click; stale =
-   *  no longer applies; acted = concluded. */
+   *  no longer applies (as a void or changed round once its task moved
+   *  on); acted = concluded. */
   state: "open" | "acted" | "changed" | "stale"
   /** A later round replaced this one (the work was checked again). */
   superseded?: boolean
