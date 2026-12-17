@@ -115,12 +115,34 @@ export function findModelRow(rows: readonly OptionRow[]): OptionRow | null {
   )
 }
 
+/** How many values a select row offers. A model list of one (or none) is
+ *  derived from another option, such as goose's provider, so it cannot be the
+ *  choice that has to come first. */
+export function selectChoiceCount(row: OptionRow | null): number {
+  if (!row || row.kind !== "select") return 0
+  return row.groups.reduce((count, group) => count + group.options.length, 0)
+}
+
+/** A model list long enough that the other rows really do depend on it. */
+export function modelMustBePickedFirst(row: OptionRow | null): boolean {
+  return selectChoiceCount(row) >= 2
+}
+
+/** Model first only when its list is the independent choice. Otherwise the
+ *  agent's own order stands, so a provider that feeds the model list stays
+ *  ahead of that one model. */
+export function placeModelRow(rows: OptionRow[]): OptionRow[] {
+  const model = findModelRow(rows)
+  if (!model || !modelMustBePickedFirst(model)) return rows
+  return [model, ...rows.filter((row) => row !== model)]
+}
+
 /**
- * The rows a snapshot is edited through, in display order: the model first,
- * then the rest in the agent's own order. The model decides what the other
- * rows offer, so it is the one picked first — and the rows that appear once
- * it is picked then land below it, instead of pushing it down under the
- * pointer.
+ * The rows a snapshot is edited through, in display order. A model list with
+ * a real choice comes first: it decides what the other rows offer, and the
+ * rows that appear once it is picked then land below it. A model list of one
+ * value (or none) stays where the agent put it, because that list is derived
+ * from an earlier option such as the provider.
  *
  * The standalone mode row only appears when the agent advertises modes and NO
  * config options — the chat composer's rule (`message-input.tsx`): agents that
@@ -161,8 +183,7 @@ export function buildOptionRows(
       empty: groups.every((g) => g.options.length === 0),
     })
   }
-  const model = findModelRow(rows)
-  return model ? [model, ...rows.filter((row) => row !== model)] : rows
+  return placeModelRow(rows)
 }
 
 /** {@link buildOptionRows} for a component, localised for `agentType`. */

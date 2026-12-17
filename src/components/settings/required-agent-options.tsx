@@ -32,6 +32,7 @@ import type {
 import {
   buildOptionRows,
   findModelRow,
+  modelMustBePickedFirst,
   OptionBlock,
   StatusLine,
   type OptionRow,
@@ -161,6 +162,12 @@ export function useRequiredOptionsGate({
         return { kind: "ready", rows: currentRows }
       }
       if (effectivePick(currentModelRow, selection) === null) {
+        // One advertised model is the current provider's list, not a choice
+        // the other rows wait on. Show those rows — the provider among them —
+        // instead of hiding them behind "pick the model first".
+        if (!modelMustBePickedFirst(currentModelRow)) {
+          return { kind: "ready", rows: currentRows }
+        }
         return { kind: "pick-model", modelRow: currentModelRow }
       }
       const unapplied = currentSnapshot.unapplied_config_ids
@@ -175,7 +182,12 @@ export function useRequiredOptionsGate({
       return { kind: "ready", rows: currentRows }
     }
     if (!modelRow) return { kind: "loading", modelRow: null }
-    if (!pickedModelOffered) return { kind: "pick-model", modelRow }
+    if (!pickedModelOffered) {
+      if (!modelMustBePickedFirst(modelRow) && agentSnapshotRows) {
+        return { kind: "ready", rows: agentSnapshotRows }
+      }
+      return { kind: "pick-model", modelRow }
+    }
     return { kind: "confirming", modelRow }
   }, [
     agentType,
@@ -185,6 +197,7 @@ export function useRequiredOptionsGate({
     currentRows,
     currentSnapshot,
     modelRow,
+    agentSnapshotRows,
     pickedModelOffered,
     selection,
     confirmKey,

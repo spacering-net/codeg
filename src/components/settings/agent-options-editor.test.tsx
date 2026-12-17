@@ -4,7 +4,11 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 
-import { RequiredOptionRow, type OptionRow } from "./agent-options-editor"
+import {
+  RequiredOptionRow,
+  placeModelRow,
+  type OptionRow,
+} from "./agent-options-editor"
 
 afterEach(() => cleanup())
 
@@ -48,6 +52,33 @@ const MODEL_ROW = {
   groups: [{ key: "all", name: null, options: MODELS }],
   empty: false,
 } as unknown as OptionRow
+
+const choice = (id: string, values: string[]): OptionRow =>
+  ({
+    kind: "select",
+    id,
+    option: { id, name: id, kind: { type: "select", options: [] } },
+    groups: [
+      {
+        key: "all",
+        name: null,
+        options: values.map((value) => ({ value, name: value })),
+      },
+    ],
+    empty: values.length === 0,
+  }) as unknown as OptionRow
+
+describe("where the model row sits", () => {
+  it("leaves a one-value model list in the agent's order", () => {
+    const rows = [choice("provider", ["llama", "deepseek"]), choice("model", ["qwen4"])]
+    expect(placeModelRow(rows).map((row) => row.id)).toEqual(["provider", "model"])
+  })
+
+  it("puts a model list with a real choice first", () => {
+    const rows = [choice("effort", ["low", "high"]), choice("model", ["a", "b"])]
+    expect(placeModelRow(rows).map((row) => row.id)).toEqual(["model", "effort"])
+  })
+})
 
 describe("a model list left open", () => {
   // #1463: the page around it renders again while it is open (the personal
