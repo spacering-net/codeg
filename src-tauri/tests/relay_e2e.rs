@@ -1037,9 +1037,8 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].name, "E2E Phone");
     assert_eq!(devices[0].user_agent, USER_AGENT);
-    // Online only once the Device has sent a frame that decrypts (S3.10):
-    // checked after the first request below.
-    assert_eq!(devices[0].via_relay_id.as_deref(), Some(link_id.as_str()));
+    // Online, and through which relay, only once the Device has sent a frame
+    // that decrypts (S3.10): checked after the first request below.
     assert!(host.runtime.list_approvals().is_empty());
 
     // An API call.
@@ -1058,6 +1057,7 @@ async fn a_device_pairs_and_reaches_the_app_through_the_tunnel() {
     );
     let devices = host.runtime.list_devices().await.expect("devices");
     assert!(devices[0].online, "the request proved the Device");
+    assert_eq!(devices[0].via_relay_id.as_deref(), Some(link_id.as_str()));
 
     // A static page, and the same with HEAD.
     let page = tunnel.fetch("GET", "/hello.txt", &[], None).await;
