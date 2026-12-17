@@ -6215,8 +6215,8 @@ struct KimiManagedSpec {
     env: BTreeMap<String, String>,
     model: String,
     max_context_size: Option<i64>,
-    /// `[models.<alias>].capabilities`. Empty ⇒ omit the key entirely, which is
-    /// what "reasoning off" means — see `KIMI_BASE_CAPABILITIES`.
+    /// `[models.<alias>].capabilities`: [`KIMI_BASE_CAPABILITIES`], after
+    /// `thinking` or `always_thinking` when reasoning is on.
     capabilities: Vec<String>,
     /// `[models.<alias>].support_efforts` — the reasoning levels the composer's
     /// Thinking picker offers. Empty ⇒ omit (kimi degrades to an Off/On toggle).
@@ -6226,15 +6226,18 @@ struct KimiManagedSpec {
     default_effort: Option<String>,
 }
 
-/// Input modalities always declared alongside a thinking capability.
+/// Input modalities declared on the managed model whatever the reasoning
+/// setting, after any thinking capability.
 ///
-/// kimi reads capabilities permissively — `if (capabilities === undefined) return true`
-/// — so an ABSENT key allows everything, but a PRESENT array allows only what it
-/// lists. Declaring `thinking` therefore has to re-declare the modalities that
-/// were implicitly allowed before, or enabling reasoning would silently revoke
-/// image/video input. `tool_use` mirrors kimi's own `capabilitiesForModel`,
-/// which defaults it on (`model.supportsToolUse ?? true`). Users who need a
-/// narrower set can hand-edit config.toml.
+/// Kimi ORs a declared capability with what it detects for the model name, so
+/// declaring these changes nothing for a model it recognizes and adds no
+/// Thinking picker. Through 2.10.0 an absent `capabilities` key let a prompt
+/// image through to any model; from 2.10.1 an image reaches only a model with
+/// `image_in`, and one Kimi does not recognize gets "[image omitted: …]"
+/// instead (see the 2.10.1 note in `acp::registry`). `tool_use` mirrors kimi's
+/// own `capabilitiesForModel`, which defaults it on
+/// (`model.supportsToolUse ?? true`). Users who need a narrower set can
+/// hand-edit config.toml.
 const KIMI_BASE_CAPABILITIES: &[&str] = &["image_in", "video_in", "tool_use"];
 /// Capability that makes kimi advertise the Thinking picker over ACP at all
 /// (`supportsThinking` = capabilities ∋ thinking | always_thinking).
@@ -6312,10 +6315,10 @@ fn apply_kimi_managed_block(
                 .filter(|c| *c > 0)
                 .unwrap_or(KIMI_DEFAULT_MAX_CONTEXT_SIZE);
             model_table.insert("max_context_size".to_string(), toml::Value::Integer(ctx));
-            // Reasoning metadata. Each key is omitted when empty so the block
-            // stays byte-identical to the pre-reasoning shape when the feature
-            // is off — kimi treats an absent `capabilities` as "allow all" and
-            // an absent `support_efforts` as "no effort levels".
+            // Reasoning metadata. `support_efforts` and `default_effort` are
+            // omitted when reasoning is off (kimi reads an absent
+            // `support_efforts` as "no effort levels"); `capabilities` is empty
+            // only for a spec built by hand.
             if !spec.capabilities.is_empty() {
                 model_table.insert(
                     "capabilities".to_string(),
@@ -6696,8 +6699,8 @@ pub struct KimiCodeConfigUpdate {
     pub vertex_location: Option<String>,
     pub raw_config_toml: Option<String>,
     /// Declare a thinking capability so `kimi acp` advertises its Thinking
-    /// picker at all. `None`/`false` writes no `capabilities` key, leaving
-    /// kimi's permissive default (and no picker) exactly as before.
+    /// picker at all. `None`/`false` declares only [`KIMI_BASE_CAPABILITIES`]
+    /// (and no picker).
     pub reasoning_enabled: Option<bool>,
     /// Use `always_thinking` instead of `thinking`, dropping the `Off` row.
     pub always_thinking: Option<bool>,
@@ -6784,8 +6787,8 @@ fn build_kimi_managed_spec(update: &KimiCodeConfigUpdate) -> Result<KimiManagedS
     // `kimi acp` suppresses its Thinking picker unless the model declares a
     // thinking capability, and sources the picker's rows from `support_efforts`
     // ("the single source of truth for efforts"). Both only apply when the user
-    // turned reasoning on; otherwise every key is left out and the block keeps
-    // its previous shape.
+    // turned reasoning on; otherwise only the input modalities are declared
+    // (`KIMI_BASE_CAPABILITIES`).
     let reasoning_enabled = update.reasoning_enabled.unwrap_or(false);
     let mut capabilities: Vec<String> = Vec::new();
     let mut support_efforts: Vec<String> = Vec::new();
@@ -6800,7 +6803,6 @@ fn build_kimi_managed_spec(update: &KimiCodeConfigUpdate) -> Result<KimiManagedS
             }
             .to_string(),
         );
-        capabilities.extend(KIMI_BASE_CAPABILITIES.iter().map(|c| c.to_string()));
 
         for raw in update.support_efforts.iter().flatten() {
             let effort = raw.trim();
@@ -6828,6 +6830,9 @@ fn build_kimi_managed_spec(update: &KimiCodeConfigUpdate) -> Result<KimiManagedS
             .filter(|s| support_efforts.iter().any(|e| e == s))
             .map(str::to_string);
     }
+    // Always declared: from 2.10.1 kimi sends an image only to a model whose
+    // capabilities include `image_in` (or that it recognizes by name).
+    capabilities.extend(KIMI_BASE_CAPABILITIES.iter().map(|c| c.to_string()));
 
     Ok(KimiManagedSpec {
         interface_type: interface_type.to_string(),
@@ -23674,14 +23679,23 @@ model = "kimi-for-coding"
         }
     }
 
+    /// The `capabilities` array of a managed model block, as strings.
+    fn kimi_model_capabilities(model: &toml::map::Map<String, toml::Value>) -> Vec<&str> {
+        model["capabilities"]
+            .as_array()
+            .expect("capabilities array")
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect()
+    }
+
     #[test]
-    fn kimi_reasoning_off_writes_no_capability_keys() {
-        // With reasoning off the model block must stay byte-identical to the
-        // pre-feature shape: an ABSENT `capabilities` is what keeps kimi's
-        // permissive "allow every modality" default in force.
+    fn kimi_reasoning_off_declares_only_the_input_modalities() {
+        // From 2.10.1 an image reaches only a model that declares `image_in`;
+        // without `thinking` no Thinking picker appears.
         let spec = build_kimi_managed_spec(&kimi_reasoning_update(None, None, None, None))
             .expect("valid spec");
-        assert!(spec.capabilities.is_empty());
+        assert_eq!(spec.capabilities, vec!["image_in", "video_in", "tool_use"]);
         assert!(spec.support_efforts.is_empty());
         assert!(spec.default_effort.is_none());
 
@@ -23692,15 +23706,18 @@ model = "kimi-for-coding"
             .and_then(|m| m.get(KIMI_MANAGED_MODEL_ALIAS))
             .and_then(toml::Value::as_table)
             .expect("model block");
-        assert!(model.get("capabilities").is_none());
+        assert_eq!(
+            kimi_model_capabilities(model),
+            vec!["image_in", "video_in", "tool_use"]
+        );
         assert!(model.get("support_efforts").is_none());
         assert!(model.get("default_effort").is_none());
     }
 
     #[test]
     fn kimi_reasoning_on_declares_thinking_plus_the_permissive_modalities() {
-        // `thinking` alone would REVOKE image/video input, because kimi only
-        // treats an absent capabilities array as "allow all".
+        // The input modalities are declared after `thinking`, as with
+        // reasoning off.
         let spec = build_kimi_managed_spec(&kimi_reasoning_update(
             Some(true),
             None,
@@ -23738,9 +23755,9 @@ model = "kimi-for-coding"
 
     #[test]
     fn kimi_reasoning_off_clears_keys_a_previous_save_wrote() {
-        // Turning reasoning back off must REMOVE the keys, not just stop
-        // refreshing them: a lingering `capabilities` array would keep kimi in
-        // whitelist mode (and keep advertising a Thinking picker) forever.
+        // Turning reasoning back off must remove the thinking capability and
+        // the effort keys, not just stop refreshing them: a lingering
+        // `thinking` would keep kimi advertising a Thinking picker forever.
         let mut doc = toml::Value::Table(toml::map::Map::new());
         let on = build_kimi_managed_spec(&kimi_reasoning_update(
             Some(true),
@@ -23760,7 +23777,11 @@ model = "kimi-for-coding"
         let model = doc["models"][KIMI_MANAGED_MODEL_ALIAS]
             .as_table()
             .expect("model block");
-        assert!(model.get("capabilities").is_none(), "capabilities must go");
+        assert_eq!(
+            kimi_model_capabilities(model),
+            vec!["image_in", "video_in", "tool_use"],
+            "thinking must go"
+        );
         assert!(model.get("support_efforts").is_none());
         assert!(model.get("default_effort").is_none());
         // The keys that are NOT part of reasoning must survive the rewrite.

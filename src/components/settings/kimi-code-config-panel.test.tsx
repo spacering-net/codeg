@@ -342,6 +342,15 @@ describe("reasoning metadata in kimiDraftFromConfig", () => {
     expect(seeded.alwaysThinking).toBe(false)
     expect(seeded.supportEfforts).toEqual([])
     expect(seeded.defaultEffort).toBe("")
+    // What codeg writes with reasoning off from Kimi 2.10.1 on: the input
+    // modalities alone are not reasoning.
+    expect(
+      kimiDraftFromConfig({
+        interfaceType: "kimi",
+        modelId: "m",
+        capabilities: ["image_in", "video_in", "tool_use"],
+      }).reasoningEnabled
+    ).toBe(false)
   })
 
   it("reads either thinking capability as enabled, and always_thinking too", () => {

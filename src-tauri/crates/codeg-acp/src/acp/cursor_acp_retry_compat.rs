@@ -155,6 +155,7 @@ const TRIAGED_AFFECTED_VERSIONS: &[&str] = &[
     "2026.12.04-3564be9",
     "2026.12.10-bbb5732",
     "2026.12.14-b001b4d",
+    "2026.12.15-99da7c2",
 ];
 
 /// Cursor agent-cli versions whose bundle was inspected and found to already
@@ -216,7 +217,7 @@ const RUN_OPTIONS_DECL: &str = r"(\w+)=(?:Object\.assign\()*\{conversationId:";
 /// `F` elsewhere in `2026.11.13-eacade1` (darwin/x64 passing its tools as `T`),
 /// `O` in every archive of `2026.11.22-e9042b2`, `2026.11.30-6facbbb`,
 /// `2026.12.02-5c6ebdc` and `2026.12.04-3564be9`, and `_` in every archive
-/// of `2026.12.10-bbb5732` and `2026.12.14-b001b4d`.
+/// of `2026.12.10-bbb5732`, `2026.12.14-b001b4d` and `2026.12.15-99da7c2`.
 /// The drain reuses it for follow-ups, run options and all.
 ///
 /// Captures the parameter, the follow-up splice when one is already there, and
@@ -1157,6 +1158,10 @@ mod tests {
     /// again: the action `f`, the options `v` (windows included), the model
     /// request `g`, the spread helper's module `P`, the debug log's `y` and
     /// `onErrorNotRetried`'s `S`; the headers module is still `k`.
+    /// `2026.12.15-99da7c2` (`6661` darwin/arm64, `6178` darwin/x64, `6136`
+    /// both linux, `554` windows/arm64, `8880` windows/x64) ships b001b4d's
+    /// statement with the debug log's module named `I` in all six archives;
+    /// on darwin/x64 the spread helper's module is `T`.
     const REAL_ES2020_RUN_OPTIONS: &str = concat!(
         r#"f=new d.ConversationAction({action:{case:"userMessageAction",value:l}}),"#,
         r#"w={conversationId:this.agentStore.getId(),headers:(0,P.o)(this.agentStore),"#,
@@ -1196,6 +1201,8 @@ mod tests {
     /// `2026.12.14-b001b4d` names it `_` in all six archives, passes its
     /// tools as `I` and its options as `v` (windows included), and is
     /// otherwise identical.
+    /// `2026.12.15-99da7c2` names it `_` in all six archives, passes its
+    /// tools as `y` and its options as `v`, and is otherwise identical.
     const REAL_ES2020_RUN_CLOSURE: &str = concat!(
         r#";(0,v.sx)("cli.request.create",{length:n.length,model:h?.modelId??"#,
         r#"this.currentModel.modelId??"unknown",mode:a,conversationId:this.agentStore.getId()});"#,

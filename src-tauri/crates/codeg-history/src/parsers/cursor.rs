@@ -1387,7 +1387,8 @@ fn decode_step(
 /// transcripts keep their cards. Undecoded variants still render a named
 /// card; a number missing here drops the call from the history altogether,
 /// although the live session showed it. 86047df adds `manage_access` (95) and
-/// `execute` (1000, a call that runs model-written `code`).
+/// `execute` (1000, a call that runs model-written `code`), and
+/// 2026.12.15-99da7c2 adds `send_feedback` (1004).
 fn tool_name_for_field(no: u32) -> Option<&'static str> {
     Some(match no {
         1 => "shell",
@@ -1472,6 +1473,7 @@ fn tool_name_for_field(no: u32) -> Option<&'static str> {
         94 => "start_project_updates",
         95 => "manage_access",
         1000 => "execute",
+        1004 => "send_feedback",
         _ => return None,
     })
 }
@@ -3920,13 +3922,13 @@ mod tests {
 
     /// The tool variants of `agent.v1.ToolCall` as the 2026.11.05-86047df CLI
     /// declares it (read off its bundled descriptor; 2026.11.11-b912975's
-    /// through 2026.12.14-b001b4d's are the same). Fields 54, 57, 59 and 60 of that
-    /// message are not tools.
+    /// through 2026.12.14-b001b4d's are the same; 2026.12.15-99da7c2's adds
+    /// 1004). Fields 54, 57, 59 and 60 of that message are not tools.
     const CLI_86047DF_TOOL_FIELDS: &[u32] = &[
         1, 3, 4, 5, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 28, 29, 30,
         31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 51, 52, 53, 55, 56,
         58, 68, 69, 70, 71, 73, 74, 75, 76, 77, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
-        93, 94, 95, 1000,
+        93, 94, 95, 1000, 1004,
     ];
 
     /// A variant without a name is dropped from the history, so every one the
@@ -3959,6 +3961,7 @@ mod tests {
             (94, "start_project_updates"),
             (95, "manage_access"),
             (1000, "execute"),
+            (1004, "send_feedback"),
         ] {
             let mut args = Vec::new();
             field_str(1, "x", &mut args);
