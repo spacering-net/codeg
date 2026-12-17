@@ -26570,3 +26570,90 @@ fn an_id_is_read_with_its_own_mark_only() {
 /// Guidance for work under way (`guide`).
 #[path = "tests_guide.rs"]
 mod guide_tests;
+
+/// The state of the brain's own permission request `id`.
+async fn own_request_state(engine: &PersonalAgentEngine, id: &str) -> String {
+    let row = svc::row_by_ref(&engine.db.conn, engine.bot().await, TimelineKind::Permission, id)
+        .await
+        .unwrap()
+        .expect("the request's row");
+    let data: serde_json::Value = serde_json::from_str(row.data.as_deref().unwrap()).unwrap();
+    data["state"].as_str().unwrap_or_default().to_string()
+}
+
+/// #1510: the brain's own request asked on a connection a restart took
+/// away is withdrawn at boot — it waits on the owner no more — while one
+/// answered before stays as it was answered.
+#[tokio::test]
+async fn a_restart_withdraws_the_brains_own_request_it_cut_short() {
+    let (engine, tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, _state) = live_connection(&engine, seg, "pa-1").await;
+    engine.feed_for_test("pa-1", 1, permission("p0")).await;
+    engine
+        .feed_for_test(
+            "pa-1",
+            2,
+            AcpEvent::PermissionResolved {
+                request_id: "p0".into(),
+                option_id: Some("once".into()),
+                origin: None,
+            },
+        )
+        .await;
+    engine.feed_for_test("pa-1", 3, permission("p1")).await;
+    assert_eq!(own_request_state(&engine, "p1").await, "pending");
+    let bot = engine.bot().await;
+    assert_eq!(super::live::needs_for_test(&engine.db, bot).await.len(), 1);
+
+    let again = restarted(&engine, &tmp).await;
+    assert_eq!(own_request_state(&again, "p1").await, "withdrawn");
+    assert_eq!(own_request_state(&again, "p0").await, "answered");
+    assert!(super::live::needs_for_test(&again.db, bot).await.is_empty());
+}
+
+/// #1510: its segment ended (an option change restarts the session), or
+/// its connection lost, the brain's own request goes with it.
+#[tokio::test]
+async fn the_brains_own_request_goes_with_its_segment_or_connection() {
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    // Ahead of it, more pending rows than a page of them: mirrors of
+    // another's requests, and requests of no segment of this one.
+    for i in 0..60 {
+        let mut r = NewRow::new(TimelineKind::Permission, format!("other {i}"));
+        r.ref_id = Some(format!("o{i}"));
+        r.data = Some(if i % 2 == 0 {
+            json!({ "state": "pending", "mirror_of": { "bot_id": 999, "row_id": i } })
+        } else {
+            json!({ "state": "pending" })
+        });
+        svc::insert_row(&engine.db.conn, engine.bot().await, r).await.unwrap();
+    }
+    let (_rx, _state) = live_connection(&engine, seg, "pa-1").await;
+    engine.feed_for_test("pa-1", 1, permission("p1")).await;
+    assert_eq!(own_request_state(&engine, "p1").await, "pending");
+    engine.end_segment_for_test(seg, SegmentReason::OptionRestart).await;
+    assert_eq!(own_request_state(&engine, "p1").await, "withdrawn");
+    // Another segment's, and a mirror, are not this segment's to withdraw.
+    assert_eq!(own_request_state(&engine, "o0").await, "pending");
+    assert_eq!(own_request_state(&engine, "o1").await, "pending");
+    assert!(engine.state.lock().await.connection_id.is_none());
+
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, _state) = live_connection(&engine, seg, "pa-2").await;
+    engine.feed_for_test("pa-2", 1, permission("p2")).await;
+    assert_eq!(own_request_state(&engine, "p2").await, "pending");
+    engine
+        .feed_for_test(
+            "pa-2",
+            2,
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Disconnected,
+            },
+        )
+        .await;
+    assert_eq!(own_request_state(&engine, "p2").await, "withdrawn");
+    assert!(super::live::needs_for_test(&engine.db, engine.bot().await).await.is_empty());
+}

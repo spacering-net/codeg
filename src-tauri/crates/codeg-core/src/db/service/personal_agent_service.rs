@@ -2513,6 +2513,26 @@ pub async fn pending_prompt_rows(
         .await?)
 }
 
+/// An assistant's own requests (not mirrors of another's) still pending,
+/// every one — of segment `segment` only, when given.
+pub async fn pending_own_prompt_rows(
+    conn: &DatabaseConnection,
+    bot: i32,
+    segment: Option<i32>,
+) -> Result<Vec<timeline::Model>, DbError> {
+    let mut q = timeline::Entity::find()
+        .filter(timeline::Column::BotId.eq(bot))
+        .filter(
+            timeline::Column::Kind.is_in([TimelineKind::Question, TimelineKind::Permission]),
+        )
+        .filter(Expr::cust("json_extract(data, '$.state') = 'pending'"))
+        .filter(Expr::cust("json_extract(data, '$.mirror_of') IS NULL"));
+    if let Some(seg) = segment {
+        q = q.filter(timeline::Column::SegmentId.eq(seg));
+    }
+    Ok(q.order_by_asc(timeline::Column::Id).all(conn).await?)
+}
+
 /// The last reply with words in it that an assistant finished.
 pub async fn last_said(
     conn: &DatabaseConnection,
