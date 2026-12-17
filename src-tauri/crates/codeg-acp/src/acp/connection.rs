@@ -14338,7 +14338,8 @@ fn point_mode_options_at(options: &mut [SessionConfigOption], mode_id: &str) {
     }
 }
 
-/// Saved preferences in application order: the model selector first, then every
+/// Saved preferences in application order: the options the model list hangs
+/// off ([`option_scopes_model_list`]), then the model selector, then every
 /// other id in its natural (sorted) order.
 ///
 /// Order is load-bearing because a model switch RE-SCOPES the options hanging
@@ -14350,6 +14351,12 @@ fn point_mode_options_at(options: &mut [SessionConfigOption], mode_id: &str) {
 /// model. Grok's dedicated path (`apply_grok_preferred_options`) already
 /// hard-codes the same order for the same reason; this is the generic half.
 ///
+/// The same holds one level up: goose lists `provider` ahead of `model` and
+/// re-lists `model` for the provider picked (#1504). Replaying the model first
+/// would send it against the outgoing provider's list — skipped as not offered
+/// — and the provider switch after it would leave goose on that provider's
+/// default model.
+///
 /// A preferred id the agent never advertised is ordered as a non-model option
 /// unless it is literally `model` — the fallback stays deliberately narrow
 /// because an unadvertised id is still sent (see `apply_preferred_session_options`).
@@ -14357,15 +14364,36 @@ fn order_preferred_config_values<'a>(
     options: &[SessionConfigOption],
     preferred: &'a BTreeMap<String, String>,
 ) -> Vec<(&'a String, &'a String)> {
-    let (model_first, rest): (Vec<_>, Vec<_>) = preferred.iter().partition(|(config_id, _)| {
-        options
-            .iter()
-            .find(|o| o.id.to_string() == **config_id)
-            .map_or(config_id.as_str() == MODEL_CONFIG_OPTION_ID, |o| {
-                is_model_config_option(o)
-            })
+    let advertised = |config_id: &str| options.iter().find(|o| o.id.to_string() == config_id);
+    let model_at = options.iter().position(is_model_config_option);
+    let scopes_model = |config_id: &str| {
+        model_at.is_some_and(|at| {
+            options[..at]
+                .iter()
+                .any(|o| o.id.to_string() == config_id && option_scopes_model_list(o))
+        })
+    };
+    let (scope, rest): (Vec<_>, Vec<_>) =
+        preferred.iter().partition(|(config_id, _)| scopes_model(config_id));
+    let (model, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(config_id, _)| {
+        advertised(config_id).map_or(config_id.as_str() == MODEL_CONFIG_OPTION_ID, |o| {
+            is_model_config_option(o)
+        })
     });
-    model_first.into_iter().chain(rest).collect()
+    scope.into_iter().chain(model).chain(rest).collect()
+}
+
+/// Whether an option the agent lists AHEAD of its model selector is one the
+/// model list can hang off — goose's `provider` (#1504): anything but the mode
+/// and thought-level selectors, which never decide which models are offered.
+/// The frontend's `buildOptionRows` puts the same rows ahead of the model.
+fn option_scopes_model_list(option: &SessionConfigOption) -> bool {
+    !is_model_config_option(option)
+        && !is_mode_config_option(option)
+        && !matches!(
+            option.category,
+            Some(SessionConfigOptionCategory::ThoughtLevel)
+        )
 }
 
 /// Wire-level half of `set_session_config_option`: send the JSON-RPC request and
@@ -54361,6 +54389,73 @@ mod tests {
             .map(|(id, _)| id.as_str())
             .collect();
         assert_eq!(ordered, vec!["a_thing", "z_thing"]);
+    }
+
+    /// goose lists `provider` ahead of `model` and re-lists `model` for the
+    /// provider picked (#1504): the provider is replayed first, so the saved
+    /// model is sent against the list it was picked from. The mode and the
+    /// thought level it also lists keep their place after the model.
+    #[test]
+    fn preferred_config_values_apply_what_the_model_list_hangs_off_before_it() {
+        let options: Vec<SessionConfigOption> = serde_json::from_value(serde_json::json!([
+            {
+                "type": "select",
+                "id": "provider",
+                "name": "Provider",
+                "currentValue": "llama_swap",
+                "options": [
+                    {"value": "llama_swap", "name": "llama_swap"},
+                    {"value": "custom_deepseek", "name": "custom_deepseek"}
+                ]
+            },
+            {
+                "type": "select",
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "currentValue": "auto",
+                "options": [{"value": "auto", "name": "Auto"}]
+            },
+            {
+                "type": "select",
+                "id": "effort",
+                "name": "Effort",
+                "category": "thought_level",
+                "currentValue": "off",
+                "options": [{"value": "off", "name": "Off"}]
+            },
+            {
+                "type": "select",
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "currentValue": "qwen4",
+                "options": [{"value": "qwen4", "name": "qwen4"}]
+            },
+            {
+                "type": "select",
+                "id": "thinking_effort",
+                "name": "Thinking",
+                "currentValue": "off",
+                "options": [{"value": "off", "name": "Off"}]
+            },
+        ]))
+        .expect("parses");
+        let preferred = BTreeMap::from([
+            ("effort".to_string(), "off".to_string()),
+            ("mode".to_string(), "auto".to_string()),
+            ("model".to_string(), "deepseek-flash".to_string()),
+            ("provider".to_string(), "custom_deepseek".to_string()),
+            ("thinking_effort".to_string(), "off".to_string()),
+        ]);
+        let ordered: Vec<&str> = order_preferred_config_values(&options, &preferred)
+            .into_iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(
+            ordered,
+            vec!["provider", "model", "effort", "mode", "thinking_effort"]
+        );
     }
 
     /// Establishment keeps what the agent picked on its own, read BEFORE the
