@@ -29,6 +29,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import {
+  measureSrnRegions,
   refreshSrnRegions,
   setRelaySrnEnabled,
   setSrnRegion,
@@ -90,6 +91,44 @@ function useRegionRefresh(after: () => Promise<void>) {
   return { running, disabled, run }
 }
 
+/** Measures the latency to every region in the background, never in the
+ *  way: the backend reuses numbers under 5 minutes old, and each region's
+ *  number comes in on its own through the status event. A failure (say,
+ *  on a page that came in through a relay) only leaves the numbers out. */
+export async function measureRegionsQuietly(): Promise<void> {
+  try {
+    await measureSrnRegions()
+  } catch {
+    // The numbers stay out; the picker works without them.
+  }
+}
+
+/**
+ * Background latency measurements for the region setting: one when it
+ * shows, one each time the picker opens. `measuring` while any is out.
+ */
+function useRegionMeasure() {
+  const [shown, setShown] = useState(true)
+  const [opened, setOpened] = useState(0)
+
+  useEffect(() => {
+    let alive = true
+    void measureRegionsQuietly().then(() => {
+      if (alive) setShown(false)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const measure = () => {
+    setOpened((n) => n + 1)
+    void measureRegionsQuietly().then(() => setOpened((n) => n - 1))
+  }
+
+  return { measuring: shown || opened > 0, measure }
+}
+
 /** "Japan · 82 ms", or the name alone before it was measured. */
 function optionLabel(
   region: RelaySrnRegion,
@@ -120,6 +159,7 @@ export function SrnRegionSubRow({
   /** A switch asked for here that the status does not show yet. */
   const [pending, setPending] = useState<string | null>(null)
   const regionRefresh = useRegionRefresh(refresh)
+  const regionMeasure = useRegionMeasure()
 
   const options = regionOptions(region)
   const current = pending ?? region.switching?.to ?? region.selected
@@ -168,13 +208,19 @@ export function SrnRegionSubRow({
         disabled={regionRefresh.disabled}
         onClick={() => void regionRefresh.run()}
       >
-        {regionRefresh.running ? (
+        {regionRefresh.running || regionMeasure.measuring ? (
           <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
         ) : (
           <RefreshCw className="size-3.5" aria-hidden="true" />
         )}
       </Button>
-      <Select value={value} onValueChange={(id) => void choose(id)}>
+      <Select
+        value={value}
+        onValueChange={(id) => void choose(id)}
+        onOpenChange={(open) => {
+          if (open) regionMeasure.measure()
+        }}
+      >
         <SelectTrigger
           size="sm"
           className="h-[30px] w-60 text-[12.5px]"
@@ -305,7 +351,8 @@ export function SrnRegionDialog({
                       {regionName(r, locale)}
                     </span>
                     <span className="shrink-0 text-xs text-muted-foreground">
-                      {measuring ? (
+                      {/* Each region's number shows as soon as it is in. */}
+                      {measuring && latency === null ? (
                         <Loader2
                           className="size-3.5 animate-spin"
                           aria-label={t("measuring")}

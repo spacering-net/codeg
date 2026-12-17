@@ -15,7 +15,7 @@
 // - anywhere else (a remote workspace window): the same note, as the remote
 //   access shown would not be this computer's.
 
-import { useState, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { Laptop, Plus } from "lucide-react"
 import { useTranslations } from "next-intl"
 
@@ -49,7 +49,7 @@ import {
   SrnRelayRow,
 } from "./relay-access-card"
 import { onlineRelayLinks, ownLinksOf, srnLinkOf } from "./relay-text"
-import { SrnRegionDialog } from "./srn-region"
+import { measureRegionsQuietly, SrnRegionDialog } from "./srn-region"
 import { useDirectAccess, type DirectAccessMode } from "./use-direct-access"
 import { useSrnSwitch } from "./use-srn-switch"
 
@@ -121,10 +121,14 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const relayOnline = onlineRelayLinks(relayStatus).length > 0
   const own = ownLinksOf(relayStatus)
   const maxOwn = relayStatus?.maxOwnRelays ?? 5
-  const anyOn =
-    directOn ||
-    (srnLinkOf(relayStatus)?.enabled ?? false) ||
-    own.some((link) => link.enabled)
+  const srnOn = srnLinkOf(relayStatus)?.enabled ?? false
+  const anyOn = directOn || srnOn || own.some((link) => link.enabled)
+
+  // With SpaceRing on, the region picker's latencies are measured as the
+  // page opens, in the background, so they are there when it is opened.
+  useEffect(() => {
+    if (srnOn) void measureRegionsQuietly()
+  }, [srnOn])
   const devicesInUse =
     (relayStatus?.onlineDevices ?? 0) + (directOn ? (directClients ?? 0) : 0)
   const devicesAdded = (devices?.length ?? 0) + (directDevices?.length ?? 0)

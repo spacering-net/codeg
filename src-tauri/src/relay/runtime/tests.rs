@@ -2232,6 +2232,16 @@ async fn the_status_shows_the_regions_while_spacering_is_off() {
     h.runtime.refresh_srn_regions().await.unwrap();
     assert!(h.regions.refreshes().contains(&"manual"));
     assert_eq!(h.regions.measured.load(Ordering::SeqCst), 1);
+
+    // Measuring alone (the page opening) fetches nothing and may reuse the
+    // last numbers; the refresh button measures again.
+    h.runtime.measure_srn_regions().await.unwrap();
+    assert_eq!(h.regions.refreshes().iter().filter(|r| **r == "manual").count(), 1);
+    assert_eq!(h.regions.measured.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *h.regions.measured_reuse.lock().unwrap(),
+        vec![MANUAL_REFRESH_MIN_GAP, LATENCY_REUSE]
+    );
 }
 
 // ─── The Devices' relay list and the QR (§4, §6) ────────────────────────

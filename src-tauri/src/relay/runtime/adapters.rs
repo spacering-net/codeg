@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_relay_proto::{DeviceEntry, HostIdentity, RegionsConfig};
@@ -271,8 +272,8 @@ impl RegionsPort for SrnRegions {
         SrnRegions::refresh(self, trigger, selected).await
     }
 
-    async fn measure_latency(&self) {
-        SrnRegions::measure_latency(self).await
+    async fn measure_latency(&self, reuse_within: Duration, on_each: &(dyn Fn() + Send + Sync)) {
+        SrnRegions::measure_latency(self, reuse_within, on_each).await
     }
 }
 

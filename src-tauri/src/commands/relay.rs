@@ -38,6 +38,12 @@ pub async fn relay_refresh_srn_regions_core(
     runtime.refresh_srn_regions().await
 }
 
+pub async fn relay_measure_srn_regions_core(
+    runtime: &RelayRuntime,
+) -> Result<RelayStatus, AppCommandError> {
+    runtime.measure_srn_regions().await
+}
+
 pub async fn relay_add_own_core(
     runtime: &RelayRuntime,
     link: &str,
@@ -132,6 +138,11 @@ pub async fn relay_set_srn_region(region_id: String) -> Result<RelayStatus, AppC
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn relay_refresh_srn_regions() -> Result<RelayStatus, AppCommandError> {
     relay_refresh_srn_regions_core(&*require_runtime()?).await
+}
+
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn relay_measure_srn_regions() -> Result<RelayStatus, AppCommandError> {
+    relay_measure_srn_regions_core(&*require_runtime()?).await
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]

@@ -48,6 +48,11 @@ pub const MANUAL_REFRESH_MIN_GAP: Duration = Duration::from_secs(10);
 /// the next reuses it, so the quicker answer is close to the round trip.
 pub const PING_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a latency measurement is reused when no one asked for a new one
+/// (the settings page opening, the region picker opening): a hint for
+/// choosing a region needs no fresher numbers, and the page shows at once.
+pub const LATENCY_REUSE: Duration = Duration::from_secs(5 * 60);
+
 /// Probes per region; the quicker answer counts.
 pub const PING_TRIES: usize = 2;
 
@@ -321,25 +326,35 @@ impl SrnRegions {
     /// Measures how this computer reaches every region: `GET
     /// https://<shellDomain>/v1/ping`, [`PING_TRIES`] times of at most
     /// [`PING_TIMEOUT`], the quicker answer counting, [`PING_PARALLEL`]
-    /// regions at once. Kept for [`Self::snapshot`]. Calls within
-    /// [`MANUAL_REFRESH_MIN_GAP`] of the last one wait for it instead.
-    pub async fn measure_latency(&self) {
-        let recent = {
+    /// regions at once. Each region's result is kept for [`Self::snapshot`]
+    /// as soon as it is in, and `on_each` is called after it, so a slow or
+    /// unreachable region holds up no other; a region keeps its previous
+    /// result until its new one is in. One measurement at a time: a call
+    /// waits for the one running, then measures only when the last one
+    /// started `reuse_within` ago or more, or left a region of the config
+    /// without a result (one the config gained since).
+    pub async fn measure_latency(
+        &self,
+        reuse_within: Duration,
+        on_each: &(dyn Fn() + Send + Sync),
+    ) {
+        let _one = self.measuring.lock().await;
+        let config = self.current();
+        {
             let mut state = lock(&self.state);
             let now = Instant::now();
-            let recent = state
+            let fresh = state
                 .measured_at
-                .is_some_and(|at| now.duration_since(at) < MANUAL_REFRESH_MIN_GAP);
-            if !recent {
-                state.measured_at = Some(now);
+                .is_some_and(|at| now.duration_since(at) < reuse_within)
+                && config
+                    .regions
+                    .iter()
+                    .all(|region| state.latency.contains_key(&region.id));
+            if fresh {
+                return;
             }
-            recent
-        };
-        let _one = self.measuring.lock().await;
-        if recent {
-            return;
+            state.measured_at = Some(now);
         }
-        let config = self.current();
         // Owned targets and backend handles: a closure over borrowed regions
         // makes this future not `Send` for every lifetime (async-trait).
         let targets: Vec<(String, String)> = config
@@ -350,7 +365,10 @@ impl SrnRegions {
                 (region.id.clone(), url)
             })
             .collect();
-        let measured: Vec<(String, RegionLatency)> = stream::iter(targets)
+        let ids: HashSet<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        // Regions gone from the config drop out at once.
+        lock(&self.state).latency.retain(|id, _| ids.contains(id));
+        let mut measured = stream::iter(targets)
             .map(|(id, url)| {
                 let backend = Arc::clone(&self.backend);
                 async move {
@@ -367,10 +385,11 @@ impl SrnRegions {
                     (id, latency)
                 }
             })
-            .buffer_unordered(PING_PARALLEL)
-            .collect()
-            .await;
-        lock(&self.state).latency = measured.into_iter().collect();
+            .buffer_unordered(PING_PARALLEL);
+        while let Some((id, latency)) = measured.next().await {
+            lock(&self.state).latency.insert(id, latency);
+            on_each();
+        }
     }
 }
 
@@ -508,6 +527,7 @@ pub mod testing {
         ping_delay: Mutex<Option<Duration>>,
         pinging: AtomicUsize,
         most_pinging: AtomicUsize,
+        pinged: AtomicUsize,
     }
 
     impl FakeRegionsBackend {
@@ -556,6 +576,11 @@ pub mod testing {
         pub fn most_pinging(&self) -> usize {
             self.most_pinging.load(Ordering::SeqCst)
         }
+
+        /// Every ping so far.
+        pub fn pinged(&self) -> usize {
+            self.pinged.load(Ordering::SeqCst)
+        }
     }
 
     impl RegionsBackend for FakeRegionsBackend {
@@ -588,6 +613,7 @@ pub mod testing {
         fn ping(&self, url: String, _timeout: Duration) -> BoxFuture<'_, Option<Duration>> {
             let delay = *self.ping_delay.lock().unwrap();
             Box::pin(async move {
+                self.pinged.fetch_add(1, Ordering::SeqCst);
                 let now = self.pinging.fetch_add(1, Ordering::SeqCst) + 1;
                 self.most_pinging.fetch_max(now, Ordering::SeqCst);
                 if let Some(delay) = delay {
@@ -815,7 +841,9 @@ mod tests {
     async fn latency_is_the_quicker_of_two_probes_a_few_regions_at_once() {
         let ids = ["aa", "bb", "cc", "dd", "ee", "ff"];
         let list: Vec<(&str, &str)> = ids.iter().map(|id| (*id, MAIN)).collect();
-        let backend = Arc::new(FakeRegionsBackend::with_cache(&config_json(2, &list)));
+        // Kept above the built-in config, so these regions are in effect.
+        let rev = builtin_config().rev + 1;
+        let backend = Arc::new(FakeRegionsBackend::with_cache(&config_json(rev, &list)));
         let url = |id: &str| format!("https://{id}.relay.spacering.net/v1/ping");
         let ms = |ms: u64| Some(Duration::from_millis(ms));
         backend.push_pings(&url("aa"), &[ms(80), ms(50)]);
@@ -825,7 +853,14 @@ mod tests {
         let regions = store(&backend).await;
         assert!(regions.snapshot().latency.is_empty());
 
-        regions.measure_latency().await;
+        // Each region shows up on its own, as soon as it is measured.
+        let seen = Mutex::new(Vec::new());
+        regions
+            .measure_latency(MANUAL_REFRESH_MIN_GAP, &|| {
+                seen.lock().unwrap().push(regions.snapshot().latency.len())
+            })
+            .await;
+        assert_eq!(*seen.lock().unwrap(), (1..=ids.len()).collect::<Vec<_>>());
         let latency = regions.snapshot().latency;
         assert_eq!(latency.len(), ids.len());
         assert_eq!(
@@ -845,5 +880,54 @@ mod tests {
         );
         assert!(backend.most_pinging() <= PING_PARALLEL);
         assert!(backend.most_pinging() > 1);
+
+        // Measuring again keeps every previous result until its new one is
+        // in: no region goes blank meanwhile.
+        tokio::time::advance(MANUAL_REFRESH_MIN_GAP).await;
+        backend.push_pings(&url("cc"), &[ms(70), ms(60)]);
+        let seen = Mutex::new(Vec::new());
+        regions
+            .measure_latency(MANUAL_REFRESH_MIN_GAP, &|| {
+                seen.lock().unwrap().push(regions.snapshot().latency.len())
+            })
+            .await;
+        assert_eq!(*seen.lock().unwrap(), vec![ids.len(); ids.len()]);
+        assert_eq!(regions.snapshot().latency["cc"].rtt_ms, Some(60));
+        assert_eq!(regions.snapshot().latency["aa"].reachable, Some(false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn latency_is_reused_for_a_while_unless_a_region_has_none() {
+        let two = [("aa", MAIN), ("bb", MAIN)];
+        // Kept above the built-in config, so these regions are in effect.
+        let rev = builtin_config().rev + 1;
+        let backend = Arc::new(FakeRegionsBackend::with_cache(&config_json(rev, &two)));
+        let regions = store(&backend).await;
+        let per_region = PING_TRIES;
+
+        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        assert_eq!(backend.pinged(), 2 * per_region);
+
+        // Opening the page again soon after: the numbers stand.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        assert_eq!(backend.pinged(), 2 * per_region);
+        // The refresh button measures again.
+        regions.measure_latency(MANUAL_REFRESH_MIN_GAP, &|| {}).await;
+        assert_eq!(backend.pinged(), 4 * per_region);
+
+        // A region the config gained has no number yet: measured at once.
+        let three = [("aa", MAIN), ("bb", MAIN), ("cc", MAIN)];
+        backend.push_answer(Ok(config_json(rev + 1, &three).into_bytes()));
+        regions.refresh(RefreshTrigger::Manual, None).await;
+        assert_eq!(regions.current().rev, rev + 1);
+        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        assert_eq!(backend.pinged(), 7 * per_region);
+        assert_eq!(regions.snapshot().latency.len(), 3);
+
+        // And once the numbers are old.
+        tokio::time::advance(LATENCY_REUSE).await;
+        regions.measure_latency(LATENCY_REUSE, &|| {}).await;
+        assert_eq!(backend.pinged(), 10 * per_region);
     }
 }

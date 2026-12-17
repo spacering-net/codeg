@@ -46,6 +46,7 @@ const relayApi = vi.hoisted(() => ({
   removeRelayDevice: vi.fn<(id: number) => Promise<void>>(),
   setSrnRegion: vi.fn<(regionId: string) => Promise<unknown>>(),
   refreshSrnRegions: vi.fn<() => Promise<unknown>>(),
+  measureSrnRegions: vi.fn<() => Promise<unknown>>(),
   removeDirectDevice: vi.fn<(id: number) => Promise<void>>(),
   removeAllDirectDevices: vi.fn<() => Promise<unknown>>(),
 }))
@@ -239,6 +240,8 @@ describe("RemoteAccessSettings — status card", () => {
 
     const card = statusCard()
     expect(card).toHaveTextContent("Remote access isn't on yet")
+    // SpaceRing off: no region latencies are measured.
+    expect(relayApi.measureSrnRegions).not.toHaveBeenCalled()
     expect(
       within(card).queryByRole("button", { name: "Add device" })
     ).not.toBeInTheDocument()
@@ -399,6 +402,9 @@ describe("RemoteAccessSettings — relays", () => {
     })
     mount()
 
+    // The region latencies are measured as the page opens.
+    expect(relayApi.measureSrnRegions).toHaveBeenCalledTimes(1)
+    expect(relayApi.refreshSrnRegions).not.toHaveBeenCalled()
     expect(
       screen.getByRole("switch", { name: "SpaceRing relay" })
     ).toBeChecked()

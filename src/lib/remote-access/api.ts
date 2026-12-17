@@ -42,6 +42,13 @@ export async function refreshSrnRegions(): Promise<RelayStatus> {
   return getTransport().call("relay_refresh_srn_regions")
 }
 
+/** Measure this computer's latency to every region again, without fetching
+ *  the config. Each region's result comes in on its own through the status
+ *  event; the backend merges calls within 10 s of the last. */
+export async function measureSrnRegions(): Promise<RelayStatus> {
+  return getTransport().call("relay_measure_srn_regions")
+}
+
 /** Check a self-hosted relay link (`https://relay.example.com/#key=crk_…`)
  *  and save it. Fails with an `AppCommandError` whose `detail` is an
  *  `OwnRelayProblem`. */

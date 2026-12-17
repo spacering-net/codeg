@@ -21,6 +21,7 @@ const relayApi = vi.hoisted(() => ({
   setRelaySrnEnabled: vi.fn<(enabled: boolean) => Promise<unknown>>(),
   setSrnRegion: vi.fn<(regionId: string) => Promise<unknown>>(),
   refreshSrnRegions: vi.fn<() => Promise<unknown>>(),
+  measureSrnRegions: vi.fn<() => Promise<unknown>>(),
   addOwnRelay: vi.fn<(p: unknown) => Promise<unknown>>(),
   updateOwnRelay: vi.fn<(p: unknown) => Promise<unknown>>(),
   removeOwnRelay: vi.fn<(id: string) => Promise<void>>(),
@@ -158,6 +159,7 @@ beforeEach(() => {
   relayApi.setSrnRegion.mockResolvedValue(undefined)
   relayApi.setRelaySrnEnabled.mockResolvedValue(undefined)
   relayApi.refreshSrnRegions.mockResolvedValue(relay())
+  relayApi.measureSrnRegions.mockResolvedValue(relay())
 })
 
 afterEach(() => {
@@ -219,6 +221,35 @@ describe("SpaceRing region picker", () => {
     expect(options).toHaveLength(4)
     expect(options[3]).toContain("Europe · 10 ms")
     expect(options[3]).toContain("Retiring soon")
+  })
+
+  it("measures latencies in the background as it shows and as the menu opens", async () => {
+    let finish: () => void = () => {}
+    relayApi.measureSrnRegions.mockReturnValue(
+      new Promise((resolve) => {
+        finish = () => resolve(relay())
+      })
+    )
+    mount(relay())
+    expect(relayApi.measureSrnRegions).toHaveBeenCalledTimes(1)
+    // Nothing waits for it: the list is there and the refresh is not held.
+    expect(screen.getByRole("button", { name: "Refresh" })).not.toBeDisabled()
+    expect(menuOptions()).toEqual([
+      "Mainland China · 35 ms",
+      "Japan · 82 ms",
+      "United States · Unreachable",
+    ])
+    expect(relayApi.measureSrnRegions).toHaveBeenCalledTimes(2)
+    expect(relayApi.refreshSrnRegions).not.toHaveBeenCalled()
+    await act(async () => finish())
+  })
+
+  it("keeps working when the latencies can't be measured", async () => {
+    relayApi.measureSrnRegions.mockRejectedValue(new Error("refused"))
+    mount(relay())
+    await act(async () => {})
+    expect(regionTrigger()).toHaveTextContent("Mainland China · 35 ms")
+    expect(toast.error).not.toHaveBeenCalled()
   })
 
   it.each<[string, Partial<RelaySrnRegionStatus>, string]>([
@@ -305,6 +336,28 @@ function fresh(): RelayStatus {
 }
 
 describe("SpaceRing first turned on", () => {
+  it("shows each latency as soon as it is in", async () => {
+    relayApi.refreshSrnRegions.mockReturnValue(new Promise(() => {}))
+    mount(
+      relay(
+        {
+          selected: null,
+          selectedState: "unset",
+          node: null,
+          regions: [{ ...CN, rttMs: 35, reachable: true }, JP],
+        },
+        { enabled: false, state: "off", url: null }
+      )
+    )
+
+    fireEvent.click(screen.getByRole("switch", { name: "SpaceRing relay" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(within(dialog).getByText("35 ms")).toBeInTheDocument()
+    expect(within(dialog).getAllByLabelText("Measuring latency…")).toHaveLength(
+      1
+    )
+  })
+
   it("asks for a region first, suggesting the fastest reachable one", async () => {
     mount(fresh())
 

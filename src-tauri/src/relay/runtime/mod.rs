@@ -61,7 +61,9 @@ use crate::relay::identity::IdentityStore;
 use crate::relay::link::{
     backoff_delay, is_loopback_origin, LinkConfig, LinkCredential, LinkError, LinkEvent, LinkState,
 };
-use crate::relay::srn_regions::{RefreshTrigger, RegionsSnapshot};
+use crate::relay::srn_regions::{
+    RefreshTrigger, RegionsSnapshot, LATENCY_REUSE, MANUAL_REFRESH_MIN_GAP,
+};
 use crate::web::event_bridge::{emit_event, EventEmitter};
 use crate::web::shutdown::ShutdownSignal;
 
@@ -735,7 +737,23 @@ impl RelayRuntime {
             .regions
             .refresh(RefreshTrigger::Manual, selected.as_deref())
             .await;
-        self.deps.regions.measure_latency().await;
+        self.measure_latency(MANUAL_REFRESH_MIN_GAP).await
+    }
+
+    /// Measures the latency to every region, without fetching the config,
+    /// unless the last measurement is less than [`LATENCY_REUSE`] old and
+    /// covers every region: what the region picker shows next to each
+    /// region, as a hint, from the moment the settings page opens.
+    pub async fn measure_srn_regions(&self) -> Result<RelayStatus, AppCommandError> {
+        self.measure_latency(LATENCY_REUSE).await
+    }
+
+    /// The status changes as each region's result comes in.
+    async fn measure_latency(&self, reuse_within: Duration) -> Result<RelayStatus, AppCommandError> {
+        self.deps
+            .regions
+            .measure_latency(reuse_within, &|| self.emit_status())
+            .await;
         self.emit_status();
         Ok(self.status())
     }

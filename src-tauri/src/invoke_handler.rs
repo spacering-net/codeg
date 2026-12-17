@@ -1083,6 +1083,7 @@ mod relay {
         crate::commands::relay::relay_set_srn_enabled,
         crate::commands::relay::relay_set_srn_region,
         crate::commands::relay::relay_refresh_srn_regions,
+        crate::commands::relay::relay_measure_srn_regions,
         crate::commands::relay::relay_add_own,
         crate::commands::relay::relay_update_own,
         crate::commands::relay::relay_remove_own,

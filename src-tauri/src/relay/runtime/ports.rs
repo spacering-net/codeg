@@ -7,6 +7,7 @@
 //! there.)
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_relay_proto::{DeviceEntry, HostIdentity, RegionsConfig};
@@ -100,8 +101,10 @@ pub trait RegionsPort: Send + Sync {
     fn subscribe(&self) -> watch::Receiver<Arc<RegionsConfig>>;
     /// Fetches the config again; `selected` orders the origins tried.
     async fn refresh(&self, trigger: RefreshTrigger, selected: Option<&str>);
-    /// Measures this computer's latency to every region.
-    async fn measure_latency(&self);
+    /// Measures this computer's latency to every region, unless the last
+    /// measurement started less than `reuse_within` ago and covers every
+    /// region; `on_each` runs after each region's result is in.
+    async fn measure_latency(&self, reuse_within: Duration, on_each: &(dyn Fn() + Send + Sync));
 }
 
 /// Checks a self-hosted relay before it is saved.
@@ -160,6 +163,8 @@ pub struct FixedRegions {
     /// `first_ready`, `regions_rev` or `manual`, per refresh asked for.
     refreshes: std::sync::Mutex<Vec<&'static str>>,
     pub measured: AtomicUsize,
+    /// The `reuse_within` of each measurement asked for.
+    pub measured_reuse: std::sync::Mutex<Vec<Duration>>,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -170,6 +175,7 @@ impl FixedRegions {
             latency: std::sync::Mutex::new(HashMap::new()),
             refreshes: std::sync::Mutex::new(Vec::new()),
             measured: AtomicUsize::new(0),
+            measured_reuse: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -230,7 +236,12 @@ impl RegionsPort for FixedRegions {
             .push(name);
     }
 
-    async fn measure_latency(&self) {
+    async fn measure_latency(&self, reuse_within: Duration, on_each: &(dyn Fn() + Send + Sync)) {
         self.measured.fetch_add(1, Ordering::SeqCst);
+        self.measured_reuse
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(reuse_within);
+        on_each();
     }
 }

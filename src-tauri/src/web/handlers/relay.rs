@@ -102,6 +102,12 @@ pub async fn relay_refresh_srn_regions() -> Result<Json<RelayStatus>, AppCommand
         .map(Json)
 }
 
+pub async fn relay_measure_srn_regions() -> Result<Json<RelayStatus>, AppCommandError> {
+    commands::relay_measure_srn_regions_core(&*require_runtime()?)
+        .await
+        .map(Json)
+}
+
 pub async fn relay_add_own(
     Json(params): Json<AddOwnParams>,
 ) -> Result<Json<RelayLinkStatus>, AppCommandError> {
