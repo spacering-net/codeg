@@ -378,6 +378,58 @@ describe("WebTransport.call", () => {
     })
   })
 
+  it("states the timeout it waits for in a header", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      text: async () => "{}",
+    })
+
+    await t.call("quick")
+    await t.call("slow", {}, { timeoutMs: 16 * 60_000 })
+
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      "x-codeg-timeout-ms": "60000",
+    })
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({
+      "x-codeg-timeout-ms": String(16 * 60_000),
+    })
+  })
+
+  /** A token typed to confirm one action: only that request carries it,
+   *  and nothing keeps it. */
+  it("sends a confirming token on that one call only, without storing it", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      text: async () => "{}",
+    })
+
+    await t.call("relay_set_srn_enabled", {}, { authToken: "shared" })
+    await t.call("relay_get_status")
+
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({
+      Authorization: "Bearer shared",
+    })
+    expect(fetchMock.mock.calls[1][1].headers).toMatchObject({
+      Authorization: "Bearer tok",
+    })
+    expect(localStorage.getItem("codeg_token")).toBe("tok")
+  })
+
+  /** A wrong typed token is the person's typo, not a lost session. */
+  it("fails a confirming call the server refuses without signing the browser out", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValueOnce(resp401())
+    await expect(
+      t.call("relay_set_srn_enabled", {}, { authToken: "wrong" })
+    ).rejects.toMatchObject({ detail: "auth_token_rejected" })
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    expect(localStorage.getItem("codeg_token")).toBe("tok")
+  })
+
   it("classifies a 401 by its challenge: Codeg's → unauthorized, a proxy's → proxyUnauthorized", async () => {
     const codeg = new WebTransport("http://localhost")
     fetchMock.mockResolvedValueOnce(resp401())

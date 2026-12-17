@@ -102,7 +102,7 @@ function link(overrides: Partial<RelayLinkStatus> = {}): RelayLinkStatus {
     id: "srn",
     kind: "srn",
     name: "SpaceRing",
-    url: "https://relay.spacering.net",
+    url: "https://relay.codeg.app",
     enabled: true,
     state: "online",
     error: null,
@@ -133,6 +133,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "me" },
     links: [link({ enabled: false, state: "off" })],
     maxOwnRelays: 5,
+    clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
     srnRegion: srnRegionStatus({
@@ -203,6 +204,7 @@ function emit(event: string, payload: unknown = null) {
 beforeEach(() => {
   vi.clearAllMocks()
   handlers.clear()
+  localStorage.clear()
   runtime.desktop = true
   runtime.remote = false
   runtime.embedded = false
@@ -229,6 +231,22 @@ describe("StatusBarRemoteAccess", () => {
     expect(container).toBeEmptyDOMElement()
     expect(api.getWebServerStatus).not.toHaveBeenCalled()
     expect(relayApi.getRelayStatus).not.toHaveBeenCalled()
+  })
+
+  /** A remote-desktop window mounts this before its remote transport is
+   *  set up; its URL already says it is remote. */
+  it("is not there in a remote-desktop window mounted before its transport", async () => {
+    window.history.replaceState(null, "", "/workspace?remoteConnectionId=4")
+    try {
+      const { container } = mount()
+      runtime.remote = true
+      await act(async () => {})
+      expect(container).toBeEmptyDOMElement()
+      expect(api.getWebServerStatus).not.toHaveBeenCalled()
+      expect(relayApi.getRelayStatus).not.toHaveBeenCalled()
+    } finally {
+      window.history.replaceState(null, "", "/")
+    }
   })
 
   it("is not there inside the relay Shell, and asks nothing", async () => {
@@ -312,7 +330,32 @@ describe("StatusBarRemoteAccess", () => {
       screen.getByRole("button", { name: /Turn on with SpaceRing relay/ })
     )
     expect(api.openSettingsWindow).toHaveBeenCalledWith("remote-access")
+    // Settings opens with the region dialog up.
+    expect(localStorage.getItem("codeg:relay-choose-srn-region")).not.toBeNull()
     expect(relayApi.setRelaySrnEnabled).not.toHaveBeenCalled()
+  })
+
+  /** A failed turn-on is said as one: not the link's "retrying". */
+  it("says a failed turn-on of SpaceRing as a failure", async () => {
+    relayApi.setRelaySrnEnabled.mockRejectedValue({
+      code: "network_error",
+      message: "unreachable",
+      detail: "unreachable",
+    })
+    mount()
+    await waitFor(() => expect(relayApi.getRelayStatus).toHaveBeenCalled())
+    await openPopover()
+    fireEvent.click(
+      screen.getByRole("button", { name: /Turn on with SpaceRing relay/ })
+    )
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        enMessages.RemoteAccessSettings.relay.enableError.unreachable
+      )
+    )
+    expect(toast.error).not.toHaveBeenCalledWith(
+      expect.stringContaining("retrying")
+    )
   })
 
   it("signs in to SpaceRing in place when signed out", async () => {

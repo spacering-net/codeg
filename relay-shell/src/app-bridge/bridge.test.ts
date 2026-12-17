@@ -5,11 +5,19 @@ import { afterEach, describe, expect, it } from "vitest"
 import { SHELL_UPLOAD_MAX_FILE } from "../proto/wire.ts"
 import { fakeChannel, flush, type FakePort } from "../testing/fake-port.ts"
 import type {
+  TunnelRequest,
+  TunnelResponse,
   TunnelSocket,
   UploadRequest,
   UploadResult,
 } from "../tunnel/client.ts"
-import { AppBridge, type BridgeTunnel } from "./bridge.ts"
+import {
+  AppBridge,
+  HTTP_MAX_RESPONSE,
+  SHELL_FEATURES,
+  announceTunnelReady,
+  type BridgeTunnel,
+} from "./bridge.ts"
 
 class FakeSocket implements TunnelSocket {
   protocol: string | null = null
@@ -44,11 +52,18 @@ interface UploadCall {
   reject(error: unknown): void
 }
 
+interface FetchCall {
+  request: TunnelRequest
+  resolve(response: TunnelResponse): void
+  reject(error: unknown): void
+}
+
 class FakeTunnel implements BridgeTunnel {
   readonly hostVersion = "0.55.0"
   readonly hostName = "Studio"
   readonly sockets: FakeSocket[] = []
   readonly uploads: UploadCall[] = []
+  readonly fetches: FetchCall[] = []
 
   openWebSocket(path: string, query: string, protocols: string[]) {
     const socket = new FakeSocket(path, query, protocols)
@@ -61,6 +76,28 @@ class FakeTunnel implements BridgeTunnel {
       this.uploads.push({ request, resolve, reject })
     })
   }
+
+  fetch(request: TunnelRequest): Promise<TunnelResponse> {
+    return new Promise((resolve, reject) => {
+      this.fetches.push({ request, resolve, reject })
+    })
+  }
+}
+
+function streamOf(...chunks: Uint8Array[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk)
+      controller.close()
+    },
+  })
+}
+
+async function readText(
+  body: ReadableStream<Uint8Array> | null
+): Promise<string> {
+  if (!body) return ""
+  return new Response(body).text()
 }
 
 interface Harness {
@@ -150,8 +187,10 @@ describe("hello", () => {
         v: 1,
         hostVersion: "0.55.0",
         hostName: "Studio",
+        features: ["http", "tunnel-ready"],
       },
     ])
+    expect(SHELL_FEATURES).toEqual(["http", "tunnel-ready"])
   })
 
   it("ignores hellos from anything but the frame on this origin", async () => {
@@ -492,6 +531,198 @@ describe("uploads", () => {
       type: "upload-error",
       code: "tunnel",
     })
+  })
+})
+
+describe("http over the port", () => {
+  function request(overrides: Record<string, unknown> = {}) {
+    return {
+      type: "http",
+      id: "h1",
+      method: "POST",
+      path: "/api/long_call",
+      query: "",
+      headers: [
+        ["content-type", "application/json"],
+        ["x-codeg-timeout-ms", "1800000"],
+      ],
+      body: new TextEncoder().encode('{"a":1}').slice().buffer,
+      ...overrides,
+    }
+  }
+
+  it("sends the request through the tunnel and answers with all of it", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request())
+    await flush()
+    const call = h.tunnel.fetches[0]
+    expect(call.request.method).toBe("POST")
+    expect(call.request.path).toBe("/api/long_call")
+    expect(call.request.headers).toEqual([
+      ["content-type", "application/json"],
+      ["x-codeg-timeout-ms", "1800000"],
+      ["content-length", "7"],
+    ])
+    expect(await readText(call.request.body)).toBe('{"a":1}')
+    expect(call.request.signal?.aborted).toBe(false)
+
+    const enc = new TextEncoder()
+    call.resolve({
+      status: 200,
+      headers: [["content-type", "application/json"]],
+      body: streamOf(enc.encode('{"ok":'), enc.encode("true}")),
+    })
+    await flush()
+    await flush()
+    const done = app.received.at(-1) as {
+      type: string
+      id: string
+      status: number
+      headers: [string, string][]
+      body: ArrayBuffer
+    }
+    expect(done).toMatchObject({
+      type: "http-done",
+      id: "h1",
+      status: 200,
+      headers: [["content-type", "application/json"]],
+    })
+    expect(new TextDecoder().decode(done.body)).toBe('{"ok":true}')
+  })
+
+  it("answers a response without a body with a null body", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request({ body: null }))
+    await flush()
+    const call = h.tunnel.fetches[0]
+    expect(call.request.body).toBeNull()
+    call.resolve({ status: 204, headers: [], body: null })
+    await flush()
+    expect(app.received.at(-1)).toEqual({
+      type: "http-done",
+      id: "h1",
+      status: 204,
+      headers: [],
+      body: null,
+    })
+  })
+
+  it("aborts a cancelled request without reporting it", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request())
+    await flush()
+    const call = h.tunnel.fetches[0]
+    app.postMessage({ type: "http-cancel", id: "h1" })
+    await flush()
+    expect(call.request.signal?.aborted).toBe(true)
+    call.reject({ code: "reset" })
+    await flush()
+    expect(app.types()).toEqual(["hello-ack"])
+  })
+
+  it("fails requests in flight when the tunnel is lost", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request())
+    await flush()
+    h.bridge.tunnelLost()
+    await flush()
+    expect(h.tunnel.fetches[0].request.signal?.aborted).toBe(true)
+    expect(app.received.at(-1)).toMatchObject({
+      type: "http-error",
+      id: "h1",
+      code: "tunnel",
+    })
+  })
+
+  it("aborts requests in flight when the App document goes away", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request())
+    await flush()
+    h.bridge.reset()
+    expect(h.tunnel.fetches[0].request.signal?.aborted).toBe(true)
+  })
+
+  it("reports the tunnel's failure", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request())
+    await flush()
+    h.tunnel.fetches[0].reject(new Error("tunnel gone"))
+    await flush()
+    expect(app.received.at(-1)).toMatchObject({
+      type: "http-error",
+      id: "h1",
+      code: "tunnel",
+    })
+  })
+
+  it("refuses a response larger than the limit", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request())
+    await flush()
+    h.tunnel.fetches[0].resolve({
+      status: 200,
+      headers: [],
+      body: streamOf(new Uint8Array(HTTP_MAX_RESPONSE + 1)),
+    })
+    await flush()
+    await flush()
+    expect(app.received.at(-1)).toMatchObject({
+      type: "http-error",
+      id: "h1",
+      code: "tunnel",
+    })
+  })
+
+  it("rejects malformed requests and has no tunnel to use", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage(request({ id: "a", path: "api/x" }))
+    app.postMessage(request({ id: "b", method: "GET /" }))
+    app.postMessage(request({ id: "c", headers: "x" }))
+    app.postMessage(request({ id: "d", body: "text" }))
+    await flush()
+    h.state.tunnel = null
+    app.postMessage(request({ id: "e" }))
+    await flush()
+    expect(h.tunnel.fetches).toHaveLength(0)
+    expect(
+      app.received
+        .slice(1)
+        .map((m) => [(m as { id: string }).id, (m as { code: string }).code])
+    ).toEqual([
+      ["a", "tunnel"],
+      ["b", "tunnel"],
+      ["c", "tunnel"],
+      ["d", "tunnel"],
+      ["e", "tunnel"],
+    ])
+  })
+})
+
+describe("tunnel ready", () => {
+  it("tells the App that has said hello", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    announceTunnelReady()
+    await flush()
+    expect(app.received.at(-1)).toEqual({ type: "tunnel-ready" })
+  })
+
+  it("is a no-op without an App port", async () => {
+    const h = harness()
+    expect(() => announceTunnelReady()).not.toThrow()
+    const { app } = hello(h)
+    h.bridge.reset()
+    announceTunnelReady()
+    await flush()
+    expect(app.types()).toEqual(["hello-ack"])
   })
 })
 

@@ -200,11 +200,21 @@ describe("fetch", () => {
     expect((await getP).body).toBeNull()
   })
 
-  it("gives up on a missing response head and resets the stream", async () => {
-    const { tunnel, host } = await setup({ responseHeadTimeoutMs: 50 })
-    const p = tunnel.fetch(getRequest("/api/slow"))
+  it("waits for a slow response head until the caller gives up", async () => {
+    const { tunnel, host } = await setup()
+    const abort = new AbortController()
+    let outcome: "pending" | "resolved" | "rejected" = "pending"
+    const p = tunnel.fetch({ ...getRequest("/api/slow"), signal: abort.signal })
+    p.then(
+      () => (outcome = "resolved"),
+      () => (outcome = "rejected")
+    )
     expect((await host.next()).op).toBe(Op.HTTP_OPEN)
-    await expect(p).rejects.toMatchObject({ code: "timeout" })
+    // No deadline of the tunnel's own: nothing is reset, nothing settles.
+    expect(await host.tryNext(150)).toBeNull()
+    expect(outcome).toBe("pending")
+    abort.abort()
+    await expect(p).rejects.toMatchObject({ code: "reset" })
     const reset = await host.next()
     expect([reset.op, reset.stream]).toEqual([Op.RESET, 1])
     expect(tunnel.isClosed).toBe(false)

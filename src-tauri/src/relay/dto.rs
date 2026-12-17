@@ -104,6 +104,10 @@ pub struct RelayStatus {
     /// Present even while SpaceRing is off, so the region dialog shown when
     /// it is first turned on has the list and the latencies to offer.
     pub srn_region: RelaySrnRegionStatus,
+    /// How far this computer's clock is off SpaceRing's (seconds,
+    /// SpaceRing's minus this one's), when off by more than five minutes:
+    /// pairing codes and sign-ins may fail until the clock is set right.
+    pub clock_skew_secs: Option<i64>,
 }
 
 /// How the selected SpaceRing region stands in the current region config.
@@ -258,7 +262,7 @@ mod tests {
             id: "srn".into(),
             kind: RelayKind::Srn,
             name: "SpaceRing".into(),
-            url: Some("https://relay.spacering.net".into()),
+            url: Some("https://relay.codeg.app".into()),
             enabled: true,
             state: RelayLinkState::Online,
             error: Some(RelayLinkError {
@@ -291,7 +295,7 @@ mod tests {
             max_own_relays: 5,
             online_devices: 1,
             pairing: Some(RelayPairing {
-                link: "https://relay.spacering.net/#pair=x".into(),
+                link: "https://relay.codeg.app/#pair=x".into(),
                 alternatives: vec![RelayPairingLink {
                     relay_id: "own-1".into(),
                     relay_name: "Home".into(),
@@ -332,6 +336,7 @@ mod tests {
                 refreshed_at: Some(1_765_000_000),
                 refresh_error: None,
             },
+            clock_skew_secs: Some(-420),
         };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
@@ -341,7 +346,7 @@ mod tests {
                 "srn": {"signedIn": true, "needsScope": false, "displayName": "Ada"},
                 "links": [{
                     "id": "srn", "kind": "srn", "name": "SpaceRing",
-                    "url": "https://relay.spacering.net", "enabled": true,
+                    "url": "https://relay.codeg.app", "enabled": true,
                     "state": "online",
                     "error": {"code": "unreachable", "message": "m"},
                     "limits": {"hosts": 2, "devices": 4, "conns": 4, "bps": 2_097_152},
@@ -350,7 +355,7 @@ mod tests {
                 "maxOwnRelays": 5,
                 "onlineDevices": 1,
                 "pairing": {
-                    "link": "https://relay.spacering.net/#pair=x",
+                    "link": "https://relay.codeg.app/#pair=x",
                     "alternatives": [{
                         "relayId": "own-1", "relayName": "Home",
                         "url": "https://relay.example.com/#pair=x"
@@ -377,7 +382,8 @@ mod tests {
                     "rev": 7,
                     "refreshedAt": 1_765_000_000,
                     "refreshError": null
-                }
+                },
+                "clockSkewSecs": -420
             })
         );
     }

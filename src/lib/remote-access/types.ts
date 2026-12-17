@@ -44,6 +44,11 @@ export type RelayErrorCode =
   /** TLS, DNS or connect failure (still retrying). */
   | "unreachable"
   /**
+   * This computer's relay identity can't be read (the keychain locked, for
+   * one). The Host tries again by itself every so often.
+   */
+  | "identity_unavailable"
+  /**
    * Anything else. Usually still retrying; a link replaced by another Host
    * (close 4409) stops instead and says so in its message.
    */
@@ -102,6 +107,10 @@ export interface RelayStatus {
    *  region dialog shown when it is first turned on has the list and the
    *  latencies to offer. */
   srnRegion: RelaySrnRegionStatus
+  /** How far SpaceRing's clock is ahead of this computer's, in seconds
+   *  (negative: this computer is ahead). Only set when it is off by more
+   *  than five minutes, and only once a SpaceRing token has been read. */
+  clockSkewSecs: number | null
 }
 
 /** How the selected SpaceRing region stands in the current region config.

@@ -3,7 +3,11 @@
 // in SpaceRing's way. Kept free of React so the rules are
 // tested on their own.
 
-import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
+import {
+  extractAppCommandError,
+  isNotFoundError,
+  toErrorMessage,
+} from "@/lib/app-error"
 import type {
   OwnRelayProblem,
   RelayDevice,
@@ -37,6 +41,7 @@ export const RELAY_ERROR_CODES: readonly RelayErrorCode[] = [
   "key_rejected",
   "not_a_relay",
   "unreachable",
+  "identity_unavailable",
   "other",
 ]
 
@@ -63,13 +68,59 @@ export type Translate = (
   values?: Record<string, string | number>
 ) => string
 
-/** A failed relay command, in words: the known detail codes translated,
- *  anything else as the backend said it. `t` is scoped to
+/** Detail codes a relay command fails with that are not about a link:
+ *  a region the config no longer has (or is retiring), relay access not
+ *  started yet, and a caller on direct access with its own device token
+ *  rather than the shared access token. */
+export const RELAY_COMMAND_ERROR_CODES = [
+  "srn_region_unknown",
+  "srn_region_retired",
+  "relay_unavailable",
+  "shared_token_required",
+] as const
+
+export type RelayCommandErrorCode = (typeof RELAY_COMMAND_ERROR_CODES)[number]
+
+function relayCommandErrorCodeOf(error: unknown): RelayCommandErrorCode | null {
+  const detail = extractAppCommandError(error)?.detail?.trim()
+  return detail &&
+    (RELAY_COMMAND_ERROR_CODES as readonly string[]).includes(detail)
+    ? (detail as RelayCommandErrorCode)
+    : null
+}
+
+/** A failed relay command, in words: the known detail codes translated, a
+ *  device or request no longer there said so, anything else as the backend
+ *  said it. Never "retrying" — a command that failed is not retried (that is
+ *  a link's state, `linkStateText`). `t` is scoped to
  *  `RemoteAccessSettings`. */
 export function relayCommandErrorMessage(error: unknown, t: Translate): string {
+  return (
+    knownRelayCommandErrorMessage(error, t) ??
+    t("errors.generic", { message: toErrorMessage(error) })
+  )
+}
+
+/** {@link relayCommandErrorMessage} for the failures it has words for (a
+ *  known detail code, or a target no longer there); `null` for the rest,
+ *  for a caller that says those in its own words rather than the backend's.
+ *  `t` is scoped to `RemoteAccessSettings`. */
+export function knownRelayCommandErrorMessage(
+  error: unknown,
+  t: Translate
+): string | null {
+  const code = relayErrorCodeOf(error) ?? relayCommandErrorCodeOf(error)
+  if (code) return t(`relay.commandError.${code}`)
+  if (isNotFoundError(error)) return t("relay.commandError.not_found")
+  return null
+}
+
+/** Turning SpaceRing on failed: why, in words that say it did not turn on
+ *  (the link's own words are about a link that is on and retrying). */
+export function srnEnableErrorMessage(error: unknown, t: Translate): string {
   const code = relayErrorCodeOf(error)
-  if (code) return t(`relay.linkError.${code}`)
-  return t("errors.generic", { message: toErrorMessage(error) })
+  if (code) return t(`relay.enableError.${code}`)
+  return relayCommandErrorMessage(error, t)
 }
 
 export function srnLinkOf(

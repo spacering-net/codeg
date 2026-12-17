@@ -47,11 +47,31 @@ import {
  *  armed. */
 export const REMOTE_ACCESS_REQUEST_TTL_MS = 5 * 60_000
 
+/** Whether this window was opened onto a remote connection: its URL carries
+ *  the `remoteConnectionId` that `RemoteConnectionGate` reads. Known from the
+ *  first render, before the gate has set the remote transport up (which
+ *  takes a read), so a hook that decides once at mount decides right. */
+export function isRemoteConnectionWindow(): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    const raw = new URLSearchParams(window.location.search).get(
+      "remoteConnectionId"
+    )
+    // As the gate reads it: anything but a number is a local window.
+    return Boolean(raw) && Number.isFinite(Number(raw))
+  } catch {
+    return false
+  }
+}
+
 /** Desktop (not remote-desktop) or a codeg-server web client using direct
- *  access; false inside the relay Shell. */
+ *  access; false inside the relay Shell. A remote-desktop window is told
+ *  by its URL as well as its transport: the transport is only set once the
+ *  connection is read, after this is first asked. */
 export function hasRemoteAccessUi(): boolean {
   if (typeof window === "undefined") return false
   if (isRelayEmbedded()) return false
+  if (isRemoteConnectionWindow()) return false
   return isDesktop() ? !isRemoteDesktopMode() : true
 }
 
@@ -189,13 +209,14 @@ export function useRelayStatus(): {
   return { status: value, refresh }
 }
 
-/** Devices paired through a relay. `undefined` until known. */
+/** Devices paired through a relay. `undefined` until known, `null` when
+ *  the first read failed (a read failing later keeps the last list). */
 export function useRelayDevices(): {
-  devices: RelayDevice[] | undefined
+  devices: RelayDevice[] | null | undefined
   refresh: () => Promise<void>
 } {
   const { value, refresh } = useFollowedRead(DEVICE_EVENTS, listRelayDevices)
-  return { devices: value ?? undefined, refresh }
+  return { devices: value, refresh }
 }
 
 const CLIENT_EVENTS = [DIRECT_ACCESS_CLIENTS_CHANGED_EVENT] as const

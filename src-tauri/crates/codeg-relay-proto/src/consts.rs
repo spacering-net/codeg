@@ -137,8 +137,14 @@ pub const SRN_TOKEN_AUDIENCE: &str = "codeg-relay";
 pub const SRN_ISSUER: &str = "https://spacering.net";
 /// JWKS path on the issuer.
 pub const SRN_JWKS_PATH: &str = "/.well-known/codeg-relay/jwks.json";
-/// SRN tokens are only sent to relays whose host ends with this.
-pub const SRN_RELAY_HOST_SUFFIX: &str = ".spacering.net";
+/// SpaceRing relay hosts (region nodes, `shellDomain`s and the page origins
+/// under them) end with this, and SRN tokens are only sent to relays whose
+/// host does. Kept apart from SpaceRing's own site so no page a relay serves
+/// is same-site with it.
+pub const SRN_RELAY_HOST_SUFFIX: &str = ".relay.codeg.app";
+/// A region's SpaceRing API origin (`api`), when not the main site, ends
+/// with this.
+pub const SRN_API_HOST_SUFFIX: &str = ".spacering.net";
 /// Clock skew allowed on `iat`/`exp`.
 pub const TOKEN_CLOCK_SKEW_SECS: i64 = 60;
 /// Largest allowed `exp - iat` (6 hours). The token only gates relay
@@ -162,6 +168,22 @@ pub mod feature {
     pub const SRN_TOKEN: &str = "srn-token";
     pub const SHELL: &str = "shell";
     pub const DRAIN: &str = "drain";
+}
+
+/// `caps` values of the Host's `hello`: what the Host understands beyond
+/// the first version of the control protocol. A relay ignores values it
+/// does not know.
+pub mod host_cap {
+    /// Follows the `drain` frame.
+    pub const DRAIN: &str = "drain";
+    /// Sends `auth.refresh` and reads `auth.ok`.
+    pub const AUTH_REFRESH: &str = "auth-refresh";
+    /// Sends `devices.sync` and reads `devices.synced` / `devices.rejected`.
+    pub const DEVICES_SYNC: &str = "devices-sync";
+    /// Sends the continuation key `cont` in `auth`.
+    pub const CONT: &str = "cont";
+    /// Every value above, in the order a Host sends them.
+    pub const ALL: [&str; 4] = [DRAIN, AUTH_REFRESH, DEVICES_SYNC, CONT];
 }
 
 /// `auth` values of `GET /v1` and `type` values of an `auth` credential.

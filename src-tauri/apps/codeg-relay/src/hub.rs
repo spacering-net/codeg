@@ -70,6 +70,8 @@ struct HostSlot {
     kill: KillTx,
     limits: Limits,
     sub: Option<String>,
+    /// SRN: the JWKS key id that signed the session's current token.
+    kid: Option<String>,
     /// SHA-256 of the login's continuation key.
     cont: Option<[u8; 32]>,
     gate: Option<ArmedGate>,
@@ -90,6 +92,8 @@ struct Kept {
     /// The session that ended; names this grace period for its timer.
     session: u64,
     cont: [u8; 32],
+    /// The key id of the ended session's token.
+    kid: Option<String>,
     active: HashSet<String>,
     kill: KillTx,
     bucket: Arc<TokenBucket>,
@@ -136,6 +140,8 @@ pub(crate) struct Hub {
 pub(crate) struct NewSession {
     pub limits: Limits,
     pub sub: Option<String>,
+    /// SRN: the key id that signed the login's token.
+    pub kid: Option<String>,
     /// SHA-256 of the continuation key the login carried.
     pub cont: Option<[u8; 32]>,
     pub ctl: mpsc::UnboundedSender<CtlCmd>,
@@ -213,6 +219,7 @@ impl HubInner {
         let HostSlot {
             session,
             kill,
+            kid,
             cont,
             pending,
             active,
@@ -235,6 +242,7 @@ impl HubInner {
                         let kept = Kept {
                             session,
                             cont,
+                            kid,
                             active,
                             kill,
                             bucket,
@@ -356,6 +364,7 @@ impl Hub {
                 kill,
                 limits: new.limits,
                 sub: new.sub,
+                kid: new.kid,
                 cont: new.cont,
                 gate: None,
                 devices: HashMap::new(),
@@ -456,6 +465,49 @@ impl Hub {
             SyncOutcome::Synced
         })
         .unwrap_or(SyncOutcome::Stale)
+    }
+
+    /// `auth.refresh` was signed with `kid`: the session now depends on that
+    /// key.
+    pub fn set_kid(&self, host_id: &str, session: u64, kid: Option<String>) {
+        self.with_slot(host_id, session, |slot| slot.kid = kid);
+    }
+
+    /// The JWKS was refreshed: sessions whose token was signed by a key no
+    /// longer in it (a withdrawn, possibly leaked key) are closed (4401), and
+    /// connections kept from such a session close too. Returns how many
+    /// control connections were told to close.
+    pub fn close_unsigned(&self, kids: &HashSet<&str>) -> usize {
+        let withdrawn =
+            |kid: &Option<String>| kid.as_deref().is_some_and(|kid| !kids.contains(kid));
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        let mut closed = 0;
+        for slot in inner.hosts.values().filter(|slot| withdrawn(&slot.kid)) {
+            let _ = slot.ctl.send(CtlCmd::Close {
+                code: close::BAD_CREDENTIAL,
+                error: Some((
+                    codeg_relay_proto::code::BAD_TOKEN,
+                    "the key that signed this host's token was withdrawn".into(),
+                )),
+            });
+            closed += 1;
+        }
+        inner.kept.retain(|_, kept| {
+            if withdrawn(&kept.kid) {
+                kept.kill.send_replace(Some(close::GOING_AWAY));
+                false
+            } else {
+                true
+            }
+        });
+        closed
+    }
+
+    /// Whether a Device connection `conn_id` is waiting for its Host data
+    /// connection (only such data connections are worth upgrading).
+    pub fn has_pending(&self, conn_id: &str) -> bool {
+        self.lock().pending.contains_key(conn_id)
     }
 
     /// New limits after `auth.refresh`. Refused, with nothing changed, when
@@ -758,6 +810,7 @@ mod tests {
         let new = NewSession {
             limits,
             sub: sub.map(str::to_owned),
+            kid: None,
             cont,
             ctl,
         };
@@ -1300,6 +1353,75 @@ mod tests {
         hub.end_session(HOST, first.session, grace());
         hub.finish_drain();
         assert_eq!(fired(&kept), Some(close::DRAINING));
+    }
+
+    #[test]
+    fn withdrawn_keys_close_their_sessions() {
+        let hub = Hub::default();
+        let lim = limits(4, 4);
+        let signed = |kid: Option<&str>, cont: Option<[u8; 32]>| {
+            let (mut new, rx) = new_session(lim, Some("7"), cont);
+            new.kid = kid.map(str::to_owned);
+            (new, rx)
+        };
+        let (new, mut old_rx) = signed(Some("k1"), None);
+        let host_session = hub.register(HOST, new, false).unwrap().session;
+        let other = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let (new, mut new_rx) = signed(Some("k2"), None);
+        let other_session = hub.register(other, new, false).unwrap().session;
+        let third = "cccccccccccccccccccccccccc";
+        let (new, mut third_rx) = signed(Some("k1"), None);
+        let third_session = hub.register(third, new, false).unwrap().session;
+        // A refresh moved this one to the new key.
+        hub.set_kid(third, third_session, Some("k2".into()));
+
+        let kids: HashSet<&str> = ["k2"].into_iter().collect();
+        assert_eq!(hub.close_unsigned(&kids), 1);
+        assert!(matches!(
+            old_rx.try_recv().unwrap(),
+            CtlCmd::Close {
+                code: close::BAD_CREDENTIAL,
+                ..
+            }
+        ));
+        assert!(new_rx.try_recv().is_err());
+        assert!(third_rx.try_recv().is_err());
+        // The control task ends the session once it closed the socket.
+        hub.end_session(HOST, host_session, SessionEnd::Close);
+
+        // Connections kept from a session signed by the withdrawn key go too.
+        let cont = Some([5u8; 32]);
+        let (new, mut rx) = signed(Some("k3"), cont);
+        hub.end_session(other, other_session, SessionEnd::Close);
+        let session = hub.register(other, new, false).unwrap().session;
+        hub.sync_devices(other, session, Vec::new());
+        let secret = PairingSecret::generate();
+        hub.arm(other, session, secret.gate_hash_b64u(), i64::MAX);
+        let admitted = hub.admit(other, &pair_hello(&secret), 0, TTL).unwrap();
+        let ticket = ticket_of(&mut rx);
+        assert!(hub
+            .claim(&admitted.conn_id, &ticket, Instant::now())
+            .is_some());
+        assert!(hub.end_session(other, session, grace()).is_some());
+        assert_eq!(fired(&admitted), None);
+        assert_eq!(hub.close_unsigned(&kids), 0);
+        assert_eq!(fired(&admitted), Some(close::GOING_AWAY));
+    }
+
+    #[test]
+    fn pending_connections_are_known_until_claimed() {
+        let hub = Hub::default();
+        let (session, mut rx) = register(&hub, limits(4, 4));
+        let secret = PairingSecret::generate();
+        hub.arm(HOST, session, secret.gate_hash_b64u(), i64::MAX);
+        let admitted = hub.admit(HOST, &pair_hello(&secret), 0, TTL).unwrap();
+        assert!(hub.has_pending(&admitted.conn_id));
+        assert!(!hub.has_pending("AAAAAAAAAAAAAAAAAAAAAA"));
+        let ticket = ticket_of(&mut rx);
+        assert!(hub
+            .claim(&admitted.conn_id, &ticket, Instant::now())
+            .is_some());
+        assert!(!hub.has_pending(&admitted.conn_id));
     }
 
     #[test]

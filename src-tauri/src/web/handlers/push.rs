@@ -167,8 +167,9 @@ pub async fn push_test(
         AppCommandError::configuration_missing("Relay access has no identity yet")
             .with_detail("relay_unavailable")
     })?;
-    let subject = push::subject_of(runtime.page_origin());
+    let page_origin = runtime.page_origin();
     drop(runtime);
+    let subject = push::subject(db, page_origin).await;
     if !push::claim_test(device_id) {
         return Ok(Json(PushTestResult {
             ok: false,

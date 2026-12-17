@@ -46,6 +46,7 @@ import {
   type Msg2,
 } from "../proto/wire.ts"
 import {
+  forgetDeviceKey,
   getDeviceKey,
   saveHostReplacing,
   updateHostName,
@@ -95,6 +96,10 @@ export type PairingErrorCode =
   | "unreachable"
   | "host_offline"
   | "gate_rejected"
+  /** The relay is over a limit of the Host's (4413). */
+  | "over_limit"
+  /** The relay limits how fast this address connects (4429). */
+  | "rate_limited"
   | "protocol"
   /** msg2's identity is not the link's hostId (protocol §9.2). */
   | "host_identity"
@@ -116,6 +121,14 @@ export type ResumeErrorCode =
   | "unknown_device"
   | "unreachable"
   | "host_offline"
+  /**
+   * A relay that has the Host refused this device for one of the Host's
+   * limits: concurrent connections (4413), or its device list there (4403
+   * while other relays say the Host is not on them, see `pickResumeError`).
+   */
+  | "over_limit"
+  /** The relay limits how fast this address connects (4429). */
+  | "rate_limited"
   | "protocol"
 
 export class ResumeError extends Error {
@@ -494,6 +507,10 @@ const PAIR_ERROR_ORDER: PairingErrorCode[] = [
   "host_identity",
   "superseded",
   "gate_rejected",
+  // A limit says more than another relay's "not here": with 4413 the Host
+  // is online, and a rate limit is why this attempt got nowhere.
+  "over_limit",
+  "rate_limited",
   "host_offline",
   "protocol",
   "unreachable",
@@ -510,6 +527,10 @@ function toPairingError(e: unknown): PairingError {
         return new PairingError("gate_rejected", e.message, closeCode)
       case "host_offline":
         return new PairingError("host_offline", e.message, closeCode)
+      case "over_limit":
+        return new PairingError("over_limit", e.message, closeCode)
+      case "rate_limited":
+        return new PairingError("rate_limited", e.message, closeCode)
       case "protocol":
         return new PairingError("protocol", e.message, closeCode)
       default:
@@ -556,7 +577,9 @@ export async function pair(
   }
   let deviceKey: X25519KeyPair
   try {
-    deviceKey = await getDeviceKey()
+    // This Host's own key: pairing over another Host's pairing (one Host per
+    // self-hosted page) does not hand the new Host the old one's key.
+    deviceKey = await getDeviceKey(payload.hostId)
   } catch (e) {
     throw new PairingError("protocol", `device key: ${errorMessage(e)}`)
   }
@@ -642,6 +665,10 @@ export async function pair(
       const { stored, previous } = await saveHostReplacing(record, replaces)
       if (stored) {
         if (previous && previous.hostId !== record.hostId) {
+          // Its pairing is gone, so is any use for its key.
+          forgetDeviceKey(previous.hostId).catch((e: unknown) =>
+            console.error("[relay-shell] dropping the old key failed", e)
+          )
           try {
             opts.onReplaced?.(previous)
           } catch (e) {
@@ -707,8 +734,13 @@ function toResumeError(e: unknown): ResumeError {
         return new ResumeError("unknown_device", e.message, closeCode)
       case "host_offline":
         return new ResumeError("host_offline", e.message, closeCode)
+      case "over_limit":
+        return new ResumeError("over_limit", e.message, closeCode)
+      case "rate_limited":
+        return new ResumeError("rate_limited", e.message, closeCode)
       case "protocol":
         return new ResumeError("protocol", e.message, closeCode)
+      // Draining (4503), timeouts, network errors: another relay may do.
       default:
         return new ResumeError("unreachable", e.message, closeCode)
     }
@@ -725,6 +757,12 @@ function toResumeError(e: unknown): ResumeError {
     if (e.code === "closed" && e.closeCode === 4400) {
       return new ResumeError("protocol", e.message, 4400)
     }
+    if (e.code === "closed" && e.closeCode === 4413) {
+      return new ResumeError("over_limit", e.message, 4413)
+    }
+    if (e.code === "closed" && e.closeCode === 4429) {
+      return new ResumeError("rate_limited", e.message, 4429)
+    }
     return new ResumeError("unreachable", e.message, e.closeCode ?? undefined)
   }
   return new ResumeError("unreachable", errorMessage(e))
@@ -734,13 +772,33 @@ function toResumeError(e: unknown): ResumeError {
  * A relay can refuse a device it does not list although the Host knows it
  * (each relay only gets the devices within its own quota), so only the
  * Host's own `auth.fail`, or every relay refusing, means "pair again".
+ *
+ * Only a relay the Host is on can tell more than "not here" (4404): any
+ * other relay of the list says that, whatever is wrong. So the Host's
+ * relay saying it is over a limit (4413) or refusing the device (4403),
+ * and any relay's rate limit (4429), go before "host offline": a device
+ * beyond the Host's connection or device limit there would otherwise read
+ * "your computer is offline" for as long as it tries.
  */
-function pickResumeError(errors: unknown[]): ResumeError {
-  const mapped = errors.map(toResumeError)
+function pickResumeError(mapped: ResumeError[]): ResumeError {
   const fromHost = mapped.find((m) => m.fromHost)
   if (fromHost) return fromHost
   if (mapped.length > 0 && mapped.every((m) => m.code === "unknown_device")) {
     return mapped[0]
+  }
+  for (const code of ["over_limit", "rate_limited"] as const) {
+    const hit = mapped.find((m) => m.code === code)
+    if (hit) return hit
+  }
+  const refused = mapped.find((m) => m.code === "unknown_device")
+  if (refused) {
+    // Not every relay refused, so the device is known; the relays that have
+    // the Host leave it out of their own device list (its quota there).
+    return new ResumeError(
+      "over_limit",
+      `a relay with the host refused the device: ${refused.message}`,
+      refused.closeCode ?? undefined
+    )
   }
   for (const code of ["host_offline", "unreachable", "protocol"] as const) {
     const hit = mapped.find((m) => m.code === code)
@@ -773,7 +831,7 @@ export async function resume(
   }
   let deviceKey: X25519KeyPair
   try {
-    deviceKey = await getDeviceKey()
+    deviceKey = await getDeviceKey(record.hostId)
   } catch (e) {
     throw new ResumeError("protocol", `device key: ${errorMessage(e)}`)
   }
@@ -800,8 +858,9 @@ export async function resume(
   if (race.ok) {
     tunnel = race.value
   } else {
-    const err = pickResumeError(race.errors)
-    const found = await resumeViaDirectory(record, params, err, opts)
+    const answers = race.errors.map(toResumeError)
+    const err = pickResumeError(answers)
+    const found = await resumeViaDirectory(record, params, answers, opts)
     if (!(found instanceof Tunnel)) {
       const final = found ?? err
       final.retryCapMs = retryCap(final)
@@ -968,18 +1027,28 @@ async function fetchDirectory(
  * batches, the page's region first. Once connected, the Host sends a fresh
  * `relays.update` as after any resume.
  *
+ * Only worth it when some relay said "not here" (4404) or could not be
+ * reached: the Host's `auth.fail` and every relay refusing the device mean
+ * it was removed, and limits and protocol errors are not about where the
+ * Host is. A relay with the Host refusing the device (its quota there) does
+ * not stop the lookup: another node may take it.
+ *
  * Returns the tunnel, the Host's own refusal met on the way, or null.
  */
 async function resumeViaDirectory(
   record: HostRecord,
   params: HandshakeParams,
-  err: ResumeError,
+  answers: ResumeError[],
   opts: ResumeOptions
 ): Promise<Tunnel | ResumeError | null> {
-  // The Host's `auth.fail` and every relay refusing the device mean it was
-  // removed; protocol errors are not about where the Host is.
-  if (err.fromHost) return null
-  if (err.code !== "host_offline" && err.code !== "unreachable") return null
+  if (answers.some((m) => m.fromHost)) return null
+  const elsewhere = answers.some(
+    (m) => m.code === "host_offline" || m.code === "unreachable"
+  )
+  if (!elsewhere) return null
+  // A hidden page does not go looking: nobody waits for it, and a phone's
+  // background tabs would keep the directory busy for nothing.
+  if (!pageVisible) return null
   const { pageOrigin, signal } = opts
   if (pageOrigin === undefined) return null
   let pageHost: string

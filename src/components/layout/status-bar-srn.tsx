@@ -63,6 +63,7 @@ import {
   MENU_SMALL_TEXT,
   MenuRow,
 } from "@/components/layout/status-bar-menu-rows"
+import { useSrnSignOutConfirm } from "@/components/remote-access/srn-sign-out-confirm"
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import {
   DropdownMenu,
@@ -1055,8 +1056,24 @@ function AccountCapsule({ compact }: { compact: boolean }) {
       account.dismissResult()
     }
   }
+  // The desktop's account is the one SpaceRing's relay uses: signing it out
+  // cuts the devices connected through it, so that is asked first (with the
+  // menu out of the dialog's way, and back once confirmed to show how it
+  // went). Codeg Web's is the browser's own sign-in.
+  const signOutConfirm = useSrnSignOutConfirm()
+  const signOut =
+    account.kind === "web"
+      ? account.signOut
+      : () =>
+          signOutConfirm.request(
+            () => {
+              setOpen(true)
+              account.signOut()
+            },
+            () => setOpen(false)
+          )
   const parts = useAccountParts(
-    account,
+    { ...account, signOut },
     () => handleOpenChange(false),
     remoteWindow
   )
@@ -1160,6 +1177,7 @@ function AccountCapsule({ compact }: { compact: boolean }) {
         {tQuick("title")}
       </span>
       <QuickActionsDialogs actions={quick} />
+      {signOutConfirm.dialog}
     </>
   )
 }

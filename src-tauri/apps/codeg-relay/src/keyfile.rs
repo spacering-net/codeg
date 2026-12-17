@@ -80,15 +80,22 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<KeyFile, RelayError> {
 
 /// Writes `relay.json` atomically, readable by the owner only on Unix.
 pub(crate) fn store(dir: &Path, contents: &KeyFile) -> Result<(), RelayError> {
-    std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
-    let file = path(dir);
-    let tmp = dir.join(format!("{FILE_NAME}.tmp"));
-    // A leftover from an interrupted write may carry other permissions;
-    // `mode` below only applies to newly created files.
-    let _ = std::fs::remove_file(&tmp);
     let mut json =
         serde_json::to_vec_pretty(contents).map_err(|e| RelayError::KeyFile(e.to_string()))?;
     json.push(b'\n');
+    write_private(dir, FILE_NAME, &json)
+}
+
+/// Writes `<dir>/<name>` atomically (a temporary file renamed over it),
+/// readable by the owner only on Unix. Also used for the cached JWKS and
+/// region catalog.
+pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), RelayError> {
+    std::fs::create_dir_all(dir).map_err(|e| io_error(dir, e))?;
+    let file = dir.join(name);
+    let tmp = dir.join(format!("{name}.tmp"));
+    // A leftover from an interrupted write may carry other permissions;
+    // `mode` below only applies to newly created files.
+    let _ = std::fs::remove_file(&tmp);
 
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -98,11 +105,30 @@ pub(crate) fn store(dir: &Path, contents: &KeyFile) -> Result<(), RelayError> {
         options.mode(0o600);
     }
     let mut handle = options.open(&tmp).map_err(|e| io_error(&tmp, e))?;
-    handle.write_all(&json).map_err(|e| io_error(&tmp, e))?;
+    handle.write_all(bytes).map_err(|e| io_error(&tmp, e))?;
     handle.sync_all().map_err(|e| io_error(&tmp, e))?;
     drop(handle);
     std::fs::rename(&tmp, &file).map_err(|e| io_error(&file, e))?;
     Ok(())
+}
+
+/// Reads `<dir>/<name>`; `None` when it does not exist or cannot be read
+/// (logged by the caller's context: these are caches, never fatal).
+pub(crate) fn read_cached(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let file = dir.join(name);
+    match std::fs::read(&file) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_relay::keyfile",
+                path = %file.display(),
+                %error,
+                "cannot read a cached file; ignoring it"
+            );
+            None
+        }
+    }
 }
 
 /// Narrows the permissions of an existing `relay.json` to the owner (an
@@ -197,6 +223,26 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_files_are_owner_only_and_replaced_whole() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_cached(dir.path(), "jwks.json"), None);
+        write_private(dir.path(), "jwks.json", b"first").unwrap();
+        write_private(dir.path(), "jwks.json", b"second").unwrap();
+        assert_eq!(
+            read_cached(dir.path(), "jwks.json").as_deref(),
+            Some(&b"second"[..])
+        );
+        let mode = std::fs::metadata(dir.path().join("jwks.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!dir.path().join("jwks.json.tmp").exists());
     }
 
     #[test]

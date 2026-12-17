@@ -7,14 +7,18 @@
 //! computer approves the device after comparing the code, and only then is
 //! the device stored and the tunnel made ready. Resume: the device's Noise
 //! key must belong to a stored device whose tag the relay and the msg1 both
-//! name, and recording the connection must find its row (a device removed
-//! meanwhile is refused).
+//! name. The connection is recorded (inactivity reset, `last_seen_at`) only
+//! once the Device sent a frame that decrypts: a msg1 replayed by someone
+//! who saw it gets a msg2 they cannot read, and must not keep a device from
+//! counting as unused. Recording it must find its row (a device removed
+//! meanwhile is closed with `bye revoked`).
 //!
 //! The runtime makes a tunnel ready (`RelayRuntime::tunnel_ready`): it lets
 //! the streams through and sends the first CTRL messages itself, so a
 //! session never does either.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use codeg_relay_proto::{
@@ -41,6 +45,56 @@ const MSG1_TIMEOUT: Duration = Duration::from_secs(TICKET_TTL_SECS);
 const MAX_LABEL_CHARS: usize = 120;
 /// WebSocket close code for "the Host failed".
 const INTERNAL_ERROR: u16 = 1011;
+/// How long a resumed Device has, once `ready` went out, to send a frame
+/// that decrypts. The Shell sends `presence` right after `ready`.
+const PROOF_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tunnels one paired device may have open at once on this Host. The Shell
+/// keeps one per page, and races a few relays when it reconnects; more is a
+/// Device (or relay) holding tunnels for nothing, each of which may buffer
+/// tens of MiB.
+const MAX_TUNNELS_PER_DEVICE: usize = 8;
+
+/// Open tunnels per (runtime, device): the runtime as its address, so
+/// runtimes of tests running at once do not share counts.
+static DEVICE_TUNNELS: LazyLock<Mutex<HashMap<(usize, i32), usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// One of a device's [`MAX_TUNNELS_PER_DEVICE`] places, given back on drop.
+struct TunnelSlot {
+    key: (usize, i32),
+}
+
+impl TunnelSlot {
+    /// A place for one more tunnel of `device` under `owner`; `None` when
+    /// it has as many as allowed.
+    fn take(owner: usize, device: i32) -> Option<TunnelSlot> {
+        let mut open = DEVICE_TUNNELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = open.entry((owner, device)).or_default();
+        if *count >= MAX_TUNNELS_PER_DEVICE {
+            return None;
+        }
+        *count += 1;
+        Some(TunnelSlot {
+            key: (owner, device),
+        })
+    }
+}
+
+impl Drop for TunnelSlot {
+    fn drop(&mut self) {
+        let mut open = DEVICE_TUNNELS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = open.get_mut(&self.key) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.key);
+            }
+        }
+    }
+}
 
 /// What a `conn.open` brings.
 pub(crate) struct SessionStart {
@@ -57,6 +111,10 @@ pub(crate) struct SessionStart {
 }
 
 impl TunnelControl for Tunnel {
+    fn proven(&self) -> bool {
+        Tunnel::proven(self)
+    }
+
     fn send_ctrl(&self, msg: Ctrl) {
         Tunnel::send_ctrl(self, msg);
     }
@@ -336,6 +394,22 @@ impl Session {
                     && tag.as_deref() == Some(device.tag.as_str())
             })
         });
+        // Held until the session ends. Refused before msg2: nothing of the
+        // tunnel exists yet.
+        let _slot = match device.as_ref() {
+            Some(device) => {
+                let owner = Arc::as_ptr(&self.runtime) as usize;
+                match TunnelSlot::take(owner, device.id) {
+                    Some(slot) => Some(slot),
+                    None => {
+                        tracing::info!(target: "codeg_lib::relay", "[RELAY] device {} has too many tunnels open; refused another", device.id);
+                        refuse(socket, close::OVER_LIMIT, "too many tunnels").await;
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
         let router = match self.runtime.relay_router().await {
             Ok(router) => router,
             Err(error) => {
@@ -385,26 +459,7 @@ impl Session {
             tunnel.close(close::GOING_AWAY, reason::SHUTDOWN);
             return;
         };
-        // Recorded before it is let in (§13): a row gone by now was
-        // removed, and the cleanup cannot remove one recorded since.
-        match self.runtime.touch_device(device.id, &self.link_id).await {
-            Ok(true) => {}
-            Ok(false) => {
-                self.runtime.unregister_tunnel(tunnel_id);
-                tunnel.send_ctrl(Ctrl::AuthFail {
-                    reason: reason::UNKNOWN_DEVICE.into(),
-                });
-                tunnel.close(close::REFUSED, reason::UNKNOWN_DEVICE);
-                return;
-            }
-            // Not recorded: the Device tries again later.
-            Err(error) => {
-                tracing::warn!(target: "codeg_lib::relay", "[RELAY] connection of device {} not recorded: {}", device.id, error.message);
-                self.runtime.unregister_tunnel(tunnel_id);
-                tunnel.close(INTERNAL_ERROR, "host error");
-                return;
-            }
-        }
+        // A device removed in this process meanwhile is refused here.
         let first = FirstCtrls::Resume {
             ready: self.ready(&router),
         };
@@ -413,6 +468,41 @@ impl Session {
             .tunnel_ready(tunnel_id, device.id, &router, first)
         {
             return;
+        }
+        // Recorded once the Device proves it holds this session's keys
+        // (§13): until then the connection may be a replayed msg1, which
+        // must not reset the device's inactivity.
+        let proven = matches!(
+            tokio::time::timeout(PROOF_TIMEOUT, tunnel.wait_proven()).await,
+            Ok(true)
+        );
+        if !proven {
+            tunnel.close(close::TIMEOUT, reason::TIMEOUT);
+            wait_closed(closed).await;
+            self.runtime.unregister_tunnel(tunnel_id);
+            return;
+        }
+        // A row gone by now was removed (here or by another process on the
+        // same data directory), and the cleanup cannot remove one recorded
+        // since.
+        match self.runtime.touch_device(device.id, &self.link_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tunnel.close(1000, reason::REVOKED);
+                wait_closed(closed).await;
+                self.runtime.unregister_tunnel(tunnel_id);
+                return;
+            }
+            // Not recorded: the Device tries again later. It is not kept in
+            // without its inactivity reset, or a cleanup could remove it
+            // while it is connected.
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::relay", "[RELAY] connection of device {} not recorded: {}", device.id, error.message);
+                tunnel.close(INTERNAL_ERROR, "host error");
+                wait_closed(closed).await;
+                self.runtime.unregister_tunnel(tunnel_id);
+                return;
+            }
         }
         wait_closed(closed).await;
         self.runtime.unregister_tunnel(tunnel_id);
@@ -682,6 +772,29 @@ mod tests {
         assert_eq!(label("  Phone\u{7}  ", "Device"), "Phone");
         assert_eq!(label(" ", "Device"), "Device");
         assert_eq!(label(&"x".repeat(500), "").chars().count(), MAX_LABEL_CHARS);
+    }
+
+    #[test]
+    fn a_device_gets_at_most_eight_tunnels_per_runtime() {
+        // An owner no real runtime has (an odd address).
+        let owner = 0x1001;
+        let mut slots: Vec<TunnelSlot> = (0..MAX_TUNNELS_PER_DEVICE)
+            .map(|_| TunnelSlot::take(owner, 7).expect("a place"))
+            .collect();
+        assert!(TunnelSlot::take(owner, 7).is_none());
+        // Another device, or the same one under another runtime, is not
+        // affected.
+        assert!(TunnelSlot::take(owner, 8).is_some());
+        assert!(TunnelSlot::take(owner + 2, 7).is_some());
+        // A tunnel that ends gives its place back.
+        slots.pop();
+        slots.push(TunnelSlot::take(owner, 7).expect("the place given back"));
+        assert!(TunnelSlot::take(owner, 7).is_none());
+        drop(slots);
+        assert!(!DEVICE_TUNNELS
+            .lock()
+            .unwrap()
+            .contains_key(&(owner, 7)));
     }
 
     #[test]

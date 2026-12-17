@@ -5,18 +5,73 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use codeg_relay_proto::b64u_decode_array;
+use codeg_relay_proto::{b64u_decode_array, b64u_encode};
 use sea_orm::DatabaseConnection;
 
-use super::ece;
 use super::vapid::VAPID_TOKEN_SECS;
+use super::{ece, PushKind};
 use crate::db::entities::relay_push_subscription;
 use crate::db::service::relay_service;
 
-/// How long a push service keeps a message for an offline browser.
-pub const TTL_SECS: u32 = 86_400;
+/// How long a push service keeps a turn's end or error for an offline
+/// browser: within a working session the news still helps; a day later the
+/// person has long looked at the computer.
+pub const TTL_SECS: u32 = 6 * 3_600;
+/// How long it keeps a permission or question request: after an hour the
+/// person has most likely answered at the computer, or the agent stopped
+/// waiting.
+pub const URGENT_TTL_SECS: u32 = 3_600;
+/// The longest `Retry-After` a push is held for; a push service asking for
+/// more is not tried again (the news would come late, and the notifier does
+/// not queue).
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(4);
+/// `Topic` is at most this many base64url characters (RFC 8030 §5.4).
+const TOPIC_MAX_CHARS: usize = 32;
 /// One request, connection included.
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The headers that tell the push service how to treat a push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushOptions {
+    /// `Urgency: high` (a person is being waited on).
+    pub urgent: bool,
+    /// `TTL`, in seconds.
+    pub ttl: u32,
+    /// `Topic`: a newer push with the same topic replaces one the push
+    /// service still holds for an offline browser.
+    pub topic: Option<String>,
+}
+
+impl PushOptions {
+    /// By urgency alone, no topic (the test push).
+    pub fn plain(urgent: bool) -> Self {
+        Self {
+            urgent,
+            ttl: if urgent { URGENT_TTL_SECS } else { TTL_SECS },
+            topic: None,
+        }
+    }
+
+    /// An event's push: a phone that was offline gets one per kind and
+    /// conversation, the latest.
+    pub fn event(host_id: &str, kind: PushKind, conversation_id: i32) -> Self {
+        Self {
+            topic: Some(topic(host_id, kind, conversation_id)),
+            ..Self::plain(kind.urgent())
+        }
+    }
+}
+
+/// The `Topic` of a push about `kind` in `conversation_id` of `host_id`: a
+/// digest, so the push service learns which pushes belong together but not
+/// the conversation. The host is in it because a self-hosted relay may serve
+/// several Hosts' pages from one origin, and so one subscription.
+pub fn topic(host_id: &str, kind: PushKind, conversation_id: i32) -> String {
+    let input = format!("{host_id}\n{}\n{conversation_id}", kind.as_str());
+    let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    // 24 bytes are 32 base64url characters, no padding.
+    b64u_encode(&digest.as_ref()[..TOPIC_MAX_CHARS / 4 * 3])
+}
 
 /// One push request, ready to post.
 #[derive(Debug, Clone)]
@@ -24,18 +79,34 @@ pub struct PushRequest {
     pub endpoint: String,
     /// `vapid t=…, k=…`.
     pub authorization: String,
-    /// `Urgency: high` (a person is being waited on).
-    pub urgent: bool,
+    pub options: PushOptions,
     /// The `aes128gcm` body.
     pub body: Vec<u8>,
+}
+
+/// What the push service answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PushResponse {
+    pub status: u16,
+    /// `Retry-After`, from now.
+    pub retry_after: Option<Duration>,
+}
+
+impl From<u16> for PushResponse {
+    fn from(status: u16) -> Self {
+        Self {
+            status,
+            retry_after: None,
+        }
+    }
 }
 
 /// Where requests go. The process posts over HTTP; tests answer from a
 /// script.
 #[async_trait]
 pub trait PushTransport: Send + Sync {
-    /// The push service's HTTP status, or a summary of the network error.
-    async fn post(&self, request: &PushRequest) -> Result<u16, String>;
+    /// The push service's answer, or a summary of the network error.
+    async fn post(&self, request: &PushRequest) -> Result<PushResponse, String>;
 }
 
 /// Codeg's HTTP client for outside services: the user's proxy settings, no
@@ -45,13 +116,14 @@ pub struct HttpTransport;
 
 #[async_trait]
 impl PushTransport for HttpTransport {
-    async fn post(&self, request: &PushRequest) -> Result<u16, String> {
+    async fn post(&self, request: &PushRequest) -> Result<PushResponse, String> {
         let client =
             crate::harness::client::account_api_client(true).map_err(|error| error.to_string())?;
+        let options = &request.options;
         let mut builder = client
             .post(request.endpoint.as_str())
             .timeout(SEND_TIMEOUT)
-            .header("TTL", TTL_SECS.to_string())
+            .header("TTL", options.ttl.to_string())
             .header(reqwest::header::CONTENT_ENCODING, "aes128gcm")
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .header(
@@ -59,12 +131,38 @@ impl PushTransport for HttpTransport {
                 request.authorization.as_str(),
             )
             .body(request.body.clone());
-        if request.urgent {
+        if options.urgent {
             builder = builder.header("Urgency", "high");
         }
+        if let Some(topic) = &options.topic {
+            builder = builder.header("Topic", topic.as_str());
+        }
         let response = builder.send().await.map_err(network_summary)?;
-        Ok(response.status().as_u16())
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| retry_after(value, chrono::Utc::now()));
+        Ok(PushResponse {
+            status: response.status().as_u16(),
+            retry_after,
+        })
     }
+}
+
+/// A `Retry-After` value (RFC 9110 §10.2.3): seconds, or an HTTP date (a
+/// past one is no wait).
+pub fn retry_after(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    Some(
+        (at.with_timezone(&chrono::Utc) - now)
+            .to_std()
+            .unwrap_or(Duration::ZERO),
+    )
 }
 
 /// A network error without the endpoint (its path is the subscription's
@@ -84,7 +182,9 @@ fn network_summary(error: reqwest::Error) -> String {
 pub enum Delivery {
     /// The push service took it (201).
     Delivered { status: u16 },
-    /// The subscription is gone (404, 410): send nothing more to it.
+    /// The subscription is gone (404, 410) or no longer takes this Host's
+    /// pushes (401, 403: e.g. made for another VAPID key): send nothing more
+    /// to it until the device subscribes again.
     Expired { status: u16 },
     /// Anything else; `status` is `None` for a network or local error.
     Failed { status: Option<u16>, error: String },
@@ -108,7 +208,9 @@ impl Delivery {
     }
 }
 
-/// Retries after a temporary refusal (429, 5xx).
+/// Retries after a temporary refusal (429, 5xx), waiting what the push
+/// service asks for (`Retry-After`) when it asks for at most
+/// [`MAX_RETRY_AFTER`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
     pub retries: u32,
@@ -136,20 +238,33 @@ impl RetryPolicy {
 /// What one answer means.
 enum Step {
     Done(Delivery),
-    Retry(Delivery),
+    /// Try again, after `after` if the push service said.
+    Retry {
+        delivery: Delivery,
+        after: Option<Duration>,
+    },
 }
 
-fn classify(result: Result<u16, String>) -> Step {
+fn classify(result: Result<PushResponse, String>) -> Step {
     match result {
-        Ok(status) if (200..300).contains(&status) => Step::Done(Delivery::Delivered { status }),
-        Ok(status @ (404 | 410)) => Step::Done(Delivery::Expired { status }),
-        Ok(status) if status == 429 || (500..600).contains(&status) => {
-            Step::Retry(Delivery::Failed {
+        Ok(PushResponse { status, .. }) if (200..300).contains(&status) => {
+            Step::Done(Delivery::Delivered { status })
+        }
+        Ok(PushResponse {
+            status: status @ (401 | 403 | 404 | 410),
+            ..
+        }) => Step::Done(Delivery::Expired { status }),
+        Ok(PushResponse {
+            status,
+            retry_after,
+        }) if status == 429 || (500..600).contains(&status) => Step::Retry {
+            delivery: Delivery::Failed {
                 status: Some(status),
                 error: status_summary(status),
-            })
-        }
-        Ok(status) => Step::Done(Delivery::Failed {
+            },
+            after: retry_after,
+        },
+        Ok(PushResponse { status, .. }) => Step::Done(Delivery::Failed {
             status: Some(status),
             error: status_summary(status),
         }),
@@ -188,11 +303,17 @@ where
     loop {
         match classify(transport.post(request).await) {
             Step::Done(delivery) => return delivery,
-            Step::Retry(delivery) => {
+            Step::Retry { delivery, after } => {
                 if retry >= policy.retries {
                     return delivery;
                 }
-                tokio::time::sleep(policy.wait(retry)).await;
+                let wait = match after {
+                    // Later than the news is worth: give this push up.
+                    Some(after) if after > MAX_RETRY_AFTER => return delivery,
+                    Some(after) => after.max(policy.wait(retry)),
+                    None => policy.wait(retry),
+                };
+                tokio::time::sleep(wait).await;
                 if !still_current().await {
                     return delivery;
                 }
@@ -208,7 +329,7 @@ where
 pub async fn build_request(
     subscription: &relay_push_subscription::Model,
     payload: &[u8],
-    urgent: bool,
+    options: &PushOptions,
     subject: &str,
     now_secs: i64,
 ) -> Result<PushRequest, String> {
@@ -223,7 +344,7 @@ pub async fn build_request(
     Ok(PushRequest {
         endpoint: subscription.endpoint.clone(),
         authorization,
-        urgent,
+        options: options.clone(),
         body,
     })
 }
@@ -234,14 +355,37 @@ pub fn endpoint_origin(endpoint: &str) -> Result<String, String> {
     Ok(url.origin().ascii_serialization())
 }
 
-/// Builds, posts and records one push. The outcome is written only to this
-/// very subscription: a replacement made meanwhile is left alone.
+/// [`send_with`] by urgency alone, no topic (the test push).
 pub async fn send(
     transport: &dyn PushTransport,
     db: &DatabaseConnection,
     subscription: &relay_push_subscription::Model,
     payload: &[u8],
     urgent: bool,
+    subject: &str,
+    policy: RetryPolicy,
+) -> Delivery {
+    let options = PushOptions::plain(urgent);
+    send_with(
+        transport,
+        db,
+        subscription,
+        payload,
+        &options,
+        subject,
+        policy,
+    )
+    .await
+}
+
+/// Builds, posts and records one push. The outcome is written only to this
+/// very subscription: a replacement made meanwhile is left alone.
+pub async fn send_with(
+    transport: &dyn PushTransport,
+    db: &DatabaseConnection,
+    subscription: &relay_push_subscription::Model,
+    payload: &[u8],
+    options: &PushOptions,
     subject: &str,
     policy: RetryPolicy,
 ) -> Delivery {
@@ -253,7 +397,7 @@ pub async fn send(
             .await
             .unwrap_or(true)
     };
-    let delivery = match build_request(subscription, payload, urgent, subject, now).await {
+    let delivery = match build_request(subscription, payload, options, subject, now).await {
         Ok(request) => deliver(transport, &request, policy, still_current).await,
         Err(error) => Delivery::Failed {
             status: None,
@@ -265,7 +409,8 @@ pub async fn send(
 }
 
 /// Writes the outcome to the subscription it was sent to: `last_ok_at`, or
-/// `last_error` (and `expired_at` for a gone subscription). Nothing when the
+/// `last_error` (and `expired_at` for a subscription that is gone or refuses
+/// this Host's pushes). Nothing when the
 /// device has since subscribed again or unsubscribed.
 pub async fn record(
     db: &DatabaseConnection,
@@ -305,12 +450,21 @@ mod tests {
 
     /// Answers from a script, counting the requests.
     struct Scripted {
-        answers: Mutex<VecDeque<Result<u16, String>>>,
+        answers: Mutex<VecDeque<Result<PushResponse, String>>>,
         posts: Mutex<u32>,
     }
 
     impl Scripted {
         fn new(answers: Vec<Result<u16, String>>) -> Self {
+            Self::answering(
+                answers
+                    .into_iter()
+                    .map(|answer| answer.map(PushResponse::from))
+                    .collect(),
+            )
+        }
+
+        fn answering(answers: Vec<Result<PushResponse, String>>) -> Self {
             Self {
                 answers: Mutex::new(answers.into()),
                 posts: Mutex::new(0),
@@ -324,7 +478,7 @@ mod tests {
 
     #[async_trait]
     impl PushTransport for Scripted {
-        async fn post(&self, _request: &PushRequest) -> Result<u16, String> {
+        async fn post(&self, _request: &PushRequest) -> Result<PushResponse, String> {
             *self.posts.lock().unwrap() += 1;
             self.answers
                 .lock()
@@ -338,7 +492,7 @@ mod tests {
         PushRequest {
             endpoint: "https://fcm.googleapis.com/fcm/send/x".into(),
             authorization: "vapid t=a.b.c, k=d".into(),
-            urgent: false,
+            options: PushOptions::plain(false),
             body: vec![1, 2, 3],
         }
     }
@@ -362,8 +516,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gone_expires_at_once() {
-        for status in [404, 410] {
+    async fn gone_or_refused_expires_at_once() {
+        for status in [401, 403, 404, 410] {
             let transport = Scripted::new(vec![Ok(status)]);
             let delivery = deliver(&transport, &request(), FAST, current).await;
             assert_eq!(delivery, Delivery::Expired { status });
@@ -403,7 +557,7 @@ mod tests {
 
     #[tokio::test]
     async fn other_refusals_and_network_errors_are_not_retried() {
-        for answer in [Ok(400), Ok(403), Ok(413), Ok(301)] {
+        for answer in [Ok(400), Ok(413), Ok(301)] {
             let transport = Scripted::new(vec![answer.clone()]);
             let delivery = deliver(&transport, &request(), FAST, current).await;
             assert!(matches!(
@@ -425,6 +579,88 @@ mod tests {
             }
         );
         assert_eq!(transport.posts(), 1);
+    }
+
+    fn asking(status: u16, secs: u64) -> Result<PushResponse, String> {
+        Ok(PushResponse {
+            status,
+            retry_after: Some(Duration::from_secs(secs)),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_short_retry_after_is_waited_for() {
+        tokio::time::pause();
+        let transport = Scripted::answering(vec![asking(429, 3), Ok(PushResponse::from(201))]);
+        let started = tokio::time::Instant::now();
+        let delivery = deliver(&transport, &request(), RetryPolicy::EVENT, current).await;
+        assert_eq!(delivery, Delivery::Delivered { status: 201 });
+        assert_eq!(transport.posts(), 2);
+        // Retry-After over the first backoff (1 s).
+        assert_eq!(started.elapsed(), Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn a_long_retry_after_gives_the_push_up() {
+        tokio::time::pause();
+        for answer in [asking(429, 5), asking(503, 3_600)] {
+            let transport = Scripted::answering(vec![answer]);
+            let delivery = deliver(&transport, &request(), FAST, current).await;
+            assert!(matches!(
+                delivery,
+                Delivery::Failed {
+                    status: Some(429 | 503),
+                    ..
+                }
+            ));
+            assert_eq!(transport.posts(), 1);
+        }
+        let transport = Scripted::answering(vec![asking(429, 4), Ok(PushResponse::from(201))]);
+        let delivery = deliver(&transport, &request(), FAST, current).await;
+        assert_eq!(delivery, Delivery::Delivered { status: 201 });
+    }
+
+    #[test]
+    fn retry_after_in_seconds_or_as_a_date() {
+        use chrono::TimeZone;
+        let now = chrono::Utc.with_ymd_and_hms(2015, 10, 21, 7, 28, 0).unwrap();
+        assert_eq!(retry_after("120", now), Some(Duration::from_secs(120)));
+        assert_eq!(retry_after(" 0 ", now), Some(Duration::ZERO));
+        assert_eq!(
+            retry_after("Wed, 21 Oct 2015 07:28:05 GMT", now),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            retry_after("Wed, 21 Oct 2015 07:27:00 GMT", now),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(retry_after("soon", now), None);
+        assert_eq!(retry_after("-3", now), None);
+    }
+
+    #[test]
+    fn urgent_pushes_live_an_hour_and_event_pushes_have_a_topic() {
+        let plain = PushOptions::plain(false);
+        assert_eq!((plain.ttl, plain.topic), (TTL_SECS, None));
+        assert_eq!(PushOptions::plain(true).ttl, URGENT_TTL_SECS);
+
+        let ask = PushOptions::event("h0st", PushKind::PermissionRequest, 7);
+        assert!(ask.urgent);
+        assert_eq!(ask.ttl, 3_600);
+        let done = PushOptions::event("h0st", PushKind::TurnComplete, 7);
+        assert!(!done.urgent);
+        assert_eq!(done.ttl, TTL_SECS);
+
+        let topic = ask.topic.unwrap();
+        assert_eq!(topic.len(), 32);
+        assert!(topic
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+        // Stable, and apart per kind, conversation and Host.
+        assert_eq!(topic, super::topic("h0st", PushKind::PermissionRequest, 7));
+        assert_ne!(topic, done.topic.unwrap());
+        assert_ne!(topic, super::topic("h0st", PushKind::PermissionRequest, 8));
+        assert_ne!(topic, super::topic("other", PushKind::PermissionRequest, 7));
     }
 
     #[tokio::test]

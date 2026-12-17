@@ -525,3 +525,139 @@ async fn lowered_limits_close_connections_at_once() {
     expect_close(&mut device, close::GOING_AWAY).await;
     expect_close(&mut data, close::GOING_AWAY).await;
 }
+
+/// An address nothing listens on.
+async fn dead_jwks_url() -> String {
+    let unused = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/jwks.json", unused.local_addr().expect("addr"));
+    drop(unused);
+    url
+}
+
+/// Writes `<dir>/jwks.json` as the relay keeps it.
+fn store_jwks(dir: &std::path::Path, fetched_at: i64, keys: Vec<Jwk>) {
+    let stored = serde_json::json!({
+        "version": 1,
+        "fetchedAt": fetched_at,
+        "jwks": Jwks { keys },
+    });
+    std::fs::write(dir.join("jwks.json"), stored.to_string()).expect("write jwks.json");
+}
+
+#[tokio::test]
+async fn the_jwks_survives_a_restart_while_spacering_is_down() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = jwks_server(vec![jwk("k1", 1)]).await;
+    let mut config = srn_config(server.url());
+    config.data_dir = Some(dir.path().to_owned());
+    let relay = start(config).await;
+    let id = identity();
+    let host_id = id.host_id();
+    login_as(&relay, id, srn(token(&claims(&host_id, "1")))).await;
+    // Kept owner-only, with the keys just fetched.
+    let path = dir.path().join("jwks.json");
+    let deadline = tokio::time::Instant::now() + STEP;
+    let stored = loop {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            break text;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never stored");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let stored: serde_json::Value = serde_json::from_str(&stored).expect("json");
+    assert_eq!(stored["version"], 1);
+    assert_eq!(stored["jwks"]["keys"][0]["kid"], "k1");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).expect("stored").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    relay.shutdown().await.expect("shutdown");
+
+    // SpaceRing is down: the stored keys still admit Hosts.
+    let mut config = srn_config(dead_jwks_url().await);
+    config.data_dir = Some(dir.path().to_owned());
+    let relay = start(config).await;
+    let id = identity();
+    let host_id = id.host_id();
+    login_as(&relay, id, srn(token(&claims(&host_id, "2")))).await;
+}
+
+#[tokio::test]
+async fn keys_older_than_a_week_admit_no_new_logins() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    store_jwks(dir.path(), unix_now() - 8 * 24 * 3600, vec![jwk("k1", 1)]);
+    let mut config = srn_config(dead_jwks_url().await);
+    config.data_dir = Some(dir.path().to_owned());
+    let relay = start(config).await;
+    let id = identity();
+    let mut ws = refused(&relay, &id, srn(token(&claims(&id.host_id(), "1")))).await;
+    expect_error(&mut ws, "unavailable", 1013).await;
+}
+
+#[tokio::test]
+async fn an_empty_jwks_admits_nobody() {
+    let server = jwks_server(Vec::new()).await;
+    let relay = start(srn_config(server.url())).await;
+    let id = identity();
+    let mut ws = refused(&relay, &id, srn(token(&claims(&id.host_id(), "1")))).await;
+    expect_error(&mut ws, "unavailable", 1013).await;
+}
+
+#[tokio::test]
+async fn withdrawn_signing_keys_disconnect_their_hosts() {
+    let server = jwks_server(vec![jwk("k1", 1), jwk("k2", 2)]).await;
+    let mut config = srn_config(server.url());
+    config.tuning.jwks_ttl = Duration::from_millis(200);
+    config.tuning.jwks_min_refetch = Duration::ZERO;
+    // Far longer than the test may take: only the withdrawal can end it.
+    config.tuning.host_grace = Duration::from_secs(120);
+    let relay = start(config).await;
+    let signed_k2 = |claims: &RelayClaims| sign_relay_token(claims, "k2", &signing_key(2));
+
+    // One Host online and one in its grace period, both signed with k1 …
+    let live = identity();
+    let live_id = live.host_id();
+    let mut live = login_cont(
+        &relay,
+        live,
+        srn(token(&claims(&live_id, "1"))),
+        Some(cont_key(1)),
+    )
+    .await;
+    let (mut live_device, mut live_data, _) = splice_pairing(&relay, &mut live).await;
+    let kept = identity();
+    let kept_id = kept.host_id();
+    let mut kept = login_cont(
+        &relay,
+        kept,
+        srn(token(&claims(&kept_id, "2"))),
+        Some(cont_key(2)),
+    )
+    .await;
+    let (mut kept_device, mut kept_data, _) = splice_pairing(&relay, &mut kept).await;
+    drop(kept.ws);
+    // … and one signed with k2.
+    let other = identity();
+    let other_id = other.host_id();
+    let mut other = login_as(&relay, other, srn(signed_k2(&claims(&other_id, "3")))).await;
+    wait_hosts_online(&relay, 2).await;
+
+    // SpaceRing withdraws k1 (a leaked key, say).
+    server.set_keys(vec![jwk("k2", 2)]);
+    expect_error(&mut live.ws, "bad_token", close::BAD_CREDENTIAL).await;
+    for ws in [
+        &mut live_device,
+        &mut live_data,
+        &mut kept_device,
+        &mut kept_data,
+    ] {
+        expect_close(ws, close::GOING_AWAY).await;
+    }
+    // The Host whose key is still listed stays online.
+    other.sync().await;
+    wait_hosts_online(&relay, 1).await;
+}

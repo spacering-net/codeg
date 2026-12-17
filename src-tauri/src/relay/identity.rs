@@ -250,15 +250,30 @@ fn new_identity() -> Result<HostIdentity, String> {
     HostIdentity::generate().map_err(|error| format!("could not make a relay identity: {error}"))
 }
 
+/// Overwrites `bytes` with zeros in a way the compiler keeps: key material
+/// copied out for encoding or decoding does not linger in freed memory.
+pub(crate) fn wipe(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: `byte` is a valid, exclusive reference to one `u8`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 fn encode_identity(identity: &HostIdentity) -> String {
-    b64u_encode(identity.to_secret_bytes())
+    let mut bytes = identity.to_secret_bytes();
+    let text = b64u_encode(bytes);
+    wipe(&mut bytes);
+    text
 }
 
 fn decode_identity(text: &str) -> Result<HostIdentity, String> {
-    let bytes = b64u_decode(text.trim())
+    let mut bytes = b64u_decode(text.trim())
         .map_err(|_| "the stored relay identity is not one Codeg wrote".to_string())?;
-    HostIdentity::from_secret_bytes(&bytes)
-        .map_err(|error| format!("the stored relay identity cannot be used: {error}"))
+    let identity = HostIdentity::from_secret_bytes(&bytes)
+        .map_err(|error| format!("the stored relay identity cannot be used: {error}"));
+    wipe(&mut bytes);
+    identity
 }
 
 /// This process's identity store, over `keyring_store`.
@@ -530,6 +545,16 @@ mod tests {
         backend.failing.store(true, Ordering::SeqCst);
         assert!(store.vapid_key().await.is_err());
         assert!(backend.value(VAPID_SECRET).is_none());
+    }
+
+    #[test]
+    fn wipe_zeroes_and_the_encoding_still_round_trips() {
+        let mut bytes = [7u8; 65];
+        wipe(&mut bytes);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+        let identity = new_identity().unwrap();
+        let back = decode_identity(&encode_identity(&identity)).unwrap();
+        assert_eq!(back.host_id(), identity.host_id());
     }
 
     #[tokio::test]

@@ -4751,7 +4751,7 @@
     "listSeparator": ", ",
     "manageOnComputer": {
       "title": "À gérer sur l’ordinateur",
-      "embedded": "Vous accédez à cet ordinateur via un relais. Pour activer ou désactiver les méthodes d’accès, ou pour associer ou retirer des appareils, utilisez Codeg sur l’ordinateur lui-même.",
+      "embedded": "Vous accédez à ce Codeg via un relais. Pour activer ou désactiver les méthodes d’accès, ou pour associer ou retirer des appareils, ouvrez Codeg directement plutôt que via un relais : sur l’ordinateur où il tourne, ou par l’accès direct.",
       "elsewhere": "Cette fenêtre est connectée à un autre hôte. Gérez son accès à distance sur cet hôte."
     },
     "dialogs": {
@@ -4760,7 +4760,8 @@
         "deviceTitle": "Renommer l’appareil",
         "relayTitle": "Renommer le relais",
         "label": "Nom",
-        "save": "Enregistrer"
+        "save": "Enregistrer",
+        "description": "Le nom n’est utilisé que sur cet ordinateur."
       },
       "removeDevice": {
         "title": "Retirer « {name} » ?",
@@ -4807,7 +4808,8 @@
         "key_rejected": "Clé d’accès refusée ; collez à nouveau le lien du relais",
         "not_a_relay": "Pas un codeg-relay, ou une version incompatible",
         "unreachable": "Relais injoignable ; nouvelle tentative…",
-        "other": "Problème de connexion ; nouvelle tentative…"
+        "other": "Problème de connexion ; nouvelle tentative…",
+        "identity_unavailable": "Impossible de lire l’identité de relais de cet ordinateur (trousseau verrouillé ?) ; nouvelle tentative…"
       },
       "own": {
         "problems": {
@@ -4884,6 +4886,35 @@
         "confirm": "Activer",
         "hint": "Choisissez-en une proche de vous et de vos appareils ; les appareils appairés suivent si vous la changez",
         "refreshHint": "Mesurer de nouveau la latence de cet ordinateur vers chaque région"
+      },
+      "commandError": {
+        "srn_signed_out": "Connectez-vous d’abord à SpaceRing.",
+        "srn_needs_scope": "SpaceRing doit être autorisé à nouveau pour utiliser le relais.",
+        "srn_host_removed": "Cet ordinateur a été retiré dans la console SpaceRing.",
+        "srn_host_limit": "Votre forfait SpaceRing n’a plus de place pour un autre ordinateur.",
+        "srn_host_taken": "Cet ordinateur est enregistré sur un autre compte SpaceRing.",
+        "key_rejected": "Clé d’accès refusée ; collez à nouveau le lien du relais.",
+        "not_a_relay": "Pas un codeg-relay, ou une version incompatible.",
+        "unreachable": "Impossible de joindre le relais. Vérifiez le réseau et réessayez.",
+        "other": "Le relais n’a pas pu le faire pour le moment. Réessayez.",
+        "srn_region_unknown": "Cette région SpaceRing n’est plus proposée. Choisissez-en une autre.",
+        "srn_region_retired": "Cette région SpaceRing va être retirée et ne peut plus être choisie. Choisissez-en une autre.",
+        "relay_unavailable": "L’accès par relais démarre encore. Réessayez dans un instant.",
+        "shared_token_required": "Ce navigateur est connecté en tant qu’un des appareils, il ne peut donc pas changer qui peut se connecter. Il faut pour cela le jeton d’accès lui-même, ou Codeg sur l’ordinateur où il tourne.",
+        "not_found": "Cela n’existe plus ; c’était peut-être tout juste retiré ailleurs.",
+        "identity_unavailable": "Impossible de lire l’identité de relais de cet ordinateur (trousseau verrouillé ?). Déverrouillez-le et réessayez."
+      },
+      "enableError": {
+        "srn_signed_out": "Impossible d’activer le relais SpaceRing : connectez-vous d’abord à SpaceRing.",
+        "srn_needs_scope": "Impossible d’activer le relais SpaceRing : SpaceRing doit être autorisé à nouveau pour utiliser le relais.",
+        "srn_host_removed": "Impossible d’activer le relais SpaceRing : cet ordinateur a été retiré dans la console SpaceRing.",
+        "srn_host_limit": "Impossible d’activer le relais SpaceRing : votre forfait n’a plus de place pour un autre ordinateur.",
+        "srn_host_taken": "Impossible d’activer le relais SpaceRing : cet ordinateur est enregistré sur un autre compte SpaceRing.",
+        "key_rejected": "Impossible d’activer le relais SpaceRing : le relais a refusé la clé de cet ordinateur.",
+        "not_a_relay": "Impossible d’activer le relais SpaceRing : la version du relais n’est pas compatible.",
+        "unreachable": "Impossible d’activer le relais SpaceRing : SpaceRing est injoignable. Vérifiez le réseau et réessayez.",
+        "other": "Impossible d’activer le relais SpaceRing. Réessayez dans un instant.",
+        "identity_unavailable": "Impossible d’activer le relais SpaceRing : l’identité de relais de cet ordinateur est illisible (trousseau verrouillé ?)."
       }
     },
     "advanced": {
@@ -4969,7 +5000,9 @@
       "viaRelayBadge": "Appairé par QR",
       "pushBadge": "Notifications",
       "menu": "Plus d’options pour {name}",
-      "removeAllDirect": "Retirer tous les navigateurs en accès direct"
+      "removeAllDirect": "Retirer tous les navigateurs en accès direct",
+      "loading": "Chargement des appareils…",
+      "relayUnavailable": "Impossible de lire les appareils appairés par QR."
     },
     "description": "Utilisez le Codeg de cet ordinateur depuis votre téléphone ou un autre ordinateur.",
     "expand": "Développer",
@@ -5008,7 +5041,9 @@
       },
       "signInAgain": "Se reconnecter",
       "reauthorize": "Autoriser de nouveau",
-      "chooseRegion": "Choisir une région"
+      "chooseRegion": "Choisir une région",
+      "openConsole": "Ouvrir la console SpaceRing",
+      "clockSkew": "L’horloge de cet ordinateur a environ {minutes} min d’écart avec celle de SpaceRing ; l’association et la connexion peuvent échouer. Activez l’heure automatique dans les réglages du système."
     }
   },
   "RemoteAccess": {
@@ -5079,7 +5114,10 @@
       "addedTitle": "{device} ajouté",
       "addedDescription": "La prochaine fois, ouvrez-le directement sur le téléphone (astuce : « Ajouter à l’écran d’accueil » dans le navigateur). Vous pouvez le retirer à tout moment dans Paramètres → Accès à distance → Appareils.",
       "addAnother": "En ajouter un autre",
-      "finish": "Terminé"
+      "finish": "Terminé",
+      "qrPairingLabel": "Code QR pour associer un appareil",
+      "qrAddressLabel": "Code QR de l’adresse d’accès direct",
+      "needsAccessToken": "une confirmation avec le jeton d’accès est nécessaire"
     },
     "approval": {
       "title": "Ajouter cet appareil ?",
@@ -5093,7 +5131,24 @@
       "allow": "Autoriser",
       "decideFailed": "Impossible d’envoyer la réponse : {message}",
       "via": "Via {relay}",
-      "matchHint": "Cliquez sur Autoriser seulement s’ils sont identiques"
+      "matchHint": "Cliquez sur Autoriser seulement s’ils sont identiques",
+      "fullControl": "Cet appareil pourra contrôler entièrement cet ordinateur. Le retirer plus tard ne fait que lui couper l’accès ; cela n’annule pas les modifications qu’il a déjà faites.",
+      "answerFailed": "Votre réponse n’a pas pu être transmise. Réessayez."
+    },
+    "srnSignOut": {
+      "title": "Se déconnecter de SpaceRing ?",
+      "description": "Le relais SpaceRing est activé sur cet ordinateur. Une fois déconnecté, les appareils reliés via SpaceRing seront coupés et ne pourront plus se reconnecter tant que vous ne vous reconnecterez pas.",
+      "confirm": "Se déconnecter",
+      "cancel": "Annuler"
+    },
+    "sharedToken": {
+      "title": "Saisissez le jeton d’accès pour confirmer cette action",
+      "description": "Ce navigateur a été ajouté comme appareil via l’accès direct, et un appareil ne peut pas gérer l’accès à distance lui-même. Saisissez le jeton d’accès de ce Codeg pour confirmer. Il ne sert qu’à cette action et n’est pas enregistré.",
+      "label": "Jeton d’accès",
+      "confirm": "Confirmer",
+      "cancel": "Annuler",
+      "wrongToken": "Ce jeton d’accès n’a pas été accepté. Vérifiez-le et réessayez.",
+      "notSharedToken": "C’est le jeton d’un appareil, pas le jeton d’accès de ce Codeg."
     }
   },
   "DirectoryBrowser": {
@@ -6158,7 +6213,9 @@
     "networkError": "le service push est injoignable",
     "lastFailure": "Dernier échec du push : {time} · {reason}",
     "expired": "L’abonnement a expiré. Réactivez le push.",
-    "limitations": "iOS nécessite la version 16.4 ou ultérieure, et cette page doit d’abord être ajoutée à l’écran d’accueil. Chrome reçoit le push via FCM, que l’ordinateur doit pouvoir joindre ; sur les réseaux de Chine continentale, ce n’est généralement pas le cas."
+    "limitations": "iOS nécessite la version 16.4 ou ultérieure, et cette page doit d’abord être ajoutée à l’écran d’accueil. Chrome reçoit le push via FCM, que l’ordinateur doit pouvoir joindre ; sur les réseaux de Chine continentale, ce n’est généralement pas le cas.",
+    "homeScreenRequired": "Sur iPhone et iPad, le push ne fonctionne qu’une fois cette page sur l’écran d’accueil : touchez Partager, choisissez « Sur l’écran d’accueil », puis ouvrez Codeg depuis celui-ci (iOS 16.4 ou ultérieur).",
+    "unsupported": "Ce navigateur ne peut pas recevoir de notifications push."
   },
   "LiveFeedback": {
     "placeholder": "Envoyez une note à {agent} pendant qu'il travaille…",
@@ -14092,7 +14149,7 @@
       },
       "encrypted": {
         "title": "Chiffré de bout en bout",
-        "text": "Le relais ne transmet que du texte chiffré et ne voit ni votre code ni vos conversations"
+        "text": "La connexion est chiffrée de bout en bout ; le relais ne transmet que du texte chiffré"
       },
       "regions": {
         "title": "Plusieurs régions",
@@ -14111,7 +14168,7 @@
     },
     "manageOnComputer": {
       "title": "Gérez le compte SpaceRing sur l’ordinateur",
-      "text": "La connexion à SpaceRing et la déconnexion ne se font que sur l’ordinateur où tourne ce Codeg, pas via un relais ni une fenêtre distante."
+      "text": "La connexion à SpaceRing et la déconnexion ne se font que dans Codeg ouvert directement (sur l’ordinateur où il tourne, ou par l’accès direct), pas via un relais ni une fenêtre distante."
     }
   },
   "SrnCallback": {
@@ -14122,7 +14179,8 @@
     "declined": "La connexion a été refusée.",
     "invalid": "Ce lien de connexion est incomplet ou a déjà été utilisé. Recommencez depuis les Paramètres.",
     "failed": "La connexion n’a pas pu aboutir.",
-    "backToSettings": "Retour aux paramètres"
+    "backToSettings": "Retour aux paramètres",
+    "needsAccessToken": "Pour terminer la connexion depuis ce navigateur, il faut le jeton d’accès de ce Codeg. Recommencez la connexion depuis les réglages."
   },
   "UsageLimits": {
     "tabLimits": "Limites",

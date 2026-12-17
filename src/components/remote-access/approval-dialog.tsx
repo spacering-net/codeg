@@ -20,7 +20,12 @@
 
 import { useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import { ShieldCheck, Smartphone, TriangleAlert } from "lucide-react"
+import {
+  ShieldAlert,
+  ShieldCheck,
+  Smartphone,
+  TriangleAlert,
+} from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -30,7 +35,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
+import { useLooseT } from "@/components/settings/remote-access/parts"
+import { knownRelayCommandErrorMessage } from "@/components/settings/remote-access/relay-text"
+import { extractAppCommandError, isNotFoundError } from "@/lib/app-error"
 import { decideRelayApproval } from "@/lib/remote-access/api"
 import type { RelayApprovalRequest } from "@/lib/remote-access/types"
 import { cn } from "@/lib/utils"
@@ -40,6 +47,10 @@ import {
   openRemoteAccessSettings,
   useSecondsLeft,
 } from "./helpers"
+import {
+  isSharedTokenCancel,
+  useSharedTokenConfirm,
+} from "./shared-token-confirm"
 
 /** `482913` → `482 913`: two groups read back more easily. */
 export function formatSas(sas: string): string {
@@ -128,37 +139,54 @@ export function ApprovalPane({ request }: { request: RelayApprovalRequest }) {
 }
 
 /** Sends the answer; keeps the request up with the reason when it does not
- *  go through. */
+ *  go through. Render `tokenDialog` next to the request: a browser signed
+ *  in as a device confirms the answer with the access token. */
 export function useApprovalDecision(
   request: RelayApprovalRequest,
   onDecided: (id: string, allowed: boolean) => void
 ) {
   const t = useTranslations("RemoteAccess.approval")
+  const st = useLooseT()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const tokenConfirm = useSharedTokenConfirm()
 
   const decide = async (allow: boolean) => {
     setBusy(true)
     setError(null)
     try {
-      await decideRelayApproval(request.id, allow)
+      await tokenConfirm.run((...o) =>
+        decideRelayApproval(request.id, allow, ...o)
+      )
       onDecided(request.id, allow)
     } catch (e) {
+      // Asked for the access token and closed: still unanswered, nothing
+      // went wrong.
+      if (isSharedTokenCancel(e)) return
+      // Already answered in another window, denied on its expiry, or the
+      // device gave up: nothing left to answer here, so it just goes
+      // (not as allowed — this answer did not count).
+      if (isNotFoundError(e)) {
+        onDecided(request.id, false)
+        return
+      }
       // No online relay has room: the backend keeps the request pending.
+      // Anything else in this page's words, never the backend's.
       setError(
         extractAppCommandError(e)?.detail?.trim() === "no_capacity"
           ? t("noCapacity")
-          : toErrorMessage(e)
+          : (knownRelayCommandErrorMessage(e, st) ?? t("answerFailed"))
       )
     } finally {
       setBusy(false)
     }
   }
 
-  return { busy, error, decide }
+  return { busy, error, decide, tokenDialog: tokenConfirm.dialog }
 }
 
-/** Why allowing is impossible right now, and a failed answer. */
+/** What allowing gives the device, why allowing is impossible right now,
+ *  and a failed answer. */
 export function ApprovalNotices({
   request,
   error,
@@ -167,9 +195,15 @@ export function ApprovalNotices({
   error: string | null
 }) {
   const t = useTranslations("RemoteAccess.approval")
-  if (!request.noCapacity && !error) return null
   return (
     <div className="grid gap-2">
+      <div
+        data-testid="relay-approval-scope"
+        className="flex items-start gap-2 rounded-[10px] bg-muted px-2.5 py-2 text-xs text-muted-foreground"
+      >
+        <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <span>{t("fullControl")}</span>
+      </div>
       {request.noCapacity && (
         <div className="flex items-start gap-2 rounded-[10px] bg-amber-500/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-400">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
@@ -267,31 +301,37 @@ export function ApprovalDialog({
    *  aside meanwhile. */
   onManageDevices: (id: string) => void
 }) {
-  const { busy, error, decide } = useApprovalDecision(request, onDecided)
+  const { busy, error, decide, tokenDialog } = useApprovalDecision(
+    request,
+    onDecided
+  )
 
   // Only an answer closes it (or the backend resolving the request).
   const keepOpen = (event: Event) => event.preventDefault()
 
   return (
-    <Dialog open>
-      <DialogContent
-        showCloseButton={false}
-        onEscapeKeyDown={keepOpen}
-        onPointerDownOutside={keepOpen}
-        onInteractOutside={keepOpen}
-        className={DEVICE_DIALOG_CLASS}
-      >
-        <ApprovalHeader />
-        <ApprovalPane request={request} />
-        <ApprovalNotices request={request} error={error} />
-        <ApprovalFooter
-          request={request}
-          queued={queued}
-          busy={busy}
-          onDecide={(allow) => void decide(allow)}
-          onManageDevices={() => onManageDevices(request.id)}
-        />
-      </DialogContent>
-    </Dialog>
+    <>
+      <Dialog open>
+        <DialogContent
+          showCloseButton={false}
+          onEscapeKeyDown={keepOpen}
+          onPointerDownOutside={keepOpen}
+          onInteractOutside={keepOpen}
+          className={DEVICE_DIALOG_CLASS}
+        >
+          <ApprovalHeader />
+          <ApprovalPane request={request} />
+          <ApprovalNotices request={request} error={error} />
+          <ApprovalFooter
+            request={request}
+            queued={queued}
+            busy={busy}
+            onDecide={(allow) => void decide(allow)}
+            onManageDevices={() => onManageDevices(request.id)}
+          />
+        </DialogContent>
+      </Dialog>
+      {tokenDialog}
+    </>
   )
 }

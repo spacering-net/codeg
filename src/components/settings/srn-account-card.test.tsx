@@ -14,6 +14,10 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/api", () => api)
 
+// Whether SpaceRing's relay is on, which decides if signing out asks first.
+const relayApi = vi.hoisted(() => ({ getLocalRelayStatus: vi.fn() }))
+vi.mock("@/lib/remote-access/api", () => relayApi)
+
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(async () => () => {}),
 }))
@@ -84,6 +88,9 @@ const card = () => screen.findByTestId("srn-account-card")
 beforeEach(() => {
   vi.clearAllMocks()
   instance.way = "desktop"
+  relayApi.getLocalRelayStatus.mockResolvedValue({
+    links: [{ id: "srn", kind: "srn", enabled: false }],
+  })
 })
 
 describe("SrnAccountCard", () => {
@@ -221,7 +228,9 @@ describe("SrnAccountCard", () => {
     await waitFor(() => expect(more).toBeEnabled())
     await user.click(more)
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }))
-    expect(api.signOutSrnInstance).toHaveBeenCalledWith(10086)
+    await waitFor(() =>
+      expect(api.signOutSrnInstance).toHaveBeenCalledWith(10086)
+    )
     expect(
       await screen.findByRole("button", { name: "Sign in to SpaceRing" })
     ).toBeInTheDocument()
@@ -278,7 +287,44 @@ describe("SrnAccountCard", () => {
     ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled()
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }))
-    expect(api.signOutSrnInstance).toHaveBeenCalledWith(undefined)
+    await waitFor(() =>
+      expect(api.signOutSrnInstance).toHaveBeenCalledWith(undefined)
+    )
+  })
+
+  /** This account is the one SpaceRing's relay uses: signing it out drops
+   *  the devices connected through it, so that is asked first. */
+  it("asks before signing out while SpaceRing's relay is on", async () => {
+    relayApi.getLocalRelayStatus.mockResolvedValue({
+      links: [{ id: "srn", kind: "srn", enabled: true }],
+    })
+    api.getSrnInstanceAccount.mockResolvedValue(signedIn({}))
+    api.signOutSrnInstance.mockResolvedValue({
+      state: { status: "signedOut" },
+      remote: "confirmed",
+    })
+    renderCard()
+    const user = userEvent.setup()
+    const more = await screen.findByRole("button", { name: "Account actions" })
+
+    await user.click(more)
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }))
+    const dialog = await screen.findByRole("alertdialog")
+    expect(dialog).toHaveTextContent("Sign out of SpaceRing?")
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(api.signOutSrnInstance).not.toHaveBeenCalled()
+
+    await user.click(more)
+    await user.click(await screen.findByRole("menuitem", { name: "Sign out" }))
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Sign out",
+      })
+    )
+    await waitFor(() =>
+      expect(api.signOutSrnInstance).toHaveBeenCalledWith(10086)
+    )
   })
 
   it("sends the person to the computer through a relay", async () => {

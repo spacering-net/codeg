@@ -11,6 +11,10 @@ import { Loader2, RefreshCw } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import {
+  isSharedTokenCancel,
+  useSharedTokenConfirm,
+} from "@/components/remote-access/shared-token-confirm"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -51,7 +55,7 @@ import {
   regionOptions,
   regionStatusLine,
 } from "./region-text"
-import { relayCommandErrorMessage } from "./relay-text"
+import { relayCommandErrorMessage, srnEnableErrorMessage } from "./relay-text"
 
 /**
  * A manual refresh of the region list and latencies: off while one runs,
@@ -160,6 +164,7 @@ export function SrnRegionSubRow({
   const [pending, setPending] = useState<string | null>(null)
   const regionRefresh = useRegionRefresh(refresh)
   const regionMeasure = useRegionMeasure()
+  const tokenConfirm = useSharedTokenConfirm()
 
   const options = regionOptions(region)
   const current = pending ?? region.switching?.to ?? region.selected
@@ -172,9 +177,11 @@ export function SrnRegionSubRow({
     if (id === region.selected && !region.switching) return
     setPending(id)
     try {
-      await setSrnRegion(id)
+      await tokenConfirm.run((...o) => setSrnRegion(id, ...o))
     } catch (e) {
-      toast.error(relayCommandErrorMessage(e, lt))
+      if (!isSharedTokenCancel(e)) {
+        toast.error(relayCommandErrorMessage(e, lt))
+      }
     } finally {
       setPending(null)
       void refresh()
@@ -198,49 +205,52 @@ export function SrnRegionSubRow({
   )
 
   return (
-    <SubRow label={t("label")} hint={hint}>
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        className="size-7"
-        aria-label={t("refresh")}
-        title={t("refreshHint")}
-        disabled={regionRefresh.disabled}
-        onClick={() => void regionRefresh.run()}
-      >
-        {regionRefresh.running || regionMeasure.measuring ? (
-          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-        ) : (
-          <RefreshCw className="size-3.5" aria-hidden="true" />
-        )}
-      </Button>
-      <Select
-        value={value}
-        onValueChange={(id) => void choose(id)}
-        onOpenChange={(open) => {
-          if (open) regionMeasure.measure()
-        }}
-      >
-        <SelectTrigger
-          size="sm"
-          className="h-[30px] w-60 text-[12.5px]"
-          aria-label={t("selectLabel")}
+    <>
+      {tokenConfirm.dialog}
+      <SubRow label={t("label")} hint={hint}>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          className="size-7"
+          aria-label={t("refresh")}
+          title={t("refreshHint")}
+          disabled={regionRefresh.disabled}
+          onClick={() => void regionRefresh.run()}
         >
-          <SelectValue placeholder={t("placeholder")} />
-        </SelectTrigger>
-        <SelectContent align="end">
-          {options.map((r) => (
-            <SelectItem
-              key={r.id}
-              value={r.id}
-              badge={r.retired ? t("retiring") : null}
-            >
-              {optionLabel(r, locale, regionLatencyText(r, lt))}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </SubRow>
+          {regionRefresh.running || regionMeasure.measuring ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+          )}
+        </Button>
+        <Select
+          value={value}
+          onValueChange={(id) => void choose(id)}
+          onOpenChange={(open) => {
+            if (open) regionMeasure.measure()
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            className="h-[30px] w-60 text-[12.5px]"
+            aria-label={t("selectLabel")}
+          >
+            <SelectValue placeholder={t("placeholder")} />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {options.map((r) => (
+              <SelectItem
+                key={r.id}
+                value={r.id}
+                badge={r.retired ? t("retiring") : null}
+              >
+                {optionLabel(r, locale, regionLatencyText(r, lt))}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SubRow>
+    </>
   )
 }
 
@@ -269,6 +279,8 @@ export function SrnRegionDialog({
   const [measured, setMeasured] = useState<RelaySrnRegionStatus | null>(null)
   const [choice, setChoice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Choosing and turning on are one action: confirmed once.
+  const tokenConfirm = useSharedTokenConfirm({ remember: true })
   const knownRef = useRef(status.srnRegion)
   useEffect(() => {
     knownRef.current = status.srnRegion
@@ -302,16 +314,18 @@ export function SrnRegionDialog({
     if (!choice || busy) return
     setBusy(true)
     try {
-      await setSrnRegion(choice)
+      await tokenConfirm.run((...o) => setSrnRegion(choice, ...o))
     } catch (e) {
-      toast.error(relayCommandErrorMessage(e, lt))
+      if (!isSharedTokenCancel(e)) {
+        toast.error(relayCommandErrorMessage(e, lt))
+      }
       setBusy(false)
       return
     }
     try {
-      await setRelaySrnEnabled(true)
+      await tokenConfirm.run((...o) => setRelaySrnEnabled(true, ...o))
     } catch (e) {
-      toast.error(relayCommandErrorMessage(e, lt))
+      if (!isSharedTokenCancel(e)) toast.error(srnEnableErrorMessage(e, lt))
     }
     setBusy(false)
     onOpenChange(false)
@@ -319,81 +333,84 @@ export function SrnRegionDialog({
   }
 
   return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t("dialogTitle")}</DialogTitle>
-          <DialogDescription>{t("dialogDescription")}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-2">
-          {options.length > 0 ? (
-            <RadioGroup
-              value={choice ?? ""}
-              onValueChange={setChoice}
-              aria-label={t("dialogTitle")}
-              className="gap-1.5"
-            >
-              {options.map((r) => {
-                const id = `srn-region-${r.id}`
-                const latency = regionLatencyText(r, lt)
-                const detail = [
-                  latency,
-                  r.id === best ? t("recommended") : null,
-                ].filter((part): part is string => Boolean(part))
-                return (
-                  <label
-                    key={r.id}
-                    htmlFor={id}
-                    className="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm hover:bg-muted/40"
-                  >
-                    <RadioGroupItem id={id} value={r.id} />
-                    <span className="min-w-0 flex-1 truncate">
-                      {regionName(r, locale)}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {/* Each region's number shows as soon as it is in. */}
-                      {measuring && latency === null ? (
-                        <Loader2
-                          className="size-3.5 animate-spin"
-                          aria-label={t("measuring")}
-                        />
-                      ) : (
-                        detail.join(" · ")
-                      )}
-                    </span>
-                  </label>
-                )
-              })}
-            </RadioGroup>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              {measuring ? t("measuring") : t("empty")}
+    <>
+      <Dialog open onOpenChange={onOpenChange}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("dialogTitle")}</DialogTitle>
+            <DialogDescription>{t("dialogDescription")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {options.length > 0 ? (
+              <RadioGroup
+                value={choice ?? ""}
+                onValueChange={setChoice}
+                aria-label={t("dialogTitle")}
+                className="gap-1.5"
+              >
+                {options.map((r) => {
+                  const id = `srn-region-${r.id}`
+                  const latency = regionLatencyText(r, lt)
+                  const detail = [
+                    latency,
+                    r.id === best ? t("recommended") : null,
+                  ].filter((part): part is string => Boolean(part))
+                  return (
+                    <label
+                      key={r.id}
+                      htmlFor={id}
+                      className="flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm hover:bg-muted/40"
+                    >
+                      <RadioGroupItem id={id} value={r.id} />
+                      <span className="min-w-0 flex-1 truncate">
+                        {regionName(r, locale)}
+                      </span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {/* Each region's number shows as soon as it is in. */}
+                        {measuring && latency === null ? (
+                          <Loader2
+                            className="size-3.5 animate-spin"
+                            aria-label={t("measuring")}
+                          />
+                        ) : (
+                          detail.join(" · ")
+                        )}
+                      </span>
+                    </label>
+                  )
+                })}
+              </RadioGroup>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {measuring ? t("measuring") : t("empty")}
+              </p>
+            )}
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("dialogLatencyNote")}
             </p>
-          )}
-          <p className="text-xs leading-5 text-muted-foreground">
-            {t("dialogLatencyNote")}
-          </p>
-        </div>
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => onOpenChange(false)}
-          >
-            {td("cancel")}
-          </Button>
-          <Button
-            type="button"
-            disabled={!choice || busy}
-            onClick={() => void confirm()}
-          >
-            {busy ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            ) : null}
-            {t("confirm")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+            >
+              {td("cancel")}
+            </Button>
+            <Button
+              type="button"
+              disabled={!choice || busy}
+              onClick={() => void confirm()}
+            >
+              {busy ? (
+                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              ) : null}
+              {t("confirm")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {tokenConfirm.dialog}
+    </>
   )
 }

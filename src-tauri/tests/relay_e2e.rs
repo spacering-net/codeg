@@ -1194,6 +1194,48 @@ async fn a_paired_device_resumes_after_its_tunnel_drops() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resume_is_recorded_only_once_the_device_sends_a_frame() {
+    use codeg_lib::db::service::relay_service;
+    use sea_orm::ConnectionTrait;
+
+    let relay = start_relay().await;
+    let mut host = Host::start().await;
+    host.add_relay(&relay, "Relay A").await;
+    let device = Device::new("E2E Laptop");
+    let (paired, tunnel) = pair_device(&mut host, &device).await;
+    tunnel.close().await;
+    host.wait_until("the device to go offline", |runtime| {
+        (runtime.status().online_devices == 0).then_some(())
+    })
+    .await;
+
+    // As if it had been away for a while.
+    let db = host.state.db.conn.clone();
+    db.execute_unprepared("UPDATE relay_device SET inactive_hours = 100")
+        .await
+        .expect("age the device");
+    let inactive = |db: sea_orm::DatabaseConnection| async move {
+        relay_service::list_relay_devices(&db)
+            .await
+            .expect("devices")[0]
+            .inactive_hours
+    };
+
+    // The handshake alone (all a replayed msg1 gets) records nothing.
+    let mut tunnel = paired.resume(relay.origin()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(inactive(db.clone()).await, 100);
+
+    // A frame that decrypts does.
+    tunnel.send(Frame::ping(1u64.to_be_bytes())).await;
+    let deadline = Instant::now() + STEP;
+    while inactive(db.clone()).await != 0 {
+        assert!(Instant::now() < deadline, "the resume was never recorded");
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_devices_racing_one_pairing_secret_one_wins_and_the_other_gets_4410() {
     let relay_a = start_relay().await;
     let relay_b = start_relay().await;

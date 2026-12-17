@@ -4751,7 +4751,7 @@
     "listSeparator": ", ",
     "manageOnComputer": {
       "title": "Auf dem Computer verwalten",
-      "embedded": "Du greifst über ein Relay auf diesen Computer zu. Um Zugriffsmethoden ein- oder auszuschalten oder Geräte zu koppeln oder zu entfernen, nutze Codeg auf dem Computer selbst.",
+      "embedded": "Du greifst über ein Relay auf dieses Codeg zu. Um Zugriffsmethoden ein- oder auszuschalten oder Geräte zu koppeln oder zu entfernen, öffne Codeg direkt statt über ein Relay: auf dem Computer, auf dem es läuft, oder per Direktzugriff.",
       "elsewhere": "Dieses Fenster ist mit einem anderen Host verbunden. Verwalte dessen Fernzugriff auf diesem Host."
     },
     "dialogs": {
@@ -4760,7 +4760,8 @@
         "deviceTitle": "Gerät umbenennen",
         "relayTitle": "Relay umbenennen",
         "label": "Name",
-        "save": "Speichern"
+        "save": "Speichern",
+        "description": "Der Name wird nur auf diesem Computer verwendet."
       },
       "removeDevice": {
         "title": "„{name}“ entfernen?",
@@ -4807,7 +4808,8 @@
         "key_rejected": "Zugriffsschlüssel abgelehnt; füge den Relay-Link erneut ein",
         "not_a_relay": "Kein codeg-relay oder eine inkompatible Version",
         "unreachable": "Relay nicht erreichbar; neuer Versuch…",
-        "other": "Verbindungsproblem; neuer Versuch…"
+        "other": "Verbindungsproblem; neuer Versuch…",
+        "identity_unavailable": "Die Relay-Identität dieses Computers kann nicht gelesen werden (Schlüsselbund gesperrt?); neuer Versuch…"
       },
       "own": {
         "problems": {
@@ -4884,6 +4886,35 @@
         "confirm": "Einschalten",
         "hint": "Wähle eine nahe bei dir und deinen Geräten; gekoppelte Geräte folgen beim Wechsel automatisch",
         "refreshHint": "Latenz dieses Computers zu jeder Region neu messen"
+      },
+      "commandError": {
+        "srn_signed_out": "Melde dich zuerst bei SpaceRing an.",
+        "srn_needs_scope": "SpaceRing muss für das Relay erneut autorisiert werden.",
+        "srn_host_removed": "Dieser Computer wurde in der SpaceRing-Konsole entfernt.",
+        "srn_host_limit": "Dein SpaceRing-Tarif hat keinen Platz für einen weiteren Computer.",
+        "srn_host_taken": "Dieser Computer ist bei einem anderen SpaceRing-Konto registriert.",
+        "key_rejected": "Zugriffsschlüssel abgelehnt; füge den Relay-Link erneut ein.",
+        "not_a_relay": "Kein codeg-relay oder eine inkompatible Version.",
+        "unreachable": "Das Relay war nicht erreichbar. Prüfe das Netzwerk und versuche es erneut.",
+        "other": "Das Relay konnte das gerade nicht ausführen. Versuche es erneut.",
+        "srn_region_unknown": "Diese SpaceRing-Region wird nicht mehr angeboten. Wähle eine andere.",
+        "srn_region_retired": "Diese SpaceRing-Region wird eingestellt und kann nicht gewählt werden. Wähle eine andere.",
+        "relay_unavailable": "Der Relay-Zugriff startet noch. Versuche es gleich noch einmal.",
+        "shared_token_required": "Dieser Browser ist als eines der Geräte angemeldet und kann daher nicht ändern, wer sich verbinden darf. Dafür braucht es das Zugriffstoken selbst oder Codeg auf dem Computer, auf dem es läuft.",
+        "not_found": "Das gibt es nicht mehr; es wurde wohl gerade woanders entfernt.",
+        "identity_unavailable": "Die Relay-Identität dieses Computers kann nicht gelesen werden (Schlüsselbund gesperrt?). Entsperre ihn und versuche es erneut."
+      },
+      "enableError": {
+        "srn_signed_out": "SpaceRing-Relay konnte nicht eingeschaltet werden: Melde dich zuerst bei SpaceRing an.",
+        "srn_needs_scope": "SpaceRing-Relay konnte nicht eingeschaltet werden: SpaceRing muss für das Relay erneut autorisiert werden.",
+        "srn_host_removed": "SpaceRing-Relay konnte nicht eingeschaltet werden: Dieser Computer wurde in der SpaceRing-Konsole entfernt.",
+        "srn_host_limit": "SpaceRing-Relay konnte nicht eingeschaltet werden: Dein Tarif hat keinen Platz für einen weiteren Computer.",
+        "srn_host_taken": "SpaceRing-Relay konnte nicht eingeschaltet werden: Dieser Computer ist bei einem anderen SpaceRing-Konto registriert.",
+        "key_rejected": "SpaceRing-Relay konnte nicht eingeschaltet werden: Das Relay hat den Schlüssel dieses Computers abgelehnt.",
+        "not_a_relay": "SpaceRing-Relay konnte nicht eingeschaltet werden: Die Version des Relays ist nicht kompatibel.",
+        "unreachable": "SpaceRing-Relay konnte nicht eingeschaltet werden: SpaceRing ist nicht erreichbar. Prüfe das Netzwerk und versuche es erneut.",
+        "other": "SpaceRing-Relay konnte nicht eingeschaltet werden. Versuche es gleich noch einmal.",
+        "identity_unavailable": "SpaceRing-Relay konnte nicht eingeschaltet werden: Die Relay-Identität dieses Computers kann nicht gelesen werden (Schlüsselbund gesperrt?)."
       }
     },
     "advanced": {
@@ -4969,7 +5000,9 @@
       "viaRelayBadge": "Per QR gekoppelt",
       "pushBadge": "Mitteilungen",
       "menu": "Mehr zu {name}",
-      "removeAllDirect": "Alle Browser mit Direktzugriff entfernen"
+      "removeAllDirect": "Alle Browser mit Direktzugriff entfernen",
+      "loading": "Geräte werden geladen…",
+      "relayUnavailable": "Die per QR gekoppelten Geräte konnten nicht gelesen werden."
     },
     "description": "Nutze das Codeg auf diesem Computer vom Handy oder einem anderen Computer aus.",
     "expand": "Aufklappen",
@@ -5008,7 +5041,9 @@
       },
       "signInAgain": "Erneut anmelden",
       "reauthorize": "Neu autorisieren",
-      "chooseRegion": "Region wählen"
+      "chooseRegion": "Region wählen",
+      "openConsole": "SpaceRing-Konsole öffnen",
+      "clockSkew": "Die Uhr dieses Computers weicht um etwa {minutes} Min. von SpaceRing ab; Koppeln und Anmelden können fehlschlagen. Aktiviere die automatische Uhrzeit in den Systemeinstellungen."
     }
   },
   "RemoteAccess": {
@@ -5079,7 +5114,10 @@
       "addedTitle": "{device} hinzugefügt",
       "addedDescription": "Beim nächsten Mal einfach am Handy öffnen (Tipp: im Browser „Zum Home-Bildschirm“). Entfernen kannst du es jederzeit unter Einstellungen → Fernzugriff → Geräte.",
       "addAnother": "Weiteres hinzufügen",
-      "finish": "Fertig"
+      "finish": "Fertig",
+      "qrPairingLabel": "QR-Code zum Koppeln eines Geräts",
+      "qrAddressLabel": "QR-Code mit der Adresse für den Direktzugriff",
+      "needsAccessToken": "eine Bestätigung mit dem Zugriffstoken ist nötig"
     },
     "approval": {
       "title": "Dieses Gerät hinzufügen?",
@@ -5093,7 +5131,24 @@
       "allow": "Zulassen",
       "decideFailed": "Antwort konnte nicht gesendet werden: {message}",
       "via": "Über {relay}",
-      "matchHint": "Nur bei Übereinstimmung auf „Zulassen“ klicken"
+      "matchHint": "Nur bei Übereinstimmung auf „Zulassen“ klicken",
+      "fullControl": "Dieses Gerät kann diesen Computer dann vollständig steuern. Es später zu entfernen, sperrt nur seinen Zugriff; bereits vorgenommene Änderungen macht das nicht rückgängig.",
+      "answerFailed": "Deine Antwort konnte nicht übermittelt werden. Versuche es erneut."
+    },
+    "srnSignOut": {
+      "title": "Von SpaceRing abmelden?",
+      "description": "Auf diesem Computer ist das SpaceRing-Relay eingeschaltet. Nach dem Abmelden werden über SpaceRing verbundene Geräte getrennt und können sich erst wieder verbinden, wenn du dich erneut anmeldest.",
+      "confirm": "Abmelden",
+      "cancel": "Abbrechen"
+    },
+    "sharedToken": {
+      "title": "Gib das Zugriffstoken ein, um diese Aktion zu bestätigen",
+      "description": "Dieser Browser wurde über den Direktzugriff als Gerät hinzugefügt, und ein Gerät kann den Fernzugriff nicht selbst verwalten. Gib zur Bestätigung das Zugriffstoken dieses Codeg ein. Es wird nur für diese Aktion verwendet und nicht gespeichert.",
+      "label": "Zugriffstoken",
+      "confirm": "Bestätigen",
+      "cancel": "Abbrechen",
+      "wrongToken": "Dieses Zugriffstoken wurde nicht akzeptiert. Prüfe es und versuche es erneut.",
+      "notSharedToken": "Das ist das Token eines Geräts, nicht das Zugriffstoken dieses Codeg."
     }
   },
   "DirectoryBrowser": {
@@ -6158,7 +6213,9 @@
     "networkError": "der Push-Dienst war nicht erreichbar",
     "lastFailure": "Letzter Push fehlgeschlagen: {time} · {reason}",
     "expired": "Das Abonnement ist abgelaufen. Schalte Push erneut ein.",
-    "limitations": "iOS benötigt Version 16.4 oder neuer, und diese Seite muss zuerst zum Home-Bildschirm hinzugefügt werden. Chrome empfängt Push über FCM, das der Computer erreichen können muss; in Netzwerken in Festlandchina klappt das meist nicht."
+    "limitations": "iOS benötigt Version 16.4 oder neuer, und diese Seite muss zuerst zum Home-Bildschirm hinzugefügt werden. Chrome empfängt Push über FCM, das der Computer erreichen können muss; in Netzwerken in Festlandchina klappt das meist nicht.",
+    "homeScreenRequired": "Auf iPhone und iPad funktioniert Push erst, wenn diese Seite auf dem Home-Bildschirm liegt: Tippe auf „Teilen“, wähle „Zum Home-Bildschirm“ und öffne Codeg von dort (iOS 16.4 oder neuer).",
+    "unsupported": "Dieser Browser kann keine Push-Benachrichtigungen empfangen."
   },
   "LiveFeedback": {
     "placeholder": "Sende {agent} eine Notiz, während er arbeitet…",
@@ -14092,7 +14149,7 @@
       },
       "encrypted": {
         "title": "Ende-zu-Ende-verschlüsselt",
-        "text": "Das Relay leitet nur Chiffretext weiter und sieht weder deinen Code noch deine Unterhaltungen"
+        "text": "Die Verbindung ist Ende-zu-Ende-verschlüsselt; das Relay leitet nur Chiffretext weiter"
       },
       "regions": {
         "title": "Mehrere Regionen",
@@ -14111,7 +14168,7 @@
     },
     "manageOnComputer": {
       "title": "Verwalte das SpaceRing-Konto auf dem Computer",
-      "text": "An- und Abmelden bei SpaceRing geht nur auf dem Computer, auf dem dieses Codeg läuft – nicht über ein Relay oder ein Remote-Fenster."
+      "text": "An- und Abmelden bei SpaceRing geht nur in direkt geöffnetem Codeg (auf dem Computer, auf dem es läuft, oder per Direktzugriff) – nicht über ein Relay oder ein Remote-Fenster."
     }
   },
   "SrnCallback": {
@@ -14122,7 +14179,8 @@
     "declined": "Die Anmeldung wurde abgelehnt.",
     "invalid": "Dieser Anmeldelink ist unvollständig oder wurde bereits verwendet. Beginne in den Einstellungen von vorn.",
     "failed": "Die Anmeldung konnte nicht abgeschlossen werden.",
-    "backToSettings": "Zurück zu den Einstellungen"
+    "backToSettings": "Zurück zu den Einstellungen",
+    "needsAccessToken": "Um die Anmeldung in diesem Browser abzuschließen, ist das Zugriffstoken dieses Codeg nötig. Starte die Anmeldung in den Einstellungen erneut."
   },
   "UsageLimits": {
     "tabLimits": "Limits",

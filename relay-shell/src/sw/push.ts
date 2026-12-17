@@ -1,14 +1,23 @@
 /**
  * Push notifications in the service worker: reading a push, wording it in
- * the device's language, and deciding what a click on it does.
+ * the device's language, deciding what a click on it does, and what happens
+ * when the browser replaces the subscription.
  *
- * Pure apart from `handleNotificationClick`, whose effects are injected, so
- * `src/sw.ts` only wires browser objects in.
+ * Pure apart from `handleNotificationClick` and `handleSubscriptionChange`,
+ * whose effects are injected, so `src/sw.ts` only wires browser objects in
+ * (`onPushSubscriptionChange` wires its own).
  */
 import { pickLocale } from "../i18n/index.ts"
+import {
+  PUSH_RESYNC_CHANNEL,
+  PUSH_RESYNC_MESSAGE,
+  markPushResync,
+} from "../store/push-resync.ts"
 import type { Owner } from "./owner.ts"
 import { SWITCHED_PATH, type SwOpenConversationMessage } from "./protocol.ts"
 import { PUSH_TEXTS, type PushTexts } from "./push-text.ts"
+
+declare const self: ServiceWorkerGlobalScope
 
 export const PUSH_PAYLOAD_VERSION = 1
 
@@ -102,6 +111,8 @@ export interface BuiltNotification {
     body: string
     icon: string
     tag?: string
+    /** Alert again although a notification with this `tag` is shown. */
+    renotify?: boolean
     data: PushNotificationData
   }
 }
@@ -138,7 +149,10 @@ function eventBody(texts: PushTexts, payload: PushPayload): string {
  * speaks. The conversation's title is the notification's title when the
  * push carries one; without it (content hidden, or a test) the title is the
  * app's name. Notifications of one kind and conversation replace each other
- * (`tag`), so a conversation never piles up copies of the same news.
+ * (`tag`), so a conversation never piles up copies of the same news, but
+ * each one alerts again (`renotify`): it is a new event (another request
+ * for permission, another finished turn), and replaced silently it would go
+ * unnoticed.
  */
 export function buildNotification(
   payload: PushPayload | null,
@@ -163,6 +177,8 @@ export function buildNotification(
       body: eventBody(texts, payload),
       icon: NOTIFICATION_ICON,
       tag: payload.kind + (payload.conversationId ?? ""),
+      // Only together with `tag`: browsers reject `renotify` without one.
+      renotify: true,
       data: {
         hostId: payload.hostId,
         conversationId: payload.conversationId,
@@ -338,4 +354,99 @@ export async function handleNotificationClick(
   } catch {
     // Nothing more a click can do.
   }
+}
+
+// ---------------------------------------------------------------------------
+// Subscription change
+
+/**
+ * The parts of a `pushsubscriptionchange` event read here (not every
+ * TypeScript lib declares the event).
+ */
+export interface SubscriptionChange {
+  oldSubscription: {
+    options: { applicationServerKey: ArrayBuffer | null }
+  } | null
+  newSubscription: unknown
+}
+
+export interface SubscriptionChangeDeps {
+  /** Subscribes this worker's registration again under `key`. */
+  subscribe(key: ArrayBuffer): Promise<unknown>
+  /** Records that the computer must be told (`store/push-resync.ts`). */
+  mark(): Promise<void>
+  /** Tells open Shell pages to tell the computer now. */
+  announce(): void
+}
+
+/**
+ * The browser replaced or dropped this origin's push subscription (the push
+ * service rotated it, or it expired). The computer still sends to the old
+ * endpoint and would mark it expired at the first push.
+ *
+ * Without a new subscription one is made under the old one's key. Telling
+ * the computer is not possible from here: it is reached only through a
+ * Shell page's tunnel, and the worker may well be running with no page
+ * open. So the change is recorded, and the Shell page reports this
+ * browser's current subscription to the computer the next time its tunnel
+ * is ready (`page/push-resync.ts`), at once if a page is open now. A
+ * subscription the worker could not make is made there, with the key the
+ * computer gives. Never rejects.
+ */
+export async function handleSubscriptionChange(
+  change: SubscriptionChange,
+  deps: SubscriptionChangeDeps
+): Promise<void> {
+  if ((change.newSubscription ?? null) === null) {
+    const key = change.oldSubscription?.options.applicationServerKey ?? null
+    if (key) {
+      try {
+        await deps.subscribe(key)
+      } catch {
+        // The page subscribes with the key the computer gives.
+      }
+    }
+  }
+  try {
+    await deps.mark()
+  } catch {
+    // Not recorded: the computer finds the old endpoint expired at the next
+    // push and the App offers to turn push on again.
+    return
+  }
+  try {
+    deps.announce()
+  } catch {
+    // No page hears it now; the next one that connects reports it.
+  }
+}
+
+/**
+ * The worker's `pushsubscriptionchange` listener (registered in `src/sw.ts`):
+ * `handleSubscriptionChange` with this worker's registration and storage,
+ * kept alive by `waitUntil`.
+ */
+export function onPushSubscriptionChange(event: Event): void {
+  const e = event as ExtendableEvent & Partial<SubscriptionChange>
+  const done = handleSubscriptionChange(
+    {
+      oldSubscription: e.oldSubscription ?? null,
+      newSubscription: e.newSubscription ?? null,
+    },
+    {
+      subscribe: (key) =>
+        self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: key,
+        }),
+      mark: markPushResync,
+      announce: () => {
+        if (typeof BroadcastChannel === "undefined") return
+        const channel = new BroadcastChannel(PUSH_RESYNC_CHANNEL)
+        channel.postMessage(PUSH_RESYNC_MESSAGE)
+        channel.close()
+      },
+    }
+  )
+  e.waitUntil(done)
 }

@@ -2,9 +2,12 @@
 //! desktop's web service. A request that came in through a relay never gets
 //! here (`web::relay_guard` answers 403 first): only the person at this
 //! computer, or a direct-access client holding its token, manages who may
-//! come in through a relay.
+//! come in through a relay. A direct-access device (`cdt_`) may look at the
+//! relays and paired devices, rename or remove them, but not change who may
+//! come in (`web::auth::refuse_device`): that would keep it a way in after
+//! its own removal.
 
-use axum::Json;
+use axum::{Extension, Json};
 use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
@@ -13,6 +16,7 @@ use crate::relay::dto::{
     RelayApprovalRequest, RelayDevice, RelayLinkStatus, RelayPairing, RelayStatus,
 };
 use crate::relay::require_runtime;
+use crate::web::auth::{refuse_device, AuthKind};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,16 +85,20 @@ pub async fn relay_get_status() -> Result<Json<RelayStatus>, AppCommandError> {
 }
 
 pub async fn relay_set_srn_enabled(
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<EnabledParams>,
 ) -> Result<Json<RelayStatus>, AppCommandError> {
+    refuse_device(&auth)?;
     commands::relay_set_srn_enabled_core(&*require_runtime()?, params.enabled)
         .await
         .map(Json)
 }
 
 pub async fn relay_set_srn_region(
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<SrnRegionParams>,
 ) -> Result<Json<RelayStatus>, AppCommandError> {
+    refuse_device(&auth)?;
     commands::relay_set_srn_region_core(&*require_runtime()?, &params.region_id)
         .await
         .map(Json)
@@ -109,16 +117,20 @@ pub async fn relay_measure_srn_regions() -> Result<Json<RelayStatus>, AppCommand
 }
 
 pub async fn relay_add_own(
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<AddOwnParams>,
 ) -> Result<Json<RelayLinkStatus>, AppCommandError> {
+    refuse_device(&auth)?;
     commands::relay_add_own_core(&*require_runtime()?, &params.link, params.name)
         .await
         .map(Json)
 }
 
 pub async fn relay_update_own(
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<UpdateOwnParams>,
 ) -> Result<Json<RelayLinkStatus>, AppCommandError> {
+    refuse_device(&auth)?;
     commands::relay_update_own_core(&*require_runtime()?, &params.id, params.name, params.enabled)
         .await
         .map(Json)
@@ -133,8 +145,10 @@ pub async fn relay_remove_own(
 }
 
 pub async fn relay_start_pairing(
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<PairingHolderParams>,
 ) -> Result<Json<RelayPairing>, AppCommandError> {
+    refuse_device(&auth)?;
     commands::relay_start_pairing_core(&*require_runtime()?, &params.holder).map(Json)
 }
 
@@ -174,12 +188,17 @@ pub async fn relay_list_approvals() -> Result<Json<Vec<RelayApprovalRequest>>, A
 }
 
 pub async fn relay_decide_approval(
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<DecideApprovalParams>,
 ) -> Result<Json<()>, AppCommandError> {
+    refuse_device(&auth)?;
     commands::relay_decide_approval_core(&*require_runtime()?, &params.id, params.allow).map(Json)
 }
 
-pub async fn relay_reset_identity() -> Result<Json<RelayStatus>, AppCommandError> {
+pub async fn relay_reset_identity(
+    auth: Option<Extension<AuthKind>>,
+) -> Result<Json<RelayStatus>, AppCommandError> {
+    refuse_device(&auth)?;
     commands::relay_reset_identity_core(&*require_runtime()?)
         .await
         .map(Json)

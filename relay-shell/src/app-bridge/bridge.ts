@@ -5,11 +5,30 @@
  * tunnel. Everything else the App does is plain HTTP through the worker.
  * The Shell uses the same port to ask the App to open a conversation
  * (`{type: "open-conversation", conversationId}`, after a click on a push
- * notification).
+ * notification) and to tell it the tunnel is back (`{type: "tunnel-ready"}`,
+ * see `announceTunnelReady`).
+ *
+ * Long HTTP calls (`http`): browsers stop a service worker whose fetch event
+ * stays unsettled for about 5 minutes (Chromium's per-event timeout,
+ * Firefox's extended idle timeout), taking every exchange it carries with
+ * it, and the App has calls that legitimately run for 10–30 minutes. Such a
+ * call is sent over the port instead: the bridge sends it through the tunnel
+ * from this page, which no browser limits that way, and answers with the
+ * whole response (JSON documents, bounded by `HTTP_MAX_RESPONSE`). The
+ * request has no deadline here: the App's own timeout cancels it
+ * (`http-cancel`), which resets the tunnel stream so the Host stops too.
+ *
+ * The Shell ships with the relay and the App with the Host, so either may be
+ * newer. The hello-ack lists what this Shell understands beyond contract
+ * version 1 (`features`); an App uses `http` only when it is listed, and an
+ * App that knows nothing of it ignores both the list and `tunnel-ready`.
  */
-import { SHELL_UPLOAD_MAX_FILE } from "../proto/wire.ts"
+import { SHELL_UPLOAD_MAX_FILE, SW_MAX_REQUEST_BODY } from "../proto/wire.ts"
+import { isForwardableStatus, setHeaderPair } from "../sw/body.ts"
 import { isObjectWithType, type PortLike } from "../sw/protocol.ts"
 import type {
+  TunnelRequest,
+  TunnelResponse,
   TunnelSocket,
   UploadRequest,
   UploadResult,
@@ -20,11 +39,24 @@ export const APP_FRAME_NAME = "codeg-relay-app/1"
 
 const CONTRACT_VERSION = 1
 
+/**
+ * Optional capabilities announced in the hello-ack:
+ * - `http`: the App may send HTTP requests over the port (`http`,
+ *   `http-cancel` → `http-done` / `http-error`).
+ * - `tunnel-ready`: the Shell posts `{type: "tunnel-ready"}` whenever its
+ *   tunnel is (again) ready, so the App reconnects its sockets at once.
+ */
+export const SHELL_FEATURES: readonly string[] = ["http", "tunnel-ready"]
+
+/** Largest response body an `http` request is answered with. */
+export const HTTP_MAX_RESPONSE = 64 * 1024 * 1024
+
 export interface BridgeTunnel {
   readonly hostVersion: string
   readonly hostName: string
   openWebSocket(path: string, query: string, protocols: string[]): TunnelSocket
   upload(req: UploadRequest): Promise<UploadResult>
+  fetch(req: TunnelRequest): Promise<TunnelResponse>
 }
 
 /** The parts of a window `MessageEvent` the bridge looks at. */
@@ -49,6 +81,77 @@ export interface BridgeOptions {
 }
 
 type UploadErrorCode = "too_large" | "tunnel" | "aborted"
+type HttpErrorCode = "too_large" | "tunnel"
+
+const HTTP_METHOD = /^[A-Za-z]{1,16}$/
+
+/** The whole response of an `http` request. */
+interface HttpResult {
+  status: number
+  headers: [string, string][]
+  body: ArrayBuffer | null
+}
+
+class HttpFailure extends Error {
+  readonly code: HttpErrorCode
+
+  constructor(code: HttpErrorCode, message: string) {
+    super(message)
+    this.name = "HttpFailure"
+    this.code = code
+  }
+}
+
+function singleChunk(bytes: ArrayBuffer): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(bytes))
+      controller.close()
+    },
+  })
+}
+
+/** Reads a response body to its end, refusing more than `limit` bytes. */
+async function readAll(
+  body: ReadableStream<Uint8Array>,
+  limit: number
+): Promise<ArrayBuffer> {
+  const reader = body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > limit) {
+      reader.cancel().catch(() => undefined)
+      throw new HttpFailure("tunnel", "The response is too large")
+    }
+    chunks.push(value)
+  }
+  const out = new ArrayBuffer(total)
+  const view = new Uint8Array(out)
+  let offset = 0
+  for (const chunk of chunks) {
+    view.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+async function fetchWhole(
+  tunnel: BridgeTunnel,
+  request: TunnelRequest,
+  limit: number
+): Promise<HttpResult> {
+  const response = await tunnel.fetch(request)
+  if (!isForwardableStatus(response.status)) {
+    response.body?.cancel().catch(() => undefined)
+    throw new HttpFailure("tunnel", "Malformed response from the computer")
+  }
+  const body = response.body ? await readAll(response.body, limit) : null
+  return { status: response.status, headers: response.headers, body }
+}
 
 function uploadErrorCode(err: unknown): UploadErrorCode {
   if (typeof err !== "object" || err === null) return "tunnel"
@@ -123,6 +226,7 @@ class PortSession {
   private readonly options: BridgeOptions
   private readonly sockets = new Map<string, SocketEntry>()
   private readonly uploads = new Map<string, AbortController>()
+  private readonly requests = new Map<string, AbortController>()
   private disposed = false
 
   constructor(port: PortLike, options: BridgeOptions) {
@@ -159,6 +263,12 @@ class PortSession {
         return
       case "upload-cancel":
         this.uploadCancel(id)
+        return
+      case "http":
+        this.http(id, data)
+        return
+      case "http-cancel":
+        this.httpCancel(id)
         return
       default:
         return
@@ -345,6 +455,92 @@ class PortSession {
     controller.abort()
   }
 
+  private http(id: string, data: Record<string, unknown>): void {
+    if (this.requests.has(id)) return
+    const fail = (code: HttpErrorCode, message: string) =>
+      this.post({ type: "http-error", id, code, message })
+    const { method, path, query, headers, body } = data
+    if (
+      typeof method !== "string" ||
+      !HTTP_METHOD.test(method) ||
+      typeof path !== "string" ||
+      !path.startsWith("/") ||
+      typeof query !== "string" ||
+      !isPairList(headers) ||
+      (body !== null && body !== undefined && !isArrayBuffer(body))
+    ) {
+      fail("tunnel", "Malformed request")
+      return
+    }
+    const bytes = isArrayBuffer(body) && body.byteLength > 0 ? body : null
+    // The same bound as a request through the worker.
+    if (bytes && bytes.byteLength > SW_MAX_REQUEST_BODY) {
+      fail("too_large", "The request body is larger than the relay allows")
+      return
+    }
+    const tunnel = this.options.tunnel()
+    if (!tunnel) {
+      fail("tunnel", "Not connected")
+      return
+    }
+    const controller = new AbortController()
+    this.requests.set(id, controller)
+    const current = () => this.requests.get(id) === controller
+    let pairs = headers.filter(([name]) => name.toLowerCase() !== "host")
+    pairs = bytes
+      ? setHeaderPair(pairs, "content-length", String(bytes.byteLength))
+      : pairs.filter(([name]) => name.toLowerCase() !== "content-length")
+    const result = fetchWhole(
+      tunnel,
+      {
+        method: method.toUpperCase(),
+        path,
+        query: query.replace(/^\?/, ""),
+        headers: pairs,
+        body: bytes ? singleChunk(bytes) : null,
+        signal: controller.signal,
+      },
+      HTTP_MAX_RESPONSE
+    )
+    result.then(
+      (res) => {
+        if (!current()) return
+        this.requests.delete(id)
+        this.post(
+          {
+            type: "http-done",
+            id,
+            status: res.status,
+            headers: res.headers,
+            body: res.body,
+          },
+          res.body ? [res.body] : []
+        )
+      },
+      (err: unknown) => {
+        if (!current()) return
+        this.requests.delete(id)
+        fail(
+          err instanceof HttpFailure ? err.code : "tunnel",
+          errorMessage(err)
+        )
+      }
+    )
+  }
+
+  private httpCancel(id: string): void {
+    const controller = this.requests.get(id)
+    if (!controller) return
+    // The App settled the request itself when it gave up.
+    this.requests.delete(id)
+    controller.abort()
+  }
+
+  /** Tells the App the tunnel is (again) ready. */
+  tunnelReady(): void {
+    this.post({ type: "tunnel-ready" })
+  }
+
   /** Asks the App to open one of its conversations. */
   openConversation(conversationId: number): void {
     this.post({ type: "open-conversation", conversationId })
@@ -381,6 +577,16 @@ class PortSession {
         message: "The connection to the computer was lost",
       })
     }
+    for (const [id, controller] of [...this.requests]) {
+      this.requests.delete(id)
+      controller.abort()
+      this.post({
+        type: "http-error",
+        id,
+        code: "tunnel",
+        message: "The connection to the computer was lost",
+      })
+    }
   }
 
   /** The App document went away (reload, new frame): drop everything. */
@@ -397,6 +603,8 @@ class PortSession {
     this.sockets.clear()
     for (const controller of this.uploads.values()) controller.abort()
     this.uploads.clear()
+    for (const controller of this.requests.values()) controller.abort()
+    this.requests.clear()
     this.disposed = true
     this.port.onmessage = null
     ;(this.port as { close?: () => void }).close?.()
@@ -408,6 +616,20 @@ interface OpenRequest {
   conversationId: number
 }
 
+/** The bridge `announceTunnelReady` speaks through (the newest one). */
+let activeBridge: AppBridge | null = null
+
+/**
+ * Tells the App in the frame that the tunnel is (again) ready, so it
+ * reconnects its WebSockets now rather than at the end of its backoff (up to
+ * 32 s). Called on every tunnel ready, the first included; a no-op while no
+ * App document holds a port (a frame created on this ready has not said
+ * hello yet, and connects by itself).
+ */
+export function announceTunnelReady(): void {
+  activeBridge?.announceTunnelReady()
+}
+
 export class AppBridge {
   private readonly options: BridgeOptions
   private session: PortSession | null = null
@@ -416,6 +638,8 @@ export class AppBridge {
 
   constructor(options: BridgeOptions) {
     this.options = options
+    // One Shell page has one bridge; the newest wins (tests make several).
+    activeBridge = this
   }
 
   /**
@@ -445,6 +669,7 @@ export class AppBridge {
         v: CONTRACT_VERSION,
         hostVersion: info.hostVersion,
         hostName: info.hostName,
+        features: [...SHELL_FEATURES],
       })
     } catch {
       // The frame went away meanwhile.
@@ -486,6 +711,11 @@ export class AppBridge {
     this.pendingOpen = null
     if (request.hostId !== connected) return
     session.openConversation(request.conversationId)
+  }
+
+  /** See the module-level `announceTunnelReady`. */
+  announceTunnelReady(): void {
+    this.session?.tunnelReady()
   }
 
   /** Reports the tunnel's loss to the App (see `PortSession.tunnelLost`). */

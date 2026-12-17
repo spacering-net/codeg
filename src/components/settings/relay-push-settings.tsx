@@ -41,6 +41,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { toErrorMessage } from "@/lib/app-error"
+import { isRelayEmbedded } from "@/lib/relay/embedded"
 import {
   getPushStatus,
   sendTestPush,
@@ -59,6 +60,29 @@ import {
   enablePush,
   pushSupported,
 } from "@/lib/relay/push-subscription"
+
+/** iPhone and iPad (iPadOS says it is a Mac, one with a touch screen). */
+function isAppleMobile(): boolean {
+  if (typeof navigator === "undefined") return false
+  return (
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  )
+}
+
+/**
+ * What the section can offer here: the switch, where push works; inside the
+ * relay Shell without the Push API, why not — on iOS that means the page is
+ * not on the Home Screen yet (Safari gives push only to a web app added
+ * there), which the person can fix; nothing outside the Shell.
+ */
+type PushAvailability = "supported" | "homeScreen" | "unsupported" | "none"
+
+function pushAvailability(): PushAvailability {
+  if (pushSupported()) return "supported"
+  if (typeof window === "undefined" || !isRelayEmbedded()) return "none"
+  return isAppleMobile() ? "homeScreen" : "unsupported"
+}
 
 const SETUP_ERROR_KEYS = {
   permission_denied: "permissionDenied",
@@ -98,7 +122,8 @@ export function RelayPushSettingsSection() {
 
   // Decided after mount: the static export renders without a browser, and
   // whether this frame sits in a Shell with the Push API is only known there.
-  const [supported, setSupported] = useState(false)
+  const [availability, setAvailability] = useState<PushAvailability>("none")
+  const supported = availability === "supported"
   const [status, setStatus] = useState<PushStatus | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
@@ -110,7 +135,7 @@ export function RelayPushSettingsSection() {
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only read after mount, keeps the static export hydration-safe
-    setSupported(pushSupported())
+    setAvailability(pushAvailability())
   }, [])
 
   useEffect(() => {
@@ -223,7 +248,22 @@ export function RelayPushSettingsSection() {
     }
   }, [failureReason])
 
-  if (!supported) return null
+  if (availability === "none") return null
+  if (!supported) {
+    return (
+      <SettingsSection
+        icon={Smartphone}
+        title={t("title")}
+        description={t("description")}
+      >
+        <SettingNote icon={Info}>
+          {availability === "homeScreen"
+            ? t("homeScreenRequired")
+            : t("unsupported")}
+        </SettingNote>
+      </SettingsSection>
+    )
+  }
 
   const on = pushOn(status)
   const events = pushEvents(status)

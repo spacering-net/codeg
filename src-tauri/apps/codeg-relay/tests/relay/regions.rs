@@ -87,10 +87,10 @@ fn catalog(rev: u64) -> String {
                 "name": "Mainland China",
                 "names": {"zh-CN": "中国大陆"},
                 "api": "https://cn.spacering.net",
-                "shellDomain": "cn.relay.spacering.net",
+                "shellDomain": "cn.relay.codeg.app",
                 "nodes": [
-                    {"id": "cn-1", "url": "https://cn-1.relay.spacering.net"},
-                    {"id": "cn-2", "url": "https://cn-2.relay.spacering.net", "weight": 2}
+                    {"id": "cn-1", "url": "https://cn-1.relay.codeg.app"},
+                    {"id": "cn-2", "url": "https://cn-2.relay.codeg.app", "weight": 2}
                 ]
             },
             {
@@ -98,8 +98,8 @@ fn catalog(rev: u64) -> String {
                 "name": "Japan",
                 "names": {"zh-CN": "日本"},
                 "api": "https://spacering.net",
-                "shellDomain": "jp.relay.spacering.net",
-                "nodes": [{"id": "jp-1", "url": "https://jp-1.relay.spacering.net"}]
+                "shellDomain": "jp.relay.codeg.app",
+                "nodes": [{"id": "jp-1", "url": "https://jp-1.relay.codeg.app"}]
             }
         ]
     })
@@ -210,12 +210,7 @@ async fn nothing_valid_ever_fetched_is_not_found() {
     assert_eq!(cache.as_deref(), Some("no-store"));
 
     // Nothing listens here.
-    let unused = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let url = format!("http://{}/regions", unused.local_addr().expect("addr"));
-    drop(unused);
-    let relay = start(regions_config(url)).await;
+    let relay = start(regions_config(dead_url().await)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(get_regions(&relay).await.0, StatusCode::NOT_FOUND);
 }
@@ -227,4 +222,66 @@ async fn the_catalog_url_must_be_https_or_loopback() {
     ))
     .await;
     assert!(matches!(result, Err(RelayError::RegionsUrl(_))));
+}
+
+/// An address nothing listens on.
+async fn dead_url() -> String {
+    let unused = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/regions", unused.local_addr().expect("addr"));
+    drop(unused);
+    url
+}
+
+/// Waits until `<dir>/regions.json` holds `body`.
+async fn wait_stored(dir: &std::path::Path, body: &str) {
+    let path = dir.join("regions.json");
+    let deadline = tokio::time::Instant::now() + STEP;
+    while std::fs::read_to_string(&path).ok().as_deref() != Some(body) {
+        assert!(tokio::time::Instant::now() < deadline, "never stored");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_last_good_catalog_survives_a_restart_while_the_source_is_down() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let served = catalog(7);
+    let server = catalog_server(StatusCode::OK, served.clone()).await;
+    let mut config = regions_config(server.url());
+    config.data_dir = Some(dir.path().to_owned());
+    let relay = start(config).await;
+    assert_eq!(wait_served(&relay).await, served);
+    wait_stored(dir.path(), &served).await;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(dir.path().join("regions.json"))
+            .expect("stored")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    relay.shutdown().await.expect("shutdown");
+
+    // Restarted with SpaceRing unreachable: served from the stored copy at
+    // once, before any fetch could have succeeded.
+    let mut config = regions_config(dead_url().await);
+    config.data_dir = Some(dir.path().to_owned());
+    let relay = start(config).await;
+    let (status, cache, _, body) = get_regions(&relay).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cache.as_deref(), Some("no-store"));
+    assert_eq!(body, served);
+}
+
+#[tokio::test]
+async fn a_stored_catalog_that_breaks_the_rules_is_ignored() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("regions.json"), invalid_catalog()).expect("write");
+    let mut config = regions_config(dead_url().await);
+    config.data_dir = Some(dir.path().to_owned());
+    let relay = start(config).await;
+    assert_eq!(get_regions(&relay).await.0, StatusCode::NOT_FOUND);
 }

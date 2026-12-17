@@ -395,12 +395,14 @@ impl SrnRegions {
 
 /// The rules a config is checked against: SpaceRing's production rules, or
 /// — only in a debug build with `CODEG_SRN_RELAY_SUFFIX` set, as for the
-/// relay token's own rule — that suffix, the build's SpaceRing origin as the
-/// main site, and plain HTTP to loopback allowed.
+/// relay token's own rule — that suffix for the nodes and `shellDomain`
+/// (the regional APIs stay under SpaceRing's API domain), the build's
+/// SpaceRing origin as the main site, and plain HTTP to loopback allowed.
 pub fn configured_rules() -> RegionRules {
     match relay_suffix_override() {
-        Some(suffix) => RegionRules {
-            suffix,
+        Some(relay_suffix) => RegionRules {
+            relay_suffix,
+            api_suffix: codeg_relay_proto::SRN_API_HOST_SUFFIX.to_string(),
             main_api: origin::current().as_str().to_string(),
             allow_loopback_http: true,
         },
@@ -649,8 +651,8 @@ mod tests {
                     "id": id,
                     "name": id.to_uppercase(),
                     "api": api,
-                    "shellDomain": format!("{id}.relay.spacering.net"),
-                    "nodes": [{ "id": format!("{id}-1"), "url": format!("https://{id}-1.relay.spacering.net") }],
+                    "shellDomain": format!("{id}.relay.codeg.app"),
+                    "nodes": [{ "id": format!("{id}-1"), "url": format!("https://{id}-1.relay.codeg.app") }],
                 })
             })
             .collect();
@@ -671,12 +673,9 @@ mod tests {
         assert!(config.rev >= 1);
         let kr = config.region("kr").expect("the kr region");
         assert_eq!(kr.api, MAIN);
-        assert_eq!(kr.shell_domain, "kr.relay.spacering.net");
-        assert_eq!(kr.nodes[0].url, "https://kr-1.relay.spacering.net");
-        assert_eq!(
-            config.parent_domain().as_deref(),
-            Some("relay.spacering.net")
-        );
+        assert_eq!(kr.shell_domain, "kr.relay.codeg.app");
+        assert_eq!(kr.nodes[0].url, "https://kr-1.relay.codeg.app");
+        assert_eq!(config.parent_domain().as_deref(), Some("relay.codeg.app"));
         codeg_relay_proto::validate_regions(&config, &RegionRules::production()).unwrap();
     }
 
@@ -844,7 +843,7 @@ mod tests {
         // Kept above the built-in config, so these regions are in effect.
         let rev = builtin_config().rev + 1;
         let backend = Arc::new(FakeRegionsBackend::with_cache(&config_json(rev, &list)));
-        let url = |id: &str| format!("https://{id}.relay.spacering.net/v1/ping");
+        let url = |id: &str| format!("https://{id}.relay.codeg.app/v1/ping");
         let ms = |ms: u64| Some(Duration::from_millis(ms));
         backend.push_pings(&url("aa"), &[ms(80), ms(50)]);
         backend.push_pings(&url("bb"), &[None, ms(30)]);

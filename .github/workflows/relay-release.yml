@@ -91,8 +91,36 @@ jobs:
             exit 1
           fi
 
+  shell:
+    name: Relay Shell bundle
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Relay Shell bundle matches its source
+        # The binary embeds the committed `apps/codeg-relay/shell/`
+        # (`include_dir!`); a release must not ship a Shell older than its
+        # source.
+        run: pnpm relay:shell:check
+
   build:
-    needs: meta
+    needs:
+      - meta
+      - shell
     name: Binary ${{ matrix.name }}
     runs-on: ubuntu-22.04
     strategy:
@@ -154,12 +182,19 @@ jobs:
             sleep 1
           done
           info="$(curl -fsS http://127.0.0.1:18080/v1 || true)"
+          # The image's health check is the binary itself.
+          health=0
+          "$bin" healthcheck --url http://127.0.0.1:18080/healthz || health=$?
+          # /metrics only exists on --metrics-listen.
+          metrics="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/metrics || true)"
           kill -TERM "$pid" || true
           wait "$pid" || true
           cat "$RUNNER_TEMP/relay.log"
           if [ -z "$ok" ]; then echo "FATAL: the relay did not answer /healthz"; exit 1; fi
           echo "/v1: ${info}"
           jq -e --arg v "$VERSION" '.protocol == 1 and .version == $v and .auth == "access-key"' <<< "$info"
+          if [ "$health" != 0 ]; then echo "FATAL: codeg-relay healthcheck exited ${health}"; exit 1; fi
+          if [ "$metrics" != 404 ]; then echo "FATAL: public /metrics answered ${metrics}"; exit 1; fi
           # First start: the link with the new access key, printed once, and
           # the key's hash stored owner-only.
           grep -F 'https://relay.example.com/#key=crk_' "$RUNNER_TEMP/relay.log"
@@ -252,12 +287,16 @@ jobs:
               if info="$(curl -fsS http://127.0.0.1:18080/v1)"; then ok=1; break; fi
               sleep 2
             done
+            # The image's HEALTHCHECK command works inside the container.
+            health=0
+            docker exec "$name" codeg-relay healthcheck || health=$?
             logs="$(docker logs "$name" 2>&1 || true)"
             docker rm -f "$name" > /dev/null
             echo "$logs"
             if [ -z "$ok" ]; then echo "FATAL: the ${arch} image did not answer /v1"; exit 1; fi
             echo "${arch} /v1: ${info}"
             jq -e --arg v "$VERSION" '.protocol == 1 and .version == $v' <<< "$info"
+            if [ "$health" != 0 ]; then echo "FATAL: healthcheck in the ${arch} image exited ${health}"; exit 1; fi
             grep -F 'https://relay.example.com/#key=crk_' <<< "$logs"
           done
 

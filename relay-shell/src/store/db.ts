@@ -1,13 +1,15 @@
 /**
- * Small key-value layer over one IndexedDB database. The Shell page keeps its
- * pairing (the Host record and the device's Noise key) here; values are
- * stored with the structured-clone algorithm, which is what lets a
- * non-extractable `CryptoKey` survive a reload without its private bytes
- * ever being visible to script.
+ * Small key-value layer over one IndexedDB database, shared by the Shell
+ * page and its service worker. The page keeps its pairing here: the Host
+ * record with its device token, and the device's Noise private key as raw
+ * bytes (`store/devices.ts`). Both are readable by any script running on
+ * this origin, like a direct-access token kept by a browser; nothing else
+ * the Shell has is more secret.
  *
  * When IndexedDB is missing (Node tests) or cannot be opened (some private
  * browsing modes) an in-memory backend takes over, so pairing still works for
- * the lifetime of the page; `isStoragePersistent()` tells the UI.
+ * the lifetime of the page; `isStoragePersistent()` tells the UI, which
+ * warns that a reload loses the pairing.
  */
 
 export const DB_NAME = "codeg-relay"

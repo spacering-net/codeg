@@ -24,10 +24,12 @@ import {
 import { isRemoteDesktopWindow } from "@/lib/platform"
 import { isRelayEmbedded } from "@/lib/relay/embedded"
 import { isDesktop } from "@/lib/transport"
+import type { CallOptions } from "@/lib/transport/types"
 import type { AppCommandError } from "@/lib/types"
 import { openInNewTab } from "./navigate"
-import { asSrnAccountState } from "./source"
+import { asSrnAccountState, desktopSrnAccount } from "./source"
 import type { SrnAccountState } from "./types"
+import { webSrnAccount } from "./web-source"
 
 export type InstanceSignInWay = "desktop" | "browser" | "elsewhere"
 
@@ -70,9 +72,13 @@ function isWebAddress(url: string): boolean {
  *
  * Answers the account (desktop: `pending`), or `null` on the web, where the
  * account changes when the page SpaceRing sends the browser to completes the
- * sign-in (the `srn://account-changed` event says so).
+ * sign-in (the `srn://account-changed` event says so). `options` are the
+ * server call's (a typed access token confirming it, see
+ * `shared-token-confirm.tsx`).
  */
-export async function startInstanceSignIn(): Promise<SrnAccountState | null> {
+export async function startInstanceSignIn(
+  options?: CallOptions
+): Promise<SrnAccountState | null> {
   const way = instanceSignInWay()
   if (way === "desktop") {
     return asSrnAccountState(await signInSrnInstanceOnDesktop())
@@ -80,7 +86,10 @@ export async function startInstanceSignIn(): Promise<SrnAccountState | null> {
   if (way === "elsewhere") throw SIGN_IN_ON_COMPUTER
   const tab = window.open("about:blank", "_blank")
   try {
-    const { authorizeUrl } = await beginSrnInstanceLogin(window.location.origin)
+    const { authorizeUrl } = await beginSrnInstanceLogin(
+      window.location.origin,
+      options
+    )
     if (!isWebAddress(authorizeUrl)) {
       throw new Error("Not an authorization page")
     }
@@ -112,4 +121,14 @@ export async function reopenInstanceSignIn(
     openInNewTab(state.authorizationUrl)
   }
   return null
+}
+
+/** SpaceRing's console, for this account: the system browser on the
+ *  desktop, a new tab on a codeg-server (so call it straight from the
+ *  click). */
+export function openInstanceConsole(): Promise<void> {
+  const way = instanceSignInWay()
+  if (way === "desktop") return desktopSrnAccount.openConsole()
+  if (way === "elsewhere") return Promise.reject(SIGN_IN_ON_COMPUTER)
+  return webSrnAccount.openConsole()
 }

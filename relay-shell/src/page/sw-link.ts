@@ -57,6 +57,53 @@ export async function unsubscribePush(
   }
 }
 
+/** The parts of a worker and a registration `updateShellWorker` uses. */
+export interface UpdatableWorker {
+  readonly state: string
+  addEventListener(type: "statechange", listener: () => void): void
+  removeEventListener(type: "statechange", listener: () => void): void
+}
+
+export interface UpdatableRegistration {
+  update(): Promise<unknown>
+  readonly installing: UpdatableWorker | null
+  readonly waiting: UpdatableWorker | null
+}
+
+function settledWorker(worker: UpdatableWorker): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const check = () => {
+      if (worker.state !== "activated" && worker.state !== "redundant") return
+      worker.removeEventListener("statechange", check)
+      resolve()
+    }
+    worker.addEventListener("statechange", check)
+    check()
+  })
+}
+
+/**
+ * Looks for a new Shell version and, if there is one, waits (at most
+ * `timeoutMs`) until it is active. `update()` settles once the new script is
+ * fetched, before the new worker has precached the new Shell and taken over;
+ * a reload in between would still be served the old Shell by the old worker.
+ * Never rejects.
+ */
+export async function updateShellWorker(
+  registration: UpdatableRegistration | null,
+  timeoutMs: number
+): Promise<void> {
+  if (!registration) return
+  try {
+    await registration.update()
+  } catch {
+    // Offline or the relay is down: the next start checks again.
+    return
+  }
+  const next = registration.installing ?? registration.waiting
+  if (next) await within(settledWorker(next), timeoutMs)
+}
+
 export type StartResult = "ok" | "reloading" | "failed"
 export type ClaimResult = { kind: "ok"; gen: number } | { kind: "busy" }
 
@@ -271,13 +318,12 @@ export class SwLink {
     await unsubscribePush(registration)
   }
 
-  /** Asks the browser to look for a new Shell version. */
-  async update(): Promise<void> {
-    try {
-      await this.registration?.update()
-    } catch {
-      // Offline or the relay is down: the next start checks again.
-    }
+  /**
+   * Asks the browser for a new Shell version and waits until it is active
+   * (see `updateShellWorker`), so that a reload right after gets it.
+   */
+  update(): Promise<void> {
+    return updateShellWorker(this.registration, ACTIVATE_TIMEOUT_MS)
   }
 
   private async worker(): Promise<ServiceWorker> {

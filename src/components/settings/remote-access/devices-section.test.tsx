@@ -71,7 +71,7 @@ const onAdd = vi.fn()
 
 function mount(
   props: {
-    devices?: RelayDevice[]
+    devices?: RelayDevice[] | null
     directDevices?: DirectDevice[] | null
     served?: boolean
     canAdd?: boolean
@@ -81,7 +81,7 @@ function mount(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <DevicesSection
         relayStatus={undefined}
-        devices={props.devices ?? []}
+        devices={"devices" in props ? props.devices : []}
         refreshDevices={refreshDevices}
         directDevices={props.directDevices}
         refreshDirectDevices={refreshDirect}
@@ -189,6 +189,27 @@ describe("DevicesSection", () => {
     expect(
       screen.getByText("Couldn't read the direct-access devices.")
     ).toBeInTheDocument()
+    // Not "none": the list is not known.
+    expect(screen.queryByText("No devices yet")).not.toBeInTheDocument()
+  })
+
+  it("says when the paired devices could not be read", () => {
+    mount({ devices: null, directDevices: [] })
+    expect(
+      screen.getByText("Couldn't read the devices paired by QR code.")
+    ).toBeInTheDocument()
+    expect(screen.queryByText("No devices yet")).not.toBeInTheDocument()
+  })
+
+  it("does not say there are none while the lists are being read", () => {
+    const view = mount({ devices: undefined, directDevices: [] })
+    expect(screen.getByRole("status")).toHaveTextContent("Loading devices…")
+    expect(screen.queryByText("No devices yet")).not.toBeInTheDocument()
+    view.unmount()
+
+    mount({ devices: [] })
+    expect(screen.getByRole("status")).toHaveTextContent("Loading devices…")
+    expect(screen.queryByText("No devices yet")).not.toBeInTheDocument()
   })
 
   it("removes one browser after asking", async () => {

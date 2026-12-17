@@ -66,8 +66,21 @@ vi.mock("@/lib/relay/embedded", () => ({ isRelayEmbedded: () => false }))
 vi.mock("next/navigation", () => ({ usePathname: () => "/workspace" }))
 // The code itself is the library's business; what it encodes is ours.
 vi.mock("qrcode.react", () => ({
-  QRCodeSVG: ({ value }: { value: string }) => (
-    <div data-testid="qr" data-value={value} />
+  QRCodeSVG: ({
+    value,
+    role,
+    "aria-label": label,
+  }: {
+    value: string
+    role?: string
+    "aria-label"?: string
+  }) => (
+    <div
+      data-testid="qr"
+      data-value={value}
+      role={role}
+      aria-label={label}
+    />
   ),
 }))
 
@@ -76,8 +89,8 @@ import { RemoteAccessApprovalHost } from "./approval-host"
 import { resetAnsweredApprovals } from "./approval-queue"
 import enMessages from "@/i18n/messages/en.json"
 
-const LINK = "https://relay.spacering.net/#pair=one"
-const NEXT_LINK = "https://relay.spacering.net/#pair=two"
+const LINK = "https://relay.codeg.app/#pair=one"
+const NEXT_LINK = "https://relay.codeg.app/#pair=two"
 const OFFICE_LINK = "https://relay.office.example/#pair=one"
 
 function link(overrides: Partial<RelayLinkStatus> = {}): RelayLinkStatus {
@@ -85,7 +98,7 @@ function link(overrides: Partial<RelayLinkStatus> = {}): RelayLinkStatus {
     id: "srn",
     kind: "srn",
     name: "SpaceRing",
-    url: "https://relay.spacering.net",
+    url: "https://relay.codeg.app",
     enabled: true,
     state: "online",
     error: null,
@@ -104,6 +117,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "me" },
     links: [link()],
     maxOwnRelays: 5,
+    clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
     srnRegion: srnRegionStatus(),
@@ -195,6 +209,12 @@ describe("ConnectDeviceDialog", () => {
     mount()
     await waitFor(() => expect(qrValue()).toBe(LINK))
     expect(relayApi.startRelayPairing).toHaveBeenCalledTimes(1)
+    // Named for a screen reader.
+    expect(
+      screen.getByRole("img", {
+        name: enMessages.RemoteAccess.connect.qrPairingLabel,
+      })
+    ).toBe(screen.getByTestId("qr"))
     expect(screen.getByText(TITLE)).toBeInTheDocument()
     expect(screen.getByText("Waiting for a scan…")).toBeInTheDocument()
     expect(screen.getByText("New code in 5:00")).toBeInTheDocument()
@@ -611,6 +631,17 @@ describe("ConnectDeviceDialog", () => {
       await screen.findByText("Added Phone a")
       fireEvent.click(screen.getByRole("button", { name: "Done" }))
       expect(onOpenChange).toHaveBeenCalledWith(false)
+    })
+
+    /** Allowing gives the device the whole computer; removing it later
+     *  does not undo what it did. Said where the person decides. */
+    it("says what allowing gives the device", async () => {
+      mount()
+      await waitFor(() => expect(qrValue()).toBe(LINK))
+      await ask()
+      expect(screen.getByTestId("relay-approval-scope")).toHaveTextContent(
+        enMessages.RemoteAccess.approval.fullControl
+      )
     })
 
     it("cannot be dismissed while asking", async () => {

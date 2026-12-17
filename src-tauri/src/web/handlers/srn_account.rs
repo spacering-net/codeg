@@ -32,6 +32,7 @@ use crate::srn::account::{AccountService, WebSignIn};
 use crate::srn::error::Problem;
 use crate::srn::page::PageLanguage;
 use crate::srn::types::{CheckTrigger, SrnAccountState, SrnSignOutResult};
+use crate::web::auth::{refuse_device, AuthKind};
 
 /// The process's account; every runtime makes one at startup.
 fn service() -> Result<Arc<AccountService>, AppCommandError> {
@@ -139,12 +140,16 @@ fn origin_is_the_requests(headers: &HeaderMap, origin: &str) -> bool {
 
 /// Starts a sign-in that returns to the page at `origin`, which must be the
 /// origin the request came from. codeg-server only: the desktop app signs in
-/// on the computer it runs on (`signInOnComputer`).
+/// on the computer it runs on (`signInOnComputer`). Not for a direct-access
+/// device: the account decides who may register this computer with
+/// SpaceRing's relay.
 pub async fn srn_instance_begin_login(
     Extension(state): Extension<Arc<AppState>>,
+    auth: Option<Extension<AuthKind>>,
     headers: HeaderMap,
     Json(params): Json<BeginLoginParams>,
 ) -> Result<Json<WebSignIn>, AppCommandError> {
+    refuse_device(&auth)?;
     if !origin_is_the_requests(&headers, &params.origin) {
         return Err(Problem::OriginRefused.into());
     }
@@ -157,10 +162,12 @@ pub async fn srn_instance_begin_login(
 }
 
 /// The page SpaceRing sent the browser back to hands over the code and the
-/// state from its fragment.
+/// state from its fragment. Not for a direct-access device, as above.
 pub async fn srn_instance_complete(
+    auth: Option<Extension<AuthKind>>,
     Json(params): Json<CompleteParams>,
 ) -> Result<Json<SrnAccountState>, AppCommandError> {
+    refuse_device(&auth)?;
     Ok(Json(
         service()?
             .complete_web_sign_in(&params.code, &params.state)

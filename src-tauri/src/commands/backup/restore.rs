@@ -765,12 +765,16 @@ pub(crate) fn apply_pending_restore_with(
     if keeps_live_extensions {
         remember_live_extensions_off(&state_dir, data_dir)?;
     }
+    // Who may come in is never taken from the backup (`ACCESS_TABLES`).
+    let live_tokens = live_roots.path(TOKENS_SECTION_ID);
+    remember_live_access(&state_dir, data_dir, live_tokens)?;
     for unit in &units {
         swap_unit(&state_dir, unit)?;
     }
     if keeps_live_extensions {
         carry_extensions_off(&state_dir, data_dir)?;
     }
+    carry_live_access(&state_dir, data_dir, live_tokens)?;
     if let Some(unit) = skills_unit {
         // The link record from before the restore knows the copies made
         // since the backup; the startup reconcile then follows the disk.
@@ -1080,6 +1084,400 @@ fn store_extensions_off_if_unset(db: &Path) -> rusqlite::Result<()> {
             now
         ],
     )?;
+    Ok(())
+}
+
+/// The swap-state entry holding this computer's access state from before
+/// the restore ([`remember_live_access`]). Not a unit id. Owner-only: it
+/// holds the access token and, on codeg-server, the relay identity.
+const ACCESS_STATE: &str = "access-state.json";
+
+/// The section of codeg-server's secret store (`keyring_store`).
+const TOKENS_SECTION_ID: &str = "tokens.json";
+
+/// What decides who may come in to this computer, and through what: the
+/// relays it uses, the devices paired through them and their push
+/// subscriptions, the direct-access devices. A restore never takes these
+/// from the backup — it would bring back a device removed since, or a relay
+/// whose key is gone — but carries them over from the database it replaces.
+/// Parents before children.
+const ACCESS_TABLES: &[&str] = &[
+    "relay_endpoint",
+    "relay_device",
+    "relay_push_subscription",
+    "direct_device",
+];
+
+/// `app_metadata` keys carried the same way, by prefix: the direct-access
+/// settings and access token (`web_service_*`), the SpaceRing relay's switch
+/// and region (`relay_srn_*`).
+const ACCESS_METADATA_PREFIXES: &[&str] = &["web_service_", "relay_srn_"];
+
+/// `tokens.json` entries carried the same way (codeg-server; the desktop keeps
+/// them in the OS keychain, which a restore leaves alone): the relay identity
+/// the paired devices know, the push key their subscriptions are bound to,
+/// the self-hosted relays' access keys (`relay::identity`).
+const ACCESS_SECRET_PREFIX: &str = "secret:relay-";
+
+/// This computer's access state, as read before the restore replaced the
+/// database and the secret store.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AccessState {
+    /// The live database was read (or there was none). When it could not be,
+    /// the restored database keeps no access of the backup's either.
+    db_read: bool,
+    /// The rows of each access table the live database has, and its access
+    /// keys of `app_metadata` under that name.
+    tables: std::collections::BTreeMap<String, AccessRows>,
+    /// The access entries of the live `tokens.json`; empty without one.
+    secrets: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AccessRows {
+    columns: Vec<String>,
+    rows: Vec<Vec<Cell>>,
+}
+
+/// One SQLite value, as JSON can carry it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum Cell {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl From<rusqlite::types::Value> for Cell {
+    fn from(value: rusqlite::types::Value) -> Self {
+        use rusqlite::types::Value;
+        match value {
+            Value::Null => Cell::Null,
+            Value::Integer(n) => Cell::Integer(n),
+            Value::Real(n) => Cell::Real(n),
+            Value::Text(text) => Cell::Text(text),
+            Value::Blob(bytes) => Cell::Blob(bytes),
+        }
+    }
+}
+
+impl From<Cell> for rusqlite::types::Value {
+    fn from(cell: Cell) -> Self {
+        use rusqlite::types::Value;
+        match cell {
+            Cell::Null => Value::Null,
+            Cell::Integer(n) => Value::Integer(n),
+            Cell::Real(n) => Value::Real(n),
+            Cell::Text(text) => Value::Text(text),
+            Cell::Blob(bytes) => Value::Blob(bytes),
+        }
+    }
+}
+
+/// Before anything moves: note this computer's access state (see
+/// [`ACCESS_TABLES`]), once. A retry finds the record (the live database may
+/// already be the restored one by then); a record missing after the database
+/// unit started moving (a marker this build did not start) is not guessed
+/// at.
+fn remember_live_access(
+    state_dir: &Path,
+    data_dir: &Path,
+    live_tokens: Option<&Path>,
+) -> std::io::Result<()> {
+    if state_dir.join(ACCESS_STATE).exists()
+        || read_swap_state(state_dir, DB_STAGING_DIR).is_some()
+    {
+        return Ok(());
+    }
+    let live_db = data_dir.join(crate::db::database_file_name());
+    let mut state = read_live_access(&live_db).unwrap_or_else(|err| {
+        tracing::warn!("[RESTORE] could not read the live access settings: {err}");
+        AccessState::default()
+    });
+    state.secrets = read_access_secrets(live_tokens);
+    let json = serde_json::to_vec(&state).map_err(std::io::Error::other)?;
+    write_private_file(&state_dir.join(ACCESS_STATE), &json)
+}
+
+/// After the swap: the restored database and secret store get this
+/// computer's access state back, whatever the backup had. Repeating it is
+/// harmless. Failing to clear the backup's access fails the restore like any
+/// other step (the marker stays and the next start does it); rows of a
+/// table the restored database cannot take are dropped instead, which only
+/// means pairing those devices again.
+fn carry_live_access(
+    state_dir: &Path,
+    data_dir: &Path,
+    live_tokens: Option<&Path>,
+) -> std::io::Result<()> {
+    let raw = match std::fs::read(state_dir.join(ACCESS_STATE)) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    let state: AccessState = serde_json::from_slice(&raw).map_err(std::io::Error::other)?;
+    let live_db = data_dir.join(crate::db::database_file_name());
+    if live_db.is_file() {
+        write_access_rows(&live_db, &state).map_err(|err| {
+            std::io::Error::other(format!(
+                "could not keep this computer's access settings in the restored database: \
+                 {err}; the restore will be finished at the next start"
+            ))
+        })?;
+    }
+    if let Some(path) = live_tokens {
+        write_access_secrets(path, &state.secrets)?;
+    }
+    Ok(())
+}
+
+fn table_exists(conn: &rusqlite::Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )
+}
+
+fn table_columns(conn: &rusqlite::Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info(\"{table}\")"))?;
+    let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    names.collect()
+}
+
+/// `WHERE` condition matching the access keys of `app_metadata`, over the
+/// parameters [`ACCESS_METADATA_PREFIXES`].
+fn access_metadata_filter() -> String {
+    (1..=ACCESS_METADATA_PREFIXES.len())
+        .map(|n| format!("substr(key, 1, length(?{n})) = ?{n}"))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+fn select_rows<P: rusqlite::Params>(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    params: P,
+) -> rusqlite::Result<AccessRows> {
+    let mut stmt = conn.prepare(sql)?;
+    let columns: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let count = columns.len();
+    let rows = stmt
+        .query_map(params, |row| {
+            (0..count)
+                .map(|index| row.get::<_, rusqlite::types::Value>(index).map(Cell::from))
+                .collect::<rusqlite::Result<Vec<Cell>>>()
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(AccessRows { columns, rows })
+}
+
+/// The access state of the database at `db` (none there: no access at all).
+/// Read-only.
+fn read_live_access(db: &Path) -> rusqlite::Result<AccessState> {
+    use rusqlite::OpenFlags;
+    let mut state = AccessState {
+        db_read: true,
+        ..AccessState::default()
+    };
+    if !db.is_file() {
+        return Ok(state);
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    for table in ACCESS_TABLES {
+        if table_exists(&conn, table)? {
+            let rows = select_rows(&conn, &format!("SELECT * FROM \"{table}\""), [])?;
+            state.tables.insert((*table).to_string(), rows);
+        }
+    }
+    if table_exists(&conn, "app_metadata")? {
+        let sql = format!(
+            "SELECT * FROM app_metadata WHERE {}",
+            access_metadata_filter()
+        );
+        let rows = select_rows(
+            &conn,
+            &sql,
+            rusqlite::params_from_iter(ACCESS_METADATA_PREFIXES),
+        )?;
+        state.tables.insert("app_metadata".to_string(), rows);
+    }
+    Ok(state)
+}
+
+/// Replaces the access rows of the database at `db` with `state`'s.
+fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
+    let mut conn = rusqlite::Connection::open(db)?;
+    // Not a database at all: the app's own open refuses it, so there is
+    // nothing anyone could come in with.
+    if let Err(err) = conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    }) {
+        tracing::warn!("[RESTORE] the restored database is not readable here: {err}");
+        return Ok(());
+    }
+    let mut tx = conn.transaction()?;
+    // The backup's, children first.
+    for table in ACCESS_TABLES.iter().rev() {
+        if table_exists(&tx, table)? {
+            tx.execute(&format!("DELETE FROM \"{table}\""), [])?;
+        }
+    }
+    let has_metadata = table_exists(&tx, "app_metadata")?;
+    if has_metadata {
+        tx.execute(
+            &format!("DELETE FROM app_metadata WHERE {}", access_metadata_filter()),
+            rusqlite::params_from_iter(ACCESS_METADATA_PREFIXES),
+        )?;
+    }
+    // This computer's, parents first. The database's own row ids are kept
+    // (the subscriptions and `last_relay_id` name them), except in
+    // `app_metadata`, whose rows the backup's other keys number.
+    if state.db_read {
+        let mut targets: Vec<(&str, &[&str])> = ACCESS_TABLES
+            .iter()
+            .map(|table| (*table, &[][..]))
+            .collect();
+        if has_metadata {
+            targets.push(("app_metadata", &["id"][..]));
+        }
+        for (table, skip) in targets {
+            let Some(rows) = state.tables.get(table) else {
+                continue;
+            };
+            if !table_exists(&tx, table)? {
+                continue;
+            }
+            let savepoint = tx.savepoint()?;
+            let inserted = insert_rows(&savepoint, table, rows, skip);
+            match inserted {
+                Ok(()) => savepoint.commit()?,
+                // Dropped with the savepoint: those devices pair again.
+                Err(err) => tracing::warn!(
+                    "[RESTORE] could not keep this computer's {table} rows: {err}"
+                ),
+            }
+        }
+    }
+    tx.commit()
+}
+
+/// Inserts `rows` into `table`, in the columns both have but `skip`.
+fn insert_rows(
+    conn: &rusqlite::Connection,
+    table: &str,
+    rows: &AccessRows,
+    skip: &[&str],
+) -> rusqlite::Result<()> {
+    if rows.rows.is_empty() {
+        return Ok(());
+    }
+    let present = table_columns(conn, table)?;
+    let picked: Vec<usize> = rows
+        .columns
+        .iter()
+        .enumerate()
+        .filter(|(_, column)| present.contains(column) && !skip.contains(&column.as_str()))
+        .map(|(index, _)| index)
+        .collect();
+    if picked.is_empty() {
+        return Ok(());
+    }
+    let names = picked
+        .iter()
+        .map(|&index| format!("\"{}\"", rows.columns[index]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let marks = vec!["?"; picked.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "INSERT INTO \"{table}\" ({names}) VALUES ({marks})"
+    ))?;
+    for row in &rows.rows {
+        let values = picked.iter().map(|&index| {
+            row.get(index)
+                .cloned()
+                .map_or(rusqlite::types::Value::Null, rusqlite::types::Value::from)
+        });
+        stmt.execute(rusqlite::params_from_iter(values))?;
+    }
+    Ok(())
+}
+
+/// The access entries of the secret store at `path` (none: absent or
+/// unreadable).
+fn read_access_secrets(path: Option<&Path>) -> std::collections::BTreeMap<String, String> {
+    let Some(path) = path else {
+        return Default::default();
+    };
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("[RESTORE] could not read the live secret store: {err}");
+            }
+            return Default::default();
+        }
+    };
+    match serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw) {
+        Ok(tokens) => tokens
+            .into_iter()
+            .filter(|(key, _)| key.starts_with(ACCESS_SECRET_PREFIX))
+            .collect(),
+        Err(err) => {
+            tracing::warn!("[RESTORE] the live secret store is not readable: {err}");
+            Default::default()
+        }
+    }
+}
+
+/// Replaces the access entries of the restored secret store at `path` with
+/// `secrets`. A store that is not readable is left alone (the app refuses
+/// to read secrets from it as well).
+fn write_access_secrets(
+    path: &Path,
+    secrets: &std::collections::BTreeMap<String, String>,
+) -> std::io::Result<()> {
+    let mut tokens: std::collections::BTreeMap<String, String> =
+        match std::fs::read_to_string(path) {
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(tokens) => tokens,
+                Err(err) => {
+                    tracing::warn!("[RESTORE] the restored secret store is not readable: {err}");
+                    return Ok(());
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(err) => return Err(err),
+        };
+    let before = tokens.clone();
+    tokens.retain(|key, _| !key.starts_with(ACCESS_SECRET_PREFIX));
+    tokens.extend(secrets.iter().map(|(key, value)| (key.clone(), value.clone())));
+    if tokens == before {
+        return Ok(());
+    }
+    let json = serde_json::to_vec_pretty(&tokens).map_err(std::io::Error::other)?;
+    write_private_file(path, &json)
+}
+
+/// Writes `bytes` to `path` atomically, readable by the owner only.
+fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the path has no parent directory"))?;
+    std::fs::create_dir_all(parent)?;
+    // Created owner-only (0600 on Unix) before any byte is written.
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -1829,6 +2227,147 @@ mod tests {
         assert_eq!(
             read_extensions_switch(&live_db).unwrap().as_deref(),
             Some("false")
+        );
+    }
+
+    /// A database with (simplified) access tables and `app_metadata`: one
+    /// relay device named `device` with a push subscription, one direct
+    /// device of that name, the given metadata.
+    fn access_db(path: &Path, device: &str, metadata: &[(&str, &str)]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        metadata_db_table(path);
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE relay_endpoint (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             name TEXT NOT NULL); \
+             CREATE TABLE relay_device (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             name TEXT NOT NULL); \
+             CREATE TABLE relay_push_subscription (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             device_id INTEGER NOT NULL REFERENCES relay_device(id) ON DELETE CASCADE, \
+             endpoint TEXT NOT NULL); \
+             CREATE TABLE direct_device (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             name TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO relay_device (name) VALUES (?1)", [device])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO relay_push_subscription (device_id, endpoint) \
+             VALUES (last_insert_rowid(), ?1)",
+            [format!("https://push.example/{device}")],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO direct_device (name) VALUES (?1)", [device])
+            .unwrap();
+        for (key, value) in metadata {
+            conn.execute(
+                "INSERT INTO app_metadata (key, value, created_at, updated_at) \
+                 VALUES (?1, ?2, 'x', 'x')",
+                [key, value],
+            )
+            .unwrap();
+        }
+    }
+
+    fn strings(db: &Path, sql: &str) -> Vec<String> {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        let mut stmt = conn.prepare(sql).unwrap();
+        let values = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        values.map(Result::unwrap).collect()
+    }
+
+    /// A restore never brings back a device removed since the backup, nor
+    /// an access token changed since, nor the relay identity of then: who may
+    /// come in stays as it is. Everything else is the backup's.
+    #[test]
+    fn a_restore_keeps_this_computers_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let live_db = data_dir.join(crate::db::database_file_name());
+        access_db(
+            &live_db,
+            "kept",
+            &[("web_service_token", "new-token"), ("theme", "dark")],
+        );
+        let staging = data_dir.join(STAGING_DIR).join("op1");
+        access_db(
+            &staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME),
+            "removed-since",
+            &[
+                ("web_service_token", "old-token"),
+                ("web_service_auto_start", "true"),
+                ("relay_srn_enabled", "true"),
+                ("theme", "light"),
+            ],
+        );
+        let live = dir.path().join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(
+            live.join("tokens.json"),
+            r#"{"secret:relay-identity":"NOW","github-token:a":"live"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            staging.join("tokens.json"),
+            r#"{"secret:relay-identity":"THEN","secret:relay-key:3":"K","github-token:a":"backup"}"#,
+        )
+        .unwrap();
+        write_marker(data_dir, &staging, &["tokens.json"]);
+
+        apply_pending_restore_with_paths(data_dir, &LiveRoots::rooted_at(&live)).unwrap();
+
+        assert_eq!(strings(&live_db, "SELECT name FROM relay_device"), ["kept"]);
+        assert_eq!(strings(&live_db, "SELECT name FROM direct_device"), ["kept"]);
+        assert_eq!(
+            strings(&live_db, "SELECT endpoint FROM relay_push_subscription"),
+            ["https://push.example/kept"]
+        );
+        assert_eq!(
+            strings(
+                &live_db,
+                "SELECT key || '=' || value FROM app_metadata ORDER BY key"
+            ),
+            ["theme=light", "web_service_token=new-token"]
+        );
+        let tokens: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&std::fs::read(live.join("tokens.json")).unwrap()).unwrap();
+        assert_eq!(
+            tokens,
+            std::collections::BTreeMap::from([
+                ("github-token:a".to_string(), "backup".to_string()),
+                ("secret:relay-identity".to_string(), "NOW".to_string()),
+            ])
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(live.join("tokens.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(!data_dir.join(PENDING_MARKER).exists());
+    }
+
+    /// A backup from before relay access existed has none of its tables: the
+    /// restore goes through, keeping the direct-access settings, and the
+    /// devices are simply not there (they pair again).
+    #[test]
+    fn a_restore_of_a_database_without_the_access_tables_goes_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let live_db = data_dir.join(crate::db::database_file_name());
+        access_db(&live_db, "kept", &[("web_service_token", "new-token")]);
+        let staging = data_dir.join(STAGING_DIR).join("op1");
+        metadata_db(&staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME), None);
+        write_marker(data_dir, &staging, &[]);
+
+        let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+        apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+        assert_eq!(
+            strings(&live_db, "SELECT value FROM app_metadata WHERE key = 'web_service_token'"),
+            ["new-token"]
         );
     }
 

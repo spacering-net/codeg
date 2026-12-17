@@ -18,6 +18,13 @@
 //                          manifest icons; the manifest itself is generated
 //                          by the relay, which puts the computer's name in)
 //
+// The worker carries the SHA-256 of every other file (`__RELAY_SHELL_DIGESTS__`,
+// keyed by the path the browser asks for): it serves a cached Shell file only
+// if it still hashes to that value, so a copy forged through the Cache API by
+// a script on the same origin is never served (relay-shell/src/sw/
+// shell-cache.ts). It also makes every Shell change a change of `sw.js`, which
+// is what tells browsers to install the new Shell.
+//
 // esbuild transpiles without typechecking; `pnpm relay:shell:types` runs tsc
 // over the same sources.
 
@@ -32,6 +39,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { createHash } from "node:crypto"
 import { gzipSync } from "node:zlib"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
@@ -53,7 +61,7 @@ const banner =
   "/* GENERATED - do not edit. Built from relay-shell/ by " +
   "scripts/build-relay-shell.mjs (pnpm relay:shell). */"
 
-async function bundle(entry, format) {
+async function bundle(entry, format, define = {}) {
   const result = await build({
     entryPoints: [resolve(shellSrc, entry)],
     write: false,
@@ -64,6 +72,7 @@ async function bundle(entry, format) {
     minify: true,
     legalComments: "none",
     banner: { js: banner },
+    define,
     logLevel: "warning",
   })
   return result.outputFiles[0].contents
@@ -73,15 +82,13 @@ function copy(file) {
   return readFileSync(resolve(shellSrc, file))
 }
 
+const SW_FILE = "__relay/sw.js"
+
 // Keys are paths relative to `outDir`, always with forward slashes.
 const outputs = new Map([
   ["index.html", copy("static/index.html")],
   // The page loads it with `<script type="module">`.
   ["__relay/shell.js", await bundle("src/main.ts", "esm")],
-  // Registered as a classic service worker: module service workers are not
-  // supported by every browser the Shell targets, and a classic script needs
-  // no `type` option on `register()`.
-  ["__relay/sw.js", await bundle("src/sw.ts", "iife")],
   ["__relay/shell.css", copy("static/shell.css")],
   ["__relay/icon.svg", copy("static/icon.svg")],
   ...readdirSync(resolve(shellSrc, "static"))
@@ -89,6 +96,32 @@ const outputs = new Map([
     .sort()
     .map((name) => [`__relay/${name}`, copy(`static/${name}`)]),
 ])
+
+// The path the browser asks for: the relay serves `index.html` at `/`.
+function urlPath(name) {
+  return name === "index.html" ? "/" : `/${name}`
+}
+
+// Sorted, so the worker's bytes depend only on the files' contents.
+const digests = Object.fromEntries(
+  [...outputs]
+    .map(([name, bytes]) => [
+      urlPath(name),
+      createHash("sha256").update(bytes).digest("hex"),
+    ])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+)
+
+// Registered as a classic service worker: module service workers are not
+// supported by every browser the Shell targets, and a classic script needs no
+// `type` option on `register()`. Built last: it embeds the others' hashes (a
+// JSON string literal the worker parses).
+outputs.set(
+  SW_FILE,
+  await bundle("src/sw.ts", "iife", {
+    __RELAY_SHELL_DIGESTS__: JSON.stringify(JSON.stringify(digests)),
+  })
+)
 
 function listFiles(dir) {
   if (!existsSync(dir)) return []

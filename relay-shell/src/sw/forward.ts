@@ -21,10 +21,36 @@ import {
   type SwFetchMessage,
 } from "./protocol.ts"
 
-/** No response head from the Host within this: 504. */
+/**
+ * No response head from the Host within this: 504 (and the tunnel stream is
+ * reset). The default, for requests that do not say how long they may take.
+ */
 export const HEAD_TIMEOUT_MS = 60_000
+/**
+ * The App states how long it waits for a request (protocol §12): the worker
+ * then waits that long plus `HEAD_TIMEOUT_MARGIN_MS` for the head, so it is
+ * the App's own timeout that fires first, with the App's own error.
+ */
+export const APP_TIMEOUT_HEADER = "x-codeg-timeout-ms"
+export const HEAD_TIMEOUT_MARGIN_MS = 10_000
+/** Bounds of the head wait whatever the App asks for. */
+export const HEAD_TIMEOUT_MAX_MS = 2 * 60 * 60_000
 /** How often a pending exchange checks that the owner Shell still exists. */
 export const SHELL_WATCHDOG_MS = 10_000
+
+/**
+ * How long to wait for the response head of a request whose
+ * `x-codeg-timeout-ms` header is `value` (null when absent): the App's
+ * timeout plus a margin, within [`HEAD_TIMEOUT_MS`, `HEAD_TIMEOUT_MAX_MS`];
+ * `HEAD_TIMEOUT_MS` for a missing or malformed value (an older App).
+ */
+export function headTimeoutFor(value: string | null): number {
+  if (value === null) return HEAD_TIMEOUT_MS
+  const text = value.trim()
+  if (!/^\d{1,12}$/.test(text)) return HEAD_TIMEOUT_MS
+  const wait = Number(text) + HEAD_TIMEOUT_MARGIN_MS
+  return Math.min(Math.max(wait, HEAD_TIMEOUT_MS), HEAD_TIMEOUT_MAX_MS)
+}
 
 export type ForwardBody =
   | { kind: "none" }
@@ -50,6 +76,12 @@ export interface ForwardDeps {
   waitUntil(promise: Promise<unknown>): void
   /** Whether the owner Shell's window still exists. */
   shellAlive(): Promise<boolean>
+  /**
+   * `FetchEvent.request.signal`: aborted when the App gives up on the
+   * request (where the browser supports it). Ends the exchange and resets
+   * the tunnel stream, so the Host stops working on it.
+   */
+  signal?: AbortSignal
   maxBody?: number
   headTimeoutMs?: number
   watchdogMs?: number
@@ -127,6 +159,7 @@ export function forwardRequest(
       phase = "done"
       if (headTimer !== null) clearTimeout(headTimer)
       if (watchdog !== null) clearInterval(watchdog)
+      deps.signal?.removeEventListener("abort", onAbort)
       port.onmessage = null
       if (!requestDone) {
         requestDone = true
@@ -267,6 +300,18 @@ export function forwardRequest(
           return
       }
     }
+
+    // The App gave up: the browser no longer wants an answer.
+    const onAbort = () => {
+      if (phase === "head") failBeforeHead(relayResponse(502, "aborted"))
+      else if (phase === "body") failBody("The request was aborted")
+    }
+    if (deps.signal?.aborted) {
+      resolve(relayResponse(502, "aborted"))
+      finish()
+      return
+    }
+    deps.signal?.addEventListener("abort", onAbort, { once: true })
 
     headTimer = setTimeout(() => {
       if (phase === "head") failBeforeHead(relayResponse(504, "timeout"))

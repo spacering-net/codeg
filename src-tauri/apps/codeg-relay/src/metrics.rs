@@ -22,7 +22,7 @@ const COUNTERS: &[(&str, &str)] = &[
     ),
     (
         RATE_LIMITED,
-        "Sockets refused by a rate or concurrency limit.",
+        "Sockets refused by a rate or concurrency limit, by scope.",
     ),
     (JWKS_FETCHES, "SpaceRing JWKS fetches by result."),
 ];
@@ -63,8 +63,16 @@ pub(crate) struct Gauges {
     /// `(host_tag, spliced + pending)`.
     pub per_host: Vec<(String, usize)>,
     pub draining: bool,
+    /// Open WebSockets and `--max-sockets` (0 = no limit).
+    pub sockets: u32,
+    pub sockets_max: u32,
+    /// Unauthenticated WebSockets and `--max-preauth` (0 = no limit).
+    pub preauth: u32,
+    pub preauth_max: u32,
     /// SRN mode: keys in the cached JWKS.
     pub jwks_keys: Option<usize>,
+    /// SRN mode: seconds since the cached JWKS was fetched.
+    pub jwks_age_secs: Option<i64>,
 }
 
 fn series_key(family: &str, labels: &[(&str, &str)]) -> String {
@@ -160,12 +168,44 @@ impl Metrics {
             "1 while the relay is draining.",
             usize::from(gauges.draining),
         );
+        gauge(
+            &mut out,
+            "codeg_relay_sockets",
+            "Open WebSocket connections of every kind.",
+            gauges.sockets as usize,
+        );
+        gauge(
+            &mut out,
+            "codeg_relay_sockets_max",
+            "--max-sockets (0 = no limit).",
+            gauges.sockets_max as usize,
+        );
+        gauge(
+            &mut out,
+            "codeg_relay_preauth_sockets",
+            "WebSocket connections that have not authenticated yet.",
+            gauges.preauth as usize,
+        );
+        gauge(
+            &mut out,
+            "codeg_relay_preauth_sockets_max",
+            "--max-preauth (0 = no limit).",
+            gauges.preauth_max as usize,
+        );
         if let Some(keys) = gauges.jwks_keys {
             gauge(
                 &mut out,
                 "codeg_relay_jwks_keys",
                 "Keys in the cached SpaceRing JWKS.",
                 keys,
+            );
+        }
+        if let Some(age) = gauges.jwks_age_secs {
+            gauge(
+                &mut out,
+                "codeg_relay_jwks_age_seconds",
+                "Seconds since the cached SpaceRing JWKS was fetched.",
+                usize::try_from(age).unwrap_or(0),
             );
         }
 
@@ -222,6 +262,9 @@ mod tests {
         let text = metrics.render(&Gauges {
             hosts_online: 2,
             per_host: vec![("0123abcd".into(), 3)],
+            sockets: 5,
+            sockets_max: 4096,
+            jwks_age_secs: Some(42),
             ..Gauges::default()
         });
         assert!(text.contains("codeg_relay_host_logins_total{result=\"ok\"} 2\n"));
@@ -231,5 +274,10 @@ mod tests {
         assert!(text.contains("codeg_relay_hosts_online 2\n"));
         assert!(text.contains("codeg_relay_host_conns{host=\"0123abcd\"} 3\n"));
         assert!(text.contains("# TYPE codeg_relay_host_logins_total counter\n"));
+        assert!(text.contains("codeg_relay_sockets 5\n"));
+        assert!(text.contains("codeg_relay_sockets_max 4096\n"));
+        assert!(text.contains("codeg_relay_preauth_sockets 0\n"));
+        assert!(text.contains("codeg_relay_jwks_age_seconds 42\n"));
+        assert!(!text.contains("codeg_relay_jwks_keys"));
     }
 }

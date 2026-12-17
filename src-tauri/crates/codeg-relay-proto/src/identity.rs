@@ -13,6 +13,7 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::rngs::OsRng;
 use rand::RngCore;
+use zeroize::Zeroize;
 
 use crate::codec::host_id_from_pk;
 use crate::consts::{NOISE_BINDING_CONTEXT, POP_CONTEXT, REGISTER_CONTEXT};
@@ -31,11 +32,19 @@ pub enum IdentityError {
     X25519,
 }
 
+/// The secret halves are wiped when an identity is dropped (`SigningKey`
+/// does so itself).
 #[derive(Clone)]
 pub struct HostIdentity {
     signing: SigningKey,
     noise_private: [u8; 32],
     noise_public: [u8; 32],
+}
+
+impl Drop for HostIdentity {
+    fn drop(&mut self) {
+        self.noise_private.zeroize();
+    }
 }
 
 impl std::fmt::Debug for HostIdentity {
@@ -53,7 +62,10 @@ impl HostIdentity {
         let mut noise_private = [0u8; 32];
         OsRng.fill_bytes(&mut seed);
         OsRng.fill_bytes(&mut noise_private);
-        Self::from_parts(seed, noise_private)
+        let identity = Self::from_parts(seed, noise_private);
+        seed.zeroize();
+        noise_private.zeroize();
+        identity
     }
 
     pub fn from_parts(
@@ -88,7 +100,10 @@ impl HostIdentity {
         seed.copy_from_slice(&bytes[1..33]);
         let mut noise_private = [0u8; 32];
         noise_private.copy_from_slice(&bytes[33..65]);
-        Self::from_parts(seed, noise_private)
+        let identity = Self::from_parts(seed, noise_private);
+        seed.zeroize();
+        noise_private.zeroize();
+        identity
     }
 
     /// `base32lower(SHA-256(ed25519_pk)[0..16])`.

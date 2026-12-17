@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -440,6 +441,9 @@ export function RenameDialog({
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>
+            {t("dialogs.rename.description")}
+          </DialogDescription>
         </DialogHeader>
         <form
           className="space-y-4"

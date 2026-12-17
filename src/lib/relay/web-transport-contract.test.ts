@@ -198,4 +198,118 @@ describe("WebTransport over ShellWebSocket", () => {
     expect(t.getConnectionSnapshot()).toBe("reconnecting")
     t.destroy()
   })
+
+  it("reconnects at once when the Shell says its tunnel is back", async () => {
+    const t = new WebTransport(window.location.origin)
+    t.eventStream()
+    await settle()
+    const first = link.lastOpen()
+    link.deliver({ type: "ws-accept", id: first.id, protocol: null })
+    link.deliver({ type: "ws-message", id: first.id, data: ready })
+    expect(link.tunnelReadyListenerCount()).toBe(1)
+
+    // Connected: nothing to do.
+    link.deliverTunnelReady()
+    await settle()
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    link.deliver({
+      type: "ws-close",
+      id: first.id,
+      code: 1006,
+      reason: "",
+      wasClean: false,
+    })
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      headers: new Headers(),
+    })
+    // Before any backoff has run out.
+    link.deliverTunnelReady()
+    await settle()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(link.lastOpen().id).not.toBe(first.id)
+    // Listening once, whatever the number of sockets.
+    expect(link.tunnelReadyListenerCount()).toBe(1)
+
+    t.destroy()
+    expect(link.tunnelReadyListenerCount()).toBe(0)
+  })
+})
+
+describe("WebTransport.call inside the Shell", () => {
+  const LONG = 30 * 60_000
+
+  function ok(body: string) {
+    return { status: 200, ok: true, text: async () => body }
+  }
+
+  it("states its timeout on every call", async () => {
+    const t = new WebTransport(window.location.origin)
+    fetchMock.mockResolvedValue(ok("{}"))
+    await t.call("short_call")
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(init.headers).toMatchObject({ "x-codeg-timeout-ms": "60000" })
+    t.destroy()
+  })
+
+  it("sends a long call over the port when the Shell can carry it", async () => {
+    link.features.add("http")
+    const t = new WebTransport(window.location.origin)
+    const pending = t.call<{ ok: boolean }>(
+      "long_call",
+      { a: 1 },
+      { timeoutMs: LONG }
+    )
+    await settle()
+    expect(fetchMock).not.toHaveBeenCalled()
+    const [sent] = link.posted("http")
+    expect(sent).toMatchObject({
+      method: "POST",
+      path: "/api/long_call",
+      query: "",
+    })
+    expect(sent.headers).toContainEqual(["x-codeg-timeout-ms", String(LONG)])
+    expect(new TextDecoder().decode(sent.body as ArrayBuffer)).toBe('{"a":1}')
+
+    const reply = new TextEncoder().encode('{"ok":true}')
+    const body = new ArrayBuffer(reply.byteLength)
+    new Uint8Array(body).set(reply)
+    link.deliver({
+      type: "http-done",
+      id: sent.id,
+      status: 200,
+      headers: [],
+      body,
+    })
+    await expect(pending).resolves.toEqual({ ok: true })
+    t.destroy()
+  })
+
+  it("cancels a long call in the Shell when it times out", async () => {
+    link.features.add("http")
+    const t = new WebTransport(window.location.origin)
+    const outcome = t
+      .call("long_call", {}, { timeoutMs: LONG })
+      .catch((error: unknown) => error)
+    await settle()
+    const [sent] = link.posted("http")
+    await vi.advanceTimersByTimeAsync(LONG)
+    expect(await outcome).toMatchObject({ message: "Request timed out" })
+    expect(link.posted("http-cancel")).toEqual([
+      { type: "http-cancel", id: sent.id },
+    ])
+    t.destroy()
+  })
+
+  it("uses the worker for a long call when the Shell cannot carry it", async () => {
+    const t = new WebTransport(window.location.origin)
+    fetchMock.mockResolvedValue(ok("{}"))
+    await t.call("long_call", {}, { timeoutMs: LONG })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(link.posted("http")).toHaveLength(0)
+    t.destroy()
+  })
 })

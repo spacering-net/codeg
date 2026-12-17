@@ -126,11 +126,37 @@ describe("RelayPushSettingsSection", () => {
     expect(call).not.toHaveBeenCalled()
   })
 
-  it("renders nothing where the browser has no Push API", () => {
+  /** Inside the Shell but without the Push API: no switch that cannot
+   *  work, but the reason. */
+  it("says push is unavailable where the browser has no Push API", async () => {
     uninstallFakePush()
-    const { container } = renderSection()
+    renderSection()
 
-    expect(container).toBeEmptyDOMElement()
+    expect(
+      await screen.findByText(enMessages.RelayPushSettings.unsupported)
+    ).toBeInTheDocument()
+    expect(screen.queryByRole("switch")).toBeNull()
+    expect(call).not.toHaveBeenCalled()
+  })
+
+  /** iOS gives push only to a web app on the Home Screen: a Safari tab is
+   *  told how to get there. */
+  it("tells iOS Safari to add the page to the Home Screen first", async () => {
+    uninstallFakePush()
+    const ua = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1"
+      )
+    try {
+      renderSection()
+      expect(
+        await screen.findByText(enMessages.RelayPushSettings.homeScreenRequired)
+      ).toBeInTheDocument()
+      expect(screen.queryByRole("switch")).toBeNull()
+    } finally {
+      ua.mockRestore()
+    }
   })
 
   it("states the platform limits whether or not push is on", async () => {

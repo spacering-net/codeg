@@ -7,6 +7,10 @@ export type ShellErrorKind =
   | "unknown_device"
   | "host_offline"
   | "unreachable"
+  /** The computer is online but over a connection or device limit. */
+  | "over_limit"
+  /** The relay slows down connections from this network for a while. */
+  | "rate_limited"
   | "denied"
   | "timeout"
   | "expired"
@@ -47,6 +51,8 @@ export function pairingErrorKind(
     case "expired":
     case "gate_rejected":
     case "host_identity":
+    case "over_limit":
+    case "rate_limited":
       return code
     case "host_offline":
       return sasShown ? "interrupted" : "host_offline"
@@ -66,6 +72,8 @@ export function resumeErrorKind(code: string | null): ShellErrorKind {
   switch (code) {
     case "unknown_device":
     case "host_offline":
+    case "over_limit":
+    case "rate_limited":
     case "protocol":
       return code
     default:
@@ -75,22 +83,36 @@ export function resumeErrorKind(code: string | null): ShellErrorKind {
 
 /** Failures that go away by themselves; the Shell keeps retrying. */
 export function isTransient(kind: ShellErrorKind): boolean {
-  return kind === "host_offline" || kind === "unreachable"
+  return (
+    kind === "host_offline" ||
+    kind === "unreachable" ||
+    kind === "over_limit" ||
+    kind === "rate_limited"
+  )
 }
 
 const BACKOFF_BASE_MS = 1_000
 const BACKOFF_MAX_MS = 30_000
+/** Over a limit: a slot frees up when another tab or device lets go, and
+ *  every attempt counts against the relay's rate limit. */
+const SLOW_BACKOFF_BASE_MS = 15_000
+const SLOW_BACKOFF_MAX_MS = 120_000
 
 /**
  * Delay before reconnect attempt `attempt` (0-based): 1 s doubling up to
  * 30 s, ±20 % jitter so many devices of one Host do not retry in step.
+ * After a limit (`over_limit`, `rate_limited`) 15 s doubling up to 2 min.
  */
 export function backoffDelay(
   attempt: number,
-  random: () => number = Math.random
+  random: () => number = Math.random,
+  kind: ShellErrorKind | null = null
 ): number {
+  const slow = kind === "over_limit" || kind === "rate_limited"
+  const first = slow ? SLOW_BACKOFF_BASE_MS : BACKOFF_BASE_MS
+  const max = slow ? SLOW_BACKOFF_MAX_MS : BACKOFF_MAX_MS
   const exp = Math.min(Math.max(attempt, 0), 5)
-  const base = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** exp)
+  const base = Math.min(max, first * 2 ** exp)
   return Math.round(base * (0.8 + 0.4 * random()))
 }
 

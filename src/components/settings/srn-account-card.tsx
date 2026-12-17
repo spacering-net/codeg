@@ -44,6 +44,11 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import {
+  isSharedTokenCancel,
+  useSharedTokenConfirm,
+} from "@/components/remote-access/shared-token-confirm"
+import { useSrnSignOutConfirm } from "@/components/remote-access/srn-sign-out-confirm"
 import { SrnRingIcon } from "@/components/srn-ring-icon"
 import { Button } from "@/components/ui/button"
 import {
@@ -317,20 +322,28 @@ function AccountCard({ way }: { way: Way }) {
         else refresh()
       })
       .catch((error: unknown) => {
-        toast.error(say(srnProblemOf(error)))
+        // Asked for the access token and closed: nothing went wrong.
+        if (!isSharedTokenCancel(error)) toast.error(say(srnProblemOf(error)))
         refresh()
       })
       .finally(() => setBusy(null))
   }
 
-  const signIn = () => run("signIn", startInstanceSignIn)
+  // A browser signed in as a device confirms with the access token.
+  const tokenConfirm = useSharedTokenConfirm()
+  const signIn = () =>
+    run("signIn", () => tokenConfirm.run((...o) => startInstanceSignIn(...o)))
+  // Signing out cuts SpaceRing's relay too: asked first while it is on.
+  const signOutConfirm = useSrnSignOutConfirm()
   const signOut = (expectedSrn?: number) =>
-    run("signOut", async () => {
-      const result = await signOutSrnInstance(expectedSrn)
-      // Signed out here; SpaceRing did not confirm. Said, not failed.
-      if (result.problem) toast.warning(say(srnProblemOf(result.problem)))
-      return asSrnAccountState(result.state)
-    })
+    signOutConfirm.request(() =>
+      run("signOut", async () => {
+        const result = await signOutSrnInstance(expectedSrn)
+        // Signed out here; SpaceRing did not confirm. Said, not failed.
+        if (result.problem) toast.warning(say(srnProblemOf(result.problem)))
+        return asSrnAccountState(result.state)
+      })
+    )
   const checkAgain = () =>
     run("check", async () =>
       asSrnAccountState(await checkSrnInstanceOnline("user"))
@@ -605,6 +618,8 @@ function AccountCard({ way }: { way: Way }) {
     >
       {body}
       {features ? <Features /> : null}
+      {signOutConfirm.dialog}
+      {tokenConfirm.dialog}
     </section>
   )
 }

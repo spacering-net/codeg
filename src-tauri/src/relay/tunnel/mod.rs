@@ -40,7 +40,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_util::sync::CancellationToken;
 
-use self::state::{CloseInfo, Consumed, Fail, HttpIn, Pick, State, StreamKind};
+use self::state::{CloseInfo, Consumed, Fail, HttpIn, Pick, SharedBudget, State, StreamKind};
 
 /// Payload of one `DATA` frame the Host sends (60 KiB, like the Shell's
 /// upload slices; well under `MAX_FRAME_PAYLOAD`).
@@ -94,6 +94,8 @@ struct TunnelConfig {
     rekey_after: Duration,
     max_ws_message: usize,
     max_reassembly: usize,
+    /// What every tunnel's reassembly is also taken from.
+    shared_reassembly: Arc<SharedBudget>,
     max_streams: usize,
 }
 
@@ -110,6 +112,7 @@ impl Default for TunnelConfig {
             rekey_after: Duration::from_secs(REKEY_AFTER_SECS),
             max_ws_message: MAX_WS_MESSAGE,
             max_reassembly: MAX_TUNNEL_REASSEMBLY,
+            shared_reassembly: SharedBudget::process(),
             max_streams: MAX_STREAMS,
         }
     }
@@ -138,6 +141,8 @@ struct Inner {
     app: OnceLock<ReadyApp>,
     /// The last `presence{visible}` the Device sent after ready.
     visible: AtomicBool,
+    /// The Device sent a frame that decrypted (see [`Tunnel::proven`]).
+    proven: watch::Sender<bool>,
     closed_tx: watch::Sender<Option<TunnelClosed>>,
 }
 
@@ -217,6 +222,25 @@ impl Tunnel {
         self.inner.visible.load(Ordering::SeqCst)
     }
 
+    /// Whether the Device has sent a frame that decrypted under this
+    /// session's keys. Only a Device that holds its static key and took part
+    /// in this handshake can: a replayed msg1 gets a msg2 its sender cannot
+    /// read, so it never gets this far.
+    pub fn proven(&self) -> bool {
+        *self.inner.proven.borrow()
+    }
+
+    /// Resolves `true` once the tunnel is [`Tunnel::proven`], `false` if it
+    /// ended before.
+    pub async fn wait_proven(&self) -> bool {
+        let mut proven = self.inner.proven.subscribe();
+        let mut closed = self.inner.closed_tx.subscribe();
+        tokio::select! {
+            result = proven.wait_for(|proven| *proven) => result.is_ok(),
+            _ = closed.wait_for(Option::is_some) => self.proven(),
+        }
+    }
+
     /// Closes the tunnel with `code`. When `reason` is one of the Host's
     /// `bye` reasons (`revoked`, `update_host`, `update_shell`), CTRL
     /// `bye{reason}` goes out first, after any CTRL already queued (so
@@ -292,6 +316,7 @@ where
             consumed_tx,
             config.max_ws_message,
             config.max_reassembly,
+            config.shared_reassembly.clone(),
             config.max_streams,
         )),
         opts,
@@ -302,6 +327,7 @@ where
         ctrl_tx: Mutex::new(Some(ctrl_tx)),
         app: OnceLock::new(),
         visible: AtomicBool::new(false),
+        proven: watch::channel(false).0,
         closed_tx,
     });
     tracing::debug!(
@@ -617,6 +643,8 @@ async fn read_loop<R>(inner: Arc<Inner>, mut stream: R)
 where
     R: Stream<Item = Result<Message, WsError>> + Unpin,
 {
+    // Whether `Inner::proven` was set already, so it is written once.
+    let mut proven = false;
     loop {
         let next = tokio::select! {
             _ = inner.cancel.cancelled() => return,
@@ -656,7 +684,13 @@ where
                     frame
                 };
                 let result = match frame {
-                    Ok(frame) => inner.on_frame(frame),
+                    Ok(frame) => {
+                        if !proven {
+                            proven = true;
+                            inner.proven.send_replace(true);
+                        }
+                        inner.on_frame(frame)
+                    }
                     Err(_) => Err(Fail::protocol("undecryptable or malformed frame")),
                 };
                 if let Err(fail) = result {

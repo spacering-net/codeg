@@ -13,8 +13,12 @@
 //! An access key is only ever sent to the relay it belongs to (the link's
 //! own origin), and an SRN token only to a relay under SpaceRing's own
 //! domain (`relay::srn`).
+//!
+//! Relays are dialed through the person's proxy when the settings name one
+//! for them (`proxy`), the same settings the app's HTTP clients follow.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use codeg_relay_proto::{
     b64u_decode_array, b64u_encode, normalize_origin, ConnKind, DataTicket, DeviceEntry,
@@ -29,8 +33,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::srn::SrnTokenSource;
 
+pub(crate) mod backoff;
 mod control;
 mod probe;
+mod proxy;
 mod runner;
 
 #[cfg(test)]
@@ -40,6 +46,11 @@ mod tests;
 
 pub use probe::{probe_own_relay, ProbeOk};
 pub(crate) use runner::backoff_delay;
+
+/// The longest one login attempt may take: dialing (TCP, TLS, the
+/// WebSocket upgrade) and then `hello` to `ready`.
+pub const LOGIN_ATTEMPT_TIMEOUT: Duration =
+    Duration::from_secs(control::CONNECT_TIMEOUT.as_secs() + control::LOGIN_TIMEOUT.as_secs());
 
 /// `RelayErrorCode` of `src/lib/remote-access/types.ts`.
 pub mod error_code {
@@ -59,6 +70,9 @@ pub mod error_code {
     pub const NOT_A_RELAY: &str = "not_a_relay";
     /// TLS, DNS or connect failure.
     pub const UNREACHABLE: &str = "unreachable";
+    /// This computer's relay identity cannot be read (a locked keychain);
+    /// retried by itself.
+    pub const IDENTITY_UNAVAILABLE: &str = "identity_unavailable";
     /// Anything else.
     pub const OTHER: &str = "other";
 }
@@ -75,6 +89,9 @@ pub struct LinkError {
     /// upgrade. `None` for local and network errors. Several statuses share
     /// one `code`; this keeps them apart for whoever picks relays.
     pub status: Option<u16>,
+    /// How long the server asked to be left alone (SpaceRing's 429
+    /// `Retry-After`): no retry comes sooner.
+    pub retry_after: Option<Duration>,
 }
 
 impl LinkError {
@@ -83,11 +100,17 @@ impl LinkError {
             code,
             message: message.into(),
             status: None,
+            retry_after: None,
         }
     }
 
     pub fn with_status(mut self, status: u16) -> Self {
         self.status = Some(status);
+        self
+    }
+
+    pub fn with_retry_after(mut self, wait: Duration) -> Self {
+        self.retry_after = Some(wait);
         self
     }
 

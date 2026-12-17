@@ -1885,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "codeg-relay"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1893,7 +1893,10 @@ dependencies = [
  "codeg-relay-proto",
  "ed25519-dalek",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "include_dir",
+ "libc",
  "rand 0.8.8",
  "reqwest 0.12.28",
  "serde",
@@ -1925,6 +1928,7 @@ dependencies = [
  "snow",
  "subtle",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

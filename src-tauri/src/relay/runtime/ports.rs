@@ -126,6 +126,12 @@ pub trait TunnelControl: Send + Sync {
     fn set_ready(&self, router: &RelayRouter, device_id: i32);
     /// The Device last said its page is visible.
     fn visible(&self) -> bool;
+    /// The Device proved it holds the session (a frame from it decrypted);
+    /// until then a ready tunnel may be a replayed handshake and does not
+    /// count as the device being online (S3.10).
+    fn proven(&self) -> bool {
+        true
+    }
 }
 
 /// The router tunnels feed, and what comes with it.

@@ -2,7 +2,7 @@
 name = "codeg-relay"
 # Released on its own (`relay-v*` tags, .github/workflows/relay-release.yml):
 # not the product version every other member inherits.
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 authors.workspace = true
 publish = false
@@ -22,6 +22,10 @@ base64 = { workspace = true }
 clap = { workspace = true }
 codeg-relay-proto = { workspace = true }
 futures-util = { workspace = true }
+# The HTTP server loop (`server.rs`): axum::serve cannot set a header read
+# timeout. Both are already in the graph through axum.
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 include_dir = { workspace = true }
 rand = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -33,6 +37,10 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time", "signal", "fs"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# Raising RLIMIT_NOFILE at start (`fdlimit.rs`).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 codeg-relay-proto = { workspace = true, features = ["test-utils"] }

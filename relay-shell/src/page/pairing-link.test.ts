@@ -13,7 +13,7 @@ const HOST_B = "bbbbbbbbbbbbbbbbbbbbbbbbba"
 
 describe("pageHostId", () => {
   it("reads a host id from the first label", () => {
-    expect(pageHostId(`${HOST_A}.cn.relay.spacering.net`)).toBe(HOST_A)
+    expect(pageHostId(`${HOST_A}.cn.relay.codeg.app`)).toBe(HOST_A)
     expect(pageHostId(`${HOST_A.toUpperCase()}.cn.relay.example`)).toBe(HOST_A)
   })
 
@@ -30,7 +30,7 @@ describe("pageHostId", () => {
 
 describe("pageAcceptsHost", () => {
   it("binds a per-computer page to its computer", () => {
-    const page = `${HOST_A}.cn.relay.spacering.net`
+    const page = `${HOST_A}.cn.relay.codeg.app`
     expect(pageAcceptsHost(page, HOST_A)).toBe(true)
     expect(pageAcceptsHost(page, HOST_B)).toBe(false)
   })

@@ -9,7 +9,8 @@
 //! - [`subscription`] — what a device may subscribe with.
 //! - [`sender`] — posting, retries, recording the outcome.
 //! - `notifier` — the `PushNotifier`: agent events off the ACP bus, gated by
-//!   page visibility and the send gaps.
+//!   relay access being on, the kind of conversation, page visibility and
+//!   the send gaps.
 //!
 //! Only requests that came through a relay tunnel manage a subscription
 //! (`web::handlers::push`): the tunnel's device is the one subscribed.
@@ -28,6 +29,7 @@ use sea_orm::DatabaseConnection;
 use serde::Serialize;
 
 use crate::db::entities::relay_push_subscription;
+use crate::db::service::relay_service;
 use crate::relay::runtime::RelayRuntime;
 
 /// Longest payload, in bytes, before encryption.
@@ -37,9 +39,11 @@ const TITLE_MAX_CHARS: usize = 120;
 const AGENT_MAX_CHARS: usize = 64;
 /// One test push per device in this window.
 pub const TEST_GAP: Duration = Duration::from_secs(10);
-/// `sub` of the request token when the Host has no page origin (no region
-/// chosen yet): push services want a contact URI.
-const FALLBACK_SUBJECT: &str = "https://spacering.net";
+/// `sub` of the request token when no relay in use has an `https` origin
+/// (RFC 8292 §2.1: a `mailto:` or `https:` contact; some push services
+/// refuse a token without one): Codeg's own site, the software's contact
+/// rather than a relay operator's.
+const FALLBACK_SUBJECT: &str = "https://codeg.app";
 
 /// What a push is about. The names are the Codeg page's notification events
 /// (`NOTIFY_EVENT_IDS`), plus `test`.
@@ -89,9 +93,42 @@ pub(crate) fn wants(events_json: &str, kind: PushKind) -> bool {
         .is_ok_and(|events| events.iter().any(|name| name == kind.as_str()))
 }
 
-/// The request token's `sub`: this Host's page origin.
-pub(crate) fn subject_of(page_origin: Option<String>) -> String {
-    page_origin.unwrap_or_else(|| FALLBACK_SUBJECT.to_string())
+/// The request token's `sub`: the origin of the relay the pages come from.
+/// SpaceRing's page origin (`page_origin`) only while SpaceRing is on;
+/// otherwise the first enabled self-hosted relay with an `https` origin, so
+/// a Host that only uses its own relay never names SpaceRing to push
+/// services.
+pub(crate) fn subject_of(
+    page_origin: Option<String>,
+    srn_enabled: bool,
+    own_relays: &[(bool, &str)],
+) -> String {
+    if let Some(origin) = page_origin.filter(|_| srn_enabled) {
+        return origin;
+    }
+    own_relays
+        .iter()
+        .filter(|(enabled, _)| *enabled)
+        .filter_map(|(_, url)| url::Url::parse(url).ok())
+        .find(|url| url.scheme() == "https")
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|| FALLBACK_SUBJECT.to_string())
+}
+
+/// [`subject_of`] with the settings read from `db`; `page_origin` is
+/// `RelayRuntime::page_origin`.
+pub(crate) async fn subject(db: &DatabaseConnection, page_origin: Option<String>) -> String {
+    let srn_enabled = relay_service::get_relay_srn_enabled(db)
+        .await
+        .unwrap_or(false);
+    let endpoints = relay_service::list_relay_endpoints(db)
+        .await
+        .unwrap_or_default();
+    let own: Vec<(bool, &str)> = endpoints
+        .iter()
+        .map(|endpoint| (endpoint.enabled, endpoint.url.as_str()))
+        .collect();
+    subject_of(page_origin, srn_enabled, &own)
 }
 
 #[derive(Serialize)]
@@ -167,7 +204,8 @@ pub struct PushStatus {
     /// Unix ms.
     pub last_ok_at: Option<i64>,
     pub last_error: Option<PushLastError>,
-    /// The push service said the subscription is gone: subscribe again.
+    /// The push service said the subscription is gone or no longer takes
+    /// this Host's pushes: subscribe again.
     pub expired: bool,
 }
 
@@ -389,12 +427,28 @@ mod tests {
     }
 
     #[test]
-    fn the_subject_falls_back_to_spacering() {
+    fn the_subject_is_the_relay_in_use() {
+        let page = || Some("https://h.kr.relay.codeg.app".to_string());
+        let own = [
+            (false, "https://off.example.com"),
+            (true, "http://127.0.0.1:8787"),
+            (true, "https://relay.example.com"),
+            (true, "https://second.example.com"),
+        ];
         assert_eq!(
-            subject_of(Some("https://h.cn.relay.spacering.net".into())),
-            "https://h.cn.relay.spacering.net"
+            subject_of(page(), true, &own),
+            "https://h.kr.relay.codeg.app"
         );
-        assert_eq!(subject_of(None), "https://spacering.net");
+        // SpaceRing off: the first enabled self-hosted relay on https.
+        assert_eq!(
+            subject_of(page(), false, &own),
+            "https://relay.example.com"
+        );
+        assert_eq!(subject_of(None, true, &own), "https://relay.example.com");
+        // Nothing on https: never SpaceRing.
+        assert_eq!(subject_of(page(), false, &own[..2]), "https://codeg.app");
+        assert_eq!(subject_of(None, false, &[]), "https://codeg.app");
+        assert!(!FALLBACK_SUBJECT.contains("spacering"));
     }
 
     #[test]

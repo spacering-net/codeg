@@ -58,6 +58,10 @@ import {
 } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-dialog"
+import {
+  isSharedTokenCancel,
+  useSharedTokenConfirm,
+} from "@/components/remote-access/shared-token-confirm"
 import { openRemoteAccessSettings } from "@/components/remote-access/helpers"
 import {
   isLoopbackAddress,
@@ -77,6 +81,7 @@ import {
   linkStateText,
   linkTone,
   relayCommandErrorMessage,
+  srnEnableErrorMessage,
   type StatusTone,
   type Translate,
 } from "@/components/settings/remote-access/relay-text"
@@ -437,13 +442,15 @@ export function StatusBarRemoteAccess() {
   // account, ends when the sign-in is declined or lapses, and (for "turn on
   // with SpaceRing") switches SpaceRing on once the account is signed in.
   const srnSwitchCtl = useSrnSwitch(relay, refreshRelay)
+  // A browser signed in as a device confirms these with the access token.
+  const tokenConfirm = useSharedTokenConfirm()
   // Choosing the first region is Settings' dialog.
   const wantsRegion = srnSwitchCtl.choosingRegion
   const { setChoosingRegion } = srnSwitchCtl
   useEffect(() => {
     if (!wantsRegion) return
     setChoosingRegion(false)
-    openRemoteAccessSettings()
+    openRemoteAccessSettings({ chooseRegion: true })
   }, [wantsRegion, setChoosingRegion])
   const [failure, setFailure] = useState<StartFailure | null>(null)
   /** Direct access was left on, but its port is taken by something else. */
@@ -504,6 +511,12 @@ export function StatusBarRemoteAccess() {
   const openSettings = () => {
     setOpen(false)
     openRemoteAccessSettings()
+  }
+  /** Settings, with SpaceRing's region dialog open (which then turns
+   *  SpaceRing on). */
+  const chooseRegion = () => {
+    setOpen(false)
+    openRemoteAccessSettings({ chooseRegion: true })
   }
 
   const handleOpenChange = (next: boolean) => {
@@ -580,15 +593,17 @@ export function StatusBarRemoteAccess() {
   const toggleSrn = async (enabled: boolean) => {
     // The first time on, a region is chosen first: Settings asks for it.
     if (enabled && relay?.srnRegion.selectedState === "unset") {
-      openSettings()
+      chooseRegion()
       return
     }
     setSrnBusy(true)
     try {
-      await setRelaySrnEnabled(enabled)
+      await tokenConfirm.run((...o) => setRelaySrnEnabled(enabled, ...o))
     } catch (e) {
       // The status read here may predate the region being forgotten.
-      if (enabled && isRegionUnsetError(e)) openSettings()
+      if (isSharedTokenCancel(e)) return
+      if (enabled && isRegionUnsetError(e)) chooseRegion()
+      else if (enabled) toast.error(srnEnableErrorMessage(e, st))
       else toast.error(relayCommandErrorMessage(e, st))
     } finally {
       setSrnBusy(false)
@@ -599,8 +614,11 @@ export function StatusBarRemoteAccess() {
   const toggleOwn = async (link: RelayLinkStatus, enabled: boolean) => {
     setOwnBusy(link.id)
     try {
-      await updateOwnRelay({ id: link.id, enabled })
+      await tokenConfirm.run((...o) =>
+        updateOwnRelay({ id: link.id, enabled }, ...o)
+      )
     } catch (e) {
+      if (isSharedTokenCancel(e)) return
       toast.error(relayCommandErrorMessage(e, st))
     } finally {
       setOwnBusy(null)
@@ -1130,6 +1148,8 @@ export function StatusBarRemoteAccess() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {tokenConfirm.dialog}
+      {srnSwitchCtl.tokenDialog}
     </>
   )
 }

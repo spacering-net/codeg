@@ -11,6 +11,7 @@ use super::direct_devices::{is_device_token, DirectDevices};
 use super::proxy_auth::{ProxyJwtAuth, Rejection};
 use super::relay_guard::RequestChannel;
 use super::shutdown::ShutdownSignal;
+use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 
 pub const WS_EVENT_PROTOCOL: &str = "codeg-events";
@@ -67,6 +68,35 @@ pub(crate) fn unauthorized(message: &'static str) -> Response {
         .into_response()
 }
 
+/// Whether a presented token is the expected one, in a time that tells a
+/// guesser nothing: the SHA-256 digests are compared in constant time, so
+/// neither where they first differ nor the lengths show.
+pub(crate) fn token_eq(presented: &str, expected: &str) -> bool {
+    codeg_relay_proto::ct_eq(
+        &codeg_relay_proto::sha256(presented.as_bytes()),
+        &codeg_relay_proto::sha256(expected.as_bytes()),
+    )
+}
+
+/// Refuses a direct-access device (`cdt_`) where only the shared access
+/// token, or the person at this computer, may act: anything that would let
+/// the device keep a way in after its own removal (pairing or approving
+/// relay devices, the relays and SpaceRing account this computer uses, a
+/// fresh host identity, command-line access). Every other caller passes; a
+/// request through a relay never gets this far (`relay_guard`).
+pub fn refuse_device(auth: &Option<axum::Extension<AuthKind>>) -> Result<(), AppCommandError> {
+    if auth
+        .as_ref()
+        .is_some_and(|axum::Extension(kind)| kind.is_device())
+    {
+        return Err(AppCommandError::permission_denied(
+            "Only the access token can manage who may come in",
+        )
+        .with_detail(SHARED_TOKEN_REQUIRED_DETAIL));
+    }
+    Ok(())
+}
+
 fn token_from_ws_protocols(value: &str) -> Option<String> {
     value
         .split(',')
@@ -79,7 +109,10 @@ fn token_from_ws_protocols(value: &str) -> Option<String> {
 fn carries_token(request: &Request, token: &str) -> bool {
     if let Some(auth_header) = request.headers().get("authorization") {
         if let Ok(auth_str) = auth_header.to_str() {
-            if auth_str.strip_prefix("Bearer ").is_some_and(|t| t == token) {
+            if auth_str
+                .strip_prefix("Bearer ")
+                .is_some_and(|t| token_eq(t, token))
+            {
                 return true;
             }
         }
@@ -87,7 +120,9 @@ fn carries_token(request: &Request, token: &str) -> bool {
 
     if let Some(protocol_header) = request.headers().get("sec-websocket-protocol") {
         if let Ok(protocols) = protocol_header.to_str() {
-            if token_from_ws_protocols(protocols).is_some_and(|t| t == token) {
+            if token_from_ws_protocols(protocols)
+                .is_some_and(|t| token_eq(&t, token))
+            {
                 return true;
             }
         }
@@ -260,7 +295,7 @@ pub async fn require_auth(request: Request, next: Next, auth: WebAuth) -> Respon
     // Fail closed on a misconfigured empty token: otherwise `Bearer ` (an
     // empty bearer value) would match it and silently disable authentication.
     if !auth.token.is_empty() {
-        if tokens.contains(&auth.token) {
+        if tokens.iter().any(|token| token_eq(token, &auth.token)) {
             let kind = match channel {
                 RequestChannel::Direct => AuthKind::SharedToken,
                 RequestChannel::Relay => AuthKind::RelayInternal,
@@ -317,6 +352,31 @@ mod tests {
             token_from_ws_protocols(&format!("codeg-events, codeg-token.{encoded}")).as_deref(),
             Some(token)
         );
+    }
+
+    #[test]
+    fn token_eq_matches_only_the_same_token() {
+        assert!(token_eq("secret", "secret"));
+        assert!(!token_eq("secret", "secreT"));
+        assert!(!token_eq("secret", "secret2"));
+        assert!(!token_eq("", "secret"));
+        assert!(token_eq("", ""));
+    }
+
+    #[test]
+    fn only_a_device_is_refused_by_refuse_device() {
+        use axum::Extension;
+        assert!(refuse_device(&None).is_ok());
+        for kind in [
+            AuthKind::SharedToken,
+            AuthKind::Proxy,
+            AuthKind::RelayInternal,
+            AuthKind::DesktopApp,
+        ] {
+            assert!(refuse_device(&Some(Extension(kind))).is_ok(), "{kind:?}");
+        }
+        let err = refuse_device(&Some(Extension(AuthKind::DeviceToken(3)))).unwrap_err();
+        assert_eq!(err.detail.as_deref(), Some(SHARED_TOKEN_REQUIRED_DETAIL));
     }
 
     #[test]

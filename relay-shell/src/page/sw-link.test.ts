@@ -2,7 +2,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { takeRateLimited, unsubscribePush } from "./sw-link.ts"
+import {
+  takeRateLimited,
+  unsubscribePush,
+  updateShellWorker,
+  type UpdatableWorker,
+} from "./sw-link.ts"
 
 const KEY = "codeg-relay:test-step"
 
@@ -62,5 +67,71 @@ describe("unsubscribePush", () => {
     })
     const registration = { pushManager: { getSubscription } }
     expect(await unsubscribePush(registration)).toBe(false)
+  })
+})
+
+class FakeWorker implements UpdatableWorker {
+  state = "installing"
+  private readonly listeners = new Set<() => void>()
+
+  addEventListener(_type: "statechange", listener: () => void): void {
+    this.listeners.add(listener)
+  }
+
+  removeEventListener(_type: "statechange", listener: () => void): void {
+    this.listeners.delete(listener)
+  }
+
+  become(state: string): void {
+    this.state = state
+    for (const listener of [...this.listeners]) listener()
+  }
+}
+
+describe("updateShellWorker", () => {
+  it("waits for a new worker to become active", async () => {
+    const worker = new FakeWorker()
+    const registration = {
+      update: vi.fn(async () => undefined),
+      installing: worker,
+      waiting: null,
+    }
+    let done = false
+    const pending = updateShellWorker(registration, 10_000).then(() => {
+      done = true
+    })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(done).toBe(false)
+    worker.become("installed")
+    await new Promise((r) => setTimeout(r, 0))
+    expect(done).toBe(false)
+    worker.become("activated")
+    await pending
+    expect(done).toBe(true)
+  })
+
+  it("returns at once without a new version, a failure or a registration", async () => {
+    await updateShellWorker(null, 10_000)
+    await updateShellWorker(
+      { update: async () => undefined, installing: null, waiting: null },
+      10_000
+    )
+    await updateShellWorker(
+      {
+        update: () => Promise.reject(new Error("offline")),
+        installing: new FakeWorker(),
+        waiting: null,
+      },
+      10_000
+    )
+  })
+
+  it("gives up waiting after the timeout", async () => {
+    const registration = {
+      update: async () => undefined,
+      installing: null,
+      waiting: new FakeWorker(),
+    }
+    await expect(updateShellWorker(registration, 10)).resolves.toBeUndefined()
   })
 })

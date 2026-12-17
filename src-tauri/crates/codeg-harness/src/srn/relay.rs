@@ -115,8 +115,12 @@ pub enum RelayApiError {
     /// No answer: offline, DNS, TLS, refused, timed out.
     #[error("SpaceRing could not be reached: {0}")]
     Network(String),
-    /// Anything else: a pause SpaceRing asked for, another status, an
-    /// answer that could not be used. Codeg's own description.
+    /// SpaceRing asked for a pause (429): no retry before `seconds` (its
+    /// `Retry-After`, or a default when it named none).
+    #[error("SpaceRing asked to wait {seconds} s")]
+    RateLimited { seconds: u64 },
+    /// Anything else: another status, an answer that could not be used.
+    /// Codeg's own description.
     #[error("{0}")]
     Other(String),
 }
@@ -128,9 +132,7 @@ impl RelayApiError {
         match error {
             SrnError::Unauthorized => Self::SignedOut,
             SrnError::Network(detail) => Self::Network(detail),
-            SrnError::RateLimited { seconds } => {
-                Self::Other(format!("SpaceRing asked to wait {seconds} s"))
-            }
+            SrnError::RateLimited { seconds } => Self::RateLimited { seconds },
             SrnError::Status { status, error } => match error.as_deref() {
                 Some("insufficient_scope") => Self::InsufficientScope,
                 Some("host_taken") => Self::HostTaken,
@@ -202,10 +204,9 @@ mod tests {
             RelayApiError::from_srn(status(503, None)),
             RelayApiError::Other(text) if text.contains("503")
         ));
-        assert!(matches!(
-            RelayApiError::from_srn(SrnError::RateLimited { seconds: 30 }),
-            RelayApiError::Other(text) if text.contains("30")
-        ));
+        let paused = RelayApiError::from_srn(SrnError::RateLimited { seconds: 30 });
+        assert_eq!(paused, RelayApiError::RateLimited { seconds: 30 });
+        assert!(paused.to_string().contains("30"));
     }
 
     #[test]

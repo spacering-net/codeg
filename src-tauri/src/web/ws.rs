@@ -26,6 +26,21 @@ use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
 /// broadcaster too.
 pub const WEB_SERVICE_CLIENTS_CHANGED_EVENT: &str = "web-service://clients-changed";
 
+/// Events a socket that came in through a relay is not sent. A pairing
+/// approval carries the code the person at this computer compares, and the
+/// new device's name and user agent: a device paired over a relay does not
+/// decide approvals (the `relay_*` routes are refused through a relay), so
+/// it has no business seeing them. Prefixes of event names.
+const RELAY_HIDDEN_EVENTS: &[&str] = &["relay://approval-"];
+
+/// Whether `event` is kept from a socket that came in through `channel`.
+fn hidden_from(channel: RequestChannel, event: &str) -> bool {
+    channel == RequestChannel::Relay
+        && RELAY_HIDDEN_EVENTS
+            .iter()
+            .any(|prefix| event.starts_with(prefix))
+}
+
 /// How many browsers are connected through direct access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct DirectClients {
@@ -308,6 +323,7 @@ async fn handle_ws_connection(
             // protocol's `ServerMsg`).
             result = global_rx.recv() => {
                 match result {
+                    Ok(event) if hidden_from(channel, &event.channel) => {}
                     Ok(event) => {
                         if let Ok(msg) = serde_json::to_string(&event) {
                             if socket.send(Message::Text(msg.into())).await.is_err() {
@@ -470,6 +486,21 @@ mod tests {
         let left = rx.recv().await.unwrap();
         assert_eq!(left.channel, WEB_SERVICE_CLIENTS_CHANGED_EVENT);
         assert!(left.payload["online"].is_u64());
+    }
+
+    #[test]
+    fn approvals_are_kept_from_relayed_sockets_only() {
+        use crate::relay::dto::{
+            RELAY_APPROVAL_REQUESTED_EVENT, RELAY_APPROVAL_RESOLVED_EVENT,
+            RELAY_DEVICES_CHANGED_EVENT, RELAY_STATUS_CHANGED_EVENT,
+        };
+        for event in [RELAY_APPROVAL_REQUESTED_EVENT, RELAY_APPROVAL_RESOLVED_EVENT] {
+            assert!(hidden_from(RequestChannel::Relay, event), "{event}");
+            assert!(!hidden_from(RequestChannel::Direct, event), "{event}");
+        }
+        for event in [RELAY_STATUS_CHANGED_EVENT, RELAY_DEVICES_CHANGED_EVENT] {
+            assert!(!hidden_from(RequestChannel::Relay, event), "{event}");
+        }
     }
 
     #[test]

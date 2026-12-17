@@ -4,6 +4,7 @@
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::codec::{
     b64u_decode, b64u_decode_array, b64u_encode, ct_eq, hkdf32, is_valid_host_id, normalize_origin,
@@ -16,6 +17,9 @@ use crate::consts::{
 
 /// Links and keys are small; anything bigger is not ours.
 const MAX_LINK_LEN: usize = 16 * 1024;
+/// Largest `exp` a link may carry: JavaScript's `Number.MAX_SAFE_INTEGER`,
+/// so the Shell reads every accepted value exactly.
+const MAX_LINK_EXP: i64 = (1 << 53) - 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PairingError {
@@ -37,9 +41,15 @@ pub enum PairingError {
 
 /// The 32-byte pairing secret `S`. The gate goes to relays (hashed), the
 /// PSK into the Noise handshake; a relay that learns the gate still cannot
-/// complete the handshake.
+/// complete the handshake. Wiped when dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingSecret([u8; 32]);
+
+impl Drop for PairingSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl std::fmt::Debug for PairingSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -217,10 +227,16 @@ impl PairingLink {
         }
         self.host_noise_pk_bytes()?;
         self.secret()?;
+        if !(0..=MAX_LINK_EXP).contains(&self.exp) {
+            return Err(PairingError::Payload("exp".into()));
+        }
         if self.relays.is_empty() {
             return Err(PairingError::Payload("relays".into()));
         }
         for relay in &self.relays {
+            if relay.id.is_empty() {
+                return Err(PairingError::Payload("relays.id".into()));
+            }
             if normalize_origin(&relay.url).as_deref() != Ok(relay.url.as_str()) {
                 return Err(PairingError::Payload("relays.url".into()));
             }
@@ -360,7 +376,7 @@ mod tests {
             &PairingSecret::from_bytes([6u8; 32]),
             vec![LinkRelay {
                 id: "srn-1".into(),
-                url: "https://relay.spacering.net".into(),
+                url: "https://relay.codeg.app".into(),
             }],
             "Mac \"studio\" 💻".into(),
             1_800_000_000,
@@ -370,8 +386,8 @@ mod tests {
     #[test]
     fn link_round_trip_and_field_order() {
         let link = sample_link();
-        let text = link.encode("https://relay.spacering.net");
-        assert!(text.starts_with("https://relay.spacering.net/#pair="));
+        let text = link.encode("https://relay.codeg.app");
+        assert!(text.starts_with("https://relay.codeg.app/#pair="));
         let decoded = PairingLink::decode(&text).unwrap();
         assert_eq!(decoded, link);
         assert_eq!(
@@ -382,7 +398,7 @@ mod tests {
         // Only the fragment matters, and a trailing slash on the origin is dropped.
         let fragment = &text[text.find('#').unwrap()..];
         assert_eq!(PairingLink::decode(fragment).unwrap(), link);
-        assert_eq!(link.encode("https://relay.spacering.net/"), text);
+        assert_eq!(link.encode("https://relay.codeg.app/"), text);
 
         let payload = text.split_once("#pair=").unwrap().1;
         let json = String::from_utf8(b64u_decode(payload).unwrap()).unwrap();
@@ -434,7 +450,13 @@ mod tests {
                 "relays",
                 serde_json::json!([{"id":"a","url":"https://R.example/"}]),
             ),
+            (
+                "relays",
+                serde_json::json!([{"id":"","url":"https://r.example"}]),
+            ),
             ("exp", serde_json::Value::from("soon")),
+            ("exp", serde_json::Value::from(-1)),
+            ("exp", serde_json::Value::from(9_007_199_254_740_992_i64)),
         ] {
             let mut bad = good.clone();
             bad[field] = value;
@@ -446,6 +468,10 @@ mod tests {
                 "{field}"
             );
         }
+        // The largest `exp` JavaScript reads exactly is still accepted.
+        let mut latest = good;
+        latest["exp"] = 9_007_199_254_740_991_i64.into();
+        assert!(PairingLink::decode(&encode(latest)).is_ok());
     }
 
     #[test]

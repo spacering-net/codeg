@@ -45,6 +45,7 @@ vi.mock("@/lib/relay/embedded", () => ({
 
 import {
   hasRemoteAccessUi,
+  isRemoteConnectionWindow,
   toLocalDeadline,
   useDirectAccessClients,
   useDirectDevices,
@@ -66,6 +67,7 @@ function relayStatus(overrides: Partial<RelayStatus> = {}): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: "me" },
     links: [],
     maxOwnRelays: 5,
+    clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,
     srnRegion: srnRegionStatus(),
@@ -111,6 +113,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  window.history.replaceState(null, "", "/")
 })
 
 describe("hasRemoteAccessUi", () => {
@@ -132,6 +135,31 @@ describe("hasRemoteAccessUi", () => {
     runtime.desktop = false
     runtime.embedded = true
     expect(hasRemoteAccessUi()).toBe(false)
+  })
+
+  /** A remote-desktop window's transport is only set once its connection is
+   *  read; the URL says so from the first render. */
+  it("is off in a remote-desktop window before its transport is set", () => {
+    window.history.replaceState(null, "", "/workspace?remoteConnectionId=3")
+    expect(isRemoteConnectionWindow()).toBe(true)
+    expect(hasRemoteAccessUi()).toBe(false)
+  })
+
+  it("reads no remote connection from a plain URL", () => {
+    window.history.replaceState(null, "", "/workspace?folderId=1")
+    expect(isRemoteConnectionWindow()).toBe(false)
+    expect(hasRemoteAccessUi()).toBe(true)
+  })
+
+  it("asks nothing from a remote-desktop window mounted before its transport", async () => {
+    window.history.replaceState(null, "", "/workspace?remoteConnectionId=3")
+    const { result } = renderHook(() => useRelayApprovals())
+    // The gate sets the remote transport up afterwards.
+    runtime.remote = true
+    await act(async () => {})
+    expect(api.listRelayApprovals).not.toHaveBeenCalled()
+    expect(platform.subscribe).not.toHaveBeenCalled()
+    expect(result.current).toEqual([])
   })
 })
 

@@ -20,6 +20,12 @@ const SALT_LEN: usize = 16;
 const RECORD_SIZE: u32 = 4096;
 /// AES-GCM tag plus the padding delimiter.
 const RECORD_OVERHEAD: usize = 16 + 1;
+/// A shorter message is padded to this many bytes (RFC 8188 §2: zeros after
+/// the delimiter), so the push service cannot tell one kind of message or
+/// title from another by its length. The size of the longest payload
+/// (`PAYLOAD_MAX_BYTES`); the body stays far below the 4 KB some push
+/// services take at most.
+pub const PADDED_LEN: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EceError {
@@ -41,8 +47,8 @@ impl std::fmt::Display for EceError {
     }
 }
 
-/// Encrypts `plaintext` for the subscription `(ua_public, auth_secret)`:
-/// the request body to post, header included.
+/// Encrypts `plaintext` for the subscription `(ua_public, auth_secret)`,
+/// padded to [`PADDED_LEN`]: the request body to post, header included.
 pub fn encrypt(
     ua_public: &[u8; P256_POINT_LEN],
     auth_secret: &[u8; AUTH_SECRET_LEN],
@@ -53,20 +59,28 @@ pub fn encrypt(
     rng.fill(&mut salt).map_err(|_| EceError::Crypto)?;
     let ephemeral =
         EphemeralPrivateKey::generate(&ECDH_P256, &rng).map_err(|_| EceError::Crypto)?;
-    encrypt_with(ephemeral, salt, ua_public, auth_secret, plaintext)
+    encrypt_with(
+        ephemeral,
+        salt,
+        ua_public,
+        auth_secret,
+        plaintext,
+        PADDED_LEN,
+    )
 }
 
-/// [`encrypt`] with the sender's key and salt given (the RFC's example
-/// fixes both).
+/// [`encrypt`] with the sender's key, salt and padded length given (the
+/// RFC's example fixes the first two and pads nothing).
 pub(crate) fn encrypt_with(
     ephemeral: EphemeralPrivateKey,
     salt: [u8; SALT_LEN],
     ua_public: &[u8; P256_POINT_LEN],
     auth_secret: &[u8; AUTH_SECRET_LEN],
     plaintext: &[u8],
+    padded_len: usize,
 ) -> Result<Vec<u8>, EceError> {
     // RFC 8291 §4: the record size must be greater than the sealed record.
-    if plaintext.len() + RECORD_OVERHEAD >= RECORD_SIZE as usize {
+    if plaintext.len().max(padded_len) + RECORD_OVERHEAD >= RECORD_SIZE as usize {
         return Err(EceError::TooLarge);
     }
     let as_public = ephemeral
@@ -85,7 +99,7 @@ pub(crate) fn encrypt_with(
     let (cek, nonce) =
         derive_cek_and_nonce(&ecdh_secret, auth_secret, ua_public, &as_public, &salt)?;
     let mut body = header(&salt, &as_public);
-    body.extend_from_slice(&seal_record(&cek, &nonce, plaintext)?);
+    body.extend_from_slice(&seal_record(&cek, &nonce, plaintext, padded_len)?);
     Ok(body)
 }
 
@@ -136,11 +150,19 @@ fn header(salt: &[u8; SALT_LEN], as_public: &[u8; P256_POINT_LEN]) -> Vec<u8> {
     out
 }
 
-/// The last (and only) record: the plaintext, the delimiter 0x02, sealed.
-fn seal_record(cek: &[u8; 16], nonce: &[u8; 12], plaintext: &[u8]) -> Result<Vec<u8>, EceError> {
-    let mut record = Vec::with_capacity(plaintext.len() + 1);
+/// The last (and only) record: the plaintext, the delimiter 0x02, then as
+/// many zeros as the plaintext is short of `padded_len`, sealed.
+fn seal_record(
+    cek: &[u8; 16],
+    nonce: &[u8; 12],
+    plaintext: &[u8],
+    padded_len: usize,
+) -> Result<Vec<u8>, EceError> {
+    let padding = padded_len.saturating_sub(plaintext.len());
+    let mut record = Vec::with_capacity(plaintext.len() + 1 + padding);
     record.extend_from_slice(plaintext);
     record.push(0x02);
+    record.resize(record.len() + padding, 0x00);
     Aes128Gcm::new(Key::<Aes128Gcm>::from_slice(cek))
         .encrypt(Nonce::from_slice(nonce), record.as_slice())
         .map_err(|_| EceError::Crypto)
@@ -215,7 +237,7 @@ mod tests {
         assert_eq!(b64u_encode(cek), CEK);
         assert_eq!(b64u_encode(nonce), NONCE);
         assert_eq!(b64u_encode(header(&array(SALT), &array(AS_PUBLIC))), HEADER);
-        let sealed = seal_record(&cek, &nonce, &bytes(PLAINTEXT)).unwrap();
+        let sealed = seal_record(&cek, &nonce, &bytes(PLAINTEXT), 0).unwrap();
         assert_eq!(b64u_encode(sealed), CIPHERTEXT);
     }
 
@@ -236,16 +258,49 @@ mod tests {
             &array(UA_PUBLIC),
             &array(AUTH_SECRET),
             &bytes(PLAINTEXT),
+            0,
         )
         .unwrap();
         assert_eq!(b64u_encode(body), BODY);
+    }
+
+    /// The record of RFC 8188 §2: the plaintext, 0x02, then zeros.
+    #[test]
+    fn short_messages_are_padded_to_one_length() {
+        let (cek, nonce) = (array::<16>(CEK), array::<12>(NONCE));
+        let open = |sealed: Vec<u8>| {
+            Aes128Gcm::new(Key::<Aes128Gcm>::from_slice(&cek))
+                .decrypt(Nonce::from_slice(&nonce), sealed.as_slice())
+                .unwrap()
+        };
+        let record = open(seal_record(&cek, &nonce, b"{}", PADDED_LEN).unwrap());
+        assert_eq!(record.len(), PADDED_LEN + 1);
+        assert_eq!(&record[..3], b"{}\x02");
+        assert!(record[3..].iter().all(|byte| *byte == 0));
+
+        let full = vec![b'a'; PADDED_LEN];
+        let record = open(seal_record(&cek, &nonce, &full, PADDED_LEN).unwrap());
+        assert_eq!(record.len(), PADDED_LEN + 1);
+        assert_eq!(record[PADDED_LEN], 0x02);
+
+        // A longer one is not cut, only delimited.
+        let long = vec![b'a'; PADDED_LEN + 5];
+        let record = open(seal_record(&cek, &nonce, &long, PADDED_LEN).unwrap());
+        assert_eq!(record.len(), PADDED_LEN + 6);
+        assert_eq!(record[PADDED_LEN + 5], 0x02);
+
+        // Every message of the notifier is as long as any other.
+        let short = encrypt(&array(UA_PUBLIC), &array(AUTH_SECRET), b"{}").unwrap();
+        let longer = encrypt(&array(UA_PUBLIC), &array(AUTH_SECRET), &full).unwrap();
+        assert_eq!(short.len(), longer.len());
+        assert!(short.len() < 4096);
     }
 
     #[test]
     fn a_fresh_message_has_a_fresh_salt_and_key() {
         let a = encrypt(&array(UA_PUBLIC), &array(AUTH_SECRET), b"{}").unwrap();
         let b = encrypt(&array(UA_PUBLIC), &array(AUTH_SECRET), b"{}").unwrap();
-        assert_eq!(a.len(), 86 + 2 + RECORD_OVERHEAD);
+        assert_eq!(a.len(), 86 + PADDED_LEN + RECORD_OVERHEAD);
         assert_ne!(a[..16], b[..16]);
         assert_ne!(a[21..86], b[21..86]);
     }

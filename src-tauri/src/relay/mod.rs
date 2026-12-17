@@ -30,6 +30,7 @@ pub mod tunnel;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use sea_orm::DatabaseConnection;
 use tokio::sync::broadcast::error::RecvError;
@@ -128,8 +129,13 @@ pub fn shut_down() {
     }
 }
 
+/// How long after an account change (or missed events) the account is
+/// checked: what else arrives meanwhile joins that one check.
+const ACCOUNT_SETTLE: Duration = Duration::from_millis(250);
+
 /// Re-checks SpaceRing's relay whenever the account changes (sign-in,
 /// sign-out, a new scope), which the account announces on the event stream.
+/// A burst of such changes, or of lags on a busy stream, makes one check.
 fn watch_account(runtime: &Arc<RelayRuntime>, broadcaster: &Arc<WebEventBroadcaster>) {
     let mut events = broadcaster.subscribe();
     let runtime = Arc::downgrade(runtime);
@@ -141,6 +147,20 @@ fn watch_account(runtime: &Arc<RelayRuntime>, broadcaster: &Arc<WebEventBroadcas
                 // Missed some: one of them may have been the account's.
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return,
+            }
+            // A fixed moment, not one that restarts with every event: a
+            // stream that never pauses still gets its check.
+            let settled = tokio::time::sleep(ACCOUNT_SETTLE);
+            tokio::pin!(settled);
+            loop {
+                tokio::select! {
+                    _ = &mut settled => break,
+                    event = events.recv() => {
+                        if matches!(event, Err(RecvError::Closed)) {
+                            break;
+                        }
+                    }
+                }
             }
             let Some(runtime) = runtime.upgrade() else {
                 return;

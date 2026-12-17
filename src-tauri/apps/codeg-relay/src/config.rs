@@ -14,11 +14,25 @@ use codeg_relay_proto::{
 
 use crate::RelayError;
 
-/// Default `--listen`.
-pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
+/// Default `--listen`: loopback, behind a reverse proxy on the same machine.
+/// Containers pass `0.0.0.0:8080` explicitly.
+pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
 /// Default `--max-devices` and `--max-conns`.
 pub const DEFAULT_MAX_DEVICES: u32 = 64;
 pub const DEFAULT_MAX_CONNS: u32 = 64;
+/// Default `--max-sockets`: open WebSocket connections of every kind. At
+/// roughly 100 KiB per busy connection this keeps a 1 GB machine clear of
+/// running out of memory.
+pub const DEFAULT_MAX_SOCKETS: u32 = 4096;
+/// Default `--max-preauth`: WebSocket connections that have not
+/// authenticated yet, from all addresses together.
+pub const DEFAULT_MAX_PREAUTH: u32 = 1024;
+/// Default [`Tuning::header_read_timeout`], in seconds.
+const HEADER_READ_TIMEOUT_SECS: u64 = 15;
+/// Default [`Tuning::splice_write_timeout`], in seconds.
+const SPLICE_WRITE_TIMEOUT_SECS: u64 = 30;
+/// Default [`Tuning::jwks_max_stale`]: 7 days.
+const JWKS_MAX_STALE_SECS: u64 = 7 * 24 * 3600;
 /// Default [`Tuning::control_write_timeout`], in seconds.
 const CONTROL_WRITE_TIMEOUT_SECS: u64 = 5;
 /// Default [`Tuning::regions_refresh`], in seconds.
@@ -94,6 +108,16 @@ pub struct Tuning {
     pub token_expiry_grace_secs: i64,
     /// How often the region catalog is fetched again ([`Config::regions_url`]).
     pub regions_refresh: Duration,
+    /// A client must send a request's complete headers within this, or the
+    /// TCP connection is closed (no slow-header connections piling up).
+    pub header_read_timeout: Duration,
+    /// A spliced frame the destination does not take within this (it
+    /// stopped reading) ends the connection on both sides.
+    pub splice_write_timeout: Duration,
+    /// SRN: how long after the last successful JWKS fetch the cached keys
+    /// still admit new Host logins (a SpaceRing outage). Hosts already
+    /// online, and their token refreshes, are not affected.
+    pub jwks_max_stale: Duration,
 }
 
 impl Default for Tuning {
@@ -115,6 +139,9 @@ impl Default for Tuning {
             key_file_poll: Duration::from_secs(5),
             token_expiry_grace_secs: TOKEN_CLOCK_SKEW_SECS,
             regions_refresh: Duration::from_secs(REGIONS_REFRESH_SECS),
+            header_read_timeout: Duration::from_secs(HEADER_READ_TIMEOUT_SECS),
+            splice_write_timeout: Duration::from_secs(SPLICE_WRITE_TIMEOUT_SECS),
+            jwks_max_stale: Duration::from_secs(JWKS_MAX_STALE_SECS),
         }
     }
 }
@@ -127,7 +154,9 @@ pub struct Config {
     /// The relay's public URL as Hosts and browsers address it. Only its
     /// origin is used; `http://` is accepted for loopback hosts only.
     pub public_url: String,
-    /// Where `relay.json` (the access key hash) lives. Required in
+    /// Where `relay.json` (the access key hash) lives, and the last good
+    /// SpaceRing JWKS and region catalog (`jwks.json`, `regions.json`), so a
+    /// restart while SpaceRing is unreachable keeps working. Required in
     /// access-key mode unless [`Config::access_key`] is set.
     pub data_dir: Option<PathBuf>,
     pub auth: AuthMode,
@@ -139,13 +168,24 @@ pub struct Config {
     /// this only behind a reverse proxy that appends it).
     pub trust_proxy: bool,
     /// Access-key mode: `limits.devices`. SRN mode: an upper cap on the
-    /// token's `lim.devices`.
+    /// token's `lim.devices`. 0 = no limit in both modes ([`host_limit`]).
     pub max_devices: u32,
-    /// Access-key mode: `limits.conns`. SRN mode: an upper cap.
+    /// Access-key mode: `limits.conns`. SRN mode: an upper cap. 0 = no limit.
     pub max_conns: u32,
-    /// Access-key mode: `limits.bps` (0 = unlimited). SRN mode: an upper cap
-    /// (0 = no cap).
+    /// Access-key mode: `limits.bps`. SRN mode: an upper cap. 0 = no limit.
     pub max_bps: u64,
+    /// Open WebSocket connections of every kind, relay-wide; past it new
+    /// ones are refused with HTTP 503 before the upgrade. 0 = no limit.
+    pub max_sockets: u32,
+    /// WebSocket connections that have not authenticated yet, relay-wide
+    /// (on top of the per-address limit); HTTP 503 past it. 0 = no limit.
+    pub max_preauth: u32,
+    /// Serve the Shell's documents only on page addresses
+    /// `<hostId>.<label>.<page_domain>` (SpaceRing nodes:
+    /// `relay.codeg.app`), 404 on any other name: the node's own name and
+    /// bare addresses never run a Host's Codeg. `None` (self-hosted) serves
+    /// them on every name.
+    pub page_domain: Option<String>,
     /// Serve `/metrics` on this address instead of the public listener.
     pub metrics_listen: Option<SocketAddr>,
     /// Access-key mode: use this key instead of `relay.json`
@@ -174,6 +214,9 @@ impl std::fmt::Debug for Config {
             .field("max_devices", &self.max_devices)
             .field("max_conns", &self.max_conns)
             .field("max_bps", &self.max_bps)
+            .field("max_sockets", &self.max_sockets)
+            .field("max_preauth", &self.max_preauth)
+            .field("page_domain", &self.page_domain)
             .field("metrics_listen", &self.metrics_listen)
             .field("access_key", &self.access_key.as_ref().map(|_| ".."))
             .field("regions_url", &self.regions_url)
@@ -197,6 +240,9 @@ impl Config {
             max_devices: DEFAULT_MAX_DEVICES,
             max_conns: DEFAULT_MAX_CONNS,
             max_bps: 0,
+            max_sockets: DEFAULT_MAX_SOCKETS,
+            max_preauth: DEFAULT_MAX_PREAUTH,
+            page_domain: None,
             metrics_listen: None,
             access_key: None,
             regions_url: None,
@@ -204,6 +250,42 @@ impl Config {
             tuning: Tuning::default(),
         }
     }
+}
+
+/// An access-key relay's per-Host limit from `--max-devices` /
+/// `--max-conns`: 0 means no limit, which the protocol's `limits` (plain
+/// counts) carries as `u32::MAX`. In SRN mode the same 0 means "no cap on
+/// the token's limit" ([`crate::Relay::cap_limits`]), so 0 never refuses
+/// everything in either mode.
+pub fn host_limit(value: u32) -> u32 {
+    if value == 0 {
+        u32::MAX
+    } else {
+        value
+    }
+}
+
+/// Checks `--page-domain` and returns it normalized: lowercase, without
+/// surrounding dots, at least two DNS labels.
+pub(crate) fn page_domain(raw: &str) -> Result<String, RelayError> {
+    let domain = raw.trim().trim_matches('.').to_ascii_lowercase();
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 || !labels.iter().all(|label| is_dns_label(label)) {
+        return Err(RelayError::PageDomain(raw.trim().to_owned()));
+    }
+    Ok(domain)
+}
+
+/// One lowercase DNS label: 1–63 of `a-z`, `0-9`, `-`, not starting or
+/// ending with `-`.
+pub(crate) fn is_dns_label(label: &str) -> bool {
+    !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// The normalized origin of a public URL. A path, query or fragment is
@@ -285,6 +367,34 @@ mod tests {
     }
 
     #[test]
+    fn zero_host_limits_mean_no_limit() {
+        assert_eq!(host_limit(0), u32::MAX);
+        assert_eq!(host_limit(1), 1);
+        assert_eq!(host_limit(64), 64);
+    }
+
+    #[test]
+    fn page_domain_rules() {
+        assert_eq!(page_domain("Relay.Codeg.App.").unwrap(), "relay.codeg.app");
+        assert_eq!(page_domain(" relay.codeg.app ").unwrap(), "relay.codeg.app");
+        assert!(page_domain("app").is_err());
+        assert!(page_domain("").is_err());
+        assert!(page_domain("relay..codeg.app").is_err());
+        assert!(page_domain("-relay.codeg.app").is_err());
+        assert!(page_domain("relay.codeg.app:443").is_err());
+        assert!(page_domain("*.codeg.app").is_err());
+    }
+
+    #[test]
+    fn defaults_listen_on_loopback_with_global_caps() {
+        let config = Config::new("https://relay.example.com");
+        assert!(config.listen.ip().is_loopback());
+        assert_eq!(config.max_sockets, 4096);
+        assert_eq!(config.max_preauth, 1024);
+        assert_eq!(config.page_domain, None);
+    }
+
+    #[test]
     fn control_heartbeat_defaults() {
         // Every 15 s from either side; 25 s without any frame closes 4408.
         let tuning = Tuning::default();
@@ -292,5 +402,7 @@ mod tests {
         assert_eq!(tuning.control_idle_timeout, Duration::from_secs(25));
         assert_eq!(tuning.host_grace, Duration::from_secs(30));
         assert_eq!(tuning.regions_refresh, Duration::from_secs(600));
+        assert_eq!(tuning.splice_write_timeout, Duration::from_secs(30));
+        assert_eq!(tuning.jwks_max_stale, Duration::from_secs(7 * 24 * 3600));
     }
 }
