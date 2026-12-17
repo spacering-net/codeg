@@ -761,10 +761,17 @@ and an App (versioned with the Host). It changes only with a new iframe name.
   The Shell accepts it only from its own iframe's window and answers on the
   port `{type:"hello-ack",v:1,hostVersion,hostName,features:[…]}`.
   `features` (absent from older Shells) lists what the Shell understands
-  beyond the messages below: `http` and `tunnel-ready`. The Shell and the
-  App ship separately (with the relay and with the Host), so an App uses a
-  capability only when the Shell lists it, and each side ignores message
-  types it does not know.
+  beyond the messages below: `http`, `tunnel-ready` and `locale`. The Shell
+  and the App ship separately (with the relay and with the Host), so an App
+  uses a capability only when the Shell lists it, and each side ignores
+  message types it does not know.
+- Language (`locale`): the App posts `{type:"locale",locale}` (`en`,
+  `zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `de`, `fr`, `pt`, `ar`) at start and
+  whenever its language changes; the Shell shows its own screens in it and
+  keeps it for its next start. A pairing link may also name it before the
+  fragment, `https://<shell origin>/?hl=<locale>#pair=…`: the Shell takes it
+  and removes it from the address. Until either has happened the Shell goes
+  by the browser's languages.
 - WebSocket over the port (`id` is a string chosen by the App):
 
 | App → Shell | Shell → App |

@@ -52,8 +52,26 @@ describe("pastedPairingFragment", () => {
       `${page}${fragment}`,
       `HTTPS://Relay.Example.com:443/${fragment}`,
     ]) {
-      expect(pastedPairingFragment(link, page)).toEqual({ ok: true, fragment })
+      expect(pastedPairingFragment(link, page)).toEqual({
+        ok: true,
+        fragment,
+        locale: null,
+      })
     }
+  })
+
+  it("takes the language a link names", () => {
+    expect(pastedPairingFragment(`${page}/?hl=zh-cn${fragment}`, page)).toEqual(
+      { ok: true, fragment, locale: "zh-CN" }
+    )
+    expect(pastedPairingFragment(`${page}/?hl=xx${fragment}`, page)).toEqual({
+      ok: true,
+      fragment,
+      locale: null,
+    })
+    expect(
+      pastedPairingFragment(`https://other.example.com/?hl=en${fragment}`, page)
+    ).toEqual({ ok: false, reason: "origin" })
   })
 
   it("refuses another origin", () => {

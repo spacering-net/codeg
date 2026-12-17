@@ -21,9 +21,12 @@ export const RELAY_APP_FRAME_NAME = "codeg-relay-app/1"
  * Shell features (hello-ack `features`):
  * - `http`: the Shell carries HTTP requests over the port (`shell-http.ts`).
  * - `tunnel-ready`: the Shell says when its tunnel is (again) ready.
+ * - `locale`: the Shell takes `{type: "locale"}` (the language the app is
+ *   shown in) for its own screens.
  */
 export const SHELL_FEATURE_HTTP = "http"
 export const SHELL_FEATURE_TUNNEL_READY = "tunnel-ready"
+export const SHELL_FEATURE_LOCALE = "locale"
 
 const CONTRACT_VERSION = 1
 // The Shell creates the iframe only once its tunnel is ready and it listens
@@ -77,6 +80,8 @@ export type AppToShellMessage =
       body: ArrayBuffer | null
     }
   | { type: "http-cancel"; id: string }
+  /** The language the app is shown in (`en`, `zh-CN`, …). */
+  | { type: "locale"; locale: string }
 
 export type ShellUploadErrorCode = "too_large" | "tunnel" | "aborted"
 export type ShellHttpErrorCode = "too_large" | "tunnel"

@@ -119,6 +119,18 @@ const QR_SIZE = 176
 /** The port direct access starts on when none was saved. */
 const DEFAULT_DIRECT_PORT = 3080
 
+/**
+ * A pairing link naming the language Codeg is shown in (`?hl=`), so the
+ * relay's page opens in it rather than in the phone's language.
+ */
+export function withShellLanguage(link: string, locale: string): string {
+  const hash = link.indexOf("#")
+  if (hash < 0) return link
+  const head = link.slice(0, hash)
+  if (head.includes("?")) return link
+  return `${head}?hl=${encodeURIComponent(locale)}${link.slice(hash)}`
+}
+
 /** A relay that can open a pairing link: online and serving the Shell. */
 export function canPairThroughRelay(
   status: RelayStatus | null | undefined
@@ -388,6 +400,7 @@ function RelayTabBody({
   confirm: SharedTokenConfirm["run"]
 }) {
   const t = useTranslations("RemoteAccess.connect")
+  const locale = useLocale()
   const relayLabel = useRelayLabel(status)
   const canPair = canPairThroughRelay(status)
   const [holder] = useState(newPairingHolder)
@@ -571,7 +584,7 @@ function RelayTabBody({
 
   const alternatives = pairing.alternatives
   const chosen = alternatives.find((a) => a.relayId === via)
-  const link = chosen?.url ?? pairing.link
+  const link = withShellLanguage(chosen?.url ?? pairing.link, locale)
   const primaryLabel = relayLabel(null, pairing.link, linkHost(pairing.link))
   const chosenLabel = chosen
     ? relayLabel(chosen.relayId, chosen.url, chosen.relayName)

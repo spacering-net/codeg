@@ -110,6 +110,8 @@ interface Harness {
     frame: Window | null
     hostId: string | null
   }
+  /** Languages the App said it is shown in. */
+  locales: string[]
 }
 
 function harness(): Harness {
@@ -119,14 +121,16 @@ function harness(): Harness {
   if (!frame) throw new Error("jsdom gave the frame no window")
   const tunnel = new FakeTunnel()
   const state: Harness["state"] = { tunnel, frame, hostId: "host-a" }
+  const locales: string[] = []
   const bridge = new AppBridge({
     origin: location.origin,
     frameWindow: () => state.frame,
     tunnel: () => state.tunnel,
     hostInfo: () => ({ hostVersion: "0.55.0", hostName: "Studio" }),
     hostId: () => state.hostId,
+    onLocale: (locale) => locales.push(locale),
   })
-  return { bridge, tunnel, frame, state }
+  return { bridge, tunnel, frame, state, locales }
 }
 
 const HELLO = { type: "codeg-relay-hello", v: 1 }
@@ -187,10 +191,10 @@ describe("hello", () => {
         v: 1,
         hostVersion: "0.55.0",
         hostName: "Studio",
-        features: ["http", "tunnel-ready"],
+        features: ["http", "tunnel-ready", "locale"],
       },
     ])
-    expect(SHELL_FEATURES).toEqual(["http", "tunnel-ready"])
+    expect(SHELL_FEATURES).toEqual(["http", "tunnel-ready", "locale"])
   })
 
   it("ignores hellos from anything but the frame on this origin", async () => {
@@ -208,6 +212,15 @@ describe("hello", () => {
       expect(attempt.handled).toBe(false)
       expect(attempt.app.received).toEqual([])
     }
+  })
+
+  it("hears the language the App is shown in", async () => {
+    const h = harness()
+    const { app } = hello(h)
+    app.postMessage({ type: "locale", locale: "zh-CN" })
+    app.postMessage({ type: "locale", locale: 7 })
+    await flush()
+    expect(h.locales).toEqual(["zh-CN"])
   })
 
   it("ignores hellos while there is no frame", () => {

@@ -12,7 +12,13 @@ import {
   AppBridge,
   announceTunnelReady,
 } from "../app-bridge/bridge.ts"
-import type { Translate } from "../i18n/index.ts"
+import {
+  activeLocale,
+  setActiveLocale,
+  supportedLocale,
+  type Locale,
+  type Translate,
+} from "../i18n/index.ts"
 import { normalizeOrigin } from "../proto/codec.ts"
 import {
   isPairingFragment,
@@ -148,6 +154,10 @@ export interface ControllerEnv {
   storagePersistent(): Promise<boolean>
   /** Calls `onChange` whenever the worker saw the push subscription change. */
   listenPushResync(onChange: () => void): void
+  /** The language the Shell is shown in. */
+  locale(): Locale
+  /** Shows the Shell in `locale` from now on, and next time. */
+  setLocale(locale: Locale): void
 }
 
 function listenPushResync(onChange: () => void): void {
@@ -165,6 +175,8 @@ const browserEnv: ControllerEnv = {
   now: () => Date.now(),
   storagePersistent: () => isStoragePersistent(),
   listenPushResync,
+  locale: () => activeLocale(),
+  setLocale: (locale) => setActiveLocale(locale, true),
 }
 
 function pageVisible(): boolean {
@@ -239,6 +251,7 @@ export class ShellController {
       // Only the computer this page is connected to: an open request for
       // another one (the stored pairing changed meanwhile) is dropped.
       hostId: () => this.connectedHostId(),
+      onLocale: (tag) => this.useLocale(tag),
     })
   }
 
@@ -398,7 +411,8 @@ export class ShellController {
   ): Promise<void> {
     const ua = currentUserAgent()
     const deviceName = await loadDeviceName().catch(() => defaultDeviceName(ua))
-    const link = `${shellOrigin()}/${fragment}`
+    // Pasted into a Home Screen app, the link brings the language along.
+    const link = `${shellOrigin()}/?hl=${this.env.locale()}${fragment}`
     this.phase = "pairing"
     // A Home Screen icon added from this screen gets the computer's name.
     applyHostName(payload.name || null)
@@ -425,6 +439,7 @@ export class ShellController {
       const origin = pasted.reason === "origin"
       return this.t(origin ? "paste.wrongOrigin" : "paste.badLink")
     }
+    if (pasted.locale) this.env.setLocale(pasted.locale)
     this.teardown()
     void this.beginPairing(pasted.fragment)
     return null
@@ -891,6 +906,15 @@ export class ShellController {
       kind: "opening",
       hostName: this.displayHostName(),
     })
+  }
+
+  /**
+   * The App said which language Codeg is shown in: the Shell's next
+   * screens and banners, and its next start, use it too.
+   */
+  private useLocale(tag: string): void {
+    const locale = supportedLocale(tag)
+    if (locale) this.env.setLocale(locale)
   }
 
   private revealFrame(): void {

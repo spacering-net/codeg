@@ -810,7 +810,7 @@ describe("add to Home Screen offer", () => {
     const install = shell.view.current("pair-form").install
     expect(install).not.toBeNull()
     expect(await install?.onCopy()).toBe(true)
-    const link = `${location.origin}/${fragment}`
+    const link = `${location.origin}/?hl=en${fragment}`
     expect(shell.copyText).toHaveBeenCalledWith(link)
   })
 

@@ -49,8 +49,14 @@ const CONTRACT_VERSION = 1
  *   `http-cancel` → `http-done` / `http-error`).
  * - `tunnel-ready`: the Shell posts `{type: "tunnel-ready"}` whenever its
  *   tunnel is (again) ready, so the App reconnects its sockets at once.
+ * - `locale`: the App posts `{type: "locale", locale}` (`en`, `zh-CN`, …)
+ *   with the language it is shown in, so the Shell's own screens use it too.
  */
-export const SHELL_FEATURES: readonly string[] = ["http", "tunnel-ready"]
+export const SHELL_FEATURES: readonly string[] = [
+  "http",
+  "tunnel-ready",
+  "locale",
+]
 
 /** Largest response body an `http` request is answered with. */
 export const HTTP_MAX_RESPONSE = 64 * 1024 * 1024
@@ -82,6 +88,8 @@ export interface BridgeOptions {
   hostInfo(): { hostVersion: string; hostName: string }
   /** The computer the tunnel is connected to, or null while there is none. */
   hostId(): string | null
+  /** The App said which language it is shown in (unchecked). */
+  onLocale?(locale: string): void
 }
 
 type UploadErrorCode = "too_large" | "tunnel" | "aborted"
@@ -264,6 +272,10 @@ class PortSession {
 
   private receive(data: unknown): void {
     if (this.disposed || !isObjectWithType(data)) return
+    if (data.type === "locale") {
+      if (typeof data.locale === "string") this.options.onLocale?.(data.locale)
+      return
+    }
     const id = data.id
     if (typeof id !== "string") return
     switch (data.type) {

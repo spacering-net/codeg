@@ -8,20 +8,26 @@
  * parent's name) to tell Shell tabs apart.
  */
 import {
+  activeTranslator,
   browserLanguages,
-  isRtl,
   pickLocale,
-  translator,
+  setActiveLocale,
+  storedLocale,
+  takeLinkLocale,
 } from "./i18n/index.ts"
 import { ShellController } from "./page/controller.ts"
 import { ShellView } from "./ui/view.ts"
 
 function boot(): void {
-  const locale = pickLocale(browserLanguages())
-  const root = document.documentElement
-  root.lang = locale
-  root.dir = isRtl(locale) ? "rtl" : "ltr"
-  const t = translator(locale)
+  // The language Codeg is shown in on the computer: named by the pairing
+  // link, then told by the App each time it opens. The browser's own
+  // languages only until either has happened.
+  const fromLink = takeLinkLocale(location, history)
+  setActiveLocale(
+    fromLink ?? storedLocale() ?? pickLocale(browserLanguages()),
+    fromLink !== null
+  )
+  const t = activeTranslator
 
   let mount = document.getElementById("shell")
   if (!mount) {
