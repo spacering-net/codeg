@@ -585,7 +585,9 @@ pub async fn resolve_close_request(
             if let Some(window) = tauri::Manager::get_webview_window(&app, "main") {
                 let handle = app.clone();
                 crate::commands::windows::with_macos_fullscreen_drained(&app, move || {
+                    crate::secure_input::release_webview_window_focus(&window);
                     let _ = window.hide();
+                    crate::secure_input::schedule_drain_if_no_key_window(&handle);
                     // Hiding sends no resize; see `crate::webview_visibility`.
                     crate::webview_visibility::sync(&window);
                     // Closed as far as the next launch is concerned.

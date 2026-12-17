@@ -1121,6 +1121,7 @@ pub(crate) fn show_and_focus_window(app: &AppHandle, label: &str) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    crate::secure_input::restore_webview_focus_if_empty(&window);
     // Showing sends no resize, so nothing else would tell WebView2 that this
     // window is on screen again.
     crate::webview_visibility::sync(&window);

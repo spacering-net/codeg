@@ -534,6 +534,18 @@ pub fn webview_pointer(webview: &wry::WebView) -> usize {
     Retained::as_ptr(&webview.webview()) as usize
 }
 
+/// Main thread only: resign first responder if `webview` (or a subview) holds
+/// keyboard focus in its host window, before hiding or removing the child
+/// `WKWebView`. WebKit's `viewDidHide()` and `viewWillMoveToWindow(nil)` do not
+/// call `resetSecureInputState()`, so detaching a focused password field
+/// without resigning first responder first leaks macOS
+/// `EnableSecureEventInput()` (hiding is covered by AppKit moving first
+/// responder off the hidden view; resigning there too is defensive).
+pub fn release_focus(webview: &wry::WebView) {
+    let wk = webview.webview();
+    crate::secure_input::release_view_focus(&wk);
+}
+
 /// `window`'s first responder and every view it sits in, innermost first, as
 /// pointers comparable with [`webview_pointer`]. Empty when no view holds
 /// keyboard focus (the window itself is the first responder).
