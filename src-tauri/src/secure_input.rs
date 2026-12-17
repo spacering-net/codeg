@@ -154,8 +154,8 @@ pub(crate) fn restore_webview_focus_if_empty(window: &WebviewWindow) {
     let _ = window;
 }
 
-/// Schedule a main-thread check on the next run-loop turn to drain any leaked
-/// Carbon secure-input count once no window of this app is key.
+/// Run a main-thread check that drains any leaked Carbon secure-input count
+/// once no window of this app is key (inline when already on the main thread).
 pub(crate) fn schedule_drain_if_no_key_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     imp::schedule_drain_if_no_key_window(app);
@@ -207,9 +207,10 @@ mod imp {
             }
             let app = app.clone();
             let block = RcBlock::new(move |_note: *mut AnyObject| {
-                // Defer to the next main-loop turn so WebKit's own
-                // `NSApplicationDidResignActiveNotification` observer runs
-                // first and we only drain genuinely leaked holds.
+                // Runs inline (this block is on the main thread). With the
+                // app inactive no WebKit view may hold secure input; if one
+                // has not let go yet, its own `DisableSecureEventInput()`
+                // later just returns `paramErr`.
                 schedule_drain_if_no_key_window(&app);
             });
             let name = NSString::from_str("NSApplicationDidResignActiveNotification");
@@ -296,8 +297,8 @@ mod imp {
     pub(super) fn restore_webview_focus_if_empty(window: &WebviewWindow) {
         let app = window.app_handle().clone();
         let window = window.clone();
-        // Queue onto the event loop so this runs after preceding `show()` /
-        // `set_focus()` window messages.
+        // Off the main thread this queues behind the preceding `show()` /
+        // `set_focus()` messages; on it, those already ran inline.
         let _ = app.run_on_main_thread(move || {
             if MainThreadMarker::new().is_none() {
                 return;
@@ -361,14 +362,15 @@ mod imp {
         }
     }
 
-    /// Dispatch `drain_if_no_key_window` onto the next turn of the main run
-    /// loop.
+    /// Run `drain_if_no_key_window` on the main thread: inline when already
+    /// there (tauri-runtime-wry does not defer), queued otherwise.
     ///
-    /// AppKit calls `-[NSWindowDelegate windowDidResignKey:]` (which Tauri
-    /// surfaces as `WindowEvent::Focused(false)`) *before* posting
-    /// `NSWindowDidResignKeyNotification` to `WKWebView`. Deferring to the next
-    /// main-queue turn ensures WebKit's own normal `DisableSecureEventInput()`
-    /// runs first, so we only drain counts that were genuinely leaked.
+    /// No ordering against WebKit is needed. The drain only runs once no window
+    /// is key or the app is inactive, when no `WKWebView` may hold secure input;
+    /// if WebKit's own `NSWindowDidResignKeyNotification` handling has not run
+    /// yet, its `DisableSecureEventInput()` then returns `paramErr` and clears
+    /// its flag, leaving the count at 0 either way. (Tao queues
+    /// `WindowEvent::Focused(false)`, so that path usually runs after WebKit.)
     pub(super) fn schedule_drain_if_no_key_window(app: &AppHandle) {
         let _ = app.run_on_main_thread(drain_if_no_key_window);
     }
